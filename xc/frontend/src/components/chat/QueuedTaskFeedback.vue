@@ -38,6 +38,13 @@ type StatusCheck = {
   notice: string
   outcome: 'acknowledged' | 'conflict' | 'denied' | 'uncertain'
 }
+// A running snapshot cannot undo these explicit refusals.
+const refusalNotices = new Map([
+  ['request_limit', '原任务已达到请求上限，请查看原任务的进度和回执。'],
+  ['artifact_version_unavailable', '此文件版本已不可用，请刷新原任务并核对文件版本。'],
+  ['owner_changed', '任务归属或授权已变化，请核对当前账号和业务范围。'],
+  ['run_inactive', '原任务已结束，无法继续补充。'],
+])
 const recheckSession = ref<StatusCheck>()
 const message = ref('')
 // The host measures the submitted text in Unicode code points.
@@ -120,7 +127,11 @@ async function submit() {
       available.value = false
       outcome = code === 409 ? 'conflict' : 'denied'
       const data = (error as { data?: { error_code?: string } })?.data
-      if (code === 409 && data?.error_code === 'feedback_content_conflict') {
+      const refusal = code === 409 && refusalNotices.get(data?.error_code ?? '')
+      if (refusal) {
+        outcome = 'denied'
+        notice.value = refusal
+      } else if (code === 409 && data?.error_code === 'feedback_content_conflict') {
         // Only a confirmed mismatch permits correcting a retyped message.
         submittedText.value = ''
         notice.value = '补充内容或文件版本不一致，请核对原文和版本后用原编号重试。'
@@ -167,8 +178,8 @@ async function readStatus(check: StatusCheck) {
         recheckSession.value = check
       }
       if (available.value && check.outcome === 'uncertain') notice.value += '可用原内容重试。'
+      notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
     }
-    notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
   } catch (error) {
     if (!current()) return
     const code = (error as { status?: number })?.status

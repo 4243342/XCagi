@@ -225,3 +225,33 @@ def test_chat_feedback_cannot_resume_an_unrelated_non_xiaox_run(runtime_entry):
     assert result.json()["error_code"] == "binding_conflict"
     assert state.repository.get(parent.run_id).to_dict() == before
     assert state.repository.latest_task_control(parent.run_id) is None
+
+
+def test_full_feedback_ledger_rejects_new_text_but_replays_the_original_receipt(runtime_entry):
+    state = runtime_entry
+    run_id = create(state, request_id="original-turn")
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    body = {
+        "request_id": "last-feedback",
+        "message": "按日期排序",
+        "runtime_context": {"queued_feedback_for_turn": "original-turn"},
+    }
+    run = state.repository.get(run_id)
+    requests = run.metadata["runtime_requests"]
+    for index in range(254 - len(requests)):
+        requests[f"previous-{index}"] = {"state": "completed"}
+    assert state.repository.save_if_unchanged(run, state.repository.get(run_id))
+    assert len(state.repository.get(run_id).metadata["runtime_requests"]) == 254
+    accepted = state.client.post(endpoint, json=body)
+    assert accepted.status_code == 202, accepted.text
+    before = state.repository.get(run_id).to_dict()
+    refused = state.client.post(endpoint, json={**body, "request_id": "over-limit"})
+    assert refused.status_code == 409
+    assert refused.json()["error_code"] == "request_limit"
+    assert "上限" in refused.json()["message"] and body["message"] not in refused.text
+    assert "feedback_receipt" not in refused.json()
+    retry = state.client.post(endpoint, json=body)
+    assert retry.json()["feedback_receipt"] == accepted.json()["feedback_receipt"]
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.queue.get(run_id).execution_count == 0
+    assert state.repository.latest_task_control(run_id) is None

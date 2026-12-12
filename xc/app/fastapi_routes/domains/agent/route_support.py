@@ -68,6 +68,7 @@ PUBLIC_AGENT_ERROR = "Agent 执行失败，详细信息已记录"
 PUBLIC_AGENT_SERVICE_ERROR = "Agent 服务暂时不可用，请稍后重试"
 PUBLIC_APPROVAL_ERROR = "approval_grant 无效、过期或与当前步骤不匹配"
 _XIAOX_CONTROL_MESSAGES = {
+    "request_limit": "原任务已达到请求上限，请查看原任务的进度和回执",
     "feedback_content_conflict": "补充内容或文件版本与原请求不一致，请核对原文和版本",
     "artifact_version_unavailable": "原任务的该文件版本已不可用，请刷新文件回执",
     "reconciliation_required": "原任务执行结果尚需核对，暂不能恢复或重试",
@@ -103,6 +104,7 @@ _XIAOX_PUBLIC_CONTROL_CODES = {
     "invalid_ttl": "invalid_ttl",
     "owner_changed": "owner_changed",
     "reconciliation_required": "reconciliation_required",
+    "request_limit": "request_limit",
     "resume_context_missing": "resume_context_missing",
     "run_inactive": "run_inactive",
     "runtime_budget_exhausted": "runtime_budget_exhausted",

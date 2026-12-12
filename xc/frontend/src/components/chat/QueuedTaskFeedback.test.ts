@@ -461,3 +461,24 @@ it('waits for an active run before unlocking a retry after a paused or unavailab
   expect(wrapper.get('textarea').element.value).toBe('改用中文')
   expect(send).toHaveBeenCalledOnce()
 })
+
+it.each([
+  ['request_limit', '上限'],
+  ['artifact_version_unavailable', '文件版本'],
+  ['owner_changed', '账号'],
+  ['run_inactive', '已结束'],
+])('does not reoffer a refused correction after an active status for %s', async (error_code, hint) => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue({
+    status: 409, data: { error_code, message: 'private server detail' },
+  })
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain(hint)
+  expect(wrapper.text()).not.toContain('private server detail')
+  expect(wrapper.text()).not.toContain('已收到补充')
+  expect(wrapper.find('button').exists()).toBe(false)
+  expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
+  expect(send).toHaveBeenCalledOnce()
+})
