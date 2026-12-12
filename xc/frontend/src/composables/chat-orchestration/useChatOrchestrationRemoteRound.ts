@@ -186,7 +186,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
 
   function conversationStatus(payload: ChatPlannerPayload): ChatConversationStatus {
     const activeTurn = readActiveChatTurn(payload)
-    if (activeTurn) return ['waiting_approval', 'paused'].includes(activeTurn.status) ? 'waiting' : 'review'
+    if (activeTurn) return ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(activeTurn.status) ? 'waiting' : 'review'
     if (requiresTurnReconciliation(payload)) return 'review'
     if (isRuntimeWaiting(payload) || payload.requires_token || parseApprovalCardFromPayload(payload)?.status === 'pending') return 'waiting'
     if (['waiting_user', 'waiting_approval', 'waiting_input', 'waiting_auth', 'paused'].includes(plannerExecutionState(payload))) return 'waiting'
@@ -898,7 +898,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           )
           if (!canUpdateStream()) return
           round.setStatus(presentation.status === 'completed' ? 'ready' : presentation.status === 'failed' ? 'error'
-            : presentation.status === 'interrupted' ? 'stopped' : presentation.status === 'waiting_approval' ? 'waiting' : 'review')
+            : presentation.status === 'interrupted' ? 'stopped' : ['waiting_approval', 'waiting_auth', 'waiting_input'].includes(presentation.status) ? 'waiting' : 'review')
           const pendingText = err instanceof IncompletePlannerSseError
             ? `${streamPlain.trim()}${streamPlain.trim() ? '\n\n' : ''}[回复未完成] `
             : timedOut ? `${errText}\n` : ''
@@ -927,7 +927,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
               try {
                 const convo = await readDroppedTurnHistory(String(requestScope.sessionId || ''), requestScope.turnId)
                 if (!current()) return
-                const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''))
+                const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''), {
+                  sessionId: String(requestScope.sessionId || ''), runId: streamRunId,
+                })
                 if (late.activeTurn) return deps.observeActiveTurn?.(late.activeTurn)
                 if (late.pendingTextTurn && remaining > 0) {
                   window.setTimeout(() => void recheck(remaining - 1), 3000)
