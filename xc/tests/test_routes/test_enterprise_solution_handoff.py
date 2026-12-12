@@ -195,7 +195,10 @@ def test_apply_deduplicates_checks_entitlement_and_recovers_receipt(
     base = "/api/workspace/enterprise-solutions/WO-test"
     with TestClient(workspace_prefs_app) as client:
         def call(method, verb):
-            response = client.request(method, base + "/" + verb, headers={"X-Session-ID": SID})
+            response = client.request(
+                method, base + "/" + verb,
+                headers={"X-Session-ID": SID, "If-Match": f'"{plan["approval_digest"]}"'},
+            )
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -448,3 +451,38 @@ def test_apply_registers_required_http_api_and_verify_is_read_only(host, workspa
         ready = True
         assert client.get(base + "/verification").json()["items"][0]["status"] == "verified"
         assert calls == [("inventory", SID)]
+
+
+@pytest.mark.parametrize("method,action", [("POST", "apply"), ("GET", "verification")])
+def test_changed_approval_stops_before_desktop_configuration(
+    host, workspace_prefs_app, monkeypatch, method, action
+):
+    from app.application import enterprise_solution_configuration as config
+
+    plan = configured_plan()
+
+    async def market(verb, path, **kwargs):
+        assert verb == "GET"
+        return {"ok": True, "plans": [plan]}
+
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    touched = []
+
+    async def check(self, item, apply):
+        touched.append("configure")
+        return "verified", "original"
+
+    async def report(self, items):
+        touched.append("report")
+        return True
+
+    monkeypatch.setattr(config._DesktopPlan, "check_item", check)
+    monkeypatch.setattr(config._DesktopPlan, "report", report)
+    with TestClient(workspace_prefs_app) as client:
+        response = client.request(
+            method,
+            "/api/workspace/enterprise-solutions/WO-test/" + action,
+            headers={"X-Session-ID": SID, "If-Match": '"' + "b" * 64 + '"'},
+        )
+    assert not touched
+    assert response.status_code == 412

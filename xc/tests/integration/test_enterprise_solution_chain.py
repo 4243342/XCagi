@@ -300,7 +300,7 @@ def test_one_original_order_from_contact_to_desktop(
         assert assessed["status"] == "assessed" and assessed["work_order_id"] == order
         assert len(dropped_receipts) == 3
         workers = [service.run_id, partner.run_id]
-        assert len(set([*workers, intake.run_id])) == 3
+        assert len({*workers, intake.run_id}) == 3
         management = f"{base}/admin/{sid}"
         case = _ok(market.get(management, headers=admin))
         assert case["manifest_draft"] == proposal
@@ -374,7 +374,8 @@ def test_one_original_order_from_contact_to_desktop(
         assert handoff["acceptance_criteria"] == review["acceptance"] and handoff["pricing_status"] == "pending_quote"
         assert not downloads
         config_url = "/api/workspace/enterprise-solutions/" + order
-        with TestClient(desktop_app, headers={"X-Session-ID": session_id}) as desktop:
+        headers = {"X-Session-ID": session_id, "If-Match": f'"{handoff["approval_digest"]}"'}
+        with TestClient(desktop_app, headers=headers) as desktop:
             first = _ok(desktop.post(config_url + "/apply"))
             assert [item["status"] for item in first["items"]] == ["verified", "verified", "pending_custom"], first
             assert first["reported"]

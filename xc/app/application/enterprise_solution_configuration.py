@@ -308,6 +308,10 @@ async def configure_solution(
     plan = await _find_plan(user_id, session_id, work_order_no)
     if not plan.get("manifest"):
         raise HTTPException(409, "此历史方案只有交付说明，请按原工单实施。")
+    # Bind the click to the approval actually shown before any local operation.
+    expected = request.headers.get("if-match")
+    if expected is not None and expected != f'"{plan["approval_digest"]}"':
+        raise HTTPException(412, "方案已更新，请重新读取并核对后再操作。")
     desktop = _DesktopPlan(request, user_id, session_id, scope, plan)
     desktop.check_scope()
     results = []
