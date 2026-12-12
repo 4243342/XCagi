@@ -660,6 +660,7 @@ jobs:
             tests/test_application/test_agent_state_snapshot.py \
             tests/test_application/test_agent_run_repository.py \
             tests/test_routes/test_employee_cron_history.py \
+            tests/test_application/test_queue_observation_fence.py \
             tests/test_routes/test_agent_task_scope_queries.py
           python - <<'PY'
           import os
@@ -671,8 +672,12 @@ jobs:
           for name in (
               "test_requested_scope_batches_preserve_all_attempts_in_http_and_sse[postgres]",
               "test_candidate_page_and_scopes_share_snapshot_across_new_attempt[postgres]",
+              "test_observation_fence_serializes_queue_claim[postgres-False]",
+              "test_observation_fence_serializes_queue_claim[postgres-True]",
+              "test_observation_fence_serializes_queue_claim[sqlite-False]",
+              "test_observation_fence_serializes_queue_claim[sqlite-True]",
           ):
-              assert name in cases, f"Missing PostgreSQL task scope evidence: {name}"
+              assert name in cases, f"Missing SQL task scope evidence for {name}"
               assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
               print(f"PASS: {name}")
           PY
@@ -1190,7 +1195,6 @@ jobs:
           tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
           tests/test_application/test_native_task_recovery.py::test_process_exit_real_startup_resumes_native_checkpoint_without_repeating_receipt
           tests/test_application/test_observation_automation.py
-          tests/test_application/test_agent_task_admission.py::test_observation_fence_serializes_queue_claim
           tests/test_routes/test_agent_routes.py
           tests/test_application/test_workflow_state_update.py
           tests/test_routes/test_admin_employee_admission.py
@@ -1409,6 +1413,7 @@ jobs:
           src/api/auth.test.ts src/api/core.accountSwitch.test.ts
           src/api/xcmaxMarketProxy.admin-console.test.ts
           src/components/DutyRosterRefresh.admin-console.test.ts
+          src/components/DutyFlowGraph.admin-console.test.ts tests/dutyRosterLayoutReadability.test.ts
           src/stores/kellai.test.ts src/components/im/KellaiCustomerInbox.test.ts
           src/views/KellaiModule.test.ts src/api/kellaiBinding.test.ts
           src/stores/agentTaskCenter.test.ts

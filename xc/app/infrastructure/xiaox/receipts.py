@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import Any
 
 from app.application.agent_orchestrator import run_lifecycle
+from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.application.agent_orchestrator.run_models import (
     AgentArtifact,
     AgentRun,
@@ -439,6 +440,10 @@ def read_call_receipt(
         or (child.metadata.get("task_context") or {}).get("task_id") != call["child_task_id"]
     ):
         raise XiaoxBindingError("owner_changed", "业务回执不属于当前运行范围")
+    # Contract matching itself reads the original revision. Until it can be
+    # checked, expose only the existing call identity and adopt no new child.
+    if read_result_history(child) is None:
+        return {**_unknown(call), "error_code": "child_history_unreadable"}
     if child.metadata.get("subtask_contract"):
         from app.application.agent_orchestrator.subtask_contracts import validate_subtask_binding
 
