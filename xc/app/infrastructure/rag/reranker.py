@@ -10,6 +10,7 @@ hash（无语义向量）时，可显式设置 ``FHD_RERANK_AUTO=1`` 让检索�
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import logging
 import os
 import threading
@@ -27,6 +28,7 @@ DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-v2-m3-int8"
 RerankerFn = Callable[[str, list[str]], list[float]]
 
 _MODEL_LOAD_WAIT = 5.0
+_SCORE_WAIT = 15.0
 _lock = threading.Lock()
 _singleton: CrossEncoderReranker | None = None
 _load_attempted = False
@@ -56,6 +58,7 @@ class CrossEncoderReranker:
         self._model: Any | None = None
         self._backend = ""
         self._model_lock = threading.Lock()
+        self._score_slots = threading.BoundedSemaphore(4)
         self._load_deadline = 0.0
         self._loading: Future[tuple[str, Any]] | None = None
 
@@ -127,8 +130,34 @@ class CrossEncoderReranker:
         if not passages:
             return []
         model = self._model_or_none()
-        if model is None:
+        if model is None or not self._score_slots.acquire(blocking=False):
             return []
+
+        # No backlog of expired queries. A timed-out native call still owns
+        # its slot until it exits and cannot publish into another request.
+        pending: Future[list[float]] = Future()
+
+        def run() -> None:
+            try:
+                try:
+                    scores = self._predict(model, query, passages)
+                finally:
+                    self._score_slots.release()
+            except BOUNDARY_ERRORS as exc:
+                pending.set_exception(exc)
+            else:
+                pending.set_result(scores)
+
+        try:
+            threading.Thread(target=run, name="rag-reranker-score", daemon=True).start()
+        except RuntimeError:
+            self._score_slots.release()
+            logger.warning("精排线程启动失败", exc_info=True)
+            return []
+        done, _ = wait([pending], timeout=_SCORE_WAIT)
+        return pending.result() if done else []
+
+    def _predict(self, model: Any, query: str, passages: list[str]) -> list[float]:
         try:
             if self._backend == "fastembed":
                 raw = list(model.rerank(query, passages))
@@ -160,14 +189,14 @@ def get_default_reranker(*, auto: bool = False) -> CrossEncoderReranker | None:
             return None
         _load_attempted = True
         model_name = (os.environ.get("FHD_RERANK_MODEL") or "").strip() or DEFAULT_RERANK_MODEL
-        try:
-            import fastembed  # noqa: F401
-        except RECOVERABLE_ERRORS:
-            try:
-                import sentence_transformers  # noqa: F401
-            except RECOVERABLE_ERRORS:
-                logger.warning("无可用 rerank 依赖，回退词法重排")
-                return None
+        # Discovery must not import ML runtimes under the singleton lock.
+        # The actual imports share the same deadline as model construction.
+        if not any(
+            importlib.util.find_spec(name) is not None
+            for name in ("fastembed", "sentence_transformers")
+        ):
+            logger.warning("无可用 rerank 依赖，回退词法重排")
+            return None
         _singleton = CrossEncoderReranker(model_name)
         return _singleton
 
