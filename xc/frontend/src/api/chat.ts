@@ -187,7 +187,12 @@ export const chatApi = {
   },
 
   getActiveConversation(): Promise<ApiResponse<{ conversation_id: string }>> {
-    return api.get<ApiResponse<{ conversation_id: string }>>('/api/conversations/active', {}, { timeoutMs: 20_000, cache: 'no-store' })
+    return readWithDeadline(
+      signal => api.get<ApiResponse<{ conversation_id: string }>>('/api/conversations/active', {}, {
+        signal, timeoutMs: 20_000, cache: 'no-store', retry: false, quiet: true,
+      }),
+      20_000, '读取最近会话超时',
+    )
   },
 
   getConversations(params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<ApiResponse<ChatSession[]>> {
