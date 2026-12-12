@@ -36,7 +36,7 @@ export interface ChatOrchestrationTaskExecutionDeps {
   addAndSaveMessage: ChatOrchestrationAddAndSaveMessage
   createTaskId: TaskListApi['createTaskId']
   upsertTask: TaskListApi['upsertTask']
-  failTask: TaskListApi['failTask']
+  taskList: TaskListApi['taskList']
   getLastAiMessageRef: ReturnType<typeof useChatResponseAttach>['getLastAiMessageRef']
   persistTaskPanelStateForSession: (targetSessionId?: string) => void
   handleAutoAction: (action: unknown, userMessage?: string) => void
@@ -54,7 +54,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
     addAndSaveMessage,
     createTaskId,
     upsertTask,
-    failTask,
+    taskList,
     getLastAiMessageRef,
     persistTaskPanelStateForSession,
     handleAutoAction,
@@ -181,16 +181,26 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
 
     isExecuting.value = true
     let keepTaskCard = false
-    let shipmentTaskId = ''
-    if (task?.type === 'shipment_generate') {
-      shipmentTaskId = createTaskId('shipment')
+    // Resolve the local row only after the bridge has bound the original run.
+    // A pending admission may have a task ID but no run ID until its first read.
+    function shipmentRow() {
+      const taskId = asString(asRecord(task).agentTaskId)
+      const runId = asString(asRecord(task).agentRunId)
+      const rows = taskList.value.filter(row => row.type === 'shipment' && row.source === 'shipment'
+        && (taskId ? row.payload?.taskId === taskId : !row.payload?.taskId && !!runId))
+      const existing = rows.find(row => runId && row.payload?.activeRunId === runId)
+        ?? rows.find(row => taskId && !row.payload?.activeRunId && row.payload?.rawRunStatus === 'unknown')
+      return existing?.id ?? createTaskId('shipment')
+    }
+
+    function finishShipment(message: string, state: string) {
+      if (task.type !== 'shipment_generate' || !current() || currentTask.value !== task) return
+      const cancelled = state === 'cancelled'
       upsertTask({
-        id: shipmentTaskId,
-        type: 'shipment',
-        source: 'shipment',
-        title: '发货单生成任务',
-        status: 'running',
-        progress: 20,
+        id: shipmentRow(), type: 'shipment', source: 'shipment', title: '发货单生成任务',
+        status: cancelled ? 'cancelled' : 'failed', stage: cancelled ? '已取消' : '执行失败',
+        error: cancelled ? undefined : message,
+        payload: { activeRunId: asRecord(task).agentRunId, taskId: asRecord(task).agentTaskId, rawRunStatus: state },
       })
     }
 
@@ -215,8 +225,8 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         if (!current() || currentTask.value !== task) return
         keepTaskCard = true
         currentTask.value = { ...task, completed: false, description: message }
-        if (shipmentTaskId) upsertTask({
-          id: shipmentTaskId, type: 'shipment', source: 'shipment', title: '发货单生成任务',
+        if (task.type === 'shipment_generate') upsertTask({
+          id: shipmentRow(), type: 'shipment', source: 'shipment', title: '发货单生成任务',
           status: ['queued', 'accepted'].includes(executionState) ? 'queued'
             : ['planning', 'running', 'retrying'].includes(executionState) ? 'running'
               : executionState === 'paused' ? 'paused' : 'blocked',
@@ -232,6 +242,11 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         await addAndSaveMessage('[任务] ' + message, 'ai', { workflowAction: state })
         if (!current() || currentTask.value !== task) return
         keepTaskCard = true
+        if (task.type === 'shipment_generate') upsertTask({
+          id: shipmentRow(), type: 'shipment', source: 'shipment', title: '发货单生成任务',
+          status: 'blocked', stage: message,
+          payload: { activeRunId: data.run_id, taskId: data.task_id, rawRunStatus: state },
+        })
         currentTask.value = {
           ...task,
           completed: false,
@@ -249,23 +264,23 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         })
         if (!current() || currentTask.value !== task) return
         if (task?.type === 'shipment_generate') {
+          const shipmentTaskId = shipmentRow()
           lastShipmentExecution.value = {
             ...extractShipmentExecutionContext(data),
-            ...(shipmentTaskId ? { taskListId: shipmentTaskId } : {}),
+            taskListId: shipmentTaskId,
           }
-          if (shipmentTaskId) {
-            upsertTask({
-              id: shipmentTaskId,
-              type: 'shipment',
-              source: 'shipment',
-              title: '发货单生成任务',
-              status: 'running',
-              progress: 70,
-              stage: '发货单已生成，待打印',
-              summary: buildTaskCompletedDescription(successMsg, data),
-              messageRef: getLastAiMessageRef(),
-            })
-          }
+          upsertTask({
+            id: shipmentTaskId,
+            type: 'shipment',
+            source: 'shipment',
+            title: '发货单生成任务',
+            status: 'running',
+            progress: 70,
+            payload: { activeRunId: data.run_id, taskId: data.task_id, rawRunStatus: executionState },
+            stage: '发货单已生成，待打印',
+            summary: buildTaskCompletedDescription(successMsg, data),
+            messageRef: getLastAiMessageRef(),
+          })
         }
         currentTask.value = {
           ...task,
@@ -283,10 +298,9 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         }
       } else {
         const errMsg = String(data.message || data.msg || data.error || `执行失败 (HTTP ${canonicalResult.status})`)
-        await addAndSaveMessage('[失败] 任务执行失败：' + errMsg, 'ai')
-        if (shipmentTaskId) {
-          failTask(shipmentTaskId, errMsg)
-        }
+        const cancelled = executionState === 'cancelled'
+        await addAndSaveMessage(cancelled ? '[任务] 原任务已取消' : '[失败] 任务执行失败：' + errMsg, 'ai')
+        finishShipment(errMsg, executionState)
       }
     } catch (e: unknown) {
       if (!current() || currentTask.value !== task) return
@@ -296,8 +310,8 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         const message = detail.includes('勿重复提交') ? detail : detail + '。原任务结果尚未确认，请先核对原任务，勿重复提交。'
         keepTaskCard = true
         currentTask.value = { ...task, agentReceiptPending: true, completed: false, description: message }
-        if (shipmentTaskId) upsertTask({
-          id: shipmentTaskId, type: 'shipment', source: 'shipment', title: '发货单生成任务',
+        if (task.type === 'shipment_generate') upsertTask({
+          id: shipmentRow(), type: 'shipment', source: 'shipment', title: '发货单生成任务',
           status: 'blocked', stage: message, payload: { activeRunId: original.agentRunId, taskId: original.agentTaskId, rawRunStatus: 'unknown' },
         })
         await addAndSaveMessage('[任务] ' + message, 'ai')
@@ -305,9 +319,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
       }
       const msg = errorMessage(e, '网络错误')
       await addAndSaveMessage('[失败] 任务执行失败：' + msg, 'ai')
-      if (shipmentTaskId) {
-        failTask(shipmentTaskId, msg)
-      }
+      finishShipment(msg, 'failed')
     } finally {
       isExecuting.value = false
       if (current() && !keepTaskCard && currentTask.value === task) {
