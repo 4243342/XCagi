@@ -659,7 +659,8 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 180
+    # Leave time for activation and exact identity probes after a slow upload.
+    timeout-minutes: 240
     defaults:
       run:
         working-directory: xc
@@ -709,6 +710,7 @@ jobs:
           FHD_RELEASE_CHANNEL: stable
           FHD_RELEASE_GIT_SHA: ${{ github.event.workflow_run.head_sha }}
           FHD_SKIP_ADMIN_BUILD: '1'
+          FHD_RELEASE_BUILD_COMPLETED_AT: ${{ github.event.workflow_run.updated_at }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
@@ -720,6 +722,7 @@ jobs:
           mkdir -p "$root"
           unzip -q "$RUNNER_TEMP/fhd-admin.zip" -d "$root"
           python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --expected-git-sha "$RELEASE_SHA"
+          : "${FHD_RELEASE_BUILD_COMPLETED_AT:?missing original build timestamp}"
           bash scripts/deploy/fhd-pack-release.sh
       - name: Hand off to existing stable updater
         env:
