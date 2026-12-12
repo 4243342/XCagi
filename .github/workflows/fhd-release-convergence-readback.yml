@@ -35,13 +35,28 @@ jobs:
           PRODUCT_VERSION: ${{ inputs.product_version }}
         run: |
           set -euo pipefail
-          test -n "${ADMIN_TOKEN:-}"
-          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$PRODUCT_VERSION" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
+          # Invalid release identities must leave the runner untouched.
+          [[ "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]
+          [[ "${PRODUCT_VERSION:-}" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
           umask 077
+          [[ -n "${RUNNER_TEMP:-}" ]] || exit 1
+          # Upload a fresh failure even if preflight stops before the first request.
+          # Only the fixed codes below may reach this public artifact.
+          write_blocker() {
+            printf '{"ok":false,"data":{"converged":false,"blockers":["%s"]}}\n' "$1" \
+              > "${RUNNER_TEMP}/release-convergence.json"
+          }
+          if [[ -z "${ADMIN_TOKEN:-}" ]]; then
+            write_blocker readback_authorization_unavailable
+            exit 1
+          fi
+          if [[ -z "${ENDPOINT:-}" ]]; then
+            write_blocker readback_endpoint_unavailable
+            exit 1
+          fi
+          write_blocker readback_not_verified
           raw="${RUNNER_TEMP}/convergence-response.json"
           trap 'rm -f "$raw"' EXIT
-          echo '{"ok":false,"data":{"converged":false,"blockers":["readback_not_verified"]}}' > "${RUNNER_TEMP}/release-convergence.json"
           expected_release_id="xcagi-${PRODUCT_VERSION}-${RELEASE_SHA}"
           for attempt in $(seq 1 40); do
             if curl --fail-with-body --silent --show-error \

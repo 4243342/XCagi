@@ -217,6 +217,7 @@ def transport(tmp_path: Path, monkeypatch) -> Path:
     calls = tmp_path / "commands"
     ssh_body = """cmd=${!#}
 case "$cmd" in
+  *FHD_EXPECTED_RELEASE_SHA=*) exit "${APPLY_EXIT_CODE:-0}" ;;
   *curl*)
     attempts=$(cat "$HEALTH_ATTEMPTS" 2>/dev/null || printf '0')
     attempts=$((attempts + 1))
@@ -370,6 +371,40 @@ def test_tarball_apply_ignores_optional_image_digest_but_verifies_artifact(
     commands = transport.read_text()
     assert f"XCMAX_PRESERVE_RELEASE_HISTORY={preserve}" in commands
     assert ("prune_release_cache.py" in commands) == (preserve == "0")
+
+
+@pytest.mark.parametrize("reachable", [False, True])
+def test_failed_activation_reads_current_identity_once_without_retrying_apply(
+    tmp_path: Path, transport: Path, reachable: bool
+) -> None:
+    out, _, _ = _tarball_release(tmp_path, "b" * 40)
+    attempts = tmp_path / "health-attempts"
+    attempts.write_text("1" if reachable else "0")
+    # Health may come from a restored release, or from a candidate whose
+    # activation response was lost. Neither proves a successful deployment.
+    result = _run_bash(
+        str(FHD_ROOT / "scripts/deploy/fhd-push-release.sh"),
+        cwd=FHD_ROOT,
+        env={
+            "APPLY_EXIT_CODE": "1",
+            "FHD_RELEASE_OUT_DIR": str(out),
+            "FHD_PUSH_APPLY_NOW": "1",
+            "HEALTH_PAYLOAD": json.dumps({
+                "status": "healthy", "build": {"git_sha": "a" * 40}, "details": "PRIVATE"
+            }),
+        },
+    )
+    assert result.returncode != 0
+    assert "PRIVATE" not in result.stdout + result.stderr
+    commands = transport.read_text()
+    assert commands.count("FHD_EXPECTED_RELEASE_SHA=") == commands.count("curl --noproxy") == 1
+    assert "prune_release_cache.py" not in commands
+    prefix = "[production-diagnostic] "
+    diagnostic, = [json.loads(line[len(prefix):]) for line in result.stdout.splitlines()
+                   if line.startswith(prefix)]
+    assert diagnostic["phase"] == "apply_failed"
+    assert diagnostic["probe"] == ("received" if reachable else "unavailable")
+    assert diagnostic["sha_match"] is (False if reachable else None)
 
 
 @pytest.mark.parametrize("preserve", ["0", "1"])

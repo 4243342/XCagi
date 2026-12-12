@@ -18,6 +18,17 @@ def test_explicit_correction_without_question_stays_on_original_queue(runtime_en
     pending = state.repository.get(run_id).metadata["_xiaox_queued_request"]
     assert pending["task"] == request["message"]
     assert pending["answer_to_waiting_input"] is True
+    # Retry the original resume before the first worker claim. This is the
+    # same queued turn, not a new correction to that turn.
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    before = state.repository.get(run_id).to_dict()
+    duplicate = state.client.post(endpoint, json=request)
+    assert duplicate.status_code == 202, duplicate.text
+    assert duplicate.json()["runtime_result"]["deduplicated"] is True
+    assert "feedback_receipt" not in duplicate.json()
+    conflict = state.client.post(endpoint, json={**request, "message": "汇总全部报表"})
+    assert conflict.status_code == 409
+    assert state.repository.get(run_id).to_dict() == before
     assert state.calls == state.servers == []
     state.drain(run_id)
     assert len(state.calls) == 1

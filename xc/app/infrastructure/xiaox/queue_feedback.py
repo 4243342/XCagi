@@ -86,13 +86,7 @@ def _require_active_feedback_window(
     store._validate_grant(current, metadata, window["generation"])
 
 
-def _verified_feedback_file(
-    store: XiaoxBindingStore, db: Any, parent: AgentRun, version: dict[str, Any], *, credential_current: bool | None = None
-) -> dict[str, str]:
-    from app.application.agent_orchestrator.artifact_files import read_owned_run_file
-    from app.db.models.agent import AgentRunRecord
-    from app.infrastructure.xiaox.receipts import intermediate_artifact_records
-
+def _validate_feedback_version(version: dict[str, Any]) -> None:
     invalid = XiaoxBindingError("artifact_version_unavailable", "原任务的这个文件版本已不可用")
     if not isinstance(version, dict) or set(version) != {"run_id", "artifact_id", "sha256"}:
         raise invalid
@@ -103,6 +97,21 @@ def _verified_feedback_file(
     ):
         if not isinstance(version[key], str) or not re.fullmatch(pattern, version[key]):
             raise invalid
+
+
+def _verified_feedback_file(
+    store: XiaoxBindingStore,
+    db: Any,
+    parent: AgentRun,
+    version: dict[str, Any],
+    *,
+    credential_current: bool | None = None,
+) -> dict[str, str]:
+    from app.application.agent_orchestrator.artifact_files import read_owned_run_file
+    from app.db.models.agent import AgentRunRecord
+    from app.infrastructure.xiaox.receipts import intermediate_artifact_records
+
+    invalid = XiaoxBindingError("artifact_version_unavailable", "原任务的这个文件版本已不可用")
 
     def read_child(child_id: str) -> AgentRun | None:
         row = db.get(AgentRunRecord, child_id, with_for_update=True)
@@ -190,19 +199,17 @@ def accept_queue_feedback(
             {"turn_id": source_turn, "owner": current.user_id}
         ):
             raise XiaoxBindingError("binding_conflict", "原回执与当前轮次不一致")
-        selected = None
+        identity: dict[str, Any] = {"queued_feedback": message}
         if artifact_version is not None:
             if not source_turn:
                 raise XiaoxBindingError("binding_conflict", "文件版本反馈需要原轮次")
-            selected = _verified_feedback_file(
-                store, db, current, artifact_version, credential_current=credential_current
-            )
-        identity = {"queued_feedback": message}
-        if selected is not None:
+            _validate_feedback_version(artifact_version)
             identity["artifact_version"] = artifact_version
         digest = canonical_digest(identity)
         if key in requests:
             if receipt.get("digest") == digest and receipt.get("feedback_event_id"):
+                # This acknowledges the stored input only. The file may no
+                # longer be readable, and the original work must not run again.
                 return receipt["feedback_event_id"]
             raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
         store._validate_control(current)
@@ -225,6 +232,11 @@ def accept_queue_feedback(
         # Reserve one request slot for the worker itself.
         if len(requests) >= 255:
             raise XiaoxBindingError("request_limit", "运行任务已达到反馈请求上限")
+        selected = None
+        if artifact_version is not None:
+            selected = _verified_feedback_file(
+                store, db, current, artifact_version, credential_current=credential_current
+            )
         previous = copy.deepcopy(current)
         event = append_runtime_user_answer(
             current,

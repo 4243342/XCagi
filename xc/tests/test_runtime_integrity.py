@@ -151,6 +151,12 @@ def test_missing_session_token_cannot_use_host_credentials(monkeypatch):
         ({"__proxy_error__": True, "status_code": 409}, "configuration_error"),
         ({"__proxy_error__": True, "status_code": 503}, "connection_error"),
         ({"ok": True, "provider": "p"}, "configuration_error"),
+        ({"ok": "false", "provider": "p", "model": "m"}, "configuration_error"),
+        ({"ok": 0, "provider": "p", "model": "m"}, "configuration_error"),
+        ({"__proxy_error__": True, "provider": "p", "model": "m"}, "configuration_error"),
+        ({"status_code": "200", "provider": "p", "model": "m"}, "connection_error"),
+        ({"status_code": None, "provider": "p", "model": "m"}, "connection_error"),
+        ({"status_code": 302, "provider": "p", "model": "m"}, "connection_error"),
     ],
 )
 def test_failed_session_route_remains_unavailable(monkeypatch, result, expected):
@@ -217,3 +223,35 @@ def test_scoped_route_configuration_replaces_only_unscoped_llm_failure(monkeypat
         not in client.get("/api/health?lite=true", headers={"X-Session-ID": "A"}).json()
     )
     assert calls == []
+
+
+@pytest.mark.parametrize("component", ["agent_task_dispatcher", "employee_scheduler"])
+@pytest.mark.parametrize("snapshot", [None, {"running": "false"}, {"running": 1}, OSError("PRIVATE")])
+def test_required_worker_probe_recovers_without_restarting_app(monkeypatch, component, snapshot):
+    app = FastAPI()
+    register_health_routes(app)
+
+    def probe():
+        if isinstance(snapshot, Exception):
+            raise snapshot
+        return snapshot
+
+    if component == "agent_task_dispatcher":
+        app.state.agent_task_dispatcher = SimpleNamespace(snapshot=probe)
+    else:
+        app.state.employee_scheduler = {"enabled": True}
+        monkeypatch.setattr(
+            "app.application.employee_runtime.scheduler.get_employee_scheduler_status", probe
+        )
+
+    with TestClient(app) as client:
+        response = client.get("/api/health?lite=true")
+        assert response.status_code == 200
+        assert "PRIVATE" not in response.text
+        assert response.json()["status"] == "unhealthy"
+        blockers = response.json()["runtime"]["blockers"]
+        assert [item["component"] for item in blockers] == [component]
+        snapshot = {"running": True}
+        recovered = client.get("/api/health?lite=true").json()["runtime"]
+        assert recovered["components"][component]["ok"] is True
+        assert recovered["blockers"] == []

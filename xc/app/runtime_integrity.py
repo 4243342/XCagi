@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import FastAPI
+
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _ISSUE_LOCK = threading.Lock()
 _PROCESS_ISSUES: dict[str, dict[str, Any]] = {}
@@ -70,6 +73,17 @@ def _active_process_issues() -> dict[str, dict[str, Any]]:
         }
 
 
+def _worker_health(probe: Callable[[], object], name: str) -> dict[str, Any]:
+    """Keep the rest of the health snapshot available during a worker outage."""
+    try:
+        snapshot = probe()
+    except RECOVERABLE_ERRORS:
+        snapshot = None
+    running = snapshot.get("running") if isinstance(snapshot, dict) else None
+    detail = f"{name} stopped" if running is False else f"{name} status unavailable"
+    return {"ok": running is True, "required": True, "detail": "" if running is True else detail}
+
+
 def runtime_integrity_snapshot(app: FastAPI | None = None) -> dict[str, Any]:
     components: dict[str, dict[str, Any]] = {}
     if app is not None:
@@ -84,20 +98,16 @@ def runtime_integrity_snapshot(app: FastAPI | None = None) -> dict[str, Any]:
             }
         dispatcher = getattr(app.state, "agent_task_dispatcher", None)
         if dispatcher is not None:
-            running = bool(dispatcher.snapshot().get("running"))
-            components["agent_task_dispatcher"] = {
-                "ok": running, "required": True,
-                "detail": "" if running else "agent dispatcher stopped",
-            }
+            components["agent_task_dispatcher"] = _worker_health(
+                dispatcher.snapshot, "agent dispatcher"
+            )
         scheduler = getattr(app.state, "employee_scheduler", None)
         if isinstance(scheduler, dict) and scheduler.get("enabled") and not scheduler.get("skipped"):
             from app.application.employee_runtime.scheduler import get_employee_scheduler_status
 
-            running = bool(get_employee_scheduler_status().get("running"))
-            components["employee_scheduler"] = {
-                "ok": running, "required": True,
-                "detail": "" if running else "employee scheduler stopped",
-            }
+            components["employee_scheduler"] = _worker_health(
+                get_employee_scheduler_status, "employee scheduler"
+            )
     components.update(_active_process_issues())
 
     failures = [
