@@ -650,3 +650,45 @@ def test_cancel_needs_the_orders_tenant_and_preserves_the_order_on_denial(db_ses
         assert db_session.get(SalesOrder, order_id).state == "quote"
         assert _sale_entries(db_session, order_id) == []
         assert SalesLifecycleService(db_session).cancel(order_id).state == "cancel"
+
+
+@pytest.mark.parametrize("identity", ["other", "bool", "float", "str", "same", "default"])
+@pytest.mark.parametrize("replay", [False, True])
+def test_invoice_binds_customer_identity(db_session, invoice_tenant, identity, replay):
+    svc.seed_default_chart_of_accounts()
+    order = _make_order(db_session)
+    order_id, customer_id = order.id, order.customer_id
+    other = Customer(customer_name="客户B")
+    db_session.add(other)
+    db_session.commit()
+    partner_id = {
+        "other": other.id,
+        "bool": True,
+        "float": float(customer_id),
+        "str": str(customer_id),
+        "same": customer_id,
+        "default": None,
+    }[identity]
+    if replay:
+        assert invoicing_service.invoice(order_id, db=db_session)["success"]
+        db_session.commit()
+
+    before = [row.id for row in _sale_entries(db_session, order_id)]
+    result = invoicing_service.invoice(order_id, partner_id=partner_id, db=db_session)
+    db_session.commit()
+    db_session.expire_all()
+    entries = _sale_entries(db_session, order_id)
+    reloaded = db_session.get(SalesOrder, order_id)
+    if identity in {"same", "default"}:
+        assert result["success"] is True
+        assert bool(result.get("duplicate")) is replay
+        assert len(entries) == 1
+        assert reloaded.invoice_status == "invoiced"
+    else:
+        assert result["success"] is False
+        assert result["error_code"] == "invoice_reconciliation_required"
+        assert [row.id for row in entries] == before
+        assert reloaded.invoice_status == ("invoiced" if replay else "not_invoiced")
+    for entry in entries:
+        receivable = next(line for line in entry.lines if line.account_code == "1122")
+        assert receivable.partner_id == customer_id
