@@ -579,6 +579,97 @@ describe('小 C 多步操作', () => {
     mocks.agentButlerChat.mockReset().mockResolvedValue({ tool_calls: [tool('navigate', { name: 'orders' }), tool('read')] })
   })
 
+  it.each([
+    [{ execution_state: 'waiting_approval', pending_approval: true, approval_request_id: 'approval-7' }, '待审批', 'approval-7'],
+    [{ pending_approval: true, approval_request_id: 'approval-8' }, '待审批', 'approval-8'],
+    [{ execution_state: 'running' }, '执行中', 'task-8'],
+    [{ execution_state: 'queued' }, '已排队', 'task-8'],
+    [{ execution_state: 'waiting_user', requires_confirmation: true }, '等待确认', 'task-8'],
+    [{ execution_state: 'unknown', requires_reconciliation: true }, '结果待核对', 'task-8'],
+    [{ execution_state: 'failed' }, '执行失败', 'task-8'],
+  ] as const)('仅宿主回执展示真实状态 %o', async (state, label, identity) => {
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
+      text: '全部工作已完成',
+      capability_receipts: [{
+        name: 'execute_capability',
+        result: { success: false, task_id: 'task-8', request_id: 'admin-butler:' + request_id + ':0', ...state },
+      }],
+      conversation_id: 17,
+    }))
+    const engine = useAgentEngine()
+    await engine.handleInput('办理原任务')
+    const pending = !['执行失败', '结果待核对'].includes(label)
+    expect(useAgentStore().mode).toBe(pending ? 'idle' : 'error')
+    expect(useAgentStore().messages.at(-1)?.isError).toBe(!pending)
+    expect(latestReply()).toContain(label)
+    expect(latestReply()).toContain(identity)
+    expect(latestReply()).toContain('admin-butler:' + mocks.agentButlerChat.mock.calls[0][0].request_id + ':0')
+    expect(latestReply()).not.toContain('全部工作已完成')
+    expect(latestReply()).toContain('勿重复提交')
+    expect(useAgentStore().isLoading).toBe(false)
+    expect(mocks.agentButlerChat).toHaveBeenCalledOnce()
+    mocks.agentButlerChat.mockResolvedValueOnce({ text: '已收到核对请求' })
+    await engine.handleInput('核对原任务')
+    expect(mocks.agentButlerChat.mock.calls[1][0].conversation_id).toBe(17)
+    expect(latestReply()).toBe('已收到核对请求')
+  })
+
+  it('仅宿主回执有已确认结果时不因正文为空提示重试', async () => {
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
+      capability_receipts: [{ name: 'execute_capability', result: {
+        success: true, execution_state: 'completed', request_id: 'admin-butler:' + request_id + ':0', task_id: 'done-9',
+      } }],
+    }))
+    await useAgentEngine().handleInput('执行任务')
+    expect(latestReply()).toContain('done-9')
+    expect(latestReply()).not.toContain('重试')
+    expect(useAgentStore().mode).toBe('idle')
+  })
+
+  it('仅宿主回执拒绝错轮任务和审批编号', async () => {
+    mocks.agentButlerChat.mockResolvedValueOnce({
+      text: '旧任务 old-task',
+      capability_receipts: [{ name: 'execute_capability', result: {
+        success: false, pending_approval: true, request_id: 'admin-butler:old:0', task_id: 'old-task', approval_request_id: 'old-approval',
+      } }],
+    })
+    await useAgentEngine().handleInput('执行新任务')
+    expect(latestReply()).not.toContain('old')
+    expect(latestReply()).toContain('勿重复提交')
+    expect(useAgentStore().mode).toBe('error')
+  })
+
+  it('保留已完成步骤与后续审批回执，不把未执行的页面步骤误报为成功', async () => {
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
+      text: '已全部完成',
+      capability_receipts: [
+        { name: 'execute_capability', result: {
+          request_id: 'admin-butler:' + request_id + ':0', task_id: 'completed-task', execution_state: 'completed', success: true,
+        } },
+        { name: 'execute_capability', result: {
+          request_id: 'admin-butler:' + request_id + ':2', task_id: 'approval-task', execution_state: 'waiting_approval', success: false,
+        } },
+      ],
+      tool_calls: [tool('click')],
+    }))
+    await useAgentEngine().handleInput('分步办理')
+    expect(latestReply()).toContain('completed-task')
+    expect(latestReply()).toContain('approval-task')
+    expect(latestReply()).toContain('待审批')
+    expect(latestReply()).toContain('后续页面操作未执行')
+    expect(mocks.executor.click).not.toHaveBeenCalled()
+    expect(useAgentStore().mode).toBe('idle')
+  })
+
+  it('只读查询保留原答复，不要求执行编号', async () => {
+    mocks.agentButlerChat.mockResolvedValueOnce({
+      text: '当前有三个任务',
+      capability_receipts: [{ name: 'read_enterprise_state', result: { success: true } }],
+    })
+    await useAgentEngine().handleInput('查询任务')
+    expect(latestReply()).toBe('当前有三个任务')
+  })
+
   function hostReply(calls: LLMToolCall[], patch: Record<string, unknown> = {}) {
     mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
       text: '模型预测全部成功',

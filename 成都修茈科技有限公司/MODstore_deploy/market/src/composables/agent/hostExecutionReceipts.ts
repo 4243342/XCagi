@@ -2,8 +2,33 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+function identifier(value: unknown) {
+  return typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value) ? value : ''
+}
+
+function incompleteStatus(result: Record<string, unknown>) {
+  const state = result.execution_state
+  const unknown = { label: '结果待核对', pending: false }
+  if (result.requires_reconciliation || result.reconciliation_required || state === 'unknown') return unknown
+  if (state === 'waiting_approval' || (result.pending_approval === true && (!state || state === 'waiting_user'))) {
+    const approval = identifier(result.approval_request_id)
+    return { label: approval ? '待审批，审批编号 ' + approval : '待审批', pending: true }
+  }
+  if (result.pending_approval) return unknown
+  if (state === 'waiting_user' || state === 'waiting_input' || result.requires_confirmation === true) {
+    return { label: '等待确认', pending: true }
+  }
+  if (state === 'queued') return { label: '已排队', pending: true }
+  if (state === 'running' || state === 'processing') return { label: '执行中', pending: true }
+  if (state === 'failed') return { label: '执行失败', pending: false }
+  if (state === 'cancelled') return { label: '已取消', pending: false }
+  if (state === 'rejected') return { label: '已拒绝', pending: false }
+  if (state === 'not_started') return { label: '尚未开始', pending: false }
+  return unknown
+}
+
 // The host numbers calls before separating page actions and read-only queries.
-// Only show identifiers from confirmed executions, never the model's draft.
+// Only show identifiers from matching receipts, never the model's draft.
 export function hostExecutionReceipts(raw: unknown, requestId: string) {
   const lines: string[] = []
   if (raw === undefined) return { lines, blocked: false }
@@ -15,16 +40,23 @@ export function hostExecutionReceipts(raw: unknown, requestId: string) {
     if (entry.name === 'discover_capabilities' || entry.name === 'read_enterprise_state') continue
     if (entry.name !== 'execute_capability') return { lines, blocked: true }
     const result = entry.result
-    if (!record(result) || result.success !== true || result.execution_state !== 'completed'
-      || result.pending_approval || result.requires_reconciliation || result.reconciliation_required) {
-      return { lines, blocked: true }
-    }
+    if (!record(result)) return { lines, blocked: true }
     const id = result.request_id
     if (typeof id !== 'string' || !id.startsWith(prefix) || !/^(0|[1-9]\d*)$/.test(id.slice(prefix.length)) || seen.has(id)) {
       return { lines, blocked: true }
     }
     seen.add(id)
-    const task = typeof result.task_id === 'string' && /^[\w:.-]{1,160}$/.test(result.task_id) ? '，任务 ' + result.task_id : ''
+    const taskId = identifier(result.task_id)
+    const task = taskId ? '，任务 ' + taskId : ''
+    if (result.success !== true || result.execution_state !== 'completed' || result.pending_approval
+      || result.requires_confirmation || result.requires_reconciliation || result.reconciliation_required) {
+      if (result.success === false && result.execution_state !== 'completed') {
+        const status = incompleteStatus(result)
+        lines.push(status.label + '，请求 ' + id + task)
+        return { lines, blocked: true, status }
+      }
+      return { lines, blocked: true }
+    }
     lines.push('宿主已确认执行请求 ' + id + task)
   }
   return { lines, blocked: false }

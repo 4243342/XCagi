@@ -215,22 +215,27 @@ export function useAgentEngine() {
 
     const tools = Array.isArray(response.tool_calls) ? response.tool_calls : []
     const replyText = typeof response.text === 'string' ? response.text.trim() : ''
-    if (!tools.length && !replyText) throw new Error('未收到有效回复，请重试本轮对话。')
+    const { lines, blocked, status } = hostExecutionReceipts(response.capability_receipts, opts.requestId)
+    if (blocked) {
+      const notice = tools.length ? '后续页面操作未执行。' : ''
+      const warning = status ? '' : '宿主执行回执未确认。'
+      if (status && response.conversation_id) agentStore.currentConversationId = response.conversation_id
+      turn.updateReply({
+        content: [...lines, warning + notice + `请核对原请求 ${opts.requestId}，勿重复提交。`].join('\n'),
+        isLoading: false,
+        isError: !status?.pending,
+      })
+      agentStore.setMode(status?.pending ? 'idle' : 'error')
+      return
+    }
+    if (!tools.length && !replyText && !lines.length) throw new Error('未收到有效回复，请重试本轮对话。')
     if (response.conversation_id) agentStore.currentConversationId = response.conversation_id
 
-    // 处理 tool_calls
     if (tools.length) {
-      const { lines, blocked } = hostExecutionReceipts(response.capability_receipts, opts.requestId)
-      if (blocked) {
-        const notice = `宿主执行回执未确认，页面操作未执行。请核对原请求 ${opts.requestId}，勿重复提交。`
-        turn.updateReply({ content: [...lines, notice].join('\n'), isLoading: false, isError: true })
-        agentStore.setMode('error')
-        return
-      }
       if (lines.length) turn.updateReply({ confirmedHostReceipt: lines.join('\n') })
       await handleToolCalls(tools, turn, lines)
     } else {
-      turn.updateReply({ content: replyText, isLoading: false })
+      turn.updateReply({ content: replyText || lines.join('\n'), isLoading: false })
     }
   }
 
