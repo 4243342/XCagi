@@ -353,7 +353,15 @@ describe('shipped chat Mod task navigation', () => {
   it('retains the fresh-grant refusal at the real task bridge', async () => {
     const { bridge } = await mountView()
     api.getRun.mockResolvedValue({ success: true, data: summary('waiting_user', 'pending').active_run, approval: {} })
+    // A local task snapshot is not authorization to operate before a server read.
+    expect(bridge.taskSyncState.value.stale).toBe(true)
     await bridge.approveTask(taskList.value[0].id)
+    expect(api.getRun).not.toHaveBeenCalled()
+    expect(api.continueRun).not.toHaveBeenCalled()
+    await bridge.refreshTasks()
+    expect(bridge.taskSyncState.value.stale).toBe(false)
+    await bridge.approveTask(taskList.value[0].id)
+    expect(api.getRun).toHaveBeenCalledExactlyOnceWith('run-current-attempt')
     expect(bridge.taskControlStates.value[taskList.value[0].id]).toMatchObject({ needsVerification: true, error: expect.stringContaining('审批未确认成功') })
     expect(api.continueRun).not.toHaveBeenCalled()
   })
