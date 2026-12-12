@@ -206,7 +206,9 @@ def test_deep_snapshot_json_preserves_originals(tmp_path, monkeypatch, shape):
     nested = "[" * depth + "0" + "]" * depth
     if shape == "object":
         nested = '{"a":' * depth + "0" + "}" * depth
-    config = '{"' + root.name + '":{"max_count":' + nested + "}}"
+    # Windows limits an individual environment variable to about 32 KiB.
+    config_value = nested if shape == "array" else '{"a":' * 5000 + "0" + "}" * 5000
+    config = '{"' + root.name + '":{"max_count":' + config_value + "}}"
     monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", config)
     with pytest.raises(preview.SnapshotBudgetBlocked) as exc:
         preview.prepare_snapshot(target.name, b"original", target=target, context=ctx)
