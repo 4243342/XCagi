@@ -113,3 +113,83 @@ it.each(['桶', '千克'])('keeps coating receipt units independent of the new d
     }
   } finally { wrapper.unmount() }
 })
+
+const packaging = 'accessories-packaging-industry'
+const packPage = {workflow: {title: '包材验收', units: ['件', '箱']}, records: [], next_after: null}
+
+it.each(['件', '箱'])('keeps fractional %s input visible after a rejected receipt', async unit => {
+  const row = {code: 'P1', unit, expected: '2', outstanding: '2', revision: 1, status: 'open'}
+  vi.mocked(apiFetch).mockReset()
+    .mockResolvedValueOnce(Response.json({...packPage, records: [row]}))
+    .mockResolvedValueOnce(Response.json({...row, receipts: []}))
+    .mockResolvedValueOnce(Response.json({detail: '验收量和差异量须分别为整数' + unit}, {status: 422}))
+  const w = mount(IndustryHandover, {props: {modId: packaging}})
+  try {
+    await flushPromises()
+    await w.get('li button').trigger('click')
+    await flushPromises()
+    await w.get('form select').setValue(unit)
+    expect(w.get('form input[inputmode]').attributes('inputmode')).toBe('numeric')
+    const form = w.get('article form')
+    const quantities = form.findAll('input[inputmode]')
+    expect(quantities.map(q => q.attributes('inputmode'))).toEqual(['numeric', 'numeric'])
+    for (const input of quantities) await input.setValue('0.5')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(w.get('[role=alert]').text()).toContain('整数' + unit)
+    expect(quantities.map(q => (q.element as HTMLInputElement).value)).toEqual(['0.5', '0.5'])
+  } finally { w.unmount() }
+})
+
+it('allows a read-only retry after a stalled initial response body', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiFetch).mockReset().mockResolvedValueOnce({ok: true, json: () => new Promise(() => {})} as Response)
+    .mockResolvedValueOnce(Response.json(packPage))
+  const w = mount(IndustryHandover, {props: {modId: packaging}})
+  try {
+    await vi.advanceTimersByTimeAsync(30001)
+    expect(w.get('[role=alert]').text()).toContain('超时')
+    await w.get('button').trigger('click')
+    await flushPromises()
+    expect(w.get('h1').text()).toBe('包材验收')
+  } finally { w.unmount(); vi.useRealTimers(); vi.mocked(apiFetch).mockReset() }
+})
+
+it('times out once, retains the original code and ignores a late write reply', async () => {
+  vi.useFakeTimers()
+  let finish!: (r: Response) => void
+  const fetch = vi.mocked(apiFetch).mockReset().mockResolvedValueOnce(Response.json(packPage))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const w = mount(IndustryHandover, {props: {modId: packaging}})
+  try {
+    await flushPromises()
+    const form = w.get('form')
+    await form.get('input').setValue('ORIGINAL')
+    await form.trigger('submit')
+    await form.trigger('submit')
+    await vi.advanceTimersByTimeAsync(30001)
+    expect(w.get('[role=alert]').text()).toContain('原单号')
+    expect(form.get('button').attributes('disabled')).toBeUndefined()
+    finish(Response.json({code: 'ORIGINAL'}))
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect((form.get('input').element as HTMLInputElement).value).toBe('ORIGINAL')
+  } finally { w.unmount(); vi.useRealTimers(); fetch.mockReset() }
+})
+
+it('releases the busy state on module change and ignores the previous list', async () => {
+  let finish!: (r: Response) => void
+  const fetch = vi.mocked(apiFetch).mockReset()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(Response.json(packPage))
+  const w = mount(IndustryHandover, {props: {modId: 'coating-industry'}})
+  try {
+    await w.setProps({modId: packaging})
+    await flushPromises()
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    finish(Response.json({...packPage, workflow: {title: '涂料', units: ['桶']}}))
+    await flushPromises()
+    expect(w.get('h1').text()).toBe('包材验收')
+    expect(w.get('button').attributes('disabled')).toBeUndefined()
+  } finally { w.unmount(); fetch.mockReset() }
+})
