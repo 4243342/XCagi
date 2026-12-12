@@ -626,12 +626,16 @@ def runtime_model_observation(run: AgentRun) -> dict[str, Any]:
     # Native lifecycle has already fenced duplicate/late items. Project both
     # phases: a statusless compaction that started without its completion remains
     # unconfirmed even when the containing turn failed or was interrupted.
+    def has_native_identity(data: dict[str, Any], *keys: str) -> bool:
+        return all(isinstance(data.get(key), str) and data[key].strip() for key in keys)
+
     compact = [
         row
         for row in run.events
         if row.event_type in {"runtime.xiaox.item.started", "runtime.xiaox.item.completed"}
         and row.data.get("protocol") == "xiaox.lifecycle.v1"
         and row.data.get("item_type") == "contextCompaction"
+        and has_native_identity(row.data, "thread_id", "turn_id", "item_id")
     ]
     seen = {
         (row.data.get("thread_id"), row.data.get("turn_id"), row.data.get("item_id"))
@@ -648,10 +652,7 @@ def runtime_model_observation(run: AgentRun) -> dict[str, Any]:
         for row in run.events
         if row.event_type == "runtime.xiaox.recovery_compaction.completed"
         and row.data.get("protocol") == "xiaox.lifecycle.v1"
-        and all(
-            isinstance(row.data.get(key), str) and row.data[key].strip()
-            for key in ("thread_id", "turn_id", "item_id")
-        )
+        and has_native_identity(row.data, "thread_id", "turn_id", "item_id")
     )
     incomplete = seen - completed
     interrupted_turns = {
@@ -660,6 +661,7 @@ def runtime_model_observation(run: AgentRun) -> dict[str, Any]:
         if row.event_type == "runtime.xiaox.turn.completed"
         and row.data.get("protocol") == "xiaox.lifecycle.v1"
         and row.data.get("status") == "interrupted"
+        and has_native_identity(row.data, "thread_id", "turn_id")
     }
     return {
         "provider": provider,
