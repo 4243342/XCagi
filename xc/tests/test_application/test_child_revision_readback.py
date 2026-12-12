@@ -6,6 +6,7 @@ import pytest
 
 from app.application.agent_orchestrator.run_audit_scope import child_result_state
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.application.agent_orchestrator.task_models import task_from_run
 from app.application.employee_runtime.scheduler_canonical import receipt
 from app.fastapi_routes.domains.agent.route_support import public_run_dict
 
@@ -83,3 +84,25 @@ def test_broken_business_receipts_do_not_look_complete(rows):
     assert replay["execution_state"] == "unknown"
     assert replay["success"] is False
     assert replay["state_dimensions"]["delivery_status"] == "withheld"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"plan_revision": "broken"},
+        {"xiaox_runtime": "broken"},
+        {"xiaox_runtime": {"calls": ["broken"]}},
+        {"xiaox_runtime": {"calls": {"one": "broken"}}},
+        {"xiaox_runtime": {"calls": {"one": {"receipt": "broken"}}}},
+    ],
+)
+def test_native_detail_can_be_read_directly_when_history_is_damaged(damage):
+    run = _run("stale")
+    run.metadata.update({"runtime_type": "xiaox", "xiaox_runtime": {}, **damage})
+    view = public_run_dict(run, read_run=lambda _: pytest.fail("unexpected read"))
+    assert view["outcome_uncertain"] is True
+    assert view["delivery_status"] == "withheld"
+    assert view["final_output"] == {}
+    assert view["call_receipts"] == []
+    assert task_from_run(run).metadata["reconciliation_required"] is True
+    assert run.final_output == {"message": "stale"}

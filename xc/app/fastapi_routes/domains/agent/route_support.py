@@ -253,6 +253,7 @@ def public_run_dict(
     read_run: Callable[[str], Any] | None = None,
     principal: AgentPrincipal | None = None,
 ) -> dict[str, Any]:
+    from app.application.agent_orchestrator.run_model_support import read_result_history
     from app.application.agent_orchestrator.run_state_dimensions import run_requires_input
     from app.application.agent_orchestrator.task_models import (
         attention_for_status,
@@ -262,7 +263,10 @@ def public_run_dict(
 
     # to_dict shares metadata with the stored run: redact only the recursive copy.
     data = cast("dict[str, Any]", redact_internal_errors(run.to_dict()))
-    if run.status == "completed" and run.metadata.get("cross_module_dispatch") == "approved":
+    readable = read_result_history(run) is not None
+    if not readable:
+        data.update(final_output={}, artifacts=[], requires_reconciliation=True, retryable=False)
+    elif run.status == "completed" and run.metadata.get("cross_module_dispatch") == "approved":
         from app.application.agent_orchestrator.cross_module_execution import settled_import_status
 
         phase = settled_import_status(run)
@@ -274,13 +278,13 @@ def public_run_dict(
         input_required=run_requires_input(run),
     )
     data["outcome_uncertain"] = run_outcome_uncertain(run)
-    data["call_receipts"] = project_call_receipts(run)
+    data["call_receipts"] = project_call_receipts(run) if readable else []
     metadata = data.get("metadata") or {}
     native_runtime = (
         metadata.get("runtime_type") == "xiaox"
         or (metadata.get("runtime_context") or {}).get("source") == "xiaox_runtime"
     )
-    if native_runtime:
+    if native_runtime and readable:
         from app.infrastructure.xiaox.receipts import intermediate_artifacts, published_drafts
         # The original download endpoint rechecks authorization and file bytes.
         data["intermediate_artifacts"] = intermediate_artifacts(
@@ -304,11 +308,11 @@ def public_run_dict(
         from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
         from app.application.agent_runtime.gateway import public_runtime_result
 
-        if (run.metadata.get("xiaox_runtime") or {}).get("model_requests"):
+        if readable and (run.metadata.get("xiaox_runtime") or {}).get("model_requests"):
             data["context_capacity"] = runtime_model_observation(run)["context_capacity"]
         # Apply the public boundary after all fresh child and artifact readbacks.
         data = public_runtime_result(data)
-        if principal is not None and run.status == "waiting_user":
+        if readable and principal is not None and run.status == "waiting_user":
             from app.infrastructure.xiaox.office_drafts import pending_approval_preview
 
             review = pending_approval_preview(
