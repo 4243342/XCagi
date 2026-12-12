@@ -167,11 +167,12 @@ describe('super employee dispatch and conversation transitions', () => {
     p.activeSystemEntry.value = duty; s.dutyEmployeeBusy.value = true
     expect(s.systemEntryRuntimeStatus(duty)).toBe('执行中')
     expect(s.systemEntryRuntimeStatus({ ...duty, id: 'other' })).toBe('可对话')
+    p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
     s.codexBusy.value = true; expect(s.systemEntryRuntimeStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe('提交中')
     s.codexBusy.value = false; s.codexStreamActive.value = true
     expect(s.systemEntryRuntimeStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe('回复中')
     s.codexStreamActive.value = false; expect(s.systemEntryRuntimeStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe('可派工')
-    for (const [status, label] of [['', '等待派工'], ['queued', '已入队'], ['dispatch_failed', '待重试'], ['dispatch_error', '待重试'], ['completed', 'completed']]) {
+    for (const [status, label] of [['', '等待派工'], ['queued', '已入队'], ['dispatch_failed', '未成功'], ['dispatch_error', '未成功'], ['completed', '已完成']]) {
       s.codexDispatch.value = { status } as never; expect(s.systemEntryLastStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe(label)
     }
     s.appendDutyEmployeeMessage(duty.id, { id: '1', role: 'user', body: 'question', created_at: '' })
@@ -504,6 +505,27 @@ it('shows ready duty receipts during a slow read and leaves pending keys recover
 })
 
 describe('original super employee receipt', () => {
+  it('keeps another tool idle and follows the parent status despite a device reply', async () => {
+    const { s } = setup()
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+    m.codexSend.mockImplementationOnce(async (_text, { request_id }) => ({
+      dispatch: { request_id, status: 'queued' }, messages: [],
+    }))
+    s.codexDraft.value = 'work'
+    await s.onCodexSend()
+    expect(s.systemEntryRuntimeStatus(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)).toBe('可派工')
+    expect(s.systemEntryLastStatus(entries.CURSOR_SUPER_EMPLOYEE_ENTRY)).toBe('等待派工')
+    const dispatch_request_id = m.codexSend.mock.calls[0][1].request_id
+    const parent = { dispatch_request_id, id: 'p', role: 'system', kind: 'dispatcher', body: '', status: 'accepted' }
+    const device = { dispatch_request_id, id: 'd', role: 'assistant', kind: 'task_result', subtask_id: 'one', body: 'partial' }
+    m.codexFetch.mockResolvedValueOnce([{ ...parent, task_status: 'running' }, device])
+    await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+    expect(s.codexLastStatus.value).toBe('执行中')
+    m.codexFetch.mockResolvedValueOnce([{ ...parent, task_status: 'cancelled' }, device])
+    await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+    expect(s.codexLastStatus.value).toBe('已取消')
+    expect(m.codexSend).toHaveBeenCalledOnce()
+  })
   it.each(['queued', 'waiting_approval', 'empty', 'conflict', 'disconnect'])('keeps the original conversation for %s', async mode => {
     const { s } = setup()
     const earlier = { id: 'before', role: 'user', body: 'earlier' }
@@ -537,6 +559,7 @@ describe('original super employee receipt', () => {
       m.codexFetch.mockResolvedValueOnce([done])
       await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
       expect(s.codexMessages.value).toEqual([done])
+      expect(s.codexLastStatus.value).toBe('已回复')
     }
     expect(m.codexSend).toHaveBeenCalledOnce()
   })

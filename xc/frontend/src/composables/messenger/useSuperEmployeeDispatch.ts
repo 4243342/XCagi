@@ -15,7 +15,7 @@
 import { createTraceId } from '@/utils/networkStability'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
-import { watch, computed, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
+import { watch, computed, shallowReactive, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
 import api from '@/api'
 import { showAppToast } from '@/composables/useAppToast'
 import { productErrorMessage } from '@/utils/productErrorMessage'
@@ -36,6 +36,8 @@ import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import {
   CODEX_STREAM_PLACEHOLDER_ID,
   curatedDutyEmployees,
+  dispatchNeedsConfirmation,
+  dispatchProgressState,
   dutyEmployeeReplyFromExecution,
   fallbackDutyEmployees,
   isAiGroupChatEntry,
@@ -206,7 +208,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
 
   let historyRead: AbortController | undefined
   let conversationVersion = 0
-  const submitting = new Map<ActiveSuperTool, AbortController>()
+  const submitting = shallowReactive(new Map<ActiveSuperTool, AbortController>())
 
   function stopCodexPolling() {
     historyRead?.abort()
@@ -242,12 +244,22 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   const codexContextSource = computed(() => (codexApiScope.value === 'mobile' ? 'mobile_im' : 'admin_im'))
 
   const codexLastStatus = computed(() => {
-    const status = String(codexDispatch.value?.status || '').trim()
+    if (progressUnconfirmed.value) return '待核对'
+    const request = codexStreamRequestId.value || codexDispatch.value?.request_id
+    const parent = request && latestCodexDispatcherMessage(codexMessages.value, request)
+    const result = request && latestCodexResultMessage(codexMessages.value, request)
+    const status = (parent && dispatchProgressState(parent)) ||
+      (result && dispatchProgressState(result)) || String(codexDispatch.value?.status || '').trim()
+    if (dispatchNeedsConfirmation(status)) return '待核对'
+    if (status === 'cancelled') return '已取消'
+    if (['failed', 'merge_conflict', 'dispatch_failed', 'dispatch_error'].includes(status)) return '未成功'
+    if (result && !result.subtask_id && !parent) return '已回复'
+    if (status === 'completed' || status === 'merged') return '已完成'
+    if (status === 'running') return '执行中'
     if (!status) return '等待派工'
     if (status === 'waiting_approval') return '等待审批'
     if (status === 'accepted') return '已分发'
     if (status === 'queued') return '已入队'
-    if (status === 'dispatch_failed' || status === 'dispatch_error') return '待重试'
     return status
   })
 
@@ -287,6 +299,10 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
 
   function systemEntryRuntimeStatus(entry: SystemEmployeeEntry): string {
     if (isSuperEmployeeEntry(entry)) {
+      if (entry.id !== activeSystemEntry.value?.id) {
+        const tool = activeSuperTool(entry)
+        return tool && submitting.has(tool) ? '提交中' : '可派工'
+      }
       return codexBusy.value ? '提交中' : codexStreamActive.value ? '回复中' : '可派工'
     }
     if (isDutyEmployeeEntry(entry) && entry.status === 'planned') return '未安装'
@@ -294,7 +310,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   }
 
   function systemEntryLastStatus(entry: SystemEmployeeEntry): string {
-    if (isSuperEmployeeEntry(entry)) return codexLastStatus.value
+    if (isSuperEmployeeEntry(entry)) return entry.id === activeSystemEntry.value?.id ? codexLastStatus.value : '等待派工'
     const last = (dutyEmployeeMessages.value[entry.id] || []).slice(-1)[0]
     if (!last) return '等待任务'
     return last.role === 'assistant' ? last.status || '已回复' : '已发送'
