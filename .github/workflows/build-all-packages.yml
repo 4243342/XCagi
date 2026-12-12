@@ -383,7 +383,7 @@ jobs:
         run: |
           set -euo pipefail
           flutter pub get
-          flutter build ios --release --no-codesign \
+          bash ../scripts/ci/build_ios_unsigned.sh \
             --build-name "$IOS_MARKETING_VERSION" --build-number "$IOS_BUILD_NUMBER"
       - name: Build offline IPA
         if: inputs.ios_signing_mode == 'offline'
