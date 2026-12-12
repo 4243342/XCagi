@@ -16,6 +16,7 @@ from app.application.ai_chat.queued_chat_delivery import (
     prepare_chat_delivery,
     reconcile_queued_chat_reply,
     record_persisted_chat_delivery,
+    valid_chat_queue_metadata,
 )
 from app.infrastructure.modstore_transport import safe_route_metadata
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -143,7 +144,8 @@ def _stopped_workbook_files(
     worker = requests.get(canonical_digest({"turn_id": worker_turn, "owner": run.user_id})) or {}
     generation = pending.get("generation")
     if (
-        type(generation) is not int
+        not isinstance(worker, dict)
+        or type(generation) is not int
         or pending.get("state") != "queued"
         or pending.get("request_key") != request_key
         or pending.get("worker_turn_id") != worker_turn
@@ -258,7 +260,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         if not all(isinstance(value, dict) for value in (binding, summary, ui)):
             continue
         # A persisted or client-supplied projection is never historical evidence.
-        projected_fields = {"fileSources", "intermediateArtifacts", "draftArtifacts"}.intersection(ui)
+        projected_fields = {"fileSources", "intermediateArtifacts", "draftArtifacts"}.intersection(
+            ui
+        )
         if projected_fields:
             for field in projected_fields:
                 del ui[field]
@@ -282,6 +286,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             run is None
             or run.user_id != owner
             or run.metadata.get("runtime_type") != "xiaox"
+            or not valid_chat_queue_metadata(run)
             or not scope.matches(run)
         ):
             continue
@@ -305,6 +310,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             ui = {**ui, "thinkingSteps": "\n".join(notes)}
             row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
         key = canonical_digest({"turn_id": turn_id, "owner": owner})
+        request = (run.metadata.get("runtime_requests") or {}).get(key, {})
+        if not isinstance(request, dict):
+            continue
         if queued_chat_binding(metadata) == (
             turn_id,
             run_id,
@@ -318,7 +326,6 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         # Only the original queued request may replay current child artifacts.
         # A later turn can reuse the run; never attach its files to an old reply.
         pending = run.metadata.get("_xiaox_queued_request") or {}
-        request = (run.metadata.get("runtime_requests") or {}).get(key) or {}
         if (
             summary.get("status") == "queued"
             and queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context))
@@ -331,10 +338,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             if files := intermediate_artifacts(run, repository.get):
                 ui = {**ui, "intermediateArtifacts": files}
                 row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
-        if (
-            (summary.get("status") == "queued" and ui.get("outputArtifacts"))
-            or summary.get("status") not in {"completed", "queued"}
-        ):
+        if (summary.get("status") == "queued" and ui.get("outputArtifacts")) or summary.get(
+            "status"
+        ) not in {"completed", "queued"}:
             continue
         if summary.get("status") == "queued":
             if queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context)) and (
@@ -362,7 +368,6 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             continue
         if run.status != "completed":
             continue
-        request = (run.metadata.get("runtime_requests") or {}).get(key) or {}
         result = request.get("result")
         if (
             request.get("state") == "returned"

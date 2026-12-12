@@ -368,10 +368,20 @@ def _current_delivery_request_key(run: AgentRun) -> str:
     return key if _delivery_outcome_matches(run, result) else ""
 
 
+def valid_chat_queue_metadata(run: AgentRun) -> bool:
+    """Absent legacy fields are allowed. Never infer worker identity from damaged data."""
+    return all(
+        run.metadata.get(field) is None or isinstance(run.metadata[field], dict)
+        for field in ("runtime_context", "runtime_requests", "_xiaox_queued_request")
+    )
+
+
 def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] | None, bool]:
     """Read the original returned result or its proven same-input repair."""
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
+    if not valid_chat_queue_metadata(run):
+        return None, False
     requests = _mapping(run.metadata.get("runtime_requests"))
     key = canonical_digest({"turn_id": turn_id, "owner": run.user_id})
     receipt = _mapping(requests.get(key))
@@ -718,6 +728,7 @@ def reconcile_queued_chat_reply(
             run is None
             or run.run_id != run_id
             or run.user_id != str(owner)
+            or not valid_chat_queue_metadata(run)
             or run.metadata.get("runtime_type") != "xiaox"
         ):
             return False
@@ -728,7 +739,7 @@ def reconcile_queued_chat_reply(
             return False
         key = canonical_digest({"turn_id": turn_id, "owner": run.user_id})
         receipt = (run.metadata.get("runtime_requests") or {}).get(key) or {}
-        if receipt.get("turn_id") != turn_id:
+        if not isinstance(receipt, dict) or receipt.get("turn_id") != turn_id:
             return False
         if receipt.get("state") == "returned":
             result = receipt.get("result")
@@ -740,9 +751,9 @@ def reconcile_queued_chat_reply(
                 # Recovery itself commits the original returned receipt. Fence
                 # that new snapshot, never the pre-recovery read or a later control.
                 run = repository.get(run_id)
-                if run is None:
+                if run is None or not valid_chat_queue_metadata(run):
                     return False
-                receipt = (run.metadata.get("runtime_requests") or {}).get(key) or {}
+                receipt = _mapping((run.metadata.get("runtime_requests") or {}).get(key))
                 if receipt.get("state") != "returned" or receipt.get("result") != result:
                     return False
         result, repair_retry = queued_delivery_result(run, turn_id)
@@ -870,12 +881,16 @@ def reconcile_pending_chat_replies(
         if run_id in scanned:
             continue
         scanned.add(run_id)
+        if not valid_chat_queue_metadata(run):
+            continue
         context = run.metadata.get("runtime_context") or {}
         if not (context.get("session_id") or context.get("conversation_id")):
             continue
         for key, receipt in (run.metadata.get("runtime_requests") or {}).items():
             if stopped():
                 return delivered
+            if not isinstance(receipt, dict):
+                continue
             turn = receipt.get("turn_id")
             result = receipt.get("result")
             if (

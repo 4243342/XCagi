@@ -258,11 +258,13 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.ai_chat.queued_chat_delivery import valid_chat_queue_metadata
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     run = get_agent_run_repository().get(view["run_id"])
     if (
         run is None
+        or not valid_chat_queue_metadata(run)
         or run.run_id != view["run_id"]
         or run.user_id != str(context["local_user_id"])
         or run.metadata.get("runtime_type") != "xiaox"
