@@ -577,6 +577,30 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(receiptReads()).toHaveLength(0)
   })
 
+  it.each(['stream', 'history'])('keeps an uncertain execution in %s from marking the task ready', async source => {
+    const reply = originalReply()
+    const execution = { committed: false, effect: 'unknown' }
+    if (source === 'stream') {
+      resumed[0].emit({ type: 'done', result: { success: true, execution_state: 'completed',
+        response: '请核对原任务', data: { execution } } })
+      resumed[0].close()
+    } else {
+      readReceipt = async () => ({ success: true, id: 'original', durable: true, revision: 1,
+        turn_receipt: { turn_id: 'original-turn', run_id: 'original-run', status: 'completed', message_id: 8 },
+        messages: [{ id: 8, role: 'assistant', content: '旧结果', metadata: {
+          summary: { turn_id: 'original-turn', success: true }, ui: { execution },
+        } }],
+      })
+      taskStatus = 'completed'
+      await api.refreshTasks()
+    }
+    await flushPromises()
+    await vi.waitFor(() => expect(reply.workflowAction).not.toBe('running'))
+    expect(reply.workflowAction).toBe('unknown')
+    expect(reply.content).not.toContain('旧结果')
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it.each(['child_approval', 'authorization'])('keeps %s ahead of a runtime completion envelope when observing the original turn', async kind => {
     const reply = originalReply()
     resumed[0].emit({ type: 'done', result: {

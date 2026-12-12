@@ -122,7 +122,13 @@ function savedTurnDetails(row: Record<string, unknown>) {
   const ui = asRecord(row.ui_payload || metadata.ui)
   const turns = [ui.turnId, harness.turn_id, summary.turn_id, row.turn_id].filter(Boolean)
   const runs = [ui.runId, harness.run_id, summary.run_id, row.run_id].filter(Boolean)
-  return { summary, turns, runs, action: ui.workflowAction }
+  return { summary, turns, runs, ui, status: row.status }
+}
+
+function preventsCompletion(value: unknown) {
+  const status = asString(value).trim().toLowerCase()
+  return Boolean(activeChatTurnStatus(status))
+    || ['failed', 'interrupted', 'cancelled', 'rejected', 'unknown', 'outcome_unknown'].includes(status)
 }
 
 function conflictsWithReceipt(
@@ -131,10 +137,9 @@ function conflictsWithReceipt(
   if (!details || details.turns.some(id => id !== turnId)
     || (runId && details.runs.some(id => id !== runId))) return true
   if (!completed) return false
-  const { summary, action } = details
-  return summary.success === false || requiresTurnReconciliation(summary)
-    || [summary.status, action].some(state => ['queued', 'running', 'waiting_approval', 'failed',
-      'interrupted', 'cancelled', 'rejected', 'blocked', 'unknown', 'outcome_unknown'].includes(asString(state).toLowerCase()))
+  const { summary, ui, status } = details
+  return summary.success === false || requiresTurnReconciliation(summary) || requiresTurnReconciliation(ui)
+    || [summary.status, status, ui.workflowAction].some(preventsCompletion)
 }
 
 /** History stores turn identity and the outcome in metadata, sometimes as JSON. */
@@ -159,6 +164,7 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string, e
     const presentation = droppedRoundPresentation({
       reachable: true, serverStatus: uncertain ? 'unknown' : asString(receipt.execution_state || receipt.status), serverText: asString(receipt.message),
     })
+    if (presentation.status === 'completed' && (receipt.success === false || preventsCompletion(receipt.status))) return unknown()
     const savedMessage = typeof receipt.message_id === 'number' && body.durable === true
       ? rows.map(asRecord).find(row => row.id === receipt.message_id && ['assistant', 'ai'].includes(asString(row.role))) : undefined
     if (savedMessage && conflictsWithReceipt(savedTurnDetails(savedMessage), turnId, asString(receipt.run_id), presentation.status === 'completed')) return unknown()

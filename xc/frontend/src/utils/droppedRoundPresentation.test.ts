@@ -25,6 +25,36 @@ describe('droppedRoundPresentation', () => {
     expect(shown.savedMessage).toBeUndefined()
   })
 
+  it.each([
+    { success: false },
+    { status: 'failed', execution_state: 'completed' },
+    { execution: { effect: 'unknown' } },
+    { data: { execution: { outcome: 'unknown' } } },
+    { execution: { requires_reconciliation: true } },
+  ])('不把待核对或自相矛盾的回执作为完成结果 %j', patch => {
+    const result = droppedRoundFromHistory({ turn_receipt: { ...complete, ...patch } }, 'turn', expected)
+    expect(result.status).toBe('unknown')
+    expect(result.text).not.toContain('旧结果')
+  })
+
+  it.each([
+    { ui: { execution: { effect: 'unknown' } } },
+    { ui: { execution: { outcome: 'unknown' } } },
+    { ui: { workflowAction: 'waiting_auth' } },
+    { ui: { workflowAction: 'waiting_input' } },
+    { ui: { workflowAction: 'paused' } },
+    { ui: { workflowAction: 'retrying' } },
+  ])('检查持久消息和回执中的待处理状态 %j', metadata => {
+    const row = { id: 7, role: 'assistant', content: '旧结果',
+      metadata: JSON.stringify({ summary: { turn_id: 'turn', run_id: 'run', success: true }, ...metadata }) }
+    for (const turn_receipt of [undefined, { ...complete, message_id: 7 }]) {
+      const result = droppedRoundFromHistory({ durable: true, turn_receipt, messages: [row] }, 'turn', expected)
+      expect(result.status).toBe('unknown')
+      expect(result.savedMessage).toBeUndefined()
+      expect(result.text).not.toContain('旧结果')
+    }
+  })
+
   it('已知运行时仍可读回同会话同轮次同运行的回复', () => {
     expect(droppedRoundFromHistory({ id: 'session', turn_receipt: complete }, 'turn', expected))
       .toMatchObject({ status: 'completed', text: '旧结果' })
