@@ -154,6 +154,9 @@
             @confirm="$emit('approval-confirm', approvalCardId(msg.approvalCard))"
             @cancel="$emit('approval-cancel', approvalCardId(msg.approvalCard))"
           />
+          <div v-else-if="msg.role === 'ai' && msg.approvalCard?.error" role="alert" class="message-save-error">
+            {{ msg.approvalCard.error }}
+          </div>
           <MessageCollapseLink
             v-if="msg.role === 'ai' && idx < latestAiMessageIndex && canCollapseMessageOf(msg)"
             label=""
