@@ -85,18 +85,24 @@
       </ol>
 
       <p v-if="jobError" class="deploy-update-alert" role="alert">{{ jobError }}</p>
+      <div v-if="pausedJob && readFailed" class="deploy-update-check">
+        <label><input v-model="verifiedExternally" type="checkbox" /> 已从发布记录核实原任务已结束或未受理</label>
+      </div>
     </div>
 
     <template #footer>
-      <button type="button" class="btn btn-secondary btn-sm" :disabled="pushing" @click="close">关闭</button>
-      <button type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading || pushing" @click="runCheck()">重新检测</button>
-      <button type="button" class="btn btn-primary btn-sm" :disabled="checkLoading || pushing || !canPush" @click="startPush(false)">
-        {{ pushing ? '推送中…' : '推送到 update 站' }}
-      </button>
-      <button type="button" class="btn btn-primary btn-sm" :disabled="checkLoading || pushing || !canPush" @click="startPush(true)">
-        定制推送
-      </button>
-      <button v-if="pausedJob" type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading" @click="pollJob(pausedJob, observation)">重新读取原任务</button>
+      <div class="deploy-update-actions">
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="pushing" @click="close">关闭</button>
+        <button type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading || pushing" @click="runCheck()">重新检测</button>
+        <button type="button" class="btn btn-primary btn-sm" :disabled="checkLoading || pushing || !canPush" @click="startPush(false)">
+          {{ pushing ? '推送中…' : '推送到 update 站' }}
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" :disabled="checkLoading || pushing || !canPush" @click="startPush(true)">
+          定制推送
+        </button>
+        <button v-if="pausedJob" type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading" @click="recheckJob">重新读取原任务</button>
+        <button v-if="pausedJob && readFailed && verifiedExternally" type="button" class="btn btn-secondary btn-sm" @click="finishReview">结束核对</button>
+      </div>
     </template>
   </Modal>
 </template>
@@ -104,6 +110,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Modal from '@/components/Modal.vue'
+import { usePendingDeployJob } from './usePendingDeployJob'
 import { xcmaxAdminApi, type DeployCheckData, type DeployJobData } from '@/api/xcmaxAdmin'
 import { getAuthSessionEpoch } from '@/utils/authSessionCache'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
@@ -116,8 +123,10 @@ const checkError = ref('')
 const checkData = ref<DeployCheckData | null>(null)
 const customOpen = ref(false)
 const pushing = ref(false)
-const admissionUnknown = ref(false)
-const pausedJob = ref('')
+const pendingJob = usePendingDeployJob()
+const pausedJob = computed(() => pushing.value ? '' : pendingJob.value)
+const readFailed = ref(false)
+const verifiedExternally = ref(false)
 let observationTimer: number | undefined
 const jobSteps = ref<DeployJobData['steps']>([])
 const jobError = ref('')
@@ -163,7 +172,7 @@ const statusBanner = computed(() => {
   return null
 })
 
-const canPush = computed(() => !admissionUnknown.value && !pausedJob.value
+const canPush = computed(() => !pendingJob.value
   && (opts.value.include_backend || opts.value.include_frontend))
 
 function stepIcon(status: string) {
@@ -194,8 +203,8 @@ function stopPoll() {
 
 function endObservation() {
   observation++
-  admissionUnknown.value = false
-  pausedJob.value = ''
+  readFailed.value = false
+  verifiedExternally.value = false
   stopPoll()
   checkRequest?.abort()
   checkRequest = null
@@ -205,6 +214,7 @@ function endObservation() {
 
 watch([getAuthSessionEpoch, productReadAccountEpoch], () => {
   endObservation()
+  pendingJob.value = ''
   checkData.value = null
   checkError.value = ''
   jobSteps.value = []
@@ -245,15 +255,29 @@ async function runCheck(epoch = observation) {
   }
 }
 
+function recheckJob() {
+  if (!pausedJob.value || !props.modelValue || disposed) return
+  endObservation()
+  pollJob(pendingJob.value, observation)
+}
+
+function finishReview() {
+  if (!pausedJob.value || !readFailed.value || !verifiedExternally.value) return
+  endObservation()
+  pendingJob.value = ''
+  jobError.value = ''
+  jobSteps.value = []
+}
+
 function pollJob(jobId: string, epoch: number) {
   if (!isCurrent(epoch)) return
   stopPoll()
-  pausedJob.value = ''
+  pendingJob.value = jobId
   pushing.value = true
   jobError.value = ''
   function pause(reason: string) {
     stopPoll()
-    pausedJob.value = jobId
+    readFailed.value = true
     pushing.value = false
     jobError.value = reason + '。推送任务 ' + jobId + ' 的结果待核对，请勿重复推送。'
   }
@@ -273,6 +297,7 @@ function pollJob(jobId: string, epoch: number) {
         return
       }
       jobSteps.value = job.steps || []
+      if (job.status === 'done' || job.status === 'error') pendingJob.value = ''
       if (job.status === 'done') {
         pushing.value = false
         jobError.value = ''
@@ -298,33 +323,38 @@ async function startPush(openCustom: boolean) {
   endObservation()
   const epoch = observation
   if (openCustom) customOpen.value = true
+  if (!globalThis.crypto?.getRandomValues) {
+    jobError.value = '无法生成推送请求编号，未提交。'
+    return
+  }
   pushing.value = true
   jobError.value = ''
   jobSteps.value = []
-  // 只结束界面等待。原 POST 可能已被受理，仍允许同一窗口接收迟到的任务编号。
+  // The original receipt must remain readable after the window closes.
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+  pendingJob.value = key
   observationTimer = window.setTimeout(() => {
     if (!isCurrent(epoch)) return
-    admissionUnknown.value = true
     pushing.value = false
-    jobError.value = '推送受理结果未知，请核对发布状态，勿重复推送。'
+    jobError.value = `推送受理结果未知，请按原编号 ${key} 核对，勿重复推送。`
   }, 30_000)
   try {
-    const res = (await xcmaxAdminApi.startDeployPush({ ...opts.value })) as {
+    const res = (await xcmaxAdminApi.startDeployPush({ ...opts.value, request_id: key })) as {
       data?: DeployJobData
       success?: boolean
       message?: string
     }
     if (!isCurrent(epoch)) return
     if (res?.success === false || !validJob(res?.data)) throw new Error(res?.message || '未收到任务 ID 或推送回执无效')
-    admissionUnknown.value = false
+    // Older servers assign a short job ID after acceptance.
+    if (res.data.job_id.length === 32 && res.data.job_id !== key) throw new Error('发布请求编号不符')
     jobSteps.value = res.data.steps
     pollJob(res.data.job_id, epoch)
   } catch (e) {
     if (!isCurrent(epoch)) return
     stopPoll()
-    admissionUnknown.value = true
     pushing.value = false
-    jobError.value = (e instanceof Error ? e.message : String(e)) + '。请核对推送受理状态，勿重复推送。'
+    jobError.value = (e instanceof Error ? e.message : String(e)) + `。请按原编号 ${key} 核对推送受理状态，勿重复推送。`
   }
 }
 
@@ -339,7 +369,7 @@ watch(
     if (open) {
       customOpen.value = false
       jobSteps.value = []
-      jobError.value = ''
+      jobError.value = pendingJob.value ? `推送任务 ${pendingJob.value} 待核对，请重新读取原任务。` : ''
       void runCheck()
     } else {
       endObservation()
@@ -529,7 +559,16 @@ watch(
   word-break: break-all;
 }
 
+.deploy-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
 .deploy-update-alert {
+  overflow-wrap: anywhere;
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 8px;
