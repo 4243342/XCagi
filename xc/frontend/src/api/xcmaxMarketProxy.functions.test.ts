@@ -192,6 +192,14 @@ describe('xcmaxMarketProxy functions', () => {
     })
   })
 
+  it('does not replay a registration write when the acknowledgement is lost', async () => {
+    mockApi.post.mockRejectedValueOnce(new Error('offline'))
+    await expect(xcmaxMarketProxy.localSetEmployeeCronRegistration('daily', false)).rejects.toThrow('offline')
+    expect(mockApi.post).toHaveBeenCalledExactlyOnceWith(
+      '/api/xcmax/local/employee-cron/jobs/daily/run', { schedule_enabled: false }, { retry: false },
+    )
+  })
+
   describe('localRunEmployeeCronJob', () => {
     it('calls POST with job id and payload', async () => {
       mockApi.post.mockResolvedValue({ success: true })
