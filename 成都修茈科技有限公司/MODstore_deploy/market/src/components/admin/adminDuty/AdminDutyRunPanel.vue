@@ -30,6 +30,7 @@ const props = defineProps<{
   runError: Deref<AdminDutyState['runError']>
   latestRun: Deref<AdminDutyState['latestRun']>
   employees: Deref<AdminDutyState['employees']>
+  pollRunDetail: Deref<AdminDutyRun['pollRunDetail']>
   startGraphRun: Deref<AdminDutyRun['startGraphRun']>
 }>()
 
@@ -124,9 +125,12 @@ const runAllowHighRisk = computed({
                     {{ runBusy ? '运行中…' : '开始运行' }}
                   </button>
                 </div>
-                <p v-if="runError" class="dg-run-error">{{ runError }}</p>
+                <p v-if="runError" class="dg-run-error" role="alert">{{ runError }}</p>
+                <button v-if="runError && latestRun && !runBusy" type="button" class="dg-btn"
+                  @click="pollRunDetail(latestRun.id)">核对原任务 #{{ latestRun.id }}</button>
                 <div v-if="latestRun" class="dg-run-summary">
                   <span class="dg-run-pill">#{{ latestRun.id }}</span>
+                  <span class="dg-run-pill">员工 {{ latestRun.target_employee_id }}</span>
                   <span class="dg-run-pill">状态 {{ latestRun.status }}</span>
                   <span class="dg-run-pill dg-run-pill--ok">成功 {{ latestRun.success_count }}</span>
                   <span class="dg-run-pill dg-run-pill--bad">失败 {{ latestRun.failed_count }}</span>
