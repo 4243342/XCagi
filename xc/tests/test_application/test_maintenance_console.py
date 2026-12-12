@@ -25,7 +25,7 @@ def configured(tmp_path, monkeypatch):
     "item",
     [
         {"job": {"id": str(uuid4())}, "status": "running"},
-        {"job": {"id": JOB}, "status": "succeeded"},
+        {"id": 10, "job": {"id": JOB}, "status": "succeeded"},
     ],
 )
 def test_cancel_rejects_foreign_or_finished_execution(configured, monkeypatch, item):
@@ -221,3 +221,36 @@ def test_connection_timeout_is_reported_as_upstream_unavailable(configured, monk
     response = asyncio.run(controller.admin_maintenance_tasks(Mock()))
     assert response.status_code == 502
     assert api.call_count == 1
+
+
+@pytest.mark.parametrize("operation", ["evidence", "cancel"])
+@pytest.mark.parametrize("returned", [8, None, "07", True])
+def test_execution_requires_original_number(configured, monkeypatch, operation, returned):
+    api = Mock(return_value={"id": returned, "job": {"id": JOB}, "status": "running"})
+    monkeypatch.setattr(svc, "api", api)
+    with pytest.raises(svc.requests.RequestException):
+        if operation == "cancel":
+            svc.cancel(7, "operator")
+        else:
+            svc.execution_evidence(7)
+    api.assert_called_once_with("GET", "execution/7")
+
+
+@pytest.mark.parametrize(
+    "output",
+    [{}, {"entries": None}, {"entries": [None]}, {"id": 8, "entries": []}, {"entries": "bad"}],
+)
+def test_evidence_rejects_missing_or_mismatched_log_receipts(configured, monkeypatch, output):
+    api = Mock(side_effect=[{"id": "7", "job": {"id": JOB}, "status": "running"}, output])
+    monkeypatch.setattr(svc, "api", api)
+    with pytest.raises(svc.requests.RequestException):
+        svc.execution_evidence(7)
+    assert api.call_count == 2
+
+
+def test_original_empty_output_is_valid_but_not_recovery(configured, monkeypatch):
+    api = Mock(side_effect=[{"id": 7, "job": {"id": JOB}}, {"id": "7", "entries": []}])
+    monkeypatch.setattr(svc, "api", api)
+    result = svc.execution_evidence(7)
+    assert result["id"] == "7" and result["entries"] == []
+    assert result["recovery"] == "unverified"

@@ -63,9 +63,16 @@
       :owner="activityOwner"
     />
 
+    <div
+      v-show="activityOpen && agentStore.pendingAction"
+      ref="activityActionHost"
+      class="activity-action-host"
+    />
+
     <!-- 对话区 -->
     <AgentChatHistory
       v-show="!activityOpen"
+      :action-target="activityOpen ? activityActionHost : null"
       :corp-mode="corpMode"
       :reception="reception"
       @quick="handleQuick"
@@ -202,6 +209,7 @@ const handleInput = props.handleInput
 
 const draft = ref('')
 const showLog = ref(false)
+const activityActionHost = ref<HTMLElement | null>(null)
 const showActivity = ref(props.activityTicket !== undefined)
 const activityOpen = computed(() => !props.corpMode && props.activityOwner !== undefined && showActivity.value)
 watch(
@@ -322,6 +330,14 @@ function onHeaderPointerUp() {
 
 <style scoped src="./floating-agent-panel/floatingAgentPanel.css"></style>
 <style scoped>
+.activity-action-host {
+  flex: 0 1 auto;
+  max-height: 50%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 0 10px;
+  background: #171d28;
+}
 .panel-reception-privacy { margin: 4px 0 0; font-size: 11px; line-height: 1.4; color: #526176; }
 .panel-reception-privacy a { color: inherit; text-decoration: underline; }
 </style>

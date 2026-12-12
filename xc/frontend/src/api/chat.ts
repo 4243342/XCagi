@@ -77,6 +77,18 @@ export async function parseChatStreamErrorResponse(res: Response, onRouteMetadat
   return msg
 }
 
+function waitForConversationChange<T>(
+  submit: (options: RequestOptions) => Promise<T>,
+  action: string,
+  timeoutMs = 20_000,
+): Promise<T> {
+  return readWithDeadline(
+    signal => submit({ signal, retry: false, quiet: true }),
+    timeoutMs,
+    `${action}结果未确认，请先刷新会话并核对原记录。`,
+  )
+}
+
 function saveForReceipt(path: string, payload: unknown): Promise<ApiResponse<unknown>> {
   const timeoutMs = 20_000
   return readWithDeadline(
@@ -185,7 +197,10 @@ export const chatApi = {
   },
 
   clearConversations(data: Record<string, unknown> = {}): Promise<ApiResponse<{ deleted: number }>> {
-    return api.post<ApiResponse<{ deleted: number }>>('/api/conversations/sessions/clear', data)
+    return waitForConversationChange(
+      options => api.post<ApiResponse<{ deleted: number }>>('/api/conversations/sessions/clear', data, options),
+      '清空历史',
+    )
   },
 
   getConversation(sessionId: string, params: { limit?: number; before_id?: number; turn_id?: string } = {}, signal?: AbortSignal): Promise<ApiResponse<ChatSession>> {
@@ -195,19 +210,29 @@ export const chatApi = {
   },
 
   renameConversation(sessionId: string, title: string): Promise<ApiResponse<{ success: boolean }>> {
-    return api.put<ApiResponse<{ success: boolean }>>(`/api/conversations/${sessionId}/title`, { title })
+    return waitForConversationChange(
+      options => api.put<ApiResponse<{ success: boolean }>>(`/api/conversations/${sessionId}/title`, { title }, options),
+      '重命名',
+    )
   },
 
   deleteConversation(sessionId: string): Promise<ApiResponse<{ success: boolean }>> {
-    return api.delete<ApiResponse<{ success: boolean }>>(`/api/conversations/${sessionId}`)
+    return waitForConversationChange(
+      options => api.delete<ApiResponse<{ success: boolean }>>(`/api/conversations/${sessionId}`, {}, options),
+      '删除会话',
+    )
   },
 
   /** 撤回业务结果后，由服务端确认截断会话。 */
   recallMessage(sessionId: string, messageId: number): Promise<ApiResponse & { deleted?: number; rolled_back?: number }> {
-    return api.post<ApiResponse & { deleted?: number; rolled_back?: number }>(
-      `/api/conversations/${encodeURIComponent(sessionId)}/messages/${messageId}/recall`,
-      {},
-      { timeoutMs: 90_000 },
+    return waitForConversationChange(
+      options => api.post<ApiResponse & { deleted?: number; rolled_back?: number }>(
+        `/api/conversations/${encodeURIComponent(sessionId)}/messages/${messageId}/recall`,
+        {},
+        options,
+      ),
+      '撤回消息及相关业务操作',
+      90_000,
     )
   },
 

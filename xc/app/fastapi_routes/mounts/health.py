@@ -54,11 +54,16 @@ async def _session_model_health(request: Request) -> dict | None:
             if isinstance(result, dict)
             else getattr(result, "status_code", 502)
         )
+        if type(status) is not int or status < 200 or 300 <= status < 400 or status >= 500:
+            return {"status": "connection_error"}
         if status in (401, 403):
             return {"status": "auth_error"}
-        if status >= 500:
-            return {"status": "connection_error"}
-        if status >= 400 or not isinstance(result, dict) or result.get("ok") is False:
+        if (
+            status >= 400
+            or not isinstance(result, dict)
+            or result.get("__proxy_error__")
+            or result.get("ok", True) is not True
+        ):
             return {"status": "configuration_error"}
         if not all(
             isinstance(result.get(key), str) and result[key].strip()

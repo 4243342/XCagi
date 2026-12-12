@@ -176,6 +176,12 @@ describe('butlerTaskBus', () => {
     const local = mod.publishButlerTask({ source: 'local', employeeId: 'emp', brief: 'brief' })
     const channel = channels[0]
     const posted = channel.postMessage.mock.calls[0][0]
+    for (const source of ['admin-duty-graph', 'admin-duty-graph:all-hands']) {
+      mod.publishButlerTask({ source, employeeId: 'emp', brief: 'local only' })
+      channel.emit({ topic: posted.topic, originId: 'remote', event: { ...local, source, eventId: source } })
+    }
+    expect(channel.postMessage).toHaveBeenCalledOnce()
+    expect(received).toHaveBeenCalledTimes(3)
 
     channel.emit(undefined)
     channel.emit({ topic: 'other' })

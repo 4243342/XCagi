@@ -1,3 +1,4 @@
+import { requiresTurnReconciliation } from './turnReconciliation'
 import agentRunsApi from '@/api/agentRuns'
 import chatApi from '@/api/chat'
 import { runHasUncertainReceipt } from './agentRunExecution'
@@ -13,12 +14,14 @@ export type DroppedRoundStatus =
   | 'running'
   | 'queued'
   | 'waiting_approval'
+  | 'waiting_auth'
+  | 'waiting_input'
 
 export interface ActiveChatTurn {
   turnId: string
   runId: string
   taskId?: string
-  status: 'running' | 'queued' | 'waiting_approval' | 'paused' | 'blocked'
+  status: 'running' | 'queued' | 'waiting_approval' | 'paused' | 'blocked' | 'waiting_input' | 'waiting_auth'
   message: string
 }
 
@@ -27,13 +30,14 @@ interface DroppedRoundPresentation {
   text: string
   workflowAction: string
   pendingTextTurn?: boolean
+  receiptConflict?: boolean
   activeTurn?: ActiveChatTurn
   savedMessage?: Record<string, unknown>
 }
 
 export function activeChatTurnStatus(raw: string): ActiveChatTurn['status'] | undefined {
   if (raw === 'waiting_user' || raw === 'waiting_approval') return 'waiting_approval'
-  if (raw === 'waiting_input' || raw === 'waiting_auth') return 'blocked'
+  if (raw === 'waiting_input' || raw === 'waiting_auth') return raw
   if (raw === 'queued' || raw === 'pending') return 'queued'
   if (raw === 'paused' || raw === 'blocked') return raw
   if (['running', 'planning', 'retrying'].includes(raw)) return 'running'
@@ -51,6 +55,8 @@ export function readActiveChatTurn(value: unknown): ActiveChatTurn | undefined {
 
 export function activeChatTurnMessage(turn: ActiveChatTurn): string {
   if (turn.message) return turn.message
+  if (turn.status === 'waiting_auth') return '原任务正在等待授权，请到任务工作区核对。'
+  if (turn.status === 'waiting_input') return '原任务正在等待补充信息，请到任务工作区核对。'
   if (turn.status === 'blocked') return '请先核对原任务的回执，再决定如何继续。'
   if (turn.status === 'waiting_approval') return '原任务正在等待确认。'
   if (turn.status === 'paused') return '原任务已暂停。'
@@ -106,26 +112,78 @@ function matchingTurnReceipt(body: Record<string, unknown>, turnId: string) {
     || (receipt.receipt_kind === 'turn' && receipt.durable === true))) return receipt
 }
 
+interface ExpectedTurn {
+  sessionId?: string
+  runId?: string
+}
+
+function savedTurnDetails(row: Record<string, unknown>) {
+  let metadata = asRecord(row.metadata)
+  if (typeof row.metadata === 'string' && row.metadata) {
+    try { metadata = asRecord(JSON.parse(row.metadata)) } catch { return }
+  }
+  const summary = asRecord(metadata.summary)
+  const harness = asRecord(metadata.business_harness)
+  const ui = asRecord(row.ui_payload || metadata.ui)
+  const turns = [ui.turnId, harness.turn_id, summary.turn_id, row.turn_id].filter(Boolean)
+  const runs = [ui.runId, harness.run_id, summary.run_id, row.run_id].filter(Boolean)
+  return { summary, turns, runs, ui, status: row.status }
+}
+
+function preventsCompletion(value: unknown) {
+  const status = asString(value).trim().toLowerCase()
+  return Boolean(activeChatTurnStatus(status))
+    || ['failed', 'interrupted', 'cancelled', 'rejected', 'unknown', 'outcome_unknown'].includes(status)
+}
+
+function savedReceiptConflict(
+  details: ReturnType<typeof savedTurnDetails>, turnId: string, runId: string, completed: boolean,
+): 'conflict' | 'pending' | undefined {
+  if (!details || details.turns.some(id => id !== turnId)
+    || (runId && details.runs.some(id => id !== runId))) return 'conflict'
+  if (!completed) return
+  const { summary, ui, status } = details
+  if (summary.success === false || requiresTurnReconciliation(summary) || requiresTurnReconciliation(ui)) return 'conflict'
+  const states = [summary.status, status, ui.workflowAction].filter(preventsCompletion)
+  if (states.some(value => !activeChatTurnStatus(asString(value).trim().toLowerCase()))) return 'conflict'
+  // A queued placeholder may still be replaced after its worker has finished.
+  if (states.length) return 'pending'
+}
+
 /** History stores turn identity and the outcome in metadata, sometimes as JSON. */
-export function droppedRoundFromHistory(conversation: unknown, turnId: string): DroppedRoundPresentation {
+export function droppedRoundFromHistory(conversation: unknown, turnId: string, expected: ExpectedTurn = {}): DroppedRoundPresentation {
   const body = asRecord(conversation)
   const activeTurn = readActiveChatTurn(body)
   const receipt = matchingTurnReceipt(body, turnId)
+  const unknown = () => droppedRoundPresentation({ reachable: true })
+  if (!turnId || body.success === false || (expected.sessionId && body.id !== undefined && body.id !== expected.sessionId)) return unknown()
+  if (activeTurn && (activeTurn.turnId !== turnId || (expected.runId && activeTurn.runId !== expected.runId))) return unknown()
+  if (body.turn_receipt != null && (!receipt || (expected.runId && receipt.run_id !== expected.runId))) return unknown()
   const rows = asArray(body.messages ?? asRecord(body.data).messages)
   const savedBlockedReceipt = activeTurn?.status === 'blocked' && receipt
     && typeof receipt.message_id === 'number' && body.durable === true
     && rows.some(row => asRecord(row).id === receipt.message_id && asString(asRecord(row).content).trim())
   if (activeTurn?.turnId === turnId && !savedBlockedReceipt) {
-    const status = activeTurn.status === 'blocked' ? 'unknown' : activeTurn.status === 'paused' ? 'waiting_approval' : activeTurn.status
+    const status = activeTurn.status === 'blocked' ? 'unknown'
+      : activeTurn.status === 'paused' ? 'waiting_approval' : activeTurn.status
     return { status, workflowAction: activeTurn.status, text: activeChatTurnMessage(activeTurn), activeTurn }
   }
   if (receipt) {
-    const uncertain = receipt.requires_reconciliation === true || receipt.reconciliation_required === true || receipt.outcome_unknown === true
+    const uncertain = requiresTurnReconciliation(receipt)
     const presentation = droppedRoundPresentation({
       reachable: true, serverStatus: uncertain ? 'unknown' : asString(receipt.execution_state || receipt.status), serverText: asString(receipt.message),
     })
+    if (presentation.status === 'completed' && (receipt.success === false || preventsCompletion(receipt.status))) {
+      if (receipt.success !== false && activeChatTurnStatus(asString(receipt.status).trim().toLowerCase())) return unknown()
+      return { ...unknown(), receiptConflict: true }
+    }
     const savedMessage = typeof receipt.message_id === 'number' && body.durable === true
       ? rows.map(asRecord).find(row => row.id === receipt.message_id && ['assistant', 'ai'].includes(asString(row.role))) : undefined
+    if (savedMessage) {
+      const conflict = savedReceiptConflict(savedTurnDetails(savedMessage), turnId, asString(receipt.run_id), presentation.status === 'completed')
+      if (conflict === 'conflict') return { ...unknown(), receiptConflict: true }
+      if (conflict === 'pending') return unknown()
+    }
     return { ...presentation, ...(savedMessage && !uncertain ? { savedMessage: { ...savedMessage, durable: true } } : {}) }
   }
   // A durable text turn can be processing before there is an agent run to watch.
@@ -139,20 +197,17 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string): 
     for (const raw of [...rows].reverse()) {
       const row = asRecord(raw)
       if (row.role !== 'assistant' && row.role !== 'ai') continue
-      let metadata = asRecord(row.metadata)
-      if (typeof row.metadata === 'string') {
-        try { metadata = asRecord(JSON.parse(row.metadata)) } catch { continue }
-      }
-      const summary = asRecord(metadata.summary)
-      const ui = asRecord(row.ui_payload || metadata.ui)
-      const savedTurn = asString(ui.turnId || asRecord(metadata.business_harness).turn_id || summary.turn_id).trim()
-      if (savedTurn !== turnId) continue
+      const details = savedTurnDetails(row)
+      if (!details?.turns.includes(turnId)) continue
+      if (savedReceiptConflict(details, turnId, expected.runId || '', false)) return unknown()
+      const { summary } = details
       const state = asString(summary.status || row.status).trim().toLowerCase()
       const serverStatus = state === 'outcome_unknown' ? 'unknown'
         : summary.success === false && ['completed', 'succeeded'].includes(state) ? 'failed'
         : ['completed', 'succeeded', 'failed', 'interrupted', 'running', 'queued', 'waiting_approval', 'unknown'].includes(state) ? state
         : summary.success === false ? 'failed'
           : summary.success === true && !summary.status && !row.status ? 'completed' : 'unknown'
+      if (['completed', 'succeeded'].includes(serverStatus) && savedReceiptConflict(details, turnId, expected.runId || '', true)) return unknown()
       return { ...droppedRoundPresentation({ reachable: true, serverStatus, serverText: asString(row.content) }),
         ...(body.durable === true ? { savedMessage: { ...row, durable: true } } : {}) }
     }
@@ -177,7 +232,7 @@ export async function readDroppedRoundOutcome(
   let presentation = droppedRoundPresentation({ reachable: false })
   try {
     const convo = await readDroppedTurnHistory(sessionId, turnId)
-    presentation = droppedRoundFromHistory(convo, turnId || '')
+    presentation = droppedRoundFromHistory(convo, turnId || '', { sessionId, runId })
     // An explicit unknown turn is a receipt, even if one of its runs failed.
     if (turnId && matchingTurnReceipt(asRecord(convo), turnId)) return presentation
   } catch {

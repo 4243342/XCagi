@@ -221,6 +221,40 @@ describe('useCorpAgentEngine', () => {
     expect(useAgentStore().messages.at(-1)?.manifestRequirements).toBeUndefined()
   })
 
+  it.each(['quick', 'chat'])('keeps the next turn active after a stopped %s intake finishes', async source => {
+    const intake = await import('./skills/corpIntakeSkill')
+    vi.stubGlobal('location', { pathname: '/contact.html', origin: 'https://example.com' } as Location)
+    const store = useAgentStore()
+    const engine = useCorpAgentEngine()
+    let resolveOld!: () => void
+    let resolveNew!: () => void
+    const result = { success: true, message: 'old', assistantReply: 'old' }
+    const old = new Promise<typeof result>(resolve => { resolveOld = () => resolve(result) })
+    if (source === 'chat') {
+      vi.mocked(intake.matchCorpIntakeIntent).mockReturnValueOnce({ kind: 'fill' })
+      vi.mocked(intake.executeCorpIntakeMatch).mockReturnValueOnce(old)
+    } else vi.mocked(intake.runCorpQuickTask).mockReturnValueOnce(old)
+    const first = source === 'chat' ? engine.handleInput('问卷') : engine.runIntakeTask({ label: '问卷', task: 'intake_fill' })
+    const signal = source === 'chat' ? vi.mocked(intake.executeCorpIntakeMatch).mock.calls.at(-1)?.[1].signal
+      : vi.mocked(intake.runCorpQuickTask).mock.calls.at(-1)?.[1]
+    store.stopRequest()
+    expect(signal?.aborted).toBe(true)
+    vi.mocked(api.agentCorpChat).mockReturnValueOnce(new Promise(resolve => {
+      resolveNew = () => resolve({ success: true, content: '新的答复。' })
+    }))
+    const next = engine.handleInput('介绍一下产品')
+    const current = store.requestController
+    resolveOld()
+    await first
+    expect(store.isLoading).toBe(true)
+    expect(store.requestController).toBe(current)
+    expect(store.messages.some(m => m.content === 'old')).toBe(false)
+    resolveNew()
+    await next
+    expect(store.messages.at(-1)?.content).toBe('新的答复。')
+    expect(store.isLoading).toBe(false)
+  })
+
   it('prefers intake skill on contact page when matched', async () => {
     const intake = await import('./skills/corpIntakeSkill')
     vi.mocked(intake.matchCorpIntakeIntent).mockReturnValue({ kind: 'review' })

@@ -171,35 +171,73 @@ def _rows(value: dict, name: str) -> list[dict]:
     return rows
 
 
-def _real_model(value: dict, *, full: bool) -> None:
+def _model_trial_metrics(trials: list[dict]) -> dict:
+    """Report signed trial counts. Never infer difficulty from task names or results."""
+    groups: dict[str, list[dict]] = {}
+    for row in trials:
+        groups.setdefault(row["task_id"], []).append(row)
+    cohorts: dict[str, list[dict]] = {"basic": [], "complex": [], "unclassified": []}
+    for rows in groups.values():
+        label = rows[0].get("cohort")
+        if label not in ("basic", "complex") or any(row.get("cohort") != label for row in rows):
+            label = "unclassified"
+        cohorts[label].extend(rows)
+
+    def counts(rows: list[dict]) -> dict:
+        passes = sum(row["status"] == "PASS" for row in rows)
+        return {
+            "trials": len(rows),
+            "passed": passes,
+            "success_rate": passes / len(rows) if rows else None,
+        }
+
+    return {
+        "tasks": len(groups),
+        **counts(trials),
+        "cohorts": {name: counts(rows) for name, rows in cohorts.items()},
+    }
+
+
+def _real_model(value: dict, *, full: bool, metrics: dict | None = None) -> None:
     if value.get("execution_mode") != "real_model" or not _digest(
         value.get("frozen_holdout_sha256")
     ):
         raise ValueError("requires independent frozen real-model holdout")
     trials = _rows(value, "trials")
     identities = set()
+    receipt_fields = ("model_receipt_sha256", "tool_receipt_sha256", "business_readback_sha256")
+    receipts = set()
     for row in trials:
         key = (row.get("task_id"), row.get("trial"))
         if (
             not isinstance(key[0], str)
             or not key[0]
+            or key[0] != key[0].strip()
             or type(key[1]) is not int
             or key[1] not in (1, 2, 3)
             or key in identities
         ):
             raise ValueError("duplicate or invalid task trial")
         identities.add(key)
-        if row.get("status") not in ("PASS", "FAIL") or not _digests(
-            row, "model_receipt_sha256", "tool_receipt_sha256", "business_readback_sha256"
-        ):
+        if row.get("status") not in ("PASS", "FAIL") or not _digests(row, *receipt_fields):
             raise ValueError("trial lacks model/tool/business evidence")
-        if not isinstance(row.get("model_id"), str) or not row["model_id"]:
+        if not isinstance(row.get("model_id"), str) or not row["model_id"].strip():
             raise ValueError("trial has no model identity")
+        if full:
+            if row["model_id"] != trials[0]["model_id"]:
+                raise ValueError("real-model holdout changed model identity")
+            for field in receipt_fields:
+                if row[field] in receipts:
+                    raise ValueError("real-model holdout reuses an original receipt")
+                receipts.add(row[field])
     if full:
         tasks = {key[0] for key in identities}
         if len(tasks) < 100 or any({(task, i) for i in (1, 2, 3)} - identities for task in tasks):
             raise ValueError("requires at least 100 distinct holdout tasks x 3 trials")
-        if sum(row["status"] == "PASS" for row in trials) / len(trials) < Decimal("0.90"):
+        summary = _model_trial_metrics(trials)
+        if metrics is not None:
+            metrics["L02"] = summary
+        if 10 * summary["passed"] < 9 * summary["trials"]:
             raise ValueError("real-model task success below 90%")
     elif not any(row["status"] == "PASS" for row in trials):
         raise ValueError("no successful real-model task")
@@ -663,9 +701,10 @@ def evaluate(
             root, source_sha, payloads, provenance, now, profile=profile
         )
 
+    metrics = {}
     validators = {
         "L02_smoke": lambda: _real_model(payloads["model"], full=False),
-        "L02": lambda: _real_model(payloads["model"], full=True),
+        "L02": lambda: _real_model(payloads["model"], full=True, metrics=metrics),
         "L03": lambda: _business(payloads["business"]),
         "L04": lambda: _continuity(payloads["heartbeat"], 8 * 3600, now),
         "L05": lambda: (
@@ -695,7 +734,10 @@ def evaluate(
         checks["L10"] = "PASS"
     except (ValueError, KeyError, TypeError) as exc:
         reasons["L10"] = str(exc)
-    return _report(source_sha, checks, reasons, provenance)
+    report = _report(source_sha, checks, reasons, provenance)
+    if metrics:
+        report["metrics"] = metrics
+    return report
 
 
 def _report(sha: str, checks: dict, reasons: dict, provenance: dict) -> dict:

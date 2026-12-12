@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from collections.abc import Callable
 from contextlib import suppress
@@ -29,11 +30,19 @@ async def _owned_endpoint(path: Path) -> tuple[int, str]:
     async with asyncio.timeout(3):
         while True:
             try:
-                with path.open() as source:
-                    lines = source.read(2048).splitlines()
-                break
+                source = path.open()
             except FileNotFoundError:
                 await asyncio.sleep(0.01)
+                continue
+            with source:
+                # Creation can become visible before Chrome writes the two lines.
+                # Wait on the same descriptor, then read and validate exactly once.
+                for _ in range(5):
+                    if os.fstat(source.fileno()).st_size >= len("1\n/devtools/browser/x"):
+                        break
+                    await asyncio.sleep(0.01)
+                lines = source.read(2048).splitlines()
+            break
     if (
         len(lines) != 2
         or not lines[0].isdecimal()

@@ -26,6 +26,23 @@ export interface XcagiChatTransportOptions {
   onCursor?: (id: string) => void
 }
 
+// Some desktop adapters ignore abort during fetch or stream decoding. The
+// caller's existing deadline must still release this attempt before replay.
+async function waitForTransport<T>(start: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return start()
+  signal.throwIfAborted()
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([start(), cancelled])
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 const TEXT_ID = 'text-1'
 
 /**
@@ -38,13 +55,22 @@ export function createXcagiChatTransport(options: XcagiChatTransportOptions) {
   async function buildStream(fetchStream: () => Promise<Response>, signal?: AbortSignal, after?: string) {
     let response: Response
     try {
-      response = await fetchStream()
+      response = await waitForTransport(async () => {
+        const incoming = await fetchStream()
+        if (signal?.aborted) {
+          void incoming.body?.cancel?.().catch(() => undefined)
+          signal.throwIfAborted()
+        }
+        return incoming
+      }, signal)
     } catch (error) {
       options.onStreamError?.(error)
       return terminalStream(error instanceof Error ? error.message : '流式对话失败')
     }
     if (!response.ok) {
-      const error = Object.assign(new Error(await parseChatStreamErrorResponse(response)), {
+      const message = await waitForTransport(() => parseChatStreamErrorResponse(response), signal)
+        .catch(() => `流式请求失败（${response.status}）`)
+      const error = Object.assign(new Error(message), {
         status: response.status,
       })
       options.onStreamError?.(error)
@@ -74,15 +100,16 @@ export function createXcagiChatTransport(options: XcagiChatTransportOptions) {
         controller.enqueue({ type: 'start-step' })
         controller.enqueue({ type: 'text-start', id: TEXT_ID })
         try {
-          await readPlannerSseResponse(
+          await waitForTransport(() => readPlannerSseResponse(
             response,
             (event) => {
+              if (signal?.aborted) return
               seq += 1
               applyEvent(controller, event, seq, toolCalls)
             },
             signal,
-            { after, onCursor: options.onCursor },
-          )
+            { after, onCursor: id => { if (!signal?.aborted) options.onCursor?.(id) } },
+          ), signal)
         } catch (error) {
           options.onStreamError?.(error)
           controller.enqueue({

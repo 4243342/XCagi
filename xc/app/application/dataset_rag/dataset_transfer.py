@@ -253,6 +253,8 @@ class DatasetTransfer:
                 for chunk in state.chunks
                 if (chunk.metadata or {}).get("document_id") in state.documents
             ]
+            for key in backup.documents.keys() | backup.standalone_ids:
+                state.elt_deletions.pop(key, None)
             state.documents.update(backup.documents)
             state.chunks.extend(retained_standalone)
             state.chunks.extend(backup.chunks)

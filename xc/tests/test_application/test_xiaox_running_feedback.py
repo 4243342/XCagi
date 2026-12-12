@@ -146,3 +146,96 @@ def test_feedback_target_is_only_advertised_for_the_current_root_request():
         {"runtime_type": "external"},
     ):
         assert target({**metadata, **change}) is None
+
+
+def test_concurrent_feedback_and_duplicate_share_original_worker_and_verification(
+    dynamic_chat_runtime, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
+    from tests.fixtures.xiaox_goal_review import cite_review_sources
+    from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+    from tests.test_application.test_xiaox_chat_delivery import queue_chat
+
+    state = dynamic_chat_runtime
+    context, queued, _ = queue_chat(state, monkeypatch)
+    run_id = queued["run_id"]
+    url = f"/api/agent/runs/{run_id}/resume"
+    edits = {"inventory-example": "用十件库存举例", "reserve": "说明预留两件后的可售数量"}
+    entered, release = Event(), Event()
+    start = Barrier(3, timeout=15)
+    turns = []
+    expected = {}
+    reviewed = []
+
+    def submit(key):
+        start.wait()
+        return state.client.post(
+            url,
+            json={
+                "message": edits[key],
+                "request_id": key,
+                "runtime_context": {"queued_feedback_for_turn": context["turn_id"]},
+            },
+        )
+
+    def script(binding, text):
+        turns.append((binding.run_id, binding.thread_id))
+        if len(turns) == 1:
+            entered.set()
+            assert release.wait(45)
+            return "旧答案"
+        assert "解释库存含义" in text and all(edit in text for edit in edits.values())
+        return "库存是当前保有的商品数量。十件库存预留两件后的可售数量为八件。"
+
+    def review(prompt):
+        sources = prompt["source_batch"]
+        answers = {
+            s["source_id"]: s["text"] for s in sources if s["source_id"].startswith("answer:")
+        }
+        reviewed.append(set(answers))
+        assert set(answers) == set(expected)
+        report = fixture_goal_review(prompt, kind="reply")
+        for index, (source_id, answer) in enumerate(expected.items()):
+            assert answer in answers[source_id]
+            report["goals"].append(
+                {
+                    **report["goals"][0],
+                    "goal_id": f"edit-{index}",
+                    "source_id": source_id,
+                    "source": answer,
+                }
+            )
+        return cite_review_sources(report, sources)
+
+    state.script = script
+    state.inventory_kind = "reply"
+    state.review = review
+    with ThreadPoolExecutor(4) as pool:
+        worker = pool.submit(state.drain, run_id)
+        try:
+            assert entered.wait(120), worker.result() if worker.done() else "worker did not start"
+            first, second, duplicate = list(pool.map(submit, [*edits, "inventory-example"]))
+            for response in (first, second, duplicate):
+                assert response.status_code == 202, response.text
+            assert first.json()["feedback_receipt"] == duplicate.json()["feedback_receipt"]
+            for response in (first, second):
+                receipt = response.json()["feedback_receipt"]
+                expected["answer:" + receipt["event_id"]] = edits[receipt["request_id"]]
+            assert len(expected) == 2
+            reopened = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory).get(run_id)
+            answers = goal_answers(reopened)
+            assert len(answers) == 2
+            assert {a["source_id"]: a["answer"] for a in answers} == expected
+        finally:
+            release.set()
+        run = worker.result()
+    assert run.status == "completed", run.final_output.get("xiaox_result")
+    assert len(turns) == 2 and len(set(turns)) == 1
+    assert reviewed == [set(expected)]
+    assert len(state.model_requests) == 1
+    assert state.queue.get(run_id).execution_count == 1
+    assert state.repository.latest_task_control(run_id) is None

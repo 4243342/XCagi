@@ -7,6 +7,9 @@
     <div v-else-if="msg.role === 'assistant'" class="bubble bubble--assistant" :class="{ 'bubble--error': msg.isError }" :role="msg.isError ? 'alert' : undefined">
       <div v-if="msg.isLoading && msg.progressText && msg.content" class="bubble-text bubble-streaming" aria-live="off" v-html="renderButlerBubbleHtml(msg.content, true)" />
       <span v-else-if="msg.isLoading && msg.progressText" role="status">{{ msg.progressText }}</span>
+      <div v-else-if="msg.isLoading && msg.confirmedHostReceipt" class="bubble-text" role="status">
+        {{ msg.confirmedHostReceipt }}<br>正在处理页面操作…
+      </div>
       <template v-else-if="msg.isLoading">
         <span class="bubble-dots" role="status" aria-label="正在思考"><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /></span>
       </template>

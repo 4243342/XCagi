@@ -108,6 +108,10 @@ class DatasetRebuildJob:
         }
 
 
+# A missing or evicted acknowledgement requires manual reconciliation.
+_MAX_ELT_DELETIONS = 4096
+
+
 @dataclass
 class _DatasetState:
     dataset_id: str
@@ -115,10 +119,19 @@ class _DatasetState:
     chunks: list[RetrievedChunk] = field(default_factory=list)
     index: dict[str, Any] = field(default_factory=dict)
     rebuild_jobs: dict[str, DatasetRebuildJob] = field(default_factory=dict)
+    # Internal acknowledgements live in the same atomic snapshot as deletion.
+    elt_deletions: dict[str, str] = field(default_factory=dict, repr=False)
     # Derived from the current chunk generation. Never persisted or used for authorization.
     chunks_by_document: dict[str, list[RetrievedChunk]] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+
+    def record_elt_deletion(self, document_id: str, digest: str | None) -> None:
+        self.elt_deletions.pop(document_id, None)
+        if digest:
+            self.elt_deletions[document_id] = digest
+            while len(self.elt_deletions) > _MAX_ELT_DELETIONS:
+                self.elt_deletions.pop(next(iter(self.elt_deletions)))
 
     def group_chunks(self, *, renumber: bool = False) -> None:
         groups: dict[str, list[RetrievedChunk]] = {}
