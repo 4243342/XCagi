@@ -8,6 +8,7 @@ import { asRecord, asString } from '@/utils/typeGuards'
 
 type Body = Record<string, unknown>
 export type EmployeeRequestTransport = {
+  canSubmit?: () => boolean
   post: (path: string, body: Body, signal: AbortSignal) => Promise<unknown>
   get: (path: string, signal: AbortSignal) => Promise<unknown>
 }
@@ -33,6 +34,7 @@ function canonical(value: unknown): unknown {
 
 export function adminEmployeeState(result: Body): string {
   const state = asString(result.execution_state).trim().toLowerCase()
+  if (state === 'completed' && result.verified === false) return 'unknown'
   if (!state || typeof result.run_id !== 'string' || !result.run_id.trim() || runHasUncertainReceipt({
     status: state, final_output: result, steps: [],
   } as unknown as AgentRun)) return 'unknown'
@@ -45,7 +47,7 @@ export function adminEmployeeMessage(result: Body): string {
     queued: '原任务正在排队，请稍后查看回执。', running: '原任务仍在执行，请稍后查看回执。',
     retrying: '原任务正在重试，请稍后查看回执。', waiting_approval: '原任务正在等待审批。',
     waiting_input: '原任务正在等待补充信息。', waiting_auth: '原任务正在等待授权。',
-    paused: '原任务已暂停。', blocked: '原任务已阻断，请查看回执。',
+    waiting_user: '原任务正在等待用户处理。', paused: '原任务已暂停。', blocked: '原任务已阻断，请查看回执。',
     unknown: '结果待核对，请继续读取原任务回执，勿重复提交。',
   } as Record<string, string>)[state] || asString(result.message) || '员工执行失败。'
 }
@@ -165,6 +167,7 @@ async function readReceipt(
 /** Reload/poll recovery uses only persisted original keys, never another POST. */
 export async function readPendingAdminEmployeeReceipts(
   employeeId: string, transport: EmployeeRequestTransport, ownerId?: number | null,
+  onlyKey?: string,
 ): Promise<Body[]> {
   const scope = ownerScope(ownerId)
   if (!scope || !globalThis.crypto?.subtle) return []
@@ -176,7 +179,7 @@ export async function readPendingAdminEmployeeReceipts(
     if (!scopeCurrent(binding, ownerId)) break
     let saved: StoredRequest
     try { saved = await loadRequest(storageKey, localStorage.getItem(storageKey) || '{}', binding, employeeId, ownerId) } catch { continue }
-    if (saved.conflicted) continue
+    if (saved.conflicted || (onlyKey !== undefined && saved.key !== onlyKey)) continue
     receipts.push(await readReceipt(storageKey, saved, employeeId, binding, transport, ownerId))
   }
   return scopeCurrent(binding, ownerId) ? receipts : []
@@ -207,6 +210,7 @@ export async function executeAdminEmployee(
       }
       if (saved.conflicted) throw conflict()
     } else {
+      if (transport.canSubmit && !transport.canSubmit()) throw new Error('派工页面已变化，未提交员工任务。')
       saved = { version: 3, key: asString(body.idempotency_key || body.turn_id) || crypto.randomUUID(),
         bindingDigest: binding.bindingDigest }
       persistRequest(storageKey, saved)
@@ -220,6 +224,15 @@ export async function executeAdminEmployee(
         signal => transport.post(`${path}/execute`, payload, signal), 30_000, '员工任务提交回执超时',
       ))
       if (!unchanged(saved, binding, ownerId)) return unknown(saved)
+      // Only the host's explicit pre-admission validation refusal proves no
+      // run was created. Ambiguous responses keep their persisted identity.
+      if (result.execution_state === 'not_started' && (result.error_code === 'invalid_employee_dispatch'
+        || result.error_code === 'employee_access_denied')
+        && result.success === false && !result.run_id && !result.task_id && !result.agent_run_id) {
+        if (!ownsSlot(storageKey, saved)) return unknown(saved)
+        localStorage.removeItem(storageKey)
+        return result
+      }
       return acceptReceipt(storageKey, saved, result)
     } catch (error) {
       if (asRecord(error).status === 409) {

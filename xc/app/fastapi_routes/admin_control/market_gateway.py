@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -106,8 +107,20 @@ class MarketGateway:
             and method.upper() == "GET"
             and path.partition("?")[0] in _AUTONOMY_READ_FILTERS
         )
+        # Commands may charge the account or perform work before a response is lost.
+        route = path.partition("?")[0].rstrip("/")
+        duty_command = method.upper() == "POST" and (
+            route in {"/api/agent/butler/chat/analysis", "/api/admin/duty-graph/runs"}
+            or re.fullmatch(r"/api/employees/[^/]+/execute", route) is not None
+        )
+        duty_read = (
+            method.upper() == "GET"
+            and re.fullmatch(r"/api/admin/duty-graph/runs/[0-9]+", route) is not None
+        )
         session_bound = (
-            sensitive
+            duty_command
+            or duty_read
+            or sensitive
             or dashboard_market
             or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
@@ -199,9 +212,20 @@ class MarketGateway:
             except self._errors.recoverable():
                 return _platform_config_response(None, 502)
             return _platform_config_response(payload)
-        single_attempt = autonomy_read or (
-            method.upper() == "POST"
-            and (path.startswith("/api/ops/self-maintenance/") or dashboard_market)
+        # The generic 20-second read budget cuts off synchronous model work.
+        # Leave time for the response to reach the desktop before its deadline.
+        options: dict[str, Any] = {}
+        if duty_command or duty_read:
+            seconds = 180 if route == "/api/agent/butler/chat/analysis" else 870
+            options["timeout"] = 10 if duty_read else seconds
+        single_attempt = (
+            duty_command
+            or duty_read
+            or autonomy_read
+            or (
+                method.upper() == "POST"
+                and (path.startswith("/api/ops/self-maintenance/") or dashboard_market)
+            )
         )
         payload = await transport.request(
             method,
@@ -209,6 +233,7 @@ class MarketGateway:
             json_body=json_body,
             authorization=authorization,
             return_error_payload=True,
+            **options,
             **({"retries": 1} if single_attempt else {}),
         )
         if isinstance(payload, JSONResponse):
