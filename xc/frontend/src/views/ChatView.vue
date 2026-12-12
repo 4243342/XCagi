@@ -136,6 +136,9 @@
       @drop.capture.prevent="onComposerDrop"
     >
       <div v-if="composerDragOver" class="composer-drop-overlay" role="status">松开以上传附件</div>
+      <div v-if="dropScan" class="composer-scan" role="status">
+        正在读取拖入的文件… <button type="button" @click="cancelDropScan">取消读取</button>
+      </div>
       <ChatModelRecovery :scope-key="messageSessionKey" />
       <div
         v-if="artifactStaging.length || multimodalStaging.length || unsupportedStaging.length"
@@ -356,12 +359,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, inject, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue'
+import { ref, shallowRef, computed, inject, watch, onMounted, onBeforeUnmount, onActivated, onDeactivated, nextTick } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElIcon } from 'element-plus'
 import { CircleClose, CloseBold, Loading, Microphone, Phone, Top, Warning } from '@element-plus/icons-vue'
 import { useIndustryStore } from '@/stores/industry'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
+import { filesFromDataTransfer } from '@/utils/chatDropFiles'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { showAppToast } from '@/composables/useAppToast'
 import { getIndustryPreset, getIndustryQuickButtons } from '@/constants/industryPresets'
 import { useRouter } from 'vue-router'
@@ -784,53 +789,6 @@ let composerDragDepth = 0
 
 const COMPOSER_ACCEPT_RE = /\.(xlsx|xlsm|pdf|jpe?g|png|webp|gif|txt|log)$/i
 const COMPOSER_ACCEPT_MIME = /^(image\/(jpeg|png|webp|gif)|application\/pdf|text\/plain)/i
-/** 拖入文件夹时的递归扫描上限，避免误拖大目录导致卡顿。 */
-const COMPOSER_MAX_DROP_FILES = 200
-
-async function collectEntryFiles(entry: FileSystemEntry, out: File[]): Promise<void> {
-  if (out.length >= COMPOSER_MAX_DROP_FILES) return
-  if (entry.isFile) {
-    const file = await new Promise<File | null>((resolve) => {
-      (entry as FileSystemFileEntry).file(
-        (f) => resolve(f),
-        () => resolve(null),
-      )
-    })
-    if (file) out.push(file)
-    return
-  }
-  if (!entry.isDirectory) return
-  const reader = (entry as FileSystemDirectoryEntry).createReader()
-  for (;;) {
-    const batch = await new Promise<FileSystemEntry[]>((resolve) => {
-      reader.readEntries(
-        (items) => resolve(items),
-        () => resolve([]),
-      )
-    })
-    if (!batch.length) return
-    for (const child of batch) {
-      if (out.length >= COMPOSER_MAX_DROP_FILES) return
-      await collectEntryFiles(child, out)
-    }
-  }
-}
-
-async function filesFromDataTransfer(dt: DataTransfer | null): Promise<File[]> {
-  if (!dt) return []
-  const entries = Array.from(dt.items || [])
-    .filter((item) => item.kind === 'file')
-    .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
-    .filter((entry): entry is FileSystemEntry => Boolean(entry))
-  if (!entries.length) return Array.from(dt.files || [])
-  const out: File[] = []
-  for (const entry of entries) {
-    await collectEntryFiles(entry, out)
-    if (out.length >= COMPOSER_MAX_DROP_FILES) break
-  }
-  return out.length ? out : Array.from(dt.files || [])
-}
-
 function isComposerAcceptedFile(file: File): boolean {
   return isChatWordAttachment(file.name) || COMPOSER_ACCEPT_RE.test(file.name) || COMPOSER_ACCEPT_MIME.test(file.type || '')
 }
@@ -852,12 +810,36 @@ function onComposerDragLeave() {
   if (composerDragDepth === 0) composerDragOver.value = false
 }
 
+const dropScan = shallowRef<AbortController>()
+function cancelDropScan() {
+  dropScan.value?.abort()
+  dropScan.value = undefined
+}
+watch([messageSessionKey, isLoading, attachmentUploading], cancelDropScan, { flush: 'sync' })
+onBeforeUnmount(cancelDropScan)
+onDeactivated(cancelDropScan)
+
 async function onComposerDrop(e: DragEvent) {
   composerDragDepth = 0
   composerDragOver.value = false
   if (isLoading.value || attachmentUploading.value) return
-  const files = await filesFromDataTransfer(e.dataTransfer)
-  if (!files.length) return
+  cancelDropScan()
+  const controller = new AbortController()
+  dropScan.value = controller
+  let files: File[]
+  try {
+    files = await readWithDeadline(
+      signal => filesFromDataTransfer(e.dataTransfer, signal), 30_000, '文件夹读取超时', controller,
+    )
+    if (dropScan.value !== controller || !files.length) return
+  } catch {
+    if (dropScan.value === controller) {
+      showAppToast(controller.signal.aborted ? '文件夹读取超时，请分批拖入文件' : '无法读取拖入的文件，请重新选择', 'warning')
+    }
+    return
+  } finally {
+    if (dropScan.value === controller) dropScan.value = undefined
+  }
   const accepted = files.filter(isComposerAcceptedFile)
   if (!accepted.length) {
     await addAndSaveMessage('[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、PDF 或包含它们的文件夹', 'ai')
@@ -1294,6 +1276,19 @@ function emitSwitchView(view: string) {
   flex: none;
   color: #93370d;
   font-size: 11px;
+}
+.composer-scan {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--app-font-size-caption, 13px);
+}
+.composer-scan button {
+  background: transparent;
+  color: var(--xc-color-primary);
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
 }
 .input-area--dragover {
   outline: 2px dashed var(--xc-color-primary, #0d47a1);

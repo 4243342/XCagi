@@ -897,6 +897,44 @@ describe('ChatView interactions', () => {
     expect(mockChatViewApi.sendMessage).not.toHaveBeenCalled()
   })
 
+  it.each(['session', 'turn', 'unmount', 'timeout', 'cancel', 'replace'])('不接收失效的目录扫描结果 %s', async reason => {
+    const wrapper = await mountChatView()
+    let finish!: (file: File) => void
+    const slow = { isFile: true, file: (done: typeof finish) => { finish = done } }
+    const next = vi.fn(fakeFileEntry('未读取.xlsx').file)
+    const root = fakeDirectoryEntry([slow, { isFile: true, file: next }])
+    if (reason === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await dropFiles(wrapper, { items: [{ kind: 'file', webkitGetAsEntry: () => root }] })
+      expect(wrapper.get('.composer-scan').text()).toContain('正在读取')
+      if (reason === 'cancel') await wrapper.get('.composer-scan button').trigger('click')
+      else if (reason === 'session') {
+        const vm = wrapper.vm as any
+        const original = vm.currentSessionId
+        vm.currentSessionId = 'other'
+        vm.currentSessionId = original
+      } else if (reason === 'turn') {
+        isLoadingRef.value = true
+        isLoadingRef.value = false
+      } else if (reason === 'unmount') wrapper.unmount()
+      else if (reason === 'timeout') {
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(showAppToast).toHaveBeenCalledWith(expect.stringContaining('超时'), 'warning')
+      } else {
+        await dropFiles(wrapper, { files: [new File(['new'], '新文件.xlsx')] })
+        expect(mockChatViewApi.onAttachmentFileChange).toHaveBeenCalledTimes(1)
+      }
+      finish(new File(['old'], '旧文件.xlsx'))
+      await flushPromises()
+      expect(next).not.toHaveBeenCalled()
+      if (reason === 'unmount') expect(wrapper.exists()).toBe(false)
+      else expect(wrapper.find('.composer-scan').exists()).toBe(false)
+      expect(mockChatViewApi.onAttachmentFileChange).toHaveBeenCalledTimes(reason === 'replace' ? 1 : 0)
+    } finally {
+      if (reason === 'timeout') vi.useRealTimers()
+    }
+  })
+
   it('拖入文件夹时递归收集受支持文件', async () => {
     const wrapper = await mountChatView()
     const root = fakeDirectoryEntry([
@@ -915,6 +953,14 @@ describe('ChatView interactions', () => {
     const wrapper = await mountChatView()
     await dropFiles(wrapper, { items: [], files: [new File(['a'], 'paste', { type: 'image/png' })] })
     expect(mockChatViewApi.onAttachmentFileChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('浏览器清空拖放数据后仍能回退到本次拖入的文件', async () => {
+    const wrapper = await mountChatView()
+    const files = [new File(['a'], '原附件.xlsx')]
+    const root = { isFile: true, file: (_ok: unknown, fail: () => void) => { files.length = 0; fail() } }
+    await dropFiles(wrapper, { items: [{ kind: 'file', webkitGetAsEntry: () => root }], files })
+    expect(mockChatViewApi.onAttachmentFileChange.mock.calls[0][0].target.files[0].name).toBe('原附件.xlsx')
   })
 
   it('文件夹扫描失败时回退到普通文件列表', async () => {
