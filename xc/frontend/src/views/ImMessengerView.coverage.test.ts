@@ -2,6 +2,7 @@ vi.mock('@/components/im/MatureChat.vue', async () => ({ default: (await import(
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ref, nextTick } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import ImMessengerView from './ImMessengerView.vue'
 
 vi.mock('@/components/im/KellaiCustomerInbox.vue', () => ({
@@ -685,6 +686,70 @@ describe('ImMessengerView.vue 覆盖率补齐测试', () => {
     imMocks.fetchImContacts.mockRejectedValue('unknown')
     await mountView()
     expect(toastMocks.showAppToast).toHaveBeenCalledWith('加载联系人失败', 'error')
+  })
+
+  async function pendingList() {
+    type Rows = typeof sampleConversation[]
+    type State = {
+      busy: { value: boolean }
+      conversations: { value: Rows }
+      loadConversations: () => Promise<void>
+    }
+    let finish!: (rows: Rows) => void
+    imMocks.fetchImConversations.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountView()
+    const state = (wrapper.vm as unknown as { $: { devtoolsRawSetupState: State } }).$.devtoolsRawSetupState
+    const [options] = imMocks.fetchImConversations.mock.calls[0] as unknown as [{ onMore: (rows: Rows) => void }]
+    return { wrapper, state, finish, options }
+  }
+
+  it('keeps a pending send locked when background refresh completes', async () => {
+    const { wrapper, state, finish } = await pendingList()
+    state.busy.value = true
+    finish([sampleConversation])
+    await flushPromises()
+    expect(state.busy.value).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops stale first and continuation pages when a newer refresh finishes', async () => {
+    const { wrapper, state, finish, options } = await pendingList()
+    await state.loadConversations()
+    finish([{ ...sampleConversation, id: 19 }])
+    await flushPromises()
+    options.onMore([{ ...sampleConversation, id: 20 }])
+    expect(state.conversations.value.map(row => row.id)).toEqual([1])
+    wrapper.unmount()
+  })
+
+  it('bounds stalled list reads without disabling send', async () => {
+    vi.useFakeTimers()
+    const { wrapper, state } = await pendingList()
+    expect(state.busy.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(toastMocks.showAppToast).toHaveBeenCalledWith('加载会话超时，请刷新重试', 'error')
+    wrapper.unmount()
+  })
+
+  it('keeps a continuation page that finishes before the first page is published', async () => {
+    const { wrapper, finish, options } = await pendingList()
+    options.onMore([sampleConversation, sampleConversation2])
+    finish([sampleConversation])
+    await flushPromises()
+    expect(wrapper.text()).toContain('张三')
+    wrapper.unmount()
+  })
+
+  it.each(['unmount', 'account switch'])('ignores a late first page after %s', async (event) => {
+    const setBadge = vi.fn()
+    ;(window as unknown as { xcagiDesktop?: unknown }).xcagiDesktop = { setBadge }
+    const { wrapper, finish } = await pendingList()
+    if (event === 'unmount') wrapper.unmount()
+    else productReadAccountEpoch.value++
+    finish([sampleConversation])
+    await flushPromises()
+    expect(setBadge).not.toHaveBeenCalled()
+    if (event !== 'unmount') wrapper.unmount()
   })
 
   it('loadConversations 失败时显示错误 toast', async () => {
