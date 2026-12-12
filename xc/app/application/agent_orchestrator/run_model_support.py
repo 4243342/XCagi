@@ -31,6 +31,15 @@ def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None
     revision = run.metadata.get("plan_revision", {})
     if not isinstance(revision, dict):
         return None
+    history = revision.get("history", [])
+    if not isinstance(history, list):
+        return None
+    for entry in history:
+        if not isinstance(entry, dict):
+            return None
+        plan = entry.get("plan", {})
+        if not isinstance(plan, dict) or not isinstance(plan.get("metadata", {}), dict):
+            return None
     ids = revision.get("superseded_step_ids", [])
     if not isinstance(ids, list) or not all(isinstance(key, str) and key.strip() for key in ids):
         return None
