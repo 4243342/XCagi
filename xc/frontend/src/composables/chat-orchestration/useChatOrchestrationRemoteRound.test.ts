@@ -6,6 +6,7 @@
  * 归属失效、非流式回退与批量分支。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AiModDeliveryUnconfirmed } from '@/utils/aiModDeliveryApi'
 import { ref, watch } from 'vue'
 import type { UiChatMessage } from '@/types/chat-ui'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
@@ -433,6 +434,28 @@ describe('executeRemoteChatRound AI MOD 交付', () => {
       ['ai', '已生成并安装自用 MOD「mod-9」。安装完成', 'session-1', expect.objectContaining({ workflowAction: 'mod_generated_and_installed' })],
     ])
     expect(deps.chatRequest.stopLoadingProgress).toHaveBeenCalledWith('session-1')
+  })
+
+  it('安装回执未确认时只提示核对原会话，不标记失败或重发', async () => {
+    const { round, deps } = setup()
+    const error = new AiModDeliveryUnconfirmed('安装', 'original')
+    h.generateAndInstallAiMod.mockRejectedValueOnce(error)
+    await round.executeRemoteChatRound(['MOD:做一个审批流模块'], undefined, scope())
+    expect(deps.addMessage).toHaveBeenCalledExactlyOnceWith(error.message, 'ai', expect.objectContaining({ turnId: 'turn-1' }), expect.any(Object))
+    expect(error.message).toContain('original')
+    expect(error.message).not.toContain('失败')
+    expect(h.generateAndInstallAiMod).toHaveBeenCalledTimes(1)
+    expect(deps.chatRequest.stopLoadingProgress).toHaveBeenCalledWith('session-1')
+  })
+
+  it('聊天记录保存异常不把已确认的安装改报失败', async () => {
+    const { round, deps } = setup()
+    deps.saveMessage.mockRejectedValueOnce(new Error('断线'))
+    await round.executeRemoteChatRound(['MOD:做一个审批流模块'], undefined, scope())
+    expect(deps.addMessage).toHaveBeenCalledTimes(1)
+    expect(deps.addMessage.mock.calls[0][0]).toContain('已生成并安装')
+    expect(deps.saveMessage).toHaveBeenCalledTimes(2)
+    expect(h.generateAndInstallAiMod).toHaveBeenCalledTimes(1)
   })
 
   it('生成失败时把错误写回聊天并保存', async () => {

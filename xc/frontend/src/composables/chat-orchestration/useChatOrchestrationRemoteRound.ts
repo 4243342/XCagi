@@ -28,7 +28,7 @@ import { persistDetachedPlannerResult, recordProductFastPathTask } from '../useC
 import { asPlannerPayload, errorMessage, requiresTurnReconciliation, plannerExecutionState, isUnfinishedPlannerResponse } from './chatOrchestrationShared'
 import { classifyRawError } from '@/utils/networkStability'
 import { activeChatTurnMessage, droppedRoundFromHistory, readActiveChatTurn, readDroppedRoundOutcome, readDroppedTurnHistory, type ActiveChatTurn } from '@/utils/droppedRoundPresentation'
-import { aiModBriefFromChat, generateAndInstallAiMod } from '@/utils/aiModDeliveryApi'
+import { AiModDeliveryUnconfirmed, aiModBriefFromChat, generateAndInstallAiMod } from '@/utils/aiModDeliveryApi'
 import type { UiChatMessageExtras } from '@/types/chat-ui'
 import { readChatModelRoute, recordChatModelRoute } from '@/utils/chatModelRoute'
 import { captureAuthSession, probeEnterpriseSession } from '@/utils/authSessionCache'
@@ -298,14 +298,15 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           ],
         }
         await addRoundMessage(responseText, extras)
-        await Promise.all([
+        await Promise.allSettled([
           saveMessage('user', primaryText, requestScope.sessionId),
           saveMessage('ai', responseText, requestScope.sessionId, extras),
         ])
       } catch (err) {
-        const responseText = `MOD 生成或安装失败：${errorMessage(err, '未知错误')}`
+        if (!isOwnerCurrent()) return
+        const responseText = err instanceof AiModDeliveryUnconfirmed ? err.message : `MOD 生成或安装失败：${errorMessage(err, '未知错误')}`
         await addRoundMessage(responseText)
-        await Promise.all([
+        await Promise.allSettled([
           saveMessage('user', primaryText, requestScope.sessionId),
           saveMessage('ai', responseText, requestScope.sessionId),
         ])
