@@ -832,6 +832,57 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reply.content).toContain('原任务已不可用')
   })
 
+  it('advances past earlier review events on the same run without displaying them on the current turn', async () => {
+    const reply = originalReply()
+    const type = 'runtime.goal.verified'
+    const data = { status: 'unavailable', failure_kind: 'goal_verification_context_exhausted', harness: { turn_id: 'earlier' } }
+    const old = { run_id: 'original-run', event_id: 'old-review', event_type: type, data }
+    runStreams[0].emit(old, type, old.event_id)
+    await flushPromises()
+    expect(reply.content).not.toContain('核验内容超过上下文容量')
+    expect(reply.toolProgressLabel || '').not.toContain('核验内容超过上下文容量')
+    const originalFetch = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      if (new URL(String(input), window.location.origin).pathname === '/api/agent/runs/original-run') {
+        return Response.json({ success: true, data: { run_id: 'original-run', status: 'running', events: [
+          { run_id: 'original-run', event_id: 'current', event_type: 'runtime.goal.verification.started', data: {} },
+          old,
+        ] } })
+      }
+      return originalFetch(input, init)
+    })
+    runStreams[0].emit({ run_id: 'original-run', resync_required: true }, 'stream.resync_required')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1500)
+    await flushPromises()
+    expect(reply.content).toContain('正在独立核对')
+    expect(reply.content).not.toContain('核验内容超过上下文容量')
+    expect(reply.thinkingSteps).not.toContain('核验内容超过上下文容量')
+    const streams = fetchMock.mock.calls.filter(([url]) => String(url).includes('/api/agent/runs/original-run/events/stream'))
+    expect(String(streams.at(-1)?.[0])).toContain('after_event_id=old-review')
+  })
+
+  it('shows capacity refusal once on the original turn after reconnect without resubmitting', async () => {
+    const reply = originalReply()
+    const type = 'runtime.goal.verified'
+    const event = { event_id: 'capacity', run_id: 'original-run', event_type: type, data: {
+      status: 'unavailable', failure_kind: 'goal_verification_context_exhausted', feedback: 'private draft',
+    } }
+    runStreams[0].emit(event, type, event.event_id)
+    await flushPromises()
+    expect(reply.content).toContain('核验内容超过上下文容量')
+    runStreams[0].close()
+    await vi.advanceTimersByTimeAsync(1500)
+    await flushPromises()
+    runStreams[1].emit(event, type, event.event_id)
+    await flushPromises()
+    expect(reply.content.match(/核验内容超过上下文容量/g)).toHaveLength(1)
+    expect(reply.thinkingSteps).toContain('勿重复提交')
+    expect(reply.content).not.toContain('private draft')
+    expect(reply.workflowAction).toBe('running')
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it('keeps interrupted model receipts on the original message across a reconnect', async () => {
     const reply = originalReply()
     const emit = (stream: number, type: string, data: Record<string, unknown>, id: string) =>

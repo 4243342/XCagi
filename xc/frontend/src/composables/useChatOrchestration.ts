@@ -348,7 +348,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const index = messages.value.indexOf(observation.message)
     if (index < 0) return
     applyPlainTextToMessageIndex(index,
-      runtimeRunFeedbackText(observation.events, observation.turn.runId, observation.feedbackStatus))
+      runtimeRunFeedbackText(observation.events, observation.turn.runId, observation.feedbackStatus, observation.turn.turnId))
   }
 
   function observeActiveTurn(turn: ActiveChatTurn, options: ChatTurnObservationOptions = {}) {
@@ -490,7 +490,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         observation.lastEventId = event.event_id
         observation.events.push(event)
         message.agentRunTrace = buildAgentRunTraceFromEvents(observation.events, turn.runId)
-        const projectedEvents = runtimeRunChatEvents(event)
+        const projectedEvents = runtimeRunChatEvents(event, turn.turnId)
         for (const projected of projectedEvents) {
           if (projected.type === 'model_activity') message.waitingHint = '模型正在分析任务…'
           if (projected.type === 'tool_call') {

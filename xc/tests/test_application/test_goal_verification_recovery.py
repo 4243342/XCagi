@@ -883,6 +883,20 @@ def _limit_review_window(monkeypatch):
     monkeypatch.setattr(goal_verifier, "verify_runtime_goal", limited)
 
 
+def _assert_capacity_event(state, saved):
+    response = state.client.get(f"/api/agent/runs/{saved.run_id}/events")
+    assert response.status_code == 200
+    events = [
+        event for event in response.json()["data"] if event["event_type"] == "runtime.goal.verified"
+    ]
+    assert events[-1]["run_id"] == saved.run_id
+    data = events[-1]["data"]
+    assert data["status"] == "unavailable"
+    assert data.get("failure_kind") == "goal_verification_context_exhausted"
+    assert not {"feedback", "failure_reason", "review", "output"}.intersection(data)
+    assert all("failure_kind" not in event["data"] for event in events[:-1])
+
+
 def test_capacity_on_delivery_keeps_the_original_reason(dynamic_chat_runtime, monkeypatch):
     from app.application.agent_runtime import gateway
 
@@ -907,6 +921,7 @@ def test_capacity_on_delivery_keeps_the_original_reason(dynamic_chat_runtime, mo
     )
     assert saved.metadata[JOB_KEY]["error_code"] == "goal_verification_context_exhausted"
     assert saved.metadata[JOB_KEY]["state"] == "blocked"
+    _assert_capacity_event(state, saved)
     assert not state.model_requests and not saved.tool_calls
 
 
@@ -926,6 +941,7 @@ def test_capacity_on_verification_only_does_not_replay(pending_business_review, 
     )
     assert saved.metadata[JOB_KEY]["error_code"] == "goal_verification_context_exhausted"
     assert saved.metadata[JOB_KEY]["state"] == "blocked"
+    _assert_capacity_event(state, saved)
     assert saved.metadata[JOB_KEY]["attempts"] == 2
     assert len(state.transports) == len(state.dispatches) == len(state.model_requests) == 1
     assert XiaoxBindingStore(reopened).receipt_snapshot(state.parent_id) == state.original_rows
