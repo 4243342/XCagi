@@ -259,6 +259,33 @@ describe('useChatOrchestration', () => {
     expect(api.isRecalling.value).toBe(false)
   })
 
+  it('unlocks the conversation without applying an unconfirmed rollback', async () => {
+    const { default: chat } = await vi.importActual<typeof import('@/api/chat')>('@/api/chat')
+    const { api: client } = await import('@/api/core')
+    let finish!: (value: unknown) => void
+    const post = vi.spyOn(client, 'post').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    recallMessage.mockImplementationOnce(chat.recallMessage)
+    const api = useChatOrchestration({ sessionId: ref('recall-session') })
+    const products = useProductsStore()
+    const before = products.invalidationVersion
+    api.messages.value = [{ role: 'user', time: '', content: '导入数据', serverMessageId: 15, persistence: { id: 'server:15', status: 'saved' } }]
+    vi.useFakeTimers()
+    try {
+      const pending = api.recallUserMessage(0)
+      expect(api.isRecalling.value).toBe(true)
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(api.isRecalling.value).toBe(false)
+      await expect(pending).resolves.toMatchObject({ ok: false, message: expect.stringContaining('结果未确认') })
+      finish({ success: true, rolled_back: 1 })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(api.messages.value).toHaveLength(1)
+      expect(products.invalidationVersion).toBe(before)
+      expect(post).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the transcript and exposes the server rollback conflict', async () => {
     const api = useChatOrchestration({ sessionId: ref('conflict-session') })
     api.messages.value = [{ role: 'user', time: '', content: '导入数据', persistence: { id: 'server:15', status: 'saved' } }]
