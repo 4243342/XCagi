@@ -73,7 +73,9 @@ def _begin_notice_write(db: Session, enrollment: str | None = None) -> None:
 
 
 def _forget_result_notice(repository, snapshot):
-    context = snapshot.metadata.get("runtime_context") or {}
+    context = snapshot.metadata.get("runtime_context")
+    if not isinstance(context, dict):
+        return
     with repository.transaction() as db:
         _begin_notice_write(db)
         queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
@@ -84,6 +86,18 @@ def _forget_result_notice(repository, snapshot):
         ):
             # A notification projection is not execution, verification or read state.
             queue.result_notice_pending = False
+
+
+def _matches_occurrence(run, context):
+    # Decode only the persisted snapshot here. A malformed graph or binding
+    # cannot prove revocation, so leave the original pending bit untouched.
+    if not isinstance(context, dict):
+        return False
+    try:
+        plan = plan_from_dict(run.metadata.get("plan"))
+        return cron.cron_task_correlation(run, context, plan)
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError):
+        return False
 
 
 def _project(repository, snapshot, *, result_ready=False):
@@ -97,11 +111,9 @@ def _project(repository, snapshot, *, result_ready=False):
     grant = snapshot.metadata.get(marker) or {}
     if not isinstance(occurrence, dict) or not isinstance(grant, dict) or not grant.get("grant"):
         return reject()
-    original = snapshot.metadata.get("runtime_context") or {}
-    if not isinstance(original, dict) or not cron.cron_task_correlation(
-        snapshot, original, plan_from_dict(snapshot.metadata.get("plan"))
-    ):
-        return reject()
+    original = snapshot.metadata.get("runtime_context")
+    if not _matches_occurrence(snapshot, original):
+        return False
     with scheduler._lock:
         scheduler._ensure_jobs_locked()
         job = scheduler._jobs.get(occurrence.get("job_id"))
@@ -139,6 +151,8 @@ def _project(repository, snapshot, *, result_ready=False):
         queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
         record = db.get(AgentRunRecord, snapshot.run_id, with_for_update={"nowait": True})
         run = repository._record_to_run(record) if record else None
+        if run is None or not _matches_occurrence(run, original):
+            return False
         if (
             queue is None
             or not same_execution_run(run, queue)
@@ -147,9 +161,6 @@ def _project(repository, snapshot, *, result_ready=False):
             or run.metadata.get(marker) != grant
             or (result_ready and not queue.result_notice_pending)
             or run.metadata.get("cron_occurrence") != occurrence
-            or not cron.cron_task_correlation(
-                run, original, plan_from_dict(run.metadata.get("plan"))
-            )
         ):
             return reject()
         # Includes original identity binding and live permission for each original tool.

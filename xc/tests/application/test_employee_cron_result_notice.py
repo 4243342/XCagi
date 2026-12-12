@@ -46,6 +46,7 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "tampered_grant",
         "settlement_later",
         "large_history",
+        "damaged_neighbors",
         "next_slot",
         "mod_revoked",
     ],
@@ -201,6 +202,45 @@ def test_only_new_opted_in_verified_original_result_notifies(
             )
             assert db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
     restarted = 0
+    if scenario == "damaged_neighbors":
+        with actor.factory.begin() as db:
+            record = db.get(AgentRunRecord, run_id)
+            for status, key in (("failed", "plan"), ("completed", "runtime_context")):
+                damaged_id = f"!damaged-{status}"
+                payload = json.loads(record.payload_json)
+                payload.update(run_id=damaged_id, status=status)
+                payload["metadata"][key] = ["invalid"]
+                payload["metadata"]["cron_failure_notice_grant"] = {"grant": "invalid"}
+                db.add(
+                    AgentRunRecord(
+                        run_id=damaged_id,
+                        user_id=record.user_id,
+                        status=status,
+                        plan_id=record.plan_id,
+                        message=record.message,
+                        payload_json=json.dumps(payload),
+                        created_at=record.created_at,
+                        updated_at=record.updated_at,
+                    )
+                )
+                if status == "completed":
+                    db.add(
+                        AgentTaskExecutionRecord(
+                            run_id=damaged_id,
+                            task_id="damaged-series",
+                            user_id=record.user_id,
+                            tenant_id=str(actor.tenant_id),
+                            state="succeeded",
+                            available_at=record.created_at,
+                            created_at=record.created_at,
+                            updated_at=record.updated_at,
+                            result_notice_pending=True,
+                        )
+                    )
+        assert scan() == 1
+        with actor.factory() as db:
+            assert db.get(AgentTaskExecutionRecord, "!damaged-completed").result_notice_pending
+        restarted = 1
     if scenario == "large_history":
         from app.utils.time import utc_now_naive
 
@@ -297,6 +337,7 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
         "restart",
         "settlement_later",
         "large_history",
+        "damaged_neighbors",
         "next_slot",
     }
     assert sum(counts) + restarted == int(ready)
