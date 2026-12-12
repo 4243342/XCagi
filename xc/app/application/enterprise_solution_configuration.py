@@ -8,7 +8,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 
@@ -230,26 +230,39 @@ class _DesktopPlan:
         except _PACKAGE_ERRORS:
             return "failed", "无法核验当前账号权益、签名包或本机安装状态。"
 
+    def matches_report(self, saved: Any, items: list[dict]) -> bool:
+        if not isinstance(saved, dict) or not isinstance(saved.get("receipt_id"), str):
+            return False
+        try:
+            UUID(saved["receipt_id"])
+        except ValueError:
+            return False
+        return (
+            saved.get("approval_digest") == self.plan["approval_digest"]
+            and saved.get("workspace_life_id") == self.scope.life_id
+            and saved.get("items") == items
+            # Python treats False and 0 as equal. Only integer positions identify items.
+            and all(
+                type(row.get("step_index")) is int and type(row.get("item_index")) is int
+                for row in saved["items"]
+            )
+        )
+
     async def report(self, items: list[dict]) -> bool:
         from app.fastapi_routes.market_account import _proxy_json
 
-        previous = self.plan.get("configuration_receipt") or {}
-        # /mine is a fresh authenticated read. If a previous POST committed but
-        # its reply was lost, acknowledge that exact snapshot without appending
-        # a second work-order event for the same configuration.
-        if (
-            previous.get("receipt_id")
-            and previous.get("approval_digest") == self.plan["approval_digest"]
-            and previous.get("workspace_life_id") == self.scope.life_id
-            and previous.get("items") == items
-        ):
+        previous = self.plan.get("configuration_receipt")
+        if previous is not None and not isinstance(previous, dict):
+            return False
+        # A fresh /mine read can acknowledge a committed POST after a lost response.
+        if self.matches_report(previous, items):
             return True
         receipt = {
             "receipt_id": str(uuid4()),
             "approval_digest": self.plan["approval_digest"],
             "workspace_life_id": self.scope.life_id,
             "items": items,
-            "previous_receipt_id": previous.get("receipt_id"),
+            "previous_receipt_id": (previous or {}).get("receipt_id"),
         }
         try:
             answer = await _proxy_json(
@@ -267,10 +280,7 @@ class _DesktopPlan:
         saved = (
             answer.get("receipt") if isinstance(answer, dict) and answer.get("ok") is True else None
         )
-        return isinstance(saved, dict) and all(
-            saved.get(key) == receipt[key]
-            for key in ("approval_digest", "workspace_life_id", "items")
-        )
+        return self.matches_report(saved, items) and saved["receipt_id"] == receipt["receipt_id"]
 
 
 async def _find_plan(user_id: int, session_id: str, work_order_no: str) -> dict:
@@ -344,4 +354,6 @@ async def configure_solution(
     if apply:
         result["reported"] = await desktop.report(results)
         desktop.check_scope()
+    else:
+        result["reported"] = desktop.matches_report(plan.get("configuration_receipt"), results)
     return result

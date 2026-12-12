@@ -276,3 +276,22 @@ it('does not let a verification started in another panel before apply unlock tha
   first.unmount()
   productReadAccountEpoch.value++
 })
+
+it.each([true, false])('checks the work order after an unconfirmed report without resending configuration, reported=%s', async reported => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ plans: [plan] }))
+    .mockResolvedValueOnce(Response.json({ ...receipt, reported: false }))
+    .mockResolvedValueOnce(Response.json({ ...receipt, reported }))
+  const panel = await openPanel()
+  const [apply, verify, , execute] = panel.findAll('article button')
+  await apply.trigger('click')
+  await flushPromises()
+  expect(apply.attributes('disabled')).toBeDefined()
+  expect(execute.attributes('disabled')).toBeDefined()
+  expect(panel.text()).not.toContain('重新应用以回传')
+  await verify.trigger('click')
+  await flushPromises()
+  expect(panel.text()).toContain(reported ? '原工单回执与本机一致' : '原工单尚无与本机一致的回执')
+  expect(apply.attributes('disabled')).toBeUndefined()
+  expect(vi.mocked(apiFetch).mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET'])
+  panel.unmount()
+})

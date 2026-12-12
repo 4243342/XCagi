@@ -156,10 +156,11 @@ async function configure(plan: Plan, apply: boolean) {
     if (result.work_order_no !== id) throw new Error()
     if (!completeReceipt(plan, result) || (apply && typeof result.reported !== 'boolean')) throw new Error()
     applying.value.delete(key)
-    pending.value.delete(key)
+    if (!apply || result.reported) pending.value.delete(key)
     const message = apply
-      ? (result.reported ? '本机配置结果已回传原工单。' : '已取得本机结果，原工单回执尚未确认。可重新应用以回传。')
-      : '已根据本机当前安装文件和运行状态复核。'
+      ? (result.reported ? '本机配置结果已回传原工单。' : '已取得本机结果，原工单回执尚未确认。请先复核本机配置和原工单。')
+      : '已根据本机当前安装文件和运行状态复核。' + (result.reported === true
+        ? '原工单回执与本机一致。' : result.reported === false ? '原工单尚无与本机一致的回执。' : '')
     states.value[id] = { busy: false, message, receipt: result }
   } catch (error) {
     if (request !== generation || !current()) return

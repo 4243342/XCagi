@@ -381,6 +381,7 @@ def test_one_original_order_from_contact_to_desktop(
             assert first["reported"]
             observed = _ok(desktop.get(config_url + "/verification"))
             assert observed["items"] == first["items"]
+            assert observed["reported"] is True
             retry = _ok(desktop.post(config_url + "/apply"))
             assert retry["items"] == first["items"] and retry["reported"]
         assert len(downloads) == len(packages)
