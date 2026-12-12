@@ -137,9 +137,8 @@ def filter_recalled_memories(
             continue
         if not allows_channel(metadata, channel):
             continue
-        try:
-            revision = int(metadata.get("source_revision") or 0)
-        except (TypeError, ValueError):
+        revision = metadata.get("source_revision")
+        if type(revision) is not int:
             continue
         if revision <= 0 or revision != int(record.get("revision") or 1):
             continue
