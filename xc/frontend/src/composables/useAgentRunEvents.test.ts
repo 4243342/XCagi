@@ -10,6 +10,7 @@ vi.mock('@/api/agentRuns', () => ({
 }))
 
 import { buildAgentRunTaskUpdate, extractAgentRunId, useAgentRunEventSync, waitForAgentRunTerminal } from './useAgentRunEvents'
+import { useChatTaskList } from './useChatTaskList'
 import { isFirstAiTaskPending, queueFirstAiTaskPrompt, readProductFlowCompleted } from '@/constants/productFlow'
 import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 
@@ -95,6 +96,117 @@ describe('useAgentRunEvents', () => {
     await old
     expect(upsertTask).toHaveBeenCalledOnce()
     expect(upsertTask).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'cancelled' }))
+  })
+
+  it.each(['current', 'previous'])('does not create a second card from %s run events when details drop', async runId => {
+    const list = useChatTaskList()
+    list.upsertTask({
+      id: 'agent_task_order', type: 'agent_task', source: 'agent', title: '原任务', status: 'cancelled',
+      payload: { serverBacked: true, taskId: 'order', activeRunId: 'current', runIds: ['previous', 'current'], attempt: 2 },
+    })
+    agentRunsApiMock.listEvents.mockResolvedValue({ data: [{ run_id: runId, event_id: 'e', event_type: 'tool.started' }] })
+    await useAgentRunEventSync(list).syncAgentRunEvents(runId)
+    expect(list.taskList.value.map(task => task.id)).toEqual(['agent_task_order'])
+    expect(list.taskList.value[0].status).toBe('cancelled')
+  })
+
+  it('keeps the selected retry when the original attempt finishes reading later', async () => {
+    const list = useChatTaskList()
+    const sync = useAgentRunEventSync(list)
+    const detail = (run_id: string, attempt: number, status: string) => ({
+      data: { run_id, status, message: '原任务', metadata: { task_context: { task_id: 'order', attempt } } },
+    })
+    let finish!: (response: unknown) => void
+    agentRunsApiMock.listEvents.mockResolvedValue({ data: [] })
+    agentRunsApiMock.getRun.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(detail('current', 2, 'running'))
+    const old = sync.syncAgentRunEvents('previous')
+    await sync.syncAgentRunEvents('current')
+    finish(detail('previous', 1, 'failed'))
+    await old
+    expect(list.taskList.value).toMatchObject([{ status: 'running', payload: { activeRunId: 'current', attempt: 2 } }])
+  })
+
+  it('keeps selection and expansion when a diagnostic card becomes a durable task', async () => {
+    const list = useChatTaskList()
+    const sync = useAgentRunEventSync(list)
+    agentRunsApiMock.listEvents.mockResolvedValueOnce({ data: [{ run_id: 'current', event_id: 'e', event_type: 'tool.started' }] })
+      .mockResolvedValueOnce({ data: [] })
+    await sync.syncAgentRunEvents('current')
+    list.expandedTaskIds.value = ['agent_current']
+    list.upsertTask({ id: 'other', type: 'other', source: 'manual', title: '另一个任务' })
+    agentRunsApiMock.getRun.mockResolvedValue({ data: { run_id: 'current', status: 'running', metadata: { task_context: { task_id: 'order' } } } })
+    await sync.syncAgentRunEvents('current')
+    expect(list.activeTaskId.value).toBe('agent_task_order')
+    expect(list.expandedTaskIds.value).toEqual(['agent_task_order'])
+    expect(list.taskList.value).toHaveLength(2)
+  })
+
+  it('shows verified detail events during a feed outage without advancing its cursor', async () => {
+    const upsertTask = vi.fn()
+    const event = { run_id: 'current', event_id: 'started', event_type: 'tool.started' }
+    agentRunsApiMock.getRun.mockResolvedValue({ data: { run_id: 'current', status: 'running', events: [event] } })
+    agentRunsApiMock.listEvents.mockRejectedValue(new Error('offline'))
+    const sync = useAgentRunEventSync({ upsertTask })
+    await sync.syncAgentRunEvents('current')
+    await sync.syncAgentRunEvents('current')
+    expect(agentRunsApiMock.listEvents).toHaveBeenLastCalledWith('current', {}, expect.any(AbortSignal))
+    expect(upsertTask).toHaveBeenLastCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({ agentEvents: [event], eventCount: 1 }),
+    }))
+  })
+
+  it('accepts a newer attempt, keeps its history and refuses to resurrect a known run', async () => {
+    const list = useChatTaskList()
+    const sync = useAgentRunEventSync(list)
+    const detail = (run_id: string, attempt: number) => ({
+      data: { run_id, status: 'running', metadata: { task_context: { task_id: 'order', attempt } } },
+    })
+    agentRunsApiMock.listEvents.mockResolvedValue({ data: [] })
+    agentRunsApiMock.getRun.mockResolvedValueOnce(detail('first', 1))
+      .mockResolvedValueOnce(detail('second', 2))
+      .mockResolvedValueOnce(detail('ambiguous', 2))
+      .mockResolvedValueOnce(detail('first', 3))
+    for (const id of ['first', 'second', 'ambiguous', 'first']) await sync.syncAgentRunEvents(id)
+    expect(list.taskList.value).toMatchObject([{
+      payload: { activeRunId: 'second', attempt: 2, runCount: 2, runIds: ['first', 'second'] },
+    }])
+  })
+
+  it('does not label a newer retry with the last execution or an older unread result', async () => {
+    const list = useChatTaskList()
+    list.upsertTask({
+      id: 'agent_task_order', type: 'agent_task', source: 'agent', title: '原任务', status: 'failed',
+      payload: {
+        serverBacked: true, taskId: 'order', activeRunId: 'first', attempt: 1,
+        attentionState: 'result_unread', resultReadVersion: 'old', execution: { state: 'failed' },
+        controlCommand: { action: 'cancel', status: 'requested' },
+      },
+    })
+    agentRunsApiMock.listEvents.mockResolvedValue({ data: [] })
+    agentRunsApiMock.getRun.mockResolvedValue({ data: {
+      run_id: 'second', status: 'queued', metadata: { task_context: { task_id: 'order', attempt: 2 } },
+    } })
+    await useAgentRunEventSync(list).syncAgentRunEvents('second')
+    const payload = list.taskList.value[0].payload
+    expect(payload?.activeRunId).toBe('second')
+    for (const field of ['attentionState', 'resultReadVersion', 'execution', 'controlCommand']) {
+      expect(payload?.[field]).toBeUndefined()
+    }
+  })
+
+  it('discards mixed snapshot events and deduplicates overlapping detail and feed evidence', async () => {
+    const upsertTask = vi.fn()
+    const event = { run_id: 'current', event_id: 'started', event_type: 'tool.started' }
+    const run = { run_id: 'current', status: 'running' }
+    agentRunsApiMock.getRun.mockResolvedValueOnce({ data: { ...run, events: [event, { ...event, run_id: 'other' }] } })
+      .mockResolvedValueOnce({ data: { ...run, events: [event] } })
+    agentRunsApiMock.listEvents.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [event] })
+    const sync = useAgentRunEventSync({ upsertTask })
+    await sync.syncAgentRunEvents('current')
+    expect(upsertTask.mock.calls.at(-1)?.[0].payload.agentEvents).toEqual([])
+    await sync.syncAgentRunEvents('current')
+    expect(upsertTask.mock.calls.at(-1)?.[0].payload.agentEvents).toEqual([event])
   })
 
   it('bounds a stalled terminal read by the caller budget', async () => {
@@ -411,6 +523,36 @@ describe('useAgentRunEvents', () => {
     expect(upsertTask).not.toHaveBeenCalled()
   })
 
+  it.each(['failed', 'other run', 'mixed events', 'stalled'])(
+    'retains the direct status when expired cursor recovery is %s', async mode => {
+      vi.useFakeTimers()
+      try {
+        let resolveStatus!: (value: unknown) => void
+        agentRunsApiMock.getRun.mockReturnValueOnce(new Promise(resolve => { resolveStatus = resolve }))
+          .mockImplementationOnce(async () => {
+            if (mode === 'failed') throw new Error('offline')
+            if (mode === 'stalled') return new Promise(() => {})
+            return { data: {
+              run_id: mode === 'other run' ? 'other' : 'original', status: 'running',
+              events: [{ run_id: 'other', event_id: 'foreign' }],
+            } }
+          })
+        agentRunsApiMock.listEvents.mockRejectedValueOnce({ status: 409, data: { error_code: 'observation_cursor_expired' } })
+        const upsertTask = vi.fn()
+        const pending = useAgentRunEventSync({ upsertTask }).syncAgentRunEvents('original')
+        await vi.advanceTimersByTimeAsync(1)
+        expect(agentRunsApiMock.getRun).toHaveBeenCalledTimes(2)
+        resolveStatus({ data: { run_id: 'original', status: 'cancelled' } })
+        await vi.advanceTimersByTimeAsync(1)
+        expect(upsertTask).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled' }))
+        await vi.advanceTimersByTimeAsync(8000)
+        await pending
+        expect(upsertTask).toHaveBeenCalledOnce()
+        expect(agentRunsApiMock.listEvents).toHaveBeenCalledOnce()
+      } finally { vi.useRealTimers() }
+    },
+  )
+
   it('keeps the newer resync snapshot when the earlier status read finishes late', async () => {
     agentRunsApiMock.listEvents.mockResolvedValueOnce({ data: [{ event_id: 'lost', run_id: 'original', event_type: 'tool.started' }] })
     const upsertTask = vi.fn(), sync = useAgentRunEventSync({ upsertTask })
@@ -463,8 +605,12 @@ describe('useAgentRunEvents', () => {
     expect(upsertTask).not.toHaveBeenCalled()
   })
 
-  it('closes the seeded onboarding only after the bound run returns all three completed tools', async () => {
+  it.each(['direct', 'recovered'])('closes seeded onboarding after all three tools in the bound %s run', async mode => {
     queueFirstAiTaskPrompt('这是我的新手第一单，请创建演示出货单')
+    if (mode === 'recovered') {
+      agentRunsApiMock.getRun.mockRejectedValueOnce(new Error('offline'))
+      agentRunsApiMock.listEvents.mockRejectedValueOnce({ status: 409, data: { error_code: 'observation_cursor_expired' } })
+    }
     agentRunsApiMock.listEvents.mockResolvedValueOnce({
       success: true,
       data: [{ event_id: 'evt_done', run_id: 'run_first', event_type: 'run.completed' }],
@@ -477,6 +623,7 @@ describe('useAgentRunEvents', () => {
         message: '新手第一单',
         status: 'completed',
         intent: 'onboarding_first_order',
+        events: [],
         steps: [
           {
             step_id: 's1',
