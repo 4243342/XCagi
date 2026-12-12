@@ -697,6 +697,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       const row = asArray(data.messages).map(asRecord).find(message => typeof binding.message_id === 'number'
         && message.id === binding.message_id && message.role === 'assistant')
       const receipt = droppedRoundFromHistory(row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data, observation.turn.turnId)
+      if (receipt.receiptConflict && data.success === true && data.durable === true
+        && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
+        finishObservedTurn(observation, 'unknown', '原对话的回执不一致，请核对原任务，勿重复提交。')
+        return
+      }
       if (receipt.activeTurn) {
         const summary = asString(binding.stage_summary).trim()
         if (interimRead && receipt.activeTurn.status === 'running' && data.durable === true

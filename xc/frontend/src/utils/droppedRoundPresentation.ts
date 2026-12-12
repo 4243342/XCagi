@@ -28,6 +28,7 @@ interface DroppedRoundPresentation {
   text: string
   workflowAction: string
   pendingTextTurn?: boolean
+  receiptConflict?: boolean
   activeTurn?: ActiveChatTurn
   savedMessage?: Record<string, unknown>
 }
@@ -131,15 +132,18 @@ function preventsCompletion(value: unknown) {
     || ['failed', 'interrupted', 'cancelled', 'rejected', 'unknown', 'outcome_unknown'].includes(status)
 }
 
-function conflictsWithReceipt(
+function savedReceiptConflict(
   details: ReturnType<typeof savedTurnDetails>, turnId: string, runId: string, completed: boolean,
-) {
+): 'conflict' | 'pending' | undefined {
   if (!details || details.turns.some(id => id !== turnId)
-    || (runId && details.runs.some(id => id !== runId))) return true
-  if (!completed) return false
+    || (runId && details.runs.some(id => id !== runId))) return 'conflict'
+  if (!completed) return
   const { summary, ui, status } = details
-  return summary.success === false || requiresTurnReconciliation(summary) || requiresTurnReconciliation(ui)
-    || [summary.status, status, ui.workflowAction].some(preventsCompletion)
+  if (summary.success === false || requiresTurnReconciliation(summary) || requiresTurnReconciliation(ui)) return 'conflict'
+  const states = [summary.status, status, ui.workflowAction].filter(preventsCompletion)
+  if (states.some(value => !activeChatTurnStatus(asString(value).trim().toLowerCase()))) return 'conflict'
+  // A queued placeholder may still be replaced after its worker has finished.
+  if (states.length) return 'pending'
 }
 
 /** History stores turn identity and the outcome in metadata, sometimes as JSON. */
@@ -164,10 +168,17 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string, e
     const presentation = droppedRoundPresentation({
       reachable: true, serverStatus: uncertain ? 'unknown' : asString(receipt.execution_state || receipt.status), serverText: asString(receipt.message),
     })
-    if (presentation.status === 'completed' && (receipt.success === false || preventsCompletion(receipt.status))) return unknown()
+    if (presentation.status === 'completed' && (receipt.success === false || preventsCompletion(receipt.status))) {
+      if (receipt.success !== false && activeChatTurnStatus(asString(receipt.status).trim().toLowerCase())) return unknown()
+      return { ...unknown(), receiptConflict: true }
+    }
     const savedMessage = typeof receipt.message_id === 'number' && body.durable === true
       ? rows.map(asRecord).find(row => row.id === receipt.message_id && ['assistant', 'ai'].includes(asString(row.role))) : undefined
-    if (savedMessage && conflictsWithReceipt(savedTurnDetails(savedMessage), turnId, asString(receipt.run_id), presentation.status === 'completed')) return unknown()
+    if (savedMessage) {
+      const conflict = savedReceiptConflict(savedTurnDetails(savedMessage), turnId, asString(receipt.run_id), presentation.status === 'completed')
+      if (conflict === 'conflict') return { ...unknown(), receiptConflict: true }
+      if (conflict === 'pending') return unknown()
+    }
     return { ...presentation, ...(savedMessage && !uncertain ? { savedMessage: { ...savedMessage, durable: true } } : {}) }
   }
   // A durable text turn can be processing before there is an agent run to watch.
@@ -183,7 +194,7 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string, e
       if (row.role !== 'assistant' && row.role !== 'ai') continue
       const details = savedTurnDetails(row)
       if (!details?.turns.includes(turnId)) continue
-      if (conflictsWithReceipt(details, turnId, expected.runId || '', false)) return unknown()
+      if (savedReceiptConflict(details, turnId, expected.runId || '', false)) return unknown()
       const { summary } = details
       const state = asString(summary.status || row.status).trim().toLowerCase()
       const serverStatus = state === 'outcome_unknown' ? 'unknown'
@@ -191,7 +202,7 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string, e
         : ['completed', 'succeeded', 'failed', 'interrupted', 'running', 'queued', 'waiting_approval', 'unknown'].includes(state) ? state
         : summary.success === false ? 'failed'
           : summary.success === true && !summary.status && !row.status ? 'completed' : 'unknown'
-      if (['completed', 'succeeded'].includes(serverStatus) && conflictsWithReceipt(details, turnId, expected.runId || '', true)) return unknown()
+      if (['completed', 'succeeded'].includes(serverStatus) && savedReceiptConflict(details, turnId, expected.runId || '', true)) return unknown()
       return { ...droppedRoundPresentation({ reachable: true, serverStatus, serverText: asString(row.content) }),
         ...(body.durable === true ? { savedMessage: { ...row, durable: true } } : {}) }
     }

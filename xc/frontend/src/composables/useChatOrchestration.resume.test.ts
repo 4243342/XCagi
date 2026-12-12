@@ -478,6 +478,50 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(receiptReads()).toHaveLength(reads)
   })
 
+  it.each(['turn', 'run', 'failed', 'uncertain', 'metadata'])(
+    'stops polling a conflicting durable %s receipt without publishing its files', async field => {
+      taskStatus = 'completed'
+      const data = terminalHistory()
+      const row = data.messages[0]
+      if (field === 'turn') row.metadata.ui.turnId = 'another-turn'
+      if (field === 'run') Object.assign(row.metadata.summary, { run_id: 'another-run' })
+      if (field === 'failed') Object.assign(row.metadata.summary, { success: false })
+      if (field === 'uncertain') Object.assign(row.metadata.ui, { execution: { effect: 'unknown' } })
+      if (field === 'metadata') Object.assign(row, { metadata: '{' })
+      readReceipt = async () => data
+      await api.refreshTasks()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(originalReply().workflowAction).toBe('unknown')
+      expect(originalReply().outputArtifacts).toBeUndefined()
+      expect(resumed[0].signal?.aborted).toBe(true)
+      expect(originalReply().content).toContain('核对原任务')
+      readReceipt = async () => terminalHistory()
+      await vi.advanceTimersByTimeAsync(90_000)
+      await api.refreshTasks()
+      expect(receiptReads()).toHaveLength(1)
+      expect(originalReply().workflowAction).toBe('unknown')
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+    },
+  )
+
+  it.each(['row', 'receipt'])('allows a pending saved %s to catch up with its completed run', async field => {
+    taskStatus = 'completed'
+    const data = terminalHistory()
+    if (field === 'row') data.messages[0].metadata.summary.status = 'queued'
+    else Object.assign(data.turn_receipt, { status: 'queued', execution_state: 'completed' })
+    readReceipt = async () => data
+    await api.refreshTasks()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(originalReply().workflowAction).toBe('unknown')
+    expect(originalReply().outputArtifacts).toBeUndefined()
+    readReceipt = async () => terminalHistory()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await api.refreshTasks()
+    await flushPromises()
+    expect(originalReply().workflowAction).toBe('completed')
+    expect(originalReply().outputArtifacts).toHaveLength(1)
+  })
+
   it.each([['failed', 'error'], ['cancelled', 'stopped']] as const)('finishes %s with the matching session activity', async (status, activity) => {
     taskStatus = status
     readReceipt = async () => terminalHistory(status)
