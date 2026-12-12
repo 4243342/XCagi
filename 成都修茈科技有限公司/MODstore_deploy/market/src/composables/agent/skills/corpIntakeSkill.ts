@@ -145,10 +145,30 @@ export async function executeCorpIntakeMatch(match: CorpIntakeMatch, ctx: AgentC
 
 export async function runIntakeQuickTask(action: QuickAction, signal?: AbortSignal): Promise<SkillExecuteResult | null> {
   if (!action.task) return null
+  signal?.throwIfAborted()
+  if (action.task === 'navigate') {
+    const href = action.payload?.href?.trim()
+    if (!href) return reply('请说明要前往的页面。')
+    // Keep the existing transition delay under the active turn's cancellation.
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () => {
+        window.clearTimeout(timer)
+        reject(signal?.reason)
+      }
+      const timer = window.setTimeout(() => {
+        signal?.removeEventListener('abort', cancel)
+        resolve()
+      }, 400)
+      signal?.addEventListener('abort', cancel, { once: true })
+    })
+    signal?.throwIfAborted()
+    window.location.assign(href)
+    return reply(`正在为您打开「${action.label}」…`)
+  }
 
   const bridge = await waitForBridge()
   signal?.throwIfAborted()
-  if (!bridge && action.task !== 'navigate') {
+  if (!bridge) {
     scrollToIntake()
     return reply('问卷加载中，请稍候再点任务卡片，或刷新页面。')
   }
@@ -173,15 +193,6 @@ export async function runIntakeQuickTask(action: QuickAction, signal?: AbortSign
         scrollToIntake()
       }
       return reply(`已打开提交前核对页，请检查${intakeFormPlacementHint()}内容后提交。`)
-    }
-    case 'navigate': {
-      const href = action.payload?.href?.trim()
-      if (!href) return reply('请说明要前往的页面。')
-      const target = href.startsWith('http') ? href : href
-      window.setTimeout(() => {
-        window.location.assign(target)
-      }, 400)
-      return reply(`正在为您打开「${action.label}」…`)
     }
     default:
       return null
