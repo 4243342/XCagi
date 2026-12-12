@@ -163,3 +163,68 @@ async def test_duty_exec_admission_does_not_create_a_store_run(
         if admin:
             assert denied.value.detail["management_endpoint"] == "/api/agent/tasks"
             assert "run_id" not in denied.value.detail
+
+
+@pytest.fixture
+def task_http(monkeypatch):
+    from unittest.mock import Mock
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from modstore_server import webhook_dispatcher
+
+    app = FastAPI()
+    app.include_router(employee_api.router)
+    app.dependency_overrides[employee_api.get_db] = lambda: object()
+    app.dependency_overrides[employee_api._get_current_user] = lambda: types.SimpleNamespace(
+        id=7, is_admin=True
+    )
+    runtime = Mock()
+    runtime.execute_task.return_value = {"ok": True}
+    monkeypatch.setattr(employee_api, "_user_may_execute_employee_pack", lambda *_: True)
+    monkeypatch.setattr(employee_api, "get_default_employee_client", lambda: runtime)
+    monkeypatch.setattr(webhook_dispatcher, "publish_event", Mock())
+    with TestClient(app) as client:
+        yield client, runtime.execute_task
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_task_http_preserves_inputs(task_http, legacy):
+    client, execute = task_http
+    data = {"order": 34, "nested": {"items": [2, 3]}}
+    response = client.post(
+        "/api/employees/employee-a/execute",
+        params={"task": "检查"} if legacy else {},
+        json=data if legacy else {"task": "检查", "input_data": data},
+    )
+    assert response.status_code == 200
+    execute.assert_called_once_with(
+        employee_id="employee-a", task="检查", input_data=data, user_id=7
+    )
+
+
+@pytest.mark.parametrize(
+    ("employee", "payload", "status"),
+    [
+        ("employee-a", {"task": " "}, 422),
+        ("employee-a", {"task": 2}, 422),
+        ("employee-a", {"task": "执行", "input_data": []}, 422),
+        ("employee-a", {"task": "执行", "unexpected": True}, 422),
+        ("top-architect", {"task": "执行"}, 409),
+        ("quality-validator", {"task": "执行"}, 410),
+    ],
+)
+def test_task_http_rejects_invalid_or_management_task(task_http, employee, payload, status):
+    client, execute = task_http
+    response = client.post(f"/api/employees/{employee}/execute", json=payload)
+    assert response.status_code == status
+    execute.assert_not_called()
+
+
+def test_task_http_checks_entitlement(task_http, monkeypatch):
+    client, execute = task_http
+    monkeypatch.setattr(employee_api, "_user_may_execute_employee_pack", lambda *_: False)
+    response = client.post("/api/employees/employee-a/execute", json={"task": "检查"})
+    assert response.status_code == 403
+    execute.assert_not_called()

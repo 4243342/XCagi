@@ -111,10 +111,10 @@ const xcmaxMarketProxy = {
       throw e
     }
   },
-  adminDutyGraphRunStart: (payload: Record<string, unknown>) =>
-    marketReq('admin/duty-graph/runs', { method: 'POST', body: payload }),
-  adminDutyGraphRunDetail: (runId: number | string) =>
-    marketReq(`admin/duty-graph/runs/${encodeURIComponent(String(runId))}`),
+  adminDutyGraphRunStart: (payload: Record<string, unknown>, signal?: AbortSignal) =>
+    api.post(marketPath('admin/duty-graph/runs'), payload, { signal, retry: false, authRetried: true }),
+  adminDutyGraphRunDetail: (runId: number | string, signal?: AbortSignal) =>
+    api.get(marketPath(`admin/duty-graph/runs/${encodeURIComponent(String(runId))}`), {}, { signal, retry: false }),
   adminYuangonOnboardStatus: () =>
     marketReq<{
       yuangon_employee_count?: number
@@ -190,11 +190,9 @@ const xcmaxMarketProxy = {
       throw e
     }
   },
-  executeEmployeeTask: (employeeId: string, task: string, inputData: unknown) =>
-    marketReq(`employees/${encodeURIComponent(employeeId)}/execute`, {
-      method: 'POST',
-      body: { task, input_data: inputData ?? {} },
-    }),
+  executeEmployeeTask: (employeeId: string, task: string, inputData: unknown, signal?: AbortSignal) =>
+    api.post(marketPath(`employees/${encodeURIComponent(employeeId)}/execute`),
+      { task, input_data: inputData ?? {} }, { signal, retry: false, authRetried: true }),
   selfMaintenanceRuntimeStatus: (limit = 80, signal?: AbortSignal) =>
     api.get(`${LOCAL_PREFIX}/ops/self-maintenance/status`, { limit }, { signal, timeoutMs: 20000 }),
   selfMaintenanceGovernanceReview: (payload: { note?: string } = {}) =>

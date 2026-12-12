@@ -48,6 +48,6 @@ describe('original admin duty read adapter', () => {
     await api.executeEmployeeTask('emp/one', 'original action', { record: 7 })
     expect(core.post).toHaveBeenCalledWith('/api/xcmax/market-proxy/employees/emp%2Fone/execute', {
       task: 'original action', input_data: { record: 7 },
-    })
+    }, expect.objectContaining({ retry: false, authRetried: true }))
   })
 })

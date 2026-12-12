@@ -307,7 +307,7 @@ def _require_store_execution(employee_id: str, user: User) -> None:
 @router.post("/{employee_id}/execute", summary="执行员工任务")
 async def execute_employee_task_endpoint(
     employee_id: str,
-    task: str,
+    task: str | None = None,
     input_data: Optional[Dict] = None,
     db: Session = Depends(get_db),
     user: User = Depends(_get_current_user),
@@ -316,6 +316,19 @@ async def execute_employee_task_endpoint(
     _require_store_execution(employee_id, user)
     if not _user_may_execute_employee_pack(db, user.id, employee_id):
         raise HTTPException(403, "您无权执行该员工，请先购买或订阅套餐")
+
+    # Existing SDKs use a query task with a raw input object. Both first-party
+    # UIs send a JSON envelope instead. Never reinterpret a legacy input object.
+    if task is None:
+        envelope = input_data or {}
+        if set(envelope) - {"task", "input_data"}:
+            raise HTTPException(422, "额外输入请放在 input_data 对象中")
+        task = envelope.get("task")
+        input_data = envelope.get("input_data")
+        if input_data is not None and not isinstance(input_data, dict):
+            raise HTTPException(422, "input_data 必须是对象")
+    if not isinstance(task, str) or not task.strip():
+        raise HTTPException(422, "请填写员工任务")
 
     failure: str | None = None
     try:

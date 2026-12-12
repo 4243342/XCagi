@@ -6,6 +6,9 @@
 import type { DutyRosterState } from './useDutyRosterState'
 import type { AllHandsEmployeeRow, AllHandsReport, AllHandsProgress, AllHandsSessionSnapshot, MeetingMinutesBlock, MeetingMinutesEmailMeta } from './dutyRosterTypes'
 import type { DutyPanels } from './useDutyPanels'
+import { ref, watch, onScopeDispose } from 'vue'
+import { productReadAccountEpoch } from '@host/utils/productReadAccountScope'
+import { getAuthSessionEpoch } from '@host/utils/authSessionCache'
 import { publishButlerTask } from '@host/utils/butlerTaskBus'
 import api from '@/api/xcmaxMarketProxy'
 import { AREA_COLORS, stripEmbeddedReasoningTrace } from './dutyRosterConstants'
@@ -302,24 +305,36 @@ function focusAllHandsEmployee(id: string) {
   focusEmployee(id)
 }
 
-function publishFollowUpToButler(row: AllHandsEmployeeRow) {
-  // 把单个员工的汇报作为 brief 推到数字管家事件总线，让管家做后续动作
-  publishButlerTask({
-    source: 'admin-duty-graph:all-hands',
-    employeeId: row.employee_id,
-    employeeName: row.name,
-    brief:
-      `请基于以下「员工大会」汇报，识别需要立即跟进的事项并给出执行计划：\n\n` +
-      (row.report_markdown || '（无 Markdown 报告）'),
-    inputData: {
-      manifest_signals: row.manifest_signals,
-      recent_failures: row.recent_failures,
-      research_sources: row.research_sources,
-    },
-    includeDependencies: true,
-    allowHighRisk: false,
-    maxConcurrency: 2,
-  })
+const followUpBusy = ref('')
+const followUpAnswer = ref<{ employeeId: string; text: string } | null>(null)
+let followUpGeneration = 0
+function resetFollowUp() {
+  followUpGeneration++
+  followUpBusy.value = ''
+  followUpAnswer.value = null
+}
+watch([allHandsReport, allHandsSessionId, productReadAccountEpoch, getAuthSessionEpoch], resetFollowUp, { flush: 'sync' })
+onScopeDispose(resetFollowUp)
+
+async function publishFollowUpToButler(row: AllHandsEmployeeRow) {
+  const employeeId = row.employee_id
+  if (followUpBusy.value || !employeeId || !allHandsReport.value?.employees.includes(row)) return
+  const generation = ++followUpGeneration
+  const current = () => generation === followUpGeneration
+  followUpBusy.value = employeeId
+  followUpAnswer.value = null
+  try {
+    const text = await publishButlerTask({
+      source: 'admin-duty-graph:all-hands', employeeId, employeeName: row.name,
+      brief: '请根据员工大会汇报列出跟进事项和执行计划。\n' + (row.report_markdown || '（无正文）'),
+      inputData: { manifest_signals: row.manifest_signals, recent_failures: row.recent_failures, research_sources: row.research_sources },
+    }, current)
+    if (current() && text) followUpAnswer.value = { employeeId, text: stripEmbeddedReasoningTrace(text) }
+  } catch (error) {
+    if (current()) followUpAnswer.value = { employeeId, text: error instanceof Error ? error.message : '管家结果未确认，请核对原任务。' }
+  } finally {
+    if (current()) followUpBusy.value = ''
+  }
 }
 
 const allHandsAreaPalette: Record<string, string> = AREA_COLORS
@@ -341,7 +356,7 @@ let   allHandsPollTimer = 0
     toggleAllHandsRow,
     requestPlainLang,
     focusAllHandsEmployee,
-    publishFollowUpToButler,
+    publishFollowUpToButler, followUpBusy, followUpAnswer,
     allHandsAreaPalette,
   }
 }

@@ -39,6 +39,8 @@ const props = defineProps<{
   copyAllHandsMeetingMinutes: Deref<DutyAllHands['copyAllHandsMeetingMinutes']>
   downloadAllHandsMeetingMinutes: Deref<DutyAllHands['downloadAllHandsMeetingMinutes']>
   focusAllHandsEmployee: Deref<DutyAllHands['focusAllHandsEmployee']>
+  followUpBusy: string
+  followUpAnswer: { employeeId: string; text: string } | null
   publishFollowUpToButler: Deref<DutyAllHands['publishFollowUpToButler']>
   requestPlainLang: Deref<DutyAllHands['requestPlainLang']>
   runAllHands: Deref<DutyAllHands['runAllHands']>
@@ -272,8 +274,9 @@ const allHandsQuestion = computed({
                         <button
                           type="button"
                           class="dg-btn dg-btn--ghost dg-btn--small"
+                          :disabled="!!followUpBusy"
                           @click="publishFollowUpToButler(row)"
-                        >推给管家跟进</button>
+                        >{{ followUpBusy === row.employee_id ? '等待管家答复…' : '请管家跟进' }}</button>
                         <button
                           type="button"
                           class="dg-btn dg-btn--ghost dg-btn--small"
@@ -305,6 +308,7 @@ const allHandsQuestion = computed({
                       </span>
                     </div>
 
+                    <pre v-if="followUpAnswer?.employeeId === row.employee_id" class="dg-dispatch-result" role="status">{{ followUpAnswer.text }}</pre>
                     <div v-if="allHandsPlainOpen[row.employee_id]" class="dg-allhands-plain">
                       <span v-if="allHandsPlainLoading[row.employee_id]" class="dg-allhands-plain-loading">
                         爸爸稍等，AI 正在翻译中<span class="dg-plain-dots">...</span>
