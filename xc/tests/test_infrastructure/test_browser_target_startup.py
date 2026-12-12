@@ -91,7 +91,7 @@ async def _check_initial_write(tmp_path, monkeypatch, prefix):
         task = asyncio.create_task(target_session._owned_endpoint(path))
         await asyncio.wait_for(opened.wait(), timeout=1)
         await asyncio.sleep(0.01)
-        writer.write("12345\n/devtools/browser/synthetic-published"[len(prefix):])
+        writer.write("12345\n/devtools/browser/synthetic-published"[len(prefix) :])
         writer.flush()
         assert await asyncio.wait_for(task, timeout=0.5) == (
             12345,
