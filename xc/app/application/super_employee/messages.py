@@ -26,7 +26,7 @@ from .protocols import MessageSyncPorts
 # Route handlers construct a fresh service for each request. Share only cursor
 # positions, scoped to the history file and owner. The history lock serializes
 # readers of one file; this lock protects the small LRU across different files.
-_fallback_offsets: OrderedDict[tuple[Path, int], int] = OrderedDict()
+_fallback_offsets: OrderedDict[tuple[Path, int, bool], int] = OrderedDict()
 _fallback_lock = Lock()
 
 
@@ -145,22 +145,29 @@ class MessageSynchronizer:
         # truncate a second time based on unrelated candidate rows.
         if isinstance(rows, RecoveryRows):
             return rows.pending_rows
-        key = (self._repository.messages_path.resolve(), owner)
+        candidates = (
+            (position, row)
+            for position, row in enumerate(rows)
+            if int(row.get("user_id") or 0) == owner
+            and row.get("kind") == DISPATCHER_MESSAGE_KIND
+            and row.get("dispatcher") == "para_api"
+            and row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}
+        )
+        return self._fallback_round(owner, candidates, tasks=False)
+
+    def _fallback_round(self, owner, candidates, *, tasks):
+        key = (self._repository.messages_path.resolve(), owner, tasks)
         with _fallback_lock:
             before = _fallback_offsets.get(key)
         latest = deque(maxlen=8)
-        earlier = deque(maxlen=8)
-        for position, row in enumerate(rows):
-            if (
-                int(row.get("user_id") or 0) == owner
-                and row.get("kind") == DISPATCHER_MESSAGE_KIND
-                and row.get("dispatcher") == "para_api"
-                and row.get("status") in {"dispatching", "dispatch_unknown", "dispatch_pending"}
-            ):
-                latest.append((position, row))
-                if before is not None and position < before:
-                    earlier.append((position, row))
-        selected = earlier or latest
+        earlier = deque(maxlen=7 if tasks else 8)
+        for position, row in candidates:
+            latest.append((position, row))
+            if before is not None and position < before:
+                earlier.append((position, row))
+        selected = list(earlier or latest)
+        if tasks and earlier and earlier[-1][0] != latest[-1][0]:
+            selected.append(latest[-1])
         with _fallback_lock:
             if selected:
                 _fallback_offsets[key] = selected[0][0]
@@ -200,7 +207,6 @@ class MessageSynchronizer:
     def sync_para_task_updates(self, *, user_id: int, rows: list[dict[str, Any]]) -> None:
         self._reconcile_pending_dispatches(user_id=user_id, rows=rows)
         changed = False
-        synced = 0
         direct_request_ids = {
             str(item.get("dispatch_request_id") or "")
             for item in rows
@@ -219,27 +225,34 @@ class MessageSynchronizer:
             if int(item.get("user_id") or 0) == int(user_id)
             and str(item.get("kind") or "") == self._p.result_kind
         }
-        for row in reversed(list(rows)):
+        for row in rows:
+            if int(row.get("user_id") or 0) == int(user_id):
+                changed = self.upgrade_legacy_dispatcher_row(row) or changed
+
+        def needs_fetch(row):
             if int(row.get("user_id") or 0) != int(user_id):
-                continue
-            changed = self.upgrade_legacy_dispatcher_row(row) or changed
+                return False
             if str(row.get("kind") or "") != DISPATCHER_MESSAGE_KIND:
-                continue
+                return False
             task_id = str(row.get("task_id") or "").strip()
             if not task_id:
-                continue
+                return False
             request_id = str(row.get("dispatch_request_id") or "")
             if request_id and request_id in direct_request_ids:
-                continue
+                return False
             task_status = str(row.get("task_status") or row.get("status") or "").strip()
-            if task_status in PARA_TERMINAL_TASK_STATUSES and (
-                request_id and request_id in result_request_ids or task_id in result_task_ids
-            ):
-                continue
-            if synced >= 8:
-                break
-            task = self._ports.fetch_task(task_id)
-            synced += 1
+            return not (
+                task_status in PARA_TERMINAL_TASK_STATUSES
+                and (request_id and request_id in result_request_ids or task_id in result_task_ids)
+            )
+
+        if isinstance(rows, RecoveryRows):
+            batch = [row for row in rows.dispatch_rows if needs_fetch(row)]
+        else:
+            candidates = ((i, row) for i, row in enumerate(rows) if needs_fetch(row))
+            batch = self._fallback_round(int(user_id), candidates, tasks=True)
+        for row in batch:
+            task = self._ports.fetch_task(str(row["task_id"]).strip())
             if not task:
                 continue
             changed = self._ports.refresh(row, task) or changed
