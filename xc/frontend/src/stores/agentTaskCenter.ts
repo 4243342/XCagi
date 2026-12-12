@@ -6,7 +6,7 @@ import agentRunsApi from '@/api/agentRuns'
 import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
-import { AGENT_TERMINAL_STATES, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, isQueuedControlConflict, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
@@ -386,22 +386,28 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
 
   async function applyControl(
     task: AgentTaskSummary, action: TaskControlAction, current: () => boolean, approval: PendingApproval | null,
-  ): Promise<string | undefined> {
+  ): Promise<{ runId: string; alreadyQueued: boolean }> {
     if (!current()) throw new Error('任务的当前运行或可用操作已变更，请重新读取详情核对')
     const runId = controlRunId(task)
     if (!runId) throw new Error('工作区当前没有可控制的运行')
-    const result =
-      action === 'approve'
-        ? await approveTaskRun(runId, current, approval ? {
-            controller: approval.controller,
-            onGrant: () => { approval.submitted = true },
-          } : undefined)
-        : await {
-            pause: agentRunsApi.pauseRun,
-            cancel: agentRunsApi.cancelRun,
-            resume: agentRunsApi.resumeRun,
-            retry: agentRunsApi.retryRun,
-          }[action](runId)
+    let result
+    try {
+      result =
+        action === 'approve'
+          ? await approveTaskRun(runId, current, approval ? {
+              controller: approval.controller,
+              onGrant: () => { approval.submitted = true },
+            } : undefined)
+          : await {
+              pause: agentRunsApi.pauseRun,
+              cancel: agentRunsApi.cancelRun,
+              resume: agentRunsApi.resumeRun,
+              retry: agentRunsApi.retryRun,
+            }[action](runId)
+    } catch (reason) {
+      if (isQueuedControlConflict(reason, action, runId, task.task_id)) return { runId, alreadyQueued: true }
+      throw reason
+    }
     if (result?.success === false) throw new Error(result.message || '任务操作未被服务端接受')
     const receipt = result?.data
     if (result?.success !== true || typeof receipt?.run_id !== 'string' || !receipt.run_id.trim()
@@ -409,7 +415,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         || ('task_id' in receipt && receipt.task_id !== task.task_id)) {
       throw new Error('任务操作回执不符，请核对原任务，勿重复提交')
     }
-    return receipt.run_id
+    return { runId: receipt.run_id, alreadyQueued: false }
   }
 
   async function controlTask(taskId: string, action: TaskControlAction, owner?: AbortSignal): Promise<void> {
@@ -452,12 +458,14 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         return !latest || (latest.task_id === id && controlRunId(latest) === controlRunId(detail)
           && latest.attempt === detail.attempt)
       }
-      const expectedRunId = await applyControl(detail, action, sameTarget, approval)
+      const { runId: expectedRunId, alreadyQueued } = await applyControl(detail, action, sameTarget, approval)
       if (requestedScopeVersion !== scopeVersion) return
       if (action === 'retry' && expectedRunId && expectedRunId !== controlRunId(detail)) {
         pendingRetries.set(id, { runId: expectedRunId, attempt: detail.attempt + 1 })
       }
-      const unconfirmed = '操作已提交，但当前状态无法核实，请刷新核对，勿重复提交'
+      const unconfirmed = alreadyQueued
+        ? '未重复提交，原任务当前状态无法核实，请刷新核对'
+        : '操作已提交，但当前状态无法核实，请刷新核对，勿重复提交'
       if (!currentSelection()) return
       if (selected) {
         // Do not join a detail read started before this command. The canonical
@@ -468,7 +476,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         const version = detailRequestVersion
         const after = await readWithDeadline(
           signal => agentRunsApi.getTask(id, undefined, signal), 12_000,
-          '操作已提交，读取原任务超时，请刷新核对，勿重复提交', controller,
+          alreadyQueued ? unconfirmed : '操作已提交，读取原任务超时，请刷新核对，勿重复提交', controller,
         )
         if (!currentSelection()) return
         if (!hasRequestedDetail(after, id) || controlRunId(after.data) !== expectedRunId

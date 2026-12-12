@@ -63,6 +63,16 @@ function serverTask(status = 'running') {
   }
 }
 
+const queuedConflict = {
+  status: 409,
+  data: {
+    success: false, error_code: 'binding_conflict',
+    data: { run_id: 'run-1', status: 'queued' },
+    execution: { run_id: 'run-1', state: 'queued', task_id: 'conversation-monthly' },
+    runtime_result: { ok: false, run_id: 'run-1', error_code: 'binding_conflict' },
+  },
+}
+
 describe('useAgentTaskWorkspace', () => {
   const originalEventSource = globalThis.EventSource
 
@@ -289,6 +299,33 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.workspace.taskSyncState.value.stale).toBe(true)
     expect(state.taskList.value[0].status).toBe('running')
     expect(apiMock.listRuns).not.toHaveBeenCalled()
+  })
+
+  it.each(['resume', 'retry'] as const)('rechecks the original queue without repeating %s', async action => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    const post = action === 'retry' ? apiMock.retryRun : apiMock.resumeRun
+    post.mockRejectedValueOnce(queuedConflict)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [serverTask('queued')] })
+    await state.workspace.controlTask(id, action)
+    expect(post).toHaveBeenCalledOnce()
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(state.workspace.taskSyncState.value.stale).toBe(false)
+    expect(state.workspace.taskControlStates.value[id].message).toContain('未重复提交')
+    expect(state.taskList.value[0].payload?.rawRunStatus).toBe('queued')
+  })
+
+  it('keeps missing queue readback unverified', async () => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    apiMock.retryRun.mockRejectedValueOnce(queuedConflict)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    await state.workspace.controlTask(id, 'retry')
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(state.workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    expect(state.workspace.taskSyncState.value.stale).toBe(true)
   })
 
   it('keeps conflicting retry task identity unconfirmed', async () => {

@@ -67,6 +67,16 @@ const fileProgress: AgentTaskProgress = {
 }
 const stepProgress: AgentTaskProgress = { ...fileProgress, basis: 'steps', percent: 99, stage: '已阻断' }
 
+const queuedConflict = {
+  status: 409,
+  data: {
+    success: false, error_code: 'binding_conflict',
+    data: { run_id: 'run-1', status: 'queued' },
+    execution: { run_id: 'run-1', state: 'queued', task_id: 'task-1' },
+    runtime_result: { ok: false, run_id: 'run-1', error_code: 'binding_conflict' },
+  },
+}
+
 describe('agent task center store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -569,6 +579,22 @@ describe('agent task center store', () => {
     await store.control('pause')
     expect(store.error).toBe('暂停失败')
     expect(store.actionPending).toBe('')
+  })
+
+  it.each(['matching', 'other task', 'lost read'] as const)('rechecks only a bound queue conflict (%s)', async mode => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    const conflict = structuredClone(queuedConflict)
+    if (mode === 'other task') conflict.data.execution.task_id = 'other'
+    apiMock.retryRun.mockRejectedValueOnce(conflict)
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: task })
+    if (mode === 'lost read') apiMock.getTask.mockResolvedValueOnce({ success: false })
+    await store.control('retry')
+    expect(apiMock.retryRun).toHaveBeenCalledOnce()
+    expect(apiMock.getTask).toHaveBeenCalledTimes(mode === 'other task' ? 2 : 3)
+    expect(store.stale).toBe(mode !== 'matching')
+    expect(store.error).not.toContain('操作已提交')
+    if (mode === 'matching') expect(store.error).toBe('')
   })
 
   it.each(['pause', 'resume', 'approve', 'cancel', 'retry'] as const)(

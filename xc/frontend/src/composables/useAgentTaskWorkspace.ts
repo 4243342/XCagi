@@ -7,7 +7,7 @@ import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
 import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
-import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, isQueuedControlConflict } from '@/utils/agentRunExecution'
 import { completeFirstAiTaskFromRun } from '@/constants/productFlow'
 
 const chatWorkspaceHiders = new Set<() => void>()
@@ -407,8 +407,17 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       if (requestedVersion !== lifecycleVersion) return
       if (taskSyncState.value.stale || verification.has(taskId)) throw new Error('task readback failed')
       state.message ||= `${labels[action]}请求已提交，已重新核对任务状态。`
-    } catch {
+    } catch (reason) {
       if (dismissed || requestedVersion !== lifecycleVersion) return
+      if (!accepted && isQueuedControlConflict(reason, action, runId, serverId)) {
+        verification.set(taskId, { ...check, after: readSequence })
+        await refreshTasks(true)
+        if (requestedVersion !== lifecycleVersion) return
+        if (!taskSyncState.value.stale && !verification.has(taskId)) {
+          state.message ||= '未重复提交，已重新核对原任务状态。'
+          return
+        }
+      }
       state.error = `${labels[action]}${accepted ? '请求已提交，但当前结果无法核实' : '未确认成功'}。任务可能仍在执行，请先重新核对状态，勿重复提交。`
       state.message = undefined
       verification.set(taskId, { ...check, after: readSequence })
