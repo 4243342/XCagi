@@ -401,10 +401,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         renderObservedFeedback(observation)
       }
       if (!AGENT_TERMINAL_STATES.has(status) || observation.terminalDue) return
-      observation.terminalDue = true
-      window.clearTimeout(observation.idleTimer)
-      observation.retryAt = 0
-      observation.failures = 0
+      markTerminal(observation)
       // A stale task list may still say queued. Only a bound, durable chat
       // receipt can deliver a result, never the run status or draft output.
       void reconcileObservedTurn()
@@ -641,6 +638,13 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     flushMessagesCache()
   }
 
+  function markTerminal(observation: NonNullable<typeof observedTurn>) {
+    observation.terminalDue = true
+    window.clearTimeout(observation.idleTimer)
+    observation.retryAt = 0
+    observation.failures = 0
+  }
+
   async function reconcileObservedTurn(idleCheck = false) {
     const observation = observedTurn
     if (!observation) return
@@ -650,9 +654,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const fields = asRecord(task?.payload)
     const taskId = asString(fields.taskId).trim()
     if (taskId) observation.message.recoveryTaskId = taskId
-    const status = observation.terminalDue ? undefined : activeChatTurnStatus(asString(fields.rawRunStatus))
+    const runStatus = asString(fields.rawRunStatus)
+    if (!observation.terminalDue && AGENT_TERMINAL_STATES.has(runStatus)) markTerminal(observation)
+    const status = observation.terminalDue ? undefined : activeChatTurnStatus(runStatus)
     const stageRead = status === 'running' && observation.stageDue
-    const interimRead = stageRead || idleCheck || (!task && !observation.terminalDue
+    const interimRead = stageRead || (idleCheck && !observation.terminalDue) || (!task && !observation.terminalDue
       && ['queued', 'running'].includes(observation.message.workflowAction || ''))
     if (status && !idleCheck) {
       observation.message.toolProgressLabel = task?.stage || activeChatTurnMessage(observation.turn)
@@ -757,6 +763,12 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     // the idle ceiling. The task list may never emit another change.
     const offline = !task && receiptUnavailable && !observation.terminalDue
     const failures = observation.failures++
+    // One immediate read and six retries (2, 4, 8, 16, 30, 30 seconds).
+    // Never apply this limit to a worker that is still running or awaiting input.
+    if (observation.terminalDue && failures >= 6) {
+      finishObservedTurn(observation, 'unknown', '原任务已结束，仍未取得交付回执。请核对原任务，勿重复提交。')
+      return
+    }
     const delay = offline && failures > 0 ? 30_000 : Math.min(2000 * 2 ** Math.min(failures, 4), 30_000)
     observation.retryAt = Date.now() + delay
     if (observation.terminalDue || !task) {

@@ -531,6 +531,44 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(api.historySessions.value.find(session => session.session_id === 'original')?.activity).toBe(activity)
   })
 
+  it.each(['event', 'task', 'offline', 'timeout'])('ends the terminal receipt budget for %s without replay', async source => {
+    if (source === 'offline') readReceipt = async () => { throw new TypeError('offline') }
+    if (source === 'timeout') readReceipt = () => new Promise(() => {})
+    if (source === 'task') {
+      taskStatus = 'completed'
+      await api.refreshTasks()
+    } else {
+      runStreams[0].emit({ event_id: 'terminal', run_id: 'original-run',
+        event_type: 'run.state_changed', data: { to_status: 'completed' } }, 'run.state_changed', 'terminal')
+    }
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(resumed[0].signal?.aborted).toBe(true)
+    expect(originalReply().workflowAction).toBe('unknown')
+    expect(originalReply().content).toContain('核对原任务')
+    expect(originalReply().outputArtifacts).toBeUndefined()
+    expect(receiptReads()).toHaveLength(7)
+    readReceipt = async () => terminalHistory()
+    await api.refreshTasks()
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(receiptReads()).toHaveLength(7)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
+  it('accepts delivery on the final read of the terminal receipt budget', async () => {
+    let reads = 0
+    readReceipt = async () => ++reads === 7 ? terminalHistory() : { success: true, id: 'original', durable: true, revision: 1, messages: [] }
+    runStreams[0].emit({ event_id: 'terminal', run_id: 'original-run',
+      event_type: 'run.state_changed', data: { to_status: 'completed' } }, 'run.state_changed', 'terminal')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(91_000)
+    await flushPromises()
+    expect(reads).toBe(7)
+    expect(originalReply().workflowAction).toBe('completed')
+    expect(originalReply().outputArtifacts).toHaveLength(1)
+    expect(reads).toBe(7)
+  })
+
   it.each(['open', 'reopened'])('delivers the original row and files after more than 30 seconds with the chat %s', async mode => {
     taskStatus = 'completed'
     if (mode === 'reopened') {
