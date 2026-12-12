@@ -13,10 +13,12 @@ import hashlib
 import logging
 import os
 import threading
+import time
+from concurrent.futures import Future, wait
 from numbers import Real
 from typing import Any, Callable
 
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +26,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_RERANK_MODEL = "BAAI/bge-reranker-v2-m3-int8"
 RerankerFn = Callable[[str, list[str]], list[float]]
 
+_MODEL_LOAD_WAIT = 5.0
 _lock = threading.Lock()
 _singleton: CrossEncoderReranker | None = None
 _load_attempted = False
@@ -53,28 +56,55 @@ class CrossEncoderReranker:
         self._model: Any | None = None
         self._backend = ""
         self._model_lock = threading.Lock()
+        self._load_deadline = 0.0
+        self._loading: Future[tuple[str, Any]] | None = None
+
+    def _load_model(self) -> tuple[str, Any]:
+        try:
+            from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+            return "fastembed", TextCrossEncoder(model_name=self._model_name)
+        except RECOVERABLE_ERRORS:
+            logger.debug("fastembed rerank 不可用，尝试 sentence-transformers")
+        try:
+            from sentence_transformers import CrossEncoder
+
+            return "sentence-transformers", CrossEncoder(self._model_name)
+        except RECOVERABLE_ERRORS:
+            logger.warning("rerank 模型不可用：%s", self._model_name, exc_info=True)
+            return "", None
+
+    def _initialize(self, pending: Future[tuple[str, Any]]) -> None:
+        # Relay unexpected constructor failures to the original scoring boundary.
+        try:
+            pending.set_result(self._load_model())
+        except BOUNDARY_ERRORS as exc:
+            pending.set_exception(exc)
 
     def _model_or_none(self) -> Any | None:
         with self._model_lock:
             if self._model is not None:
                 return self._model
-            try:
-                from fastembed.rerank.cross_encoder import TextCrossEncoder
+            pending = self._loading
+            if pending is None:
+                pending = Future()
+                self._load_deadline = time.monotonic() + _MODEL_LOAD_WAIT
+                threading.Thread(
+                    target=self._initialize, args=(pending,), name="rag-reranker-load", daemon=True
+                ).start()
+                self._loading = pending
+            remaining = self._load_deadline - time.monotonic()
 
-                self._model = TextCrossEncoder(model_name=self._model_name)
-                self._backend = "fastembed"
+        # Only the model is shared. Never queue query text for later inference.
+        done, _ = wait([pending], timeout=max(0.0, remaining))
+        if not done:
+            return None
+        with self._model_lock:
+            if self._loading is pending:
+                self._loading = None
+                self._backend, self._model = pending.result()
                 return self._model
-            except RECOVERABLE_ERRORS:
-                logger.debug("fastembed rerank 不可用，尝试 sentence-transformers")
-            try:
-                from sentence_transformers import CrossEncoder
-
-                self._model = CrossEncoder(self._model_name)
-                self._backend = "sentence-transformers"
-            except RECOVERABLE_ERRORS:
-                logger.warning("rerank 模型不可用：%s", self._model_name, exc_info=True)
-                return None
-            return self._model
+            return pending.result()[1]
 
     @property
     def unit_score_contract(self) -> dict[str, str] | None:
@@ -94,8 +124,10 @@ class CrossEncoderReranker:
         }
 
     def score(self, query: str, passages: list[str]) -> list[float]:
+        if not passages:
+            return []
         model = self._model_or_none()
-        if model is None or not passages:
+        if model is None:
             return []
         try:
             if self._backend == "fastembed":

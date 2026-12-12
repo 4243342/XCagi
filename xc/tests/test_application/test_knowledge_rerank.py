@@ -310,3 +310,72 @@ def test_cross_encoder_retries_after_failed_initialization(monkeypatch):
     )
     assert engine.score("q", ["a"]) == [0.5]
     assert engine._backend == "fastembed"
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_slow_model_load_releases_queries_then_reuses_the_same_model(monkeypatch, strict):
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from app.application.dataset_rag.retrieval_policy import RerankFloor
+    from app.infrastructure.rag import reranker
+
+    entered, release, loaded = threading.Event(), threading.Event(), threading.Event()
+    loads, scored = [], []
+
+    def score(query, passages):
+        scored.append(query)
+        return [0.8]
+
+    def construct(**kwargs):
+        loads.append(kwargs)
+        entered.set()
+        assert release.wait(5)
+        loaded.set()
+        return SimpleNamespace(rerank=score)
+
+    monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", SimpleNamespace(TextCrossEncoder=construct))
+    monkeypatch.setattr(reranker, "_MODEL_LOAD_WAIT", 0.05)
+    monkeypatch.setenv("FHD_RERANK_UNIT_MODEL", "fastembed:fixture")
+    engine = reranker.CrossEncoderReranker("fixture")
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    floor = RerankFloor(0.7) if strict else None
+    chunks = [_chunk("evidence", 0.4)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            first = pool.submit(_semantic_rerank_chunks, "old", chunks, top_k=1, floor=floor)
+            assert entered.wait(2)
+            second = pool.submit(engine.score, "other", ["text"])
+            assert first.result(timeout=1) is None
+            assert second.result(timeout=1) == []
+            assert not floor or not floor.report
+            assert len(loads) == 1
+        finally:
+            release.set()
+    assert loaded.wait(2)
+    assert engine._loading is not None
+    engine._loading.result(timeout=2)
+    assert engine.score("new", ["text"]) == [0.8]
+    assert len(loads) == 1
+    assert scored == ["new"]
+
+
+def test_constructor_error_reaches_caller_and_next_load_can_recover(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.infrastructure.rag.reranker import CrossEncoderReranker
+
+    engine = CrossEncoderReranker("fixture")
+
+    def invalid():
+        raise TypeError("invalid constructor")
+
+    monkeypatch.setattr(engine, "_load_model", invalid)
+    assert engine.score("empty", []) == []
+    with pytest.raises(TypeError, match="invalid constructor"):
+        engine.score("q", ["a"])
+    backend = SimpleNamespace(rerank=lambda q, p: [0.8])
+    monkeypatch.setattr(engine, "_load_model", lambda: ("fastembed", backend))
+    assert engine.score("again", ["a"]) == [0.8]
