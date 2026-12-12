@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import idna
 
-from app.domain.browser_policy import canonical_origin
+from app.domain.browser_policy import MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH, canonical_origin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,8 @@ def _result_url(item: object, field: str) -> str:
     if not isinstance(item, dict) or not isinstance(item.get(field), str):
         return ""
     url = item[field].strip()
+    if len(url) > MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH:
+        return ""
     try:
         origin = urlsplit(canonical_origin(url))
         if origin.port == 0 or urlsplit(url).netloc.endswith(":"):

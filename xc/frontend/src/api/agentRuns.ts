@@ -390,8 +390,9 @@ async function controlRun<T extends AgentRun | AgentRunReference>(
 }
 
 export const agentRunsApi = {
-  downloadArtifact(runId: string, artifactId: string): Promise<Response> {
-    return api.download(`/api/agent/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`)
+  downloadArtifact(runId: string, artifactId: string, signal?: AbortSignal): Promise<Response> {
+    const url = `/api/agent/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`
+    return signal ? api.download(url, {}, { signal, retry: false }) : api.download(url)
   },
 
   downloadArtifactUrl(uri: string): Promise<Response> {

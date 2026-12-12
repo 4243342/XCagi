@@ -116,6 +116,10 @@ def execute_registered_workflow_tool(tool_id: str, action: str, params: dict | N
 
     params = dict(params or {})
     runtime_context = dict(params.pop("_runtime_context", None) or {})
+    if (tool_id, action) == ("dataset_rag", "review_local_file"):
+        from app.application.employee_runtime.file_review import review_local_file
+
+        return review_local_file(runtime_context, params)
     if tool_id in {"market", "delivery"}:
         from app.application.tools.platform_read import execute_platform_read
         from app.domain.shared_services.tools_workflow_dispatch import _run_awaitable

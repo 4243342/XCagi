@@ -46,7 +46,7 @@ exports.default = async function afterSign(context) {
     submit: fn, appPath, credentials,
     stateFile: process.env.XCAGI_NOTARY_STATE_FILE,
     sourceSha: process.env.XCAGI_BUILD_SHA,
-    version: context.packager.appInfo.version,
+    version: process.env.XCAGI_PRODUCT_VERSION || context.packager.appInfo.version,
   })
 
   if (apiKeyId && apiIssuer) {

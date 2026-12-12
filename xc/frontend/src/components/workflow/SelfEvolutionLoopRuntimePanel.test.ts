@@ -1,3 +1,4 @@
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -758,5 +759,83 @@ describe('SelfEvolutionLoopRuntimePanel.vue', () => {
     const wrapper = mountComponent()
     await flushPromises()
     expect(() => wrapper.unmount()).not.toThrow()
+  })
+})
+
+describe('maintenance review receipts', () => {
+  beforeEach(() => {
+    reviewMock.mockReset()
+    statusMock.mockReset().mockResolvedValue({
+      ui_bridge: { state: 'governance_degraded', governance_action: {
+        requires_admin: true, allowed_surfaces: ['duty_roster_graph'], id: 'inspect_governance_audit',
+      } },
+      governance_audit: { summary: { health: 'bad' } },
+    })
+  })
+
+  it.each([{}, { reviewed: false, summary: { health: 'ok' } }, { ok: false, reviewed: true }])(
+    'never reports normal health from an unconfirmed receipt %j', async receipt => {
+      reviewMock.mockResolvedValueOnce(receipt)
+      const wrapper = mountComponent({ surface: 'duty-roster' })
+      try {
+        await flushPromises()
+        await wrapper.get('.selp-ui-bridge-actions button').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('.selp-ui-bridge-review--ok').exists()).toBe(false)
+        expect(wrapper.get('.selp-ui-bridge-review--bad').text()).toContain('核对')
+        expect(reviewMock).toHaveBeenCalledTimes(1)
+      } finally { wrapper.unmount() }
+    },
+  )
+
+  it('does not infer a healthy system from a confirmed review without health data', async () => {
+    reviewMock.mockResolvedValueOnce({ reviewed: true })
+    const wrapper = mountComponent({ surface: 'duty-roster' })
+    try {
+      await flushPromises()
+      await wrapper.get('.selp-ui-bridge-actions button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.selp-ui-bridge-review--ok').text()).not.toContain('正常')
+    } finally { wrapper.unmount() }
+  })
+
+  it('drops a review receipt from the previous account', async () => {
+    let finish!: (data: unknown) => void
+    reviewMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountComponent({ surface: 'duty-roster' })
+    try {
+      await flushPromises()
+      await wrapper.get('.selp-ui-bridge-actions button').trigger('click')
+      productReadAccountEpoch.value++
+      await flushPromises()
+      finish({ reviewed: true, summary: { health: 'old-account' } })
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('old-account')
+      expect(wrapper.find('.selp-ui-bridge-review--ok').exists()).toBe(false)
+      expect(wrapper.get('.selp-ui-bridge-actions button').text()).toContain('人工复核')
+    } finally { wrapper.unmount() }
+  })
+
+  it('ends a stalled review and allows a read-only refresh without replaying the request', async () => {
+    vi.useFakeTimers()
+    let finish!: (value: unknown) => void
+    reviewMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountComponent({ surface: 'duty-roster' })
+    try {
+      await flushPromises()
+      await wrapper.get('.selp-ui-bridge-actions button').trigger('click')
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(wrapper.text()).not.toContain('复核中...')
+      expect(wrapper.find('.selp-ui-bridge-actions button').exists()).toBe(false)
+      await wrapper.get('.selp-refresh').trigger('click')
+      await flushPromises()
+      finish({ reviewed: true })
+      await flushPromises()
+      expect(wrapper.find('.selp-ui-bridge-review--ok').exists()).toBe(false)
+      expect(reviewMock).toHaveBeenCalledTimes(1)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 })

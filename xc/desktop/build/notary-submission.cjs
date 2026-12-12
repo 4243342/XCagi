@@ -5,12 +5,52 @@ const { promisify } = require('node:util')
 const execFile = promisify(require('node:child_process').execFile)
 const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
-function submissionId(message) {
-  const ids = [...String(message).matchAll(new RegExp(
+const sdkPrefix = 'Failed to notarize via notarytool\n\n'
+const detailPrefix = '\n\nDiagnostics from notarytool log: '
+const validId = new RegExp(`^${uuid}$`, 'i')
+
+function originalSubmission(message) {
+  const text = String(message)
+  const ids = [...text.matchAll(new RegExp(
     `https://appstoreconnect\\.apple\\.com/notary/v2/submissions/(${uuid})(?=[?/#\\s]|$)`, 'gi',
   ))].map((match) => match[1].toLowerCase())
-  const unique = [...new Set(ids)]
-  return unique.length === 1 ? unique[0] : null
+  let status
+  // @electron/notarize 3.1.2 can return the primary JSON without an Apple URL.
+  // Diagnostics may contradict that identity, but cannot supply it on their own.
+  if (text.startsWith(sdkPrefix)) {
+    const [raw, ...details] = text.slice(sdkPrefix.length).split(detailPrefix)
+    if (details.length > 1) return null
+    try {
+      const result = JSON.parse(raw)
+      // Only accept a flat, unambiguous notarytool result, including escaped keys.
+      const keys = raw.match(/"(?:[^"\\]|\\.)*"\s*:/g) || []
+      if (!result || Array.isArray(result) || keys.length !== Object.keys(result).length ||
+          typeof result.id !== 'string' || !validId.test(result.id) ||
+          !['In Progress', 'Accepted', 'Invalid', 'Rejected'].includes(result.status)) return null
+      ids.push(result.id.toLowerCase())
+      status = result.status
+      if (details[0]?.trim().startsWith('{')) {
+        const log = JSON.parse(details[0])
+        if (log.jobId !== undefined) {
+          if (typeof log.jobId !== 'string' || !validId.test(log.jobId)) return null
+          ids.push(log.jobId.toLowerCase())
+        }
+      }
+    } catch { return null }
+  }
+  return new Set(ids).size === 1 ? { id: ids[0], status } : null
+}
+
+function submissionId(message) {
+  return originalSubmission(message)?.id ?? null
+}
+
+function failureKind(msg) {
+  if (msg.includes('abortedUpload')) return 'upload_interrupted'
+  if (msg.includes('deadlineExceeded')) return 'deadline_exceeded'
+  if (msg.startsWith('Failed to staple your application')) return 'staple_unconfirmed'
+  if (msg.startsWith(sdkPrefix)) return 'notarytool_result'
+  return 'unclassified'
 }
 
 function saveState(file, state) {
@@ -41,7 +81,14 @@ async function submitOnce({ submit, appPath, credentials, stateFile, sourceSha, 
     record('accepted-and-stapled')
     return
   } catch (error) {
-    state.submission_id = submissionId(error && error.message)
+    const message = String(error?.message || '')
+    const original = originalSubmission(message)
+    state.submission_id = original?.id ?? null
+    state.failure_kind = failureKind(message)
+    if (original?.status === 'Invalid' || original?.status === 'Rejected') {
+      record('rejected')
+      throw new Error('[notarize] original submission rejected')
+    }
     record('unknown')
   }
   // A timeout without an unambiguous original submission ID cannot be retried safely.

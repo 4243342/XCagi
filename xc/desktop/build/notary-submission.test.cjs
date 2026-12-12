@@ -81,3 +81,85 @@ test('failure to persist intent prevents the SDK upload', async (t) => {
   await assert.rejects(submitOnce({ ...f.options, stateFile: path.join(path.dirname(f.file), 'blocked', 'state') }))
   assert.equal(f.count(), 0)
 })
+
+const sdkFailure = (value, diagnostics = '') => {
+  const raw = typeof value === 'string' ? value : JSON.stringify(value)
+  return 'Failed to notarize via notarytool\n\n' + raw +
+    (diagnostics ? '\n\nDiagnostics from notarytool log: ' + diagnostics : '')
+}
+
+test('the pinned SDK primary JSON result can supply the only original ID', async (t) => {
+  const f = fixture(t)
+  const calls = []
+  let uploads = 0
+  await submitOnce({ ...f.options,
+    submit: async () => {
+      uploads++
+      throw new Error(sdkFailure({ id: id.toUpperCase(), status: 'In Progress' }, 'private diagnostic'))
+    },
+    run: async (args) => {
+      calls.push(args.slice(0, 3))
+      if (args[0] === 'notarytool') {
+        const state = JSON.parse(fs.readFileSync(f.file))
+        assert.equal(state.status, 'pending')
+        assert.equal(state.submission_id, id)
+        return { stdout: JSON.stringify({ id, status: 'Accepted' }) }
+      }
+    },
+  })
+  assert.equal(uploads, 1)
+  assert.deepEqual(calls, [['notarytool', 'wait', id], ['stapler', 'staple', '-v'], ['stapler', 'validate', '-v']])
+  assert.equal(fs.readFileSync(f.file, 'utf8').includes('private diagnostic'), false)
+})
+
+test('a rejected SDK result preserves the original identity without polling or reupload', async (t) => {
+  const f = fixture(t)
+  let uploads = 0
+  const options = { ...f.options,
+    submit: async () => {
+      uploads++
+      throw new Error(sdkFailure({ id, status: 'Invalid' }, 'private diagnostic'))
+    },
+    run: async () => assert.fail('must not wait or staple'),
+  }
+  await assert.rejects(submitOnce(options), /original submission rejected/)
+  const state = JSON.parse(fs.readFileSync(f.file))
+  assert.equal(state.status, 'rejected')
+  assert.equal(state.submission_id, id)
+  await assert.rejects(submitOnce(options), /existing receipt/)
+  assert.equal(uploads, 1)
+})
+
+test('a primary ID cannot be inferred from unrelated, duplicate or conflicting diagnostics', () => {
+  for (const message of [
+    JSON.stringify({ id, status: 'Accepted' }),
+    sdkFailure({ id: 'bad', status: 'Accepted' }),
+    sdkFailure({ status: 'Invalid' }, url(id)),
+    sdkFailure({ id, status: 'In Progress' }, url(other)),
+    sdkFailure(`{"id":"${other}","id":"${id}","status":"In Progress"}`),
+    sdkFailure({ nested: { id }, status: 'Accepted' }),
+    sdkFailure({ id, status: 'unknown' }),
+    sdkFailure({ id, status: 'In Progress' }, JSON.stringify({ jobId: other })),
+  ]) assert.equal(submissionId(message), null)
+})
+
+for (const [message, reason] of [
+  ['abortedUpload private-value', 'upload_interrupted'],
+  ['deadlineExceeded private-value', 'deadline_exceeded'],
+  ['Failed to staple your application with code: 1 private-value', 'staple_unconfirmed'],
+  ['private-value', 'unclassified'],
+]) {
+  test(`unresolved ${reason} preserves only a bounded reason`, async (t) => {
+    const f = fixture(t)
+    let calls = 0
+    await assert.rejects(submitOnce({ ...f.options,
+      submit: async () => { calls++; throw new Error(message) },
+      run: async () => assert.fail('cannot query without an original ID'),
+    }), /outcome unknown/)
+    const text = fs.readFileSync(f.file, 'utf8')
+    assert.equal(calls, 1)
+    assert.equal(JSON.parse(text).failure_kind, reason)
+    assert.equal(JSON.parse(text).submission_id, null)
+    assert.equal(text.includes('private-value'), false)
+  })
+}

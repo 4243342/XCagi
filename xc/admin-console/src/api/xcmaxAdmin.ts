@@ -371,14 +371,12 @@ export const xcmaxAdminApi = {
   endImpersonate() {
     return api.post('/api/xcmax/admin/impersonate/end', {});
   },
-  checkDeployUpdates(channel?: string) {
-    if (channel) {
-      return api.get<{ data?: DeployCheckData; message?: string }>(
-        '/api/xcmax/admin/deploy/check',
-        { channel },
-      );
-    }
-    return api.get<{ data?: DeployCheckData; message?: string }>('/api/xcmax/admin/deploy/check');
+  checkDeployUpdates(channel?: string, signal?: AbortSignal) {
+    return api.get<{ data?: DeployCheckData; message?: string }>(
+      '/api/xcmax/admin/deploy/check',
+      channel ? { channel } : {},
+      { signal, timeoutMs: 15_000, retry: false },
+    );
   },
   listUpdateInstallReceipts(targetBuildSha = '') {
     return api.get<{
@@ -393,11 +391,14 @@ export const xcmaxAdminApi = {
     return api.post<{ data?: DeployJobData; message?: string }>(
       '/api/xcmax/admin/deploy/push',
       body,
+      { retry: false },
     );
   },
-  getDeployJob(jobId: string) {
+  getDeployJob(jobId: string, signal?: AbortSignal) {
     return api.get<{ data?: DeployJobData; message?: string }>(
       `/api/xcmax/admin/deploy/jobs/${encodeURIComponent(jobId)}`,
+      {},
+      { signal, timeoutMs: 15_000, retry: false },
     );
   },
   fetchOwnerWorkOrders(limit = 200) {

@@ -261,6 +261,52 @@ def _inbox_identity(item: dict[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
+def _read_cursor(payload: dict[str, Any]) -> tuple[int, int, int] | None:
+    """Only ignore the emission time of a standard IM read receipt."""
+    fields = ("conversation_id", "user_id", "last_read_message_id")
+    meta = payload.get("meta")
+    if set(payload) != {*fields, "meta"} or not isinstance(meta, dict):
+        return None
+    if (
+        set(meta) != {"updated_at_ms"}
+        or type(meta["updated_at_ms"]) is not int
+        or meta["updated_at_ms"] <= 0
+    ):
+        return None
+    if any(type(payload[k]) is not int or payload[k] <= 0 for k in fields):
+        return None
+    return payload["conversation_id"], payload["user_id"], payload["last_read_message_id"]
+
+
+def _existing_read(
+    conn: sqlite3.Connection, entity_id: str, actor: str, origin: str, payload: dict[str, Any]
+) -> int | None:
+    cursor = _read_cursor(payload)
+    if not cursor or entity_id != f"{cursor[0]}:{cursor[1]}" or actor != str(cursor[1]):
+        return None
+    # Serialize lookup and insert even when separate host processes share the sidecar.
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        """
+        SELECT c.id, c.payload_json, o.status FROM sync_changes c
+        LEFT JOIN sync_outbox o ON o.change_id=c.id AND o.entity_type=c.entity_type
+          AND o.entity_id=c.entity_id AND o.operation=c.operation AND o.payload_json=c.payload_json
+          AND c.operation='update' AND c.version=1 AND c.conflict_flag=0
+        WHERE c.entity_type='im_read_state' AND c.entity_id=? AND c.origin_node=?
+          AND c.actor=?
+        ORDER BY c.id DESC LIMIT 1
+        """,
+        (entity_id, origin, actor),
+    ).fetchone()
+    if not row or row["status"] not in ("pending", "sent"):
+        return None
+    try:
+        previous = decode_sync_object(row["payload_json"])
+    except ValueError:
+        return None
+    return int(row["id"]) if _read_cursor(previous) == cursor else None
+
+
 class SyncDb:
     """XCmax 同步数据库访问对象。每次操作新建连接（SQLite NullPool 风格）。"""
 
@@ -324,10 +370,21 @@ class SyncDb:
         origin_node: str | None = None,
         enqueue_outbox: bool = True,
     ) -> int:
-        """记录变更并可选写入 outbox；返回新变更的 cursor id。"""
+        """记录变更并可选写入 outbox；返回游标，重复的本地 IM 已读可复用原游标。"""
         now = datetime.now().isoformat(timespec="seconds")
         payload_json = json.dumps(payload, ensure_ascii=False, default=str)
+        origin = origin_node or local_node_id()
         with _lock, _get_conn() as conn:
+            if (
+                entity_type == "im_read_state"
+                and operation == "update"
+                and enqueue_outbox
+                and origin_node is None
+                and version == 1
+            ):
+                existing = _existing_read(conn, entity_id, actor, origin, payload)
+                if existing is not None:
+                    return existing
             cur = conn.execute(
                 """
                 INSERT INTO sync_changes
@@ -341,7 +398,7 @@ class SyncDb:
                     payload_json,
                     version,
                     actor,
-                    origin_node or local_node_id(),
+                    origin,
                     now,
                 ),
             )

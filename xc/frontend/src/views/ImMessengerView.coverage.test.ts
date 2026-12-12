@@ -2,6 +2,7 @@ vi.mock('@/components/im/MatureChat.vue', async () => ({ default: (await import(
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ref, nextTick } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import ImMessengerView from './ImMessengerView.vue'
 
 vi.mock('@/components/im/KellaiCustomerInbox.vue', () => ({
@@ -63,7 +64,7 @@ const sampleMessage = {
 // ===== Mock 模块 =====
 const imMocks = vi.hoisted(() => ({
   fetchImConversations: vi.fn(async () => [sampleConversation]),
-  fetchImMessages: vi.fn(async () => []),
+  fetchImMessages: vi.fn(async (): Promise<(typeof sampleMessage)[]> => []),
   fetchEnterpriseCsThread: vi.fn(async () => ({
     conversation: {
       ...sampleConversation,
@@ -687,6 +688,70 @@ describe('ImMessengerView.vue 覆盖率补齐测试', () => {
     expect(toastMocks.showAppToast).toHaveBeenCalledWith('加载联系人失败', 'error')
   })
 
+  async function pendingList() {
+    type Rows = typeof sampleConversation[]
+    type State = {
+      busy: { value: boolean }
+      conversations: { value: Rows }
+      loadConversations: () => Promise<void>
+    }
+    let finish!: (rows: Rows) => void
+    imMocks.fetchImConversations.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = await mountView()
+    const state = (wrapper.vm as unknown as { $: { devtoolsRawSetupState: State } }).$.devtoolsRawSetupState
+    const [options] = imMocks.fetchImConversations.mock.calls[0] as unknown as [{ onMore: (rows: Rows) => void }]
+    return { wrapper, state, finish, options }
+  }
+
+  it('keeps a pending send locked when background refresh completes', async () => {
+    const { wrapper, state, finish } = await pendingList()
+    state.busy.value = true
+    finish([sampleConversation])
+    await flushPromises()
+    expect(state.busy.value).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('drops stale first and continuation pages when a newer refresh finishes', async () => {
+    const { wrapper, state, finish, options } = await pendingList()
+    await state.loadConversations()
+    finish([{ ...sampleConversation, id: 19 }])
+    await flushPromises()
+    options.onMore([{ ...sampleConversation, id: 20 }])
+    expect(state.conversations.value.map(row => row.id)).toEqual([1])
+    wrapper.unmount()
+  })
+
+  it('bounds stalled list reads without disabling send', async () => {
+    vi.useFakeTimers()
+    const { wrapper, state } = await pendingList()
+    expect(state.busy.value).toBe(false)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(toastMocks.showAppToast).toHaveBeenCalledWith('加载会话超时，请刷新重试', 'error')
+    wrapper.unmount()
+  })
+
+  it('keeps a continuation page that finishes before the first page is published', async () => {
+    const { wrapper, finish, options } = await pendingList()
+    options.onMore([sampleConversation, sampleConversation2])
+    finish([sampleConversation])
+    await flushPromises()
+    expect(wrapper.text()).toContain('张三')
+    wrapper.unmount()
+  })
+
+  it.each(['unmount', 'account switch'])('ignores a late first page after %s', async (event) => {
+    const setBadge = vi.fn()
+    ;(window as unknown as { xcagiDesktop?: unknown }).xcagiDesktop = { setBadge }
+    const { wrapper, finish } = await pendingList()
+    if (event === 'unmount') wrapper.unmount()
+    else productReadAccountEpoch.value++
+    finish([sampleConversation])
+    await flushPromises()
+    expect(setBadge).not.toHaveBeenCalled()
+    if (event !== 'unmount') wrapper.unmount()
+  })
+
   it('loadConversations 失败时显示错误 toast', async () => {
     authMocks.getCurrentUser.mockResolvedValue({ data: { user: { id: 1 } } })
     imMocks.fetchImContacts.mockResolvedValue([])
@@ -720,6 +785,86 @@ describe('ImMessengerView.vue 覆盖率补齐测试', () => {
     await wrapper.find('.im-conv-item:not(.im-conv-item--pinned)').trigger('click')
     await flushPromises()
     expect(toastMocks.showAppToast).toHaveBeenCalledWith('加载消息失败', 'error')
+  })
+
+  async function openHistoryView() {
+    imMocks.fetchImConversations.mockResolvedValue([sampleConversation, sampleConversation2])
+    const wrapper = await mountView()
+    type State = {
+      selectConversation: (id: number) => Promise<void>
+      loadOlderMessages: () => Promise<void>
+      busy: { value: boolean }
+      messages: { value: (typeof sampleMessage)[] }
+      hasMoreHistory: { value: boolean }
+    }
+    const state = (wrapper.vm as unknown as { $: { devtoolsRawSetupState: State } }).$.devtoolsRawSetupState
+    return { state, wrapper }
+  }
+
+  it('retires old history without unlocking a newer selection or mixing conversations', async () => {
+    const { state, wrapper } = await openHistoryView()
+    imMocks.fetchImMessages.mockResolvedValueOnce([sampleMessage])
+    await state.selectConversation(1)
+    let finish!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const history = state.loadOlderMessages()
+    let select!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { select = resolve }))
+    const newer = state.selectConversation(2)
+    finish([{ ...sampleMessage, id: 50 }])
+    await history
+    expect(state.busy.value).toBe(true)
+    expect(state.messages.value).toEqual([])
+    select([{ ...sampleMessage, id: 200, conversation_id: 2 }])
+    await newer
+    expect(state.messages.value.map(row => row.id)).toEqual([200])
+    wrapper.unmount()
+  })
+
+  it.each(['selection', 'history', 'read receipt'])('releases a stalled %s without replay', async (kind) => {
+    vi.useFakeTimers()
+    const { state, wrapper } = await openHistoryView()
+    imMocks.fetchImMessages.mockResolvedValue([sampleMessage])
+    if (kind === 'history') await state.selectConversation(1)
+    if (kind === 'read receipt') imMocks.markImRead.mockImplementationOnce(() => new Promise(() => {}))
+    else imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(() => {}))
+    const pending = kind === 'history' ? state.loadOlderMessages() : state.selectConversation(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(state.busy.value).toBe(false)
+    await pending
+    expect(imMocks.markImRead).toHaveBeenCalledTimes(kind === 'selection' ? 0 : 1)
+    wrapper.unmount()
+  })
+
+  it('preserves live messages received during initial loading without duplicating them', async () => {
+    const { state, wrapper } = await openHistoryView()
+    let finish!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const loading = state.selectConversation(1)
+    for (const id of [101, 102]) {
+      MockWebSocket.instances[0].onmessage?.({ data: JSON.stringify({
+        type: 'im.message', conversation_id: 1, message: { ...sampleMessage, id },
+      }) })
+    }
+    finish([sampleMessage, { ...sampleMessage, id: 101 }])
+    await loading
+    expect(state.messages.value.map(row => row.id)).toEqual([100, 101, 102])
+    wrapper.unmount()
+  })
+
+  it('drops late history after leaving and returning to the same conversation', async () => {
+    const { state, wrapper } = await openHistoryView()
+    imMocks.fetchImMessages.mockResolvedValue([sampleMessage])
+    await state.selectConversation(1)
+    let finish!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const history = state.loadOlderMessages()
+    await state.selectConversation(2)
+    await state.selectConversation(1)
+    finish([{ ...sampleMessage, id: 50 }])
+    await history
+    expect(state.messages.value.map(row => row.id)).toEqual([100])
+    wrapper.unmount()
   })
 
   it('loadOlderMessages 失败时显示错误 toast', async () => {

@@ -1,4 +1,6 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { useRouter, type RouteLocationRaw } from 'vue-router'
 import xcmaxMarketProxy from '@/api/xcmaxMarketProxy'
 import { AUTONOMY_L4_READINESS, overlayDeployGap } from '@/constants/autonomyL4Readiness'
@@ -16,7 +18,7 @@ export type SelfEvolutionSurface = 'employee-space' | 'duty-roster'
  */
 export function useSelfEvolutionRuntimePanelState(surface: SelfEvolutionSurface, compact: boolean) {
   const router = useRouter()
-  const { raw, loading, error, refresh, asRecord, asArray, asString, asNumber, firstText } = useLoopRuntimePanel(() => (compact ? 40 : 80))
+  const { raw, loading, error, refresh: readStatus, connection, asRecord, asArray, asString, asNumber, firstText } = useLoopRuntimePanel(() => (compact ? 40 : 80))
   const paraCopied = ref(false)
   const governanceReviewBusy = ref(false)
   const governanceReviewError = ref('')
@@ -32,21 +34,61 @@ export function useSelfEvolutionRuntimePanelState(surface: SelfEvolutionSurface,
     }, 1400)
   }
 
+  const reviewNeedsRead = ref(false)
+  let review: AbortController | undefined
+  function resetReview() {
+    review?.abort()
+    review = undefined
+    governanceReviewBusy.value = false
+    governanceReviewError.value = ''
+    governanceReviewResult.value = null
+    reviewNeedsRead.value = false
+  }
+  watch(productReadAccountEpoch, resetReview, { flush: 'sync' })
+  onBeforeUnmount(resetReview)
+
+  async function refresh() {
+    const epoch = productReadAccountEpoch.value
+    const rechecking = reviewNeedsRead.value
+    const ok = await readStatus()
+    if (ok && epoch === productReadAccountEpoch.value && rechecking && connection.value === 'connected') {
+      reviewNeedsRead.value = false
+      governanceReviewError.value = '已刷新维护状态，请核对原审计记录。'
+    }
+    return ok
+  }
+
   async function reviewGovernanceAudit() {
     if (!canReviewGovernanceAudit.value) return
+    const current = new AbortController()
+    review = current
     governanceReviewBusy.value = true
     governanceReviewError.value = ''
     governanceReviewResult.value = null
     try {
-      governanceReviewResult.value = (await xcmaxMarketProxy.selfMaintenanceGovernanceReview({
-        note: `self-evolution panel reviewed governance audit on ${surface}`,
-      })) as AnyRecord
-      await refresh()
+      const receipt = asRecord(await readWithDeadline(
+        () => xcmaxMarketProxy.selfMaintenanceGovernanceReview({
+          note: `self-evolution panel reviewed governance audit on ${surface}`,
+        }), 20_000, '审计复核回执超时', current,
+      ))
+      if (current !== review) return
+      const health = asRecord(receipt.summary).health
+      const legacySummary = receipt.reviewed === undefined && typeof health === 'string' && health.trim()
+      if (receipt.ok === false || receipt.success === false || (receipt.reviewed !== true && !legacySummary)) {
+        throw new Error('未取得有效的审计复核回执')
+      }
+      governanceReviewResult.value = receipt
+      await readStatus()
     } catch (err: unknown) {
+      if (current !== review) return
       const e = err as { message?: unknown; detail?: unknown }
-      governanceReviewError.value = String(e?.message || e?.detail || err || '操作审计复核失败')
+      reviewNeedsRead.value = true
+      governanceReviewError.value = String(e?.message || e?.detail || err || '操作审计复核失败') + '。请刷新核对原审计记录，勿重复提交。'
     } finally {
-      governanceReviewBusy.value = false
+      if (current === review) {
+        governanceReviewBusy.value = false
+        review = undefined
+      }
     }
   }
 
@@ -177,7 +219,7 @@ export function useSelfEvolutionRuntimePanelState(surface: SelfEvolutionSurface,
   const currentGovernanceSurface = computed(() => (surface === 'duty-roster' ? 'duty_roster_graph' : 'employee_space'))
   const canReviewGovernanceAudit = computed(
     () =>
-      !governanceReviewBusy.value &&
+      !governanceReviewBusy.value && !reviewNeedsRead.value && !loading.value && connection.value === 'connected' &&
       uiBridgeGovernanceAction.value.requires_admin === true &&
       surface === 'duty-roster' &&
       currentGovernanceSurface.value === 'duty_roster_graph' &&

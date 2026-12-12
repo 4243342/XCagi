@@ -65,6 +65,13 @@ function unwrapCodexPayload<T extends Record<string, unknown>>(
   return data
 }
 
+export function superEmployeeWriteHeaders(context?: Record<string, unknown>): HeadersInit {
+  const id = context?.request_id
+  return typeof id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(id)
+    ? { ...jsonHeaders, 'Idempotency-Key': id }
+    : jsonHeaders
+}
+
 export async function fetchCodexSuperEmployeeMessages(options: CodexSuperEmployeeApiOptions = {}): Promise<CodexSuperEmployeeMessage[]> {
   const res = await apiFetch(codexEndpoint(options.scope), { headers: jsonHeaders })
   const data = await readJson<{
@@ -89,7 +96,7 @@ export async function sendCodexSuperEmployeeMessage(
 }> {
   const res = await apiFetch(codexEndpoint(options.scope), {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: superEmployeeWriteHeaders(context),
     body: JSON.stringify({ message, context: context ?? {} }),
   })
   const data = await readJson<{

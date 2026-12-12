@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import sqlite3
+import time
 from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator.resume_transaction import unresolved_effects
@@ -506,20 +509,41 @@ def test_sql_queue_claim_is_atomic_renewable_and_recoverable(tmp_path) -> None:
     assert completed.finished_at
 
 
-def _claim_in_process(url, owner, ready, start, results):
+def _claim_in_process(url, owner, ready, start, results, busy):
     engine = create_engine(url)
     repository = SQLAlchemyTaskExecutionRepository(
         session_factory=sessionmaker(bind=engine), auto_create=False
     )
-    ready.put(owner)
-    if not start.wait(15):
-        raise RuntimeError("claim barrier timed out")
-    claimed = repository.claim(owner, lease_seconds=60)
-    results.put(claimed.lease_owner if claimed else None)
-    engine.dispose()
+    try:
+        ready.put(owner)
+        if not start.wait(15):
+            raise RuntimeError("claim barrier timed out")
+        # A dispatcher polls again when SQLite declines the writer lock. Only
+        # repeat that pre-write failure, never an ambiguous claim or commit.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                claimed = repository.claim(owner, lease_seconds=60)
+                break
+            except OperationalError as exc:
+                if (
+                    exc.connection_invalidated
+                    or exc.statement != "BEGIN IMMEDIATE"
+                    or getattr(exc.orig, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY
+                    or time.monotonic() >= deadline
+                ):
+                    raise
+                if busy is not None:
+                    busy.put(owner)
+                    busy = None
+                time.sleep(0.02)
+        results.put((owner, claimed.lease_owner if claimed else None))
+    finally:
+        engine.dispose()
 
 
-def test_independent_processes_cannot_claim_the_same_run(tmp_path):
+@pytest.mark.parametrize("hold_writer", [False, True])
+def test_independent_processes_cannot_claim_the_same_run(tmp_path, hold_writer):
     import multiprocessing
 
     url = f"sqlite:///{tmp_path / 'process-queue.db'}"
@@ -529,22 +553,37 @@ def test_independent_processes_cannot_claim_the_same_run(tmp_path):
     repository.enqueue(run)
     ctx = multiprocessing.get_context("spawn")
     ready, results = ctx.Queue(), ctx.Queue()
+    busy = ctx.Queue() if hold_writer else None
     start = ctx.Event()
     processes = [
-        ctx.Process(target=_claim_in_process, args=(url, owner, ready, start, results))
+        ctx.Process(target=_claim_in_process, args=(url, owner, ready, start, results, busy))
         for owner in ("one", "two")
     ]
     try:
         for process in processes:
             process.start()
         assert {ready.get(timeout=15), ready.get(timeout=15)} == {"one", "two"}
-        start.set()
-        claims = [results.get(timeout=15), results.get(timeout=15)]
-        assert sum(claim is not None for claim in claims) == 1
+        if busy is None:
+            start.set()
+        else:
+            before = repository.get(run.run_id)
+            history = repository.lifecycle(run.run_id)
+            with engine.connect() as writer:
+                writer.exec_driver_sql("BEGIN IMMEDIATE")
+                start.set()
+                assert {busy.get(timeout=10), busy.get(timeout=10)} == {"one", "two"}
+                assert repository.get(run.run_id) == before
+                assert repository.lifecycle(run.run_id) == history
+        claims = dict(results.get(timeout=15) for _ in processes)
+        assert set(claims) == {"one", "two"}
+        assert sum(claim is not None for claim in claims.values()) == 1
         for process in processes:
             process.join(timeout=15)
             assert process.exitcode == 0
-        assert repository.get(run.run_id).lease_owner == next(claim for claim in claims if claim)
+        stored = repository.get(run.run_id)
+        assert stored.execution_count == 1
+        assert stored.lease_owner in claims
+        assert claims[stored.lease_owner] == stored.lease_owner
     finally:
         for process in processes:
             if process.is_alive():

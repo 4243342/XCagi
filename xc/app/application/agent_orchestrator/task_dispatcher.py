@@ -162,6 +162,7 @@ class AgentTaskDispatcher:
         self._diagnostic_continue = False
         self._goal_verification_cursor: dict[str, str] = {}
         self._inventory_review_cursor: dict[str, str] = {}
+        self._file_review_cursor: dict[str, str] = {}
         self._cron_failure_notice_cursor: dict[str, str] = {}
         self._purchase_notice_cursor: dict[str, str] = {}
         self._owner_reply_cursor: dict[str, str] = {}
@@ -528,6 +529,12 @@ class AgentTaskDispatcher:
 
         if isinstance(self._run_repo, SQLAlchemyAgentRunRepository):
             scans += (
+                (
+                    "file_review",
+                    "app.application.employee_runtime.file_review",
+                    "replay_file_reviews",
+                    self._file_review_cursor,
+                ),
                 (
                     "cron_failure_notice",
                     "app.application.employee_runtime.scheduler_failure_notice",

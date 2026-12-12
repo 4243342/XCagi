@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { RouterLink } from 'vue-router'
 import market from '@/api/xcmaxMarketProxy'
 
@@ -26,6 +28,15 @@ type Job = {
 type Form = { job: Job; start: string; end: string; notifyReady: boolean }
 const forms = ref<Form[]>([])
 const busy = ref(false)
+const needsRead = ref(false)
+let active: AbortController | undefined
+
+function begin() {
+  active?.abort()
+  active = new AbortController()
+  busy.value = true
+  return active
+}
 const error = ref('')
 const labels: Record<string, string> = {
   active: '已生效',
@@ -45,20 +56,36 @@ function utcInput(value?: string | null) {
   return Number.isNaN(date.valueOf()) ? '' : date.toISOString().slice(0, 19)
 }
 
-async function refresh() {
-  const result = (await market.localEmployeeCronJobs()) as { jobs: Job[] }
-  forms.value = result.jobs
-    .filter((job) => job.employee_id === props.employeeId)
-    .map((job) => ({
-      job,
-      start: utcInput(job.effective_start),
-      end: utcInput(job.effective_end),
-      notifyReady: job.notify_on_result_ready === true,
-    }))
+async function refresh(afterSave = false) {
+  const request = begin()
+  try {
+    const result = await readWithDeadline(
+      signal => market.localEmployeeCronJobs(signal), 15_000, '定时登记读取超时', request,
+    ) as { success?: boolean; jobs: Job[] }
+    if (request !== active) return
+    if (result?.success === false || !Array.isArray(result?.jobs)) throw new Error('定时登记读取失败')
+    forms.value = result.jobs
+      .filter(job => job.employee_id === props.employeeId)
+      .map(job => ({
+        job,
+        start: utcInput(job.effective_start),
+        end: utcInput(job.effective_end),
+        notifyReady: job.notify_on_result_ready === true,
+      }))
+    needsRead.value = false
+    error.value = ''
+  } catch {
+    if (request !== active) return
+    needsRead.value = true
+    error.value = afterSave ? '保存后的登记状态待核对，请勿重复提交。' : '定时登记读取失败，请重新核对。'
+  } finally {
+    if (request === active) busy.value = false
+  }
 }
 
 async function save(form: Form, enabled: boolean) {
-  busy.value = true
+  if (busy.value || needsRead.value || !forms.value.includes(form) || form.job.employee_id !== props.employeeId) return
+  const request = begin()
   error.value = ''
   try {
     const window = enabled
@@ -80,28 +107,42 @@ async function save(form: Form, enabled: boolean) {
                 : null,
         }
       : undefined
-    await market.localSetEmployeeCronRegistration(form.job.job_id, enabled, window)
-    await refresh()
+    const receipt = market.localSetEmployeeCronRegistration(form.job.job_id, enabled, window)
+    await readWithDeadline(() => receipt, 30_000, '登记回执超时', request)
+    if (request === active) await refresh(true)
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '定时登记更新失败'
+    if (request !== active) return
+    const status = Number((cause as { status?: number })?.status)
+    needsRead.value = ![400, 409, 422].includes(status)
+    const reason = cause instanceof Error ? cause.message : '定时登记更新失败'
+    error.value = needsRead.value ? reason + '。登记状态待核对，请勿重复提交。' : reason
   } finally {
-    busy.value = false
+    if (request === active) busy.value = false
   }
 }
 
-onMounted(() =>
-  refresh().catch(() => {
-    error.value = '定时登记读取失败'
-  }),
-)
+watch([() => props.employeeId, productReadAccountEpoch], () => {
+  forms.value = []
+  needsRead.value = false
+  error.value = ''
+  void refresh()
+}, { immediate: true, flush: 'sync' })
+
+onBeforeUnmount(() => {
+  active?.abort()
+  active = undefined
+})
 </script>
 
 <template>
   <section v-if="forms.length || error" aria-label="定时登记">
     <h3>定时登记</h3>
     <p v-if="error" role="alert">{{ error }}</p>
+    <button v-if="needsRead" type="button" class="recheck" :disabled="busy" @click="refresh(forms.length > 0)">
+      {{ busy ? '核对中…' : '重新核对登记' }}
+    </button>
     <form v-for="form in forms" :key="form.job.job_id" @submit.prevent="save(form, true)">
-      <fieldset :disabled="busy">
+      <fieldset :disabled="busy || needsRead">
         <legend>{{ form.job.task || form.job.job_id }} · {{ labels[form.job.registration_status || ''] || '未登记' }}</legend>
         <template v-if="form.job.monthdays?.length">
           <p>

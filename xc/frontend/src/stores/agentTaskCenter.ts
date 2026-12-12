@@ -162,12 +162,21 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (summary) {
       const detail = selectedTask.value
       const sameRun = detail?.task_id === summary.task_id && detail.active_run_id === summary.active_run_id && detail.attempt === summary.attempt
-      if (!sameRun && (selectedDetailRead.value.status === 'ready' || selectedDetailRead.value.status === 'refreshing')) {
+      // The workspace can start its first read with only a selected ID.
+      // Compare against the previous list before replacing that first detail.
+      const prior = detail?.task_id === summary.task_id ? detail : previous.get(summary.task_id)
+      const readStatus = selectedDetailRead.value.status
+      const superseded = readStatus === 'loading' && prior && (
+        summary.attempt > prior.attempt ||
+        (controlRunId(prior) && controlRunId(summary) && controlRunId(prior) !== controlRunId(summary))
+      )
+      if (superseded || (!sameRun && (readStatus === 'ready' || readStatus === 'refreshing'))) {
         detailRequestVersion++
         detailController?.abort()
         detailRead.value = { taskId: selectedTaskId.value, status: 'idle', message: '' }
       }
       selectedTask.value = sameRun ? mergeDetailWithSummary(detail, summary) : summary
+      if (superseded) void refreshDetail()
     }
   }
 
@@ -303,9 +312,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   // current selection until the original detail and current run agree.
   async function recoverSubmittedTask(id: string, controller: AbortController, current: () => boolean) {
     const version = scopeVersion
+    const selection = selectionVersion
     const previousSelection = selectedTaskId.value
     const response = await readTaskState('原任务', signal => agentRunsApi.getTask(id, undefined, signal), controller)
-    if (version !== scopeVersion || selectedTaskId.value !== previousSelection || !current() || controller.signal.aborted) return false
+    if (version !== scopeVersion || selection !== selectionVersion || selectedTaskId.value !== previousSelection || !current() || controller.signal.aborted) return false
     if (!hasRequestedDetail(response, id) || typeof response.data.active_run_id !== 'string'
       || !response.data.active_run_id.trim()) return false
     publishDetail(response.data, true)

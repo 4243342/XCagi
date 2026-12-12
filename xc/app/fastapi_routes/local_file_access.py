@@ -8,8 +8,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.application.local_file_access import (
     LocalFileAccessError,
@@ -20,6 +20,7 @@ from app.application.local_file_access import (
     revoke_grant,
     status_snapshot,
 )
+from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.tenant_scope import tenant_id_for_write
 from app.utils.deployment import is_desktop_mode
@@ -129,3 +130,47 @@ def local_file_grant_detail(grant_id: int, request: Request) -> dict[str, Any]:
     if not snapshot:
         raise HTTPException(status_code=404, detail="授权不存在或不属于当前账号")
     return {"success": True, "data": snapshot}
+
+
+class FileReviewDutyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    employee_id: str = Field(min_length=1, max_length=128)
+    review_limit: int = Field(ge=0, le=2147483647)
+    valid_minutes: int = Field(ge=0, le=525600)
+    previous_generation: str | None = Field(default=None, min_length=32, max_length=32)
+
+
+@router.get("/grants/{grant_id}/review-duty")
+def file_review_duty(grant_id: int, principal: AgentPrincipal = Depends(require_agent_principal)):
+    from app.application.employee_runtime.file_review import read_file_review_duty
+    from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    try:
+        return {
+            "duty": read_file_review_duty(authenticated_runtime_context({}, principal), grant_id)
+        }
+    except (PermissionError, AgentModAuthorizationError) as exc:
+        raise HTTPException(403, detail="无权读取该文件审核委任") from exc
+
+
+@router.put("/grants/{grant_id}/review-duty")
+def update_file_review_duty(
+    grant_id: int,
+    body: FileReviewDutyRequest,
+    principal: AgentPrincipal = Depends(require_agent_principal),
+):
+    from app.application.employee_runtime.file_review import set_file_review_duty
+    from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    try:
+        return {
+            "duty": set_file_review_duty(
+                authenticated_runtime_context({}, principal), grant_id, **body.model_dump()
+            )
+        }
+    except (PermissionError, AgentModAuthorizationError) as exc:
+        raise HTTPException(403, detail="无权变更该目录或员工的审核委任") from exc
+    except ValueError as exc:
+        raise HTTPException(409, detail="请核对原委任版本、有效期与企业自治授权") from exc

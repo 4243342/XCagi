@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import 'element-plus/theme-chalk/base.css'
 import 'element-plus/theme-chalk/el-input.css'
@@ -11,7 +11,8 @@ import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka
 import { create, PipsMode, type API } from 'nouislider'
 import 'nouislider/dist/nouislider.css'
 import { useAccountProfileStore } from '@/stores/accountProfile'
-import { apiFetch, DEFAULT_MOD_API_TIMEOUT_MS } from '@/utils/apiBase'
+import { apiFetch } from '@/utils/apiBase'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 type Snapshot = {
@@ -93,18 +94,23 @@ function platformReadFailure(cause: unknown): string {
   if (status >= 500 && status <= 599) return `等级服务异常（${status}）`
   return status > 0 ? `等级读取失败（${status}）` : '等级连接异常'
 }
-async function readSnapshot(scope: string): Promise<Snapshot> {
-  if (props.platform) return asPlatformSnapshot(await api.get<PlatformState>(platformEndpoint), scope)
-  const response = await apiFetch(endpoint, { cache: 'no-store', timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS })
+let active = true
+let generation = 0
+let reading: AbortController | undefined
+let writing: AbortController | undefined
+
+async function readSnapshot(scope: string, signal: AbortSignal): Promise<Snapshot> {
+  if (props.platform) return asPlatformSnapshot(await api.get<PlatformState>(platformEndpoint, undefined, { signal, retry: false, cache: 'no-store' }), scope)
+  const response = await apiFetch(endpoint, { cache: 'no-store', signal })
   if (!response.ok) throw new Error(String(response.status))
   return response.json() as Promise<Snapshot>
 }
-async function saveSnapshot(level: number | null, current: Snapshot): Promise<Snapshot> {
+async function saveSnapshot(level: number | null, current: Snapshot, signal: AbortSignal): Promise<Snapshot> {
   const payload = { level, expected_revision: current.revision }
-  if (props.platform) return asPlatformSnapshot(await api.put<PlatformState>(platformEndpoint, payload), current.owner_id)
+  if (props.platform) return asPlatformSnapshot(await api.put<PlatformState>(platformEndpoint, payload, { signal, retry: false }), current.owner_id)
   const response = await apiFetch(endpoint, {
     method: 'PUT',
-    timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS,
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ level, expected_owner_id: current.owner_id, expected_revision: current.revision }),
   })
@@ -112,34 +118,42 @@ async function saveSnapshot(level: number | null, current: Snapshot): Promise<Sn
   return response.json() as Promise<Snapshot>
 }
 async function reload() {
+  if (!active) return
+  reading?.abort()
   const scope = owner.value
-  const epoch = productReadAccountEpoch.value
   snapshot.value = null
   error.value = ''
   if (!scope) return
+  const request = new AbortController()
+  reading = request
   try {
-    const state = await readSnapshot(scope)
+    const state = await readWithDeadline(
+      signal => readSnapshot(scope, signal), 15_000, '智能等级读取超时', request,
+    )
+    if (reading !== request) return
     if (!matchesScope(state.owner_id, scope)) throw new Error('owner_changed')
-    if (epoch === productReadAccountEpoch.value && owner.value === scope) snapshot.value = state
+    snapshot.value = state
   } catch (cause) {
-    if (epoch === productReadAccountEpoch.value && owner.value === scope) {
-      error.value = props.platform ? platformReadFailure(cause) : `${title.value}读取失败`
-    }
+    if (reading !== request) return
+    open.value = false
+    error.value = props.platform ? platformReadFailure(cause) : `${title.value}读取失败`
+  } finally {
+    if (reading === request) reading = undefined
   }
 }
 
 async function selectLevel(level: number | null) {
   const current = snapshot.value
   const scope = owner.value
-  if (!current?.editable || saving.value || (current.level === level && !needsGrant.value) || !matchesScope(current.owner_id, scope)) return
+  if (!active || !current?.editable || saving.value || (current.level === level && !needsGrant.value) || !matchesScope(current.owner_id, scope)) return
   if (level === null && !enterprise.value) return
   if (level !== null && level > maxLevel.value) {
     error.value = `当前授权最高可选 L${maxLevel.value}`
     slider.value?.set(current.level ?? 1)
     return
   }
-  const epoch = productReadAccountEpoch.value
-  const stillCurrent = () => epoch === productReadAccountEpoch.value && owner.value === scope && matchesScope(current.owner_id, scope)
+  const version = generation
+  const stillCurrent = () => active && version === generation && owner.value === scope && matchesScope(current.owner_id, scope)
   saving.value = true
   error.value = ''
   try {
@@ -149,7 +163,10 @@ async function selectLevel(level: number | null) {
       }).then(() => true, () => false)
       if (!stillCurrent() || !confirmed) return
     }
-    const saved = await saveSnapshot(level, current)
+    writing = new AbortController()
+    const saved = await readWithDeadline(
+      signal => saveSnapshot(level, current, signal), 20_000, '智能等级保存回执超时', writing,
+    )
     if (saved.owner_id !== current.owner_id || saved.identity_id !== current.identity_id ||
         saved.level !== level || saved.revision !== current.revision + 1 ||
         (current.owner_id.startsWith('tenant:') && saved.authorized_autonomy_level !== level)) {
@@ -166,15 +183,37 @@ async function selectLevel(level: number | null) {
       error.value ||= '档位未确认，请按当前显示重新选择'
     }
   } finally {
-    if (stillCurrent()) saving.value = false
+    if (stillCurrent()) {
+      writing = undefined
+      saving.value = false
+    }
   }
 }
 
-watch([owner, productReadAccountEpoch], () => {
+function reset() {
+  generation++
+  reading?.abort()
+  writing?.abort()
+  reading = writing = undefined
+  snapshot.value = null
+  error.value = ''
   open.value = false
   saving.value = false
-  void reload()
-}, { immediate: true, flush: 'sync' })
+  if (active) void reload()
+}
+function retire() {
+  active = false
+  reset()
+}
+watch([owner, productReadAccountEpoch], reset, { immediate: true, flush: 'sync' })
+onBeforeUnmount(retire)
+onDeactivated(retire)
+onActivated(() => {
+  if (!active) {
+    active = true
+    reset()
+  }
+})
 
 watch(track, (target, _, onCleanup) => {
   if (!target) return

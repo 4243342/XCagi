@@ -103,6 +103,65 @@ describe('useAgentTaskWorkspace', () => {
     return { taskList, activeTaskId, expandedTaskIds, sortTaskList, onOpenConversation, workspace }
   }
 
+  function historyRun(id: string, attempt: number, status: string) {
+    return {
+      ...serverRun(status), run_id: id,
+      metadata: { task_context: { task_id: 'conversation-monthly', attempt } },
+    }
+  }
+
+  it.each(['completed', 'waiting_approval', 'failed'])('shows the newest %s attempt even when the older one still reports running', async status => {
+    const { workspace, taskList } = setup()
+    const old = { ...historyRun('run-1', 1, 'running'), updated_at: '2026-08-11T00:00:00Z' }
+    apiMock.listTasks.mockRejectedValueOnce(new Error('unavailable'))
+    apiMock.listRuns.mockResolvedValueOnce({ success: true, data: [old, historyRun('run-2', 2, status)] })
+    await workspace.refreshTasks()
+    expect(taskList.value[0].payload).toMatchObject({ activeRunId: 'run-2', attempt: 2, rawRunStatus: status })
+  })
+
+  it.each(['older', 'ambiguous', 'invalid', 'partial'])('keeps a lost action locked on %s run history until a task snapshot arrives', async mode => {
+    const { workspace, taskList } = setup()
+    const run = historyRun('run-2', 2, 'running')
+    const summary = { ...serverTask(), attempt: 2, active_run: run, active_run_id: run.run_id, runs: [run] }
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [summary] })
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    apiMock.cancelRun.mockRejectedValueOnce(new Error('lost'))
+    await workspace.controlTask(id, 'cancel')
+    apiMock.listTasks.mockRejectedValueOnce(new Error('unavailable'))
+    const rows = mode === 'older' ? [historyRun('run-1', 1, 'paused')]
+      : mode === 'ambiguous' ? [run, historyRun('run-3', 2, 'paused')]
+        : mode === 'invalid' ? [historyRun('run-2', 2.5, 'paused')] : [run]
+    apiMock.listRuns.mockResolvedValueOnce({ success: true, data: rows })
+    await workspace.refreshTasks()
+    expect(taskList.value[0].payload).toMatchObject({ activeRunId: 'run-2', attempt: 2 })
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    await workspace.controlTask(id, 'retry')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+  })
+
+  it('keeps a task missing from partial history and waits for authoritative recovery before archive or retry', async () => {
+    const { workspace, taskList } = setup()
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [serverTask('failed')] })
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    const verified = workspace.taskSyncState.value.lastVerifiedAt
+    apiMock.listTasks.mockRejectedValueOnce(new Error('offline'))
+    apiMock.listRuns.mockResolvedValueOnce({ success: true, data: [] })
+    await workspace.refreshTasks()
+    expect(taskList.value[0].id).toBe(id)
+    expect(workspace.taskSyncState.value).toMatchObject({ stale: true, lastVerifiedAt: verified })
+    await workspace.controlTask(id, 'retry')
+    await workspace.archiveCompletedTasks()
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    expect(apiMock.archiveTask).not.toHaveBeenCalled()
+    await workspace.refreshTasks()
+    await workspace.controlTask(id, 'retry')
+    expect(apiMock.retryRun).toHaveBeenCalledExactlyOnceWith('run-1')
+  })
+
   it('hydrates a server-backed task and restores its conversation', async () => {
     const state = setup()
 
@@ -326,6 +385,120 @@ describe('useAgentTaskWorkspace', () => {
 
     expect(readProductFlowCompleted()).toBe(true)
     expect(isFirstAiTaskPending()).toBe(false)
+  })
+
+  it.each(['older-attempt', 'older-update', 'other-run', 'invalid-attempt'])(
+    'does not let a late %s stream snapshot unlock a lost action or cancel its fresh read',
+    async mode => {
+      vi.useFakeTimers()
+      const streams: EventTarget[] = []
+      globalThis.EventSource = class extends EventTarget {
+        constructor() { super(); streams.push(this) }
+        close() {}
+      } as unknown as typeof EventSource
+      const latest = { ...serverTask(), attempt: 2, updated_at: '2026-08-10T08:08:00Z' }
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [latest] })
+      const { workspace, taskList } = setup()
+      workspace.start()
+      await vi.advanceTimersByTimeAsync(0)
+      const id = taskList.value[0].id
+      apiMock.cancelRun.mockRejectedValueOnce(new Error('lost'))
+      await workspace.controlTask(id, 'cancel')
+      let finish!: (value: unknown) => void
+      apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const read = workspace.refreshTasks()
+      const signal = apiMock.listTasks.mock.calls.at(-1)?.[1]
+      const run = historyRun(mode === 'other-run' ? 'different' : 'run-1', 2, 'paused')
+      const delayed = {
+        ...serverTask('paused'), active_run_id: run.run_id, active_run: run, runs: [run],
+        attempt: mode === 'older-attempt' ? 1 : mode === 'invalid-attempt' ? 2.5 : 2,
+        updated_at: mode === 'older-update' ? '2026-08-10T08:07:00Z' : '2026-08-10T08:09:00Z',
+      }
+      streams[0].dispatchEvent(new MessageEvent('task.snapshot', { data: JSON.stringify([delayed]) }))
+      expect(taskList.value[0].status).toBe('running')
+      expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+      expect(signal.aborted).toBe(false)
+      finish({ success: true, data: [{ ...latest, status: 'cancelled', updated_at: '2026-08-10T08:10:00Z' }] })
+      await read
+      expect(taskList.value[0].status).toBe('cancelled')
+      expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+      workspace.stop()
+    },
+  )
+
+  it.each(['stream', 'poll', 'stream-before-short-poll'])('updates other tasks in a mixed-age %s without confirming the old row', async source => {
+    vi.useFakeTimers()
+    const streams: EventTarget[] = []
+    globalThis.EventSource = class extends EventTarget {
+      constructor() { super(); streams.push(this) }
+      close() {}
+    } as unknown as typeof EventSource
+    const original = { ...serverTask(), updated_at: '2026-08-10T09:00:00Z' }
+    const other = anotherTask()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [original, other] })
+    const { workspace, taskList } = setup()
+    workspace.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const id = 'agent_task_conversation-monthly'
+    apiMock.cancelRun.mockRejectedValueOnce(new Error('lost'))
+    await workspace.controlTask(id, 'cancel')
+    const recent = { ...other, status: 'completed', updated_at: '2026-08-10T09:01:00Z' }
+    const mixed = [serverTask('paused'), recent]
+    let finish!: (value: unknown) => void
+    apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = workspace.refreshTasks()
+    if (source !== 'poll') {
+      streams[0].dispatchEvent(new MessageEvent('task.snapshot', { data: JSON.stringify(mixed) }))
+      expect(apiMock.listTasks.mock.calls.at(-1)?.[1].aborted).toBe(false)
+    } else {
+      finish({ success: true, data: mixed })
+      await pending
+    }
+    const status = (key: string) => taskList.value.find(item => item.id === key)?.status
+    expect(status('agent_task_second')).toBe('success')
+    expect(status(id)).toBe('running')
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    const fresh = [{ ...original, status: 'cancelled', updated_at: '2026-08-10T09:02:00Z' }, recent]
+    if (source !== 'poll') {
+      finish({ success: true, data: source === 'stream' ? fresh : fresh.slice(0, 1) })
+      await pending
+    } else {
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: fresh })
+      await workspace.refreshTasks()
+    }
+    expect(status(id)).toBe('cancelled')
+    expect(status('agent_task_second')).toBe('success')
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: fresh.slice(0, 1) })
+    await workspace.refreshTasks()
+    expect(status('agent_task_second')).toBeUndefined()
+    expect(workspace.taskSyncState.value.stale).toBe(false)
+    workspace.stop()
+  })
+
+  it('forgets the previous account snapshot when the workspace stops', async () => {
+    const { workspace, taskList } = setup()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...serverTask('completed'), attempt: 4 }] })
+    await workspace.refreshTasks()
+    workspace.stop()
+    taskList.value = []
+    await workspace.refreshTasks()
+    expect(taskList.value[0].payload?.attempt).toBe(1)
+    expect(workspace.taskSyncState.value.stale).toBe(false)
+  })
+
+  it('ignores an older poll after completion but accepts a higher attempt despite clock skew', async () => {
+    const { workspace, taskList } = setup()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...serverTask('completed'), updated_at: '2026-08-10T08:20:00Z' }] })
+    await workspace.refreshTasks()
+    await workspace.refreshTasks()
+    expect(taskList.value[0].status).toBe('success')
+    const run = historyRun('next', 2, 'queued')
+    const next = { ...serverTask('queued'), attempt: 2, active_run_id: 'next', active_run: run, runs: [run] }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [next] })
+    await workspace.refreshTasks()
+    expect(taskList.value[0].payload?.activeRunId).toBe('next')
+    expect(workspace.taskSyncState.value.stale).toBe(false)
   })
 
   it.each(['tasks', 'runs', 'failure'] as const)('keeps newer stream evidence when an earlier %s read settles and retains slow polling', async (source) => {
