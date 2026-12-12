@@ -1031,6 +1031,7 @@ jobs:
           tests/test_application/test_jsonl_encoder_convergence.py
           tests/test_application/test_xiaox_model_gateway.py::test_budget_denies_before_network_or_wallet_debit
           tests/test_application/test_goal_verification_budget.py::test_corrupt_review_reserve_cannot_offset_model_charge
+          tests/test_application/test_queue_time_records.py
           tests/test_scripts/test_task_benchmark_assertions.py
           tests/test_windows_controls.py
           tests/test_macos_controls.py
