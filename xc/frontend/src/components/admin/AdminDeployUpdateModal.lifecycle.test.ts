@@ -297,6 +297,53 @@ describe('AdminDeployUpdateModal original lifecycle over real HTTP', () => {
     expect(otherRequests).toEqual([])
   })
 
+  it('keeps a late admission observable without hanging the dialog or replaying the POST', async () => {
+    holdPush = true
+    const wrapper = openModal()
+    const job = await start(wrapper)
+    await advance(30_000)
+    expect(wrapper.text()).toContain('受理结果未知')
+    expect(wrapper.findAll('button')[0].attributes('disabled')).toBeUndefined()
+    expect(wrapper.findAll('button')[2].attributes('disabled')).toBeDefined()
+    expect(pushes[0].response.destroyed).toBe(false)
+    reply(pushes[0].response, admitted(job))
+    await until(() => wrapper.text().includes(job.id + ':admitted'), 'late admission')
+    job.status = 'done'
+    await advance(1200)
+    await until(() => job.calls === 1, 'original job poll')
+    await advance(5)
+    await until(() => wrapper.emitted('done')?.length === 1, 'original job verified')
+    expect(pushes).toHaveLength(1)
+  })
+
+  it('ends a long observation and reads only the original job on demand', async () => {
+    const wrapper = openModal()
+    const job = await start(wrapper)
+    await advance(1200)
+    await until(() => job.calls === 1, 'job status')
+    await advance(5)
+    await until(() => wrapper.text().includes(job.id + ':1'), 'job progress')
+    // One unresponsive adapter keeps the next read pending across the observation deadline.
+    const pending = new Promise<Response>(() => {})
+    const priorFetch = globalThis.fetch
+    const stalled = vi.fn(() => pending)
+    vi.stubGlobal('fetch', stalled)
+    await advance(15 * 60_000)
+    expect(wrapper.text()).toContain('待核对')
+    expect(wrapper.findAll('button')[0].attributes('disabled')).toBeUndefined()
+    expect(wrapper.findAll('button')[2].attributes('disabled')).toBeDefined()
+    expect(wrapper.emitted('done')).toBeUndefined()
+    expect(stalled).toHaveBeenCalledTimes(1)
+    vi.stubGlobal('fetch', priorFetch)
+    job.status = 'done'
+    await wrapper.findAll('button').find(btn => btn.text() === '重新读取原任务')!.trigger('click')
+    await advance(1200)
+    await until(() => job.calls === 2, 'original job recheck')
+    await advance(5)
+    await until(() => wrapper.emitted('done')?.length === 1, 'recovered completion')
+    expect(pushes).toHaveLength(1)
+  })
+
   it('close and reopen keeps a new job when the previous push response arrives late', async () => {
     holdPush = true
     const wrapper = openModal()

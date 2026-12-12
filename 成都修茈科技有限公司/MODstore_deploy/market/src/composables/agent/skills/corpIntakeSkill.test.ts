@@ -57,6 +57,22 @@ describe('corpIntakeSkill', () => {
     vi.mocked(api.agentCorpIntakeFill).mockReset()
   })
 
+  it.each(['chat', 'quick'])('does not apply a late %s draft after stop', async source => {
+    vi.mocked(waitForBridge).mockResolvedValue(bridge() as never)
+    const controller = new AbortController()
+    vi.mocked(api.agentCorpIntakeFill).mockImplementationOnce(async () => {
+      controller.abort()
+      return { success: true, draft: { userRole: 'old' } }
+    })
+    const pending = source === 'quick'
+      ? runCorpQuickTask({ label: '预填', task: 'intake_fill' }, controller.signal)
+      : executeCorpIntakeMatch({ kind: 'fill' }, { ...ctx('预填'), signal: controller.signal })
+    await pending.catch(() => undefined)
+    expect(api.agentCorpIntakeFill).toHaveBeenCalledOnce()
+    expect(applyDraftSafe).not.toHaveBeenCalled()
+    expect(scrollToIntake).not.toHaveBeenCalled()
+  })
+
   it('matches fill intent on contact page', () => {
     expect(matchCorpIntakeIntent(ctx('帮我填写需求问卷'))).toEqual({ kind: 'fill' })
     expect(matchCorpIntakeIntent(ctx('有哪些产品', '/index.html'))).toBeNull()
@@ -199,6 +215,45 @@ describe('corpIntakeSkill', () => {
     })
     vi.mocked(waitForBridge).mockResolvedValueOnce(bridge() as never)
     await expect(runIntakeQuickTask({ label: '未知', task: 'unknown' as never, payload: {} })).resolves.toBeNull()
+  })
+
+  it('opens a destination without waiting for a contact form on the current page', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign } as unknown as Location)
+    vi.useFakeTimers()
+    try {
+      vi.mocked(waitForBridge).mockClear()
+      const navigation = runCorpQuickTask({ label: '联系', task: 'navigate', payload: { href: '/contact.html' } })
+      await vi.advanceTimersByTimeAsync(400)
+      await navigation
+      expect(waitForBridge).not.toHaveBeenCalled()
+      expect(assign).toHaveBeenCalledExactlyOnceWith('/contact.html')
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps a delayed navigation cancellable until it actually starts', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { assign } as unknown as Location)
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const navigation = runCorpQuickTask(
+        { label: '联系', task: 'navigate', payload: { href: '/contact.html' } },
+        controller.signal,
+      )
+      await vi.advanceTimersByTimeAsync(100)
+      controller.abort()
+      const result = await Promise.allSettled([navigation])
+      await vi.advanceTimersByTimeAsync(500)
+      expect(assign).not.toHaveBeenCalled()
+      expect(result[0]).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } })
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('navigate task assigns location', async () => {
