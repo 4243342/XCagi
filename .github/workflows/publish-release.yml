@@ -659,7 +659,8 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 180
+    # The stable transfer alone exceeded 178 minutes before activation and readback.
+    timeout-minutes: 300
     defaults:
       run:
         working-directory: xc
@@ -696,6 +697,8 @@ jobs:
           [[ "$id" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          build_epoch=$(jq -er '.updated_at | fromdateiso8601' <<< "$run")
+          echo "build_epoch=$build_epoch" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
@@ -708,6 +711,7 @@ jobs:
           FHD_RELEASE_OUT_DIR: ${{ runner.temp }}/fhd-server-release
           FHD_RELEASE_CHANNEL: stable
           FHD_RELEASE_GIT_SHA: ${{ github.event.workflow_run.head_sha }}
+          FHD_RELEASE_BUILD_EPOCH: ${{ steps.source.outputs.build_epoch }}
           FHD_SKIP_ADMIN_BUILD: '1'
         run: |
           set -euo pipefail
