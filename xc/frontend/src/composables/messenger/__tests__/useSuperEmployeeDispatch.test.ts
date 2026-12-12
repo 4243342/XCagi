@@ -180,6 +180,45 @@ describe('super employee dispatch and conversation transitions', () => {
     expect(s.systemEntryLastStatus(duty)).toBe('已回复')
     p.activeSystemEntry.value = null; expect(s.activeDutyEmployeeMessages.value).toEqual([])
   })
+  it('clears the previous roster immediately and reloads for the new account', async () => {
+    const { p, s } = setup()
+    m.get.mockResolvedValueOnce({ data: { items: [{ id: 'old', name: 'Old' }] } })
+      .mockResolvedValueOnce({ data: { items: [{ id: 'new', name: 'New' }] } })
+    await s.loadDutyEmployees()
+    expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['old'])
+    p.activeSystemEntry.value = p.dutyEmployees.value[0]
+    p.localUserId.value = 8
+    expect(p.activeSystemEntry.value).toBeNull()
+    expect(p.dutyEmployees.value).toEqual([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['new'])
+  })
+  it('ignores a late enterprise directory after a newer refresh', async () => {
+    const { p, s } = setup(false)
+    let finish!: (rows: unknown[]) => void
+    m.directory.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const old = s.loadDutyEmployees()
+    await s.loadDutyEmployees()
+    finish([{ pack_id: 'old', label: 'Old' }])
+    await old
+    expect(p.dutyEmployees.value).toEqual([])
+    expect(m.ssot).not.toHaveBeenCalled()
+  })
+  it('bounds both stalled roster reads and permits another refresh', async () => {
+    const { p, s } = setup()
+    m.ssot.mockReturnValueOnce(new Promise(() => {}))
+    m.get.mockReturnValueOnce(new Promise(() => {}))
+    const done = vi.fn()
+    void s.loadDutyEmployees().then(done)
+    await vi.advanceTimersByTimeAsync(20_001)
+    expect(done).toHaveBeenCalledOnce()
+    expect(m.get.mock.calls[0][2].signal.aborted).toBe(true)
+    expect(m.toast).toHaveBeenCalledOnce()
+    expect(p.imApiReachable.value).toBe(false)
+    m.get.mockResolvedValue({ data: { items: [{ id: 'new', name: 'New' }] } })
+    await s.loadDutyEmployees()
+    expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['new'])
+  })
   it.each(['items', 'employees', 'missing', 'error', 'ssot', 'enterprise'] as const)('loads employee roster from %s', async (mode) => {
     const { p, s } = setup(mode !== 'enterprise')
     if (mode === 'ssot' || mode === 'enterprise') m.ssot.mockResolvedValue({ contacts: [{ employee_id: 'intake-dispatcher', display_name: 'Dispatch', installed: true }] })

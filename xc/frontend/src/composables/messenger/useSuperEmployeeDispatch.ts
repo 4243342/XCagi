@@ -148,6 +148,9 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     },
   })
   let dutyOwner = 0
+  let rosterStarted = false
+  let rosterVersion = 0
+  let rosterRead: AbortController | undefined
   let dutyReceiptTimer: ReturnType<typeof setTimeout> | null = null
   let dutyReceiptGeneration = 0
   let dutyRead: AbortController | undefined
@@ -370,6 +373,10 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   }
   function retireEmployeeOwner() {
     dutyOwner++
+    rosterVersion++
+    rosterRead?.abort()
+    rosterRead = undefined
+    dutyEmployees.value = []
     for (const wait of submitting.values()) wait.abort()
     submitting.clear()
     codexBusy.value = false
@@ -380,7 +387,14 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     dutySubmissions.value.clear()
   }
   watch(dutyId, stopDutyReceiptPolling, { flush: 'sync' })
-  watch([localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], retireEmployeeOwner, { flush: 'sync' })
+  watch([localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], () => {
+    retireEmployeeOwner()
+    if (rosterStarted && dutyId.value) activeSystemEntry.value = null
+    const version = rosterVersion
+    if (rosterStarted) void nextTick(() => {
+      if (version === rosterVersion && localUserId.value) void loadDutyEmployees()
+    })
+  }, { flush: 'sync' })
   if (getCurrentScope()) onScopeDispose(retireEmployeeOwner)
 
   function codexMessageRoleLabel(message: CodexSuperEmployeeMessage): string {
@@ -529,14 +543,24 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   }
 
   async function loadDutyEmployees(): Promise<void> {
+    rosterStarted = true
+    const version = ++rosterVersion
+    rosterRead?.abort()
+    const current = () => version === rosterVersion
+    function read<T>(operation: (signal: AbortSignal) => Promise<T>) {
+      rosterRead = new AbortController()
+      return readWithDeadline(operation, 10_000, '员工通讯录读取超时，请稍后重试', rosterRead)
+    }
     if (!isAdminCustomerServiceConsole.value) {
       // 企业端员工通讯录与智能对话/员工工作台同源：统一员工目录。
       try {
-        const rows = await fetchEmployeeDirectory({ force: true })
+        const rows = await read(() => fetchEmployeeDirectory({ force: true }))
+        if (!current()) return
         dutyEmployees.value = uniqueDutyEmployees(rows.map(directoryEmployeeToDutyEntry))
         imApiReachable.value = true
         return
       } catch (e) {
+        if (!current()) return
         console.warn('[im] employee-directory failed:', e)
       }
     }
@@ -547,7 +571,8 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       dutyEmployees.value = uniqueDutyEmployees(fallbackDutyEmployees())
     }
     try {
-      const ssot = (await fetchEmployeeSsot()) as EmployeeSsotPayload
+      const ssot = (await read(signal => fetchEmployeeSsot(false, signal))) as EmployeeSsotPayload
+      if (!current()) return
       const fromSsot = dutyEmployeesFromEmployeeSsot(ssot)
       if (fromSsot.length) {
         const normalized = uniqueDutyEmployees(fromSsot as DutyEmployeeEntry[])
@@ -559,8 +584,11 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       /* fallback to mobile admin employees */
     }
     try {
-      if (!isAdminCustomerServiceConsole.value) return
-      const response = await api.get<MobileApiResponse<AdminEmployeesPayload>>('/api/mobile/v1/admin/employees')
+      if (!current() || !isAdminCustomerServiceConsole.value) return
+      const response = await read(signal => api.get<MobileApiResponse<AdminEmployeesPayload>>(
+        '/api/mobile/v1/admin/employees', {}, { signal, retry: false, quiet: true },
+      ))
+      if (!current()) return
       imApiReachable.value = true
       const payload = response.data || {}
       const rawItems = payload.items || payload.employees || []
@@ -569,7 +597,8 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         dutyEmployees.value = uniqueDutyEmployees(normalized)
       }
     } catch (error) {
-      showAppToast(productErrorMessage(error, '员工通讯录暂时不可用，已使用本地编制兜底'), 'warning')
+      if (!current()) return
+      showAppToast(productErrorMessage(error, '员工通讯录暂时不可用，请稍后重试'), 'warning')
     }
   }
 
