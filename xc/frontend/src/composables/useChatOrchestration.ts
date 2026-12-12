@@ -829,8 +829,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   watch([sessionId, chatIdentity], stopTurnObservation, { flush: 'sync' })
   onDeactivated(() => { localViewRevision++; stopTurnObservation() })
   onBeforeUnmount(stopTurnObservation)
+  let cardRevision = 0
+  watch(currentTask, () => { cardRevision++ }, { flush: 'sync' })
+  function captureCard(task: ShipmentTask | null) {
+    const revision = cardRevision
+    const { isCurrent } = captureLocalScope()
+    return () => revision === cardRevision && task === currentTask.value && isCurrent()
+  }
   const canonicalTaskBridge = useCanonicalChatTaskBridge({
-    captureCurrent: () => captureLocalScope().isCurrent,
+    // A dismissed preview may still need to cancel its pending creation.
+    // Only approval requires the original card to have stayed visible.
+    captureCurrent: task => task ? captureCard(task) : captureLocalScope().isCurrent,
     sessionId,
     createTaskId,
     refreshTasks: agentTaskRuntime.refreshTasks,
@@ -867,7 +876,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
 
   // 任务确认 / 执行
   const taskExecution = useChatOrchestrationTaskExecution({
-    captureCurrent: () => captureLocalScope().isCurrent,
+    captureCurrent: () => captureCard(currentTask.value),
     currentTask,
     isExecuting,
     orderNumberFetching,

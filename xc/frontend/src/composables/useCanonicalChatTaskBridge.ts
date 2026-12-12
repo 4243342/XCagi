@@ -11,7 +11,7 @@ type DynamicShipmentTask = ShipmentTask & Record<string, unknown>
 
 interface CanonicalChatTaskBridgeOptions {
   sessionId: Ref<string>
-  captureCurrent?: () => () => boolean
+  captureCurrent?: (confirmation?: ShipmentTask) => () => boolean
   createTaskId: (prefix: string) => string
   refreshTasks: (afterAction?: boolean) => Promise<void>
 }
@@ -25,9 +25,9 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
 
   let generation = 0
   watch(options.sessionId, () => { generation++ }, { flush: 'sync' })
-  function captureConversation() {
+  function captureConversation(confirmation?: ShipmentTask) {
     const account = captureAuthSession()
-    const viewCurrent = options.captureCurrent?.()
+    const viewCurrent = options.captureCurrent?.(confirmation)
     const original = generation
     return () => {
       if (original !== generation || !account() || viewCurrent?.() === false) throw new Error('原会话已切换，请在原任务中核对。')
@@ -177,7 +177,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     // Detect edits while awaiting the server; only the server fingerprint authorizes a matching request.
     const preview = JSON.stringify([canonicalTaskRequest(task), paramsOverride])
     const mutableTask = task as DynamicShipmentTask
-    const checkConversation = captureConversation()
+    const checkConversation = captureConversation(task)
     const readOnly = Boolean(mutableTask.agentReceiptPending)
     let refreshAfterRead = Boolean(mutableTask.agentRunId || readOnly)
     const created = await stageCanonicalTask(task, paramsOverride)
