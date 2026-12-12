@@ -22,10 +22,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
 from app.application.agent_orchestrator.task_context import apply_task_context
 from app.application.agent_runtime import instructions as runtime_instructions
-from app.application.agent_runtime.configuration import (
-    RuntimeSetupError,
-    get_account_runtime_settings,
-)
+from app.application.agent_runtime.configuration import get_account_runtime_settings
 from app.application.agent_runtime.goal_admission import (
     trusted_runtime_context as _trusted_context,
 )
@@ -38,7 +35,7 @@ from app.application.agent_runtime.public_result import (
     public_runtime_result,
     request_persistence_uncertain,
 )
-from app.application.agent_runtime.runtime_error_surface import RUNTIME_SETUP_BLOCKED
+from app.application.agent_runtime.runtime_error_surface import apply_setup_failure
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
 from app.domain.task_lifecycle.agent_runtime_contract import (
@@ -801,23 +798,11 @@ async def run_runtime_task_async(
         )
         if isinstance(exc, (RuntimePolicyError, SubtaskContractError)) and not admitted:
             result["execution_state"] = "blocked"
-        if (
-            isinstance(exc, RuntimePolicyError)
-            and failure_stage == "runtime_setup"
-            and not admitted
-            and result["error_code"] == "runtime_policy_blocked"
-        ):
-            result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
-        if isinstance(exc, RuntimeSetupError):
-            result.update(
-                failure_stage="runtime_setup",
-                resume_required=bool(run_id),
-                execution_state="blocked",
+        if isinstance(exc, RuntimePolicyError):
+            apply_setup_failure(
+                result, exc, stage=failure_stage, admitted=admitted,
+                resuming=bool(run_id), has_parent=parent is not None,
             )
-            if exc.receipt_problem:
-                result["receipt_problem"] = exc.receipt_problem
-            if failure_stage == "runtime_setup" and not run_id and parent is None and not admitted:
-                result["execution_started"] = False
     except _GATEWAY_OPERATIONAL_ERRORS as exc:
         kind = _log_gateway_failure(
             failure_stage,

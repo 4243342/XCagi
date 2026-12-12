@@ -201,6 +201,30 @@ def gateway_failure_message(
     return f"{labels[stage]}，{reason}。{guidance}"
 
 
+def apply_setup_failure(
+    result: dict[str, Any],
+    error: Exception,
+    *,
+    stage: str,
+    admitted: bool,
+    resuming: bool,
+    has_parent: bool,
+) -> None:
+    """Keep specific setup receipts and avoid inferring the outcome of a previous attempt."""
+    from app.application.agent_runtime.configuration import RuntimeSetupError
+
+    if isinstance(error, RuntimeSetupError):
+        result.update(
+            failure_stage="runtime_setup", resume_required=resuming, execution_state="blocked"
+        )
+        if error.receipt_problem:
+            result["receipt_problem"] = error.receipt_problem
+        if stage == "runtime_setup" and not resuming and not has_parent and not admitted:
+            result["execution_started"] = False
+    elif stage == "runtime_setup" and not admitted and result["error_code"] == "runtime_policy_blocked":
+        result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
+
+
 def public_runtime_failure(error: Exception) -> dict[str, Any]:
     """Publish a stable error code, not a private model/token/host exception."""
     from app.application.agent_runtime import configuration
