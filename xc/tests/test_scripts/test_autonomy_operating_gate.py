@@ -19,7 +19,6 @@ from scripts.dev.autonomy_operating_gate import (
     _canonical_digest,
     evaluate,
 )
-
 from tests.fixtures.autonomy_experiments import (
     DIGEST,
     NOW,
@@ -124,9 +123,9 @@ def fixtures():
                 "trial": trial,
                 "status": "PASS",
                 "model_id": "frozen-real-model-id",
-                "model_receipt_sha256": DIGEST,
-                "tool_receipt_sha256": DIGEST,
-                "business_readback_sha256": DIGEST,
+                "model_receipt_sha256": _canonical_digest(["model", task, trial]),
+                "tool_receipt_sha256": _canonical_digest(["tool", task, trial]),
+                "business_readback_sha256": _canonical_digest(["business", task, trial]),
             }
             for task in range(100)
             for trial in (1, 2, 3)
@@ -460,6 +459,73 @@ def test_negative_cases_block_level_upgrade(tmp_path, change, blocked):
     report = verify(write_fixture(tmp_path, change))
     assert report["checks"][blocked] == "BLOCKED"
     assert report["levels"]["L6"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(
+    "count,passes,expected",
+    [(39, 39, "BLOCKED"), (300, 269, "BLOCKED"), (300, 270, "PASS")],
+)
+def test_l02_counts_all_independent_trials_not_the_specialized_holdout(
+    tmp_path, count, passes, expected
+):
+    def change(data):
+        rows = data["model"]["trials"]
+        del rows[count:]
+        for row in rows[passes:]:
+            row["status"] = "FAIL"
+
+    report = verify(write_fixture(tmp_path, change))
+    assert report["checks"]["L02_smoke"] == "PASS"
+    assert report["checks"]["L02"] == report["levels"]["L4"] == expected
+    if count == 39:
+        assert "metrics" not in report
+    else:
+        result = report["metrics"]["L02"]
+        assert (result["tasks"], result["trials"], result["passed"]) == (100, 300, passes)
+        assert result["cohorts"]["basic"]["success_rate"] is None
+        assert result["cohorts"]["unclassified"]["trials"] == count
+
+
+def test_l02_cohort_rates_keep_all_rounds_in_the_denominator(tmp_path):
+    def change(data):
+        rows = data["model"]["trials"]
+        for row in rows[:150]:
+            row["cohort"] = "basic"
+        for row in rows[150:]:
+            row["cohort"] = "complex"
+        rows[0]["status"] = rows[150]["status"] = rows[-1]["status"] = "FAIL"
+        rows[-1]["cohort"] = "PRIVATE"
+
+    report = verify(write_fixture(tmp_path, change))
+    result = report["metrics"]["L02"]
+    assert result["success_rate"] == 297 / 300
+    assert result["cohorts"]["basic"] == {"trials": 150, "passed": 149, "success_rate": 149 / 150}
+    assert result["cohorts"]["complex"] == {"trials": 147, "passed": 146, "success_rate": 146 / 147}
+    assert result["cohorts"]["unclassified"]["trials"] == 3
+    assert "PRIVATE" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["model_receipt_sha256", "tool_receipt_sha256", "business_readback_sha256"],
+)
+def test_l02_rejects_receipts_recounted_under_another_trial(tmp_path, field):
+    def change(data):
+        rows = data["model"]["trials"]
+        rows[-1][field] = rows[0][field]
+
+    report = verify(write_fixture(tmp_path, change))
+    assert report["checks"]["L02"] == report["levels"]["L4"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("change", [{"task_id": "t1 "}, {"task_id": " "}, {"model_id": "other"}])
+def test_l02_rejects_padded_task_ids_or_model_drift(tmp_path, change):
+    def mutate(data):
+        for row in data["model"]["trials"][:3]:
+            row.update(change)
+
+    report = verify(write_fixture(tmp_path, mutate))
+    assert report["checks"]["L02"] == report["levels"]["L4"] == "BLOCKED"
 
 
 @pytest.mark.parametrize(

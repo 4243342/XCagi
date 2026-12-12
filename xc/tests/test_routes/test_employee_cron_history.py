@@ -62,6 +62,10 @@ def test_cron_history_reopens_frozen_slots_without_dispatch(canonical_cron):
         assert snapshot["data"]["runs"] == page["data"]["runs"]
         assert snapshot["data"]["snapshot_only"] is True
         assert snapshot["data"]["capabilities"] == {}
+        history = snapshot["data"]["history_executions"]
+        assert [row["run_id"] for row in history] == [r["run_id"] for r in page["data"]["runs"]]
+        assert all(row["execution"] is not None for row in history)
+        assert "history_executions" not in page["data"]
         assert task_routes.get_agent_task(task_id, principal, "missing").status_code == 404
         assert (
             task_routes.get_agent_task(task_id, replace(principal, user_id="other")).status_code

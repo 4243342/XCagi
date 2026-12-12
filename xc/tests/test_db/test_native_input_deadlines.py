@@ -168,15 +168,7 @@ def test_original_read_question_settles_once(
         assert queue.get(run.run_id).state in {"unknown", "blocked"}
 
 
-@pytest.mark.parametrize(
-    "bad_clarification",
-    ["bad", ["bad"], 1, True, "nonfinite-target-param", "surrogate-target-param"],
-)
-def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
-    isolated_business_engine, monkeypatch, trusted_actor, bad_clarification
-):
-    from app.db.models.agent import AgentRunRecord
-
+def _two_waits(isolated_business_engine, monkeypatch, trusted_actor):
     monkeypatch.setenv("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES", "1")
     factory = sessionmaker(bind=isolated_business_engine)
     repo = SQLAlchemyAgentRunRepository(session_factory=factory)
@@ -208,10 +200,25 @@ def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
         repo.save(run)
         assert pause_for_clarification(run, run.steps[0])
         repo.save(run)
-        assert queue.transition(run.run_id, "waiting_input", expected_run=run).state == "waiting_input"
+        assert (
+            queue.transition(run.run_id, "waiting_input", expected_run=run).state == "waiting_input"
+        )
         runs.append(repo.get(run.run_id))
 
     runs.sort(key=lambda item: item.run_id)
+    return factory, repo, runs
+
+
+@pytest.mark.parametrize(
+    "bad_clarification",
+    ["bad", ["bad"], 1, True, "nonfinite-target-param", "surrogate-target-param"],
+)
+def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
+    isolated_business_engine, monkeypatch, trusted_actor, bad_clarification
+):
+    from app.db.models.agent import AgentRunRecord
+
+    factory, repo, runs = _two_waits(isolated_business_engine, monkeypatch, trusted_actor)
     bad, healthy = runs
     deadline = datetime.fromisoformat(healthy.final_output["clarification"]["input_deadline"]["at"])
     monkeypatch.setattr(clarification_deadlines, "utc_now_iso", lambda: deadline.isoformat())
@@ -220,7 +227,9 @@ def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
         record = db.get(AgentRunRecord, bad.run_id)
         payload = json.loads(record.payload_json)
         event = next(
-            event for event in payload["events"] if event["event_type"] == "step.clarification_required"
+            event
+            for event in payload["events"]
+            if event["event_type"] == "step.clarification_required"
         )
         if bad_clarification == "nonfinite-target-param":
             payload["steps"][1]["params"]["text"] = "__overflow_probe__"
@@ -267,3 +276,69 @@ def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
     previous = durable.get(bad.run_id)
     clarification_deadlines.publish_deadline(None, current, previous)
     assert current.status == "waiting_user"
+
+
+@pytest.mark.parametrize("fault", ["queue", "run", "history", "json", "shape", "effects"])
+def test_deadline_scan_preserves_unavailable_receipts_and_continues(
+    isolated_business_engine, monkeypatch, trusted_actor, fault
+):
+    from app.application.agent_orchestrator.task_models import tenant_id_of_run
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    sqlite = isolated_business_engine.dialect.name == "sqlite"
+    if sqlite and fault in {"history", "run"}:
+        pytest.skip("SQLite write locks cover the database")
+    factory, repo, (first, peer) = _two_waits(isolated_business_engine, monkeypatch, trusted_actor)
+    deadline = max(r.final_output["clarification"]["input_deadline"]["at"] for r in (first, peer))
+    monkeypatch.setattr(clarification_deadlines, "utc_now_iso", lambda: deadline)
+    cursor = {}
+
+    def scan():
+        return clarification_deadlines.reconcile_input_deadlines(
+            repository=repo, stopped=lambda: False, cursor=cursor
+        )
+
+    key = ("agent", tenant_id_of_run(first), first.run_id)
+    damaged = {"json": "{", "shape": "[]", "effects": '{"effects":{},"history":[]}'}
+    if fault in damaged:
+        with factory.begin() as db:
+            db.get(TaskLifecycleRecord, key).body_json = damaged[fault]
+        assert scan() == 1
+        with factory() as db:
+            assert db.get(TaskLifecycleRecord, key).body_json == damaged[fault]
+            assert db.get(AgentTaskExecutionRecord, first.run_id).state == "waiting_input"
+        assert repo.get(first.run_id).status == "waiting_user"
+        assert repo.get(peer.run_id).status == "blocked"
+        return
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with factory.begin() as db:
+            if sqlite:
+                db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            elif fault == "history":
+                row = db.get(TaskLifecycleRecord, key, with_for_update=True)
+                body = json.loads(row.body_json)
+                body["effects"] = ["unsettled"]
+                row.body_json = json.dumps(body)
+                db.flush()
+            else:
+                table = AgentRunRecord if fault == "run" else AgentTaskExecutionRecord
+                assert db.get(table, first.run_id, with_for_update=True)
+            assert worker.submit(scan).result(timeout=2) == (0 if sqlite else 1)
+            assert repo.get(first.run_id).status == "waiting_user"
+            assert repo.get(peer.run_id).status == ("waiting_user" if sqlite else "blocked")
+    assert scan() == 0
+    assert scan() == (2 if sqlite else 1)
+    assert scan() == 0
+    with factory() as db:
+        state = db.get(AgentTaskExecutionRecord, first.run_id).state
+        assert state == ("unknown" if fault == "history" else "blocked")
+        if fault == "history":
+            assert json.loads(db.get(TaskLifecycleRecord, key).body_json)["effects"] == [
+                "unsettled"
+            ]
+    for original in (first, peer):
+        settled = repo.get(original.run_id)
+        assert not settled.tool_calls
+        assert sum(e.event_type == "step.clarification_expired" for e in settled.events) == 1

@@ -312,10 +312,9 @@ describe('employee dispatch confirmation', () => {
       expect(wrapper.text()).toContain('尚未查到原任务')
       expect(api.createTask).toHaveBeenCalledOnce()
       const original = { ...task, task_id: payload.task_id }
-      api.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...original, active_run_id: 'mismatch' }] })
+      api.getTask.mockResolvedValueOnce({ success: true, data: { ...original, active_run_id: 'mismatch' } })
       await clickButton('核对原任务')
       expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
-      api.listTasks.mockResolvedValueOnce({ success: true, data: [original] })
       api.getTask.mockResolvedValueOnce({ success: true, data: original })
       await clickButton('核对原任务')
       expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(false)
@@ -324,6 +323,103 @@ describe('employee dispatch confirmation', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('finds an older dispatch by id when the recent list is stale, with one GET and no replay', async () => {
+    const store = await setup()
+    await composeTask()
+    api.createTask.mockRejectedValueOnce(new Error('lost'))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    store.stale = true
+    api.getTask.mockClear().mockResolvedValueOnce({ success: true, data: { ...task, task_id: id } })
+    await clickButton('核对原任务')
+    expect(api.getTask).toHaveBeenCalledExactlyOnceWith(id, undefined, expect.any(AbortSignal))
+    expect(api.createTask).toHaveBeenCalledOnce()
+    expect(wrapper.vm.$route.query.task).toBe(id)
+    expect(store.selectedTask?.task_id).toBe(id)
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.stale).toBe(true)
+    expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(false)
+  })
+
+  it.each([{ snapshot_only: true }, { attempt: 0 }, { active_run_id: ' ' }, { task_id: 'another' }])(
+    'keeps the original task when an unconfirmed detail matches a list entry %j', async wrong => {
+      const store = await setup()
+      await composeTask()
+      api.createTask.mockRejectedValueOnce(new Error('lost'))
+      await submitTask()
+      const id = api.createTask.mock.calls[0][0].task_id
+      const original = { ...task, task_id: id }
+      api.listTasks.mockResolvedValue({ success: true, data: [original] })
+      api.getTask.mockResolvedValueOnce({ success: true, data: { ...original, ...wrong } })
+      await clickButton('核对原任务')
+      expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
+      expect(wrapper.text()).toContain(id)
+      expect(store.selectedTaskId).toBe('existing')
+      expect(api.createTask).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('aborts a stalled confirmation and keeps the original ID for another read', async () => {
+    await setup()
+    await composeTask()
+    api.createTask.mockRejectedValueOnce(new Error('lost'))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    api.getTask.mockClear().mockReturnValueOnce(new Promise(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await clickButton('核对原任务')
+      await vi.advanceTimersByTimeAsync(12000)
+      await flushPromises()
+      expect(api.getTask.mock.calls[0][2].aborted).toBe(true)
+      expect(wrapper.text()).toContain('超时')
+      expect(wrapper.text()).toContain(id)
+      expect(api.createTask).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('opens a confirmed task without waiting on a slow refresh of the full list', async () => {
+    const store = await setup()
+    await composeTask()
+    api.createTask.mockResolvedValueOnce({ success: true, data: { run_id: 'run-1' } })
+    let finish!: (response: unknown) => void
+    api.listTasks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    expect(store.selectedTaskId).toBe(id)
+    finish({ success: true, data: [task] })
+    await flushPromises()
+  })
+
+  it('does not replace another selection when a read for the old submission returns', async () => {
+    const store = await setup()
+    await composeTask()
+    api.createTask.mockRejectedValueOnce(new Error('lost'))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    let finish!: (response: unknown) => void
+    api.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await clickButton('核对原任务')
+    store.showTaskList()
+    finish({ success: true, data: { ...task, task_id: id } })
+    await flushPromises()
+    expect(store.selectedTaskId).toBe('')
+    expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
+    expect(api.createTask).toHaveBeenCalledOnce()
+  })
+
+  it.each(['task', 'run'])('preserves the submission when the execution receipt has another %s', async kind => {
+    await setup()
+    await composeTask()
+    api.createTask.mockImplementationOnce(async payload => ({
+      success: true, data: { run_id: 'run-1' },
+      execution: { task_id: kind === 'task' ? 'wrong' : payload.task_id, run_id: kind === 'run' ? 'wrong' : 'run-1' },
+    }))
+    await submitTask()
+    expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
+    expect(wrapper.text()).toContain(api.createTask.mock.calls[0][0].task_id)
   })
 
   it('does not forget an uncertain dispatch when a later request is denied', async () => {

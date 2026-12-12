@@ -677,6 +677,32 @@ describe('useChatSessionHistory — coverage ramp', () => {
       void p
     })
 
+    it('releases history and retains the local copy when a clear receipt arrives late', async () => {
+      const { default: chat } = await vi.importActual<typeof import('../api/chat')>('../api/chat')
+      const { api } = await import('../api/core')
+      let finish!: (value: unknown) => void
+      const post = vi.spyOn(api, 'post').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      chatApiMock.clearConversations.mockImplementationOnce(chat.clearConversations)
+      const history = makeHistory(makeDeps().deps)
+      const key = 'xcagi_chat_messages_s1'
+      localStorage.setItem(key, '[]')
+      vi.useFakeTimers()
+      try {
+        const pending = history.clearHistorySessions()
+        expect(history.historyLoading.value).toBe(true)
+        await vi.advanceTimersByTimeAsync(20_000)
+        expect(history.historyLoading.value).toBe(false)
+        await pending
+        expect(history.historyError.value).toContain('结果未确认')
+        finish({ success: true, deleted: 1 })
+        await vi.advanceTimersByTimeAsync(1)
+        expect(localStorage.getItem(key)).toBe('[]')
+        expect(post).toHaveBeenCalledTimes(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('clears local cache and server sessions successfully', async () => {
       localStorage.setItem('xcagi_chat_messages_s1', JSON.stringify([{ role: 'user', content: 'msg' }]))
       chatApiMock.clearConversations.mockResolvedValue({ success: true, deleted: 5 })

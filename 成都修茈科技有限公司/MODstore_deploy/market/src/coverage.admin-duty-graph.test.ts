@@ -262,12 +262,14 @@ describe('admin duty employee graph production surface', () => {
       llmChat: { content: '<think>hidden</think>爸爸，一切正常。爸爸' },
       adminDutyGraphRunStart: {
         id: 51,
-        status: 'success',
+        target_employee_id: 'intent-analyst',
+        status: 'completed',
         nodes: [{ employee_id: 'intent-analyst', status: 'success' }],
       },
       adminDutyGraphRunDetail: {
         id: 51,
-        status: 'success',
+        target_employee_id: 'intent-analyst',
+        status: 'completed',
         nodes: [{ employee_id: 'intent-analyst', status: 'success' }],
       },
       executeEmployeeTask: { summary: 'completed' },
@@ -354,7 +356,7 @@ describe('admin duty employee graph production surface', () => {
     await vm.copyAllHandsMeetingMinutes()
     vm.stopAllHandsPolling()
 
-    vm.runTargetId = realEmployee.id
+    vm.runTargetId = 'intent-analyst'
     vm.runTaskBrief = 'Inspect the catalog'
     vm.runInputJson = '{"source":"coverage"}'
     await vm.startGraphRun()

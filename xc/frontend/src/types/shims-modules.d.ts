@@ -24,7 +24,7 @@ declare module '@dagrejs/dagre' {
 }
 
 declare module '@vue-flow/core' {
-  import type { Component } from 'vue'
+  import type { Component, Ref } from 'vue'
   export interface Node {
     id: string
     type?: string
@@ -40,6 +40,8 @@ declare module '@vue-flow/core' {
   }
   export const VueFlow: Component
   export function useVueFlow(...args: unknown[]): {
+    dimensions: Readonly<Ref<{ width: number; height: number }>>
+    setViewport: (transform: { x: number; y: number; zoom: number }) => Promise<boolean>
     fitView: (opts?: Record<string, unknown>) => void
     [key: string]: unknown
   }

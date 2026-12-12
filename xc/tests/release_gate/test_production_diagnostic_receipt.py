@@ -193,3 +193,11 @@ def test_push_diagnostic_compares_each_identity_without_forwarding_payload():
     assert data["admin_console_sha_match"] is False
     assert data["artifact_sha256_match"] is True
     assert data["admin_console_sha256_match"] is False
+
+
+def test_conflicting_root_sha_is_not_a_deployment_match():
+    payload = {"build": {"git_sha": SHA}, "git_sha": "PRIVATE"}
+    result = receipt(json.dumps(payload).encode(), SHA, "verify_failed")
+    assert result["probe"] == "invalid_payload"
+    assert result["observed_sha"] is result["sha_match"] is None
+    assert "PRIVATE" not in json.dumps(result)

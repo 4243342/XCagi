@@ -97,13 +97,20 @@ def test_original_worker_receives_only_the_selected_verified_workbook(
     app.include_router(router)
     with TestClient(app, headers=state.actor.headers) as client:
 
-        def submit(version, *, source_turn=turn, request="correct-first", headers=None):
+        def submit(
+            version,
+            *,
+            source_turn=turn,
+            request="correct-first",
+            message="将这一版改为蓝色",
+            headers=None,
+        ):
             return client.post(
                 endpoint,
                 headers=headers,
                 json={
                     "request_id": request,
-                    "message": "将这一版改为蓝色",
+                    "message": message,
                     "runtime_context": {
                         "queued_feedback_for_turn": source_turn,
                         "artifact_version": version,
@@ -147,6 +154,24 @@ def test_original_worker_receives_only_the_selected_verified_workbook(
         assert first["sha256"] in worker_input and second["sha256"] not in worker_input
         assert client.get(selected["uri"]).headers["X-Artifact-SHA256"] == first["sha256"]
         assert renewed.metadata["xiaox_runtime"]["user_feedback_window"]["received"]
+        # A lost HTTP acknowledgement can be retried even if the accepted
+        # workbook has since changed or disappeared. New input still needs it.
+        original = artifact_path(first["run_id"], first["artifact_id"])
+        original.write_bytes(b"changed after feedback")
+        retried = submit(first)
+        assert retried.status_code == 202, retried.text
+        assert retried.json()["feedback_receipt"] == receipt
+        assert submit(first, message="改成红色").status_code == 409
+        assert submit(first, source_turn="obsolete").status_code == 409
+        assert submit(first, request="changed-file").status_code == 409
+        original.unlink()
+        state.actor.factory.kw["bind"].dispose()
+        retried = submit(first)
+        assert retried.status_code == 202, retried.text
+        assert retried.json()["feedback_receipt"] == receipt
+        assert submit(first, request="missing-file").status_code == 409
+        assert submit(first, headers=other.headers).status_code in {403, 404}
+        assert goal_answers(state.repository.get(run_id)) == [answer]
         assert state.queue.get(run_id).execution_count == 1
         for child_id, calls in original_calls.items():
             assert [c.to_dict() for c in state.repository.get(child_id).tool_calls] == calls

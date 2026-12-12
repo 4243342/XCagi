@@ -1,5 +1,6 @@
 /** Kitten 对话发送：冻结单轮请求，断流只读回原任务，不重放业务。 */
 import { type Ref } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { safeJsonRequest } from '@/utils/safeJsonRequest'
 import { chatApi, parseChatStreamErrorResponse } from '@/api/chat'
 import { agentRunsApi } from '@/api/agentRuns'
@@ -203,7 +204,11 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     const reconcile = async (): Promise<boolean> => {
       if (!receipt.run_id) return false
       try {
-        const result = await agentRunsApi.getRun(receipt.run_id)
+        const result = await readWithDeadline(
+          signal => agentRunsApi.getRun(receipt.run_id, signal),
+          30_000,
+          '原任务查询超时',
+        )
         const run = result.data
         if (!current() || !result.success || !run || run.run_id !== receipt.run_id) return false
         const savedTurn = asString(asRecord(run.metadata?.task_context).turn_id)
@@ -224,8 +229,8 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       }
     }
     const controller = new AbortController()
-    const killTimer = window.setTimeout(() => controller.abort(), KITTEN_CHAT_TIMEOUT_MS)
-    try {
+    // Use one deadline across headers, body decoding and stream events.
+    const receive = async (signal: AbortSignal): Promise<[Record<string, unknown>, string] | undefined> => {
       if (isChatStreamEnabled()) {
         isKittenStreaming.value = true
         pushBounded(
@@ -234,14 +239,15 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
           MAX_CHAT_MESSAGES,
         )
         streamMessage = messages.value[messages.value.length - 1]
-        const res = await chatApi.sendChatStream(payload, { signal: controller.signal })
+        const res = await chatApi.sendChatStream(payload, { signal })
+        if (signal.aborted || !current()) {
+          void res.body?.cancel().catch(() => undefined)
+          return
+        }
         if (!res.ok) {
-          remember(
-            await res
-              .clone()
-              .json()
-              .catch(() => null),
-          )
+          const body = await res.clone().json().catch(() => null)
+          if (signal.aborted || !current()) return
+          remember(body)
           throw new Error(await parseChatStreamErrorResponse(res))
         }
         let done: Record<string, unknown> | null = null
@@ -250,6 +256,7 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
         await readPlannerSseResponse(
           res,
           (ev) => {
+            if (signal.aborted) return
             if (!current()) {
               controller.abort()
               return
@@ -265,28 +272,33 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
             } else if (ev.type === 'error') streamError = ev.message || '流式接口错误'
             else if (ev.type === 'requires_token') authorization = { ...ev, requires_token: true }
           },
-          controller.signal,
+          signal,
         )
         if (!current()) return
         if (streamError) throw new Error(streamError)
-        if (authorization) settle(authorization, streamPlain)
-        else if (done) settle(done, streamPlain)
-        else throw new Error('连接提前结束，尚未收到完成回执。')
+        if (authorization) return [authorization, streamPlain]
+        if (done) return [done, streamPlain]
+        throw new Error('连接提前结束，尚未收到完成回执。')
       } else {
         const result = await safeJsonRequest<Record<string, unknown>>(resolvePlannerChatPath(), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
-          signal: controller.signal,
+          signal,
         })
+        if (signal.aborted || !current()) return
         const envelope = result.data || {}
         remember(envelope)
         if (!result.ok && (result.status >= 500 || !result.data)) throw new Error(result.message || '请求结果未确认')
-        settle(
+        return [
           { ...envelope, ...(!result.ok ? { success: false } : {}) },
           extractChatApiText(envelope) || asString(envelope.message) || result.message || '服务器未返回有效回复内容。',
-        )
+        ]
       }
+    }
+    try {
+      const reply = await readWithDeadline(receive, KITTEN_CHAT_TIMEOUT_MS, '请求超时或连接已中断。', controller)
+      if (current() && reply) settle(...reply)
     } catch (err) {
       if (!current() || (await reconcile())) return
       const reason =
@@ -295,7 +307,6 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       receipt.reason = reason
       show([streamPlain, `${reason}\n${KITTEN_UNCONFIRMED_REASON}`].filter(Boolean).join('\n'), {}, KITTEN_PHASE.unknown, '结果待核对')
     } finally {
-      window.clearTimeout(killTimer)
       if (current()) {
         isChatLoading.value = false
         isKittenStreaming.value = false

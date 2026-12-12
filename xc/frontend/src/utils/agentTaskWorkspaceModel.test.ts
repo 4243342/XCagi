@@ -324,6 +324,24 @@ describe('groupAgentRunsIntoTasks', () => {
     })
   })
 
+  it.each(['history', 'separate', 'replacement', 'mismatch', 'missing'])(
+    'keeps the identified attempt separate from late updates (%s)', source => {
+      const previous = run({ status: 'running', updated_at: '2026-08-10T10:00:00Z', final_output: { text: 'old' } })
+      const current = run({ run_id: 'run-2', final_output: { text: 'current' } })
+      const runs = [previous]
+      if (source === 'history' || source === 'mismatch') runs.push(current)
+      if (source === 'replacement') runs.push({ ...previous, run_id: current.run_id })
+      const [item] = taskSummariesToTaskItems([{
+        task_id: 'conversation-sales', user_id: '7', title: '核对', source: 'agent', task_type: 'agent',
+        status: 'completed', attempt: 2, run_count: 2, active_run_id: current.run_id, runs,
+        active_run: source === 'mismatch' ? previous : ['replacement', 'separate'].includes(source) ? current : undefined,
+      }])
+      expect(item.payload?.activeRunId).toBe(current.run_id)
+      expect(item.payload?.finalOutput).toEqual(source === 'missing' ? {} : current.final_output)
+      if (source !== 'missing') expect(item.payload?.runIds).toEqual(['run-1', 'run-2'])
+    },
+  )
+
   it('does not let a prior uncertain run override the verified current run', () => {
     const [item] = taskSummariesToTaskItems([{
       task_id: 'reconciled-summary', user_id: '7', title: '已核验结果', source: 'agent', task_type: 'agent',
