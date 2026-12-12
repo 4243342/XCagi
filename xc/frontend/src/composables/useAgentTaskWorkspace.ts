@@ -6,7 +6,7 @@ import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
-import { activeRunIdOfTask, conversationIdOfTask, groupAgentRunsIntoTasks, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
+import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
 import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
 import { completeFirstAiTaskFromRun } from '@/constants/productFlow'
 
@@ -47,7 +47,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let readSequence = 0
   const verification = new Map<string, { runId: string; attempt: number; after: number }>()
 
-  function applyTaskItems(serverTasks: TaskItem[], readId: number): void {
+  function applyTaskItems(serverTasks: TaskItem[], readId?: number): void {
     snapshotRevision += 1
     const localTasks = options.taskList.value.filter((task) => !['agent_task', 'agent_run'].includes(task.type))
     options.taskList.value = [...serverTasks, ...localTasks]
@@ -58,6 +58,13 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
     options.sortTaskList()
     options.onPersist?.()
+    if (readId === undefined) {
+      taskSyncState.value = {
+        ...taskSyncState.value, checking: false, stale: true,
+        error: '任务列表暂时不可用，当前显示运行历史和上次核实的任务。请重新核对状态后操作。',
+      }
+      return
+    }
     taskSyncState.value = { checking: false, stale: false, lastVerifiedAt: Date.now(), error: '' }
     for (const task of serverTasks) {
       const check = verification.get(task.id)
@@ -137,8 +144,9 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
           validateAndRecordTaskEvidence(result.tasks)
           applyTaskItems(taskSummariesToTaskItems(result.tasks), readId)
         } else {
+          const items = recoverTaskHistory(result.runs, options.taskList.value)
           result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
-          applyTaskItems(groupAgentRunsIntoTasks(result.runs), readId)
+          applyTaskItems(items)
         }
       } catch {
         if (isCurrent()) markStale()
@@ -293,7 +301,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   }
 
   async function controlTask(taskId: string, action: TaskControlAction): Promise<void> {
-    if (hiddenByLeave || taskControlStates.value[taskId]?.pending || taskControlStates.value[taskId]?.needsVerification) return
+    if (hiddenByLeave || taskSyncState.value.stale || taskControlStates.value[taskId]?.pending || taskControlStates.value[taskId]?.needsVerification) return
     const requestedVersion = lifecycleVersion
     const task = options.taskList.value.find((item) => item.id === taskId)
     if (!task || task.type !== 'agent_task') return
@@ -345,7 +353,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
   }
 
-  async function archiveCompletedTasks(): Promise<void> {
+  async function archiveCompletedTasks(): Promise<void | false> {
+    if (hiddenByLeave || (taskSyncState.value.stale && options.taskList.value.some(task => task.type === 'agent_task'))) return false
     const requestedVersion = lifecycleVersion
     const ids = new Set(options.taskList.value
       .filter(task => task.type === 'agent_task' && AGENT_TERMINAL_STATES.has(String(task.payload?.rawRunStatus || '')))
