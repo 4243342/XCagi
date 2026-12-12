@@ -450,7 +450,7 @@ describe('small composable and agent skill coverage', () => {
           ok: true,
           summary: { total: 2 },
           synthesized_answer: {
-            question: 'q',
+            question: '今天有什么风险？',
             markdown: '综合答案',
             cited_employees: ['E1', 'E2'],
             generated_at: 'now',
@@ -473,7 +473,7 @@ describe('small composable and agent skill coverage', () => {
           ok: true,
           employees: [{ employee_id: 'E1', name: '员工', status: 'done' }],
           synthesized_answer: {
-            question: 'q',
+            question: '库存状态',
             markdown: '',
             cited_employees: [],
             generated_at: 'now',

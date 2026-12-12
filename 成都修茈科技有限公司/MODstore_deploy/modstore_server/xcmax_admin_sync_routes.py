@@ -153,6 +153,25 @@ def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
     return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _stored_payload_matches(raw: str | bytes, expected: dict[str, Any]) -> bool:
+    """Compare JSON content without merging duplicate keys or treating 1 as true."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("duplicate sync field")
+        return value
+
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        stored = json.loads(text, object_pairs_hook=unique)
+        return isinstance(stored, dict) and json.dumps(
+            stored, sort_keys=True, allow_nan=False
+        ) == json.dumps(expected, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return False
+
+
 @router.post("/sync/receive", response_model=None, dependencies=[Depends(require_sync_peer)])
 async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]:
     """接收来自本地节点的变更。
@@ -190,13 +209,26 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                     origin, delivery_id, fingerprint = identity
                     delivery_ids.append(delivery_id)
                     previous = conn.execute(
-                        "SELECT fingerprint,inbox_id FROM xcmax_push_receipts "
-                        "WHERE origin_node=? AND delivery_id=?",
+                        "SELECT r.fingerprint, r.inbox_id, r.origin_node AS receipt_origin, "
+                        "r.delivery_id, i.entity_type, i.entity_id, i.operation, i.origin_node, "
+                        "i.payload_json FROM xcmax_push_receipts r "
+                        "LEFT JOIN xcmax_inbox i ON i.id=r.inbox_id "
+                        "WHERE r.origin_node=? AND r.delivery_id=?",
                         (origin, delivery_id),
                     ).fetchone()
                     if previous is not None:
-                        if previous[0] != fingerprint:
-                            raise DeliveryConflict(delivery_id, previous[1])
+                        # Missing or changed originals cannot be acknowledged or reapplied.
+                        if (
+                            previous["fingerprint"] != fingerprint
+                            or previous["receipt_origin"] != origin
+                            or previous["delivery_id"] != delivery_id
+                            or previous["origin_node"] != origin_node
+                            or previous["entity_type"] != entity_type
+                            or previous["entity_id"] != entity_id
+                            or previous["operation"] != operation
+                            or not _stored_payload_matches(previous["payload_json"], payload)
+                        ):
+                            raise DeliveryConflict(delivery_id, previous["inbox_id"])
                         replayed += 1
                         continue
                 inbox = conn.execute(

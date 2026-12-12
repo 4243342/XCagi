@@ -346,6 +346,7 @@ defineExpose({
               :latest-run="latestRun"
               :employees="employees"
               :start-graph-run="startGraphRun"
+              :poll-run-detail="pollRunDetail"
             />
             <AdminDutyAllHandsPanel
               v-model:all-hands-with-research="allHandsWithResearch"

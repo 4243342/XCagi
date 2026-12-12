@@ -276,14 +276,23 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
     const readRun = () => readBefore(deadline, signal => agentRunsApi.getRun(normalizedRunId, signal))
     const readEvents = (cursor?: string) => readBefore(deadline, signal =>
       agentRunsApi.listEvents(normalizedRunId, cursor ? { after_event_id: cursor } : {}, signal))
-    let snapshotRevision = 0
+    // An attempted recovery is not a replacement until its snapshot is valid.
+    let recovered = false
     const publish = () => {
       if (!isCurrent()) return
       const events = eventsByRunId.get(normalizedRunId) || []
-      const durableTask = run ? groupAgentRunsIntoTasks([{ ...run, events }])[0] : null
+      // A detail snapshot can supply evidence during a feed outage, but only
+      // the feed itself (or explicit cursor recovery) advances the cursor.
+      const snapshot = asArray<AgentRunEvent>(run?.events)
+      const evidence = new Map<string, AgentRunEvent>()
+      if (snapshot.every(event => event?.run_id === normalizedRunId && event.event_id && event.event_type)) {
+        for (const event of snapshot) evidence.set(event.event_id, event)
+      }
+      for (const event of events) evidence.set(event.event_id, event)
+      const durableTask = run ? groupAgentRunsIntoTasks([{ ...run, events: [...evidence.values()] }])[0] : null
       if (durableTask) {
-        options.removeTask?.(`agent_${normalizedRunId}`)
         options.upsertTask({ ...durableTask, messageRef })
+        options.removeTask?.(`agent_${normalizedRunId}`)
       } else {
         syncTaskPanel(normalizedRunId, userText, events, messageRef)
       }
@@ -292,9 +301,8 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
     // it arrives, and retain the last known task when diagnostics are unavailable.
     await Promise.all([
       (async () => {
-        const revision = snapshotRevision
         const response = await readRun().catch(() => undefined)
-        if (!isCurrent() || revision !== snapshotRevision || response?.success === false || response?.data?.run_id !== normalizedRunId) return
+        if (!isCurrent() || recovered || response?.success === false || response?.data?.run_id !== normalizedRunId) return
         run = { ...response.data, capabilities: response.capabilities }
         completeFirstAiTaskFromRun(run)
         publish()
@@ -303,12 +311,13 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
         const response = await readEvents(afterEventId).catch(async (error: unknown) => {
           const failure = asRecord(error)
           if (!isCurrent() || failure.status !== 409 || asRecord(failure.data).error_code !== 'observation_cursor_expired') return
-          const revision = ++snapshotRevision
           const detail = await readRun().catch(() => undefined)
           const snapshot = detail?.success === false ? undefined : detail?.data
-          if (!isCurrent() || revision !== snapshotRevision || snapshot?.run_id !== normalizedRunId || !Array.isArray(snapshot.events)) return
+          if (!isCurrent() || snapshot?.run_id !== normalizedRunId || !Array.isArray(snapshot.events)) return
           if (snapshot.events.some(event => event?.run_id !== normalizedRunId || !event.event_id)) return
+          recovered = true
           run = { ...snapshot, capabilities: detail?.capabilities }
+          completeFirstAiTaskFromRun(run)
           // Rebuild the view from the original ledger. Historical events are a
           // baseline, not fresh tool notifications or permission to resubmit.
           const baseline = asArray<AgentRunEvent>(snapshot.events).filter(event => event.run_id === normalizedRunId && event.event_id)

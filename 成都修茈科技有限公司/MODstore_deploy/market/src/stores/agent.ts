@@ -161,7 +161,14 @@ export const useAgentStore = defineStore('agent', () => {
     pendingAction.value?.resolve(false)
     pendingAction.value = null
     messages.value = messages.value.map((message) =>
-      message.isLoading ? { ...message, content: '已停止接收本轮回复。原请求的结果尚未确认。', isLoading: false, isError: true } : message,
+      message.isLoading ? {
+        ...message,
+        content: message.confirmedHostReceipt
+          ? message.confirmedHostReceipt + '\n已停止等待页面操作，请核对页面结果。'
+          : '已停止接收本轮回复。原请求的结果尚未确认。',
+        isLoading: false,
+        isError: true,
+      } : message,
     )
     isLoading.value = false
     mode.value = 'idle'

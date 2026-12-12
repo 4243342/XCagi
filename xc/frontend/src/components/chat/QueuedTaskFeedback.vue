@@ -1,6 +1,6 @@
 <template>
   <div class="queued-task-feedback">
-    <button v-if="!open && available" type="button" class="btn btn-secondary btn-sm" @click="open = true">
+    <button v-if="!open && available" :disabled="busy" type="button" class="btn btn-secondary btn-sm" @click="open = true">
       {{ artifactVersion ? '反馈此版本 · ' + artifactVersion.sha256.slice(0, 12) : '补充原任务' }}
     </button>
     <form v-if="open && available" @submit.prevent="submit">
@@ -13,7 +13,7 @@
       </button>
       <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="open = false">收起</button>
     </form>
-    <button v-if="recheckSession?.()" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="recheck">
+    <button v-if="recheckSession?.current()" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="recheck">
       {{ busy ? '核对中…' : '重新核对原任务' }}
     </button>
     <p v-if="notice" role="status">{{ notice }}</p>
@@ -32,7 +32,8 @@ const props = defineProps<{ runId: string; turnId: string; scopeKey: string; art
 const open = ref(false)
 const busy = ref(false)
 const available = ref(true)
-const recheckSession = ref<() => boolean>()
+type StatusCheck = { current: () => boolean; notice: string }
+const recheckSession = ref<StatusCheck>()
 const message = ref('')
 // The host measures the submitted text in Unicode code points.
 const tooLong = computed(() => Array.from(message.value.trim()).length > 16_000)
@@ -103,24 +104,32 @@ async function submit() {
     if (code === 409 || code === 401 || code === 403 || code === 404) {
       available.value = false
       retryOnActiveRun = code === 409
-      notice.value = '此次提交未取得反馈回执。'
+      const data = (error as { data?: { error_code?: string } })?.data
+      if (code === 409 && data?.error_code === 'feedback_content_conflict') {
+        // Only a confirmed mismatch permits correcting a retyped message.
+        submittedText.value = ''
+        notice.value = '补充内容或文件版本不一致，请核对原文和版本后用原编号重试。'
+      } else {
+        notice.value = '此次提交未取得反馈回执。'
+      }
     } else {
       notice.value = '未读到反馈回执，可用原内容重试。'
     }
   } finally {
-    if (current()) await readStatus(current, acknowledged, retryOnActiveRun)
+    if (current()) await readStatus({ current, notice: notice.value }, acknowledged || retryOnActiveRun)
   }
 }
 
 async function recheck() {
-  const current = recheckSession.value
-  if (busy.value || !current?.()) return
+  const check = recheckSession.value
+  if (busy.value || !check?.current()) return
   busy.value = true
-  notice.value = '此次提交未取得反馈回执。'
-  await readStatus(current, false, true)
+  await readStatus(check, true)
 }
 
-async function readStatus(current: () => boolean, acknowledged: boolean, retryOnActiveRun: boolean) {
+async function readStatus(check: StatusCheck, canRecheck: boolean) {
+  const { current } = check
+  notice.value = check.notice
   try {
     statusRead = new AbortController()
     const latest = await readWithDeadline(
@@ -130,19 +139,23 @@ async function readStatus(current: () => boolean, acknowledged: boolean, retryOn
       statusRead,
     )
     if (!current()) return
-    if (!latest?.success || latest.data?.run_id !== props.runId || !latest.data.status) {
+    if (latest?.success !== true || latest.data?.run_id !== props.runId || typeof latest.data.status !== 'string' || !latest.data.status.trim()) {
       throw new Error('missing_run_status')
     }
+    recheckSession.value = undefined
     const status = latest.data.status
-    recheckSession.value = retryOnActiveRun && status === 'unknown' ? current : undefined
-    if (acknowledged || !requestId.value || !available.value) {
-      available.value = (available.value || retryOnActiveRun) && ['queued', 'running'].includes(status)
+    if (canRecheck) {
+      available.value = status === 'queued' || status === 'running'
+      if (status === 'unknown') recheckSession.value = check
     }
     notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
   } catch (error) {
     if (!current()) return
     const code = (error as { status?: number })?.status
-    recheckSession.value = retryOnActiveRun && ![401, 403, 404].includes(Number(code)) ? current : undefined
+    if (canRecheck) {
+      available.value = false
+      recheckSession.value = [401, 403, 404].includes(Number(code)) ? undefined : check
+    }
     notice.value += ' 暂时无法读取原任务状态。'
   } finally {
     statusRead = undefined
