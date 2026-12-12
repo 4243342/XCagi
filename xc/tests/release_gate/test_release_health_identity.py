@@ -32,7 +32,10 @@ def health_server(tmp_path):
         def do_GET(self):
             if self.path.startswith("/admin/"):
                 name = self.path.removeprefix("/admin/") or "index.html"
-                if name == "login":
+                if name in {
+                    "login", "employee-workbench", "employee-autonomy", "duty-roster-graph",
+                    "xcmax-admin", "founder-autonomy", "im", "kellai",
+                }:
                     name = "index.html"
                 media = {"html": "text/html", "js": "text/javascript", "json": "application/json"}
                 content = (tmp_path / "served" / name).read_bytes()
@@ -164,5 +167,20 @@ def test_matching_admin_and_backend_sources(health_server):
 def test_identity_gate_rejects_ambiguous_build_evidence():
     payload = '{"build":{"git_sha":"PRIVATE"},"build":' + json.dumps(BUILD) + '}'
     result = call("verify_release_identity_payload", payload, "")
+    assert result.returncode != 0
+    assert "PRIVATE" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("root_sha", ["e" * 40, None, 123, "PRIVATE"])
+def test_root_identity_cannot_disagree_with_nested_build(root_sha):
+    result = call("verify_release_identity_payload", json.dumps({"build": BUILD, "git_sha": root_sha}), "")
+    assert result.returncode != 0
+    assert "PRIVATE" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("field", list(BUILD))
+def test_identity_mismatch_never_logs_untrusted_payload(field):
+    payload = {"build": {**BUILD, field: "PRIVATE"}}
+    result = call("verify_release_identity_payload", json.dumps(payload), BUILD["image_digest"])
     assert result.returncode != 0
     assert "PRIVATE" not in result.stdout + result.stderr

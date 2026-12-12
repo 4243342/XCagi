@@ -237,20 +237,27 @@ async function checkSubmission() {
   const id = pendingSubmission.value?.taskId
   if (!id || submitting.value) return
   const version = scopeVersion
+  const selection = selectionVersion
+  const current = () => workspaceActive && selection === selectionVersion
+    && version === scopeVersion && pendingSubmission.value?.taskId === id
+  const controller = new AbortController()
+  dispatchController = controller
   submitting.value = true
   try {
-    await store.refresh()
-    if (version !== scopeVersion || pendingSubmission.value?.taskId !== id) return
-    const current = tasks.value.find(task => task.task_id === id)
-    if (stale.value || typeof current?.active_run_id !== 'string' || !current.active_run_id.trim() ||
-        !current.status.trim() ||
-        (current.active_run && current.active_run.run_id !== current.active_run_id)) {
-      submitError.value = stale.value ? '任务列表暂时不可用，请稍后核对。' : '最近任务中尚未查到原任务，派发结果仍待确认。'
+    const recovered = await store.recoverSubmittedTask(id, controller, current)
+    if (!current()) return
+    if (!recovered) {
+      submitError.value = '尚未查到原任务的有效回执，派发结果仍待确认。'
       return
     }
+    selectionVersion++
     clearConfirmedSubmission()
-    await selectTask(id)
+    if (route.query.task !== id) void router.replace({ query: { ...route.query, task: id } })
+  } catch (error) {
+    if (current()) submitError.value = error instanceof Error && error.message.includes('超时')
+      ? '原任务读取超时，请按原编号核对。' : '原任务暂时无法核对，请稍后再查。'
   } finally {
+    if (dispatchController === controller) dispatchController = null
     if (version === scopeVersion) submitting.value = false
   }
 }
@@ -266,6 +273,7 @@ async function submit() {
     submitError.value = '上次提交结果尚未确认，请先刷新任务列表；请勿更换内容后重复提交。'
     return
   }
+  const selection = selectionVersion
   const previouslyUnconfirmed = !!pendingSubmission.value
   pendingSubmission.value ||= { taskId: `employee-${crypto.randomUUID()}`, fingerprint }
   const id = pendingSubmission.value.taskId
@@ -289,13 +297,13 @@ async function submit() {
       },
     }, signal), 30_000, '派发回执等待超时，请先核对原任务', controller)
     if (version !== scopeVersion) return
-    if (response?.success !== true || typeof response.data?.run_id !== 'string' || !response.data.run_id.trim()) {
+    if (response?.success !== true || typeof response.data?.run_id !== 'string' || !response.data.run_id.trim()
+      || (response.execution && (response.execution.task_id !== id || response.execution.run_id !== response.data.run_id))) {
       throw new Error(response?.message || '任务提交未确认')
     }
     clearConfirmedSubmission()
-    await store.refresh()
-    if (version !== scopeVersion) return
-    await selectTask(id)
+    void store.refresh()
+    if (workspaceActive && selection === selectionVersion) await selectTask(id)
   } catch (reason) {
     if (version !== scopeVersion) return
     const status = Number((reason as { status?: number })?.status || 0)
@@ -377,6 +385,7 @@ onMounted(async () => {
 })
 function leaveWorkspace() {
   workspaceActive = false
+  dispatchController?.abort()
   if (historyRead) resetHistory()
   selectionVersion++
 }

@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch } from '@/utils/apiBase'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
@@ -27,13 +28,26 @@ export function aiModBriefFromChat(text: string): string {
   return brief
 }
 
-async function responseData(path: string, init?: RequestInit): Promise<Record<string, unknown>> {
-  const response = await apiFetch(path, init)
-  const payload = asRecord(await response.json().catch(() => ({})))
-  if (!response.ok || payload.success === false) {
+export class AiModDeliveryUnconfirmed extends Error {
+  constructor(stage: string, sessionId?: string) {
+    super(`MOD ${stage}结果未确认。${sessionId ? '会话编号 ' + sessionId + '。' : ''}请先核对工作台和已安装列表，勿重复提交。`)
+  }
+}
+
+async function deliveryReceipt(
+  path: string, stage: string, timeoutMs: number, sessionId?: string, init?: RequestInit,
+) {
+  const unknown = new AiModDeliveryUnconfirmed(stage, sessionId)
+  const { response, payload } = await readWithDeadline(async signal => {
+    const response = await apiFetch(path, { ...init, signal })
+    const payload = asRecord(await response.json())
+    return { response, payload }
+  }, timeoutMs, unknown.message).catch(() => { throw unknown })
+  if (payload.success === false || (response.status >= 400 && response.status < 500 && response.status !== 408)) {
     throw new Error(asString(payload.detail || payload.message) || `HTTP ${response.status}`)
   }
-  return asRecord(payload.data || payload)
+  if (!response.ok || payload.success !== true) throw unknown
+  return { message: asString(payload.message), data: asRecord(payload.data) }
 }
 
 function progressLabel(snapshot: Record<string, unknown>): string {
@@ -45,33 +59,37 @@ function progressLabel(snapshot: Record<string, unknown>): string {
 }
 
 export async function startAiModDelivery(brief: string): Promise<{ sessionId: string }> {
-  const data = await responseData('/api/mod-store/ai-delivery/sessions', {
+  const { data } = await deliveryReceipt('/api/mod-store/ai-delivery/sessions', '创建', 100_000, undefined, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ brief }),
   })
-  const sessionId = asString(data.session_id).trim()
-  if (!sessionId) throw new Error('MOD 生成会话缺少 session_id')
+  const sessionId = typeof data.session_id === 'string' ? data.session_id.trim() : ''
+  if (!sessionId) throw new AiModDeliveryUnconfirmed('创建')
   return { sessionId }
 }
 
-export async function getAiModDeliveryProgress(sessionId: string): Promise<AiModDeliveryProgress> {
-  const snapshot = await responseData(`/api/mod-store/ai-delivery/sessions/${encodeURIComponent(sessionId)}`)
+export async function getAiModDeliveryProgress(sessionId: string, timeoutMs = 70_000): Promise<AiModDeliveryProgress> {
+  const { data: snapshot } = await deliveryReceipt(
+    `/api/mod-store/ai-delivery/sessions/${encodeURIComponent(sessionId)}`, '进度查询', timeoutMs, sessionId,
+  )
+  if ((snapshot.session_id !== undefined && snapshot.session_id !== sessionId)
+    || typeof snapshot.status !== 'string' || !snapshot.status.trim()) {
+    throw new AiModDeliveryUnconfirmed('进度查询', sessionId)
+  }
   return {
     sessionId,
-    status: asString(snapshot.status || 'running'),
+    status: snapshot.status,
     label: progressLabel(snapshot),
     snapshot,
   }
 }
 
 export async function installAiModDelivery(sessionId: string): Promise<{ message: string; data: Record<string, unknown> }> {
-  const response = await apiFetch(`/api/mod-store/ai-delivery/sessions/${encodeURIComponent(sessionId)}/install`, { method: 'POST' })
-  const payload = asRecord(await response.json().catch(() => ({})))
-  if (!response.ok || payload.success === false) {
-    throw new Error(asString(payload.detail || payload.message) || `MOD 安装失败（HTTP ${response.status}）`)
-  }
-  return { message: asString(payload.message) || 'MOD 已安装', data: asRecord(payload.data) }
+  const { message, data } = await deliveryReceipt(
+    `/api/mod-store/ai-delivery/sessions/${encodeURIComponent(sessionId)}/install`, '安装', 120_000, sessionId, { method: 'POST' },
+  )
+  return { message: message || 'MOD 已安装', data }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -95,24 +113,29 @@ export async function generateAndInstallAiMod(
   const { sessionId } = await startAiModDelivery(brief)
   const intervalMs = Math.max(10, options.intervalMs ?? 2000)
   const maxRounds = Math.max(1, options.maxRounds ?? 300)
+  const deadline = Date.now() + 600_000
   let latest: AiModDeliveryProgress | null = null
   for (let round = 0; round < maxRounds; round += 1) {
     ensureCurrent()
-    latest = await getAiModDeliveryProgress(sessionId)
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    latest = await getAiModDeliveryProgress(sessionId, Math.min(70_000, remaining))
     ensureCurrent()
     options.onProgress?.(latest)
     if (latest.status === 'done') break
     if (latest.status === 'error' || latest.status === 'failed') {
       throw new Error(asString(latest.snapshot.error) || 'MOD 生成失败')
     }
-    await sleep(intervalMs)
+    if (round + 1 < maxRounds) await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())))
   }
-  if (!latest || latest.status !== 'done') throw new Error('MOD 生成超时，会话已保留，可稍后重试')
+  if (!latest || latest.status !== 'done') throw new AiModDeliveryUnconfirmed('生成', sessionId)
   const artifact = asRecord(latest.snapshot.artifact)
-  const modId = asString(artifact.mod_id).trim()
-  if (!modId) throw new Error('MOD 生成结果缺少 mod_id')
+  const modId = typeof artifact.mod_id === 'string' ? artifact.mod_id.trim() : ''
+  if (!modId) throw new AiModDeliveryUnconfirmed('生成', sessionId)
   ensureCurrent()
   const installed = await installAiModDelivery(sessionId)
+  ensureCurrent()
+  if (installed.data.id !== modId) throw new AiModDeliveryUnconfirmed('安装', sessionId)
   return {
     sessionId,
     modId,

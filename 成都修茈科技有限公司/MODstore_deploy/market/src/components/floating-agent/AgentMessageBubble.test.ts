@@ -65,3 +65,12 @@ describe('AgentMessageBubble', () => {
     wrapper.unmount()
   })
 })
+
+it('页面步骤等待期间展示已核实的请求和任务编号', () => {
+  const pending = msg({ isLoading: true, confirmedHostReceipt: '宿主已确认执行请求 admin-butler:turn:0，任务 task-42', content: '正在执行页面操作' })
+  const wrapper = mount(AgentMessageBubble, { props: { msg: pending } })
+  expect(wrapper.get('[role="status"]').text()).toContain('task-42')
+  expect(wrapper.text()).toContain('admin-butler:turn:0')
+  expect(wrapper.find('button').exists()).toBe(false)
+  wrapper.unmount()
+})

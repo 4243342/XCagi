@@ -458,11 +458,28 @@ class RunKnowledge:
                 return
             try:
                 metadata.update(recovery_learning_metadata(committed))
+                # The ledger retains replaced steps and failed attempts. Only the
+                # calls covered by this outcome's evidence belong in success memory.
+                accepted_calls = {
+                    (row["step_id"], row["call_id"])
+                    for row in committed_report["steps"]
+                    if row.get("accepted") is True
+                    and isinstance(row.get("step_id"), str)
+                    and isinstance(row.get("call_id"), str)
+                }
                 receipt = record_run_outcome(
                     user_id=committed.user_id,
                     task=committed.message,
                     context=ctx,
-                    tool_calls=tuple((call.tool_id, call.action) for call in committed.tool_calls),
+                    tool_calls=tuple(
+                        (call.tool_id, call.action)
+                        for call in committed.tool_calls
+                        if not completed
+                        or (
+                            call.status == "completed"
+                            and (call.step_id, call.call_id) in accepted_calls
+                        )
+                    ),
                     summary=summary,
                     success=completed,
                     session_id=str(ctx.get("session_id") or ctx.get("conversation_id") or ""),

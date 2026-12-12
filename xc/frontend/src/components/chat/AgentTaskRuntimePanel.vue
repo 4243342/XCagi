@@ -9,11 +9,11 @@
         {{ payload.execution.recovery_count }} 次</span
       >
     </div>
-    <details v-if="payload.contextCapacity?.request_id" class="agent-result-evidence">
+    <details v-if="capacity" class="agent-result-evidence">
       <summary>模型上下文容量</summary>
-      <p>最近执行请求输入 {{ payload.contextCapacity.recent_input ?? '未知' }} · 路由窗口 {{ payload.contextCapacity.window_capacity ?? '未知' }} tokens<template v-if="payload.contextCapacity.recent_input_ratio != null">（{{ (payload.contextCapacity.recent_input_ratio * 100).toFixed(1) }}%）</template></p>
-      <p>原生压缩阈值 {{ payload.contextCapacity.auto_compact_at ?? '未知' }} · 当前线程剩余未知</p>
-      <small>{{ payload.contextCapacity.request_id }}<template v-if="payload.contextCapacity.attempt"> · 第 {{ payload.contextCapacity.attempt }} 次尝试</template><template v-if="payload.contextCapacity.observed_at"> · {{ new Date(payload.contextCapacity.observed_at * 1000).toISOString() }}</template></small>
+      <p>最近执行请求输入 {{ capacity.input ?? '未知' }} · 路由窗口 {{ capacity.window ?? '未知' }} tokens<template v-if="capacity.percent !== null">（{{ capacity.percent }}%）</template></p>
+      <p>原生压缩阈值 {{ capacity.compact ?? '未知' }} · 当前线程剩余未知</p>
+      <small>{{ capacity.requestId }}<template v-if="capacity.attempt"> · 第 {{ capacity.attempt }} 次尝试</template><template v-if="capacity.observedAt"> · {{ capacity.observedAt }}</template></small>
     </details>
     <div v-if="payload.workspaceId || payload.workspacePath" class="agent-task-workspace">
       <strong>{{ $t('chat.taskWorkspace') }}</strong>
@@ -128,6 +128,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AgentArtifactDownloadList from './AgentArtifactDownloadList.vue'
 import AgentClarificationForm, { type ClarificationQuestion } from './AgentClarificationForm.vue'
+import { nativeContextObservation } from '@/utils/nativeContextObservation'
 import { activeRunIdOfTask } from '@/utils/agentTaskWorkspaceModel'
 import type { NativeContextCapacity, AgentArtifact, AgentDeliveryReview, AgentRunStep, AgentToolCall, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
 import agentRunsApi from '@/api/agentRuns'
@@ -177,6 +178,7 @@ const clarification = computed(() => {
   return steps.value.some((step) => step.tool_id === 'clarify' && step.status === 'waiting_user') ? question : null
 })
 const payload = computed(() => (props.task.payload ?? {}) as AgentTaskPayload)
+const capacity = computed(() => nativeContextObservation(payload.value.contextCapacity))
 const steps = computed(() => (Array.isArray(payload.value.steps) ? payload.value.steps : []))
 const toolCalls = computed(() => (Array.isArray(payload.value.toolCalls) ? payload.value.toolCalls : []))
 const artifacts = computed(() => (Array.isArray(payload.value.artifacts) ? payload.value.artifacts : []))

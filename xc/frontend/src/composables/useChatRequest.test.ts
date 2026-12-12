@@ -410,6 +410,26 @@ describe('useChatRequest', () => {
     vi.useRealTimers()
   })
 
+  it.each([false, true])('bounds office receipt observation without abort or retry (batch=%s)', async batch => {
+    vi.useFakeTimers()
+    try {
+      const chatApi = (await import('@/api/chat')).default
+      const send = batch ? vi.mocked(chatApi.sendChatBatch) : vi.mocked(chatApi.sendChat)
+      send.mockClear().mockReturnValueOnce(new Promise<never>(() => {}))
+      const message = '导入 客户.xlsx'
+      const pending = batch ? request.requestChatByModeBatchWithTimeout(['你好', message])
+        : request.requestChatByModeWithTimeout(message)
+      const rejected = vi.fn()
+      void pending.catch(rejected)
+      await vi.advanceTimersByTimeAsync(179999)
+      expect(rejected).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('勿重复提交') }))
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0][1]?.signal?.aborted).not.toBe(true)
+    } finally { vi.useRealTimers() }
+  })
+
   it('batch requests contain no database password or self-reported authorization', async () => {
     const chatApi = (await import('@/api/chat')).default
     vi.mocked(chatApi.sendChatBatch).mockResolvedValueOnce({ success: true })

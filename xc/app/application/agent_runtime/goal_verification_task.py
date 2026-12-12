@@ -721,6 +721,12 @@ def finish_verification(
                 "attempt": job["attempts"],
                 "job_id": job_id,
                 "report_digest": review.get("report_digest"),
+                # Only the fixed capacity code belongs in live and replayed chat events.
+                **(
+                    {"failure_kind": code}
+                    if state == "unavailable" and code == "goal_verification_context_exhausted"
+                    else {}
+                ),
             },
         )
         if run.metadata.get("replanning_decisions"):

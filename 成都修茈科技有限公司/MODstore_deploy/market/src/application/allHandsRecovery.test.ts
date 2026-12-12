@@ -214,3 +214,78 @@ it('lets a user reopen a failed explanation without caching the timeout as a res
   expect(view.allHandsPlainText.value.employee).toBe('新报告')
   expect(mocks.chat).toHaveBeenCalledOnce()
 })
+
+const original = '本周库存？'
+const answer = { question: original, markdown: '库存已核对', cited_employees: [] }
+const summary = { user_question: original, total: 0 }
+function meeting(report: Record<string, unknown>) {
+  return { ...done, artifact: { all_hands_report: report, meeting_minutes: { text: '会议纪要' } } }
+}
+
+it.each([
+  { summary: { ...summary, user_question: '另一轮' }, synthesized_answer: answer },
+  { summary, synthesized_answer: { ...answer, question: '另一轮' } },
+  { summary, synthesized_answer: { ...answer, cited_employees: 'bad' } },
+  { summary, synthesized_answer: null },
+  { summary, employees: [null] },
+])('does not attach unrelated or unusable answers to the chat question %j', async fields => {
+  mocks.read.mockResolvedValueOnce(meeting({ ok: true, employees: [], ...fields }))
+  const result = await askAllHandsSkill.execute({ ...context, userMessage: '/全员大会 ' + original })
+  expect(result.success).toBe(false)
+  expect(result.assistantReply).toContain('m1')
+  expect(result.assistantReply).not.toContain(answer.markdown)
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.read).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { summary: undefined },
+  { summary: { ...summary, user_question: '下一轮' } },
+  { synthesized_answer: { ...answer, question: '下一轮' } },
+  { employees: [null] },
+  { ok: 'true' },
+])('retains the submitted question across edits and a read-only recheck %j', async fields => {
+  const view = admin()
+  const valid = { ok: true, employees: [], summary, synthesized_answer: answer }
+  mocks.read.mockResolvedValueOnce(meeting({ ...valid, ...fields })).mockResolvedValueOnce(meeting(valid))
+  view.allHandsQuestion.value = original
+  const pending = view.runAllHands({ withQuestion: true })
+  view.allHandsQuestion.value = '下一轮'
+  await pending
+  await vi.advanceTimersByTimeAsync(0)
+  expect(view.allHandsBusy.value).toBe(false)
+  expect(view.allHandsError.value).toContain('核对')
+  expect(view.allHandsReport.value).toBeNull()
+  expect(view.allHandsMeetingMinutes.value).toBeNull()
+  expect(view.allHandsSessionId.value).toBe('m1')
+  await view.runAllHands({ recheck: true })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(view.allHandsReport.value?.summary.user_question).toBe(original)
+  expect(view.allHandsMeetingMinutes.value?.text).toBe('会议纪要')
+  expect(view.allHandsQuestion.value).toBe('下一轮')
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.read.mock.calls.map(([id]) => id)).toEqual(['m1', 'm1'])
+})
+
+it('preserves an explicit failure without publishing meeting minutes', async () => {
+  mocks.read.mockResolvedValueOnce(meeting({ ok: false, error: '没有在岗员工', employees: [], summary: {} }))
+  const view = admin()
+  await view.runAllHands()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(view.allHandsError.value).toBe('没有在岗员工')
+  expect(view.allHandsReport.value).toBeNull()
+  expect(view.allHandsMeetingMinutes.value).toBeNull()
+  expect(view.allHandsBusy.value).toBe(false)
+})
+
+it('keeps usable employee reports when the fact source and minutes are unavailable', async () => {
+  const row = { employee_id: 'staff', status: 'error', warnings: [], manifest_signals: {}, recent_failures: [], research_sources: [] }
+  const snapshot = meeting({ ok: true, employees: [row], summary: { total: 1, error: 1 } })
+  mocks.read.mockResolvedValueOnce({ ...snapshot, artifact: { ...snapshot.artifact, meeting_minutes: { text: 4 } } })
+  const view = admin()
+  await view.runAllHands()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(view.allHandsReport.value?.employees[0].status).toBe('error')
+  expect(view.allHandsMeetingMinutes.value).toBeNull()
+  expect(view.allHandsBusy.value).toBe(false)
+})

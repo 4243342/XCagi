@@ -33,6 +33,7 @@
 
 <script setup lang="ts">
 import { defineAsyncComponent, ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { showAppToast } from '../../composables/useAppToast'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { useAgentStore } from '../../stores/agent'
@@ -41,7 +42,7 @@ import { useAgentEngine } from '../../composables/agent/useAgentEngine'
 import { useESkillRuntime } from '../../composables/agent/useESkillRuntime'
 import { useButlerOrchestrator } from '../../composables/agent/useButlerOrchestrator'
 import { registerBuiltinSkills } from '../../composables/agent/skills/index'
-import { subscribeButlerTask, buildButlerTaskPrompt, type ButlerTaskPublishEvent } from '../../utils/agent/butlerTaskBus'
+import { subscribeButlerTask, buildButlerTaskPrompt, type ButlerAdmission, type ButlerTaskPublishEvent } from '../../utils/agent/butlerTaskBus'
 import AgentPermissionDialog from './AgentPermissionDialog.vue'
 import AgentSuggestionToast from './AgentSuggestionToast.vue'
 import FloatingAgentBall from './FloatingAgentBall.vue'
@@ -62,16 +63,40 @@ watch(() => props.activityTicket, (ticket) => {
 const router = useRouter()
 const orchestrator = useButlerOrchestrator()
 let unsubscribeTaskBus: (() => void) | null = null
-let busTaskQueue = Promise.resolve()
+const waiting: string[] = []
+let activeTask: symbol | undefined
+function resetQueue() {
+  waiting.length = 0
+  activeTask = undefined
+}
+watch(() => agentStore.conversationGeneration, resetQueue, { flush: 'sync' })
+watch(() => agentStore.isLoading, busy => { if (!busy) queueMicrotask(drainQueue) }, { flush: 'sync' })
+
+function drainQueue() {
+  if (activeTask || agentStore.isLoading || !waiting.length) return
+  if (!agentStore.consentGiven) {
+    resetQueue()
+    return
+  }
+  const prompt = waiting.shift()!
+  const token = Symbol()
+  activeTask = token
+  void handleInput(prompt, { withScreenshot: false }).catch(() => {
+    if (activeTask === token) showAppToast('管家任务结果未确认，请核对当前对话。', { variant: 'error' })
+  }).finally(() => {
+    if (activeTask !== token) return
+    activeTask = undefined
+    drainQueue()
+  })
+}
 
 // 注册内置技能
 onMounted(() => {
   registerBuiltinSkills(router)
-  unsubscribeTaskBus = subscribeButlerTask((event) => {
-    busTaskQueue = busTaskQueue.then(() => consumeTaskBusEvent(event)).catch(() => undefined)
-  })
+  unsubscribeTaskBus = subscribeButlerTask(consumeTaskBusEvent)
 })
 onBeforeUnmount(() => {
+  resetQueue()
   if (!unsubscribeTaskBus) return
   unsubscribeTaskBus()
   unsubscribeTaskBus = null
@@ -83,14 +108,20 @@ useESkillRuntime()
 // 主动建议
 const { currentSuggestion, dismiss } = useAgentSuggestions()
 
-async function consumeTaskBusEvent(event: ButlerTaskPublishEvent): Promise<void> {
-  if (!event.employeeId || !event.brief) return
+function consumeTaskBusEvent(event: ButlerTaskPublishEvent): ButlerAdmission {
+  if (!event.employeeId || !event.brief) return 'unavailable'
   if (!agentStore.consentGiven) {
     agentStore.showPermissionDialog = true
-    return
+    return 'consent'
+  }
+  try {
+    waiting.push(buildButlerTaskPrompt(event))
+  } catch {
+    return 'unavailable'
   }
   agentStore.openPanel()
-  await handleInput(buildButlerTaskPrompt(event), { withScreenshot: false })
+  drainQueue()
+  return 'queued'
 }
 
 function onOrchestratesDone() {

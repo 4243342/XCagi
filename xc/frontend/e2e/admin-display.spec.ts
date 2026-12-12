@@ -101,48 +101,23 @@ async function installAdminDisplayMocks(page: Page) {
       })
       return
     }
-    if (path.endsWith('/api/xcmax/admin/autonomy/actions/pending')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          ok: true,
-          count: 1,
-          items: [{
-            action_id: 'release:layout-regression',
-            action: 'apply_release_to_cvm',
-            state: 'pending_approval',
-            source: 'layout-regression.cron',
-            execution_mode: 'external_dispatch_required',
-            admin_execution_ready: false,
-            execution_guidance: '该发布必须由正式发布工作流审批并执行。',
-            risk_decision: { risk_level: 'HIGH', decision: 'confirm' },
-          }],
-          summary: {
-            waiting: 1,
-            actionable: 0,
-            states: { executed: 15, superseded: 27 },
-            execution_modes: { external_dispatch_required: 1 },
-          },
-        }),
-      })
+    if (path === '/api/ops/autonomy/work-orders') {
+      const items = Array.from({ length: 40 }, (_, index) => ({
+        wo_id: `WO-${index + 1}`,
+        status: 'verifying',
+        reason: `布局测试工单 ${index + 1}`,
+        history: [{ event: 'created', at: '2026-08-29T03:00:00Z', customer_ticket_id: index + 1 }],
+      }))
+      await route.fulfill({ json: { ok: true, count: items.length, items } })
       return
     }
-    if (path.endsWith('/api/xcmax/admin/autonomy/audit-log')) {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          success: true,
-          items: Array.from({ length: 40 }, (_, index) => ({
-            id: `audit-${index}`,
-            action: index % 2 ? 'employee_execute' : 'apply_release_to_cvm',
-            risk_level: index % 2 ? 'MEDIUM' : 'HIGH',
-            actor: `layout-regression-${index}`,
-            timestamp: '2026-08-29T03:30:00Z',
-          })),
-        }),
-      })
+    if (path === '/api/xcmax/admin/customer-service/tickets/1') {
+      const audit_logs = Array.from({ length: 40 }, (_, index) => ({
+        event_type: 'employee_progress',
+        created_at: '2026-08-29T03:30:00Z',
+        detail: { note: `回写审计 ${index + 1}` },
+      }))
+      await route.fulfill({ json: { ticket: { ticket_no: 'T-1' }, audit_logs } })
       return
     }
     if (path.endsWith('/api/xcmax/admin/market/users')) {
@@ -355,6 +330,19 @@ test('admin first paint shows a useful loading shell before JavaScript starts', 
   }
 })
 
+// Wide screens scroll inside the content pane. Narrow screens scroll the full page.
+async function expectScrollableContent(page: Page, view: string, lastItem: string) {
+  const container = page.locator(view).locator(':scope > .admin-pane')
+  const overflow = await container.evaluate(pane => {
+    const scroller = getComputedStyle(pane).overflowY === 'visible' ? pane.parentElement! : pane
+    return getComputedStyle(scroller).overflowY === 'auto' && scroller.scrollHeight > scroller.clientHeight
+  })
+  expect(overflow, `${view} must remain scrollable`).toBe(true)
+  const end = page.locator(view).locator(lastItem).last()
+  await end.scrollIntoViewIfNeeded()
+  await expect(end).toBeInViewport()
+}
+
 test('approval center keeps its header and status summary above a long audit stream', async ({ page }) => {
   await installAdminDisplayMocks(page)
 
@@ -363,7 +351,13 @@ test('approval center keeps its header and status summary above a long audit str
       await page.setViewportSize(viewport)
       await page.goto('/admin/autonomy-approval-hub', { waitUntil: 'domcontentloaded' })
       await page.locator('.app-shell.is-ready').waitFor({ state: 'visible', timeout: 20_000 })
-      await expect(page.locator('.audit-item')).toHaveCount(40)
+      const orders = page.locator('.approval-hub-view .work-order')
+      await expect(orders).toHaveCount(40)
+      const first = orders.first()
+      await expect(first.locator('.panel-head .risk')).toHaveText('验收中')
+      await first.locator('.panel-head').click()
+      await first.getByRole('button', { name: '查看客户工单 #1', exact: true }).click()
+      await expect(first.locator('.timeline li').filter({ hasText: '回写审计' })).toHaveCount(40)
 
       const geometry = await page.evaluate(() => {
         const rect = (selector: string) => {
@@ -373,11 +367,13 @@ test('approval center keeps its header and status summary above a long audit str
         }
         const header = rect('.approval-hub-view .page-header')
         const headerContent = rect('.approval-hub-view .page-header > div:first-child')
-        const status = rect('.approval-hub-view .status-grid')
-        const statusCard = rect('.approval-hub-view .status-card')
-        const hub = rect('.approval-hub-view .hub-grid')
+        const status = rect('.approval-hub-view .panel-head')
+        const statusCard = rect('.approval-hub-view .panel-head .risk')
+        const hub = rect('.approval-hub-view .timeline')
         return {
           headerHeight: header.height,
+          headerBottom: header.bottom,
+          statusTop: status.top,
           headerContentHeight: headerContent.height,
           statusHeight: status.height,
           statusCardHeight: statusCard.height,
@@ -389,12 +385,14 @@ test('approval center keeps its header and status summary above a long audit str
       expect(geometry.headerHeight, `${viewport.name}: header content must not be flex-shrunk`).toBeGreaterThanOrEqual(
         geometry.headerContentHeight - 1,
       )
-      expect(geometry.statusHeight, `${viewport.name}: status cards must not be flex-shrunk`).toBeGreaterThanOrEqual(
+      expect(geometry.statusTop).toBeGreaterThanOrEqual(geometry.headerBottom)
+      expect(geometry.statusHeight, `${viewport.name}: order status must not be flex-shrunk`).toBeGreaterThanOrEqual(
         geometry.statusCardHeight - 1,
       )
       expect(geometry.hubTop, `${viewport.name}: lists must start after the status summary`).toBeGreaterThanOrEqual(
         geometry.statusBottom,
       )
+      await expectScrollableContent(page, '.approval-hub-view', '.work-order .panel-head')
     })
   }
 })
@@ -407,7 +405,12 @@ test('delivery center keeps every section in document flow with a long enterpris
       await page.setViewportSize(viewport)
       await page.goto('/admin/delivery-center', { waitUntil: 'domcontentloaded' })
       await page.locator('.app-shell.is-ready').waitFor({ state: 'visible', timeout: 20_000 })
-      await expect(page.locator('.enterprise-roster__grid article')).toHaveCount(39)
+      const enterprise = page.getByRole('button', { name: '企业客户 39', exact: true })
+      await enterprise.click()
+      await expect(enterprise).toHaveAttribute('aria-pressed', 'true')
+      const roster = page.locator('#delivery-enterprise-roster')
+      await expect(roster).toBeVisible()
+      await expect(roster.locator('article')).toHaveCount(39)
 
       const geometry = await page.evaluate(() => {
         const rect = (selector: string) => {
@@ -415,27 +418,25 @@ test('delivery center keeps every section in document flow with a long enterpris
           if (!node) throw new Error(`missing ${selector}`)
           return node.getBoundingClientRect()
         }
-        const centerNode = document.querySelector<HTMLElement>('.delivery-center')
-        if (!centerNode) throw new Error('missing .delivery-center')
         const hero = rect('.delivery-hero')
         const stats = rect('.delivery-stats')
         const statCard = rect('.delivery-stats article')
-        const roster = rect('.enterprise-roster')
-        const toolbar = rect('.delivery-toolbar')
-        const empty = rect('.delivery-empty')
+        const tabs = rect('.delivery-tabs')
+        const roster = rect('#delivery-enterprise-roster')
+        const toolbar = rect('.enterprise-customer-roster__toolbar')
+        const grid = rect('.enterprise-customer-roster__grid')
         return {
           statsHeight: stats.height,
           statCardHeight: statCard.height,
           heroBottom: hero.bottom,
           statsTop: stats.top,
           statsBottom: stats.bottom,
+          tabsTop: tabs.top,
+          tabsBottom: tabs.bottom,
           rosterTop: roster.top,
-          rosterBottom: roster.bottom,
           toolbarTop: toolbar.top,
           toolbarBottom: toolbar.bottom,
-          emptyTop: empty.top,
-          scrollHeight: centerNode.scrollHeight,
-          clientHeight: centerNode.clientHeight,
+          gridTop: grid.top,
         }
       })
 
@@ -445,17 +446,16 @@ test('delivery center keeps every section in document flow with a long enterpris
       expect(geometry.statsHeight, `${viewport.name}: statistic cards must keep their natural height`).toBeGreaterThanOrEqual(
         geometry.statCardHeight - 1,
       )
-      expect(geometry.rosterTop, `${viewport.name}: roster must start after statistics`).toBeGreaterThanOrEqual(
-        geometry.statsBottom,
-      )
-      expect(geometry.toolbarTop, `${viewport.name}: custom-order filters must start after the roster`).toBeGreaterThanOrEqual(
-        geometry.rosterBottom,
-      )
-      expect(geometry.emptyTop, `${viewport.name}: empty state must start after its filters`).toBeGreaterThanOrEqual(
-        geometry.toolbarBottom,
-      )
-      expect(geometry.scrollHeight, `${viewport.name}: long delivery content must remain scrollable`).toBeGreaterThan(
-        geometry.clientHeight,
+      expect(geometry.tabsTop).toBeGreaterThanOrEqual(geometry.statsBottom)
+      expect(geometry.rosterTop).toBeGreaterThanOrEqual(geometry.tabsBottom)
+      expect(geometry.toolbarTop).toBeGreaterThanOrEqual(geometry.rosterTop)
+      expect(geometry.gridTop).toBeGreaterThanOrEqual(geometry.toolbarBottom)
+      await expectScrollableContent(page, '.delivery-center', '#delivery-enterprise-roster article')
+      await roster.getByRole('searchbox').fill('not-a-customer')
+      const empty = roster.locator('.enterprise-customer-roster__empty')
+      await expect(empty).toHaveText('没有符合筛选条件的企业客户')
+      expect(await empty.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+        await roster.locator('.enterprise-customer-roster__toolbar').evaluate(el => el.getBoundingClientRect().bottom),
       )
     })
   }
@@ -469,7 +469,10 @@ test('founder dashboard keeps every evidence section in document flow', async ({
       await page.setViewportSize(viewport)
       await page.goto('/admin/founder-autonomy', { waitUntil: 'domcontentloaded' })
       await page.locator('.app-shell.is-ready').waitFor({ state: 'visible', timeout: 20_000 })
-      await expect(page.locator('.dimension-card')).toHaveCount(7)
+      const dimensions = page.locator('.dimension-row')
+      await expect(dimensions).toHaveCount(7)
+      await expect(page.locator('.metric-tile')).toHaveCount(4)
+      await expect(page.locator('.quick-links a')).toHaveCount(4)
 
       const geometry = await page.evaluate(() => {
         const rect = (selector: string) => {
@@ -477,55 +480,59 @@ test('founder dashboard keeps every evidence section in document flow', async ({
           if (!node) throw new Error(`missing ${selector}`)
           return node.getBoundingClientRect()
         }
-        const founderNode = document.querySelector<HTMLElement>('.founder-view')
-        if (!founderNode) throw new Error('missing .founder-view')
         const hero = rect('.founder-hero')
-        const overview = rect('.overview-grid')
+        const overview = rect('.metric-strip')
+        const tabs = rect('.founder-view .admin-section-nav')
+        const attention = rect('.attention-card')
         const quickLinks = rect('.quick-links')
-        const council = rect('.council-panel')
         const score = rect('.score-section')
         const scoreHeading = rect('.score-section .section-heading')
         const dimensions = rect('.dimension-grid')
-        const evidence = rect('.evidence-section')
         return {
           heroBottom: hero.bottom,
           overviewTop: overview.top,
           overviewBottom: overview.bottom,
+          tabsTop: tabs.top,
+          tabsBottom: tabs.bottom,
           quickLinksTop: quickLinks.top,
-          quickLinksBottom: quickLinks.bottom,
-          councilTop: council.top,
-          councilBottom: council.bottom,
+          attentionBottom: attention.bottom,
           scoreTop: score.top,
           scoreHeight: score.height,
-          scoreContentHeight: scoreHeading.height + dimensions.height + 14,
-          scoreBottom: score.bottom,
-          evidenceTop: evidence.top,
-          scrollHeight: founderNode.scrollHeight,
-          clientHeight: founderNode.clientHeight,
+          scoreContentHeight: scoreHeading.height + dimensions.height,
         }
       })
 
       expect(geometry.overviewTop, `${viewport.name}: overview must start after the hero`).toBeGreaterThanOrEqual(
         geometry.heroBottom,
       )
-      expect(geometry.quickLinksTop, `${viewport.name}: control links must start after the overview`).toBeGreaterThanOrEqual(
-        geometry.overviewBottom,
+      expect(geometry.tabsTop).toBeGreaterThanOrEqual(geometry.overviewBottom)
+      expect(geometry.scoreTop).toBeGreaterThanOrEqual(geometry.tabsBottom)
+      expect(geometry.quickLinksTop).toBeGreaterThanOrEqual(geometry.attentionBottom)
+      expect(geometry.scoreHeight).toBeGreaterThanOrEqual(geometry.scoreContentHeight - 1)
+
+      const nav = page.getByRole('navigation', { name: '创始人状态分区' })
+      await nav.getByRole('button', { name: '战略协作' }).click()
+      await expect(page.locator('.score-section')).toBeHidden()
+      await expect(page.locator('.council-panel')).toBeVisible()
+      expect(await page.locator('.council-panel').evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+        await nav.evaluate(el => el.getBoundingClientRect().bottom),
       )
-      expect(geometry.councilTop, `${viewport.name}: council must start after control links`).toBeGreaterThanOrEqual(
-        geometry.quickLinksBottom,
+      await expect(page.locator('.council-grid article')).toHaveCount(3)
+      await expect(page.locator('.council-links')).toContainText('goal-layout-regression')
+      await nav.getByRole('button', { name: '运行证据' }).click()
+      await expect(page.locator('.council-panel')).toBeHidden()
+      await expect(page.locator('.evidence-section')).toBeVisible()
+      expect(await page.locator('.evidence-section').evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(
+        await nav.evaluate(el => el.getBoundingClientRect().bottom),
       )
-      expect(geometry.scoreTop, `${viewport.name}: scores must start after the council`).toBeGreaterThanOrEqual(
-        geometry.councilBottom,
-      )
-      expect(geometry.scoreHeight, `${viewport.name}: score cards must keep their natural height`).toBeGreaterThanOrEqual(
-        geometry.scoreContentHeight - 1,
-      )
-      expect(geometry.evidenceTop, `${viewport.name}: evidence must start after scores`).toBeGreaterThanOrEqual(
-        geometry.scoreBottom,
-      )
-      expect(geometry.scrollHeight, `${viewport.name}: long founder content must remain scrollable`).toBeGreaterThan(
-        geometry.clientHeight,
-      )
+      await expect(page.locator('.truth-list li')).toHaveCount(4)
+      await expect(page.locator('.live-metrics')).toContainText('权威只追加 · 171 条')
+      await nav.getByRole('button', { name: '状态总览' }).click()
+      await expect(page.locator('.evidence-section')).toBeHidden()
+      for (const row of await dimensions.all()) await row.locator('summary').click()
+      await expect(page.locator('.dimension-row[open]')).toHaveCount(7)
+      await expect(dimensions.first().locator('.dimension-detail')).toContainText('证据 4/6')
+      await expectScrollableContent(page, '.founder-view', '.dimension-summary')
     })
   }
 })
@@ -639,6 +646,11 @@ test.describe('admin mobile shell and chat', () => {
 for (const viewport of VIEWPORTS) {
   test(`${viewport.name}: overview sub-tabs show only the selected cards without old snapshots`, async ({ page }) => {
     await installAdminDisplayMocks(page)
+    // Keep the status stream open. A JSON fallback is a disconnect and clears the snapshot.
+    await page.route('**/api/xcmax/sync/stream?view=status*', async route => {
+      await page.waitForEvent('close', { timeout: 0 })
+      await route.abort().catch(() => {})
+    })
     await page.route('**/api/xcmax/sync/status*', route => route.fulfill({
       json: { success: true, data: { healthy: false, conflict_count: 1, outbox_count: 2 } },
     }))
@@ -903,3 +915,37 @@ test('admin chat follows one original run when the task feed stalls and history 
     release()
   }
 })
+
+for (const viewport of VIEWPORTS) {
+  test(`${viewport.name}: duty graph opens at a readable size and the minimap can pan`, async ({ page }) => {
+    await installAdminDisplayMocks(page)
+    await page.setViewportSize(viewport)
+    await page.goto('/admin/duty-roster-graph', { waitUntil: 'domcontentloaded' })
+    const graph = page.locator('.dg-flow')
+    const name = graph.locator('.dg-node-label').first()
+    const map = graph.locator('.vue-flow__minimap svg')
+    const canvas = graph.locator('.vue-flow__transformationpane')
+    await expect(name).toBeVisible()
+    await expect(map).toBeVisible()
+    await expect.poll(() => graph.locator('.dg-node-label').evaluateAll(labels => {
+      if (labels.length < 2) return false
+      const pane = labels[0].closest('.dg-flow')!
+      const bounds = pane.getBoundingClientRect()
+      const overlay = pane.querySelector('.vue-flow__minimap')!.getBoundingClientRect()
+      return labels.slice(0, 2).every(el => {
+        const r = el.getBoundingClientRect()
+        const textSize = parseFloat(getComputedStyle(el).fontSize) * r.width / (el as HTMLElement).offsetWidth
+        return textSize >= 12 && r.left >= bounds.left && r.right <= bounds.right &&
+          r.top >= bounds.top && r.bottom <= bounds.bottom && (r.right <= overlay.left || r.top >= overlay.bottom)
+      })
+    })).toBe(true)
+    await expect(graph.locator('.vue-flow__edge-text')).toHaveCount(0)
+    const before = await canvas.evaluate(el => getComputedStyle(el).transform)
+    const box = (await map.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 14, { steps: 6 })
+    await page.mouse.up()
+    await expect.poll(() => canvas.evaluate(el => getComputedStyle(el).transform)).not.toBe(before)
+  })
+}

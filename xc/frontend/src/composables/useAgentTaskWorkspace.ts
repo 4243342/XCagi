@@ -37,6 +37,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   const taskSyncState = ref<TaskSyncState>({ checking: false, stale: true, lastVerifiedAt: 0, error: '' })
   let lifecycleVersion = 0
   let snapshotRevision = 0
+  let navigationVersion = 0
+
+  function invalidateSelection() {
+    navigationVersion++
+  }
 
   // A list already in flight when a control settles cannot verify its outcome.
   let readSequence = 0
@@ -73,7 +78,18 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
   }
 
-  function applyFirstTaskCompletionEvidence(tasks: AgentTaskSummary[]): void {
+  function validateAndRecordTaskEvidence(tasks: AgentTaskSummary[]): void {
+    // Validate the full snapshot before using any of its rows for completion
+    // or for unlocking a previously unconfirmed command.
+    const ids = new Set<string>()
+    for (const task of tasks) {
+      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || ids.has(task.task_id)
+        || typeof task.status !== 'string' || !task.status.trim()
+        || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)) {
+        throw new Error('任务列表与运行编号无法核对')
+      }
+      ids.add(task.task_id)
+    }
     tasks.forEach((task) => {
       const runs = [...(Array.isArray(task.runs) ? task.runs : []), ...(task.active_run ? [task.active_run] : [])]
       runs.forEach((run) => completeFirstAiTaskFromRun(run))
@@ -81,7 +97,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   }
 
   function applyServerTasks(tasks: AgentTaskSummary[]): void {
-    applyFirstTaskCompletionEvidence(tasks)
+    validateAndRecordTaskEvidence(tasks)
     applyTaskItems(taskSummariesToTaskItems(tasks), ++readSequence)
     // A superseded list can still occupy a browser connection for a full timeout.
     refreshController?.abort()
@@ -118,7 +134,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         }, 12_000, '任务列表读取超时', controller)
         if (!isCurrent() || controller.signal.aborted) return
         if (result.tasks) {
-          applyFirstTaskCompletionEvidence(result.tasks)
+          validateAndRecordTaskEvidence(result.tasks)
           applyTaskItems(taskSummariesToTaskItems(result.tasks), readId)
         } else {
           result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
@@ -231,6 +247,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   let resumeAfterPageShow = false
   function hideCachedPage(): void {
+    invalidateSelection()
     const active = refreshTimer !== null || reconnectTimer !== null || taskStream !== null
     if (!active) return
     hiddenByLeave = true
@@ -250,7 +267,10 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   }
 
   async function selectTask(task: TaskItem): Promise<void> {
+    if (hiddenByLeave) return
     const requestedVersion = lifecycleVersion
+    const navigation = ++navigationVersion
+    const current = () => requestedVersion === lifecycleVersion && navigation === navigationVersion && !hiddenByLeave
     options.activeTaskId.value = task.id
     if (!options.expandedTaskIds.value.includes(task.id)) {
       options.expandedTaskIds.value = [...options.expandedTaskIds.value, task.id]
@@ -259,9 +279,9 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const conversationId = conversationIdOfTask(task)
     if (conversationId && options.onOpenConversation) {
       await options.onOpenConversation(conversationId)
-      if (requestedVersion !== lifecycleVersion) return
+      if (!current()) return
       await refreshTasks()
-      if (requestedVersion !== lifecycleVersion) return
+      if (!current() || !options.taskList.value.some(row => row.id === task.id && row.type === 'agent_task')) return
       options.activeTaskId.value = task.id
       if (!options.expandedTaskIds.value.includes(task.id)) {
         options.expandedTaskIds.value = [...options.expandedTaskIds.value, task.id]
@@ -273,7 +293,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   }
 
   async function controlTask(taskId: string, action: TaskControlAction): Promise<void> {
-    if (taskControlStates.value[taskId]?.pending || taskControlStates.value[taskId]?.needsVerification) return
+    if (hiddenByLeave || taskControlStates.value[taskId]?.pending || taskControlStates.value[taskId]?.needsVerification) return
     const requestedVersion = lifecycleVersion
     const task = options.taskList.value.find((item) => item.id === taskId)
     if (!task || task.type !== 'agent_task') return
@@ -283,13 +303,25 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     taskControlStates.value[taskId] = { pending: action }
     const state = taskControlStates.value[taskId]
     const check = { runId, attempt: Number(task.payload?.attempt) }
+    const navigation = navigationVersion
+    const selected = options.activeTaskId.value
+    const current = () => {
+      if (requestedVersion !== lifecycleVersion || navigation !== navigationVersion || hiddenByLeave
+          || selected !== options.activeTaskId.value || taskSyncState.value.stale) return false
+      const latest = options.taskList.value.find(row => row.id === taskId && row.type === 'agent_task')
+      return !!latest && activeRunIdOfTask(latest) === runId && Number(latest.payload?.attempt) === check.attempt
+        && latest.payload?.rawRunStatus !== 'unknown'
+    }
     let accepted = false
     try {
       const result = action === 'approve'
-        ? await approveTaskRun(runId, () => requestedVersion === lifecycleVersion)
+        ? await approveTaskRun(runId, current)
         : await ({ pause: agentRunsApi.pauseRun, resume: agentRunsApi.resumeRun, cancel: agentRunsApi.cancelRun, retry: agentRunsApi.retryRun })[action](runId)
       if (requestedVersion !== lifecycleVersion) return
-      if (result?.success === false) throw new Error('task control rejected')
+      if (result?.success !== true || (result.data && 'task_id' in result.data && result.data.task_id !== task.payload?.taskId)
+          || (action !== 'retry' && result.data?.run_id && result.data.run_id !== runId)) {
+        throw new Error('task control rejected')
+      }
       accepted = true
       check.runId = result.data?.run_id || runId
       if (check.runId !== runId) check.attempt += 1
@@ -332,6 +364,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     taskControlStates,
     taskSyncState,
     archiveCompletedTasks,
+    invalidateSelection,
     controlTask,
     refreshTasks,
     selectTask,
