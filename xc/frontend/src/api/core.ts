@@ -276,6 +276,8 @@ async function requestOnce<T = unknown>(
   const budget = durableToolBudget(url, requestedTimeoutMs, requestedCallerSignal)
   const timeoutMs = budget.timeoutMs
   const callerSignal = budget.callerSignal
+  // Routing or session renewal may have outlived the caller’s deadline.
+  callerSignal?.throwIfAborted()
   const timeoutController = typeof timeoutMs === 'number' && timeoutMs > 0 ? new AbortController() : null
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   let detachCallerAbort: (() => void) | null = null

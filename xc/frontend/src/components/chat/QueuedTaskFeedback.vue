@@ -53,8 +53,10 @@ const requestId = ref('')
 try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In-memory retry remains available. */ }
 if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
 let active = true
+let feedbackRequest: AbortController | undefined
 let statusRead: AbortController | undefined
 watch(captureAuthSession(), () => {
+  feedbackRequest?.abort()
   statusRead?.abort()
   available.value = busy.value = checking.value = false
   message.value = submittedText.value = notice.value = ''
@@ -62,6 +64,7 @@ watch(captureAuthSession(), () => {
 }, { flush: 'sync' })
 onBeforeUnmount(() => {
   active = false
+  feedbackRequest?.abort()
   statusRead?.abort()
 })
 
@@ -86,14 +89,14 @@ async function submit() {
   let outcome: StatusCheck['outcome'] = 'uncertain'
   try {
     const version = props.artifactVersion
+    feedbackRequest = new AbortController()
     // The HTTP timeout may not cover adapter setup or a delayed response body.
     // Preserve this request ID until the matching durable receipt is confirmed.
     const result = await readWithDeadline(
-      () => version
-        ? agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version)
-        : agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id),
+      signal => agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version, signal),
       15_000,
       '补充回执等待超时',
+      feedbackRequest,
     )
     if (!current()) return
     const receipt = result?.feedback_receipt
@@ -128,6 +131,7 @@ async function submit() {
       notice.value = '未读到反馈回执。'
     }
   } finally {
+    feedbackRequest = undefined
     if (current()) await readStatus({ current, notice: notice.value, outcome })
   }
 }

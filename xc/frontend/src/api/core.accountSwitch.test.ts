@@ -4,6 +4,7 @@ vi.mock('@/utils/erpDomainPaths', () => ({
   resolveErpApiPathWhenReady: async (url: string) => url,
 }))
 
+import agentRunsApi from './agentRuns'
 import api, { AccountSwitchedError, registerSessionRefresh } from './core'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
@@ -27,6 +28,16 @@ describe('api core account switch guard', () => {
     vi.restoreAllMocks()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('never starts a feedback POST if its deadline expired during route resolution', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const controller = new AbortController()
+    const pending = agentRunsApi.sendQueuedFeedback('original', 'turn', '补充', 'request', undefined, controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('discards a response that lands after the account switched', async () => {

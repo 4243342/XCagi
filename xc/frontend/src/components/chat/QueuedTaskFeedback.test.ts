@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { api } from '@/api/core'
 import agentRunsApi, { type AgentRun } from '@/api/agentRuns'
 import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
 import QueuedTaskFeedback from './QueuedTaskFeedback.vue'
@@ -28,7 +29,7 @@ describe('explicit feedback for the original queued turn', () => {
     const wrapper = await form()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(send).toHaveBeenCalledExactlyOnceWith('parent', 'original-turn', '改用中文', expect.stringMatching(/^feedback_/))
+    expect(send).toHaveBeenCalledExactlyOnceWith('parent', 'original-turn', '改用中文', expect.stringMatching(/^feedback_/), undefined, expect.any(AbortSignal))
     expect(read).toHaveBeenCalledExactlyOnceWith('parent', expect.any(AbortSignal))
     expect(wrapper.text()).toContain('原任务已收到补充')
     expect(wrapper.find('form').exists()).toBe(false)
@@ -54,7 +55,7 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.get('button[type="submit"]').element).toHaveProperty('disabled', false)
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(send).toHaveBeenCalledExactlyOnceWith('parent', 'original-turn', boundary, expect.stringMatching(/^feedback_/))
+    expect(send).toHaveBeenCalledExactlyOnceWith('parent', 'original-turn', boundary, expect.stringMatching(/^feedback_/), undefined, expect.any(AbortSignal))
   })
 
   it('shows a 409 without starting another turn, then rereads the current state', async () => {
@@ -90,7 +91,7 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.get('textarea').element.value).toBe('改用中文')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
-    expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+    expect(send.mock.calls[1].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
     expect(wrapper.text()).toContain('原任务已收到补充')
   })
 
@@ -128,6 +129,38 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.find('button').exists()).toBe(false)
   })
 
+  it.each(['timeout', 'unmount', 'account'])('blocks delayed feedback dispatch after %s and retains its retry ID', async change => {
+    vi.useFakeTimers()
+    let release!: () => void
+    const ready = new Promise<void>(resolve => { release = resolve })
+    const dispatch = vi.fn()
+    const post = vi.spyOn(api, 'post').mockImplementation(async (_url, _body, options) => {
+      await ready
+      options?.signal?.throwIfAborted()
+      dispatch()
+      throw new Error('offline')
+    })
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    try {
+      const wrapper = await form()
+      await wrapper.get('form').trigger('submit')
+      expect(post).toHaveBeenCalledOnce()
+      const requestId = (post.mock.calls[0][1] as { request_id: string }).request_id
+      if (change === 'timeout') await vi.advanceTimersByTimeAsync(15_000)
+      else if (change === 'unmount') wrapper.unmount()
+      else invalidateEnterpriseSessionCache()
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(read).toHaveBeenCalledTimes(change === 'timeout' ? 1 : 0)
+      expect(Object.values(sessionStorage)).toContain(requestId)
+      expect(post).toHaveBeenCalledOnce()
+    } finally {
+      release()
+      vi.useRealTimers()
+    }
+  })
+
   it('releases a stalled submission and keeps its identity even when the receipt arrives late', async () => {
     vi.useFakeTimers()
     try {
@@ -149,7 +182,9 @@ describe('explicit feedback for the original queued turn', () => {
       expect(Object.values(sessionStorage)).toContain(id)
       await wrapper.get('form').trigger('submit')
       await vi.advanceTimersByTimeAsync(0)
-      expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+      expect(send.mock.calls[1].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
+      expect(send.mock.calls[0][5]?.aborted).toBe(true)
+      expect(send.mock.calls[1][5]?.aborted).toBe(false)
       expect(wrapper.text()).toContain('原任务已收到补充')
       expect(sessionStorage.length).toBe(0)
     } finally {
@@ -183,7 +218,7 @@ describe('explicit feedback for the original queued turn', () => {
     const retry = await form()
     await retry.get('form').trigger('submit')
     await flushPromises()
-    expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+    expect(send.mock.calls[1].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
     expect(retry.text()).toContain('原任务已收到补充')
     expect(sessionStorage.length).toBe(0)
   })
@@ -219,8 +254,8 @@ it('retries the same version and accepts only a receipt for that exact file', as
     expect(wrapper.text()).toContain(attempt === 0 ? '未读到反馈回执' : '原任务已收到补充')
     wrapper.unmount()
   }
-  expect(send.mock.calls[0]).toEqual(['parent', 'original-turn', '只修改这份表', expect.any(String), version])
-  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+  expect(send.mock.calls[0]).toEqual(['parent', 'original-turn', '只修改这份表', expect.any(String), version, expect.any(AbortSignal)])
+  expect(send.mock.calls[1].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
 })
 
 it('releases a stalled status read without replaying feedback or accepting late status', async () => {
@@ -266,7 +301,7 @@ it('allows correcting retyped feedback after an explicit content conflict withou
   await retry.get('textarea').setValue('改用中文')
   await retry.get('form').trigger('submit')
   await flushPromises()
-  expect(send.mock.calls[2]).toEqual(send.mock.calls[0])
+  expect(send.mock.calls[2].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
   expect(retry.text()).toContain('已收到补充')
   expect(sessionStorage.length).toBe(0)
 })
@@ -350,7 +385,7 @@ it('checks a lost feedback receipt without replay or mistaking an active run for
   expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+  expect(send.mock.calls[1].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
   expect(wrapper.text()).toContain('已收到补充')
 })
 
