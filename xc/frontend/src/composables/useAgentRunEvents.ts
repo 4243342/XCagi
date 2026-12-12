@@ -281,10 +281,18 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
     const publish = () => {
       if (!isCurrent()) return
       const events = eventsByRunId.get(normalizedRunId) || []
-      const durableTask = run ? groupAgentRunsIntoTasks([{ ...run, events }])[0] : null
+      // A detail snapshot can supply evidence during a feed outage, but only
+      // the feed itself (or explicit cursor recovery) advances the cursor.
+      const snapshot = asArray<AgentRunEvent>(run?.events)
+      const evidence = new Map<string, AgentRunEvent>()
+      if (snapshot.every(event => event?.run_id === normalizedRunId && event.event_id && event.event_type)) {
+        for (const event of snapshot) evidence.set(event.event_id, event)
+      }
+      for (const event of events) evidence.set(event.event_id, event)
+      const durableTask = run ? groupAgentRunsIntoTasks([{ ...run, events: [...evidence.values()] }])[0] : null
       if (durableTask) {
-        options.removeTask?.(`agent_${normalizedRunId}`)
         options.upsertTask({ ...durableTask, messageRef })
+        options.removeTask?.(`agent_${normalizedRunId}`)
       } else {
         syncTaskPanel(normalizedRunId, userText, events, messageRef)
       }

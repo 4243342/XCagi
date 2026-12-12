@@ -1,8 +1,14 @@
 import { ref, computed, type Ref } from 'vue'
 import { TASK_HISTORY_LIMIT, type TaskItem, type TaskFilter, type TaskStatus } from './useChatPersistence'
-import { retainTaskHistory } from '@/utils/agentTaskWorkspaceModel'
+import { activeRunIdOfTask, retainTaskHistory } from '@/utils/agentTaskWorkspaceModel'
 
 export type { TaskItem, TaskStatus }
+
+function knownRuns(task: TaskItem): string[] {
+  const ids = task.payload?.runIds
+  return [...new Set([...(Array.isArray(ids) ? ids : []), activeRunIdOfTask(task)]
+    .filter((id): id is string => typeof id === 'string' && !!id))]
+}
 
 export interface UseChatTaskListOptions {
   onPersist?: () => void
@@ -38,6 +44,37 @@ export function useChatTaskList(options: UseChatTaskListOptions = {}) {
     },
   ) {
     const now = Date.now()
+    const diagnosticRun = partial.type === 'agent_run' && partial.payload?.agentRunId
+    if (typeof diagnosticRun === 'string' && diagnosticRun && taskList.value.some(task =>
+      task.type === 'agent_task' && knownRuns(task).includes(diagnosticRun))) return
+
+    const incoming = partial.type === 'agent_task' && partial.payload?.activeRunId
+    if (typeof incoming === 'string' && incoming && partial.payload?.serverBacked) {
+      const current = taskList.value.find(task => task.type === 'agent_task' && task.id === partial.id)
+      if (current) {
+        const ids = knownRuns(current)
+        const selected = activeRunIdOfTask(current)
+        const next = Number(partial.payload.attempt)
+        const previous = Number(current.payload?.attempt)
+        // Individual run reads race across retries. Only the task list or a
+        // strictly newer attempt may change an established run selection.
+        if (selected && selected !== incoming && (ids.includes(incoming)
+          || !Number.isSafeInteger(next) || !Number.isSafeInteger(previous) || next <= previous)) return
+        const runIds = [...new Set([...ids, incoming])]
+        partial = { ...partial, payload: {
+          ...partial.payload, runIds,
+          runCount: Math.max(runIds.length, Number(current.payload?.runCount) || 0),
+          attempt: selected === incoming && previous > next ? previous : partial.payload.attempt,
+        } }
+      }
+      const temporary = taskList.value.find(task =>
+        task.type === 'agent_run' && task.payload?.agentRunId === incoming)
+      if (temporary) {
+        taskList.value = taskList.value.filter(task => task.id !== temporary.id)
+        if (activeTaskId.value === temporary.id) activeTaskId.value = partial.id
+        expandedTaskIds.value = [...new Set(expandedTaskIds.value.map(id => id === temporary.id ? partial.id : id))]
+      }
+    }
     const idx = taskList.value.findIndex((t) => t.id === partial.id)
     if (idx === -1) {
       taskList.value.unshift({
