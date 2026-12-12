@@ -8,7 +8,7 @@ import { useAccountProfileStore } from '@/stores/accountProfile'
 import { useModsStore } from '@/stores/mods'
 import { useTutorialV2Store } from '@/stores/tutorialV2'
 import NotificationInbox from './NotificationInbox.vue'
-import { taskNeedsApproval, taskProgressPercent, taskStateLabels, taskStatusLabel, taskStatusOf, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
+import { taskNeedsApproval, taskProgressDetail, taskProgressPercent, taskStateLabels, taskStatusLabel, taskStatusOf, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
 
 const store = useAgentTaskCenterStore()
 const tutorialStore = useTutorialV2Store()
@@ -225,7 +225,7 @@ watch(tutorialScopeKey, (next, previous) => {
                 <span class="task-center-progress__head">
                   <span
                     >{{ task.progress?.stage || taskStatusLabel(taskStatusOf(task))
-                    }}<template v-if="task.progress?.detail"> · {{ task.progress.detail }}</template></span
+                    }}<template v-if="taskProgressDetail(task)"> · {{ taskProgressDetail(task) }}</template></span
                   >
                   <strong>{{ taskProgressPercent(task) }}%</strong>
                 </span>
