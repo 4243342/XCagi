@@ -8,8 +8,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from app.application.agent_runtime.queue_time_records import queue_activity, queue_time_calls
 from app.domain.task_lifecycle.goal_review_models import VERIFIER_VERSION as VERIFIER_VERSION
+from app.domain.task_lifecycle.queue_time_records import queue_activity, queue_time_calls
 
 JOB_KEY = "runtime_goal_verification_task"
 JOB_HEADER = "x-xcagi-verification-job"

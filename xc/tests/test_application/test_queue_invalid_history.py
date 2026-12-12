@@ -303,7 +303,7 @@ def test_expired_unreadable_time_record_does_not_block_chat(admission_sessions, 
 
 def test_unreadable_later_child_rolls_back_earlier_timing_write(admission_sessions, monkeypatch):
     from app.application.agent_runtime import verification_budget
-    from app.application.agent_runtime.queue_time_records import InvalidQueueTimeRecord
+    from app.domain.task_lifecycle.queue_time_records import InvalidQueueTimeRecord
 
     sessions = admission_sessions
     AgentRunRecord.__table__.create(sessions.kw["bind"])

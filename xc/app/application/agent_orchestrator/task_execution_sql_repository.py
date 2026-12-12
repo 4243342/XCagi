@@ -745,10 +745,10 @@ class SQLAlchemyTaskExecutionRepository:
                     )
                     if fenced != 1:
                         continue
-                    from app.application.agent_runtime.queue_time_records import (
+                    from app.application.agent_runtime.verification_budget import observe_queue_time
+                    from app.domain.task_lifecycle.queue_time_records import (
                         InvalidQueueTimeRecord,
                     )
-                    from app.application.agent_runtime.verification_budget import observe_queue_time
 
                     # A later child can be unreadable after an earlier child was
                     # observed. Roll back only this candidate's timing updates.
