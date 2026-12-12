@@ -19,6 +19,8 @@ import {
   CODEX_POLL_MAX_ROUNDS,
   CODEX_STREAM_PLACEHOLDER_ID,
   codexReplyFromDispatcher,
+  dispatchProgressState,
+  dispatchNeedsConfirmation,
   isCodexDispatchStillOpen,
   isSuperEmployeeEntry,
   latestCodexDispatcherMessage,
@@ -146,11 +148,16 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
   function syncCodexStreamFromMessages(items: CodexSuperEmployeeMessage[], requestId = ''): boolean {
     const effectiveRequestId = requestId || String(latestCodexDispatcherMessage(items)?.dispatch_request_id || '')
     const dispatcher = latestCodexDispatcherMessage(items, effectiveRequestId)
-    if (!requestId && !isCodexDispatchStillOpen(dispatcher)) {
-      return false
-    }
     const result = effectiveRequestId ? latestCodexResultMessage(items, effectiveRequestId) : null
-    if (result) {
+    // Individual device replies stay visible in history. Only the parent can settle the group.
+    const parent = dispatcher ?? (result?.subtask_id && result.task_status ? result : null)
+    const state = parent ? dispatchProgressState(parent) : ''
+    const pending = isCodexDispatchStillOpen(parent)
+    const cancelled = state === 'cancelled'
+    if (!requestId && !pending && !cancelled) return false
+    const partial = result?.subtask_id && parent && !['completed', 'merged'].includes(state)
+    const uncertain = dispatchNeedsConfirmation(state)
+    if (result && !partial && !uncertain && !cancelled) {
       startCodexTypewriter({
         body: result.body,
         messageId: result.id,
@@ -161,16 +168,19 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
       })
       return false
     }
-    if (!dispatcher) return false
+    if (!parent) return false
+    let body = codexReplyFromDispatcher(parent)
+    if (!dispatcher && pending) body = '已收到部分设备结果，正在核对任务进度。'
+    if (!dispatcher && ['failed', 'merge_conflict'].includes(state)) body = '任务未成功，请核对各设备结果。'
     startCodexTypewriter({
-      body: codexReplyFromDispatcher(dispatcher),
+      body,
       messageId: CODEX_STREAM_PLACEHOLDER_ID,
-      requestId: String(dispatcher.dispatch_request_id || effectiveRequestId || ''),
-      createdAt: dispatcher.created_at,
-      active: isCodexDispatchStillOpen(dispatcher),
+      requestId: String(parent.dispatch_request_id || effectiveRequestId || ''),
+      createdAt: parent.created_at,
+      active: pending,
       reset: codexStreamMessageId.value !== CODEX_STREAM_PLACEHOLDER_ID,
     })
-    return isCodexDispatchStillOpen(dispatcher)
+    return pending
   }
 
   function startCodexPolling(requestId = ''): void {
