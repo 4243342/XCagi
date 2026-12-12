@@ -195,3 +195,19 @@ def test_relation_matching_does_not_compile_entity_specific_patterns(monkeypatch
         paths, truncated = relation_paths(f"查 owner{owner}-project-0000", rows, max_hops=2)
         assert set(paths) == {("owner", f"{owner}-0")}
         assert not truncated
+
+
+def test_feature_channel_applies_to_every_relation_step_and_rechecks_old_paths():
+    from app.application.ai_feature_isolation import ai_feature_channel
+
+    owner = "personal-memory:v1:test"
+    first = fact("a", "Acme", "Alice", ai_feature_channel="business_docking")
+    second = fact("b", "Alice", "Phoenix")
+    service = MagicMock()
+    service.list_memories.return_value = [first, second]
+    with ai_feature_channel("business_docking"):
+        hits = relation_recall_hits(owner, "Acme", memory_service=service)
+        assert [hit["metadata"]["source_memory_id"] for hit in hits] == ["b"]
+    with ai_feature_channel("smart_chat"):
+        assert relation_recall_hits(owner, "Acme", memory_service=service) == []
+        assert filter_recalled_memories(owner, hits, memory_service=service) == []

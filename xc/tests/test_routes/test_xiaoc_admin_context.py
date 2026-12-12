@@ -353,3 +353,45 @@ def test_admin_capability_preserves_public_receipt_contract(
     assert response.status_code == 200
     assert response.json() == (original if public_fields is None else {**identity, **public_fields})
     execute.assert_called_once()
+
+
+@pytest.mark.parametrize("source", ["index", "empty", "offline"])
+def test_xiaoc_chat_recall_excludes_docking_only_records(setup_bridge, source):
+    from app.domain.user_memory.records import UserMemory
+
+    client, _, index, _ = setup_bridge
+    _, owner = bridge._owner(42)
+    rows = [
+        {
+            "memory_id": key,
+            "key": key,
+            "value": {"statement": f"交付验收 {key}"},
+            "revision": 1,
+            "status": "active",
+            "eligible_for_planner": True,
+            "source_policy": "trusted",
+            **({"ai_feature_channel": tag} if tag else {}),
+        }
+        for key, tag in [("dock", "business_docking"), ("chat", "smart_chat"), ("legacy", None)]
+    ]
+    memory_module.UserMemoryStore().save_memory(
+        owner, UserMemory(user_id=owner, memory_v2_records=rows)
+    )
+    if source == "index":
+        index.query.return_value = [
+            {
+                "content": "index",
+                "score": 0.95,
+                "metadata": {
+                    "source_memory_id": row["memory_id"],
+                    "source_revision": 1,
+                    "source_owner_id": owner,
+                },
+            }
+            for row in rows
+        ]
+    elif source == "offline":
+        index.query.side_effect = OSError("projection unavailable")
+    response = _call(client, "recall", query="交付验收")
+    assert response.status_code == 200
+    assert set(response.json()["statements"]) == {"交付验收 chat", "交付验收 legacy"}

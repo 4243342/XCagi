@@ -78,9 +78,23 @@ def channel_of(payload: Mapping[str, Any] | None) -> str | None:
     )
 
 
+def memory_channel(record: Mapping[str, Any]) -> str | None:
+    """Copy an explicit MemoryV2 tag without inheriting the indexing caller's channel."""
+    return (
+        channel_of(record) or channel_of(record.get("metadata")) or channel_of(record.get("value"))
+    )
+
+
 def allows_channel(payload: Mapping[str, Any] | None, channel: str | None) -> bool:
     wanted = normalize_channel(channel) or current_ai_feature_channel()
     if wanted is None:
         return True
     found = channel_of(payload)
     return found is None or found == wanted
+
+
+def allows_memory_source(record: dict[str, Any], owner: str, channel: str | None) -> bool:
+    sources = (record, record.get("metadata"), record.get("value"))
+    return record.get("source_owner_id", owner) == owner and all(
+        allows_channel(source, channel) for source in sources
+    )
