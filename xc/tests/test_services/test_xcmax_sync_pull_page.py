@@ -418,3 +418,52 @@ def test_pending_delivery_requires_matching_original_change(store, alter, monkey
     assert blocked["payload"] is None
     assert healthy["delivery_origin"] == "peer"
     assert healthy["payload"] == {"a": 1, "b": 2}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None, False, [], 0, "text",
+        {"x": float("nan")}, {"x": float("inf")}, {"x": "\ud800"},
+    ],
+)
+def test_identified_push_rejects_unreplayable_payload_before_ack(store, payload):
+    from uuid import uuid4
+
+    db, path = store
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "sample",
+        "origin_node": "peer",
+        "payload": {"enabled": True},
+    }
+    assert db.enqueue_inbox([event]) == 1
+    with pytest.raises(xcmax_sync.InvalidDeliveryPayload, match="invalid sync change payload"):
+        db.enqueue_inbox([
+            {**event, "delivery_id": str(uuid4()), "entity_id": "valid-first"},
+            {**event, "delivery_id": str(uuid4()), "payload": payload},
+        ])
+    assert _physical_state(path) == (["sample"], 0)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (1,)
+    assert xcmax_sync.SyncDb().enqueue_inbox([event]) == 1
+    assert _physical_state(path) == (["sample"], 0)
+
+
+def test_identified_push_omitted_payload_remains_replayable(store):
+    from uuid import uuid4
+
+    db, path = store
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "sample",
+        "origin_node": "peer",
+    }
+    assert db.enqueue_inbox([event]) == 1
+    assert xcmax_sync.SyncDb().enqueue_inbox([event]) == 1
+    assert _physical_state(path) == (["sample"], 0)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT payload_json FROM sync_inbox").fetchall() == [("{}",)]
+        assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (1,)
