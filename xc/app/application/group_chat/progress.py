@@ -9,6 +9,7 @@ from app.application.group_chat.constants import (
     _SUPER_EMPLOYEE_IDS,
     RELAY_PROGRESS_MIN_INTERVAL_SEC,
 )
+from app.application.group_chat.evidence import ExecutionResultPolicy
 from app.application.group_chat.message_formatting import ChatFormatting
 from app.application.group_chat.protocols import (
     AppendReport,
@@ -52,7 +53,7 @@ class ProgressSync:
         final_task_ids = {
             ChatFormatting.report_relay_task_id(row)
             for row in rows
-            if str(row.get("kind") or "") == "relay_work_report"
+            if ExecutionResultPolicy.is_final_report(row)
         }
         pending_reports = [
             row
@@ -80,8 +81,8 @@ class ProgressSync:
                 continue
             if not isinstance(task, dict) or not task:
                 continue
-            status = str(task.get("status") or report.get("status") or "").strip().lower()
-            if status in {"completed", "done", "failed", "blocked", "cancelled"}:
+            status = str(task.get("status") or "").strip().lower()
+            if status in ExecutionResultPolicy.TERMINAL:
                 self.append_report(task=task)
                 continue
             if status not in {
@@ -138,7 +139,7 @@ class ProgressSync:
         final_task_ids = {
             ChatFormatting.report_relay_task_id(row)
             for row in rows
-            if str(row.get("kind") or "") == "relay_work_report"
+            if ExecutionResultPolicy.is_final_report(row)
         }
         pending_reports = [
             row
@@ -169,24 +170,31 @@ class ProgressSync:
             result_msg = ProgressSync.super_employee_result_message_for_task(
                 employee_messages, task_id
             )
-            if result_msg is not None:
-                self.append_report(
-                    task=ProgressSync.super_employee_result_task(
-                        user_id=user_id, group_id=group_id, report=report, result_msg=result_msg
-                    )
-                )
-                continue
             status_msg = ProgressSync.super_employee_dispatch_message_for_task(
                 employee_messages, task_id
             )
-            status = ProgressSync.super_employee_task_status(status_msg)
-            if status in {"completed", "done", "merged", "failed", "blocked", "cancelled"}:
+            # The remote task may cover only a dispatched prefix. Its result
+            # cannot settle a request still awaiting its original receipt.
+            if status_msg and (
+                status_msg.get("reconciliation_required")
+                or str(status_msg.get("status") or "").strip().lower()
+                in {"dispatching", "dispatch_unknown", "dispatch_pending"}
+            ):
+                continue
+            result_status = ProgressSync.super_employee_task_status(result_msg)
+            status = ProgressSync.super_employee_task_status(status_msg) or result_status
+            if status in ExecutionResultPolicy.TERMINAL:
+                # A successful dispatch summary cannot override a reported failure.
+                use_result = status == result_status or (
+                    status in {"completed", "done"}
+                    and result_status in ExecutionResultPolicy.TERMINAL
+                )
+                final = result_msg if use_result else status_msg
+                if final is None:
+                    continue
                 self.append_report(
                     task=ProgressSync.super_employee_result_task(
-                        user_id=user_id,
-                        group_id=group_id,
-                        report=report,
-                        result_msg=status_msg or {},
+                        user_id=user_id, group_id=group_id, report=report, result_msg=final
                     )
                 )
                 continue
@@ -265,7 +273,12 @@ class ProgressSync:
     def super_employee_task_status(message: dict[str, Any] | None) -> str:
         if not isinstance(message, dict):
             return ""
-        status = str(message.get("task_status") or message.get("status") or "").strip().lower()
+        # A subtask's own completion is not proof that its parent finished.
+        status = str(message.get("task_status") or "").strip().lower()
+        if not status and not message.get("subtask_id"):
+            status = str(message.get("status") or "").strip().lower()
+        if status == "merge_conflict":
+            return "blocked"
         if status == "merged":
             return "completed"
         return status
@@ -279,7 +292,7 @@ class ProgressSync:
             payload = {}
         raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else {}
         task_id = ChatFormatting.report_relay_task_id(report)
-        status = ProgressSync.super_employee_task_status(result_msg) or "completed"
+        status = ProgressSync.super_employee_task_status(result_msg)
         body = str(result_msg.get("body") or "").strip()
         if not isinstance(raw, dict):
             raw = {}

@@ -18,6 +18,17 @@ from app.application.group_chat.constants import (
 
 
 class ExecutionResultPolicy:
+    TERMINAL = frozenset({"completed", "done", "failed", "blocked", "cancelled"})
+
+    @staticmethod
+    def is_final_report(row: dict[str, Any]) -> bool:
+        if row.get("kind") != "relay_work_report":
+            return False
+        payload = row.get("payload")
+        nested = payload.get("status") if isinstance(payload, dict) else ""
+        status = str(row.get("status") or nested or "").strip().lower()
+        return status in ExecutionResultPolicy.TERMINAL
+
     @staticmethod
     def effective_report_status(row: dict[str, Any]) -> str:
         raw_report = row.get("payload")

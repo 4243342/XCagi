@@ -63,12 +63,16 @@ class WorkReports:
         ):
             # Contract work orders are projected from SQL by WorkDispatch.
             return None
-        existing = self.relay_report_message(user_id=user_id, group_id=group_id, task_id=task_id)
+        existing = self.relay_report_message(
+            user_id=user_id, group_id=group_id, task_id=task_id, final_only=True
+        )
         if existing is not None:
             self.append_work_acceptance_if_ready(
                 user_id=user_id, group_id=group_id, work_order_id=work_order_id
             )
             return ChatProjection.public_message(existing)
+        if str(task.get("status") or "").strip().lower() not in ExecutionResultPolicy.TERMINAL:
+            return None
         members = [m for m in group.get("members", []) if isinstance(m, dict)]
         member = next(
             (m for m in members if str(m.get("employee_id") or "") == employee_id),
@@ -95,14 +99,16 @@ class WorkReports:
         return ChatProjection.public_message(row)
 
     def relay_report_message(
-        self, *, user_id: int, group_id: str, task_id: str
+        self, *, user_id: int, group_id: str, task_id: str, final_only: bool = False
     ) -> dict[str, Any] | None:
         for row in self.messages.read():
             if int(row.get("user_id") or 0) != int(user_id):
                 continue
             if str(row.get("group_id") or "") != str(group_id):
                 continue
-            if str(row.get("kind") or "") != "relay_work_report":
+            if row.get("kind") != "relay_work_report":
+                continue
+            if final_only and not ExecutionResultPolicy.is_final_report(row):
                 continue
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             if not isinstance(payload, dict):
@@ -149,12 +155,12 @@ class WorkReports:
         if not work_order or not initial_reports:
             return None
         expected_task_ids = [ChatFormatting.report_relay_task_id(row) for row in initial_reports]
-        final_reports = [row for row in rows if str(row.get("kind") or "") == "relay_work_report"]
+        final_reports = [row for row in rows if ExecutionResultPolicy.is_final_report(row)]
         final_by_task = {ChatFormatting.report_relay_task_id(row): row for row in final_reports}
         if any(task_id not in final_by_task for task_id in expected_task_ids):
             return None
         ordered_finals = [final_by_task[task_id] for task_id in expected_task_ids]
-        terminal = {"completed", "done", "failed", "blocked", "cancelled"}
+        terminal = ExecutionResultPolicy.TERMINAL
         statuses = [ExecutionResultPolicy.effective_report_status(row) for row in ordered_finals]
         if any(status not in terminal for status in statuses):
             return None
