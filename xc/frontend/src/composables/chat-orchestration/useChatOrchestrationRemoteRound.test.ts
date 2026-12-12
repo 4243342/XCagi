@@ -6,6 +6,7 @@
  * 归属失效、非流式回退与批量分支。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AiModDeliveryUnconfirmed } from '@/utils/aiModDeliveryApi'
 import { ref, watch } from 'vue'
 import type { UiChatMessage } from '@/types/chat-ui'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
@@ -433,6 +434,28 @@ describe('executeRemoteChatRound AI MOD 交付', () => {
       ['ai', '已生成并安装自用 MOD「mod-9」。安装完成', 'session-1', expect.objectContaining({ workflowAction: 'mod_generated_and_installed' })],
     ])
     expect(deps.chatRequest.stopLoadingProgress).toHaveBeenCalledWith('session-1')
+  })
+
+  it('安装回执未确认时只提示核对原会话，不标记失败或重发', async () => {
+    const { round, deps } = setup()
+    const error = new AiModDeliveryUnconfirmed('安装', 'original')
+    h.generateAndInstallAiMod.mockRejectedValueOnce(error)
+    await round.executeRemoteChatRound(['MOD:做一个审批流模块'], undefined, scope())
+    expect(deps.addMessage).toHaveBeenCalledExactlyOnceWith(error.message, 'ai', expect.objectContaining({ turnId: 'turn-1' }), expect.any(Object))
+    expect(error.message).toContain('original')
+    expect(error.message).not.toContain('失败')
+    expect(h.generateAndInstallAiMod).toHaveBeenCalledTimes(1)
+    expect(deps.chatRequest.stopLoadingProgress).toHaveBeenCalledWith('session-1')
+  })
+
+  it('聊天记录保存异常不把已确认的安装改报失败', async () => {
+    const { round, deps } = setup()
+    deps.saveMessage.mockRejectedValueOnce(new Error('断线'))
+    await round.executeRemoteChatRound(['MOD:做一个审批流模块'], undefined, scope())
+    expect(deps.addMessage).toHaveBeenCalledTimes(1)
+    expect(deps.addMessage.mock.calls[0][0]).toContain('已生成并安装')
+    expect(deps.saveMessage).toHaveBeenCalledTimes(2)
+    expect(h.generateAndInstallAiMod).toHaveBeenCalledTimes(1)
   })
 
   it('生成失败时把错误写回聊天并保存', async () => {
@@ -1272,6 +1295,41 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
 
     expect(timers.scheduled.some((timer) => timer.ms === 40_000)).toBe(false)
     expect(deps.applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '导入完成')
+  })
+
+  it.each([false, true])('办公文件只结束等待，不取消、不重复提交、不显示迟到消息（已有回执 %s）', async received => {
+    const { round, appliedTexts } = setup()
+    const timers = captureTimers()
+    let finish!: () => void
+    let originalSignal: AbortSignal | undefined
+    h.state.sseScript = async (emit, signal) => {
+      originalSignal = signal
+      if (received) emit({ type: 'done', result: { success: true, response: '已收到回执' } })
+      await new Promise<void>(resolve => { finish = resolve })
+      emit({ type: 'done', result: { success: true, response: '迟到的导入结果' } })
+    }
+    try {
+      const running = round.executeRemoteChatRound(['导入 客户.xlsx'], undefined, scope())
+      await vi.waitFor(() => expect(finish).toBeDefined())
+      const deadline = timers.scheduled.find(timer => timer.ms === 180_000)
+      expect(deadline).toBeDefined()
+      deadline?.cb()
+      await running
+      expect(originalSignal?.aborted).toBe(false)
+      expect(h.sendChatStream).toHaveBeenCalledOnce()
+      expect(h.resumeChatStream).not.toHaveBeenCalled()
+      const shown = appliedTexts().at(-1)
+      if (received) {
+        expect(shown).toBe('已收到回执')
+        expect(h.getConversation).not.toHaveBeenCalled()
+      } else {
+        expect(h.getConversation).toHaveBeenCalled()
+        expect(shown).toMatch(/核对|未知/)
+      }
+      finish()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(appliedTexts().at(-1)).toBe(shown)
+    } finally { timers.restore() }
   })
 
   it('硬超时计时器触发时中断流', async () => {

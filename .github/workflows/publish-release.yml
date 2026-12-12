@@ -659,7 +659,7 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment: production
-    # The stable transfer alone exceeded 178 minutes before activation and readback.
+    # Leave time for activation and exact identity probes after a slow upload.
     timeout-minutes: 300
     defaults:
       run:
@@ -711,8 +711,8 @@ jobs:
           FHD_RELEASE_OUT_DIR: ${{ runner.temp }}/fhd-server-release
           FHD_RELEASE_CHANNEL: stable
           FHD_RELEASE_GIT_SHA: ${{ github.event.workflow_run.head_sha }}
-          FHD_RELEASE_BUILD_EPOCH: ${{ steps.source.outputs.build_epoch }}
           FHD_SKIP_ADMIN_BUILD: '1'
+          FHD_RELEASE_BUILD_EPOCH: ${{ steps.source.outputs.build_epoch }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
@@ -724,6 +724,7 @@ jobs:
           mkdir -p "$root"
           unzip -q "$RUNNER_TEMP/fhd-admin.zip" -d "$root"
           python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --expected-git-sha "$RELEASE_SHA"
+          : "${FHD_RELEASE_BUILD_EPOCH:?missing original build epoch}"
           bash scripts/deploy/fhd-pack-release.sh
       - name: Hand off to existing stable updater
         env:

@@ -11,6 +11,7 @@ from sqlalchemy.exc import InterfaceError
 
 from app.application.agent_orchestrator import (
     subtask_contract_migration,
+    task_dispatcher,
     task_execution_sql_repository,
 )
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
@@ -47,6 +48,98 @@ def test_slow_preflight_does_not_spend_new_worker_lease(admission_sessions, monk
     assert first.lease_expires_at == _deadline(clock, 15)
     assert queue.claim("other", lease_seconds=15, now=clock) is None
     assert queue.get(run.run_id).execution_count == 1
+
+
+def test_slow_claim_sweep_renews_earlier_workers(admission_sessions, monkeypatch):
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    tasks = [runs.save(AgentRun("owner", f"task-{i}", status="queued")) for i in range(3)]
+    for i, task in enumerate(tasks):
+        queue.enqueue(task, priority=i)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs,
+        execution_repository=queue,
+        max_workers=3,
+        lease_seconds=3,
+        heartbeat_seconds=1,
+        poll_seconds=10,
+    )
+    release = threading.Event()
+    monkeypatch.setattr(dispatcher, "_execute_claim", lambda *_: release.wait(30))
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    clock = utc_now_iso()
+    elapsed = 0
+    original = subtask_contract_migration.migrate_queued_subtasks
+
+    def delayed(*args, **kwargs):
+        nonlocal elapsed, clock
+        result = original(*args, **kwargs)
+        elapsed += 2
+        clock = _deadline(clock, 2)
+        return result
+
+    monkeypatch.setattr(task_dispatcher, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(task_execution_sql_repository, "utc_now_iso", lambda: clock)
+    monkeypatch.setattr(subtask_contract_migration, "migrate_queued_subtasks", delayed)
+    try:
+        dispatcher._dispatch_available()
+        assert dispatcher.snapshot()["active_count"] == 3
+        monkeypatch.setattr(subtask_contract_migration, "migrate_queued_subtasks", original)
+        assert queue.claim("peer", lease_seconds=3, now=clock) is None
+        for task in tasks:
+            saved = queue.get(task.run_id)
+            assert saved.lease_expires_at > clock
+            assert saved.execution_count == 1 and saved.recovery_count == 0
+    finally:
+        release.set()
+        dispatcher.stop()
+
+
+@pytest.mark.parametrize("fault", [False, True])
+def test_coordinator_sleep_respects_live_lease(admission_sessions, monkeypatch, fault):
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    task = runs.save(AgentRun("owner", "active", status="queued"))
+    queue.enqueue(task)
+    dispatcher = AgentTaskDispatcher(
+        run_repository=runs,
+        execution_repository=queue,
+        max_workers=1,
+        lease_seconds=3,
+        heartbeat_seconds=1,
+        poll_seconds=10,
+    )
+    release = threading.Event()
+    monkeypatch.setattr(dispatcher, "_execute_claim", lambda *_: release.wait(30))
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    elapsed = 0.0
+    monkeypatch.setattr(task_dispatcher, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    waits = []
+
+    def wait(timeout):
+        waits.append(timeout)
+        if len(waits) > 1:
+            return
+        dispatcher._stop.set()
+        release.set()
+        dispatcher._active[task.run_id].thread.join(2)
+
+    def outage():
+        raise InterfaceError(None, None, ConnectionError("disconnected"))
+
+    try:
+        dispatcher._dispatch_available()
+        elapsed = 0.75
+        monkeypatch.setattr(dispatcher._wake, "wait", wait)
+        if fault:
+            monkeypatch.setattr(dispatcher, "_dispatch_available", outage)
+        dispatcher._run_loop()
+        assert waits == pytest.approx([0.25])
+    finally:
+        release.set()
+        dispatcher.stop()
 
 
 def _historical_child(runs, queue, sessions, index):

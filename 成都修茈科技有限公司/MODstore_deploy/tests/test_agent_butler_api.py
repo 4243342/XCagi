@@ -78,9 +78,33 @@ def _auth_overrides(app, mock_user, mock_db):
     return app
 
 
+def test_analysis_route_requires_market_admin(app, client, mock_user, mock_db, monkeypatch):
+    from modstore_server import agent_butler_api_merged as merged
+
+    invoke = AsyncMock()
+    monkeypatch.setattr(merged, "_butler_reply", invoke)
+    _auth_overrides(app, mock_user, mock_db)
+    try:
+        response = client.post(
+            "/api/agent/butler/chat/analysis",
+            json={"messages": [{"role": "user", "content": "test"}]},
+        )
+        assert response.status_code == 403
+        invoke.assert_not_awaited()
+    finally:
+        app.dependency_overrides.clear()
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["text", "empty", "length", "tool_calls"])
+@pytest.mark.parametrize(
+    "stream,kind",
+    [
+        (stream, kind)
+        for stream in (False, True)
+        for kind in ("text", "empty", "length", "tool_calls")
+    ]
+    + [(False, "analysis")],
+)
 async def test_admin_chat_completion_preserves_l1_and_l2_paths(
     monkeypatch, mock_user, mock_db, state, stream, kind
 ):
@@ -91,7 +115,7 @@ async def test_admin_chat_completion_preserves_l1_and_l2_paths(
     from modstore_server.infrastructure import http_clients
 
     mock_user.is_admin = True
-    state["level"] = 2 if kind == "tool_calls" else 1
+    state["level"] = 2 if kind in {"tool_calls", "analysis"} else 1
     wallet = SimpleNamespace(release=AsyncMock(), settle=AsyncMock())
     monkeypatch.setattr(butler, "JavaWalletClient", lambda: wallet)
     monkeypatch.setattr(
@@ -143,6 +167,10 @@ async def test_admin_chat_completion_preserves_l1_and_l2_paths(
     request = Request({"type": "http", "headers": []})
     body = butler.ButlerChatDTO(messages=messages, conversation_id=81)
     invoke = butler.butler_chat_stream if stream else butler.butler_chat
+    if kind == "analysis":
+        from modstore_server.agent_butler_api_merged import butler_chat_analysis
+
+        invoke = butler_chat_analysis
 
     if kind in {"empty", "length"}:
         with pytest.raises(HTTPException) as error:

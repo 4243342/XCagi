@@ -11,6 +11,7 @@ import pytest
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime import goal_verification_task as checkpoint
+from app.application.agent_runtime.verification_budget import JOB_KEY
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
     build_goal_contract,
@@ -147,3 +148,41 @@ def _finish(state, report=None, *, store=None):
         generation=state.generation,
         review=report or _review(state),
     )
+
+
+def limit_review_window(monkeypatch):
+    from app.application.agent_runtime import goal_verifier
+
+    original = goal_verifier.verify_runtime_goal
+
+    def limited(binding, config, **kwargs):
+        # Keep the real gateway, inventory, verifier, and SQL settlement. Only
+        # shrink the review window so normal admission remains possible.
+        from dataclasses import replace
+
+        return original(
+            binding, replace(config, context_window=512, auto_compact_token_limit=None), **kwargs
+        )
+
+    monkeypatch.setattr(goal_verifier, "verify_runtime_goal", limited)
+
+
+def assert_capacity_refusal(state, saved, result):
+    assert not result["ok"] and not result["business_completed"]
+    assert result["exit_status"] == "goal_verification_required"
+    assert result.get("failure_kind") == "goal_verification_context_exhausted", result.get(
+        "failure_kind"
+    )
+    assert saved.metadata[JOB_KEY]["error_code"] == "goal_verification_context_exhausted"
+    assert saved.metadata[JOB_KEY]["state"] == "blocked"
+    response = state.client.get(f"/api/agent/runs/{saved.run_id}/events")
+    assert response.status_code == 200
+    events = [
+        event for event in response.json()["data"] if event["event_type"] == "runtime.goal.verified"
+    ]
+    assert events[-1]["run_id"] == saved.run_id
+    data = events[-1]["data"]
+    assert data["status"] == "unavailable"
+    assert data.get("failure_kind") == "goal_verification_context_exhausted"
+    assert not {"feedback", "failure_reason", "review", "output"}.intersection(data)
+    assert all("failure_kind" not in event["data"] for event in events[:-1])

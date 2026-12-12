@@ -232,6 +232,11 @@ class DatasetRepository:
                 raise DatasetSnapshotError("invalid dataset identity")
             documents = payload.get("documents")
             chunks = payload.get("chunks")
+            deletions = payload.get("elt_deletions", {})
+            if not isinstance(deletions, dict) or any(
+                not isinstance(value, str) or len(value) != 64 for value in deletions.values()
+            ):
+                raise DatasetSnapshotError("invalid knowledge deletion receipts")
             jobs = payload.get("rebuild_jobs", {})
             index = payload.get("index", {})
             if (
@@ -250,6 +255,7 @@ class DatasetRepository:
                     documents={key: _document_from_dict(row) for key, row in documents.items()},
                     chunks=[_dict_to_retrieved_chunk(row) for row in chunks],
                     index=index,
+                    elt_deletions=deletions,
                     rebuild_jobs={key: _rebuild_job_from_dict(row) for key, row in jobs.items()},
                 )
             except (TypeError, ValueError, OverflowError) as exc:
@@ -277,6 +283,7 @@ class DatasetRepository:
                 },
                 "chunks": [_chunk_to_dict(chunk) for chunk in state.chunks],
                 "index": dict(state.index or {}),
+                **({"elt_deletions": state.elt_deletions} if state.elt_deletions else {}),
                 "rebuild_jobs": {
                     job_id: job.to_dict() for job_id, job in sorted(state.rebuild_jobs.items())
                 },

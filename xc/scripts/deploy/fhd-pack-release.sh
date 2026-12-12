@@ -236,7 +236,7 @@ cp "$FHD_ROOT/scripts/ci/_approval_ledger_client.py" \
 
 release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null
 # A retry of the same approved build must regenerate the same content-addressed
-# upload path. Use its GitHub completion time on the Linux relay, not retry time.
+# upload path. Use the verified original build completion epoch, never retry time.
 if [[ ${FHD_RELEASE_BUILD_EPOCH+x} == x ]]; then
   [[ "$FHD_RELEASE_BUILD_EPOCH" =~ ^[1-9][0-9]{0,9}$ ]] || {
     echo "[err] invalid release build epoch" >&2
@@ -278,7 +278,7 @@ if tar --no-xattrs -cf /dev/null --files-from /dev/null >/dev/null 2>&1; then
   TAR_XATTR_ARGS+=(--no-xattrs)
 fi
 if [[ ${FHD_RELEASE_BUILD_EPOCH+x} == x ]]; then
-  COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" --sort=name --mtime="@$FHD_RELEASE_BUILD_EPOCH" \
+  COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" --format=gnu --sort=name --mtime="@$FHD_RELEASE_BUILD_EPOCH" \
     --numeric-owner --owner=0 --group=0 -C "$STAGING" -cf - . | gzip -n > "$TARBALL"
 else
   COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" -C "$STAGING" -czf "$TARBALL" .

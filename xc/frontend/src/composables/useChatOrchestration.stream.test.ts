@@ -852,6 +852,66 @@ describe('useChatOrchestration stream', () => {
     expect(api.messages.value[0]).toEqual(message)
   })
 
+  it.each([
+    { success: 'false' },
+    { effect: 'committed', committed: false },
+    { effect: 'none', committed: true },
+    { effect: 'partial', committed: false },
+    { effect: 'partial', records: 1 },
+    { effect: 'committed', in_flight: 1 },
+    { effect: 'committed', unknown: 1 },
+    { effect: 'committed', failed: 1 },
+    { effect: 'other' },
+    { committed: 'true' },
+    { records: 0 },
+    { records: '2' },
+    { records: -1 },
+    { records: 1.5 },
+    { records: undefined },
+    { unknown: -1 },
+    { unknown: null },
+    { effect: 'unknown', in_flight: 0, unknown: 0 },
+    { effect: 'unknown', records: 2, in_flight: 1, unknown: 1 },
+    { effect: 'partial', failed: 0 },
+    { effect: 'none', committed: false, in_flight: 1 },
+    { effect: 'none', committed: false, failed: 3 },
+    { intent: 'another_intent' },
+  ])('keeps the original reply when a reconciliation receipt is inconsistent (%j)', async patch => {
+    const api = useChatOrchestration({ sessionId: ref('receipt') })
+    api.messages.value = [{ role: 'ai', content: '待核对', time: '', turnId: 'turn_a' }]
+    const original = api.messages.value[0]
+    reconcileTurn.mockResolvedValueOnce({
+      success: 'success' in patch ? patch.success : true,
+      execution: { idempotency_key: 'turn_a', intent: 'chat_turn', committed: true, effect: 'committed', records: 2, ...patch },
+    })
+    expect(await api.reconcileTurnMessage(0)).toMatchObject({ ok: false })
+    expect(api.messages.value[0]).toBe(original)
+  })
+
+  it('does not erase a confirmed write when the later ledger has only reads', async () => {
+    const api = useChatOrchestration({ sessionId: ref('confirmed') })
+    api.messages.value = [{ role: 'ai', content: '已确认', time: '', turnId: 'turn_a',
+      execution: { idempotencyKey: 'turn_a', intent: 'chat_turn', committed: true, effect: 'committed' } }]
+    reconcileTurn.mockResolvedValueOnce({ success: true, execution: {
+      idempotency_key: 'turn_a', committed: false, effect: 'none', records: 1,
+    } })
+    expect(await api.reconcileTurnMessage(0)).toMatchObject({ ok: false })
+    expect(api.messages.value[0].execution?.committed).toBe(true)
+  })
+
+  it.each([
+    { effect: 'committed', committed: true, records: 1, failed: 0, in_flight: 0, unknown: 0 },
+    { effect: 'partial', committed: true, records: 2, failed: 1, in_flight: 0, unknown: 0 },
+    { effect: 'unknown', committed: true, records: 2, failed: 0, in_flight: 1, unknown: 0 },
+    { effect: 'unknown', committed: false, records: 1, failed: 0, in_flight: 0, unknown: 1 },
+  ])('keeps the original ledger outcome for %j', async receipt => {
+    const api = useChatOrchestration({ sessionId: ref('ledger') })
+    api.messages.value = [{ role: 'ai', content: '待核对', time: '', turnId: 'turn_a' }]
+    reconcileTurn.mockResolvedValueOnce({ success: true, execution: { idempotency_key: 'turn_a', ...receipt } })
+    expect(await api.reconcileTurnMessage(0)).toEqual({ ok: true })
+    expect(api.messages.value[0].execution).toMatchObject({ committed: receipt.committed, effect: receipt.effect })
+  })
+
   it('bounds manual reconciliation and ignores a late success', async () => {
     vi.useFakeTimers()
     try {

@@ -211,6 +211,12 @@ def accept_queue_feedback(
                 # This acknowledges the stored input only. The file may no
                 # longer be readable, and the original work must not run again.
                 return receipt["feedback_event_id"]
+            if (
+                source_turn
+                and receipt.get("feedback_event_id")
+                and receipt.get("feedback_source_key")
+            ):
+                raise XiaoxBindingError("feedback_content_conflict", "原补充内容或文件版本不一致")
             raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
         store._validate_control(current)
         if requires_retry_reconciliation(current):
