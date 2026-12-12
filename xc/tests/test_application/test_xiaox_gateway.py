@@ -663,8 +663,8 @@ def test_new_employee_parent_links_original_task_without_sharing_business_plan(s
 
 
 def test_cleared_conversation_cannot_turn_repeated_request_into_new_run(setup_gateway):
-    from app.db.models import AIConversationSession
     from app.domain.shared_services.conversation_service import lock_conversation_session
+    from tests.fixtures.conversation_scope import host_session
 
     state = setup_gateway
     with state.actor.factory.begin() as db:
@@ -676,7 +676,7 @@ def test_cleared_conversation_cannot_turn_repeated_request_into_new_run(setup_ga
     )
     first = asyncio.run(state.invoke())
     with state.actor.factory.begin() as db:
-        db.query(AIConversationSession).filter_by(session_id="chat-one").update({"revision": 1})
+        host_session(db, state.actor, "chat-one").revision = 1
     state.context["_conversation_revision"] = 1
     rejected = asyncio.run(state.invoke())
     assert rejected["run_id"] == first["run_id"] and rejected["error_code"] == "owner_changed"

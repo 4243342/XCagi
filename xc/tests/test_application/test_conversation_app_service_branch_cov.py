@@ -6,6 +6,7 @@ from app.application import conversation_app_service as compat
 from app.application.task_conversation_store import TaskConversationStore
 from app.domain.conversation.message_visibility import EMPLOYEE_MEMORY_PREFIX
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.conversation_scope import host_session
 
 
 def test_public_singleton_and_legacy_null_dates(monkeypatch):
@@ -64,15 +65,15 @@ def test_deleted_header_hides_residual_history_and_unknown_owner_cannot_reserve(
     service = compat.ConversationApplicationService()
     session = service.create_session(owner)
     with actor.factory.begin() as db:
-        db.query(AIConversationSession).filter_by(
-            session_id=session
-        ).one().deleted_at = datetime.now()
-        db.add(AIConversation(session_id=session, user_id=owner, role="user", content="residual"))
+        head = host_session(db, actor, session)
+        head.deleted_at = datetime.now()
+        storage_id = head.session_id
+        db.add(AIConversation(session_id=storage_id, user_id=owner, role="user", content="residual"))
     assert service.get_session_messages(session) == []
     assert service.delete_session("never-created") is False
     with actor.factory() as db:
-        assert db.query(AIConversationSession).filter_by(session_id="never-created").count() == 0
-        assert db.query(AIConversation).filter_by(session_id=session).count() == 1
+        assert db.query(AIConversationSession).count() == 1
+        assert db.query(AIConversation).filter_by(session_id=storage_id).count() == 1
 
 
 def test_native_and_compat_pass_verified_scope_to_history(trusted_actor, monkeypatch):
