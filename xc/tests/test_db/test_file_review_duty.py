@@ -286,3 +286,60 @@ def test_failed_admission_rolls_back_quota_and_retries_original(desktop, monkeyp
     with d.factory() as db:
         assert db.query(AgentTaskRecord).count() == 1
     assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 1
+
+
+def test_cancelled_file_review_is_not_recreated_on_recovery(desktop):
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.employee_runtime.file_review import replay_file_reviews
+
+    d = desktop
+    assert d.assign().status_code == 200
+    d.doc.write_text("review once")
+    d.sync()
+    replay_file_reviews()
+    with d.factory() as db:
+        run_id = db.query(AgentRunRecord).one().run_id
+    cancelled = AgentOrchestrator().cancel_run(run_id, requested_by="17")
+    assert cancelled.status == "cancelled"
+    indexer.reconcile_file_observations()
+    replay_file_reviews()
+    with d.factory() as db:
+        assert db.query(AgentTaskRecord).count() == 1
+        run = db.query(AgentRunRecord).one()
+        assert run.run_id == run_id
+        assert json.loads(run.payload_json)["status"] == "cancelled"
+    assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 1
+
+
+def test_file_review_stop_during_source_check_preserves_pending_receipt(desktop, monkeypatch):
+    from threading import Event
+
+    from app.application.employee_runtime import file_review
+
+    d = desktop
+    assert d.assign().status_code == 200
+    d.doc.write_text("delayed check")
+    d.sync()
+    stopped = Event()
+    check = file_review.review_local_file
+
+    def stop_after_check(*args):
+        result = check(*args)
+        assert result["success"]
+        stopped.set()
+        return result
+
+    cursor = {}
+    with monkeypatch.context() as patch:
+        patch.setattr(file_review, "review_local_file", stop_after_check)
+        file_review.replay_file_reviews(cursor=cursor, stopped=stopped.is_set)
+    assert stopped.is_set()
+    with d.factory() as db:
+        assert db.query(AgentTaskRecord).count() == 0
+    assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 0
+    assert "after" not in cursor
+    file_review.replay_file_reviews(cursor=cursor)
+    file_review.replay_file_reviews()
+    with d.factory() as db:
+        assert db.query(AgentTaskRecord).count() == 1
+    assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 1
