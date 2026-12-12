@@ -418,6 +418,29 @@ class TestBuildChunksBranches:
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
 
+    @pytest.mark.parametrize(
+        "headers, labels",
+        [
+            ([2026, 2027], ["2026", "2027"]),
+            ([" name ", "sku "], ["name", "sku"]),
+            (["name", " name "], ["name", "name"]),
+            (["1", 1], ["1", "1"]),
+            (["name", "sku"], ["name", "sku"]),
+        ],
+    )
+    @pytest.mark.parametrize("chunk_type", ["row", "window"])
+    def test_chunk_values_follow_original_column_positions(
+        self, svc, tmp_path, headers, labels, chunk_type
+    ):
+        path = tmp_path / "headers.xlsx"
+        pd.DataFrame([["alpha", "beta"]], columns=headers).to_excel(path, index=False)
+        sheets = pd.read_excel(path, sheet_name=None)
+        chunks = svc._build_chunks(sheets, path.name)
+        matching = [chunk for chunk in chunks if chunk.metadata["chunk_type"] == chunk_type]
+        assert len(matching) == 1
+        assert matching[0].content.endswith(f"{labels[0]}: alpha | {labels[1]}: beta")
+        assert matching[0].metadata["columns"] == labels
+
     def test_large_number_of_rows_multiple_windows(self, tmp_path):
         store = MagicMock()
         store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
