@@ -755,17 +755,24 @@ class SyncDb:
     @staticmethod
     def matches_local_change(row: dict[str, Any]) -> bool:
         """Compare the original server-created receipt, including its revision metadata."""
+        try:
+            payload = json.dumps(decode_sync_object(row["payload_json"]), sort_keys=True)
+        except ValueError:
+            return False
         with _get_conn() as conn:
             candidates = conn.execute(
                 "SELECT c.payload_json FROM sync_changes c WHERE c.entity_type=? AND c.entity_id=? AND c.operation=? AND "
                 + _LOCAL_CHANGE,
                 (row["entity_type"], row["entity_id"], row["operation"], local_node_id()),
             )
-            payload = json.dumps(json.loads(row["payload_json"]), sort_keys=True)
-            return any(
-                json.dumps(json.loads(candidate[0]), sort_keys=True) == payload
-                for candidate in candidates
-            )
+            for candidate in candidates:
+                try:
+                    original = json.dumps(decode_sync_object(candidate[0]), sort_keys=True)
+                except ValueError:
+                    continue
+                if original == payload:
+                    return True
+            return False
 
     def begin_inbox_effect(self, inbox_id: int) -> bool:
         """A crash after this point requires reconciliation for non-replayable effects."""
