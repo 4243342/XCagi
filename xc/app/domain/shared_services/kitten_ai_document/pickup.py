@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import tempfile
@@ -77,7 +78,15 @@ def _prune_disk(base: Path) -> None:
     try:
         entries: list[tuple[float, Path]] = []
         for child in base.iterdir():
-            if not child.is_dir() or child.name.startswith("."):
+            if not child.is_dir():
+                continue
+            if child.name.startswith("."):
+                if re.fullmatch(r"\.writing\.[0-9a-f]{32}", child.name):
+                    try:
+                        if now - child.stat().st_mtime > _TTL_SEC:
+                            shutil.rmtree(child, ignore_errors=True)
+                    except FileNotFoundError:
+                        pass  # Concurrent publication already moved it.
                 continue
             meta_path = child / "meta.json"
             try:
@@ -101,10 +110,9 @@ def _prune_disk(base: Path) -> None:
 def store_document_pickup(content: bytes, file_name: str, mime: str) -> str:
     base = _pickup_base_dir()
     for _ in range(8):
-        tok = secrets.token_urlsafe(18)
-        dest = base / tok
+        staging = base / f".writing.{uuid.uuid4().hex}"
         try:
-            dest.mkdir(parents=False, exist_ok=False)
+            staging.mkdir(parents=False, exist_ok=False)
         except FileExistsError:
             continue
         except FileNotFoundError:
@@ -113,15 +121,29 @@ def store_document_pickup(content: bytes, file_name: str, mime: str) -> str:
             continue
         try:
             meta = {"ts": time.time(), "file_name": file_name, "mime": mime}
-            (dest / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-            (dest / "data.bin").write_bytes(content)
-            with _LOCK:
-                _prune_disk(base)
-            return tok
-        except RECOVERABLE_ERRORS:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise
-    raise RuntimeError("kitten pickup: token collision after retries")
+            (staging / "meta.json").write_text(
+                json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+            )
+            (staging / "data.bin").write_bytes(content)
+            # Publish both files together. Other workers prune only completed entries.
+            for _ in range(8):
+                tok = secrets.token_urlsafe(18)
+                dest = base / tok
+                if dest.exists():
+                    continue
+                try:
+                    staging.rename(dest)
+                except OSError:
+                    if dest.exists():
+                        continue
+                    raise
+                with _LOCK:
+                    _prune_disk(base)
+                return tok
+            raise RuntimeError("kitten pickup: token collision after retries")
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+    raise RuntimeError("kitten pickup: staging directory unavailable after retries")
 
 
 def pop_document_pickup(token: str) -> tuple[bytes, str, str] | None:
