@@ -192,7 +192,11 @@ def revoke_grant(*, owner_id: int, tenant: int, grant_id: int) -> dict[str, Any]
         )
         if row is None:
             raise LocalFileAccessError("local_file_grant_not_found", "授权不存在或不属于当前账号")
+        from app.application.employee_runtime.file_review import revoke_file_review
+
         row.is_active = False
+        db.flush()
+        revoke_file_review(db, row)
         row.scan_status = "purge_pending"
         row.scan_error = ""
         row.updated_at = utc_now_naive()

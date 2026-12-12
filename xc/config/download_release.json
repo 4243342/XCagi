@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.1.4",
-  "marketing_version": "1.0.1.4",
-  "download_version": "1.0.1.4",
+  "version_lock": "1.0.1.5",
+  "marketing_version": "1.0.1.5",
+  "download_version": "1.0.1.5",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.1.4-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.1.4-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.1.4-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.1.5-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.1.5-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.1.5-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,49 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.1.5",
+      "date": "2026-12-13",
+      "title": "每日候选 1.0.1.5",
+      "channel": "候选构建",
+      "notes": [
+        "新增：员工定时任务可选择在新轮次成果核验完成后接收提醒，默认关闭。",
+        "新增：管理员可查询运行健康、员工自治及待审统计，无法核实的数据明确提示。",
+        "新增：任务历史可通过只读快照核对原运行状态，不触发重复操作。",
+        "优化：管理岗位派工统一进入原任务流程，员工图谱支持按原任务核对结果。",
+        "优化：员工目录支持按检索关键词定位，已转为技能的历史岗位不再混入选人。",
+        "优化：部门图谱、窄屏列表和矮屏聊天布局更易阅读。",
+        "修复：单条异常或被锁任务导致整个执行队列等待的问题。",
+        "修复：聊天断流、任务详情、审批及补答长时间等待时保留原任务与已确认结果。",
+        "修复：任务重试、取消及派发时旧回执可能导致重复操作的问题。",
+        "修复：语音识别和朗读回调丢失后无法继续聆听的问题。",
+        "修复：官网咨询、智慧分析及模块交付等待超时后无法继续交互的问题。",
+        "修复：长期记忆模型资源不足时的降级，以及学习反馈中断后的恢复。",
+        "修复：知识检索错误拼接其他文档片段、只读问答权限及知识撤销回执问题。",
+        "安全：加强联网检索响应、浏览器实际读取量和插件配置校验。",
+        "安全：加强记忆归属、文件撤权及跨端同步原始回执核验。",
+        "修复：授权文件修改期间误报索引完成及部分数据库时间字段溢出的问题。",
+        "修复：考勤导入、撤回与文件操作异常时的原任务核对。",
+        "修复：移动设备本地地址格式及离线同步恢复问题。",
+        "优化：减少数据库连接、任务规则编译及权限缓存的重复分配。",
+        "交付：改善同一构建的服务器续传、部署身份核对及磁盘空间检查。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "5fbd432d2f996bcee0a28948a29129025f639492"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",

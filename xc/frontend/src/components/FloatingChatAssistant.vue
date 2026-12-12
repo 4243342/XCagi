@@ -122,7 +122,7 @@
 
       <EnterpriseSolutionHandoff
         v-if="props.enterpriseSolutions && !callOpen"
-        :composer-busy="Boolean(draft.trim()) || activeIsLoading"
+        :composer-busy="Boolean(draft.trim()) || activeIsLoading || activeIsRecalling"
         @use="draft = $event"
       />
 
@@ -224,6 +224,7 @@
         </div>
       </div>
 
+      <div v-if="!callOpen && activeIsRecalling" role="status">正在撤回消息，完成后可发送草稿。</div>
       <form v-if="!callOpen" class="floating-chat-input-row" @submit.prevent="submitMessage">
         <textarea
           v-model="draft"
@@ -235,7 +236,7 @@
           @compositionend="composerIme.compositionEnd"
           @keydown.enter.exact="handleComposerEnter"
         ></textarea>
-        <button class="floating-chat-send" type="submit" :disabled="!draft || activeIsLoading">发送</button>
+        <button class="floating-chat-send" type="submit" :disabled="!draft || activeIsLoading || activeIsRecalling">发送</button>
       </form>
     </div>
   </div>
@@ -341,6 +342,7 @@ function setAdaptive(event: Event) {
 const activeChat = computed(() => voiceChatBridge.value ?? localChat)
 const activeMessages = computed(() => activeChat.value.messages.value)
 const activeIsLoading = computed(() => activeChat.value.isLoading.value)
+const activeIsRecalling = computed(() => Boolean(activeChat.value.isRecalling?.value))
 const isStreamingReply = computed(() => activeChat.value.isStreamingReply.value)
 const loadingProgressText = computed(() => activeChat.value.loadingProgressText.value)
 
@@ -637,7 +639,7 @@ const onDragEnd = (event: PointerEvent) => {
 const submitMessage = async () => {
   if (composerIme.composing) return
   const text = draft.value.trim()
-  if (!text || activeIsLoading.value) return
+  if (!text || activeIsLoading.value || activeIsRecalling.value) return
   draft.value = ''
   followingLatest.value = true
   await activeChat.value.sendMessage(text)

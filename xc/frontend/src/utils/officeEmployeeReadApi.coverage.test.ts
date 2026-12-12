@@ -1267,3 +1267,25 @@ describe('office file routing and output reads', () => {
     await expect(mod.readOfficeEmployeeOutputs('/work', ['out.txt'])).rejects.toThrow(field === 'non-JSON' ? '读取输出文件失败 HTTP 502' : 'read denied')
   })
 })
+
+it('does not use a fallback upload after cancellation even if the first endpoint returns 404', async () => {
+  const controller = new AbortController()
+  mocks.apiFetch.mockImplementationOnce(async () => {
+    controller.abort()
+    return jsonRes({}, { ok: false, status: 404 })
+  })
+  await expect(mod.uploadChatOfficeFile(makeFile(), controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+  expect(mocks.apiFetch.mock.calls[0][1].signal).toBe(controller.signal)
+})
+
+it('reads the current workspace again after the account changes', async () => {
+  const { productReadAccountEpoch } = await import('./productReadAccountScope')
+  for (const root of ['/first', '/second']) {
+    mocks.apiFetch.mockResolvedValueOnce(jsonRes({ data: { file_path: 'test.xlsx' } }))
+      .mockResolvedValueOnce(jsonRes({ data: { workspace_root: root } }))
+    expect((await mod.uploadChatOfficeFile(makeFile())).workspace_root).toBe(root)
+    productReadAccountEpoch.value++
+  }
+  expect(mocks.apiFetch).toHaveBeenCalledTimes(4)
+})

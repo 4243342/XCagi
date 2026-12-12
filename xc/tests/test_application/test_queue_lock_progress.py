@@ -320,3 +320,47 @@ def test_readable_invalid_receipts_still_use_claim_window(admission_sessions):
     assert queue.claim("first", lease_seconds=30) is None
     assert queue.claim("next", lease_seconds=30).run_id == tasks[-1].run_id
     assert all(queue.get(task.run_id).execution_count == 0 for task in tasks[:-1])
+
+
+def test_http_fixture_retries_the_same_claim_after_writer_contention(admission_sessions):
+    from unittest.mock import Mock
+
+    from tests.fixtures.xiaox_http_runtime import renew_http_claim
+
+    queue, _ = queued(admission_sessions)
+    first = queue.claim("original", lease_seconds=30)
+    stop = Mock()
+    with admission_sessions.begin() as db:
+        db.query(Record).filter_by(run_id=first.run_id).update(
+            {Record.updated_at: Record.updated_at}
+        )
+
+        def tick(delay):
+            if stop.wait.call_count == 2:
+                assert 0 < delay < 4
+                db.rollback()
+            return stop.wait.call_count >= 3
+
+        stop.wait.side_effect = tick
+        renew_http_claim(queue, first, "original", stop)
+    saved = queue.get(first.run_id)
+    assert saved.lease_owner == first.lease_owner
+    assert saved.execution_count == first.execution_count
+    assert saved.lease_expires_at > first.lease_expires_at
+
+
+def test_http_fixture_renewal_propagates_non_lock_errors_and_stops_on_lost_claim():
+    from unittest.mock import Mock
+
+    from tests.fixtures.xiaox_http_runtime import renew_http_claim
+
+    queue, execution, stop = Mock(), Mock(), Mock()
+    stop.wait.side_effect = [False, False, True]
+    queue.heartbeat.side_effect = [
+        OperationalError("BEGIN IMMEDIATE", {}, RuntimeError("storage unavailable")),
+        False,
+    ]
+    with pytest.raises(OperationalError, match="storage unavailable"):
+        renew_http_claim(queue, execution, "original", stop)
+    renew_http_claim(queue, execution, "original", stop)
+    assert stop.wait.call_count == queue.heartbeat.call_count == 2

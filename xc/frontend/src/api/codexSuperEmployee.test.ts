@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const apiFetch = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/apiBase', () => ({ apiFetch }))
 
+import { sendClaudeSuperEmployeeMessage } from './claudeSuperEmployee'
+import { sendCursorSuperEmployeeMessage } from './cursorSuperEmployee'
 import { fetchCodexSuperEmployeeMessages, sendCodexSuperEmployeeMessage } from './codexSuperEmployee'
 
 function jsonRes(body: unknown, { status = 200, ct = 'application/json' } = {}) {
@@ -68,3 +70,15 @@ describe('codexSuperEmployee api', () => {
     )
   })
 })
+
+it.each([sendCodexSuperEmployeeMessage, sendClaudeSuperEmployeeMessage, sendCursorSuperEmployeeMessage])(
+  'binds the HTTP key and dispatch context to the same request for %s',
+  async send => {
+    apiFetch.mockResolvedValueOnce(jsonRes({ success: true, messages: [] }))
+    await send('hello', { request_id: 'original-1' })
+    const init = apiFetch.mock.calls[0][1]
+    expect(init.headers['Idempotency-Key']).toBe('original-1')
+    expect(JSON.parse(init.body).context.request_id).toBe('original-1')
+    expect(apiFetch).toHaveBeenCalledOnce()
+  },
+)

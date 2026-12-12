@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.task_context import task_context_of, task_id_of_run
 from app.application.agent_orchestrator.task_progress import (
@@ -199,6 +200,7 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
     recovery = run.metadata.get("recovery")
     if (
         run.status == "unknown"
+        or read_result_history(run) is None
         or run.metadata.get("reconciliation_required") is True
         or isinstance(recovery, dict) and recovery.get("state") == "manual_reconciliation_required"
     ):

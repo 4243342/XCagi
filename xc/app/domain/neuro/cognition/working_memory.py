@@ -14,6 +14,7 @@ Phase 2 用途：为 ``AttentionSelector`` 提供候选上下文，供 LLM 生�
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -196,12 +197,21 @@ class WorkingMemory:
             content = str(hit.get("content") or hit.get("text") or "")
             if not content:
                 continue
+            raw_score = hit.get("score", 0.0)
+            if isinstance(raw_score, bool):
+                continue
+            try:
+                score = float(raw_score)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(score):
+                continue
             items.append(
                 MemoryItem(
                     role="system",
                     content=content,
                     source="long_term",
-                    score=float(hit.get("score", 0.0)),
+                    score=score,
                     metadata=dict(hit.get("metadata") or {}),
                 )
             )

@@ -10,7 +10,8 @@
  * 入参为父 composable 持有的共享 ref 与消息拉取回调；返回的 ref / 函数由父组件
  * 解构后继续供模板与其余逻辑使用。所有内部计时器 / 目标字符串均封装在本引擎内。
  */
-import { computed, nextTick, ref, type Ref } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
+import { nextTick, ref, type Ref } from 'vue'
 
 import { type CodexSuperEmployeeMessage } from '@/api/codexSuperEmployee'
 import {
@@ -18,6 +19,8 @@ import {
   CODEX_POLL_MAX_ROUNDS,
   CODEX_STREAM_PLACEHOLDER_ID,
   codexReplyFromDispatcher,
+  dispatchProgressState,
+  dispatchNeedsConfirmation,
   isCodexDispatchStillOpen,
   isSuperEmployeeEntry,
   latestCodexDispatcherMessage,
@@ -45,9 +48,9 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
   let codexStreamTarget = ''
   let codexStreamTimer: ReturnType<typeof setInterval> | null = null
   let codexPollTimer: ReturnType<typeof setTimeout> | null = null
-  let codexPollRound = 0
-
-  const isCodexPollingActive = computed(() => Boolean(codexPollTimer))
+  let pollRead: AbortController | undefined
+  const isCodexPollingActive = ref(false)
+  const progressUnconfirmed = ref(false)
 
   function scrollCodexToBottom(): void {
     const el = codexScrollEl.value
@@ -66,6 +69,7 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
       codexStreamTimer = null
     }
     if (clearBody) {
+      progressUnconfirmed.value = false
       codexStreamBody.value = ''
       codexStreamTarget = ''
       codexStreamMessageId.value = ''
@@ -80,7 +84,9 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
       clearTimeout(codexPollTimer)
       codexPollTimer = null
     }
-    codexPollRound = 0
+    pollRead?.abort()
+    pollRead = undefined
+    isCodexPollingActive.value = false
   }
 
   function ensureCodexTypewriter(): void {
@@ -93,7 +99,7 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
       const current = codexStreamBody.value
       if (current.length >= codexStreamTarget.length) {
         stopCodexTypewriter()
-        codexStreamActive.value = codexStreamMessageId.value === CODEX_STREAM_PLACEHOLDER_ID && Boolean(codexPollTimer)
+        codexStreamActive.value = codexStreamMessageId.value === CODEX_STREAM_PLACEHOLDER_ID && isCodexPollingActive.value
         return
       }
       const remaining = codexStreamTarget.length - current.length
@@ -113,6 +119,7 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
     active?: boolean
     reset?: boolean
   }): void {
+    progressUnconfirmed.value = false
     const target = sanitizeCodexReplyText(options.body)
     if (!target) return
     const follow = captureScrollFollow()
@@ -141,11 +148,16 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
   function syncCodexStreamFromMessages(items: CodexSuperEmployeeMessage[], requestId = ''): boolean {
     const effectiveRequestId = requestId || String(latestCodexDispatcherMessage(items)?.dispatch_request_id || '')
     const dispatcher = latestCodexDispatcherMessage(items, effectiveRequestId)
-    if (!requestId && !isCodexDispatchStillOpen(dispatcher)) {
-      return false
-    }
     const result = effectiveRequestId ? latestCodexResultMessage(items, effectiveRequestId) : null
-    if (result) {
+    // Individual device replies stay visible in history. Only the parent can settle the group.
+    const parent = dispatcher ?? (result?.subtask_id && result.task_status ? result : null)
+    const state = parent ? dispatchProgressState(parent) : ''
+    const pending = isCodexDispatchStillOpen(parent)
+    const cancelled = state === 'cancelled'
+    if (!requestId && !pending && !cancelled) return false
+    const partial = result?.subtask_id && parent && !['completed', 'merged'].includes(state)
+    const uncertain = dispatchNeedsConfirmation(state)
+    if (result && !partial && !uncertain && !cancelled) {
       startCodexTypewriter({
         body: result.body,
         messageId: result.id,
@@ -156,45 +168,71 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
       })
       return false
     }
-    if (!dispatcher) return false
+    if (!parent) return false
+    let body = codexReplyFromDispatcher(parent)
+    if (!dispatcher && pending) body = '已收到部分设备结果，正在核对任务进度。'
+    if (!dispatcher && ['failed', 'merge_conflict'].includes(state)) body = '任务未成功，请核对各设备结果。'
     startCodexTypewriter({
-      body: codexReplyFromDispatcher(dispatcher),
+      body,
       messageId: CODEX_STREAM_PLACEHOLDER_ID,
-      requestId: String(dispatcher.dispatch_request_id || effectiveRequestId || ''),
-      createdAt: dispatcher.created_at,
-      active: isCodexDispatchStillOpen(dispatcher),
+      requestId: String(parent.dispatch_request_id || effectiveRequestId || ''),
+      createdAt: parent.created_at,
+      active: pending,
       reset: codexStreamMessageId.value !== CODEX_STREAM_PLACEHOLDER_ID,
     })
-    return isCodexDispatchStillOpen(dispatcher)
+    return pending
   }
 
   function startCodexPolling(requestId = ''): void {
     stopCodexPolling()
-    codexPollRound = 0
-    const poll = async () => {
-      if (!isSuperEmployeeEntry(activeSystemEntry.value)) return
-      codexPollRound += 1
+    let rounds = 0
+    // Include network waits in the existing polling window, allowing one last read.
+    const deadline = Date.now() + CODEX_POLL_INTERVAL_MS * CODEX_POLL_MAX_ROUNDS + 30_000
+    isCodexPollingActive.value = true
+    function schedule() {
+      if (rounds >= CODEX_POLL_MAX_ROUNDS || Date.now() >= deadline) {
+        stopCodexPolling()
+        startCodexTypewriter({
+          body: '进度读取已暂停，任务结果待核对。请重新打开对话查看原任务，勿重复派工。',
+          requestId, active: false,
+        })
+        progressUnconfirmed.value = true
+        return
+      }
+      codexPollTimer = setTimeout(poll, Math.min(CODEX_POLL_INTERVAL_MS, deadline - Date.now()))
+    }
+    async function poll() {
+      if (!isSuperEmployeeEntry(activeSystemEntry.value)) {
+        stopCodexPolling()
+        return
+      }
+      if (Date.now() >= deadline) return schedule()
+      rounds++
+      const controller = new AbortController()
+      pollRead = controller
       try {
-        const next = await fetchActiveSuperMessages()
+        const next = await readWithDeadline(
+          fetchActiveSuperMessages, Math.min(30_000, deadline - Date.now()), '读取任务进度超时', controller,
+        )
+        if (pollRead !== controller) return
+        // A partial snapshot cannot confirm completion of the requested dispatch.
+        if (requestId && !latestCodexDispatcherMessage(next, requestId) && !latestCodexResultMessage(next, requestId)) {
+          schedule()
+          return
+        }
         const follow = captureScrollFollow()
         codexMessages.value = next
-        const shouldContinue = syncCodexStreamFromMessages(next, requestId)
-        if (shouldContinue && codexPollRound < CODEX_POLL_MAX_ROUNDS) {
-          codexPollTimer = setTimeout(poll, CODEX_POLL_INTERVAL_MS)
-        } else {
-          codexPollTimer = null
-        }
+        const pending = syncCodexStreamFromMessages(next, requestId)
         await nextTick()
+        if (pollRead !== controller) return
         follow()
+        if (pending) schedule()
+        else stopCodexPolling()
       } catch {
-        if (codexPollRound < CODEX_POLL_MAX_ROUNDS) {
-          codexPollTimer = setTimeout(poll, CODEX_POLL_INTERVAL_MS)
-        } else {
-          codexPollTimer = null
-        }
+        if (pollRead === controller) schedule()
       }
     }
-    codexPollTimer = setTimeout(poll, CODEX_POLL_INTERVAL_MS)
+    schedule()
   }
 
   return {
@@ -210,5 +248,6 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
     syncCodexStreamFromMessages,
     startCodexPolling,
     isCodexPollingActive,
+    progressUnconfirmed,
   }
 }

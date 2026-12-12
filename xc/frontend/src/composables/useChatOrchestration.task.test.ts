@@ -1,5 +1,6 @@
+import { mount } from '@vue/test-utils'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { ref } from 'vue'
+import { ref, h, KeepAlive, nextTick } from 'vue'
 import { setActivePinia, createPinia } from 'pinia'
 
 const lastShipmentExecution = ref<Record<string, unknown> | null>(null)
@@ -133,6 +134,7 @@ vi.mock('./useChatExcelContext', () => ({
 }))
 vi.mock('./useChatRequest', () => ({
   useChatRequest: () => ({
+    cancelPendingChatBatch: vi.fn(),
     loadingProgressText: ref(''),
     chatBatchQueue: ref([]),
     enqueueChatBatchMessage: vi.fn(),
@@ -368,6 +370,78 @@ describe('useChatOrchestration task/print', () => {
     expect(agentRunsApiMock.createTask).not.toHaveBeenCalled()
     expect(legacyFetch).not.toHaveBeenCalled()
     expect(api.currentTask.value?.completed).toBe(false)
+  })
+
+  it.each(['read', 'preview', 'unmount'])('stops confirmation after leaving the page during %s', async phase => {
+    const waiting = {
+      success: true, data: { run_id: 'original-run', status: 'waiting_user' },
+      approval: { grant: 'original-grant' },
+    }
+    let api!: ReturnType<typeof useChatOrchestration>
+    const shown = ref(true)
+    const child = {
+      setup() {
+        api = useChatOrchestration({ sessionId: ref('s') })
+        return () => null
+      },
+    }
+    const view = mount({ render: () => h(KeepAlive, () => shown.value ? h(child) : null) })
+    async function leave() {
+      shown.value = false
+      await nextTick()
+    }
+    agentRunsApiMock.getRun.mockImplementationOnce(async () => {
+      if (phase === 'read') await leave()
+      return waiting
+    })
+    agentRunsApiMock.createTask.mockImplementationOnce(async () => {
+      if (phase === 'preview') await leave()
+      if (phase === 'unmount') view.unmount()
+      return waiting
+    })
+    agentRunsApiMock.continueRun.mockResolvedValue({ success: true, data: { run_id: 'original-run', status: 'completed' } })
+    api.showTaskConfirm({
+      type: 'custom', title: '原任务', agentRunId: 'original-run', agentTaskId: 'original-task',
+      data: { requires_token: true }, payload: { tool_id: 'business_db', action: 'write', params: {} },
+    })
+    await api.confirmTask()
+    if (phase !== 'unmount') view.unmount()
+    expect(agentRunsApiMock.getRun).toHaveBeenCalledOnce()
+    expect(agentRunsApiMock.createTask).toHaveBeenCalledTimes(phase === 'read' ? 0 : 1)
+    expect(agentRunsApiMock.continueRun).not.toHaveBeenCalled()
+  })
+
+  it.each(['read', 'preview', 'return'])('retires an approval when the card changes during %s', async phase => {
+    const waiting = {
+      success: true, data: { run_id: 'original-run', status: 'waiting_user' },
+      approval: { grant: 'original-grant' },
+    }
+    const api = useChatOrchestration({ sessionId: ref('s') })
+    api.showTaskConfirm({
+      type: 'custom', title: '原任务', agentRunId: 'original-run', agentTaskId: 'original-task',
+      data: { requires_token: true }, payload: { tool_id: 'business_db', action: 'write', params: {} },
+    })
+    const original = api.currentTask.value
+    const replace = () => api.showTaskConfirm({
+      type: 'custom', title: '新任务', agentRunId: 'next-run', agentTaskId: 'next-task',
+      data: { requires_token: true }, payload: { tool_id: 'business_db', action: 'write', params: {} },
+    })
+    agentRunsApiMock.getRun.mockImplementationOnce(async () => {
+      if (phase === 'read') replace()
+      return waiting
+    })
+    agentRunsApiMock.createTask.mockImplementationOnce(async () => {
+      replace()
+      if (phase === 'return') api.currentTask.value = original
+      return waiting
+    })
+    agentRunsApiMock.continueRun.mockResolvedValue({ success: true, data: { run_id: 'original-run', status: 'completed' } })
+    await api.confirmTask()
+    expect(agentRunsApiMock.createTask).toHaveBeenCalledTimes(phase === 'read' ? 0 : 1)
+    expect(agentRunsApiMock.continueRun).not.toHaveBeenCalled()
+    if (phase === 'return') expect(api.currentTask.value).toBe(original)
+    expect(api.currentTask.value?.agentTaskId).toBe(phase === 'return' ? 'original-task' : 'next-task')
+    expect(api.isExecuting.value).toBe(false)
   })
 
   it('retains an unconfirmed approval and only reads the original run on the next check', async () => {

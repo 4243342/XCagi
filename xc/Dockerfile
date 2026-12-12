@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 FROM python:3.11-slim AS production
 
 LABEL maintainer="XCAGI Team"
-LABEL version="1.0.1.4"
+LABEL version="1.0.1.5"
 LABEL description="XCAGI AI Employee - 基于 AI 的单据智能处理员工"
 
 WORKDIR /app

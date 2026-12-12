@@ -76,7 +76,7 @@ export function useChatTaskRuntimeBridge(options: UseChatTaskRuntimeBridgeOption
 
   async function clearTaskHistory(): Promise<void> {
     const requestedVersion = scopeVersion
-    await workspace.archiveCompletedTasks()
+    if (await workspace.archiveCompletedTasks() === false) return
     if (requestedVersion !== scopeVersion) return
     options.clearLocalHistory()
   }

@@ -19,7 +19,7 @@ export interface ImRealtimeDeps {
   isCustomerEnterpriseCs: (id?: number | null) => boolean
 }
 
-/** ImMessengerView 的 WebSocket / 实时消息处理逻辑（与拆分前逐字一致） */
+/** ImMessengerView 的 WebSocket / 实时消息处理逻辑 */
 export function useImRealtime(deps: ImRealtimeDeps) {
   const {
     localUserId,
@@ -37,7 +37,7 @@ export function useImRealtime(deps: ImRealtimeDeps) {
   let ws: WebSocket | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let reconnectAttempt = 0
-  let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+  let socketTimer: ReturnType<typeof setTimeout> | undefined
 
   function applyIncomingMessage(msg: ImMessage, cid: number): void {
     // 上游行为守卫（企业客服会话由 enterprise CS bridge 专管，不走通用实时路径）
@@ -80,7 +80,11 @@ export function useImRealtime(deps: ImRealtimeDeps) {
     user_ids?: number[]
   }): void {
     if (payload.type === 'pong') {
-      clearTimeout(handshakeTimer)
+      const socket = ws
+      if (!socket) return
+      clearTimeout(socketTimer)
+      socketTimer = setTimeout(() => ping(socket), 20_000)
+      if (reconnectAttempt > 0) void loadConversations()
       wsConnected.value = true
       wsConnecting.value = false
       reconnectAttempt = 0
@@ -117,25 +121,45 @@ export function useImRealtime(deps: ImRealtimeDeps) {
     }, delay)
   }
 
+  function recover(socket: WebSocket): void {
+    if (ws !== socket) return
+    // A stalled transport may never dispatch close.
+    disconnectWs()
+    scheduleReconnect()
+  }
+
+  function armDeadline(socket: WebSocket): void {
+    clearTimeout(socketTimer)
+    socketTimer = setTimeout(() => recover(socket), 10_000)
+  }
+
+  function ping(socket: WebSocket): void {
+    if (ws !== socket) return
+    armDeadline(socket)
+    try {
+      socket.send('ping')
+    } catch {
+      recover(socket)
+    }
+  }
+
   function connectWs(): void {
     if (!localUserId.value) return
-    disconnectWs(false)
+    disconnectWs()
     try {
       wsConnecting.value = true
       const socket = new WebSocket(imWebSocketUrl())
       ws = socket
+      armDeadline(socket)
       ws.onopen = () => {
         // The server accepts the transport before checking the session.
         // Its pong is emitted only after that session is authorized.
-        if (ws !== socket) return
-        clearTimeout(handshakeTimer)
-        handshakeTimer = setTimeout(() => { if (ws === socket) socket.close() }, 10_000)
-        socket.send('ping')
+        ping(socket)
       }
       ws.onclose = (event) => {
         if (ws !== socket) return
         ws = null
-        clearTimeout(handshakeTimer)
+        clearTimeout(socketTimer)
         wsConnected.value = false
         wsConnecting.value = false
         if (event?.code !== 4401 && event?.code !== 4403) scheduleReconnect()
@@ -144,6 +168,8 @@ export function useImRealtime(deps: ImRealtimeDeps) {
         if (ws !== socket) return
         wsConnected.value = false
         wsConnecting.value = false
+        // Allow close to report a denial before retrying.
+        armDeadline(socket)
       }
       ws.onmessage = (ev) => {
         if (ws !== socket) return
@@ -161,7 +187,7 @@ export function useImRealtime(deps: ImRealtimeDeps) {
   }
 
   function disconnectWs(clearTimer = true): void {
-    clearTimeout(handshakeTimer)
+    clearTimeout(socketTimer)
     if (clearTimer && reconnectTimer) {
       clearTimeout(reconnectTimer)
       reconnectTimer = null

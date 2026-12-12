@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest, goal_answers
 from app.domain.task_lifecycle.results import (
     STATE_DIMENSION_FIELDS as STATE_DIMENSION_FIELDS,
@@ -37,7 +38,7 @@ def assert_no_active_success(run: AgentRun) -> None:
     but an actual open tool call still needs settlement before success.
     """
     from app.application.agent_orchestrator.run_models import active_plan_steps
-    from app.domain.task_lifecycle.adapters import LegacyTransitionError, SUCCEEDED_STATES
+    from app.domain.task_lifecycle.adapters import SUCCEEDED_STATES, LegacyTransitionError
 
     if run.status not in SUCCEEDED_STATES:
         return
@@ -296,11 +297,8 @@ def _child_receipts(run: Any) -> list[dict[str, Any]]:
         return [
             {"call_id": key, **value} for key, value in calls.items() if isinstance(value, dict)
         ]
-    return [
-        row
-        for row in _mapping(run.final_output.get("xiaox_result")).get("business_receipts", [])
-        if isinstance(row, dict)
-    ]
+    rows = _mapping(run.final_output.get("xiaox_result")).get("business_receipts")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 def _raw_execution(output: dict[str, Any], *, running: bool = False) -> str:
@@ -506,7 +504,14 @@ def _approval_status(run: Any, children: list[dict[str, Any]]) -> str:
     child_states = set()
     for receipt in receipts:
         phase = _mapping(receipt.get("state_dimensions")).get("approval_status")
-        if phase in {"pending", "rejected", "expired", "unknown", "approved", "not_required"}:
+        if isinstance(phase, str) and phase in {
+            "pending",
+            "rejected",
+            "expired",
+            "unknown",
+            "approved",
+            "not_required",
+        }:
             child_states.add(phase)
         elif receipt.get("pending_approval") is True:
             child_states.add("pending")
@@ -604,8 +609,16 @@ def _verification_status(run: Any, children: list[dict[str, Any]]) -> str:
 def run_state_dimensions(run: Any) -> dict[str, str]:
     """Pure, repeatable snapshot; serialized phase assertions are never inputs."""
     children = _child_receipts(run)
-    execution = _execution_status(run, children)
     approval = _approval_status(run, children)
+    if read_result_history(run) is None:
+        return {
+            "state_protocol": STATE_DIMENSION_PROTOCOL,
+            "execution_status": "unknown",
+            "approval_status": approval,
+            "verification_status": "inconclusive",
+            "delivery_status": "withheld",
+        }
+    execution = _execution_status(run, children)
     verification = _verification_status(run, children)
     from app.application.ai_chat.queued_chat_delivery import queued_delivery_status
 

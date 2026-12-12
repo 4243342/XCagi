@@ -178,3 +178,59 @@ it('cancels pending recovery when the chat scope changes', async () => {
   expect(followPlatform.mock.calls[0][0].aborted).toBe(true)
   expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
 })
+
+const platform = { ok: true, provider: 'vendor', model: 'chat', route_source: 'platform_default', key_source: 'managed' }
+
+it('checks the effective route after losing the save receipt without resending the preference', async () => {
+  resolveRoute.mockRejectedValueOnce(preferenceError()).mockResolvedValue(platform)
+  followPlatform.mockRejectedValueOnce(new Error('offline'))
+  const wrapper = mount(ChatModelRecovery)
+  await flushPromises()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(resolveRoute).toHaveBeenCalledTimes(2)
+  expect(wrapper.text()).toBe('')
+  expect(followPlatform).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { ...platform, degraded: true },
+  { ok: true },
+  { ...platform, route_state: 'failed' },
+  { ...platform, route_source: 'user_preference' },
+])(
+  'keeps an inconclusive readback read-only until the route is usable (%j)', async result => {
+    resolveRoute.mockRejectedValueOnce(preferenceError()).mockResolvedValueOnce(result).mockResolvedValue(platform)
+    followPlatform.mockResolvedValueOnce({})
+    const wrapper = mount(ChatModelRecovery)
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('button').text()).toContain('核对')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(followPlatform).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toBe('')
+  },
+)
+
+it('bounds the verification read and ignores a late error', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    let fail!: (error: unknown) => void
+    resolveRoute.mockRejectedValueOnce(preferenceError())
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject })).mockResolvedValue(platform)
+    followPlatform.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mount(ChatModelRecovery)
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(wrapper.get('button').text()).toContain('核对')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    fail(preferenceError())
+    await flushPromises()
+    expect(wrapper.text()).toBe('')
+    expect(followPlatform).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})

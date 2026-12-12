@@ -13,6 +13,7 @@ export interface UseChatViewHostDeps {
   autoRefreshStarredWechat: Ref<boolean>
   isTaskPaneResizable: Ref<boolean>
   messageInput: Ref<string>
+  isRecalling?: Ref<boolean>
   latestAssistantPush: Ref<{ title: string; description: string } | null>
   syncSessionMessages: (options?: { required?: boolean; isCurrent?: () => boolean }) => Promise<void>
   pageScopeKey?: () => unknown
@@ -126,7 +127,7 @@ export function useChatViewHost(deps: UseChatViewHostDeps) {
         : null
     ;(window as unknown as { __VUE_CHAT_SEND__?: (m: string) => Promise<boolean> }).__VUE_CHAT_SEND__ = async (message: string) => {
       const text = String(message || '').trim()
-      if (!text) return false
+      if (!text || deps.isRecalling?.value) return false
       messageInput.value = text
       await sendMessage()
       return true

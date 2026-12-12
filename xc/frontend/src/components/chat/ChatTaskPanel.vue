@@ -122,7 +122,7 @@
               <option value="success">{{ $t('chat.filterSuccess') }}</option>
               <option value="failed">{{ $t('chat.filterFailed') }}</option>
             </select>
-            <button class="task-clear" type="button" @click="$emit('clear-task-history')">{{ $t('chat.clearTaskHistory') }}</button>
+            <button class="task-clear" type="button" :disabled="taskSyncState?.stale && taskList.some(row => row.type === 'agent_task')" @click="$emit('clear-task-history')">{{ $t('chat.clearTaskHistory') }}</button>
           </div>
           <div class="task-list" data-tutorial-id="task-workspace-list">
             <div
@@ -248,7 +248,7 @@
               <div v-if="expandedTaskIds.includes(task.id)" class="task-list-detail">
                 <div v-if="task.summary" class="task-summary">{{ normalizeTaskDisplayText(task.summary) }}</div>
                 <div v-if="task.error" class="task-error">{{ normalizeTaskDisplayText(task.error) }}</div>
-                <AgentTaskRuntimePanel v-if="task.type === 'agent_task'" :task="task" :control-state="taskControlStates?.[task.id]" @refresh="$emit('refresh-tasks')" @open="openWorkspace(task)" @approve="$emit('approve-task', task.id)" @retry="$emit('retry-task', task.id)" @pause="$emit('pause-task', task.id)" @resume="$emit('resume-task', task.id)" @cancel="$emit('cancel-task-by-id', task.id)" />
+                <AgentTaskRuntimePanel v-if="task.type === 'agent_task'" :task="task" :control-state="taskSyncState?.stale ? { ...taskControlStates?.[task.id], needsVerification: true } : taskControlStates?.[task.id]" @refresh="$emit('refresh-tasks')" @open="openWorkspace(task)" @approve="$emit('approve-task', task.id)" @retry="$emit('retry-task', task.id)" @pause="$emit('pause-task', task.id)" @resume="$emit('resume-task', task.id)" @cancel="$emit('cancel-task-by-id', task.id)" />
                 <div
                   v-if="task.type !== 'workflow_employee' && task.type !== 'agent_task'"
                   class="task-actions"

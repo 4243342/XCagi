@@ -535,3 +535,47 @@ def test_sync_receive_preserves_legacy_payload_and_fingerprint(sync_peer, fields
     for table in ("xcmax_inbox", "xcmax_changes"):
         rows = conn.execute(f"SELECT payload_json FROM {table}").fetchall()
         assert [json.loads(row[0]) for row in rows] == [fields.get("payload", {})]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "{",
+        "",
+        "null",
+        "[]",
+        "false",
+        "1",
+        '{"v":0,"v":1}',
+        '{"v":NaN}',
+        '{"v":1e999}',
+        '{"v":"\\ud800"}',
+    ],
+)
+def test_sync_changes_rejects_corrupt_page_without_substitution(sync_peer, invalid):
+    client, conn = sync_peer
+    events = [
+        {"entity_type": "ecosystem", "entity_id": str(n), "payload": {"v": n}} for n in range(3)
+    ]
+    assert client.post(SYNC + "/receive", json=events).status_code == 200
+    with conn:
+        conn.execute("UPDATE xcmax_changes SET payload_json=? WHERE id=2", (invalid,))
+    before = conn.execute("SELECT * FROM xcmax_changes ORDER BY id").fetchall()
+    first = client.get(SYNC + "/changes", params={"limit": 1}).json()
+    assert first["success"] is True
+    assert first["data"][0]["payload"] == {"v": 0}
+    for _ in range(2):
+        response = client.get(SYNC + "/changes")
+        assert response.status_code == 200
+        assert response.json() == {
+            "success": False,
+            "data": [],
+            "count": 0,
+            "note": "invalid sync payload",
+        }
+    assert conn.execute("SELECT * FROM xcmax_changes ORDER BY id").fetchall() == before
+    with conn:
+        conn.execute("UPDATE xcmax_changes SET payload_json='{}' WHERE id=2")
+    page = client.get(SYNC + "/changes").json()
+    assert page["success"] is True
+    assert [item["payload"] for item in page["data"]] == [{"v": 0}, {}, {"v": 2}]

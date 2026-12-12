@@ -33,6 +33,7 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "expired_session",
         "unknown_effect",
         "unverified",
+        "broken_receipts",
         "active_lease",
         "busy_enrollment",
         "busy_owner",
@@ -155,10 +156,13 @@ def test_only_new_opted_in_verified_original_result_notifies(
     if scenario == "active_lease":
         with actor.factory.begin() as db:
             db.get(AgentTaskExecutionRecord, run_id).lease_owner = "still-running"
-    if scenario == "unverified":
+    if scenario in {"unverified", "broken_receipts"}:
         with case.repository.transaction() as db:
             run = case.repository._record_to_run(db.get(AgentRunRecord, run_id))
-            run.metadata["runtime_goal_verification_task"] = {"state": "pending"}
+            if scenario == "broken_receipts":
+                run.final_output.setdefault("xiaox_result", {})["business_receipts"] = 1
+            else:
+                run.metadata["runtime_goal_verification_task"] = {"state": "pending"}
             case.repository.save_in_session(db, run)
         original = case.repository.get(run_id).to_dict()
 

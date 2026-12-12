@@ -1,6 +1,7 @@
 """Candidate signing must reach both notarization gates before publishing receipts."""
 
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -53,7 +54,9 @@ def test_candidate_submits_both_artifacts_and_independently_verifies_the_stapled
     assert steps.index(build) < steps.index(dmg) < steps.index(receipt) < steps.index(upload)
     # Public candidates remain success-gated; only sanitized state is uploaded always.
     assert upload.get("if", "success()") == "success()"
-    state_upload = next(step for step in steps if step.get("name") == "Preserve original Apple submission state")
+    state_upload = next(
+        step for step in steps if step.get("name") == "Preserve original Apple submission state"
+    )
     assert state_upload["if"] == "always()"
     assert state_upload["with"]["path"].endswith(f"/mac-{arch}-notarization.json")
     assert not build.get("continue-on-error") and not dmg.get("continue-on-error")
@@ -123,7 +126,9 @@ def test_installer_preparation_does_not_inherit_the_apple_private_key(tmp_path):
 def test_app_hook_uses_private_ephemeral_key_and_propagates_result(tmp_path, outcome):
     hook = tmp_path / "notarize.cjs"
     shutil.copyfile(ROOT / "desktop/build/notarize.cjs", hook)
-    shutil.copyfile(ROOT / "desktop/build/notary-submission.cjs", tmp_path / "notary-submission.cjs")
+    shutil.copyfile(
+        ROOT / "desktop/build/notary-submission.cjs", tmp_path / "notary-submission.cjs"
+    )
     client = tmp_path / "node_modules/@electron/notarize"
     client.mkdir(parents=True)
     (client / "package.json").write_text('{"type":"module","exports":"./index.js"}')
@@ -148,6 +153,8 @@ export async function notarize(options) {
         "CI": "1",
         "OUTCOME": outcome,
         "VISITED": str(visited),
+        "XCAGI_PRODUCT_VERSION": "1.0.1.4",
+        "XCAGI_NOTARY_STATE_FILE": str(tmp_path / "notary.json"),
         KEY_ID: "FIXTURE",
         ISSUER: "synthetic-issuer",
     }
@@ -158,7 +165,7 @@ export async function notarize(options) {
             "node",
             "-e",
             "require('./notarize.cjs').default({electronPlatformName:'darwin',"
-            "appOutDir:'/synthetic',packager:{appInfo:{productFilename:'Fixture'}}})",
+            "appOutDir:'/synthetic',packager:{appInfo:{productFilename:'Fixture',version:'1.0.1'}}})",
         ],
         cwd=tmp_path,
         env=env,
@@ -169,6 +176,8 @@ export async function notarize(options) {
     assert visited.exists() == (outcome != "missing")
     if visited.exists():
         assert not Path(visited.read_text()).exists()
+        receipt = json.loads((tmp_path / "notary.json").read_text())
+        assert receipt["product_version"] == "1.0.1.4"
     assert not list(tmp_path.rglob("*.p8"))
     assert "synthetic-only" not in run.stdout + run.stderr
     if outcome == "missing":
@@ -337,3 +346,11 @@ fi
         assert (tmp_path / "validation").read_text().splitlines() == ["ticket", "gatekeeper"] * 2
     else:
         assert "Signing authority does not match" in run.stderr
+
+
+def test_installer_exports_the_verified_product_version_before_notarization():
+    script = (ROOT / "scripts/package/build-installer.sh").read_text()
+    checked = script.index("installer version must match the checked-out VERSION.md")
+    bound = script.index('export XCAGI_PRODUCT_VERSION="${VERSION}"')
+    package = script.index("./node_modules/.bin/electron-builder")
+    assert checked < bound < package

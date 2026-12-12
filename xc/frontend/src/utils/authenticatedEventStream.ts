@@ -48,11 +48,13 @@ class StreamHub {
   private controller = new AbortController()
   private owners = new Set<AuthenticatedEventStream>()
   private finished = false
+  private idleTimer?: ReturnType<typeof setTimeout>
   private readonly initialScope: string
 
   constructor(readonly url: string) {
     this.initialScope = scopeOf(url)
     sseConnections.open(this.connId)
+    this.watchActivity()
     void this.read()
   }
 
@@ -70,16 +72,25 @@ class StreamHub {
   }
 
   private emit(type: string, init: EventInit & { detail?: unknown; data?: string; lastEventId?: string } = {}): void {
+    this.watchActivity()
     for (const owner of [...this.owners]) owner.emit(type, init)
   }
 
+  // Both task and run streams send keep-alives every five seconds.
+  // Partial frames cannot prove progress. Reconnect via the existing owners.
+  private watchActivity(): void {
+    if (this.finished) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = setTimeout(() => this.terminate(true), 30_000)
+  }
+
   private terminate(notifyOwners: boolean): void {
-    if (!this.finished) {
-      this.finished = true
-      this.controller.abort()
-      sseConnections.close(this.connId)
-      releaseHub(this)
-    }
+    if (this.finished) return
+    this.finished = true
+    clearTimeout(this.idleTimer)
+    this.controller.abort()
+    sseConnections.close(this.connId)
+    releaseHub(this)
     if (notifyOwners) {
       for (const owner of [...this.owners]) owner.notifyError()
     }
@@ -107,6 +118,8 @@ class StreamHub {
       }
       if (!response.ok || !response.body) throw new Error('Task stream unavailable')
       const reader = response.body.getReader()
+      const cancelRead = () => { void reader.cancel().catch(() => undefined) }
+      this.controller.signal.addEventListener('abort', cancelRead, { once: true })
       const decoder = new TextDecoder()
       let trailingCR = false
       const isCurrent = () => !this.controller.signal.aborted && scopeMatches()
@@ -134,12 +147,15 @@ class StreamHub {
         }
       } finally {
         parser.reset()
-        await reader.cancel().catch(() => undefined)
+        this.controller.signal.removeEventListener('abort', cancelRead)
+        if (!this.controller.signal.aborted) cancelRead()
         reader.releaseLock()
       }
       if (this.controller.signal.aborted) return
       this.terminate(true)
     } catch {
+      // A synchronous adapter failure can precede the first owner attaching.
+      await Promise.resolve()
       if (!this.controller.signal.aborted) this.terminate(true)
     }
   }

@@ -96,6 +96,9 @@ function consistentTurnReceipt(receipt: Record<string, unknown>): boolean {
   return (effect === 'committed' || effect === 'created') && committed && !failures
 }
 
+// Main chat and floating assistant can mount separate views of one account and conversation.
+const recalling = reactive(new Set<string>())
+
 export function useChatOrchestration(options: UseChatViewOptions) {
   const tutorialStore = useTutorialStore()
   const modsStore = useModsStore()
@@ -105,7 +108,6 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     `${getAuthSessionEpoch()}:${productReadAccountEpoch.value}:${resolveChatIdentity(String(modsStore.activeModId || ''))}`
   const chatSessionActivity = useChatSessionActivity(sessionId, chatIdentity)
   const { isLoading, isStreamingReply, isSessionBusy, statuses } = chatSessionActivity
-  const recalling = reactive(new Set<string>())
   const recallKey = computed(() => JSON.stringify([chatIdentity(), String(sessionId.value || '').trim() || 'default']))
   const isRecalling = computed(() => recalling.has(recallKey.value))
   const {
@@ -180,7 +182,6 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     sortTaskList,
     upsertTask,
     removeTask,
-    failTask,
     toggleTaskExpanded,
     setTaskFilter,
     clearTaskHistory: clearLocalTaskHistory,
@@ -829,7 +830,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   watch([sessionId, chatIdentity], stopTurnObservation, { flush: 'sync' })
   onDeactivated(() => { localViewRevision++; stopTurnObservation() })
   onBeforeUnmount(stopTurnObservation)
+  let cardRevision = 0
+  watch(currentTask, () => { cardRevision++ }, { flush: 'sync' })
+  function captureCard(task: ShipmentTask | null) {
+    const revision = cardRevision
+    const { isCurrent } = captureLocalScope()
+    return () => revision === cardRevision && task === currentTask.value && isCurrent()
+  }
   const canonicalTaskBridge = useCanonicalChatTaskBridge({
+    // A dismissed preview may still need to cancel its pending creation.
+    // Only approval requires the original card to have stayed visible.
+    captureCurrent: task => task ? captureCard(task) : captureLocalScope().isCurrent,
     sessionId,
     createTaskId,
     refreshTasks: agentTaskRuntime.refreshTasks,
@@ -866,7 +877,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
 
   // 任务确认 / 执行
   const taskExecution = useChatOrchestrationTaskExecution({
-    captureCurrent: () => captureLocalScope().isCurrent,
+    captureCurrent: () => captureCard(currentTask.value),
     currentTask,
     isExecuting,
     orderNumberFetching,
@@ -877,7 +888,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     addAndSaveMessage,
     createTaskId,
     upsertTask,
-    failTask,
+    taskList,
     getLastAiMessageRef,
     persistTaskPanelStateForSession,
     handleAutoAction,

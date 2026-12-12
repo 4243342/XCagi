@@ -1,3 +1,4 @@
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { defineComponent } from 'vue'
@@ -102,7 +103,7 @@ describe('maintenance polling', () => {
     const state = setup()
     expect(state.connection).toBe('loading')
     await state.refresh()
-    await vi.advanceTimersByTimeAsync(90000)
+    await vi.advanceTimersByTimeAsync(19_999)
     expect(statusMock).toHaveBeenCalledTimes(1)
     const signal = statusMock.mock.calls[0][1]
     wrappers[0].unmount()
@@ -129,8 +130,52 @@ describe('maintenance polling', () => {
   it('ages snapshots independently of network reads', async () => {
     const state = setup()
     await flushPromises()
-    statusMock.mockReturnValue(new Promise(() => {}))
-    await vi.advanceTimersByTimeAsync(135000)
+    // Advance the wall clock without firing a poll that would also time out.
+    vi.setSystemTime(Date.now() + 120_000)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(statusMock).toHaveBeenCalledTimes(1)
     expect(state.connection).toBe('stale')
   })
+})
+
+it('releases a hung status read and permits a manual read before the next poll', async () => {
+  let finish!: (result: unknown) => void
+  statusMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const state = setup()
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(state.connection).toBe('error')
+  expect(statusMock.mock.calls[0][1].aborted).toBe(true)
+  expect(await state.refresh()).toBe(true)
+  const current = state.raw
+  finish({ ...valid(), marker: 'old' })
+  await flushPromises()
+  expect(state.raw).toBe(current)
+})
+
+it('retires a pending read and removes prior evidence immediately when accounts change', async () => {
+  const state = setup()
+  await flushPromises()
+  let finish!: (result: unknown) => void
+  statusMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ ...valid(), marker: 'new' })
+  const pending = state.refresh()
+  productReadAccountEpoch.value++
+  expect(state.raw).toBeNull()
+  finish({ ...valid(), marker: 'old' })
+  await pending
+  await flushPromises()
+  expect(state.raw).toMatchObject({ marker: 'new' })
+})
+
+it('continues polling after a timeout and retains earlier evidence until recovery', async () => {
+  const state = setup()
+  await flushPromises()
+  const previous = state.raw
+  statusMock.mockReturnValueOnce(new Promise(() => {})).mockImplementation(async () => valid())
+  await vi.advanceTimersByTimeAsync(50_000)
+  expect(state.connection).toBe('error')
+  expect(state.raw).toBe(previous)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(state.connection).toBe('connected')
+  expect(statusMock).toHaveBeenCalledTimes(3)
 })

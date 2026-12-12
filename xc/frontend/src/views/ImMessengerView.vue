@@ -111,12 +111,13 @@
 </template>
 
 <script setup lang="ts">
+import { readWithDeadline } from '@/utils/readDeadline'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import {
   createDirectConversation,
   fetchCsInbox,
   fetchImConversations,
-  fetchImMessages,
   type ImContact,
   type ImConversationSummary,
   type ImMessage,
@@ -326,7 +327,7 @@ const {
   restoreOverlappingAssistantFloat,
 })
 
-const { selectConversation, onSend } = useImConversationActions({
+const { selectConversation, onSend, loadHistoryPage } = useImConversationActions({
   enterpriseCsError: enterpriseCsSendError,
   enterpriseCsUnconfirmed,
   localUserId,
@@ -451,40 +452,59 @@ async function resolveLocalUserId(): Promise<number | null> {
   }
 }
 
+let listRequest: AbortController | undefined
+
 async function loadConversations(): Promise<void> {
-  if (!localUserId.value) return
-  busy.value = true
-  try {
-    const regular = await fetchImConversations({
-      firstPageOnly: true,
-      onMore: (more) => {
-        const seen = new Set(conversations.value.map((item) => item.id))
-        const extra = more.filter((item) => !seen.has(item.id))
-        if (extra.length) conversations.value = [...conversations.value, ...extra]
-      },
-    })
-    if (isAdminCustomerServiceConsole.value) {
-      // 运营者:把「企业客户→专属客服」收件箱会话并进侧栏(置顶),按 id 去重。
-      let inbox: ImConversationSummary[] = []
-      try {
-        inbox = await fetchCsInbox()
-      } catch (e) {
-        console.warn('加载客服收件箱失败', e)
-      }
-      const seen = new Set(regular.map((c) => c.id))
-      conversations.value = [...inbox.filter((c) => !seen.has(c.id)), ...regular]
-    } else {
-      conversations.value = regular
+  const user = localUserId.value
+  if (!user || !imViewActive) return
+  const epoch = productReadAccountEpoch.value
+  listRequest?.abort()
+  const request = new AbortController()
+  listRequest = request
+  const current = () => imViewActive && request === listRequest &&
+    user === localUserId.value && epoch === productReadAccountEpoch.value
+  // Background updates must never acquire or release the message sender's busy flag.
+  let published = false
+  const buffered: ImConversationSummary[] = []
+  function appendPage(more: ImConversationSummary[]) {
+    if (!current() || (!published && request.signal.aborted)) return
+    if (!published) {
+      buffered.push(...more)
+      return
     }
+    const seen = new Set(conversations.value.map(item => item.id))
+    const extra = more.filter(item => !seen.has(item.id))
+    if (extra.length) conversations.value = [...conversations.value, ...extra]
+  }
+  try {
+    const regular = await readWithDeadline(
+      () => fetchImConversations({ firstPageOnly: true, onMore: appendPage }),
+      30_000, '加载会话超时，请刷新重试', request,
+    )
+    if (!current()) return
+    let inbox: ImConversationSummary[] = []
+    if (isAdminCustomerServiceConsole.value) {
+      try {
+        inbox = await readWithDeadline(() => fetchCsInbox(), 15_000, '加载客服收件箱超时', request)
+      } catch (error) {
+        if (!current()) return
+        console.warn('加载客服收件箱失败', error)
+      }
+    }
+    if (!current()) return
+    const seen = new Set(regular.map(c => c.id))
+    conversations.value = [...inbox.filter(c => !seen.has(c.id)), ...regular]
+    published = true
+    if (buffered.length) appendPage(buffered)
     imApiReachable.value = true
     if (window.xcagiDesktop?.setBadge) {
       const total = conversations.value.reduce((sum, c) => sum + (c.unread_count || 0), 0)
-      await window.xcagiDesktop.setBadge(total)
+      void Promise.resolve(window.xcagiDesktop.setBadge(total)).catch(error => {
+        if (current()) console.warn('更新未读角标失败', error)
+      })
     }
   } catch (error) {
-    showAppToast(error instanceof Error ? error.message : '加载会话失败', 'error')
-  } finally {
-    busy.value = false
+    if (current()) showAppToast(error instanceof Error ? error.message : '加载会话失败', 'error')
   }
 }
 
@@ -497,27 +517,16 @@ const { activeCsConversation, csAutomationBusy, onChangeCsMode } = useCustomerSe
 
 async function loadOlderMessages(): Promise<void> {
   const id = activeConversationId.value
-  if (!id || !localUserId.value || !messages.value.length || isCustomerEnterpriseCs(id)) return
   const scrollContainer = scrollEl.value
-  busy.value = true
-  try {
-    const beforeId = messages.value[0]?.id
-    const older = await fetchImMessages(id, { limit: 50, beforeId })
-    hasMoreHistory.value = older.length >= 50
-    if (older.length) {
-      const previousScrollHeight = scrollContainer?.scrollHeight ?? 0
-      const previousScrollTop = scrollContainer?.scrollTop ?? 0
-      messages.value = [...older, ...messages.value]
-      await nextTick()
-      if (activeConversationId.value === id && scrollEl.value === scrollContainer && scrollContainer) {
-        scrollContainer.scrollTop = previousScrollTop + scrollContainer.scrollHeight - previousScrollHeight
-      }
+  await loadHistoryPage(async older => {
+    const previousScrollHeight = scrollContainer?.scrollHeight ?? 0
+    const previousScrollTop = scrollContainer?.scrollTop ?? 0
+    messages.value = [...older, ...messages.value]
+    await nextTick()
+    if (activeConversationId.value === id && scrollEl.value === scrollContainer && scrollContainer) {
+      scrollContainer.scrollTop = previousScrollTop + scrollContainer.scrollHeight - previousScrollHeight
     }
-  } catch (error) {
-    showAppToast(error instanceof Error ? error.message : '加载历史失败', 'error')
-  } finally {
-    busy.value = false
-  }
+  })
 }
 
 function scrollToBottom(): void {
@@ -572,6 +581,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   imViewActive = false
+  listRequest?.abort()
   restoreOverlappingAssistantFloat()
   stopCodexPolling()
   stopCodexTypewriter(true)

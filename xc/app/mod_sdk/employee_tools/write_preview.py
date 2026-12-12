@@ -88,7 +88,7 @@ def _scope_limits(root: Path) -> dict[str, int]:
             raise ValueError
         if any(type(value) is not int or value < 0 for value in limits.values()):
             raise ValueError
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise SnapshotBudgetBlocked("invalid_host_snapshot_budget") from exc
     return limits
 
@@ -182,7 +182,7 @@ def _snapshot_usage(root: Path, limits: dict[str, int], *, now: datetime) -> dic
                 and (now - created).total_seconds() > limits["max_age_seconds"]
             ):
                 overdue += 1
-    except (OSError, KeyError, ValueError, TypeError, OverflowError) as exc:
+    except (OSError, KeyError, ValueError, TypeError, OverflowError, RecursionError) as exc:
         raise SnapshotBudgetBlocked("unverifiable_snapshot_scope") from exc
     return {
         "snapshot_count": count,
@@ -399,7 +399,7 @@ def _snapshot_pair(
             return None
         data = json.loads(meta_path.read_bytes())
         created = _snapshot_created_at(data, snapshot_id)
-    except (OSError, TypeError, ValueError, KeyError):
+    except (OSError, TypeError, ValueError, KeyError, RecursionError):
         return None
     try:
         backup = _verified_backup(root / f"{snapshot_id}.bak", data)
