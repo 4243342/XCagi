@@ -660,7 +660,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     # Leave time for activation and exact identity probes after a slow upload.
-    timeout-minutes: 240
+    timeout-minutes: 300
     defaults:
       run:
         working-directory: xc
@@ -697,6 +697,8 @@ jobs:
           [[ "$id" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          build_epoch=$(jq -er '.updated_at | fromdateiso8601' <<< "$run")
+          echo "build_epoch=$build_epoch" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
@@ -710,7 +712,7 @@ jobs:
           FHD_RELEASE_CHANNEL: stable
           FHD_RELEASE_GIT_SHA: ${{ github.event.workflow_run.head_sha }}
           FHD_SKIP_ADMIN_BUILD: '1'
-          FHD_RELEASE_BUILD_COMPLETED_AT: ${{ github.event.workflow_run.updated_at }}
+          FHD_RELEASE_BUILD_EPOCH: ${{ steps.source.outputs.build_epoch }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
@@ -722,7 +724,7 @@ jobs:
           mkdir -p "$root"
           unzip -q "$RUNNER_TEMP/fhd-admin.zip" -d "$root"
           python3 scripts/deploy/lib/verify_admin_console.py --root "$root" --expected-git-sha "$RELEASE_SHA"
-          : "${FHD_RELEASE_BUILD_COMPLETED_AT:?missing original build timestamp}"
+          : "${FHD_RELEASE_BUILD_EPOCH:?missing original build epoch}"
           bash scripts/deploy/fhd-pack-release.sh
       - name: Hand off to existing stable updater
         env:

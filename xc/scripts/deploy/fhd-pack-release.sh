@@ -235,23 +235,14 @@ cp "$FHD_ROOT/scripts/ci/_approval_ledger_client.py" \
   "$STAGING/scripts/ci/"
 
 release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null
-# A retry of the same official workflow must rebuild the same bytes for rsync
-# to find its run- and digest-bound partial. Use the triggering build's UTC
-# completion time, never a retry timestamp. Local packages retain the old clock.
-TAR_BUILD_ARGS=()
-if [[ -n "${FHD_RELEASE_BUILD_COMPLETED_AT:-}" ]]; then
-  BUILT_AT="$FHD_RELEASE_BUILD_COMPLETED_AT"
-  BUILD_EPOCH="$(python3 - "$BUILT_AT" <<'PY_EPOCH'
-import datetime, sys
-fmt = "%Y-%m-%dT%H:%M:%SZ"
-value = datetime.datetime.strptime(sys.argv[1], fmt).replace(tzinfo=datetime.timezone.utc)
-if value.strftime(fmt) != sys.argv[1]:
-    raise SystemExit("invalid original build timestamp")
-print(int(value.timestamp()))
-PY_EPOCH
-)"
-  # The official runner uses GNU tar. Keep the actual file permission bits.
-  TAR_BUILD_ARGS=(--format=gnu --sort=name --mtime="@$BUILD_EPOCH" --owner=0 --group=0 --numeric-owner)
+# A retry of the same approved build must regenerate the same content-addressed
+# upload path. Use the verified original build completion epoch, never retry time.
+if [[ ${FHD_RELEASE_BUILD_EPOCH+x} == x ]]; then
+  [[ "$FHD_RELEASE_BUILD_EPOCH" =~ ^[1-9][0-9]{0,9}$ ]] || {
+    echo "[err] invalid release build epoch" >&2
+    exit 64
+  }
+  BUILT_AT="$(date -u -d "@$FHD_RELEASE_BUILD_EPOCH" +"%Y-%m-%dT%H:%M:%SZ")"
 else
   BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 fi
@@ -286,7 +277,12 @@ TAR_XATTR_ARGS=()
 if tar --no-xattrs -cf /dev/null --files-from /dev/null >/dev/null 2>&1; then
   TAR_XATTR_ARGS+=(--no-xattrs)
 fi
-COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" "${TAR_BUILD_ARGS[@]}" -C "$STAGING" -czf "$TARBALL" .
+if [[ ${FHD_RELEASE_BUILD_EPOCH+x} == x ]]; then
+  COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" --format=gnu --sort=name --mtime="@$FHD_RELEASE_BUILD_EPOCH" \
+    --numeric-owner --owner=0 --group=0 -C "$STAGING" -cf - . | gzip -n > "$TARBALL"
+else
+  COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" -C "$STAGING" -czf "$TARBALL" .
+fi
 python3 "$ARCHIVE_VERIFY" --archive "$TARBALL"
 SHA256="$(python3 - <<'PY' "$TARBALL"
 import hashlib, sys

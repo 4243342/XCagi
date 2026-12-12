@@ -13,10 +13,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY = ROOT / "scripts/deploy"
 BUILD_TIME = "2026-12-12T10:40:38Z"
+BUILD_EPOCH = "1797072038"
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="requires bash")
 
 
-def _package(tmp_path, when, *, day=0, payload=b"same original"):
+def _package(tmp_path, epoch, *, day=0, payload=b"same original"):
     # Run the actual identity, manifest and tar steps on small local input.
     body = (DEPLOY / "fhd-pack-release.sh").read_text()
     script = body[body.index('release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null') :]
@@ -45,8 +46,8 @@ def _package(tmp_path, when, *, day=0, payload=b"same original"):
         "ADMIN_CONSOLE_SHA256": "b" * 64,
         "ARCHIVE_VERIFY_SHA256": "c" * 64,
     }
-    if when is not None:
-        env["FHD_RELEASE_BUILD_COMPLETED_AT"] = when
+    if epoch is not None:
+        env["FHD_RELEASE_BUILD_EPOCH"] = epoch
     harness = """
 set -euo pipefail
 release_checkout_sha() { :; }
@@ -66,11 +67,10 @@ def test_release_controller_binds_the_completed_build_time_to_server_packaging()
         for step in job["steps"]
         if "bash scripts/deploy/fhd-pack-release.sh" in step.get("run", "")
     )
-    assert (
-        pack["env"]["FHD_RELEASE_BUILD_COMPLETED_AT"]
-        == "${{ github.event.workflow_run.updated_at }}"
-    )
-    assert "FHD_RELEASE_BUILD_COMPLETED_AT:?" in pack["run"]
+    source = next(step for step in job["steps"] if step.get("id") == "source")
+    assert ".updated_at | fromdateiso8601" in source["run"]
+    assert pack["env"]["FHD_RELEASE_BUILD_EPOCH"] == "${{ steps.source.outputs.build_epoch }}"
+    assert "FHD_RELEASE_BUILD_EPOCH:?" in pack["run"]
     assert job["timeout-minutes"] > 180
 
 
@@ -82,7 +82,7 @@ def test_same_build_reproduces_pack_and_manifest_without_eliding_changed_content
     outputs = []
     for n, content in enumerate((b"original", b"original", b"modified")):
         folder = tmp_path / str(n)
-        result = _package(folder, BUILD_TIME, day=n, payload=content)
+        result = _package(folder, BUILD_EPOCH, day=n, payload=content)
         assert result.returncode == 0, result.stderr
         manifest = json.loads((folder / "fhd-manifest.json").read_text())
         assert manifest["built_at"] == BUILD_TIME
@@ -98,7 +98,7 @@ def test_same_build_reproduces_pack_and_manifest_without_eliding_changed_content
 
 
 @pytest.mark.parametrize(
-    "invalid", ["not-an-instant", "2026-02-30T00:00:00Z", "2026-12-12T10:40:38Z\n"]
+    "invalid", ["not-an-epoch", "", "-1", "1797072038\n"]
 )
 def test_invalid_build_time_stops_before_creating_an_archive(tmp_path, invalid):
     assert _package(tmp_path, invalid).returncode != 0
