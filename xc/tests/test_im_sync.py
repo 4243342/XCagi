@@ -257,3 +257,44 @@ def test_named_node_receipts_reconcile_persisted_history_and_refuse_other_origin
     db.enqueue_inbox([original])
     assert apply_inbox()["conflicts"] == 1
     assert mobile_im_events(db, 1, None, since=0)[0] == []
+
+
+@pytest.mark.parametrize(
+    ("stored", "incoming", "expected"),
+    [
+        (['{"v":0,"v":1}'], '{"v":1}', False),
+        (['{"v":1}'], '{"v":0,"v":1}', False),
+        (['{"v":NaN}'], '{"v":NaN}', False),
+        (["[]"], "[]", False),
+        (['{"v":1e999}'], '{"v":1e999}', False),
+        (['{"v":"\\ud800"}'], '{"v":"\\ud800"}', False),
+        (["{", '{"v":1}'], '{"v":1}', True),
+        (['{"v":1,"x":2}'], '{"x":2,"v":1}', True),
+        (['{"v":true}'], '{"v":1}', False),
+        (['{"v":1}'], '{"v":2}', False),
+    ],
+)
+def test_local_receipt_requires_unambiguous_objects(monkeypatch, stored, incoming, expected):
+    from app.db.xcmax_sync import SyncDb, _get_conn
+
+    monkeypatch.setenv("XCMAX_NODE_ID", "named-host")
+    db = SyncDb()
+    for raw in stored:
+        change_id = db.append_change(
+            "im_message", "7", "insert", {}, origin_node="named-host", enqueue_outbox=False
+        )
+        with _get_conn() as conn:
+            conn.execute("UPDATE sync_changes SET payload_json=? WHERE id=?", (raw, change_id))
+            conn.commit()
+
+    row = {
+        "entity_type": "im_message",
+        "entity_id": "7",
+        "operation": "insert",
+        "payload_json": incoming,
+    }
+    assert db.matches_local_change(row) is expected
+    with _get_conn() as conn:
+        assert [
+            result[0] for result in conn.execute("SELECT payload_json FROM sync_changes ORDER BY id")
+        ] == stored
