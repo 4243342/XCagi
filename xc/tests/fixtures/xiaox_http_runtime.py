@@ -7,6 +7,7 @@ import base64
 import hashlib
 import io
 import json
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image, ImageColor
+from sqlalchemy.exc import OperationalError
 
 from app.application.agent_orchestrator import AgentOrchestrator, set_agent_run_repository_for_tests
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -255,6 +257,32 @@ def _close_fixture_runtime(state=None) -> None:
     close_all_sessions()
 
 
+def renew_http_claim(queue, execution, owner: str, stop: threading.Event) -> None:
+    """Retry the original lease after a busy poll, never acquire a new claim."""
+    delay = 4.0
+    while not stop.wait(delay):
+        try:
+            renewed = queue.heartbeat(
+                execution.run_id,
+                owner,
+                execution_count=execution.execution_count,
+                lease_seconds=120,
+            )
+        except OperationalError as exc:
+            # A concurrent writer can outlast the poll budget on SQLite, or
+            # hold the PostgreSQL row at NOWAIT. Other errors must fail the test.
+            code = getattr(exc.orig, "sqlite_errorcode", None) or 0
+            busy = (code & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            state = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            if exc.connection_invalidated or not (busy or state == "55P03"):
+                raise
+            delay = 1.0
+            continue
+        if not renewed:
+            return
+        delay = 4.0
+
+
 @pytest.fixture
 def runtime_entry(trusted_actor, tmp_path, monkeypatch):
     actor = trusted_actor(role="admin")
@@ -348,19 +376,12 @@ def runtime_entry(trusted_actor, tmp_path, monkeypatch):
         # original 120s lease expire before the first CAS write.
         stop = threading.Event()
 
-        def renew():
-            # A single failed heartbeat must not stop renewal: this drain can
-            # run past the 120s lease, and a transient miss would then leave
-            # the claim to expire mid-admission (WorkerLeaseLost -> failed).
-            while not stop.wait(4.0):
-                queue.heartbeat(
-                    execution.run_id,
-                    owner,
-                    execution_count=execution.execution_count,
-                    lease_seconds=120,
-                )
-
-        renewer = threading.Thread(target=renew, name="http-fixture-lease", daemon=True)
+        renewer = threading.Thread(
+            target=renew_http_claim,
+            args=(queue, execution, owner, stop),
+            name="http-fixture-lease",
+            daemon=True,
+        )
         executor = AgentTaskDispatcher(execution_repository=queue, run_repository=repository)
         renewer.start()
         try:
@@ -603,7 +624,9 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
         )
         reply["output"][0]["id"] = "msg_dynamic_fixture"
         if body.get("stream") is True:
-            event = "response.completed" if reply["status"] == "completed" else "response.incomplete"
+            event = (
+                "response.completed" if reply["status"] == "completed" else "response.incomplete"
+            )
             return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},

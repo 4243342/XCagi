@@ -180,7 +180,14 @@ def lock_execution_claim(db, *, run_id, owner_id, execution_count, execution=Non
             task_id=execution.task_id, user_id=execution.user_id, tenant_id=execution.tenant_id
         )
     owned = claim.update({AgentTaskExecutionRecord.lease_owner: owner_id}, synchronize_session=False)
-    if owned != 1:
+    # The UPDATE can wait past the deadline bound in its predicate. Read the
+    # locked row's actual deadline (including a renewal) before checking time again.
+    deadline = (
+        claim.with_entities(AgentTaskExecutionRecord.lease_expires_at).scalar()
+        if owned == 1
+        else None
+    )
+    if not deadline or deadline <= utc_now_iso():
         raise WorkerLeaseLost("worker lease expired or replaced before business write")
 
 
