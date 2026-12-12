@@ -52,3 +52,9 @@ def test_golden_route_snapshot_essential(essential_app: FastAPI):
             "added": sorted(set(paths) - set(expected)),
             "missing": sorted(set(expected) - set(paths)),
         }
+
+
+def test_file_review_duty_read_and_update_are_both_registered(essential_app: FastAPI):
+    path = "/api/local-files/grants/{grant_id}/review-duty"
+    operations = essential_app.openapi()["paths"][path]
+    assert {"get", "put"} <= operations.keys()
