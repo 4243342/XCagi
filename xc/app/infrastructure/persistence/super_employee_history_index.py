@@ -151,6 +151,7 @@ class HistoryIndex:
                 ("direct_support", "owner,request,direct,n"),
                 ("result_support", "owner,request,result,n"),
                 ("task_support", "owner,task,result,n"),
+                ("task_dispatch", "owner,task,dispatcher,n"),
                 ("tasks", "owner,task,result,subtask"),
                 ("pending", "owner,pending,n"),
                 ("dispatch", "owner,needs_dispatch,n"),
@@ -356,7 +357,33 @@ class HistoryIndex:
             self.add(db, target.tell(), len(data), row)
             target.write(data)
 
-    def read(self, uid, size, synchronize):
+    def _task_messages(self, db, uid, stream, task_ids):
+        # A page boundary can separate an unresolved dispatch from its result.
+        # Read both sides from the same snapshot after a single recovery round.
+        offsets = []
+        owner = self.tag(uid)
+        for task_id in task_ids:
+            params = (owner, self.tag(task_id))
+            dispatch = db.execute(
+                "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=1 "
+                "ORDER BY n DESC LIMIT 1", params,
+            ).fetchone()
+            result = db.execute(
+                "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND result=1 "
+                "ORDER BY n DESC LIMIT 1", params,
+            ).fetchone()
+            if not result:
+                result = db.execute(
+                    "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=0 "
+                    "ORDER BY n DESC LIMIT 1", params,
+                ).fetchone()
+            offsets.extend(entry for entry in (dispatch, result) if entry)
+        rows = RecoveryRows(self, db, sorted(offsets), uid, stream)
+        if any(row.get("task_id") not in task_ids for row in rows):
+            raise ValueError("history offset does not address its task")
+        return list(rows)
+
+    def read(self, uid, size, synchronize, task_ids=None):
         version = self.repository._history_version()
         recovery_started = False
         try:
@@ -368,6 +395,8 @@ class HistoryIndex:
                         synchronize(work)
                 self.store_recovery(db, work)
                 with self.repository.messages_path.open("rb") as stream:
+                    if task_ids is not None:
+                        return self._task_messages(db, uid, stream, task_ids)
                     entries = db.execute(
                         "SELECT n,pos,width FROM rows WHERE owner=? ORDER BY n DESC LIMIT ?",
                         (self.tag(uid), size),

@@ -39,7 +39,7 @@ from app.infrastructure.persistence.super_employee_history_index import (
     RecoveryRows,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.path_io.json_records import encode_json_line as _safe_json_line
+from app.utils.path_io.json_records import encode_json_line
 from app.utils.path_io.path_utils import get_app_data_dir
 
 from .super_employee.cli import (
@@ -93,6 +93,7 @@ from .super_employee.protocols import (
     WorktreePorts,
 )
 
+_safe_json_line = encode_json_line
 logger = logging.getLogger(__name__)
 
 
@@ -279,8 +280,15 @@ class SuperEmployeeService:
         self._scope.relay_cli_trusted = value
 
     def list_messages(self, *, user_id: int, limit: int = 80) -> list[dict[str, Any]]:
-        uid = int(user_id)
-        size = max(1, min(int(limit), 200))
+        return self._read_history(int(user_id), max(1, min(int(limit), 200)), None)
+
+    def group_task_messages(self, *, user_id: int, task_ids: set[str]) -> list[dict[str, Any]]:
+        """Internal progress projection, independent of the visible chat page."""
+        return self._read_history(int(user_id), 0, task_ids) if task_ids else []
+
+    def _read_history(
+        self, uid: int, size: int, task_ids: set[str] | None
+    ) -> list[dict[str, Any]]:
         with self._messages.history_lock:
             if not self._messages_path.is_file():
                 return []
@@ -291,15 +299,39 @@ class SuperEmployeeService:
                 return changed
 
             try:
-                page = self._messages.history_index.read(uid, size, synchronize)
+                page = self._messages.history_index.read(uid, size, synchronize, task_ids)
             except HistoryIndexUnavailable:
                 # Read-only media still exposes the original source. Only fallback
                 # before synchronization starts, never repeat a receipt recovery.
                 rows = self._read_all_message_rows()
                 if synchronize(rows):
                     self._write_all_message_rows(rows)
-                page = [row for row in rows if int(row.get("user_id") or 0) == uid][-size:]
-            return [self._public_message(row) for row in page]
+                owned = [row for row in rows if int(row.get("user_id") or 0) == uid]
+                if task_ids is None:
+                    page = owned[-size:]
+                else:
+                    # Match the index even when a newer chat note follows a result.
+                    dispatches = {}
+                    results = {}
+                    others = {}
+                    for row in owned:
+                        task = str(row.get("task_id") or "")
+                        if task not in task_ids:
+                            continue
+                        if row.get("kind") == DISPATCHER_MESSAGE_KIND:
+                            dispatches[task] = row
+                        elif row.get("kind") == self._p.result_kind:
+                            results[task] = row
+                        else:
+                            others[task] = row
+                    page = [*dispatches.values(), *(others | results).values()]
+            if task_ids is None:
+                return [self._public_message(row) for row in page]
+            return [
+                self._public_message(row)
+                | {"reconciliation_required": bool(row.get("reconciliation_required"))}
+                for row in page
+            ]
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str

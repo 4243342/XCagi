@@ -162,6 +162,12 @@ class ProgressSync:
         if not pending_reports:
             return
         progress_rows = [row for row in rows if str(row.get("kind") or "") == "work_progress"]
+        tasks_by_employee: dict[str, set[str]] = {}
+        for row in pending_reports:
+            employee_id = str(row.get("sender_id") or "").strip()
+            tasks_by_employee.setdefault(employee_id, set()).add(
+                ChatFormatting.report_relay_task_id(row)
+            )
         messages_by_employee: dict[str, list[dict[str, Any]]] = {}
         for report in pending_reports:
             employee_id = str(report.get("sender_id") or "").strip()
@@ -170,9 +176,13 @@ class ProgressSync:
                 continue
             if employee_id not in messages_by_employee:
                 try:
-                    messages_by_employee[employee_id] = self.providers.super_employee(
-                        employee_id
-                    ).list_messages(user_id=int(user_id), limit=200)
+                    source = self.providers.super_employee(employee_id)
+                    read_tasks = getattr(source, "group_task_messages", None)
+                    messages_by_employee[employee_id] = (
+                        read_tasks(user_id=int(user_id), task_ids=tasks_by_employee[employee_id])
+                        if callable(read_tasks)
+                        else source.list_messages(user_id=int(user_id), limit=200)
+                    )
                 except RECOVERABLE_ERRORS:
                     messages_by_employee[employee_id] = []
             employee_messages = messages_by_employee[employee_id]
@@ -189,6 +199,10 @@ class ProgressSync:
                 or str(status_msg.get("status") or "").strip().lower()
                 in {"dispatching", "dispatch_unknown", "dispatch_pending"}
             ):
+                continue
+            request = (status_msg or {}).get("dispatch_request_id")
+            result_request = (result_msg or {}).get("dispatch_request_id")
+            if request and result_request and request != result_request:
                 continue
             result_status = ProgressSync.super_employee_task_status(result_msg)
             status = ProgressSync.super_employee_task_status(status_msg) or result_status
