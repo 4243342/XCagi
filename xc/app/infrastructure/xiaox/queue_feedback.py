@@ -6,6 +6,7 @@ import copy
 import re
 from typing import Any
 
+from app.application.agent_orchestrator.run_events import RunEvent
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.db.models.agent import AgentTaskExecutionRecord
@@ -140,6 +141,56 @@ def _verified_feedback_file(
     raise invalid
 
 
+def _matches_source(requests: dict[str, Any], source_key: str, run: AgentRun) -> bool:
+    source = requests.get(source_key)
+    if not isinstance(source, dict) or "feedback_event_id" in source:
+        return False
+    turn = source.get("turn_id")
+    return (
+        isinstance(turn, str)
+        and bool(turn.strip())
+        and canonical_digest({"turn_id": turn, "owner": run.user_id}) == source_key
+    )
+
+
+def _matches_observation(run: AgentRun, answer: RunEvent) -> bool:
+    from app.application.agent_orchestrator.task_models import (
+        mod_id_of_run,
+        task_id_of_run,
+        tenant_id_of_run,
+    )
+    from app.domain.task_lifecycle.observation import PROTOCOL
+
+    observations = [
+        event
+        for event in run.events
+        if event.event_type == "observation.recorded"
+        and isinstance(event.data, dict)
+        and event.data.get("source_id") == answer.event_id
+    ]
+    if len(observations) != 1 or observations[0].run_id != run.run_id:
+        return False
+    data = observations[0].data
+    # Expiry affects how a fact may be used, not whether it was received.
+    return (
+        data.get("protocol") == PROTOCOL
+        and data.get("source") == "user"
+        and data.get("run_id") == run.run_id
+        and data.get("owner_id") == run.user_id
+        and data.get("task_id") == task_id_of_run(run)
+        and data.get("tenant_id") == tenant_id_of_run(run)
+        and data.get("mod_id") == mod_id_of_run(run)
+        and data.get("evidence_refs")
+        == [
+            {
+                "kind": "run_event",
+                "event_id": answer.event_id,
+                "content_sha256": canonical_digest(answer.data),
+            }
+        ]
+    )
+
+
 def _checked_feedback_receipt(
     run: AgentRun, requests: dict[str, Any], key: str, request_id: str
 ) -> dict[str, Any]:
@@ -168,7 +219,9 @@ def _checked_feedback_receipt(
         or receipt.get("turn_id") != request_id
         or receipt.get("state") != "returned"
         or not isinstance(receipt.get("feedback_source_key"), str)
-        or not receipt["feedback_source_key"].strip()
+        or not _matches_source(requests, receipt["feedback_source_key"], run)
+        or event.data.get("question") is not None
+        or not _matches_observation(run, event)
     ):
         raise invalid
     answer = event.data.get("answer")
@@ -268,6 +321,8 @@ def accept_queue_feedback(
             ):
                 raise XiaoxBindingError("feedback_content_conflict", "原补充内容或文件版本不一致")
             raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
+        if isinstance(source_key, str) and not _matches_source(requests, source_key, current):
+            raise XiaoxBindingError("reconciliation_required", "原轮次记录与请求编号不一致")
         store._validate_control(current)
         if requires_retry_reconciliation(current):
             raise XiaoxBindingError("reconciliation_required", "原任务结果尚需核对")

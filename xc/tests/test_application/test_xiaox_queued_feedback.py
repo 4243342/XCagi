@@ -262,7 +262,21 @@ def test_full_feedback_ledger_rejects_new_text_but_replays_the_original_receipt(
 
 @pytest.mark.parametrize(
     "damage",
-    ["missing", "unrelated", "wrong-turn", "lost-request", "malformed", "digest", "ledger"],
+    [
+        "missing",
+        "unrelated",
+        "wrong-turn",
+        "lost-request",
+        "malformed",
+        "digest",
+        "ledger",
+        "missing-source",
+        "other-source-turn",
+        "observation-owner",
+        "observation-answer",
+        "observation-unlinked",
+        "question-changed",
+    ],
 )
 def test_lost_feedback_receipt_never_acknowledges_or_repeats_inconsistent_input(
     runtime_entry, damage
@@ -281,7 +295,27 @@ def test_lost_feedback_receipt_never_acknowledges_or_repeats_inconsistent_input(
     saved = state.repository.get(run_id)
     requests = saved.metadata["runtime_requests"]
     key = next(k for k, row in requests.items() if row.get("feedback_event_id") == event_id)
-    if damage == "missing":
+    source_key = requests[key]["feedback_source_key"]
+    observation = next(
+        event
+        for event in saved.events
+        if event.event_type == "observation.recorded" and event.data["source_id"] == event_id
+    )
+    if damage == "missing-source":
+        del requests[source_key]
+    elif damage == "other-source-turn":
+        requests[source_key]["turn_id"] = "unrelated"
+    elif damage == "observation-owner":
+        observation.data["owner_id"] = "another-owner"
+    elif damage == "observation-answer":
+        observation.data["evidence_refs"][0]["content_sha256"] = "0" * 64
+    elif damage == "observation-unlinked":
+        observation.data["source_id"] = "another-event"
+    elif damage == "question-changed":
+        next(event for event in saved.events if event.event_id == event_id).data["question"] = (
+            "确认？"
+        )
+    elif damage == "missing":
         requests[key]["feedback_event_id"] = "missing-event"
     elif damage == "unrelated":
         requests[key]["feedback_event_id"] = saved.events[0].event_id
@@ -295,13 +329,63 @@ def test_lost_feedback_receipt_never_acknowledges_or_repeats_inconsistent_input(
         requests[key] = ["bad-record"]
     else:
         del requests[key]
-    assert state.repository.save_if_unchanged(saved, state.repository.get(run_id))
+    if damage.startswith("observation-") or damage == "question-changed":
+        # Ordinary saves retain immutable ledger events. Corrupt only the matching
+        # event in this test's isolated SQL snapshot and verify the reload.
+        import json
+
+        from app.db.models.agent import AgentRunRecord
+
+        target = (
+            observation
+            if damage.startswith("observation-")
+            else next(event for event in saved.events if event.event_id == event_id)
+        )
+        with state.actor.factory.begin() as db:
+            record = db.get(AgentRunRecord, run_id)
+            payload = json.loads(record.payload_json)
+            [entry] = [e for e in payload["events"] if e["event_id"] == target.event_id]
+            assert entry["data"] != target.data
+            entry["data"] = target.data
+            record.payload_json = json.dumps(payload)
+        assert (
+            next(
+                e.data for e in state.repository.get(run_id).events if e.event_id == target.event_id
+            )
+            == target.data
+        )
+    else:
+        assert state.repository.save_if_unchanged(saved, state.repository.get(run_id))
     state.actor.factory.kw["bind"].dispose()
     before = state.repository.get(run_id).to_dict()
     result = state.client.post(endpoint, json=body)
     assert result.status_code == 409, result.status_code
     assert result.json()["error_code"] == "reconciliation_required"
     assert "feedback_receipt" not in result.json()
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.repository.latest_task_control(run_id) is None
+    assert state.queue.get(run_id).execution_count == 0
+
+
+def test_new_feedback_requires_a_consistent_original_turn(runtime_entry):
+    state = runtime_entry
+    run_id = create(state, request_id="original-turn")
+    saved = state.repository.get(run_id)
+    source = saved.metadata["_xiaox_queued_request"]["request_key"]
+    saved.metadata["runtime_requests"][source]["turn_id"] = "other-turn"
+    assert state.repository.save_if_unchanged(saved, state.repository.get(run_id))
+    before = state.repository.get(run_id).to_dict()
+    response = state.client.post(
+        f"/api/agent/runs/{run_id}/resume",
+        json={
+            "request_id": "new-feedback",
+            "message": "只显示合计",
+            "runtime_context": {"queued_feedback_for_turn": "original-turn"},
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "reconciliation_required"
+    assert "feedback_receipt" not in response.json()
     assert state.repository.get(run_id).to_dict() == before
     assert state.repository.latest_task_control(run_id) is None
     assert state.queue.get(run_id).execution_count == 0
