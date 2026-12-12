@@ -1,4 +1,4 @@
-import { superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
+import { pendingSuperEmployeeDispatch, superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
 import { apiFetch } from '@/utils/apiBase'
 import type {
   CodexSuperEmployeeApiOptions as ClaudeApiOptions,
@@ -87,6 +87,8 @@ export async function sendClaudeSuperEmployeeMessage(
       messages?: ClaudeSuperEmployeeMessage[]
     }
   }>(res)
+  const pending = res.status === 200 && pendingSuperEmployeeDispatch(data, context?.request_id)
+  if (pending) return { dispatch: pending, messages: [] }
   const payload = unwrapPayload(data, 'Claude 调用失败')
   return {
     dispatch: payload.dispatch,

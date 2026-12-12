@@ -1,3 +1,4 @@
+import { asRecord } from '@/utils/typeGuards'
 import { apiFetch } from '@/utils/apiBase'
 
 export type CodexSuperEmployeeMessage = {
@@ -17,6 +18,7 @@ export type CodexSuperEmployeeMessage = {
 export type CodexSuperEmployeeDispatch = {
   request_id: string
   status: string
+  agent_task_id?: string
   accepted?: boolean
   queued?: boolean
   device_scope?: string
@@ -72,6 +74,30 @@ export function superEmployeeWriteHeaders(context?: Record<string, unknown>): He
     : jsonHeaders
 }
 
+// The host reports success only on completion. Recognize a pending run only
+// when both receipt layers agree with the submitted request and each other.
+export function pendingSuperEmployeeDispatch(raw: unknown, expected: unknown): CodexSuperEmployeeDispatch | null {
+  const outer = asRecord(raw)
+  if (typeof expected !== 'string' || !expected.trim()) return null
+  const body = outer.success === true && outer.data ? asRecord(outer.data) : outer
+  const dispatch = asRecord(body.dispatch)
+  if (body.success !== false || body.requires_reconciliation === true || body.error_code
+    || typeof body.task_id !== 'string' || !body.task_id.trim() || body.task_id !== dispatch.agent_task_id
+    || typeof body.run_id !== 'string' || !body.run_id.trim() || body.run_id !== body.agent_run_id
+    || body.run_id !== dispatch.run_id || body.run_id !== dispatch.agent_run_id
+    || dispatch.request_id !== expected) return null
+  const state = body.execution_state
+  if (state === 'waiting_approval') {
+    if (body.agent_status !== 'waiting_user' || dispatch.status !== state
+      || body.pending_approval !== true || body.requires_approval !== true) return null
+  } else if (state === 'queued' || state === 'running') {
+    if (body.pending_approval || body.requires_approval || (body.agent_status !== state
+      && !(state === 'queued' && body.agent_status === 'blocked'))
+      || !['accepted', 'queued', 'running'].includes(String(dispatch.status))) return null
+  } else return null
+  return { request_id: expected, status: state, agent_task_id: body.task_id }
+}
+
 export async function fetchCodexSuperEmployeeMessages(options: CodexSuperEmployeeApiOptions = {}): Promise<CodexSuperEmployeeMessage[]> {
   const res = await apiFetch(codexEndpoint(options.scope), { headers: jsonHeaders })
   const data = await readJson<{
@@ -112,6 +138,8 @@ export async function sendCodexSuperEmployeeMessage(
       messages?: CodexSuperEmployeeMessage[]
     }
   }>(res)
+  const pending = res.status === 200 && pendingSuperEmployeeDispatch(data, context?.request_id)
+  if (pending) return { dispatch: pending, messages: [] }
   const payload = unwrapCodexPayload(data, 'Codex 调用失败')
   return {
     dispatch: payload.dispatch,

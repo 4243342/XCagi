@@ -50,7 +50,7 @@ describe('super employee dispatch and conversation transitions', () => {
     expect(p.hasMoreHistory.value).toBe(false)
     expect(s.codexMessageRoleLabel({ role: 'assistant' } as never)).toBe(label)
     expect(s.codexMessageRoleLabel({ role: 'user' } as never)).toBe('管理端')
-    send.mockResolvedValue({ messages: [], dispatch: { status: 'accepted' }, message: { dispatch_request_id: 'r1' } })
+    send.mockImplementation(async (_text, { request_id }) => ({ messages: [], dispatch: { request_id, status: 'accepted' }, message: { dispatch_request_id: request_id } }))
     s.codexDraft.value = '  hello  '
     await s.onCodexSend()
     expect(send).toHaveBeenCalledWith('hello', { source: 'admin_im', client_surface: 'admin_console', request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'] }, { scope: 'admin' })
@@ -462,4 +462,74 @@ it('shows ready duty receipts during a slow read and leaves pending keys recover
   expect(s.activeDutyEmployeeMessages.value.filter(x => x.status === '已回复')).toHaveLength(2)
   expect(localStorage.length).toBe(0)
   expect(m.post).toHaveBeenCalledTimes(2)
+})
+
+describe('original super employee receipt', () => {
+  it.each(['queued', 'waiting_approval', 'empty', 'conflict', 'disconnect'])('keeps the original conversation for %s', async mode => {
+    const { s } = setup()
+    const earlier = { id: 'before', role: 'user', body: 'earlier' }
+    m.codexFetch.mockResolvedValueOnce([earlier])
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+    s.codexDraft.value = 'work'
+    m.codexSend.mockImplementationOnce(async (_text, { request_id }) => {
+      if (mode === 'disconnect') throw new TypeError('Failed to fetch')
+      if (mode === 'empty') return { messages: [] }
+      if (mode === 'conflict') return { dispatch: { request_id: 'other', status: 'accepted' }, messages: [
+        { dispatch_request_id: 'other', id: 'wrong', role: 'assistant', body: 'wrong result' },
+      ] }
+      return { dispatch: { request_id, status: mode, agent_task_id: 'task-original' }, messages: [] }
+    })
+    await s.onCodexSend()
+    const key = m.codexSend.mock.calls[0][1].request_id
+    expect(s.codexMessages.value.map(row => row.body)).toEqual(['earlier', 'work'])
+    expect(s.codexStreamRequestId.value).toBe(key)
+    expect(s.codexBusy.value).toBe(false)
+    if (mode === 'waiting_approval') {
+      expect(s.codexStreamBody.value).toContain('等待审批')
+      expect(s.codexStreamBody.value).toContain('task-original')
+      expect(s.codexStreamActive.value).toBe(false)
+      expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('waiting_approval')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(m.codexFetch).toHaveBeenCalledOnce()
+    } else {
+      if (mode === 'queued') expect(s.codexStreamBody.value).toContain('排队')
+      else expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+      const done = { dispatch_request_id: key, id: 'original', role: 'assistant', kind: 'task_result', body: 'complete' }
+      m.codexFetch.mockResolvedValueOnce([done])
+      await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+      expect(s.codexMessages.value).toEqual([done])
+    }
+    expect(m.codexSend).toHaveBeenCalledOnce()
+  })
+})
+
+it('keeps drafts on the selected tool and releases retired account waits without ending a new send', async () => {
+  const { p, s } = setup()
+  p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  s.codexDraft.value = 'old'
+  p.activeSystemEntry.value = entries.CLAUDE_SUPER_EMPLOYEE_ENTRY
+  expect(s.codexDraft.value).toBe('')
+  s.codexDraft.value = 'private draft'
+  p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  expect(s.codexDraft.value).toBe('old')
+  const releases: (() => void)[] = []
+  m.codexSend.mockImplementation((_text, { request_id }) => new Promise(resolve => {
+    releases.push(() => resolve({ messages: [{ id: request_id, role: 'assistant', body: 'result', dispatch_request_id: request_id }] }))
+  }))
+  const old = s.onCodexSend()
+  p.localUserId.value = 42
+  expect(s.codexBusy.value).toBe(false)
+  p.activeSystemEntry.value = entries.CLAUDE_SUPER_EMPLOYEE_ENTRY
+  expect(s.codexDraft.value).toBe('')
+  p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  s.codexDraft.value = 'new'
+  const fresh = s.onCodexSend()
+  releases[0]()
+  await old
+  expect(s.codexBusy.value).toBe(true)
+  expect(s.codexMessages.value.map(row => row.body)).toEqual(['new'])
+  releases[1]()
+  await fresh
+  expect(s.codexBusy.value).toBe(false)
+  expect(s.codexMessages.value.map(row => row.body)).toEqual(['result'])
 })

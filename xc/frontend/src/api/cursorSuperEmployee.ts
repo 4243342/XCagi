@@ -1,4 +1,4 @@
-import { superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
+import { pendingSuperEmployeeDispatch, superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
 import { apiFetch } from '@/utils/apiBase'
 import type {
   CodexSuperEmployeeApiOptions as CursorApiOptions,
@@ -87,6 +87,8 @@ export async function sendCursorSuperEmployeeMessage(
       messages?: CursorSuperEmployeeMessage[]
     }
   }>(res)
+  const pending = res.status === 200 && pendingSuperEmployeeDispatch(data, context?.request_id)
+  if (pending) return { dispatch: pending, messages: [] }
   const payload = unwrapPayload(data, 'Cursor 调用失败')
   return {
     dispatch: payload.dispatch,

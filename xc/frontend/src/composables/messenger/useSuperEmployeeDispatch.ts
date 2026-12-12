@@ -47,6 +47,7 @@ import {
   isDutyEmployeeEntry,
   isExternalAppEntry,
   latestCodexDispatcherMessage,
+  latestCodexResultMessage,
   normalizeDutyEmployee,
   uniqueDutyEmployees,
   type ActiveSuperTool,
@@ -110,7 +111,19 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   } = params
 
   const codexMessages = ref<CodexSuperEmployeeMessage[]>([])
-  const codexDraft = ref('')
+  const toolDrafts = ref(new Map<ActiveSuperTool, string>())
+  const codexDraft = computed({
+    get: () => {
+      const tool = activeSuperTool(activeSystemEntry.value)
+      return tool ? toolDrafts.value.get(tool) ?? '' : ''
+    },
+    set: (value: string) => {
+      const tool = activeSuperTool(activeSystemEntry.value)
+      if (!tool) return
+      if (value) toolDrafts.value.set(tool, value)
+      else toolDrafts.value.delete(tool)
+    },
+  })
   const codexBusy = ref(false)
   const codexDispatch = ref<CodexSuperEmployeeDispatch | null>(null)
   const dutyEmployeeMessages = ref<Record<string, DutyEmployeeChatMessage[]>>({})
@@ -190,7 +203,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
 
   let historyRead: AbortController | undefined
   let conversationVersion = 0
-  const submitting = new Set<ActiveSuperTool>()
+  const submitting = new Map<ActiveSuperTool, AbortController>()
 
   function stopCodexPolling() {
     historyRead?.abort()
@@ -228,6 +241,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   const codexLastStatus = computed(() => {
     const status = String(codexDispatch.value?.status || '').trim()
     if (!status) return '等待派工'
+    if (status === 'waiting_approval') return '等待审批'
     if (status === 'accepted') return '已分发'
     if (status === 'queued') return '已入队'
     if (status === 'dispatch_failed' || status === 'dispatch_error') return '待重试'
@@ -252,7 +266,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         role: 'assistant',
         body: codexStreamBody.value,
         created_at: codexStreamCreatedAt.value || new Date().toISOString(),
-        status: progressUnconfirmed.value ? 'unconfirmed' : 'running',
+        status: progressUnconfirmed.value ? 'unconfirmed' : codexDispatch.value?.status === 'waiting_approval' ? 'waiting_approval' : 'running',
         kind: 'codex_stream',
         dispatch_request_id: codexStreamRequestId.value,
         streaming: codexStreamActive.value,
@@ -354,16 +368,20 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     }
     dutyReceiptTimer = setTimeout(() => { void poll() }, 3000)
   }
-  function retireDutyOwner() {
+  function retireEmployeeOwner() {
     dutyOwner++
+    for (const wait of submitting.values()) wait.abort()
+    submitting.clear()
+    codexBusy.value = false
+    toolDrafts.value.clear()
     stopDutyReceiptPolling()
     dutyEmployeeMessages.value = {}
     dutyDrafts.value.clear()
     dutySubmissions.value.clear()
   }
   watch(dutyId, stopDutyReceiptPolling, { flush: 'sync' })
-  watch([localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], retireDutyOwner, { flush: 'sync' })
-  if (getCurrentScope()) onScopeDispose(retireDutyOwner)
+  watch([localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], retireEmployeeOwner, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(retireEmployeeOwner)
 
   function codexMessageRoleLabel(message: CodexSuperEmployeeMessage): string {
     if (message.role === 'user') return codexSenderLabel.value
@@ -562,9 +580,11 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     const text = codexDraft.value.trim()
     if (!text) return
     closeOverlappingAssistantFloat()
-    submitting.add(tool)
+    const wait = new AbortController()
+    submitting.set(tool, wait)
     codexBusy.value = true
     stopCodexPolling()
+    codexDispatch.value = null
     const localRequestId = createTraceId()
     const now = new Date().toISOString()
     codexDraft.value = ''
@@ -588,7 +608,14 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     })
     // Dispatch to the selected tool before yielding to a navigation event.
     void nextTick(() => { if (version === conversationVersion) scrollCodexToBottom() })
-    const wait = new AbortController()
+    function reconcileDispatch() {
+      startCodexTypewriter({
+        body: `派工回执待核对，正在查询原请求 ${localRequestId}，请勿重复派工。`,
+        requestId: localRequestId, active: false,
+      })
+      progressUnconfirmed.value = true
+      startCodexPolling(localRequestId)
+    }
     try {
       const receipt = sendActiveSuperMessage(text, {
         request_id: localRequestId,
@@ -599,34 +626,46 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       // Bound only the wait for the receipt. The remote operation may already be running.
       const result = await readWithDeadline(() => receipt, 30_000, '派工回执超时', wait)
       if (version !== conversationVersion) return
-      codexDispatch.value = result.dispatch ?? null
-      codexMessages.value = result.messages
-      const requestId = String(
-        result.message?.dispatch_request_id ||
-          result.assistant_message?.dispatch_request_id ||
-          result.dispatch?.request_id ||
-          localRequestId,
-      )
-      const shouldContinue = syncCodexStreamFromMessages(result.messages, requestId)
-      if (shouldContinue) startCodexPolling(requestId)
+      const ids = [result.message?.dispatch_request_id, result.assistant_message?.dispatch_request_id, result.dispatch?.request_id]
+      if (ids.some(id => id !== undefined && id !== localRequestId)) return reconcileDispatch()
+      const dispatch = result.dispatch
+      const task = dispatch?.agent_task_id
+      if (task && dispatch.request_id === localRequestId && dispatch.status === 'waiting_approval') {
+        codexDispatch.value = dispatch
+        startCodexTypewriter({
+          body: `任务 ${task} 等待审批，尚未执行。请在任务中心核对原任务。`,
+          requestId: localRequestId, active: false,
+        })
+        return
+      }
+      const rows = result.messages
+      if (!latestCodexDispatcherMessage(rows, localRequestId) && !latestCodexResultMessage(rows, localRequestId)) {
+        if (dispatch?.request_id !== localRequestId || !['accepted', 'queued', 'running'].includes(dispatch.status)) {
+          return reconcileDispatch()
+        }
+        codexDispatch.value = dispatch
+        startCodexTypewriter({
+          body: (dispatch.status === 'queued' ? '任务正在排队。' : '已收到派工回执，正在核对进度。') + (task ? `任务号 ${task}` : ''),
+          requestId: localRequestId, active: true,
+        })
+        startCodexPolling(localRequestId)
+        return
+      }
+      codexDispatch.value = dispatch ?? null
+      codexMessages.value = rows
+      if (syncCodexStreamFromMessages(rows, localRequestId)) startCodexPolling(localRequestId)
       await nextTick()
       if (version === conversationVersion) scrollCodexToBottom()
     } catch (error) {
       if (version !== conversationVersion) return
-      if (wait.signal.aborted) {
-        startCodexTypewriter({
-          body: `派工回执待核对，正在查询原请求 ${localRequestId}，请勿重复派工。`,
-          requestId: localRequestId, active: false,
-        })
-        progressUnconfirmed.value = true
-        startCodexPolling(localRequestId)
-        return
-      }
+      if (wait.signal.aborted || error instanceof TypeError || error instanceof SyntaxError) return reconcileDispatch()
       stopCodexTypewriter(true)
       showAppToast(error instanceof Error ? error.message : 'Codex 调用失败', 'error')
     } finally {
-      submitting.delete(tool)
-      if (activeSuperTool(activeSystemEntry.value) === tool) codexBusy.value = false
+      if (submitting.get(tool) === wait) {
+        submitting.delete(tool)
+        if (activeSuperTool(activeSystemEntry.value) === tool) codexBusy.value = false
+      }
       if (version === conversationVersion) focusCodexInput()
     }
   }
