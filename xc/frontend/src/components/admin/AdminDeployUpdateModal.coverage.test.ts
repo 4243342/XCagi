@@ -622,23 +622,33 @@ describe('AdminDeployUpdateModal - coverage ramp', () => {
       wrapper.unmount()
     })
 
-    it('getDeployJob 返回无 data 时直接返回', async () => {
-      vi.mocked(xcmaxAdminApi.startDeployPush).mockResolvedValue({
-        data: makeJobData({ status: 'running' }),
-      } as never)
-      vi.mocked(xcmaxAdminApi.getDeployJob).mockResolvedValue({} as never)
+    it.each([
+      {},
+      { success: false, data: makeJobData({ status: 'done' }) },
+      { data: makeJobData({ status: 'done', job_id: 'job-2' }) },
+      { data: makeJobData({ status: 'unrecognized' }) },
+      { data: makeJobData({ status: 'done', steps: [{ id: 'x', label: '失败', status: 'error' }] }) },
+    ])('回执不匹配时暂停轮询，只重新读取原发布任务 %j', async receipt => {
+      vi.mocked(xcmaxAdminApi.startDeployPush).mockResolvedValue({ data: makeJobData({ status: 'queued' }) } as never)
+      vi.mocked(xcmaxAdminApi.getDeployJob).mockResolvedValueOnce(receipt as never)
+        .mockResolvedValueOnce({ data: makeJobData({ status: 'done' }) } as never)
+      vi.mocked(xcmaxAdminApi.checkDeployUpdates).mockResolvedValue({ data: makeCheckData() } as never)
       const wrapper = mountModal(true)
-      const pushBtn = wrapper.findAll('button')[2]
-      await pushBtn.trigger('click')
+      await wrapper.findAll('button')[2].trigger('click')
       await flushPromises()
-
-      const pollCb = lastInterval()
-      // 不应抛异常
-      await pollCb!()
+      await lastInterval()!()
       await flushPromises()
-
-      // 无错误显示
-      // 可能有之前的错误，但不应因无 data 而新增
+      expect(wrapper.emitted('done')).toBeUndefined()
+      expect(wrapper.text()).toContain('job-1')
+      expect(wrapper.text()).not.toContain('job-2')
+      expect(wrapper.findAll('button')[0].attributes('disabled')).toBeUndefined()
+      expect(wrapper.findAll('button')[2].attributes('disabled')).toBeDefined()
+      await wrapper.findAll('button').find(btn => btn.text() === '重新读取原任务')!.trigger('click')
+      await lastInterval()!()
+      await flushPromises()
+      expect(wrapper.emitted('done')).toHaveLength(1)
+      expect(xcmaxAdminApi.getDeployJob).toHaveBeenLastCalledWith('job-1', expect.any(AbortSignal))
+      expect(xcmaxAdminApi.startDeployPush).toHaveBeenCalledTimes(1)
       wrapper.unmount()
     })
 
