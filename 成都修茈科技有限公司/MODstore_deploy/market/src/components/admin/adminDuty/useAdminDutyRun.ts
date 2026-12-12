@@ -7,7 +7,7 @@ import { onScopeDispose, watch } from 'vue'
 import { useAuthStore } from '../../../stores/auth'
 import { waitForReceipt } from '../../../application/workbenchReceipt'
 import { api } from '../../../api'
-import { publishButlerTask } from '../../../utils/agent/butlerTaskBus'
+import { deliveryError, publishButlerTask } from '../../../utils/agent/butlerTaskBus'
 import { isDeployedDutyRosterRow, isVirtualEmployee } from './adminDutyConstants'
 import type { AdminDutyState } from './useAdminDutyState'
 import type { AdminDutyData } from './useAdminDutyData'
@@ -274,7 +274,7 @@ function publishTaskToButler() {
     return
   }
   const emp = selectedEmp.value
-  publishButlerTask({
+  const delivery = publishButlerTask({
     source: 'admin-duty-graph',
     employeeId: emp.id,
     employeeName: emp.name || emp.id,
@@ -284,8 +284,8 @@ function publishTaskToButler() {
     allowHighRisk: dispatchConfirmHighRisk.value || runAllowHighRisk.value,
     maxConcurrency: Number(runMaxConcurrency.value) || 2,
   })
-  taskError.value = null
-  taskResult.value = `已发布到数字管家：${emp.name || emp.id}`
+  taskError.value = deliveryError(delivery.admission) || null
+  taskResult.value = taskError.value ? null : `数字管家已在当前页面接收「${emp.name || emp.id}」任务，请在对话中查看进度。停止对话或离开页面会清空等待中的任务。`
 }
 
 

@@ -3,13 +3,14 @@
  *
  * 由 AdminDutyEmployeeGraph.vue 原文机械迁出。
  */
+import { showAppToast } from '../../../composables/useAppToast'
 import { ApiError } from '../../../infrastructure/http/client'
 import { watch } from 'vue'
 import { useAuthStore } from '../../../stores/auth'
 import { waitForReceipt } from '../../../application/workbenchReceipt'
 import { readMeeting, startMeeting } from '../../../application/allHandsSession'
 import { api } from '../../../api'
-import { publishButlerTask } from '../../../utils/agent/butlerTaskBus'
+import { deliveryError, publishButlerTask } from '../../../utils/agent/butlerTaskBus'
 import { isDeployedDutyRosterRow } from './adminDutyConstants'
 import type { AdminDutyState } from './useAdminDutyState'
 import type { AdminDutyPanels } from './useAdminDutyPanels'
@@ -424,7 +425,7 @@ function focusAllHandsEmployee(id: string) {
 
 function publishFollowUpToButler(row: AllHandsEmployeeRow) {
   // 把单个员工的汇报作为 brief 推到数字管家事件总线，让管家做后续动作
-  publishButlerTask({
+  const delivery = publishButlerTask({
     source: 'admin-duty-graph:all-hands',
     employeeId: row.employee_id,
     employeeName: row.name,
@@ -440,6 +441,8 @@ function publishFollowUpToButler(row: AllHandsEmployeeRow) {
     allowHighRisk: false,
     maxConcurrency: 2,
   })
+  const error = deliveryError(delivery.admission)
+  showAppToast(error || '数字管家已在当前页面接收跟进任务，请在对话中查看进度。', { variant: error ? 'error' : 'info' })
 }
 
 
