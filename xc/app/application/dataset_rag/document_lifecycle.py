@@ -66,30 +66,6 @@ _DATASET_DOWNLOAD_ERRORS = RECOVERABLE_ERRORS + (UnsafeDownloadPathError,)
 _MAX_ELT_DELETIONS = 4096
 
 
-def _elt_deletion_digest(
-    dataset: str,
-    document: str,
-    version: int | None,
-    metadata: dict[str, Any] | None,
-    context: DatasetAccessContext | None,
-) -> str | None:
-    if (
-        dataset != "office-docking"
-        or not document.startswith("elt-")
-        or context is None
-        or not context.tenant_id
-        or not context.actor_id
-        or type(version) is not int
-        or version < 1
-        or not metadata
-        or set(metadata) != {"elt_run_id", "content_hash"}
-        or not all(isinstance(value, str) and value for value in metadata.values())
-    ):
-        return None
-    identity = [dataset, document, context.tenant_id, context.actor_id, version, metadata]
-    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-
-
 def agent_ingest_read_repository() -> DatasetRepository:
     """Resolve the existing store without starting its writer or recovery workers."""
     from app.application import dataset_rag_app_service as service_module
@@ -549,7 +525,7 @@ class DocumentLifecycle:
         )
         if denied is not None:
             return denied
-        digest = _elt_deletion_digest(
+        digest = document_readback.elt_deletion_digest(
             dataset_key, doc_key, expected_version, expected_metadata, context
         )
         with self._repository.lock:
@@ -596,24 +572,7 @@ class DocumentLifecycle:
                         if doc_key in payload["documents"] or durable_orphans != orphans:
                             self._repository.lock.revision = None
                             raise RuntimeError("dataset cache does not match durable records")
-                if (
-                    digest
-                    and durable_store
-                    and payload is not None
-                    and state is not None
-                    and state.elt_deletions.get(doc_key) == digest
-                    and payload.get("elt_deletions", {}).get(doc_key) == digest
-                    and isinstance(payload.get("chunks"), list)
-                    and not any(
-                        not isinstance(row, dict)
-                        or not isinstance(row.get("metadata"), dict)
-                        or row["metadata"].get("document_id") == doc_key
-                        for row in payload["chunks"]
-                    )
-                    and not any(
-                        (chunk.metadata or {}).get("document_id") == doc_key for chunk in state.chunks
-                    )
-                ):
+                if document_readback.elt_deletion_confirmed(state, payload, doc_key, digest):
                     return {
                         "success": True,
                         "dataset_id": dataset_key,
