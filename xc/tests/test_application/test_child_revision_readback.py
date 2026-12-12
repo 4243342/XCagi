@@ -1,14 +1,17 @@
 """Unusable revision history must not hide sibling work or publish old success."""
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
 from app.application.agent_orchestrator.run_audit_scope import child_result_state
+from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_models import task_from_run
 from app.application.employee_runtime.scheduler_canonical import receipt
 from app.fastapi_routes.domains.agent.route_support import public_run_dict
+from app.fastapi_routes.domains.agent.task_routes import _task_envelope
 
 
 def _run(message, **context):
@@ -96,9 +99,10 @@ def test_broken_business_receipts_do_not_look_complete(rows):
         {"xiaox_runtime": {"calls": {"one": {"receipt": "broken"}}}},
     ],
 )
-def test_native_detail_can_be_read_directly_when_history_is_damaged(damage):
+@pytest.mark.parametrize("runtime_type", ["xiaox", "legacy"])
+def test_detail_can_be_read_directly_when_history_is_damaged(damage, runtime_type):
     run = _run("stale")
-    run.metadata.update({"runtime_type": "xiaox", "xiaox_runtime": {}, **damage})
+    run.metadata.update({"runtime_type": runtime_type, "xiaox_runtime": {}, **damage})
     view = public_run_dict(run, read_run=lambda _: pytest.fail("unexpected read"))
     assert view["outcome_uncertain"] is True
     assert view["delivery_status"] == "withheld"
@@ -106,3 +110,12 @@ def test_native_detail_can_be_read_directly_when_history_is_damaged(damage):
     assert view["call_receipts"] == []
     assert task_from_run(run).metadata["reconciliation_required"] is True
     assert run.final_output == {"message": "stale"}
+    orchestrator = SimpleNamespace(list_task_runs=lambda **_: [run], get_run=lambda _: run)
+    for status in ("failed", "paused"):
+        run.status = status
+        envelope = _task_envelope(orchestrator, task_from_run(run), executions={}, controls={})
+        assert envelope["active_run"]["run_id"] == run.run_id
+        assert envelope["capabilities"]["retry"] is False
+        assert envelope["capabilities"]["resume"] is False
+        assert envelope["capabilities"]["evidence"] is True
+        assert requires_retry_reconciliation(run)
