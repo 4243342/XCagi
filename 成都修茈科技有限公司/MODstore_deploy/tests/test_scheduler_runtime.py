@@ -284,7 +284,8 @@ def test_daily_self_maintenance_keeps_skip_and_completed_as_success(status):
 
 
 @pytest.mark.parametrize(
-    "status", ["failed", "blocked", "kb_schema_failed", "waiting_reconciliation", "", "secret_token"]
+    "status",
+    ["failed", "blocked", "kb_schema_failed", "waiting_reconciliation", "", "secret_token"],
 )
 def test_daily_self_maintenance_soft_failure_raises_without_raw_error(status):
     from modstore_server.maintenance_loop.schedule import (
@@ -378,7 +379,10 @@ def test_daily_maintenance_failure_receipt_is_fixed_vocabulary(status, cause, ex
 def test_daily_maintenance_unrecognized_legacy_error_is_not_exposed(error):
     from modstore_server.scheduler_runtime import public_error_code
 
-    assert public_error_code("self_maintenance_loop_daily", error) == "scheduler_exception:RuntimeError"
+    assert (
+        public_error_code("self_maintenance_loop_daily", error)
+        == "scheduler_exception:RuntimeError"
+    )
 
 
 def test_deferred_employee_cron_is_not_reported_as_failure(db_ready):
