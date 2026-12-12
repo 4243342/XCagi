@@ -28,13 +28,15 @@
 
     <button v-if="!followingLatest && messages.length" type="button" class="chat-follow-latest" aria-label="查看最新消息" @click="jumpToLatest">查看最新消息</button>
 
-    <AgentActionPreview
-      v-if="pendingAction"
-      :key="pendingAction.id"
-      :action="pendingAction"
-      @confirm="pendingAction?.resolve(true)"
-      @cancel="pendingAction?.resolve(false)"
-    />
+    <Teleport :to="actionTarget ?? 'body'" :disabled="!actionTarget">
+      <AgentActionPreview
+        v-if="pendingAction"
+        :key="pendingAction.id"
+        :action="pendingAction"
+        @confirm="resolveAction($event, true)"
+        @cancel="resolveAction($event, false)"
+      />
+    </Teleport>
   </div>
 </template>
 
@@ -58,7 +60,7 @@ import AgentMessageBubble from './AgentMessageBubble.vue'
 import AgentActionPreview from './AgentActionPreview.vue'
 import CorpWelcomeBoard from './CorpWelcomeBoard.vue'
 
-const props = withDefaults(defineProps<{ corpMode?: boolean; reception?: boolean }>(), { corpMode: false })
+const props = withDefaults(defineProps<{ corpMode?: boolean; reception?: boolean; actionTarget?: HTMLElement | null }>(), { corpMode: false })
 
 const emit = defineEmits<{
   (e: 'quick', text: string): void
@@ -68,6 +70,10 @@ const emit = defineEmits<{
 const agentStore = useAgentStore()
 const { messages, pendingAction } = storeToRefs(agentStore)
 const route = useRoute()
+
+function resolveAction(id: string, confirmed: boolean) {
+  if (pendingAction.value?.id === id) pendingAction.value.resolve(confirmed)
+}
 
 /** 仅工作台内嵌 market-about 落地页；官网独立 bundle 恒为 false */
 const isMarketPublicLanding = computed(() => !props.corpMode && String(route.name || '') === 'about')

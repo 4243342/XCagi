@@ -272,6 +272,10 @@ def test_native_context_capacity_is_the_same_scoped_read_on_both_clients(native)
         client.get(path).json()["data"]["active_run"]["context_capacity"] for path in endpoints
     ]
     assert first == second and first["recent_input"] == 1234 and first["current_remaining"] is None
+    assert first["scope"] == "last_execution_request" and first["unit"] == "tokens"
+    assert first["route_identity"] == "a" * 64 and first["status"] == "observed"
+    assert first["usage_basis"] == "responses.usage.input_tokens"
+    assert first["recent_input_ratio"] == round(1234 / 12000, 6)
     assert len(repo.get(run.run_id).llm_calls) == 0
     for principal in (
         AgentPrincipal(user_id="other", tenant_id="tenant"),

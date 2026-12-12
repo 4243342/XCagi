@@ -1340,6 +1340,8 @@
     rgba(20,184,166,0.07);
   box-shadow:0 0 0 1px rgba(20,184,166,0.25), 0 0 16px rgba(20,184,166,0.18);
 }
+.dg-flow--department .dg-group-node__label { font-size: 16px; }
+.dg-flow--department .dg-node-task { font-size: 15px; }
 .dg-node-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dg-node-task { flex-basis:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:0.72rem; color:#64748b; }
 .dg-node-task[data-state='working'], .dg-node-task[data-state='reading'] { color:#2563eb; }

@@ -125,6 +125,17 @@ describe('useRoutedTaskWorkspace', () => {
       stage: '结果待核对', progress: 62, detail: '13/21 份已完成 · 已确认写入 141 行',
     })
 
+    const task = taskSummaries.value[0]
+    task.status = 'blocked'
+    task.progress = { ...task.progress!, basis: 'status', status: 'blocked', indeterminate: true,
+      stage: '任务已阻塞，请核对原因', detail: '启动运行服务时，服务暂时不可用。本轮未开始执行。' }
+    expect(workspace.workspaceHeader.value.detail).toBe(task.progress.detail)
+    task.attempt = 3
+    expect(workspace.workspaceHeader.value.detail).toBeUndefined()
+    task.attempt = 2
+    task.status = 'running'
+    expect(workspace.workspaceHeader.value.detail).toBeUndefined()
+
     props.workspaceTaskId = 'task-result'
     props.workspaceConversationId = 'chat-result'
     await nextTick()

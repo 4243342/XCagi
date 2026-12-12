@@ -11,7 +11,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.domain.app_pure.founder_autonomy_alignment_summary import build_alignment_live_summary
-from app.domain.app_pure.founder_autonomy_employee_summary import build_employee_live_summary
+from app.domain.app_pure.founder_autonomy_employee_summary import (
+    build_employee_live_summary,
+    employee_workforce_gates,
+)
 from app.domain.app_pure.founder_autonomy_primary_gates import build_primary_gate_sets
 from app.domain.app_pure.founder_autonomy_projection import (
     build_public_founder_autonomy_projection,
@@ -212,9 +215,9 @@ def build_founder_autonomy_snapshot(
     burn_in_proven_employees = _as_int(employee_capability.get("burn_in_proven_count"))
     production_proven_employees = _as_int(employee_capability.get("production_proven_count"))
     shell_employees = _as_int(employee_capability.get("shell_count"))
-    workforce_ready = bool(employee_capability.get("workforce_ready"))
-    production_workforce_ready = bool(employee_capability.get("production_workforce_ready"))
-    workforce_assigned = bool(planned) and assigned_employees >= max(1, round(planned * 0.95))
+    workforce_assigned, workforce_ready, production_workforce_ready = employee_workforce_gates(
+        employee_capability, closure.get("planned_employee_ids")
+    )
     unresolved_dead_letters = _as_int(dead_letters.get("unresolved_count"))
     resolved_dead_letters = _as_int(dead_letters.get("resolved_count"))
     dead_letter_evidence = "unresolved_count" in dead_letters

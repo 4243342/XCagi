@@ -203,11 +203,15 @@ def _parse_skill(path: Path, resolved: Path) -> tuple[Skill | None, str]:
         if not isinstance(parsed, dict):
             return None, "invalid_metadata"
         meta = parsed
-    name = meta.get("name") or path.parent.name
+    name = meta.get("name")
+    if name is None or name == "":
+        name = path.parent.name
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= _MAX_NAME_CHARS:
         return None, "invalid_metadata"
     name = name.strip()
-    description = meta.get("description") or ""
+    description = meta.get("description")
+    if description is None:
+        description = ""
     if not isinstance(description, str):
         return None, "invalid_metadata"
     description = description.strip()[:300]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -11,6 +12,8 @@ from sqlalchemy.orm import sessionmaker
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
 from app.application.agent_orchestrator.task_models import AgentTask, task_from_run
 from app.application.agent_orchestrator.task_progress import task_progress_snapshot
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_runtime import setup_gateway as setup_gateway
 
 
 def _step(name: str, status: str) -> AgentStep:
@@ -540,3 +543,65 @@ def test_blocked_without_steps_reports_only_known_cause(receipt, label):
     snapshot = task_progress_snapshot(run)
     assert snapshot["stage"] == label
     assert snapshot["indeterminate"] and "private diagnostic" not in str(snapshot)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected", "excluded"),
+    [
+        ({"execution_started": False}, "本轮未开始执行", "结果尚需核对"),
+        ({"execution_started": "false"}, "请先核对任务状态", "未开始"),
+        (
+            {"execution_state": "unknown", "execution_started": False},
+            "结果尚需核对",
+            "未开始",
+        ),
+        (
+            {"requires_reconciliation": True, "execution_started": False},
+            "结果尚需核对",
+            "未开始",
+        ),
+        ({"execution": {"outcome": "unknown"}}, "结果尚需核对", "未开始"),
+        ({"tool_calls": [{"id": "1"}], "execution_started": False}, "请先核对任务状态", "未开始"),
+        ({"run_id": "other"}, "", "启动"),
+        ({"failure_stage": "private diagnostic"}, "", "启动"),
+        ({"error_code": "unknown"}, "", "启动"),
+        ({"business_completed": True, "execution_started": False}, "", "未开始"),
+    ],
+)
+def test_gateway_progress_uses_only_bound_public_evidence(changes, expected, excluded):
+    run = AgentRun(user_id="owner", message="你好", status="blocked")
+    run.final_output["xiaox_result"] = {
+        "run_id": run.run_id,
+        "ok": False,
+        "error_code": "runtime_unavailable",
+        "failure_stage": "runtime_startup",
+        "failure_kind": "transient",
+        "error": "private diagnostic",
+        **changes,
+    }
+    snapshot = task_progress_snapshot(run)
+    assert expected in snapshot["detail"] and excluded not in snapshot["detail"]
+    assert "private diagnostic" not in str(snapshot)
+    if not expected:
+        assert not snapshot["detail"]
+    if expected == "结果尚需核对":
+        assert snapshot["stage"] == "结果待核对"
+
+
+def test_original_startup_failure_matches_chat_after_sql_readback(setup_gateway, monkeypatch):
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    from app.application.agent_runtime import gateway
+    from app.application.agent_runtime.chat import runtime_chat_payload
+
+    def fail(_app):
+        raise PoolTimeout("private diagnostic")
+
+    monkeypatch.setattr(gateway, "LocalRuntimeServer", fail)
+    result = asyncio.run(setup_gateway.invoke())
+    progress = task_progress_snapshot(setup_gateway.repository.get(result["run_id"]))
+    assert progress["detail"] == runtime_chat_payload(result)["response"]
+    assert "数据库连接池等待超时" in progress["detail"]
+    assert "本轮未开始执行" in progress["detail"]
+    assert "private diagnostic" not in str(progress)
+    assert setup_gateway.calls == []

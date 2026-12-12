@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.domain.task_lifecycle.results import execution_result_outcome_unknown
 from app.domain.workflow.elt_receipts import durable_elt_checkpoint_ids
 
 if TYPE_CHECKING:
@@ -433,13 +434,37 @@ def task_progress_snapshot(
     else:
         stage = _STATUS_LABELS.get(status, "状态待同步")
 
+    gateway_detail = ""
     if status == "blocked" and control_action not in {"pause", "cancel"}:
         result = run.final_output.get("xiaox_result")
         if isinstance(result, dict):
-            if result.get("reconciliation_required") is True or result.get("requires_reconciliation") is True:
+            reconciling = execution_result_outcome_unknown(result, include_execution=True)
+            if reconciling:
                 stage = "结果待核对"
             elif result.get("failure_stage") == "runtime_setup":
                 stage = "运行准备受阻，请核对模型与服务配置"
+
+            if (
+                not steps
+                and result.get("run_id") == run.run_id
+                and result.get("error_code") == "runtime_unavailable"
+                and not result.get("pending_approval")
+                and not result.get("needs_user_input")
+            ):
+                from app.application.agent_runtime.runtime_error_surface import (
+                    gateway_failure_message,
+                    runtime_explicitly_not_started,
+                )
+
+                not_started = runtime_explicitly_not_started(
+                    result,
+                    state=str(result.get("execution_state") or result.get("exit_status") or status),
+                    reconciling=reconciling,
+                )
+                # Only the public stage and category may reach the task list.
+                gateway_detail = gateway_failure_message(
+                    result, reconciling=reconciling, not_started=not_started, fallback=""
+                )
 
     step_label = ""
     if current is not None:
@@ -454,7 +479,7 @@ def task_progress_snapshot(
         "total_units": total,
         "current_unit": current_index,
         "stage": stage,
-        "detail": step_label,
+        "detail": step_label or gateway_detail,
         "status": status,
         "attempt": attempt,
         "indeterminate": total == 0 and status != "completed",

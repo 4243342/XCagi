@@ -633,3 +633,23 @@ def test_directory_skill_is_skipped_without_disabling_healthy_skills(tmp_path):
     diagnostics = []
     assert [skill.name for skill in load_skills([tmp_path], diagnostics=diagnostics)] == ["good"]
     assert [row["status"] for row in diagnostics] == ["unreadable", "loaded"]
+
+
+@pytest.mark.parametrize("value", ["false", "0", "0.0", "[]", "{}"])
+@pytest.mark.parametrize("field", ["name", "description"])
+def test_falsy_nontext_metadata_does_not_shadow_valid_skill(tmp_path, field, value):
+    first, second = tmp_path / "first", tmp_path / "second"
+    front = f"name: {value}" if field == "name" else f"name: shared\ndescription: {value}"
+    write_skill(first, "shared", front, "invalid")
+    write_skill(second, "shared", "name: shared", "valid")
+    diagnostics = []
+    loaded = load_skills([first, second], diagnostics=diagnostics)
+    assert [(skill.name, skill.content) for skill in loaded] == [("shared", "valid")]
+    assert [row["status"] for row in diagnostics] == ["invalid_metadata", "loaded"]
+
+
+@pytest.mark.parametrize("front", ["{}", "name: null\ndescription: null", 'name: ""\ndescription: ""'])
+def test_missing_or_empty_text_metadata_keeps_legacy_defaults(tmp_path, front):
+    write_skill(tmp_path, "fallback", front, "body")
+    loaded = load_skills([tmp_path])
+    assert [(skill.name, skill.description) for skill in loaded] == [("fallback", "")]

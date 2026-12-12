@@ -4,6 +4,7 @@
  * 由 DutyRosterGraphPanel.vue 模板机械切分而来（行为与视觉保持不变）。
  */
 <script setup lang="ts">
+import { isManagementEmployee } from './managementTask'
 import { computed } from 'vue'
 import type { Deref } from './dutyRosterTypes'
 import { HEALTH_COLOR, HEALTH_LABEL, RUN_STATUS_COLOR, RUN_STATUS_LABEL, formatDurationMs, formatRate, formatTime } from './dutyRosterConstants'
@@ -43,6 +44,8 @@ const props = defineProps<{
   execError: Deref<DutyRosterState['execError']>
   taskError: Deref<DutyRosterState['taskError']>
   taskResult: Deref<DutyRosterState['taskResult']>
+  managementTaskId?: string
+  managementRequestKey?: string
   taskRunning: Deref<DutyRosterState['taskRunning']>
   llmStatusMap: Deref<DutyRosterState['llmStatusMap']>
   healthLevel: Deref<DutyRosterState['healthLevel']>
@@ -480,20 +483,22 @@ const selectedEmp = computed({
                       <div class="dg-dispatch-actions">
                         <button
                           class="dg-btn dg-btn--dispatch"
-                          :disabled="taskRunning || !taskBrief.trim()"
+                          :disabled="taskRunning || (!managementRequestKey && !taskBrief.trim())"
                           @click="dispatchTask"
                         >
-                          {{ taskRunning ? '执行中…' : '派发执行' }}
+                          {{ taskRunning ? '等待回执…' : managementRequestKey ? '核对原任务' : isSelectedVirtual ? '请管家分析' : isManagementEmployee(selectedEmp.id) ? '交给小 X 派工' : '派发执行' }}
                         </button>
                         <button
+                          v-if="!isSelectedVirtual"
                           class="dg-btn dg-btn--outline dg-btn--dispatch-secondary"
                           :disabled="taskRunning || !taskBrief.trim()"
                           @click="publishTaskToButler"
                         >
-                          发布给管家
+                          请管家分析
                         </button>
                       </div>
                       <div v-if="taskError" class="dg-dispatch-err">{{ taskError }}</div>
+                      <router-link v-if="managementTaskId" :to="{ name: 'employee-workbench', query: { employee: selectedEmp.id, task: managementTaskId } }">查看小 X 任务与审批</router-link>
                       <pre v-if="taskResult" class="dg-dispatch-result">{{ taskResult }}</pre>
                     </div>
                   </transition>

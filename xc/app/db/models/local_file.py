@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -82,7 +83,9 @@ class LocalFileDocument(TimestampMixin, TenantScopedMixin, Base):
     path: Mapped[str] = mapped_column(Text, nullable=False)
     relative_path: Mapped[str] = mapped_column(Text, nullable=False, default="")
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    mtime_ns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    mtime_ns: Mapped[int] = mapped_column(
+        Integer().with_variant(BigInteger(), "postgresql"), nullable=False, default=0
+    )
     sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     document_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     dataset_id: Mapped[str] = mapped_column(String(64), nullable=False, default="local-files")
