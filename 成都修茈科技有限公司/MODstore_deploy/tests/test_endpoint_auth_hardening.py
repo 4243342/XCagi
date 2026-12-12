@@ -536,6 +536,7 @@ def test_sync_receive_preserves_legacy_payload_and_fingerprint(sync_peer, fields
         rows = conn.execute(f"SELECT payload_json FROM {table}").fetchall()
         assert [json.loads(row[0]) for row in rows] == [fields.get("payload", {})]
 
+
 @pytest.mark.parametrize(
     "invalid",
     [
@@ -554,8 +555,7 @@ def test_sync_receive_preserves_legacy_payload_and_fingerprint(sync_peer, fields
 def test_sync_changes_rejects_corrupt_page_without_substitution(sync_peer, invalid):
     client, conn = sync_peer
     events = [
-        {"entity_type": "ecosystem", "entity_id": str(n), "payload": {"v": n}}
-        for n in range(3)
+        {"entity_type": "ecosystem", "entity_id": str(n), "payload": {"v": n}} for n in range(3)
     ]
     assert client.post(SYNC + "/receive", json=events).status_code == 200
     with conn:
