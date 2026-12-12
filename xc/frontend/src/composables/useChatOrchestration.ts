@@ -383,7 +383,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       observation.idleTimer = window.setTimeout(async () => {
         observation.idleTimer = undefined
         if (!isCurrent() || observation.terminalDue) return
-        if (message.workflowAction === 'queued' || message.workflowAction === 'running')
+        // The approval or input may be completed in another view while both feeds are silent.
+        if (['queued', 'running', 'waiting_auth', 'waiting_input', 'waiting_approval', 'paused'].includes(message.workflowAction || ''))
           await reconcileObservedTurn(true)
         if (observation.idleTimer === undefined) checkSilentTurn(Math.min(30_000, delay * 2))
       }, delay)
@@ -401,10 +402,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         renderObservedFeedback(observation)
       }
       if (!AGENT_TERMINAL_STATES.has(status) || observation.terminalDue) return
-      observation.terminalDue = true
-      window.clearTimeout(observation.idleTimer)
-      observation.retryAt = 0
-      observation.failures = 0
+      markTerminal(observation)
       // A stale task list may still say queued. Only a bound, durable chat
       // receipt can deliver a result, never the run status or draft output.
       void reconcileObservedTurn()
@@ -560,7 +558,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       stream.onerror = reconnect
     }
     connectRunEvents()
-    if (turn.status === 'queued' || turn.status === 'running') checkSilentTurn()
+    checkSilentTurn()
     // Both feeds can trigger a receipt read; neither resubmits the request.
     void agentTaskRuntime.refreshTasks().catch(() => undefined)
     if (options.resume === false) return {
@@ -573,7 +571,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         } else observation.revision = revision
       },
     }
-    if (turn.status === 'blocked') return
+    if (['blocked', 'waiting_auth', 'waiting_input'].includes(turn.status)) return
     let receipt: unknown
     let awaitingAuthorization = false
     const stream = useAiSdkChatRound({
@@ -641,6 +639,25 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     flushMessagesCache()
   }
 
+  function showObservedStatus(observation: NonNullable<typeof observedTurn>, status: ActiveChatTurn['status'], stage?: string) {
+    const hint = activeChatTurnMessage({ ...observation.turn, status, message: '' })
+    observation.message.toolProgressLabel = status === 'waiting_auth' || status === 'waiting_input' ? hint : stage || hint
+    if (observation.message.workflowAction !== status) {
+      observation.feedbackStatus = hint
+      renderObservedFeedback(observation)
+    }
+    observation.message.workflowAction = status
+    const waiting = ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(status)
+    chatSessionActivity.forSession(observation.sessionId).setStatus(waiting ? 'waiting' : 'review')
+  }
+
+  function markTerminal(observation: NonNullable<typeof observedTurn>) {
+    observation.terminalDue = true
+    window.clearTimeout(observation.idleTimer)
+    observation.retryAt = 0
+    observation.failures = 0
+  }
+
   async function reconcileObservedTurn(idleCheck = false) {
     const observation = observedTurn
     if (!observation) return
@@ -650,18 +667,14 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const fields = asRecord(task?.payload)
     const taskId = asString(fields.taskId).trim()
     if (taskId) observation.message.recoveryTaskId = taskId
-    const status = observation.terminalDue ? undefined : activeChatTurnStatus(asString(fields.rawRunStatus))
+    const runStatus = asString(fields.rawRunStatus)
+    if (!observation.terminalDue && AGENT_TERMINAL_STATES.has(runStatus)) markTerminal(observation)
+    const status = observation.terminalDue ? undefined : activeChatTurnStatus(runStatus)
     const stageRead = status === 'running' && observation.stageDue
-    const interimRead = stageRead || idleCheck || (!task && !observation.terminalDue
+    const interimRead = stageRead || (idleCheck && !observation.terminalDue) || (!task && !observation.terminalDue
       && ['queued', 'running'].includes(observation.message.workflowAction || ''))
     if (status && !idleCheck) {
-      observation.message.toolProgressLabel = task?.stage || activeChatTurnMessage(observation.turn)
-      if (observation.message.workflowAction !== status) {
-        observation.feedbackStatus = activeChatTurnMessage({ ...observation.turn, status, message: '' })
-        renderObservedFeedback(observation)
-      }
-      observation.message.workflowAction = status
-      chatSessionActivity.forSession(observation.sessionId).setStatus(['waiting_approval', 'paused'].includes(status) ? 'waiting' : 'review')
+      showObservedStatus(observation, status, task?.stage)
       if (status !== 'blocked' && !stageRead) return
     }
     if (!stageRead && Date.now() < observation.retryAt) return
@@ -696,8 +709,22 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       if (typeof data.revision === 'number') observation.revision = data.revision
       const row = asArray(data.messages).map(asRecord).find(message => typeof binding.message_id === 'number'
         && message.id === binding.message_id && message.role === 'assistant')
-      const receipt = droppedRoundFromHistory(row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data, observation.turn.turnId)
+      const receipt = droppedRoundFromHistory(
+        row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data,
+        observation.turn.turnId, { runId: observation.turn.runId, sessionId: observation.sessionId },
+      )
+      if (receipt.receiptConflict && data.success === true && data.durable === true
+        && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
+        finishObservedTurn(observation, 'unknown', '原对话的回执不一致，请核对原任务，勿重复提交。')
+        return
+      }
       if (receipt.activeTurn) {
+        if (interimRead && !observation.terminalDue && data.success === true && data.durable === true
+          && data.id === observation.sessionId && typeof data.revision === 'number'
+          && ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(receipt.activeTurn.status)) {
+          showObservedStatus(observation, receipt.activeTurn.status)
+          return
+        }
         const summary = asString(binding.stage_summary).trim()
         if (interimRead && receipt.activeTurn.status === 'running' && data.durable === true
           && data.id === observation.sessionId && typeof data.revision === 'number'
@@ -752,6 +779,12 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     // the idle ceiling. The task list may never emit another change.
     const offline = !task && receiptUnavailable && !observation.terminalDue
     const failures = observation.failures++
+    // One immediate read and six retries (2, 4, 8, 16, 30, 30 seconds).
+    // Never apply this limit to a worker that is still running or awaiting input.
+    if (observation.terminalDue && failures >= 6) {
+      finishObservedTurn(observation, 'unknown', '原任务已结束，仍未取得交付回执。请核对原任务，勿重复提交。')
+      return
+    }
     const delay = offline && failures > 0 ? 30_000 : Math.min(2000 * 2 ** Math.min(failures, 4), 30_000)
     observation.retryAt = Date.now() + delay
     if (observation.terminalDue || !task) {

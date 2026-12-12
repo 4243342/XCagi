@@ -21,6 +21,20 @@ IDENTITY_NAME = ".release-identity.json"
 SCHEMA = "xcmax.admin-console.release.v1"
 _URL_VERIFY_BUDGET_SECONDS = 120
 
+# A reverse proxy may serve the correct shell at /admin/ but stale HTML or
+# a 404 when users reload a workbench deep link. Check the same SPA entry.
+_ENTRY_ROUTES = (
+    "", "login", "xcmax-admin", "duty-roster-graph", "founder-autonomy",
+    "employee-autonomy", "employee-workbench", "im", "kellai",
+)
+
+
+def _unique_identity(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    identity = dict(pairs)
+    if len(pairs) != len(identity):
+        raise ValueError("ambiguous admin release identity")
+    return identity
+
 
 class _IndexParser(HTMLParser):
     def __init__(self) -> None:
@@ -119,7 +133,7 @@ def verify_root(
         raise ValueError("admin release is missing index.html or identity")
     parsed = _parse_index(index.read_text(encoding="utf-8"))
     identity = _validate_identity(
-        json.loads(identity_path.read_text(encoding="utf-8")),
+        json.loads(identity_path.read_text(encoding="utf-8"), object_pairs_hook=_unique_identity),
         expected_git_sha,
         expected_sha256,
     )
@@ -208,11 +222,12 @@ def verify_url(
         return content
 
     entry = (root / "index.html").read_bytes()
-    if fetch(base, ("text/html",)) != entry:
-        raise ValueError("served admin index differs from release")
-    if fetch(urllib.parse.urljoin(base, "login"), ("text/html",)) != entry:
-        raise ValueError("served admin login differs from release")
-    served = json.loads(fetch(urllib.parse.urljoin(base, IDENTITY_NAME)))
+    for route in _ENTRY_ROUTES:
+        if fetch(urllib.parse.urljoin(base, route), ("text/html",)) != entry:
+            raise ValueError(f"served admin entry differs from release at /admin/{route}")
+    served = json.loads(
+        fetch(urllib.parse.urljoin(base, IDENTITY_NAME)), object_pairs_hook=_unique_identity
+    )
     _validate_identity(served, expected_git_sha, expected_sha256)
     parsed = _parse_index(entry.decode("utf-8"))
     for asset in sorted(_release_asset_urls(root, parsed)):
@@ -244,7 +259,8 @@ def verify_mounted(root: Path) -> int:
     app = FastAPI()
     mount_admin_console_static(app)
     with TestClient(app, base_url="http://admin-candidate.invalid") as client:
-        for url in ("/admin/", "/admin/login"):
+        for route in _ENTRY_ROUTES:
+            url = f"/admin/{route}"
             response = client.get(url, follow_redirects=False)
             if response.status_code != 200 or response.content != entry:
                 raise ValueError(f"admin entry differs at {url}")

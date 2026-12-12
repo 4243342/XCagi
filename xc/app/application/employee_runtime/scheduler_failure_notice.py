@@ -42,9 +42,40 @@ def mark_result_notice_pending(db: Session, run: AgentRun) -> None:
     queue.result_notice_pending = True
 
 
+def _begin_notice_write(db: Session, enrollment: str | None = None) -> None:
+    """Bound observer lock acquisition without changing foreground writes."""
+    connection = db.connection()
+    if connection.dialect.name == "postgresql":
+        # lock_timeout is per lock, in milliseconds. Zero means unlimited.
+        budget = int(
+            connection.exec_driver_sql(
+                "SELECT setting FROM pg_settings WHERE name = 'lock_timeout'"
+            ).scalar_one()
+        )
+        if budget == 0 or budget > 50:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '50ms'")
+    if connection.dialect.name != "sqlite":
+        if enrollment is not None:
+            _lock_preference_write(db, enrollment, cron._REGISTRATION_KEY)
+        return
+
+    budget = int(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
+    try:
+        if budget > 50:
+            connection.exec_driver_sql("PRAGMA busy_timeout=50")
+        if enrollment is None:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        else:
+            _lock_preference_write(db, enrollment, cron._REGISTRATION_KEY)
+    finally:
+        if budget > 50:
+            connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+
+
 def _forget_result_notice(repository, snapshot):
     context = snapshot.metadata.get("runtime_context") or {}
     with repository.transaction() as db:
+        _begin_notice_write(db)
         queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
         if (
             queue is not None
@@ -79,9 +110,7 @@ def _project(repository, snapshot, *, result_ready=False):
     with repository.transaction() as db:
         # Revocation and opting in share this exact enrollment fence. A failure
         # predating this grant can never become eligible by a later enrollment.
-        _lock_preference_write(
-            db, cron._REGISTRATION_PREFIX + cron.task_id(job, original), cron._REGISTRATION_KEY
-        )
+        _begin_notice_write(db, cron._REGISTRATION_PREFIX + cron.task_id(job, original))
         registration = cron._registration_record(db, job, original, lock=True)
         saved = cron._registration_payload(registration)
         grant_field = "result_notice_grant" if result_ready else "failure_notice_grant"
@@ -214,6 +243,12 @@ def reconcile_cron_failure_notices(*, repository, stopped, cursor):
             continue
         try:
             queued += _project(repository, run)
+        except OperationalError as error:
+            # A busy failure notice must not starve later results. The next
+            # cursor pass rechecks the original occurrence and its grant.
+            if not is_database_transaction_conflict(error):
+                raise
+            continue
         except (AgentModAuthorizationError, cron.UnifiedTaskConflictError):
             # An expired/revoked grant or changed enrollment cannot emit a notice.
             continue

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { KITTEN_CHAT_TIMEOUT_MS } from './kittenAnalyzerShared'
 import { ref } from 'vue'
 import { useKittenChatSend, type KittenChatSendDeps } from './useKittenChatSend'
 
@@ -119,7 +120,7 @@ describe('Kitten execution receipts', () => {
     boundary.getRun.mockRejectedValue(new Error('lookup unavailable'))
     const { deps, sendMessage } = setup()
     await sendMessage()
-    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
     expect(boundary.stream).toHaveBeenCalledTimes(1)
     expect(boundary.json).not.toHaveBeenCalled()
     expect(deps.messages.value.at(-1)?.content).toContain('已开始创建')
@@ -201,7 +202,7 @@ describe('Kitten execution receipts', () => {
     })
     const { deps, sendMessage } = setup()
     await sendMessage()
-    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
     expect(boundary.json).not.toHaveBeenCalled()
     expect(deps.kittenPhase.value).toBe('analyzing')
     expect(deps.currentResult.value?.execution?.status).toBe('running')
@@ -329,7 +330,7 @@ describe('Kitten execution receipts', () => {
     })
     const { deps, sendMessage } = setup()
     await sendMessage()
-    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
     expect(deps.kittenPhase.value).toBe('waiting_approval')
     expect(deps.currentResult.value?.execution?.approval_id).toBe('approval-original')
   })
@@ -419,5 +420,96 @@ describe('Kitten execution receipts', () => {
     expect(deps.kittenPhase.value).toBe(expectedPhase)
     const body = JSON.parse(boundary.json.mock.calls[0][1].body)
     expect(body.context.turn_id).toBe(deps.currentResult.value?.execution?.turn_id)
+  })
+})
+
+describe('Kitten round deadlines', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.useFakeTimers()
+    boundary.streaming = true
+  })
+
+  afterEach(() => { vi.useRealTimers() })
+
+  it.each(['stream', 'json', 'error body'])('releases the composer when %s ignores abort and discards late output', async (mode) => {
+    const { deps, sendMessage } = setup()
+    let release!: () => void
+    const late = new Promise<void>(resolve => { release = resolve })
+    boundary.streaming = mode !== 'json'
+    if (mode === 'json') {
+      boundary.json.mockReturnValue(late.then(() => ({ ok: true, data: { success: true, response: '过期数据' } })))
+    } else if (mode === 'stream') {
+      boundary.stream.mockReturnValue(late.then(() => sse(token, { type: 'done', result: { success: true, response: '过期数据' } })))
+    } else {
+      boundary.stream.mockResolvedValue({ ok: false, clone: () => ({ json: () => late.then(() => started) }) })
+    }
+    const pending = sendMessage()
+    await vi.advanceTimersByTimeAsync(KITTEN_CHAT_TIMEOUT_MS)
+    expect(deps.isChatLoading.value).toBe(false)
+    expect(deps.isKittenStreaming.value).toBe(false)
+    expect(deps.kittenPhase.value).toBe('unknown')
+    expect(deps.messages.value.at(-1)?.content).toContain('勿重复提交')
+    await pending
+
+    boundary.streaming = true
+    boundary.stream.mockResolvedValueOnce(sse({ type: 'done', result: { success: true, response: '新答案' } }))
+    deps.inputText.value = '下一题'
+    await sendMessage()
+    const snapshot = JSON.stringify(deps.messages.value)
+    expect(snapshot).toContain('新答案')
+    release()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(JSON.stringify(deps.messages.value)).toBe(snapshot)
+    expect(deps.kittenPhase.value).toBe('delivered')
+    expect(boundary.getRun).not.toHaveBeenCalled()
+    expect(boundary.stream.mock.calls.length + boundary.json.mock.calls.length).toBe(2)
+  })
+
+  it('recovers the original receipt when an active stream ignores cancellation', async () => {
+    const bytes = new TextEncoder().encode([started, token].map(ev => 'data: ' + JSON.stringify(ev) + '\n\n').join(''))
+    const read = vi.fn().mockResolvedValueOnce({ done: false, value: bytes }).mockReturnValue(new Promise(() => {}))
+    const cancel = vi.fn().mockResolvedValue(undefined)
+    boundary.stream.mockResolvedValue({ ok: true, body: { getReader: () => ({ read, cancel }) } })
+    boundary.getRun.mockResolvedValue({
+      success: true,
+      data: { run_id: 'original-run', status: 'completed', final_output: { chat_payload: { success: true, response: '原任务结果' } } },
+    })
+    const { deps, sendMessage } = setup()
+    const pending = sendMessage()
+    await vi.advanceTimersByTimeAsync(KITTEN_CHAT_TIMEOUT_MS - 1)
+    expect(deps.messages.value.at(-1)?.content).toContain('已开始创建')
+    expect(boundary.getRun).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deps.isChatLoading.value).toBe(false)
+    await pending
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.objectContaining({ aborted: false }))
+    expect(deps.messages.value.at(-1)?.content).toContain('原任务结果')
+    expect(deps.kittenPhase.value).toBe('delivered')
+    expect(boundary.stream).toHaveBeenCalledTimes(1)
+    expect(boundary.json).not.toHaveBeenCalled()
+  })
+
+  it('bounds the original run lookup and ignores a late success after an incomplete stream', async () => {
+    let release!: () => void
+    const late = new Promise<void>(resolve => { release = resolve })
+    boundary.stream.mockResolvedValue(sse(started, token))
+    boundary.getRun.mockReturnValue(late.then(() => ({
+      success: true, data: { run_id: 'original-run', status: 'completed', final_output: { chat_payload: { success: true, response: '旧结果' } } },
+    })))
+    const { deps, sendMessage } = setup()
+    const pending = sendMessage()
+    await vi.advanceTimersByTimeAsync(30_001)
+    expect(deps.isChatLoading.value).toBe(false)
+    await pending
+    expect(boundary.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.objectContaining({ aborted: true }))
+    release()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(deps.currentResult.value?.execution).toMatchObject({ run_id: 'original-run', status: 'unknown' })
+    expect(deps.messages.value.at(-1)?.content).toContain('已开始创建')
+    expect(boundary.stream).toHaveBeenCalledTimes(1)
+    expect(boundary.json).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

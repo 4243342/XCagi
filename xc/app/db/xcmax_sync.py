@@ -243,6 +243,24 @@ def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
     return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _stored_payload_matches(raw: str | bytes, expected: dict[str, Any]) -> bool:
+    # Python treats True == 1, but those payloads have different wire fingerprints.
+    try:
+        actual = decode_sync_object(raw)
+    except ValueError:
+        return False
+    return json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def _inbox_identity(item: dict[str, Any]) -> tuple[str, str, str, str]:
+    return (
+        str(item.get("entity_type") or ""),
+        str(item.get("entity_id") or ""),
+        str(item.get("operation") or "sync"),
+        str(item.get("origin_node") or "remote"),
+    )
+
+
 class SyncDb:
     """XCmax 同步数据库访问对象。每次操作新建连接（SQLite NullPool 风格）。"""
 
@@ -346,14 +364,15 @@ class SyncDb:
     ) -> int:
         rows = []
         for item in items:
+            entity_type, entity_id, operation, origin = _inbox_identity(item)
             rows.append(
                 (
                     remote_cursor,
-                    str(item.get("entity_type") or ""),
-                    str(item.get("entity_id") or ""),
-                    str(item.get("operation") or "sync"),
+                    entity_type,
+                    entity_id,
+                    operation,
                     json.dumps(item.get("payload", {}), ensure_ascii=False, default=str),
-                    str(item.get("origin_node") or "remote"),
+                    origin,
                     now,
                 )
             )
@@ -383,13 +402,32 @@ class SyncDb:
                 if identity is not None:
                     origin, delivery_id, fingerprint = identity
                     previous = conn.execute(
-                        "SELECT fingerprint,inbox_id FROM sync_push_receipts "
-                        "WHERE origin_node=? AND delivery_id=?",
+                        "SELECT r.fingerprint, r.inbox_id, r.origin_node AS receipt_origin, "
+                        "r.delivery_id, i.entity_type, i.entity_id, "
+                        "i.operation, i.origin_node, i.payload_json FROM sync_push_receipts r "
+                        "LEFT JOIN sync_inbox i ON i.id=r.inbox_id "
+                        "WHERE r.origin_node=? AND r.delivery_id=?",
                         (origin, delivery_id),
                     ).fetchone()
                     if previous is not None:
-                        if previous[0] != fingerprint:
-                            raise DeliveryConflict(delivery_id, previous[1])
+                        # A dangling receipt cannot prove durable delivery. Never replay
+                        # an unknown effect or acknowledge a different stored message.
+                        stored = (
+                            previous["entity_type"],
+                            previous["entity_id"],
+                            previous["operation"],
+                            previous["origin_node"],
+                        )
+                        if (
+                            previous["fingerprint"] != fingerprint
+                            or previous["receipt_origin"] != origin
+                            or previous["delivery_id"] != delivery_id
+                            or stored != _inbox_identity(item)
+                            or not _stored_payload_matches(
+                                previous["payload_json"], item.get("payload", {})
+                            )
+                        ):
+                            raise DeliveryConflict(delivery_id, previous["inbox_id"])
                         continue
                 self._insert_inbox_rows(conn, [item], remote_cursor, now)
                 if identity is not None:
@@ -578,13 +616,25 @@ class SyncDb:
             rows = conn.execute(
                 """
                 SELECT o.id, o.change_id, o.entity_type, o.entity_id, o.operation,
-                       o.payload_json, o.remote_host, c.origin_node AS delivery_origin
+                       o.payload_json, o.remote_host, c.origin_node AS delivery_origin,
+                       c.payload_json AS original_payload
                 FROM sync_outbox o LEFT JOIN sync_changes c ON c.id=o.change_id
+                  AND c.entity_type=o.entity_type COLLATE BINARY
+                  AND c.entity_id=o.entity_id COLLATE BINARY
+                  AND c.operation=o.operation COLLATE BINARY
                 WHERE o.status='pending'
                   AND NOT EXISTS (
                       SELECT 1 FROM sync_outbox earlier
                       WHERE earlier.status='pending' AND earlier.id < o.id
                         AND earlier.entity_type=o.entity_type AND earlier.entity_id=o.entity_id
+                  )
+                  -- A changed outbox key must not unblock later writes to the original entity.
+                  -- Start with the indexed entity, not a scan of every earlier pending row.
+                  AND NOT EXISTS (
+                      SELECT 1 FROM sync_changes src
+                      CROSS JOIN sync_outbox prior ON prior.change_id=src.id
+                      WHERE src.entity_type=o.entity_type AND src.entity_id=o.entity_id
+                        AND prior.status='pending' AND prior.id < o.id
                   )
                 ORDER BY o.retry_count, o.id LIMIT ?
                 """,
@@ -606,10 +656,22 @@ class SyncDb:
         for row in rows:
             d = dict(row)
             d["delivery_id"] = str(uuid.uuid5(namespace, str(d["id"])))
+            raw = d.pop("payload_json")
+            original = d.pop("original_payload")
+            origin = d["delivery_origin"]
             try:
-                d["payload"] = decode_sync_object(d.pop("payload_json"))
+                payload = decode_sync_object(raw)
             except ValueError:
-                d["payload"] = None
+                payload = None
+            # Reuse the existing review path; never invent an origin after restart.
+            valid_origin = isinstance(origin, str) and origin and origin == origin.strip()
+            if not valid_origin or (
+                payload is not None
+                and raw != original
+                and not _stored_payload_matches(original, payload)
+            ):
+                payload = None
+            d["payload"] = payload
             result.append(d)
         return result
 

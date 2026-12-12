@@ -648,13 +648,19 @@ def control_xiaox_run(
             # current ownership, expiry and bytes again before any model request.
             turn_input = {**(original_input or {}), "attachment_upload_ids": upload_ids}
         request_key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
-        existing = (run.metadata.get("runtime_requests") or {}).get(request_key) or {}
+        requests = run.metadata.get("runtime_requests") or {}
+        duplicate = request_key in requests
+        existing = requests.get(request_key) or {}
         if action == "resume" and (
             scoped_feedback
             or (
                 message
                 and (
-                    (run.status == "queued" and binding.metadata.get("generation") == 0)
+                    (
+                        not duplicate
+                        and run.status == "queued"
+                        and binding.metadata.get("generation") == 0
+                    )
                     or existing.get("feedback_event_id")
                 )
             )
@@ -683,7 +689,6 @@ def control_xiaox_run(
             if version is not None:
                 response["feedback_receipt"]["artifact_version"] = version
             return JSONResponse(response, status_code=202)
-        duplicate = request_key in (run.metadata.get("runtime_requests") or {})
         if not duplicate:
             if (
                 binding.metadata.get("coordinator_active")

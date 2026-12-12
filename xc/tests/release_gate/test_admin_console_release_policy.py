@@ -63,6 +63,7 @@ def test_admin_release_identity_rejects_missing_bundle(tmp_path: Path) -> None:
     "none", "stale index", "old JS", "HTML fallback", "empty JS", "wrong CSS",
     "missing JS", "wrong identity", "wrong MIME",
     "stale login", "missing login", "empty login", "wrong login MIME", "redirect login",
+    "stale workbench", "missing graph", "stale autonomy", "duplicate identity",
     "missing chunk", "old chunk", "empty chunk", "chunk MIME", "old lazy CSS",
 ])
 def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
@@ -105,10 +106,21 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
     elif fault == "wrong identity":
         (dist / verifier.IDENTITY_NAME).write_text("{}")
 
+    elif fault == "duplicate identity":
+        path = dist / verifier.IDENTITY_NAME
+        path.write_text('{"git_sha":"old",' + path.read_text()[1:])
+
     class Handler(SimpleHTTPRequestHandler):
         def do_GET(self) -> None:
-            if self.path != "/admin/login":
+            if self.path not in {
+                "/admin/login", "/admin/employee-workbench", "/admin/employee-autonomy",
+                "/admin/duty-roster-graph", "/admin/xcmax-admin", "/admin/founder-autonomy",
+                "/admin/im", "/admin/kellai",
+            }:
                 super().do_GET()
+                return
+            if fault == "missing graph" and self.path == "/admin/duty-roster-graph":
+                self.send_error(404)
                 return
             if fault == "missing login":
                 self.send_error(404)
@@ -119,6 +131,11 @@ def test_url_reads_actual_candidate_bytes(tmp_path: Path, fault: str) -> None:
                 self.end_headers()
                 return
             body = (dist / "index.html").read_bytes()
+            if (fault, self.path) in {
+                ("stale workbench", "/admin/employee-workbench"),
+                ("stale autonomy", "/admin/employee-autonomy"),
+            }:
+                body = b"previous release"
             if fault == "stale login":
                 body = b"old login entry"
             elif fault == "empty login":

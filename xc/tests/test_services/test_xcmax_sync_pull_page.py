@@ -357,3 +357,64 @@ def test_invalid_inbox_original_cannot_reach_applier(store, monkeypatch, raw):
     apply.assert_called_once()
     assert apply.call_args.args[0]["entity_id"] == "2"
     assert xcmax_sync.SyncDb().get_conflict(1)["payload_json"] == raw
+
+
+@pytest.mark.parametrize(
+    "alter",
+    [
+        "DELETE FROM sync_inbox",
+        "UPDATE sync_inbox SET origin_node='other'",
+        "UPDATE sync_inbox SET entity_type='other'",
+        "UPDATE sync_inbox SET entity_id='other'",
+        "UPDATE sync_inbox SET operation='delete'",
+        """UPDATE sync_inbox SET payload_json='{"v":true}'""",
+        """UPDATE sync_inbox SET payload_json='{"v":2,"v":1}'""",
+    ],
+)
+def test_replay_requires_matching_durable_inbox(store, alter):
+    from uuid import uuid4
+
+    db, path = store
+    event = {**_change(1), "delivery_id": str(uuid4()), "origin_node": "peer", "payload": {"v": 1}}
+    assert db.enqueue_inbox([event]) == 1
+    with closing(sqlite3.connect(path)) as raw, raw:
+        raw.execute(alter)
+    before = _physical_state(path)
+    with pytest.raises(xcmax_sync.DeliveryConflict, match="收件记录 1"):
+        xcmax_sync.SyncDb().enqueue_inbox([{**event, "delivery_id": str(uuid4())}, event])
+    assert _physical_state(path) == before
+    with closing(sqlite3.connect(path)) as raw:
+        assert raw.execute("SELECT inbox_id FROM sync_push_receipts").fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize(
+    "alter",
+    [
+        "DELETE FROM sync_changes WHERE id=1",
+        "UPDATE sync_changes SET origin_node=' ' WHERE id=1",
+        "UPDATE sync_changes SET entity_type='other' WHERE id=1",
+        "UPDATE sync_changes SET entity_id='other' WHERE id=1",
+        "UPDATE sync_changes SET operation='delete' WHERE id=1",
+        "UPDATE sync_outbox SET entity_id='other' WHERE id=1",
+        "UPDATE sync_outbox SET entity_type='other' WHERE id=1",
+        """UPDATE sync_outbox SET payload_json='{"v":true}' WHERE id=1""",
+        """UPDATE sync_changes SET payload_json='{"v":2,"v":1}' WHERE id=1""",
+    ],
+)
+def test_pending_delivery_requires_matching_original_change(store, alter, monkeypatch):
+    db, path = store
+    monkeypatch.setenv("XCMAX_NODE_ID", "peer")
+    db.append_change("stock", "blocked", "sync", {"v": 1})
+    db.append_change("stock", "blocked", "sync", {"v": 2})
+    db.append_change("stock", "healthy", "sync", {"a": 1, "b": 2})
+    original = db.get_pending_outbox()[0]
+    with closing(sqlite3.connect(path)) as raw, raw:
+        raw.execute("PRAGMA foreign_keys=OFF")
+        raw.execute(alter)
+        raw.execute("""UPDATE sync_outbox SET payload_json='{"b":2,"a":1}' WHERE id=3""")
+    monkeypatch.setenv("XCMAX_NODE_ID", "renamed")
+    blocked, healthy = xcmax_sync.SyncDb().get_pending_outbox()
+    assert blocked["delivery_id"] == original["delivery_id"]
+    assert blocked["payload"] is None
+    assert healthy["delivery_origin"] == "peer"
+    assert healthy["payload"] == {"a": 1, "b": 2}

@@ -117,6 +117,23 @@ def chat_database_exception_message(error: Exception) -> str:
     return "CHAT_INTERNAL_ERROR：对话执行失败，请联系管理员核对。"
 
 
+def runtime_explicitly_not_started(
+    result: dict[str, Any], *, state: str, reconciling: bool
+) -> bool:
+    return (
+        result.get("execution_started") is False
+        and result.get("ok") is False
+        and state in {"failed", "blocked"}
+        and not reconciling
+        and not result.get("business_completed")
+        and not result.get("verified_operations")
+        and not result.get("pending_approval")
+        and not result.get("needs_user_input")
+        and not result.get("business_receipts")
+        and not result.get("tool_calls")
+    )
+
+
 def gateway_failure_message(
     result: dict[str, Any], *, reconciling: bool, not_started: bool, fallback: str
 ) -> str:
@@ -139,7 +156,7 @@ def gateway_failure_message(
         or result.get("business_receipts")
         or result.get("verified_operations")
         or result.get("business_completed")
-        or fallback not in ("运行未能完成，原任务状态与回执已保留", "本轮执行未完成")
+        or fallback not in ("", "运行未能完成，原任务状态与回执已保留", "本轮执行未完成")
     ):
         return fallback
     kind = result.get("failure_kind")

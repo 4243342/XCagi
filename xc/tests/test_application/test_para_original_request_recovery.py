@@ -561,3 +561,52 @@ def test_resumed_not_sent_evidence_failure_keeps_latest_confirmed_prefix(tmp_pat
     assert create()._invoke_native(**bound)["dispatch"]["status"] == "dispatch_unknown"
     assert requests.count(("POST", "para.test", "/api/tasks")) == 4
     assert [body["device_id"] for body in created] == ["device-0", "device-1"]
+
+
+@pytest.mark.parametrize("poll_before_resume", [False, True])
+@pytest.mark.parametrize("failed_write", ["device_ack", "accepted"])
+def test_resumed_ack_write_failure_never_resends_confirmed_device(
+    tmp_path, monkeypatch, poll_before_resume, failed_write
+):
+    create, requests, saved, state = server(tmp_path, monkeypatch, devices=2)
+    bound = {
+        "user_id": 7,
+        "message": "修复登录问题",
+        "context": {"request_id": "resume-write-loss", "mode": "code", "para_tier": 2},
+    }
+    assert create()._invoke_native(**bound)["dispatch"]["status"] == "dispatch_unknown"
+    state["available"] = True
+    if poll_before_resume:
+        observed = create().read_dispatch_receipt(
+            user_id=7, request_id="resume-write-loss", task_id=""
+        )
+        assert observed["dispatch"]["status"] == "dispatch_pending"
+    resumed = create()
+    persist = resumed._dispatching._outbox
+    failed = False
+
+    def fail_once(request, **kwargs):
+        nonlocal failed
+        row = request["dispatch_receipt"]
+        target = "accepted" if failed_write == "accepted" else "dispatching"
+        if not failed and row["status"] == target and len(row.get("devices", [])) == 2:
+            failed = True
+            # The service polls while projecting history, before returning.
+            state["available"] = False
+            raise OSError("transient outbox write failure")
+        return persist(request, **kwargs)
+
+    monkeypatch.setattr(resumed._dispatching, "_outbox", fail_once)
+    result = resumed._invoke_native(**bound)["dispatch"]
+    assert failed and len(saved) == 2
+    if failed_write == "device_ack":
+        assert result["status"] == "dispatch_unknown"
+        blocked = create()._invoke_native(**bound)["dispatch"]
+        assert blocked["pending_request_id"] == list(saved)[-1]
+        assert blocked["accepted"] is blocked["safe_to_fallback"] is False
+    state["available"] = True
+    final = create()._invoke_native(**bound)["dispatch"]
+    assert requests.count(("POST", "para.test", "/api/tasks")) == 2
+    assert final["accepted"] is True
+    assert [row["subtask_id"] for row in final["devices"]] == ["sub-1", "sub-2"]
+    assert not any(host == "hook.test" for _, host, _ in requests)

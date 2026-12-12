@@ -701,6 +701,17 @@ describe('useChatOrchestration stream', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it.each(['session', 'run'])('ignores a completed receipt from another %s after a disconnect', async mismatch => {
+    getConversation.mockResolvedValueOnce({ success: true, id: mismatch === 'session' ? 'other' : 'original',
+      turn_receipt: { turn_id: 'turn', run_id: mismatch === 'run' ? 'other' : 'run', status: 'completed', message: '旧回复' },
+    })
+    const result = await readDroppedRoundOutcome('original', 'turn', 'run', () => true)
+    expect(result.status).toBe('unknown')
+    expect(result.text).not.toContain('旧回复')
+    expect(getRun).not.toHaveBeenCalled()
+    expect(sendChatStream).not.toHaveBeenCalled()
+  })
+
   it('preserves a blocked active turn before consulting an older run failure', async () => {
     getConversation.mockResolvedValueOnce({ active_turn: {
       turn_id: 'turn-blocked', run_id: 'run-blocked', status: 'blocked', message: '请先核对原任务的回执。',
@@ -744,7 +755,7 @@ describe('useChatOrchestration stream', () => {
     expect(api.messages.value[0].workflowAction).toBe('failed')
   })
 
-  it.each(['completed', 'failed', 'switched', 'pending'])('recovers a durable text turn after disconnect: %s', async outcome => {
+  it.each(['completed', 'failed', 'switched', 'pending', 'wrong_session'])('recovers a durable text turn after disconnect: %s', async outcome => {
     vi.useFakeTimers()
     try {
       const sessionId = ref('original')
@@ -757,7 +768,7 @@ describe('useChatOrchestration stream', () => {
       } })
       if (outcome === 'pending') getConversation.mockImplementation(processing)
       else getConversation.mockImplementationOnce(processing).mockImplementationOnce(processing)
-        .mockImplementationOnce(async (_id, params) => ({ success: true, turn_receipt: {
+        .mockImplementationOnce(async (_id, params) => ({ success: true, id: outcome === 'wrong_session' ? 'other' : 'original', turn_receipt: {
           receipt_kind: 'turn', durable: true, turn_id: params.turn_id, status: outcome === 'failed' ? 'failed' : 'completed',
           message: outcome === 'failed' ? '原任务执行失败' : '市场查询结果',
         } }))
@@ -769,6 +780,10 @@ describe('useChatOrchestration stream', () => {
       if (outcome === 'pending') {
         await vi.advanceTimersByTimeAsync(60_000)
         expect(getConversation).toHaveBeenCalledTimes(6)
+        expect(api.messages.value[0].workflowAction).toBe('unknown')
+        expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toContain('仍待核对')
+      } else if (outcome === 'wrong_session') {
+        expect(getConversation).toHaveBeenCalledTimes(3)
         expect(api.messages.value[0].workflowAction).toBe('unknown')
         expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toContain('仍待核对')
       } else if (outcome === 'switched') {

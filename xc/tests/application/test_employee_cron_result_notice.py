@@ -15,6 +15,7 @@ from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox
 from app.db.models.user import Session as UserSession
 from app.domain.task_lifecycle.control import SessionBook
+from tests.application.test_employee_cron_failure_notice import check_busy_notice, notice_scenarios
 from tests.application.test_employee_cron_failure_notice import trusted_actor as trusted_actor
 from tests.application.test_employee_cron_scoped_admission import enrolled
 from tests.application.test_employee_runtime_scheduler import _reset_scheduler as _reset_scheduler
@@ -22,8 +23,7 @@ from tests.application.test_employee_runtime_scheduler import canonical_cron as 
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
-@pytest.mark.parametrize(
-    "scenario",
+@notice_scenarios(
     [
         "ready",
         "default_off",
@@ -34,6 +34,10 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "unknown_effect",
         "unverified",
         "active_lease",
+        "busy_enrollment",
+        "busy_owner",
+        "busy_session",
+        "busy_queue",
         "rollback",
         "restart",
         "tenant_changed",
@@ -172,6 +176,8 @@ def test_only_new_opted_in_verified_original_result_notifies(
             history = book.get("agent", str(actor.tenant_id), run_id)
             history["effects"] = []
             book.put("agent", str(actor.tenant_id), run_id, history)
+    if scenario.startswith("busy_"):
+        check_busy_notice(case, job, run_id, scenario)
     if scenario == "rollback":
 
         def reject(mapper, connection, target):
@@ -279,6 +285,10 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
         counts = list(workers.map(lambda _: scan(), range(2)))
     ready = scenario in {
         "ready",
+        "busy_enrollment",
+        "busy_owner",
+        "busy_session",
+        "busy_queue",
         "rollback",
         "restart",
         "settlement_later",
