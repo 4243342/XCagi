@@ -762,16 +762,26 @@ function openOriginalTask(taskId: string) {
   void router.push({ name: 'task-workspace', params: { taskId }, query: { conversation: currentSessionId.value } })
 }
 function retryFailedModel(payload: { text: string; turnId: string }) {
-  if (isRecalling.value) return
-  messageInput.value = ''
+  if (!payload.turnId.trim() || !payload.text.trim()) return
+  if (isRecalling.value || isLoading.value || isStreamingReply.value || isExecuting.value) {
+    showAppToast('当前对话仍在处理，请结束后再重试。', 'warning')
+    return
+  }
   void retryModelOnly(payload.text, payload.turnId)
 }
 /** 侧边栏「模型服务异常」徽标的重试入口：找回最近一次失败轮次并重发。 */
 function retryLastFailedTurn() {
+  if (!workspaceChatActive) return
   for (let index = messages.value.length - 1; index >= 0; index--) {
     const reply = messages.value[index]
     if (reply.role !== 'ai' || reply.streamingShell) continue
-    if (reply.workflowAction !== 'failed' && reply.workflowAction !== 'unknown' && !isFailedChatReply(reply)) continue
+    if (reply.workflowAction === 'unknown' || reply.businessResult?.status === 'unknown'
+      || ['unknown', 'partial'].includes(reply.execution?.outcome || '')
+      || ['unknown', 'partial'].includes(reply.execution?.effect || '')) {
+      showAppToast('本轮结果尚未核实，请先核对原任务。', 'warning')
+      return
+    }
+    if (!isFailedChatReply(reply)) continue
     const turnId = String(reply.turnId || '').trim()
     const user = messages.value.slice(0, index).reverse()
       .find(item => item.role === 'user' && (!turnId || item.turnId === turnId))

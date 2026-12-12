@@ -136,7 +136,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       session_id: scopedSessionId,
       turn_id: turnId,
       task_id: taskId,
-      ...(!plannerOpts?.expectedWorkflowPlanId ? runtimeContext(scopedSessionId, scope) : {}),
+      ...(!plannerOpts?.expectedWorkflowPlanId && !plannerOpts?.retryOf ? runtimeContext(scopedSessionId, scope) : {}),
       task_title: String(message || '')
         .trim()
         .slice(0, 80),

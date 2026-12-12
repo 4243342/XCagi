@@ -696,12 +696,12 @@ describe('ChatView interactions', () => {
     expect(mockChatViewApi.syncSessionMessages).toHaveBeenCalled()
   })
 
-  it('重试模型会带上失败轮次并清空输入草稿', async () => {
+  it('重试模型会带上失败轮次并保留新草稿', async () => {
     const wrapper = await mountChatView()
     ;(wrapper.vm as any).messageInput = '半截草稿'
     await wrapper.get('.stub-retry-model').trigger('click')
     await flushPromises()
-    expect((wrapper.vm as any).messageInput).toBe('')
+    expect((wrapper.vm as any).messageInput).toBe('半截草稿')
     expect(mockChatViewApi.retryModelOnly).toHaveBeenCalledWith('重发文本', 'turn-1')
   })
 
@@ -781,6 +781,20 @@ describe('ChatView interactions', () => {
     expect(messageUi.expandMessage).toHaveBeenCalledWith(2)
   })
 
+  it.each(['busy', 'unknown', 'partial'])('窗口重试不打断执行或重新提交未核对的轮次 %s', async mode => {
+    messagesRef.value = [
+      { role: 'user', content: '开始打印', turnId: 'turn-1' },
+      { role: 'ai', content: '处理失败：超时', turnId: 'turn-1', workflowAction: mode === 'unknown' ? 'unknown' : 'failed',
+        ...(mode === 'partial' ? { execution: { effect: 'partial' } } : {}) },
+    ]
+    isLoadingRef.value = mode === 'busy'
+    await mountChatView()
+    window.dispatchEvent(new CustomEvent('xcagi:retry-last-failed-turn'))
+    await flushPromises()
+    expect(mockChatViewApi.retryModelOnly).not.toHaveBeenCalled()
+    expect(showAppToast).toHaveBeenCalled()
+  })
+
   it('窗口重试事件找回最近失败轮次并重发', async () => {
     messagesRef.value = [
       { role: 'user', content: '<p>导出九月销售单</p>', turnId: 'turn-7' },
@@ -791,7 +805,7 @@ describe('ChatView interactions', () => {
     window.dispatchEvent(new CustomEvent('xcagi:retry-last-failed-turn'))
     await flushPromises()
     expect(mockChatViewApi.retryModelOnly).toHaveBeenCalledWith('导出九月销售单', 'turn-7')
-    expect((wrapper.vm as any).messageInput).toBe('')
+    expect((wrapper.vm as any).messageInput).toBe('残留草稿')
   })
 
   it('没有失败轮次时提示用户重新输入', async () => {
