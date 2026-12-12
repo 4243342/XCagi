@@ -15,7 +15,7 @@ from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox
 from app.db.models.user import Session as UserSession
 from app.domain.task_lifecycle.control import SessionBook
-from tests.application.test_employee_cron_failure_notice import check_busy_notice
+from tests.application.test_employee_cron_failure_notice import check_busy_notice, notice_scenarios
 from tests.application.test_employee_cron_failure_notice import trusted_actor as trusted_actor
 from tests.application.test_employee_cron_scoped_admission import enrolled
 from tests.application.test_employee_runtime_scheduler import _reset_scheduler as _reset_scheduler
@@ -23,8 +23,7 @@ from tests.application.test_employee_runtime_scheduler import canonical_cron as 
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
-@pytest.mark.parametrize(
-    "scenario",
+@notice_scenarios(
     [
         "ready",
         "default_off",
@@ -58,11 +57,6 @@ def test_only_new_opted_in_verified_original_result_notifies(
     scenario,
 ):
     case = canonical_cron
-    if (
-        scenario in {"busy_owner", "busy_session", "busy_queue"}
-        and case.actor.factory.kw["bind"].dialect.name != "postgresql"
-    ):
-        pytest.skip("requires PostgreSQL row locks")
     if scenario == "mod_revoked":
         case.actor = case.create_actor(role="admin", mod_id="cron-result-fixture")
     actor = case.actor

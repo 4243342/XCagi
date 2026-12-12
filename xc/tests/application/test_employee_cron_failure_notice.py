@@ -71,8 +71,22 @@ def check_busy_notice(case, job, run_id, scenario):
             assert locked.get(AgentTaskExecutionRecord, run_id).execution_count == 1
 
 
-@pytest.mark.parametrize(
-    "scenario",
+def notice_scenarios(scenarios):
+    """Both databases cover enrollment contention. Only PostgreSQL has row locks."""
+    row_locks = {"busy_owner", "busy_session", "busy_queue"}
+    return pytest.mark.parametrize(
+        ("admission_sessions", "scenario"),
+        [
+            (backend, scenario)
+            for backend in ("sqlite", "postgres")
+            for scenario in scenarios
+            if backend == "postgres" or scenario not in row_locks
+        ],
+        indirect=["admission_sessions"],
+    )
+
+
+@notice_scenarios(
     [
         "queued",
         "late_opt_in",
@@ -96,11 +110,6 @@ def test_original_failure_notice_requires_same_current_enrollment(
     canonical_cron, monkeypatch, scenario
 ):
     case = canonical_cron
-    if (
-        scenario in {"busy_owner", "busy_session", "busy_queue"}
-        and case.actor.factory.kw["bind"].dialect.name != "postgresql"
-    ):
-        pytest.skip("requires PostgreSQL row locks")
     job, _ = enrolled(case, monkeypatch)
     actor = case.actor
 
