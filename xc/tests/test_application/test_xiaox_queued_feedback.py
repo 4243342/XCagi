@@ -174,6 +174,11 @@ def test_chat_feedback_is_bound_to_its_queue_turn_and_cannot_resume_a_paused_tas
     assert response.status_code == 202, response.text
     receipt = response.json()["feedback_receipt"]
     assert state.client.post(endpoint, json=body).json()["feedback_receipt"] == receipt
+    conflict = state.client.post(endpoint, json={**body, "message": "重填内容不同"})
+    assert conflict.status_code == 409
+    assert conflict.json()["error_code"] == "feedback_content_conflict"
+    assert body["message"] not in conflict.text and "重填内容不同" not in conflict.text
+    assert state.client.post(endpoint, json=body).json()["feedback_receipt"] == receipt
     assert len(goal_answers(state.repository.get(run_id))) == 1
     assert state.client.post(f"/api/agent/runs/{run_id}/pause").status_code == 200
     paused = state.repository.get(run_id).to_dict()
