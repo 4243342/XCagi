@@ -331,3 +331,98 @@ it('preserves the acknowledgement after a timeout and ignores late status after 
     vi.useRealTimers()
   }
 })
+
+it('checks a lost feedback receipt without replay or mistaking an active run for acknowledgement', async () => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce(new Error('offline'))
+    .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
+  const read = vi.spyOn(agentRunsApi, 'getRun').mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ success: true, data: run('running') })
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('重新核对原任务')
+  await wrapper.get('button[type="button"]:not(form button)').trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(send).toHaveBeenCalledOnce()
+  expect(wrapper.text()).toContain('未读到反馈回执')
+  expect(wrapper.text()).not.toContain('原任务已收到补充')
+  expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+  expect(wrapper.text()).toContain('已收到补充')
+})
+
+it.each([401, 403, 404])('retires an uncertain submission after status read returns %i', async status => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('offline'))
+  vi.spyOn(agentRunsApi, 'getRun').mockRejectedValue({ status })
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.find('button').exists()).toBe(false)
+  expect(wrapper.text()).not.toContain('可用原内容重试')
+  expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
+})
+
+it('does not acknowledge a version-specific receipt for plain feedback', async () => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _text, id) => ({
+    ...receipt(id),
+    feedback_receipt: {
+      ...receipt(id).feedback_receipt,
+      artifact_version: { run_id: 'other', artifact_id: 'file', sha256: 'a'.repeat(64) },
+    },
+  }))
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('未读到反馈回执')
+  expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
+})
+
+it('keeps an uncertain retry out of the next account while a status read is pending', async () => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('offline'))
+  const read = vi.spyOn(agentRunsApi, 'getRun').mockReturnValue(new Promise(() => {}))
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('提交中')
+  invalidateEnterpriseSessionCache()
+  await flushPromises()
+  expect(read.mock.calls[0][1]?.aborted).toBe(true)
+  expect(wrapper.find('form').exists()).toBe(false)
+  expect(wrapper.find('button').exists()).toBe(false)
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it('keeps a completed task closed without inventing a feedback receipt', async () => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('offline'))
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('completed') })
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('已完成')
+  expect(wrapper.text()).toContain('未读到反馈回执')
+  expect(wrapper.find('button').exists()).toBe(false)
+  expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
+})
+
+it('waits for an active run before unlocking a retry after a paused or unavailable status', async () => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('offline'))
+  vi.spyOn(agentRunsApi, 'getRun')
+    .mockResolvedValueOnce({ success: true, data: run('paused') })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ success: true, data: run('running') })
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.get('button').text()).toBe('重新核对原任务')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+  }
+  expect(wrapper.get('textarea').element.value).toBe('改用中文')
+  expect(send).toHaveBeenCalledOnce()
+})
