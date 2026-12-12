@@ -74,12 +74,16 @@
       </li></ul>
     </article>
   </section>
-  <p v-else-if="error" role="alert">{{ error }}</p>
+  <div v-else-if="error">
+    <p role="alert">{{ error }}</p>
+    <button type="button" :disabled="busy" @click="run(s => listing(s))">重新读取交接单</button>
+  </div>
   <p v-else-if="busy" role="status">正在读取交接单…</p>
 </template>
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
@@ -108,7 +112,25 @@ const emptyReceipt = () => ({code: '', evidence: '', accepted: '', rejected: '0'
 const dispatch = ref(emptyDispatch())
 const receipt = ref(emptyReceipt())
 let active = new AbortController()
-async function request<T>(suffix: string, signal: AbortSignal, body?: unknown): Promise<T> {
+async function request<T>(suffix: string, scope: AbortSignal, body?: unknown): Promise<T> {
+  scope.throwIfAborted()
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  scope.addEventListener('abort', cancel, {once: true})
+  const message = body === undefined
+    ? '读取交接单超时，请重新查询。'
+    : '提交超时，结果待核对。请按原单号查询交接单和回执，系统不会自动重提。'
+  try {
+    const result = await readWithDeadline(
+      signal => fetchData<T>(suffix, signal, body), 30_000, message, controller,
+    )
+    scope.throwIfAborted()
+    return result
+  } finally {
+    scope.removeEventListener('abort', cancel)
+  }
+}
+async function fetchData<T>(suffix: string, signal: AbortSignal, body?: unknown): Promise<T> {
   const res = await apiFetch('/api/mod/' + encodeURIComponent(props.modId) + '/handovers' + suffix, {
     signal, ...(body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}),
   })
@@ -121,6 +143,7 @@ async function request<T>(suffix: string, signal: AbortSignal, body?: unknown): 
   return data
 }
 async function run(action: (signal: AbortSignal) => Promise<void>) {
+  if (busy.value) return
   const signal = active.signal
   busy.value = true
   error.value = ''
@@ -159,6 +182,7 @@ async function select(code: string, signal: AbortSignal) {
   detail.value = await request<Detail>('/' + encodeURIComponent(code), signal)
 }
 function open(code: string) {
+  if (busy.value) return
   receipt.value = emptyReceipt()
   return run(s => select(code, s))
 }
@@ -197,6 +221,7 @@ function resolve(receiptCode: string, event: Event) {
   })
 }
 watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
+  busy.value = false
   active = new AbortController()
   const scoped = active
   cleanup(() => scoped.abort())
