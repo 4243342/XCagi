@@ -188,3 +188,18 @@ it('keeps a lost number reservation visible with manual recovery but no confirma
   expect(view.get('[data-action=confirm-task]').attributes('disabled')).toBeDefined()
   expect(view.get('.task-order-number-row input').attributes('disabled')).toBeUndefined()
 })
+
+it('keeps navigation and refresh available while the task list is stale', async () => {
+  const paused = { ...task, type: 'agent_task', status: 'paused' as const, payload: { taskId: 'durable-1', serverBacked: true, rawRunStatus: 'paused' } }
+  const sync = { checking: false, stale: true, lastVerifiedAt: 1, error: '请重新核对' }
+  const { view } = await open({ taskList: [paused], filteredTaskList: [paused], expandedTaskIds: [paused.id], taskSyncState: sync })
+  const actions = () => view.findAll('.agent-task-runtime .task-actions button')
+  expect(actions()[0].element).toHaveProperty('disabled', false)
+  expect(actions()[1].element).toHaveProperty('disabled', true)
+  expect(view.get('.task-clear').element).toHaveProperty('disabled', true)
+  await view.get('.task-sync-status button').trigger('click')
+  expect(view.emitted('refresh-tasks')).toHaveLength(1)
+  await view.setProps({ taskSyncState: { ...sync, stale: false, error: '' } })
+  expect(actions()[1].element).toHaveProperty('disabled', false)
+  expect(view.get('.task-clear').element).toHaveProperty('disabled', false)
+})
