@@ -251,6 +251,18 @@ def _mark_error(grant_id: int, owner_id: int, tenant: int, *, purge: bool = Fals
         pass
 
 
+def _file_version(candidate: CandidateFile) -> tuple[int, int, int]:
+    info = candidate.path.stat()
+    if (info.st_size, info.st_mtime_ns) != (candidate.size_bytes, candidate.mtime_ns):
+        raise LocalFileAccessError("local_file_changed", "文件在索引期间发生变化，等待下次扫描")
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _require_version(candidate: CandidateFile, version: tuple[int, int, int]) -> None:
+    if _file_version(candidate) != version:
+        raise LocalFileAccessError("local_file_changed", "文件在索引期间发生变化，等待下次扫描")
+
+
 def _sha256(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -342,6 +354,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
             # access or mutation, recheck eligibility and read the authoritative row.
             if not _still_active(grant_id, owner_id, tenant):
                 return
+            stored_id = None
             try:
                 state = _existing_document(grant_id, owner_id, tenant, path)
                 if (
@@ -352,7 +365,9 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                 ):
                     skipped += 1
                     continue
+                version = _file_version(candidate)
                 digest = _sha256(candidate.path)
+                _require_version(candidate, version)
                 if not _still_active(grant_id, owner_id, tenant):
                     return
                 if state is not None and state.status == "indexed" and state.sha256 == digest:
@@ -367,6 +382,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                     else _document_id(grant_id, candidate.relative_path)
                 )
                 text, parser, parser_meta = extract_text(candidate.path)
+                _require_version(candidate, version)
                 if not _still_active(grant_id, owner_id, tenant):
                     return
                 with tenant_scope(tenant):
@@ -396,6 +412,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                     )
                 # 以知识库回执里的 document_id 为准，删除时才能命中同一条文档。
                 stored_id = str(((result.get("document") or {}).get("document_id")) or document_id)
+                _require_version(candidate, version)
                 _upsert_document(
                     grant_id,
                     owner_id,
@@ -408,7 +425,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                 indexed += 1
             except (LocalFileAccessError,) + RECOVERABLE_ERRORS as exc:
                 failed += 1
-                _record_failure(grant_id, owner_id, tenant, path, str(exc))
+                _record_failure(grant_id, owner_id, tenant, path, str(exc), stored_id=stored_id)
                 audit_log(
                     "local_file_access.index_error",
                     actor_id=owner_id,
@@ -521,7 +538,9 @@ def _upsert_document(
         db.commit()
 
 
-def _record_failure(grant_id: int, owner_id: int, tenant: int, path: str, error: str) -> None:
+def _record_failure(
+    grant_id: int, owner_id: int, tenant: int, path: str, error: str, *, stored_id: str | None = None
+) -> None:
     with tenant_scope(tenant), get_db() as db:
         row = (
             db.query(LocalFileDocument)
@@ -540,6 +559,10 @@ def _record_failure(grant_id: int, owner_id: int, tenant: int, path: str, error:
                 dataset_id=DATASET_ID,
             )
             db.add(row)
+        # Ingest may have succeeded before the source changed. Keep its canonical
+        # ID for the next sync or purge without publishing an indexed receipt.
+        if stored_id:
+            row.document_id = stored_id
         row.status = "error"
         row.last_error = str(error or "")[:2000]
         row.attempt_count = int(row.attempt_count or 0) + 1
