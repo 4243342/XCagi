@@ -1676,6 +1676,23 @@ async def butler_chat(
     user: _facade().User = _facade().Depends(_facade()._get_current_user),
 ):
     """非流式 Butler 对话。"""
+    return await _butler_reply(request, body, db, user, analysis_only=False)
+
+
+@_facade().router.post("/chat/analysis")
+async def butler_chat_analysis(
+    request: _facade().Request,
+    body: ButlerChatDTO,
+    db: _facade().Session = _facade().Depends(_facade().get_db),
+    user: _facade().User = _facade().Depends(_facade()._get_current_user),
+):
+    """Desktop duty reports need advice without page actions or capability execution."""
+    if getattr(user, "is_admin", False) is not True:
+        raise _facade().HTTPException(403, "仅市场管理员可分析员工任务")
+    return await _butler_reply(request, body, db, user, analysis_only=True)
+
+
+async def _butler_reply(request, body: ButlerChatDTO, db, user, *, analysis_only: bool):
     _api = _facade()
     provider, model, api_key, key_source, base_url = _api._resolve_butler_credentials(db, user.id)
     is_byok = key_source == "user_override"
@@ -1706,7 +1723,9 @@ async def butler_chat(
         from modstore_server.llm_chat_proxy import _normalize_openai_base
 
         tool_resp = None
-        tools_schema = await _butler_tools_with_capabilities(user, body.messages)
+        tools_schema = (
+            [] if analysis_only else await _butler_tools_with_capabilities(user, body.messages)
+        )
         if tools_schema and provider in _api.OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
             try:
                 base = _normalize_openai_base(provider, base_url)

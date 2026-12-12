@@ -48,8 +48,14 @@ def test_verification_truncated_stream_is_transport_error_not_acceptance(verifie
     assert report["error_code"] == "goal_verification_transport_error"
 
 
-def test_verification_stream_read_error_is_transport_error_without_replay(verifier):
-    request = httpx.Request("POST", "http://127.0.0.1/v1/responses")
+@pytest.mark.parametrize("transport", ["httpx", "httpx2"])
+@pytest.mark.parametrize("on_close", [False, True])
+@pytest.mark.parametrize("timeout", [False, True])
+def test_verification_stream_read_error_is_transport_error_without_replay(
+    verifier, transport, timeout, on_close
+):
+    library = pytest.importorskip(transport)
+    failure = library.ReadTimeout if timeout else library.ReadError
 
     consumed = False
 
@@ -58,15 +64,22 @@ def test_verification_stream_read_error_is_transport_error_without_replay(verifi
             nonlocal consumed
             consumed = True
             yield (
-                b"event: response.created\n"
-                b"data: {\"type\":\"response.created\",\"response\":{}}\n\n"
+                b"event: response.created\n" b'data: {"type":"response.created","response":{}}\n\n'
             )
-            raise httpx.ReadError("connection reset", request=request)
+            if on_close:
+                yield b"data: [DONE]\n\n"
+            else:
+                raise failure("connection reset")
+
+        def close(self):
+            if on_close:
+                raise failure("connection reset")
 
     verifier.replies = [
         httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
     ]
     report = verifier.verify()
+    assert report["attempts"][0]["state"] == ("request_timeout" if timeout else "transport_error")
     assert consumed and not report["accepted"] and len(verifier.requests) == 1
     assert report["error_code"] == "goal_verification_transport_error"
 
