@@ -449,3 +449,89 @@ def test_sync_replay_requires_matching_durable_inbox(monkeypatch, tmp_path, alte
         assert conn.execute("SELECT * FROM xcmax_inbox").fetchall() == before
         assert conn.execute("SELECT count(*) FROM xcmax_changes").fetchone()[0] == 1
         assert conn.execute("SELECT inbox_id FROM xcmax_push_receipts").fetchall() == [(1,)]
+
+
+@pytest.fixture
+def sync_peer(monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from modstore_server import xcmax_admin_api as api
+
+    path = tmp_path / "peer.db"
+    monkeypatch.setenv("XCMAX_SYNC_DB_PATH", str(path))
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic-peer")
+    monkeypatch.setattr(api, "_schema_ready", False)
+    with _client(api.router) as client, closing(sqlite3.connect(path)) as conn:
+        client.headers.update({"X-XCMAX-Sync-Token": "synthetic-peer"})
+        yield client, conn
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [1],
+        "x",
+        1,
+        True,
+        [],
+        "",
+        0,
+        False,
+        None,
+        {"v": float("nan")},
+        {"v": float("inf")},
+        {"v": "\ud800"},
+    ],
+)
+def test_sync_receive_rejects_invalid_payload_before_ack_or_batch_commit(sync_peer, payload):
+    import json
+    from uuid import uuid4
+
+    client, conn = sync_peer
+    item = {"entity_type": "ecosystem", "entity_id": "item"}
+    invalid = {**item, "payload": payload}
+    delivery = {**invalid, "delivery_id": str(uuid4())}
+    batch = [{**item, "delivery_id": str(uuid4())}, invalid]
+    for body in (delivery, delivery, batch):
+        # Send raw JSON so the HTTP client cannot filter non-finite or invalid UTF-8 values.
+        response = client.post(
+            SYNC + "/receive",
+            content=json.dumps(body),
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 400
+        assert response.json() == {"success": False, "message": "invalid sync payload"}
+    for table in ("xcmax_inbox", "xcmax_changes", "xcmax_push_receipts", "xcmax_meta"):
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "fields", [{}, {"payload": {}}, {"payload": {"备注": "原件", "data": [None, 0, False]}}]
+)
+def test_sync_receive_preserves_legacy_payload_and_fingerprint(sync_peer, fields):
+    import json
+    from hashlib import sha256
+    from uuid import uuid4
+
+    client, conn = sync_peer
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "sample",
+        **fields,
+    }
+    # Historical receipts hash the original envelope, including whether payload was omitted.
+    original = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    fingerprint = sha256(original.encode("utf-8")).hexdigest()
+    for applied in (1, 0):
+        response = client.post(SYNC + "/receive", json=event)
+        assert response.status_code == 200
+        assert response.json()["delivery_ids"] == [event["delivery_id"]]
+        assert response.json()["apply_result"]["applied"] == applied
+    assert conn.execute("SELECT fingerprint FROM xcmax_push_receipts").fetchall() == [
+        (fingerprint,)
+    ]
+    for table in ("xcmax_inbox", "xcmax_changes"):
+        rows = conn.execute(f"SELECT payload_json FROM {table}").fetchall()
+        assert [json.loads(row[0]) for row in rows] == [fields.get("payload", {})]

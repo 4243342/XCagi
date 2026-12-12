@@ -274,6 +274,62 @@ class SyncRecoveryTests(unittest.TestCase):
         self.assertEqual(report["source_status_totals"], {"failed": 1})
         self.assertEqual(report["other_destination_rows"], 1)
 
+    def test_exact_peer_receipt_identity_even_with_collated_columns(self):
+        # Fixed so the upper-case delivery variant always changes the UUID.
+        self.namespace = uuid.NAMESPACE_DNS
+        with sqlite3.connect(self.source) as db:
+            db.execute("UPDATE sync_meta SET value=? WHERE key='outbox_delivery_namespace_v1'",
+                       (str(self.namespace),))
+        self.source_row(1)
+        for collation, origin_transform, delivery_transform in (
+            ("NOCASE", str.upper, lambda value: value),
+            ("NOCASE", lambda value: value, str.upper),
+            ("RTRIM", lambda value: value + " ", lambda value: value),
+            ("RTRIM", lambda value: value, lambda value: value + " "),
+        ):
+            with self.subTest(collation=collation, origin=origin_transform("node-a")):
+                for prefix, kind in (("sync", "host"), ("xcmax", "modstore")):
+                    with sqlite3.connect(self.peer) as db:
+                        db.execute(f"DELETE FROM {prefix}_inbox")
+                        db.execute(f"DROP TABLE {prefix}_push_receipts")
+                        db.execute(f"CREATE TABLE {prefix}_push_receipts("
+                                   f"origin_node TEXT COLLATE {collation}, "
+                                   f"delivery_id TEXT COLLATE {collation}, "
+                                   "fingerprint TEXT, inbox_id INTEGER)")
+                    self.assertEqual(self.audit(kind)["rows"][0]["evidence"],
+                                     "receipt_absent_unknown")
+                    self.receipt(1, prefix=prefix)
+                    self.assertEqual(self.audit(kind)["rows"][0]["evidence"],
+                                     "receipt_verified_applied")
+                    with sqlite3.connect(self.peer) as db:
+                        db.execute(f"UPDATE {prefix}_push_receipts SET origin_node=?, delivery_id=?",
+                                   (origin_transform("node-a"), delivery_transform(
+                                       str(uuid.uuid5(self.namespace, "1")))))
+                    before = (digest(self.source), digest(self.peer))
+                    self.assertEqual(self.audit(kind)["rows"][0]["evidence"],
+                                     "receipt_identity_conflict")
+                    self.assertEqual(before, (digest(self.source), digest(self.peer)))
+
+    def test_exact_namespace_key_even_with_collated_columns(self):
+        self.source_row(1)
+        self.receipt(1)
+        for collation, alias in (
+            ("NOCASE", "OUTBOX_DELIVERY_NAMESPACE_V1"),
+            ("RTRIM", "outbox_delivery_namespace_v1 "),
+        ):
+            with self.subTest(collation=collation):
+                with sqlite3.connect(self.source) as db:
+                    db.execute("DROP TABLE sync_meta")
+                    db.execute(f"CREATE TABLE sync_meta(key TEXT COLLATE {collation}, value TEXT)")
+                    db.execute("INSERT INTO sync_meta VALUES (?,?)",
+                               (alias, str(self.namespace)))
+                before = (digest(self.source), digest(self.peer))
+                self.assertEqual(self.audit()["rows"][0]["evidence"], "legacy_identity_unknown")
+                self.assertEqual(before, (digest(self.source), digest(self.peer)))
+                with sqlite3.connect(self.source) as db:
+                    db.execute("UPDATE sync_meta SET key='outbox_delivery_namespace_v1'")
+                self.assertEqual(self.audit()["rows"][0]["evidence"], "receipt_verified_applied")
+
     def test_refuse_wal_sidecar_and_same_file(self):
         with self.assertRaises(ValueError):
             reconcile(self.source, self.source, "host", "")

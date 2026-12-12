@@ -2,6 +2,81 @@ import { describe, expect, it } from 'vitest'
 import { droppedRoundFromHistory, droppedRoundPresentation } from './droppedRoundPresentation'
 
 describe('droppedRoundPresentation', () => {
+  const turn_receipt = { turn_id: 't', run_id: 'r', message_id: 8, status: 'completed', message: '完成' }
+  const assistant = { id: 8, role: 'assistant', content: '历史内容' }
+
+  it('does not accept a failed history envelope as a confirmed or active turn', () => {
+    for (const active_turn of [undefined, { turn_id: 't', run_id: 'r', status: 'running' }]) {
+      const result = droppedRoundFromHistory({ success: false, durable: true, turn_receipt, active_turn, messages: [assistant] }, 't')
+      expect(result.status).toBe('unknown')
+      expect(result.savedMessage).toBeUndefined()
+      expect(result.activeTurn).toBeUndefined()
+    }
+  })
+
+  it.each([
+    { ...assistant, role: 'user' },
+    { ...assistant, metadata: JSON.stringify({ summary: { turn_id: 'other' } }) },
+    { ...assistant, ui_payload: { turnId: 't' }, metadata: { business_harness: { turn_id: 'other' } } },
+    { ...assistant, turn_id: 'other' },
+    { ...assistant, metadata: '{broken' },
+  ])('keeps a blocked turn when the referenced row is not its reply %j', row => {
+    const result = droppedRoundFromHistory({ durable: true, turn_receipt, messages: [row],
+      active_turn: { turn_id: 't', run_id: 'r', status: 'blocked' } }, 't')
+    expect(result.activeTurn?.status).toBe('blocked')
+    expect(result.savedMessage).toBeUndefined()
+  })
+
+  it('does not project a mixed identity from fallback history or a referenced message', () => {
+    const row = { ...assistant, ui_payload: { turnId: 't' }, metadata: { summary: { turn_id: 'other', success: true } } }
+    const history = { durable: true, messages: [row] }
+    expect(droppedRoundFromHistory(history, 't').status).toBe('unknown')
+    expect(droppedRoundFromHistory({ ...history, turn_receipt }, 't').savedMessage).toBeUndefined()
+  })
+
+  it('does not use an ambiguous message reference to unblock a turn', () => {
+    const history = { durable: true, messages: [assistant, { ...assistant, content: '另一条' }], turn_receipt,
+      active_turn: { turn_id: 't', run_id: 'r', status: 'blocked' } }
+    expect(droppedRoundFromHistory(history, 't').activeTurn?.status).toBe('blocked')
+    expect(droppedRoundFromHistory({ ...history, active_turn: undefined }, 't').savedMessage).toBeUndefined()
+  })
+
+  it('keeps exact legacy assistant references without embedded turn metadata', () => {
+    const history = { durable: true, messages: [assistant], turn_receipt }
+    expect(droppedRoundFromHistory(history, 't')).toMatchObject({ status: 'completed', savedMessage: assistant })
+  })
+
+  it.each([
+    { data: { success: false }, messages: [assistant] },
+    { durable: false, messages: [assistant] },
+    { messages: [{ ...assistant, role: 'user' }] },
+    { messages: [assistant, assistant] },
+    { messages: [] },
+    { messages: [{ ...assistant, content: '' }] },
+    { messages: [{ ...assistant, turn_id: false }] },
+    { messages: [{ ...assistant, ui_payload: { turnId: 't' }, metadata: { ui: { runId: 'other' } } }] },
+  ])('does not announce a completed receipt whose stored answer is unverified %j', fields => {
+    const result = droppedRoundFromHistory({ durable: true, turn_receipt, ...fields }, 't')
+    expect(result.status).toBe('unknown')
+    expect(result.savedMessage).toBeUndefined()
+  })
+
+  it('never uses a colliding message ID as fallback evidence even without an explicit receipt', () => {
+    const row = { ...assistant, metadata: { summary: { turn_id: 't', success: true } } }
+    const result = droppedRoundFromHistory({ durable: true, messages: [assistant, row] }, 't')
+    expect(result.status).toBe('unknown')
+    expect(result.savedMessage).toBeUndefined()
+  })
+
+  it.each([
+    { turnId: 'other' }, { runId: 'other' }, { workflowAction: 'waiting_auth' }, { execution: { effect: 'unknown' } },
+  ])('checks both UI records when falling back to the original turn %j', ui => {
+    const row = { ...assistant, ui_payload: { turnId: 't', runId: 'r' }, metadata: { ui, summary: { success: true } } }
+    const result = droppedRoundFromHistory({ durable: true, messages: [row] }, 't', { runId: 'r' })
+    expect(result.status).toBe('unknown')
+    expect(result.savedMessage).toBeUndefined()
+  })
+
   const complete = { turn_id: 'turn', run_id: 'run', status: 'completed', message: '旧结果' }
   const expected = { sessionId: 'session', runId: 'run' }
   it.each(['waiting_auth', 'waiting_input'])('preserves the original %s action after a disconnect', status => {
