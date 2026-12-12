@@ -21,6 +21,7 @@ from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStor
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.goal_verification_task import _finish as _finish
 from tests.fixtures.goal_verification_task import _review as _review
+from tests.fixtures.goal_verification_task import assert_capacity_refusal, limit_review_window
 from tests.fixtures.goal_verification_task import review_task as review_task
 from tests.fixtures.xiaox_goal_review import cite_review_sources, goal
 from tests.fixtures.xiaox_goal_review import review as goal_review
@@ -181,14 +182,15 @@ def pending_business_review(dynamic_chat_runtime, local_tools, monkeypatch, requ
         if fault.endswith("_after_needs_work"):
             return _review_customer_and_purpose(prompt, state.inventory_requirements)
         value = fixture_goal_review(prompt, kind="reply" if reply_only else "write")
-        for goal in value["goals"]:
+        for review_goal in value["goals"]:
             matches = [
                 span["span_id"]
                 for span in prompt.get("source_batch", [])
-                if span["source_id"] == goal["source_id"] and span["text"] == goal["source"]
+                if span["source_id"] == review_goal["source_id"]
+                and span["text"] == review_goal["source"]
             ]
             if len(matches) == 1:
-                goal["source_span_ids"] = matches
+                review_goal["source_span_ids"] = matches
         # Metering completes in the real gateway, but the local verifier sees
         # its own deadline elapse before accepting the response. No wall sleep.
         if not after_commit or fault.endswith(("_after_pending", "_after_blocked")):
@@ -863,3 +865,40 @@ def test_committed_gap_report_recovers_to_original_compensation_without_repeatin
     assert (
         XiaoxBindingStore(state.repository).receipt_snapshot(state.parent_id) == state.original_rows
     )
+
+
+def test_capacity_on_delivery_keeps_the_original_reason(dynamic_chat_runtime, monkeypatch):
+    from app.application.agent_runtime import gateway
+
+    state = dynamic_chat_runtime
+    state.inventory_kind = "reply"
+    state.script = lambda _binding, _text: "库存表示当前持有的货物数量。"
+    limit_review_window(monkeypatch)
+    result = asyncio.run(
+        gateway.run_runtime_task_async(
+            task="解释库存的含义",
+            system_prompt="按原目标核对。",
+            runtime_context={**state.actor.context, "turn_id": "capacity-turn"},
+            completion_mode="auto",
+            settings=state.settings,
+        )
+    )
+    saved = state.repository.get(result["run_id"])
+    assert_capacity_refusal(state, saved, result)
+    assert not state.model_requests and not saved.tool_calls
+
+
+def test_capacity_on_verification_only_does_not_replay(pending_business_review, monkeypatch):
+    state = pending_business_review
+    _forbid_execution(monkeypatch)
+    limit_review_window(monkeypatch)
+    _make_due(state)
+    reopened = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
+    assert checkpoint.enqueue_pending_goal_verifications(repository=reopened) == 1
+    saved = state.drain(state.parent_id)
+    result = saved.final_output["xiaox_result"]
+    assert_capacity_refusal(state, saved, result)
+    assert saved.metadata[JOB_KEY]["attempts"] == 2
+    assert len(state.transports) == len(state.dispatches) == len(state.model_requests) == 1
+    assert XiaoxBindingStore(reopened).receipt_snapshot(state.parent_id) == state.original_rows
+    assert checkpoint.enqueue_pending_goal_verifications(repository=reopened) == 0

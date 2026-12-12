@@ -4,8 +4,11 @@ import { asRecord, asString } from '@/utils/typeGuards'
 import { actionDisplayName, executionActorLabel, toolDisplayName } from '@/utils/toolLabels'
 
 /** Project durable SDK observations into the existing chat event vocabulary. */
-export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
+export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): PlannerSseEvent[] {
   const data = asRecord(event.data)
+  // Keep the run cursor intact, but don't show another turn's notes in this reply.
+  const eventTurn = asRecord(data.harness).turn_id
+  if (turnId !== undefined && eventTurn && eventTurn !== turnId) return []
   const type = asString(event.event_type)
   if (type === 'runtime.queued')
     return [{ type: 'thinking', delta: '任务已入队，等待执行。' }]
@@ -39,6 +42,9 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     return [{ type: 'thinking', delta: '模型请求未完成，正在核对原请求状态…' }]
   if (type === 'runtime.goal.verification.started')
     return [{ type: 'thinking', delta: '正在独立核对任务目标与操作回执…' }]
+  if (type === 'runtime.goal.verified' && data.status === 'unavailable'
+    && data.failure_kind === 'goal_verification_context_exhausted')
+    return [{ type: 'thinking', delta: '目标核验内容超过上下文容量，尚不能确认任务完成。请核对原任务，勿重复提交。' }]
   if (type === 'runtime.goal.verified')
     return [{ type: 'thinking', delta: data.status === 'verified' ? '目标核验已通过。' : '目标核验未通过，请查看原任务回执。' }]
   if (type === 'runtime.xiaox.turn.completed') {
@@ -60,13 +66,13 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
 
 
 /** Active chat body is a bounded read-only projection, never a final reply or a new receipt. */
-export function runtimeRunFeedbackText(events: AgentRunEvent[], runId: string, statusText: string): string {
+export function runtimeRunFeedbackText(events: AgentRunEvent[], runId: string, statusText: string, turnId?: string): string {
   const seen = new Set<string>()
   const notes: string[] = []
   for (const event of events) {
     if (event.run_id !== runId || !event.event_id || seen.has(event.event_id)) continue
     seen.add(event.event_id)
-    for (const projected of runtimeRunChatEvents(event)) {
+    for (const projected of runtimeRunChatEvents(event, turnId)) {
       if (projected.type === 'model_activity') {
         notes.push(event.event_type === 'runtime.xiaox.turn.started' ? '已进入新的执行轮次。' : executionActorLabel('小C正在分析任务…'))
       } else if (projected.type === 'thinking') {
@@ -98,9 +104,7 @@ export function runtimeRunThinkingSteps(events: AgentRunEvent[], turnId: string)
   for (const event of events) {
     if (!event.event_id || seen.has(event.event_id)) continue
     seen.add(event.event_id)
-    const binding = asRecord(asRecord(event.data).harness)
-    if (binding.turn_id && binding.turn_id !== turnId) continue
-    for (const projected of runtimeRunChatEvents(event)) {
+    for (const projected of runtimeRunChatEvents(event, turnId)) {
       if (projected.type === 'thinking') notes.push(projected.delta)
     }
   }
