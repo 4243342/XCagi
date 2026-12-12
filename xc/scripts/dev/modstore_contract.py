@@ -44,7 +44,8 @@ PINNED_STORE_TREES = {
     # #1662: compare the stored inbox original before confirming a redelivery.
     # Desktop duty report analysis uses the existing Butler without tools (#1661).
     # #1662: accept only object payloads reproducible on inbox readback.
-    "modstore_server": "f6a9ddd0176a81ea87e800035ce61ed131c131d3",
+    # #1662: validate original pull pages with the replay decoder.
+    "modstore_server": "ee8fd6271b5451b79b78b263ecebc8810626d069",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

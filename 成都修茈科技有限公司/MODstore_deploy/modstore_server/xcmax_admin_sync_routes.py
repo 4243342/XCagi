@@ -100,10 +100,7 @@ async def sync_changes(
             ).fetchall()
         data: list[dict[str, Any]] = []
         for r in rows:
-            try:
-                payload = json.loads(r["payload_json"] or "{}")
-            except RECOVERABLE_ERRORS:
-                payload = {}
+            payload = _decode_sync_payload(r["payload_json"])
             data.append(
                 {
                     "id": r["id"],
@@ -118,6 +115,8 @@ async def sync_changes(
                 }
             )
         return {"success": True, "data": data, "count": len(data)}
+    except InvalidSyncPayload:
+        return {"success": False, "data": [], "count": 0, "note": "invalid sync payload"}
     except RECOVERABLE_ERRORS:
         _facade().logger.exception("sync_changes failed")
         return {"success": True, "data": [], "count": 0, "note": _SYNC_UNAVAILABLE}
@@ -157,8 +156,8 @@ def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
     return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def _stored_payload_matches(raw: str | bytes, expected: dict[str, Any]) -> bool:
-    """Compare JSON content without merging duplicate keys or treating 1 as true."""
+def _decode_sync_payload(raw: str | bytes) -> dict[str, Any]:
+    """Reject lossy stored objects before acknowledging a replay or publishing a page."""
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         value = dict(pairs)
@@ -169,9 +168,21 @@ def _stored_payload_matches(raw: str | bytes, expected: dict[str, Any]) -> bool:
     try:
         text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
         stored = json.loads(text, object_pairs_hook=unique)
-        return isinstance(stored, dict) and json.dumps(
-            stored, sort_keys=True, allow_nan=False
-        ) == json.dumps(expected, sort_keys=True, allow_nan=False)
+        if not isinstance(stored, dict):
+            raise ValueError("sync object required")
+        json.dumps(stored, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return stored
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise InvalidSyncPayload("invalid sync payload") from exc
+
+
+def _stored_payload_matches(raw: str | bytes, expected: dict[str, Any]) -> bool:
+    """Compare JSON content without merging duplicate keys or treating 1 as true."""
+    try:
+        stored = _decode_sync_payload(raw)
+        return json.dumps(stored, sort_keys=True, allow_nan=False) == json.dumps(
+            expected, sort_keys=True, allow_nan=False
+        )
     except (TypeError, ValueError, RecursionError):
         return False
 
