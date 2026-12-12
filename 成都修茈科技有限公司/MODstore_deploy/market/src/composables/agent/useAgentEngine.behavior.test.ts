@@ -579,6 +579,84 @@ describe('小 C 多步操作', () => {
     mocks.agentButlerChat.mockReset().mockResolvedValue({ tool_calls: [tool('navigate', { name: 'orders' }), tool('read')] })
   })
 
+  function hostReply(calls: LLMToolCall[], patch: Record<string, unknown> = {}) {
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => ({
+      text: '模型预测全部成功',
+      capability_receipts: [{
+        name: 'execute_capability', tool_call_id: 'first',
+        result: { success: true, execution_state: 'completed', request_id: 'admin-butler:' + request_id + ':1', task_id: 'task-42', ...patch },
+      }],
+      tool_calls: calls,
+    }))
+  }
+
+  it.each([true, false])('页面结果 %s 保留宿主回执，不沿用模型预判', async success => {
+    hostReply([tool('read')])
+    mocks.executor.read.mockResolvedValueOnce({ success, message: success ? '页面已读' : '页面读取失败' })
+    await useAgentEngine().handleInput('处理任务并读取页面')
+    const id = mocks.agentButlerChat.mock.calls[0][0].request_id
+    expect(latestReply()).toContain('admin-butler:' + id + ':1')
+    expect(latestReply()).toContain('task-42')
+    expect(latestReply()).toContain(success ? '页面已读' : '页面读取失败')
+    expect(latestReply()).not.toContain('模型预测')
+    expect(mocks.agentButlerChat).toHaveBeenCalledOnce()
+    expect(useAgentStore().isLoading).toBe(false)
+  })
+
+  it.each([{ request_id: 'admin-butler:old:0' }, { pending_approval: true }, { execution_state: 'unknown' }, { success: false }])(
+    '宿主回执不匹配或未确认时停止后续页面操作 %o', async patch => {
+      hostReply([tool('click')], patch)
+      await useAgentEngine().handleInput('处理任务再操作页面')
+      expect(mocks.executor.click).not.toHaveBeenCalled()
+      expect(latestReply()).toContain('勿重复提交')
+      expect(latestReply()).not.toContain('task-42')
+      expect(useAgentStore().messages.at(-1)?.isError).toBe(true)
+      expect(useAgentStore().isLoading).toBe(false)
+    })
+
+  it('页面工具编号重复时仍保留已确认的宿主回执', async () => {
+    hostReply([tool('click'), tool('click')])
+    await useAgentEngine().handleInput('处理并打开页面')
+    expect(latestReply()).toContain('task-42')
+    expect(latestReply()).toContain('未执行')
+    expect(mocks.executor.click).not.toHaveBeenCalled()
+  })
+
+  it('停止页面等待后保留已确认的宿主回执，迟到结果不覆盖', async () => {
+    hostReply([tool('read')])
+    let release!: (value: SkillResult) => void
+    mocks.executor.read.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const run = useAgentEngine().handleInput('处理并查看')
+    await vi.waitFor(() => expect(mocks.executor.read).toHaveBeenCalledOnce())
+    const during = latestReply()
+    useAgentStore().stopRequest()
+    release({ success: true, message: '迟到结果' })
+    await run
+    expect(during).toContain('task-42')
+    expect(latestReply()).toContain('task-42')
+    expect(latestReply()).not.toContain('迟到结果')
+  })
+
+  it('混合宿主回执只保留确认的步骤，遇到重复编号停止页面操作', async () => {
+    mocks.agentButlerChat.mockImplementationOnce(async ({ request_id }) => {
+      const request = 'admin-butler:' + request_id + ':2'
+      const result = { success: true, execution_state: 'completed', request_id: request, task_id: 'first-task' }
+      return {
+        capability_receipts: [
+          { name: 'read_enterprise_state', result: { data: 'internal' } },
+          { name: 'execute_capability', result },
+          { name: 'execute_capability', result: { ...result, task_id: 'second-task' } },
+        ],
+        tool_calls: [tool('click')],
+      }
+    })
+    await useAgentEngine().handleInput('核对后操作')
+    expect(latestReply()).toContain('first-task')
+    expect(latestReply()).not.toContain('second-task')
+    expect(latestReply()).not.toContain('internal')
+    expect(mocks.executor.click).not.toHaveBeenCalled()
+  })
+
   it('按顺序执行并保留两步回执', async () => {
     await useAgentEngine().handleInput('打开并读取订单')
     expect(mocks.executor.read).toHaveBeenCalledOnce()

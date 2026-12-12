@@ -1,3 +1,4 @@
+import { hostExecutionReceipts } from './hostExecutionReceipts'
 import { useRouter, useRoute } from 'vue-router'
 import { useAgentStore } from '../../stores/agent'
 import { useAuthStore } from '../../stores/auth'
@@ -219,20 +220,30 @@ export function useAgentEngine() {
 
     // 处理 tool_calls
     if (tools.length) {
-      await handleToolCalls(tools, turn)
+      const { lines, blocked } = hostExecutionReceipts(response.capability_receipts, opts.requestId)
+      if (blocked) {
+        const notice = `宿主执行回执未确认，页面操作未执行。请核对原请求 ${opts.requestId}，勿重复提交。`
+        turn.updateReply({ content: [...lines, notice].join('\n'), isLoading: false, isError: true })
+        agentStore.setMode('error')
+        return
+      }
+      if (lines.length) turn.updateReply({ confirmedHostReceipt: lines.join('\n') })
+      await handleToolCalls(tools, turn, lines)
     } else {
       turn.updateReply({ content: replyText, isLoading: false })
     }
   }
 
-  async function handleToolCalls(toolCalls: LLMToolCall[], turn: AgentTurn) {
+  async function handleToolCalls(toolCalls: LLMToolCall[], turn: AgentTurn, replies: string[]) {
     const batch = toolCalls.length > 1
-    const replies: string[] = []
     const seen = new Set<string>()
     for (const call of toolCalls) {
       const id = typeof call?.id === 'string' ? call.id.trim() : ''
-      if (!call?.name?.trim() || (batch && (!id || seen.has(id)))) {
-        throw new Error('工具调用信息缺失或编号重复，本轮页面操作未执行。')
+      if (typeof call?.name !== 'string' || !call.name.trim() || (batch && (!id || seen.has(id)))) {
+        replies.push('工具调用信息缺失或编号重复，本轮页面操作未执行。')
+        turn.updateReply({ content: replies.join('\n'), isLoading: false, isError: true })
+        agentStore.setMode('error')
+        return
       }
       seen.add(id)
     }
