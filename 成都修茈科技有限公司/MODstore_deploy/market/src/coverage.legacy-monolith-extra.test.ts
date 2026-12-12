@@ -182,6 +182,7 @@ describe('legacyMonolith focused branch coverage', () => {
       method: 'POST',
       body: JSON.stringify(guest),
       timeoutMs: 100_000,
+      signal: expect.any(AbortSignal),
     })
   })
 

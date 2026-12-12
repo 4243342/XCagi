@@ -358,37 +358,62 @@ const CORP_PROGRESS_LABELS: Record<string, string> = {
   validating: '正在核对答复完整性',
 }
 
+async function withConsultationDeadline<T>(caller: AbortSignal | undefined, ms: number,
+  run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  caller?.throwIfAborted()
+  const controller = new AbortController()
+  let rejectWait!: (reason: unknown) => void
+  const cancelled = new Promise<never>((_, reject) => { rejectWait = reject })
+  const stop = (reason: unknown) => {
+    rejectWait(reason)
+    controller.abort(reason)
+  }
+  const abort = () => stop(caller?.reason)
+  caller?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => stop(new ApiError('本轮咨询超时，请重试。', 408)), ms)
+  try {
+    return await Promise.race([cancelled, run(controller.signal)])
+  } finally {
+    clearTimeout(timer)
+    caller?.removeEventListener('abort', abort)
+    controller.abort()
+  }
+}
+
 async function streamCorpChat(
   payload: CorpChatPayload,
   onProgress?: (message: string) => void,
   onContent?: (text: string) => void,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const controller = new AbortController()
-  const abort = () => controller.abort()
-  if (signal?.aborted) abort()
-  else signal?.addEventListener('abort', abort, { once: true })
-  const timeout = setTimeout(abort, 105_000)
-  try {
+  return withConsultationDeadline(signal, 105_000, async requestSignal => {
     const response = await authenticatedStreamResponse('/api/agent/butler/corp-chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(payload),
-      signal: controller.signal,
+      signal: requestSignal,
     })
+    if (requestSignal.aborted) {
+      void response.body?.cancel().catch(() => undefined)
+      requestSignal.throwIfAborted()
+    }
     if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
       throw new ApiError('咨询服务没有返回事件流', 503)
     }
     const reader = response.body.getReader()
+    const cancelRead = () => { void reader.cancel().catch(() => undefined) }
+    requestSignal.addEventListener('abort', cancelRead, { once: true })
     const decoder = new TextDecoder()
     let content = ''
     let buffer = ''
     try {
       while (true) {
         const { done, value } = await reader.read()
+        requestSignal.throwIfAborted()
         buffer += decoder.decode(value, { stream: !done })
         let boundary: RegExpExecArray | null
         while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+          requestSignal.throwIfAborted()
           const frame = buffer.slice(0, boundary.index)
           buffer = buffer.slice(boundary.index + boundary[0].length)
           const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
@@ -414,17 +439,11 @@ async function streamCorpChat(
         if (done) break
       }
     } finally {
+      requestSignal.removeEventListener('abort', cancelRead)
       reader.releaseLock()
     }
     throw new ApiError('本轮未收到完整答复，请重试。', 503, { detail: '本轮未收到完整答复，请重试。' })
-  } catch (error) {
-    if (controller.signal.aborted && !signal?.aborted) throw new ApiError('本轮咨询超时，请重试。', 408)
-    throw error
-  } finally {
-    clearTimeout(timeout)
-    signal?.removeEventListener('abort', abort)
-    controller.abort()
-  }
+  })
 }
 
 export const butler = {
@@ -435,9 +454,11 @@ export const butler = {
     signal?: AbortSignal,
   ) => onProgress || onContent
     ? streamCorpChat(payload, onProgress, onContent, signal)
-    : req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000, signal }),
+    : withConsultationDeadline(signal, 100_000, requestSignal =>
+      req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000, signal: requestSignal })),
   agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string; advisor_context?: string }, signal?: AbortSignal) =>
-    req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload), signal }),
+    withConsultationDeadline(signal, 12_000, requestSignal =>
+      req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload), signal: requestSignal })),
   agentButlerChat: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>
     req('/api/agent/butler/chat', { method: 'POST', body: JSON.stringify(payload), signal }),
   agentButlerChatStream: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>
