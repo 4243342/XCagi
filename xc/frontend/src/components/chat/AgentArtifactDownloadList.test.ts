@@ -41,7 +41,7 @@ describe('verified artifact delivery', () => {
     const wrapper = mount(AgentArtifactDownloadList, { props: { files: [file], scope: 'turn-1' } })
     await wrapper.get('button').trigger('click')
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
-    expect(download).toHaveBeenCalledExactlyOnceWith(file.run_id, file.artifact_id)
+    expect(download).toHaveBeenCalledExactlyOnceWith(file.run_id, file.artifact_id, expect.any(AbortSignal))
     expect(save.mock.calls[0]?.[0].size).toBe(content.length)
     expect(save.mock.calls[0]?.[1]).toBe(file.name)
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
@@ -86,15 +86,50 @@ describe('verified artifact delivery', () => {
 
   it.each(['account', 'receipt', 'unmount'])('discards an in-flight download after %s changes', async change => {
     let resolve!: (reply: Response) => void
-    vi.spyOn(agentRunsApi, 'downloadArtifact').mockReturnValue(new Promise(done => { resolve = done }))
+    const pending = vi.spyOn(agentRunsApi, 'downloadArtifact').mockReturnValue(new Promise(done => { resolve = done }))
     const save = vi.spyOn(downloads, 'downloadBlob').mockImplementation(() => {})
     const wrapper = mount(AgentArtifactDownloadList, { props: { files: [file], scope: 'turn-1' } })
     await wrapper.get('button').trigger('click')
     if (change === 'account') updateProductReadAccountScope({ localUserId: 'another-owner' })
     if (change === 'receipt') await wrapper.setProps({ files: [{ ...file, metadata: { ...file.metadata, sha256: checksum('changed') } }] })
     if (change === 'unmount') wrapper.unmount()
+    expect(pending.mock.calls[0][2]?.aborted).toBe(true)
     resolve(response())
     await flushPromises()
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each(['headers', 'bytes'])('releases all buttons after stalled %s and discards late bytes', async phase => {
+    vi.useFakeTimers()
+    try {
+      let late!: () => void
+      const first = response()
+      const firstReply = phase === 'headers'
+        ? new Promise<Response>(resolve => { late = () => resolve(first) })
+        : Promise.resolve(first)
+      if (phase === 'bytes') {
+        vi.spyOn(first, 'arrayBuffer').mockImplementation(() => new Promise<ArrayBuffer>(resolve => {
+          late = () => resolve(new TextEncoder().encode(content).buffer)
+        }))
+      }
+      const download = vi.spyOn(agentRunsApi, 'downloadArtifact')
+        .mockReturnValueOnce(firstReply).mockResolvedValueOnce(response())
+      const save = vi.spyOn(downloads, 'downloadBlob').mockImplementation(() => {})
+      const other = {...file, artifact_id: 'other', uri: file.uri + '-other', name: 'other.xlsx'}
+      const wrapper = mount(AgentArtifactDownloadList, {props: {files: [file, other], scope: 'turn-1'}})
+      const buttons = wrapper.findAll('button')
+      await buttons[0].trigger('click')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(120_001)
+      expect(wrapper.get('[role=alert]').text()).toContain('超时')
+      expect(download).toHaveBeenCalledOnce()
+      expect(download.mock.calls[0][2]?.aborted).toBe(true)
+      expect(buttons[1].attributes('disabled')).toBeUndefined()
+      await buttons[1].trigger('click')
+      await flushPromises()
+      late()
+      await flushPromises()
+      expect(save).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), other.name)
+    } finally { vi.useRealTimers() }
   })
 })

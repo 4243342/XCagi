@@ -113,7 +113,7 @@ describe('ChatMessageList', () => {
     expect(wrapper.find('[data-testid="chat-retry-model"]').exists()).toBe(false)
     await button.trigger('click')
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce())
-    expect(download).toHaveBeenCalledExactlyOnceWith('run-child', 'verified-xlsx')
+    expect(download).toHaveBeenCalledExactlyOnceWith('run-child', 'verified-xlsx', expect.any(AbortSignal))
     expect(save.mock.calls[0]?.[0].size).toBe(metadata.size_bytes)
     expect(save.mock.calls[0]?.[1]).toBe('明细.xlsx')
     download.mockRestore()
