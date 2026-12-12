@@ -192,3 +192,48 @@ def test_undo_recreate_identity_failure_keeps_unknown_receipt(tmp_path, monkeypa
         assert result["execution"] == {"outcome": "unknown", "committed": None}
     assert metadata.read_bytes() == original_meta
     assert (root / f"{snapshot_id}.bak").read_bytes() == original
+
+@pytest.mark.parametrize("shape", ["array", "object"])
+def test_deep_snapshot_json_preserves_originals(tmp_path, monkeypatch, shape):
+    from datetime import UTC, datetime
+
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path.resolve() / "deep.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(target.parent), "tenant_id": "a"}
+    root = preview.snapshot_root(target, ctx)
+    depth = 10_000
+    nested = "[" * depth + "0" + "]" * depth
+    if shape == "object":
+        nested = '{"a":' * depth + "0" + "}" * depth
+    config = '{"' + root.name + '":{"max_count":' + nested + "}}"
+    monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", config)
+    with pytest.raises(preview.SnapshotBudgetBlocked) as exc:
+        preview.prepare_snapshot(target.name, b"original", target=target, context=ctx)
+    assert exc.value.receipt["snapshot_reason"] == "invalid_host_snapshot_budget"
+    assert target.read_bytes() == b"original"
+    assert not list(root.glob("*.json"))
+    assert not list(root.glob("*.bak"))
+
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS")
+    prepared = preview.prepare_snapshot(target.name, b"original", target=target, context=ctx)
+    target.write_bytes(b"changed")
+    receipt = preview.snapshot_payload(
+        target.name, b"original", b"changed", target=target, context=ctx, prepared=prepared
+    )
+    snapshot_id = receipt["snapshot_id"]
+    saved = preview.read_snapshot(snapshot_id, target=target, context=ctx)
+    assert saved is not None and saved["snapshot_status"] == "retained"
+
+    metadata = root / f"{snapshot_id}.json"
+    backup = root / f"{snapshot_id}.bak"
+    metadata.write_text(nested, encoding="utf-8")
+    assert metadata.stat().st_size < 65536
+    assert preview.read_snapshot(snapshot_id, target=target, context=ctx) is None
+    assert not preview.restore_snapshot(snapshot_id, target, context=ctx)["ok"]
+    with pytest.raises(preview.SnapshotBudgetBlocked) as exc:
+        preview._snapshot_usage(root, {"max_count": 10}, now=datetime.now(UTC))
+    assert exc.value.receipt["snapshot_reason"] == "unverifiable_snapshot_scope"
+    assert metadata.read_text(encoding="utf-8") == nested
+    assert backup.read_bytes() == b"original"
+    assert target.read_bytes() == b"changed"
