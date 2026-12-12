@@ -268,3 +268,55 @@ def test_expired_worker_cannot_open_effect_after_storage_wait(
     assert clock == first.lease_expires_at
     assert queue.get(first.run_id).to_dict() == first.to_dict()
     assert queue.lifecycle(first.run_id) == before
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_busy_history_window_does_not_starve_later_chat(admission_sessions):
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    queue, tasks = queued(admission_sessions, 17)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with admission_sessions.begin() as db:
+            locked = (
+                db.query(TaskLifecycleRecord)
+                .filter_by(module="agent")
+                .filter(TaskLifecycleRecord.task_id.in_([task.run_id for task in tasks[:-1]]))
+                .with_for_update()
+                .all()
+            )
+            assert len(locked) == 16
+            future = pool.submit(queue.claim, "peer", lease_seconds=30)
+            claimed = future.result(timeout=2)
+            assert claimed is not None and claimed.run_id == tasks[-1].run_id
+            assert all(queue.get(task.run_id).execution_count == 0 for task in tasks[:-1])
+    assert queue.claim("first", lease_seconds=30).run_id == tasks[0].run_id
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_busy_scan_yields_when_poll_budget_is_spent(admission_sessions, monkeypatch):
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    queue, tasks = queued(admission_sessions, 9)
+    with admission_sessions.begin() as db:
+        db.query(TaskLifecycleRecord).filter_by(module="agent").filter(
+            TaskLifecycleRecord.task_id != tasks[-1].run_id
+        ).with_for_update().all()
+        with monkeypatch.context() as patch:
+            ticks = iter([0.0, 1.0])
+            patch.setattr(sql_queue, "monotonic", lambda: next(ticks))
+            assert queue.claim("busy", lease_seconds=30) is None
+        assert queue.claim("next", lease_seconds=30).run_id == tasks[-1].run_id
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_readable_invalid_receipts_still_use_claim_window(admission_sessions):
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    queue, tasks = queued(admission_sessions, 9)
+    with admission_sessions.begin() as db:
+        db.query(TaskLifecycleRecord).filter_by(module="agent").filter(
+            TaskLifecycleRecord.task_id != tasks[-1].run_id
+        ).update({"body_json": '{"effects":42}'})
+    assert queue.claim("first", lease_seconds=30) is None
+    assert queue.claim("next", lease_seconds=30).run_id == tasks[-1].run_id
+    assert all(queue.get(task.run_id).execution_count == 0 for task in tasks[:-1])

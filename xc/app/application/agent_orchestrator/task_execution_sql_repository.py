@@ -6,6 +6,7 @@ import random
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, or_
@@ -35,6 +36,42 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+
+_CLAIM_WINDOW = 8
+_BUSY_SCAN_SECONDS = 0.25
+
+
+def _available_claims(db: Session, query: Any) -> Iterator[tuple[AgentTaskExecutionRecord, Any]]:
+    """Count readable candidates only. Bound extra work on a contended poll."""
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    rows = query.with_for_update(of=AgentTaskExecutionRecord, skip_locked=True).yield_per(1)
+    deadline = monotonic() + _BUSY_SCAN_SECONDS
+    readable = 0
+    for scanned, (candidate, payload) in enumerate(rows, start=1):
+        if payload is not None:
+            # PostgreSQL cannot lock the nullable side of the outer join.
+            history = (
+                db.query(TaskLifecycleRecord.body_json)
+                .filter_by(
+                    module="agent",
+                    tenant_id=str(candidate.tenant_id or ""),
+                    task_id=candidate.run_id,
+                )
+                .with_for_update(skip_locked=True)
+                .one_or_none()
+            )
+            if history is None:
+                if scanned >= _CLAIM_WINDOW and monotonic() >= deadline:
+                    return
+                continue
+            payload = history[0]
+        yield candidate, payload
+        readable += 1
+        if readable == _CLAIM_WINDOW or (scanned >= _CLAIM_WINDOW and monotonic() >= deadline):
+            return
 
 
 def _lock_first_queue_insertion(db: Session, run_id: str) -> None:
@@ -634,7 +671,6 @@ class SQLAlchemyTaskExecutionRepository:
                     AgentTaskExecutionRecord.created_at.asc(),
                     AgentTaskExecutionRecord.run_id.asc(),
                 )
-                .limit(8)
             )
             book = SessionBook(db)
             postgres = db.get_bind().dialect.name == "postgresql"
@@ -642,11 +678,9 @@ class SQLAlchemyTaskExecutionRepository:
                 # Preserve approval lock order. Fetch one available queue row at
                 # a time so another coordinator can still claim its neighbours.
                 self._expire_approvals(db, book, current)
-                candidates = iter(
-                    query.with_for_update(of=AgentTaskExecutionRecord, skip_locked=True).yield_per(1)
-                )
+                candidates = _available_claims(db, query)
             else:
-                snapshot = query.all()
+                snapshot = query.limit(_CLAIM_WINDOW).all()
                 self._expire_approvals(db, book, current)
                 if snapshot:
                     if wanted:
@@ -655,22 +689,6 @@ class SQLAlchemyTaskExecutionRepository:
                         _begin_poll_write(db)
                 candidates = iter(snapshot)
             for candidate, payload in candidates:
-                if postgres and payload is not None:
-                    # The nullable side of the outer join cannot be locked by
-                    # the candidate cursor. Never treat a busy receipt as empty.
-                    history = (
-                        db.query(Lifecycle.body_json)
-                        .filter_by(
-                            module="agent",
-                            tenant_id=str(candidate.tenant_id or ""),
-                            task_id=candidate.run_id,
-                        )
-                        .with_for_update(skip_locked=True)
-                        .one_or_none()
-                    )
-                    if history is None:
-                        continue
-                    payload = history[0]
                 # Invalid history must not abort an entire poll or erase a
                 # possible side effect. Re-read the authoritative receipt after
                 # fencing, as before. This snapshot only disqualifies candidates.
