@@ -714,23 +714,50 @@ def status_snapshot(grant_id: int, owner_id: int, tenant: int) -> dict[str, Any]
 FILE_EVENT = "observation.file_changed"
 
 
+def _pending_observations(db):
+    # A competing consumer owns its locked rows. A later pass can retry them.
+    return (
+        db.query(NeuroEventLog)
+        .filter(
+            NeuroEventLog.event_type == FILE_EVENT,
+            NeuroEventLog.source == "local_file_index",
+            NeuroEventLog.side_effect == "observation_pending",
+        )
+        .with_for_update(skip_locked=True)
+    )
+
+
 def _acknowledge(db, row: NeuroEventLog, payload: dict | None = None) -> bool:
-    if row.event_type != FILE_EVENT or row.source != "local_file_index":
+    try:
+        original = json.loads(row.payload)
+    except (ValueError, RecursionError):
+        original = None
+    envelope = original.get("observation") if isinstance(original, dict) else None
+    valid = (
+        isinstance(envelope, dict)
+        and envelope.get("protocol") == "xcagi.observation.v1"
+        and type(envelope.get("sequence")) is int
+        and envelope["sequence"] == row.id
+    )
+    if payload is not None and (not valid or payload != {**original, "event_log_id": row.id}):
         return False
-    original = json.loads(row.payload)
-    if payload is not None and payload != {**original, "event_log_id": row.id}:
-        return False
-    # Atomic acknowledgement of the exact original evidence. Duplicate signals
-    # and competing startup consumers cannot modify source facts or run tools.
-    return bool(
+    # Only SQL recovery can quarantine an unreadable original. Never change
+    # evidence or count a quarantine as a successful acknowledgement.
+    updated = (
         db.query(NeuroEventLog)
         .filter(
             NeuroEventLog.id == row.id,
+            NeuroEventLog.event_type == FILE_EVENT,
+            NeuroEventLog.source == "local_file_index",
             NeuroEventLog.payload == row.payload,
             NeuroEventLog.side_effect == "observation_pending",
         )
-        .update({"side_effect": "observation_consumed"}, synchronize_session=False)
+        .update(
+            {"side_effect": "observation_consumed" if valid else "observation_invalid"},
+            synchronize_session=False,
+        )
     )
+    return valid and bool(updated)
 
 
 def consume_file_observation(event) -> bool:
@@ -741,7 +768,7 @@ def consume_file_observation(event) -> bool:
     if type(identity) is not int or identity <= 0:
         return False
     with get_host_db() as db:
-        row = db.get(NeuroEventLog, identity)
+        row = _pending_observations(db).filter(NeuroEventLog.id == identity).first()
         return bool(row is not None and _acknowledge(db, row, payload))
 
 
@@ -749,12 +776,7 @@ def reconcile_file_observations(*, limit: int = 100) -> int:
     """A process restart or bus outage reads the same pending SQL receipts."""
     with get_host_db() as db:
         rows = (
-            db.query(NeuroEventLog)
-            .filter(
-                NeuroEventLog.event_type == FILE_EVENT,
-                NeuroEventLog.source == "local_file_index",
-                NeuroEventLog.side_effect == "observation_pending",
-            )
+            _pending_observations(db)
             .order_by(NeuroEventLog.id)
             .limit(max(1, min(int(limit), 200)))
         )
