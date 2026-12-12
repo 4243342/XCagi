@@ -393,7 +393,7 @@
       "availability": "shared",
       "actions": {
         "overview": {
-          "description": "客户交付中心、企业客户数量、买断交付、体验交付和定制交付统计；平台管理员只读。",
+          "description": "客户交付中心、企业客户数量、买断交付、体验交付和定制交付统计；平台管理员只读。按用户实际所问传入 sections：enterprise_customers 企业客户数量、standard 买断交付、trial 体验交付、custom 定制交付；省略时读取全量总览。",
           "risk": "low",
           "read_only": true,
           "idempotent": true,
@@ -403,7 +403,18 @@
           "input_schema": {
             "type": "object",
             "additionalProperties": false,
-            "properties": {}
+            "properties": {
+              "sections": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["enterprise_customers", "standard", "trial", "custom"]
+                },
+                "minItems": 1,
+                "maxItems": 4,
+                "uniqueItems": true
+              }
+            }
           },
           "output_schema": {
             "type": "object",
