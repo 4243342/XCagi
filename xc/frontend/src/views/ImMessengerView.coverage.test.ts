@@ -63,7 +63,7 @@ const sampleMessage = {
 // ===== Mock 模块 =====
 const imMocks = vi.hoisted(() => ({
   fetchImConversations: vi.fn(async () => [sampleConversation]),
-  fetchImMessages: vi.fn(async () => []),
+  fetchImMessages: vi.fn(async (): Promise<(typeof sampleMessage)[]> => []),
   fetchEnterpriseCsThread: vi.fn(async () => ({
     conversation: {
       ...sampleConversation,
@@ -720,6 +720,86 @@ describe('ImMessengerView.vue 覆盖率补齐测试', () => {
     await wrapper.find('.im-conv-item:not(.im-conv-item--pinned)').trigger('click')
     await flushPromises()
     expect(toastMocks.showAppToast).toHaveBeenCalledWith('加载消息失败', 'error')
+  })
+
+  async function openHistoryView() {
+    imMocks.fetchImConversations.mockResolvedValue([sampleConversation, sampleConversation2])
+    const wrapper = await mountView()
+    type State = {
+      selectConversation: (id: number) => Promise<void>
+      loadOlderMessages: () => Promise<void>
+      busy: { value: boolean }
+      messages: { value: (typeof sampleMessage)[] }
+      hasMoreHistory: { value: boolean }
+    }
+    const state = (wrapper.vm as unknown as { $: { devtoolsRawSetupState: State } }).$.devtoolsRawSetupState
+    return { state, wrapper }
+  }
+
+  it('retires old history without unlocking a newer selection or mixing conversations', async () => {
+    const { state, wrapper } = await openHistoryView()
+    imMocks.fetchImMessages.mockResolvedValueOnce([sampleMessage])
+    await state.selectConversation(1)
+    let finish!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const history = state.loadOlderMessages()
+    let select!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { select = resolve }))
+    const newer = state.selectConversation(2)
+    finish([{ ...sampleMessage, id: 50 }])
+    await history
+    expect(state.busy.value).toBe(true)
+    expect(state.messages.value).toEqual([])
+    select([{ ...sampleMessage, id: 200, conversation_id: 2 }])
+    await newer
+    expect(state.messages.value.map(row => row.id)).toEqual([200])
+    wrapper.unmount()
+  })
+
+  it.each(['selection', 'history', 'read receipt'])('releases a stalled %s without replay', async (kind) => {
+    vi.useFakeTimers()
+    const { state, wrapper } = await openHistoryView()
+    imMocks.fetchImMessages.mockResolvedValue([sampleMessage])
+    if (kind === 'history') await state.selectConversation(1)
+    if (kind === 'read receipt') imMocks.markImRead.mockImplementationOnce(() => new Promise(() => {}))
+    else imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(() => {}))
+    const pending = kind === 'history' ? state.loadOlderMessages() : state.selectConversation(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(state.busy.value).toBe(false)
+    await pending
+    expect(imMocks.markImRead).toHaveBeenCalledTimes(kind === 'selection' ? 0 : 1)
+    wrapper.unmount()
+  })
+
+  it('preserves live messages received during initial loading without duplicating them', async () => {
+    const { state, wrapper } = await openHistoryView()
+    let finish!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const loading = state.selectConversation(1)
+    for (const id of [101, 102]) {
+      MockWebSocket.instances[0].onmessage?.({ data: JSON.stringify({
+        type: 'im.message', conversation_id: 1, message: { ...sampleMessage, id },
+      }) })
+    }
+    finish([sampleMessage, { ...sampleMessage, id: 101 }])
+    await loading
+    expect(state.messages.value.map(row => row.id)).toEqual([100, 101, 102])
+    wrapper.unmount()
+  })
+
+  it('drops late history after leaving and returning to the same conversation', async () => {
+    const { state, wrapper } = await openHistoryView()
+    imMocks.fetchImMessages.mockResolvedValue([sampleMessage])
+    await state.selectConversation(1)
+    let finish!: (rows: (typeof sampleMessage)[]) => void
+    imMocks.fetchImMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const history = state.loadOlderMessages()
+    await state.selectConversation(2)
+    await state.selectConversation(1)
+    finish([{ ...sampleMessage, id: 50 }])
+    await history
+    expect(state.messages.value.map(row => row.id)).toEqual([100])
+    wrapper.unmount()
   })
 
   it('loadOlderMessages 失败时显示错误 toast', async () => {

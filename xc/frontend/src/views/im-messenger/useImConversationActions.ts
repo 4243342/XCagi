@@ -1,5 +1,5 @@
 /** IM 会话选择与发送；客服错误保留到恢复成功。 */
-import { nextTick, watch, type Ref } from 'vue'
+import { nextTick, onScopeDispose, watch, type Ref } from 'vue'
 import {
   fetchCsInboxMessages,
   fetchImMessages,
@@ -10,6 +10,7 @@ import {
   type ImConversationSummary,
   type ImMessage,
 } from '@/api/im'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { showAppToast } from '@/composables/useAppToast'
 import type { ExternalAppEntry, SystemEmployeeEntry } from '@/composables/messenger/useMessengerEntries'
@@ -73,7 +74,41 @@ export function useImConversationActions(options: Options) {
 
   let operation = 0
   let selectionEpoch = 0
-  watch([activeConversationId, productReadAccountEpoch], () => { selectionEpoch++; operation++; busy.value = false }, { flush: 'sync' })
+  let activeRead: AbortController | undefined
+  function retireSelection() {
+    selectionEpoch++
+    operation++
+    activeRead?.abort()
+    busy.value = false
+  }
+  watch([activeConversationId, productReadAccountEpoch, localUserId], () => {
+    retireSelection()
+    messages.value = []
+    hasMoreHistory.value = false
+  }, { flush: 'sync' })
+  onScopeDispose(retireSelection)
+
+  async function loadHistoryPage(prepend: (rows: ImMessage[]) => Promise<void>) {
+    const id = activeConversationId.value
+    const beforeId = messages.value[0]?.id
+    if (busy.value || !id || !localUserId.value || !beforeId || isCustomerEnterpriseCs(id)) return
+    const owner = ++operation
+    const controller = new AbortController()
+    activeRead = controller
+    busy.value = true
+    try {
+      const older = await readWithDeadline(
+        () => fetchImMessages(id, { limit: 50, beforeId }), 30_000, '加载历史消息超时，请重试', controller,
+      )
+      if (owner !== operation || messages.value[0]?.id !== beforeId) return
+      hasMoreHistory.value = older.length >= 50
+      if (older.length) await prepend(older)
+    } catch (error) {
+      if (owner === operation) showAppToast(error instanceof Error ? error.message : '加载历史失败', 'error')
+    } finally {
+      if (owner === operation) busy.value = false
+    }
+  }
 
   async function selectConversation(id: number): Promise<void> {
     if (!localUserId.value) return
@@ -87,6 +122,9 @@ export function useImConversationActions(options: Options) {
     activeSystemEntry.value = null
     activeGroupChat.value = false
     activeConversationId.value = id
+    activeRead?.abort()
+    const controller = new AbortController()
+    activeRead = controller
     const owner = ++operation
     const epoch = productReadAccountEpoch.value
     const selection = selectionEpoch
@@ -99,18 +137,30 @@ export function useImConversationActions(options: Options) {
       if (isCustomerCs) {
         await refreshEnterpriseCsThread(false)
       } else {
-        const loaded = isCs ? await fetchCsInboxMessages(id) : await fetchImMessages(id, { limit: 50 })
+        const known = new Set(messages.value.map(message => message.id))
+        const loaded = await readWithDeadline(
+          () => isCs ? fetchCsInboxMessages(id) : fetchImMessages(id, { limit: 50 }),
+          30_000, '加载消息超时，请重新选择会话', controller,
+        )
         if (!current()) return
-        messages.value = loaded
+        // The socket can deliver newer messages while the first page is in flight.
+        for (const message of loaded) known.add(message.id)
+        const live = messages.value.filter(message => message.conversation_id === id && !known.has(message.id))
+        messages.value = [...loaded, ...live]
+        hasMoreHistory.value = !isCs && loaded.length >= 50
       }
       if (!current()) return
-      hasMoreHistory.value = !isCs && !isCustomerCs && messages.value.length >= 50
+      if (isCustomerCs) hasMoreHistory.value = false
       await nextTick()
+      if (!current()) return
       scrollToBottom()
       if (!isCs && !isCustomerCs) {
         const last = messages.value[messages.value.length - 1]
         if (last) {
-          await markImRead(id, last.id)
+          await readWithDeadline(
+            () => markImRead(id, last.id), 30_000, '已读状态待确认，请刷新会话', controller,
+          )
+          if (!current()) return
         }
       }
       if (isCustomerCs) startEnterpriseCsPolling()
@@ -172,5 +222,5 @@ export function useImConversationActions(options: Options) {
     }
   }
 
-  return { selectConversation, onSend }
+  return { selectConversation, onSend, loadHistoryPage }
 }
