@@ -4,6 +4,13 @@ import { droppedRoundFromHistory, droppedRoundPresentation } from './droppedRoun
 describe('droppedRoundPresentation', () => {
   const complete = { turn_id: 'turn', run_id: 'run', status: 'completed', message: '旧结果' }
   const expected = { sessionId: 'session', runId: 'run' }
+  it.each(['waiting_auth', 'waiting_input'])('preserves the original %s action after a disconnect', status => {
+    const shown = droppedRoundFromHistory({
+      success: true, durable: true, id: 'session',
+      active_turn: { turn_id: 'turn', run_id: 'run', status },
+    }, 'turn', expected)
+    expect(shown).toMatchObject({ status, workflowAction: status, activeTurn: { status } })
+  })
   it.each([
     { id: 'other', turn_receipt: complete },
     { success: false, turn_receipt: complete },

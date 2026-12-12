@@ -571,7 +571,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         } else observation.revision = revision
       },
     }
-    if (turn.status === 'blocked') return
+    if (['blocked', 'waiting_auth', 'waiting_input'].includes(turn.status)) return
     let receipt: unknown
     let awaitingAuthorization = false
     const stream = useAiSdkChatRound({
@@ -639,6 +639,18 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     flushMessagesCache()
   }
 
+  function showObservedStatus(observation: NonNullable<typeof observedTurn>, status: ActiveChatTurn['status'], stage?: string) {
+    const hint = activeChatTurnMessage({ ...observation.turn, status, message: '' })
+    observation.message.toolProgressLabel = status === 'waiting_auth' || status === 'waiting_input' ? hint : stage || hint
+    if (observation.message.workflowAction !== status) {
+      observation.feedbackStatus = hint
+      renderObservedFeedback(observation)
+    }
+    observation.message.workflowAction = status
+    const waiting = ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(status)
+    chatSessionActivity.forSession(observation.sessionId).setStatus(waiting ? 'waiting' : 'review')
+  }
+
   function markTerminal(observation: NonNullable<typeof observedTurn>) {
     observation.terminalDue = true
     window.clearTimeout(observation.idleTimer)
@@ -662,19 +674,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const interimRead = stageRead || (idleCheck && !observation.terminalDue) || (!task && !observation.terminalDue
       && ['queued', 'running'].includes(observation.message.workflowAction || ''))
     if (status && !idleCheck) {
-      const waiting = runStatus === 'waiting_auth' || runStatus === 'waiting_input'
-      const action = waiting ? runStatus : status
-      const hint = action === 'waiting_auth' ? '原任务正在等待授权，请到任务工作区核对。'
-        : action === 'waiting_input' ? '原任务正在等待补充信息，请到任务工作区核对。'
-          : activeChatTurnMessage({ ...observation.turn, status, message: '' })
-      observation.message.toolProgressLabel = waiting ? hint : task?.stage || hint
-      if (observation.message.workflowAction !== action) {
-        observation.feedbackStatus = hint
-        renderObservedFeedback(observation)
-      }
-      observation.message.workflowAction = action
-      chatSessionActivity.forSession(observation.sessionId).setStatus(waiting || ['waiting_approval', 'paused'].includes(status) ? 'waiting' : 'review')
-      if (action !== 'blocked' && !stageRead) return
+      showObservedStatus(observation, status, task?.stage)
+      if (status !== 'blocked' && !stageRead) return
     }
     if (!stageRead && Date.now() < observation.retryAt) return
     if (stageRead) observation.stageDue = false
@@ -708,13 +709,22 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       if (typeof data.revision === 'number') observation.revision = data.revision
       const row = asArray(data.messages).map(asRecord).find(message => typeof binding.message_id === 'number'
         && message.id === binding.message_id && message.role === 'assistant')
-      const receipt = droppedRoundFromHistory(row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data, observation.turn.turnId)
+      const receipt = droppedRoundFromHistory(
+        row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data,
+        observation.turn.turnId, { runId: observation.turn.runId, sessionId: observation.sessionId },
+      )
       if (receipt.receiptConflict && data.success === true && data.durable === true
         && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
         finishObservedTurn(observation, 'unknown', '原对话的回执不一致，请核对原任务，勿重复提交。')
         return
       }
       if (receipt.activeTurn) {
+        if (interimRead && !observation.terminalDue && data.success === true && data.durable === true
+          && data.id === observation.sessionId && typeof data.revision === 'number'
+          && ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(receipt.activeTurn.status)) {
+          showObservedStatus(observation, receipt.activeTurn.status)
+          return
+        }
         const summary = asString(binding.stage_summary).trim()
         if (interimRead && receipt.activeTurn.status === 'running' && data.durable === true
           && data.id === observation.sessionId && typeof data.revision === 'number'

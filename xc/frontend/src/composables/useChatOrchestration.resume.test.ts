@@ -776,6 +776,45 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
   })
 
+  it.each([
+    ['waiting_auth', 'waiting_auth', '等待授权'],
+    ['waiting_input', 'waiting_input', '等待补充信息'],
+    ['waiting_user', 'waiting_approval', '等待确认'],
+    ['paused', 'paused', '暂停'],
+  ])('shows waiting history for %s while task refresh stalls, then recovers the same reply', async (status, action, hint) => {
+    const originalFetch = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      if (new URL(String(input), window.location.origin).pathname === '/api/agent/tasks')
+        return new Promise<Response>(() => {})
+      return originalFetch(input, init)
+    })
+    void api.refreshTasks()
+    const reply = originalReply()
+    readReceipt = async () => ({ ...conversation(), active_turn: { ...conversation().active_turn, status } })
+    await vi.advanceTimersByTimeAsync(5100)
+    await flushPromises()
+    expect(reply.workflowAction).toBe(action)
+    expect(reply.content).toContain(hint)
+    expect(reply.recoveryTaskId).toBe('original-task')
+    readReceipt = async () => terminalHistory()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flushPromises()
+    expect(reply.workflowAction).toBe('completed')
+    expect(reply.outputArtifacts).toHaveLength(1)
+    expect(resumed).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
+  it('ignores waiting history from a different active run even with a matching receipt', async () => {
+    readReceipt = async () => ({ ...terminalHistory(), active_turn: {
+      turn_id: 'original-turn', run_id: 'other-run', status: 'waiting_auth', message: '其他运行的授权',
+    } })
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(originalReply().content).not.toContain('其他运行的授权')
+    expect(originalReply().workflowAction).not.toBe('waiting_auth')
+    expect(originalReply().outputArtifacts).toBeUndefined()
+  })
+
   it('reads a saved blocked receipt instead of leaving only the progress note', async () => {
     const reply = originalReply()
     taskStatus = 'waiting_user'

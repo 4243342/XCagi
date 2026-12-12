@@ -14,12 +14,14 @@ export type DroppedRoundStatus =
   | 'running'
   | 'queued'
   | 'waiting_approval'
+  | 'waiting_auth'
+  | 'waiting_input'
 
 export interface ActiveChatTurn {
   turnId: string
   runId: string
   taskId?: string
-  status: 'running' | 'queued' | 'waiting_approval' | 'paused' | 'blocked'
+  status: 'running' | 'queued' | 'waiting_approval' | 'paused' | 'blocked' | 'waiting_input' | 'waiting_auth'
   message: string
 }
 
@@ -35,7 +37,7 @@ interface DroppedRoundPresentation {
 
 export function activeChatTurnStatus(raw: string): ActiveChatTurn['status'] | undefined {
   if (raw === 'waiting_user' || raw === 'waiting_approval') return 'waiting_approval'
-  if (raw === 'waiting_input' || raw === 'waiting_auth') return 'blocked'
+  if (raw === 'waiting_input' || raw === 'waiting_auth') return raw
   if (raw === 'queued' || raw === 'pending') return 'queued'
   if (raw === 'paused' || raw === 'blocked') return raw
   if (['running', 'planning', 'retrying'].includes(raw)) return 'running'
@@ -53,6 +55,8 @@ export function readActiveChatTurn(value: unknown): ActiveChatTurn | undefined {
 
 export function activeChatTurnMessage(turn: ActiveChatTurn): string {
   if (turn.message) return turn.message
+  if (turn.status === 'waiting_auth') return '原任务正在等待授权，请到任务工作区核对。'
+  if (turn.status === 'waiting_input') return '原任务正在等待补充信息，请到任务工作区核对。'
   if (turn.status === 'blocked') return '请先核对原任务的回执，再决定如何继续。'
   if (turn.status === 'waiting_approval') return '原任务正在等待确认。'
   if (turn.status === 'paused') return '原任务已暂停。'
@@ -160,7 +164,8 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string, e
     && typeof receipt.message_id === 'number' && body.durable === true
     && rows.some(row => asRecord(row).id === receipt.message_id && asString(asRecord(row).content).trim())
   if (activeTurn?.turnId === turnId && !savedBlockedReceipt) {
-    const status = activeTurn.status === 'blocked' ? 'unknown' : activeTurn.status === 'paused' ? 'waiting_approval' : activeTurn.status
+    const status = activeTurn.status === 'blocked' ? 'unknown'
+      : activeTurn.status === 'paused' ? 'waiting_approval' : activeTurn.status
     return { status, workflowAction: activeTurn.status, text: activeChatTurnMessage(activeTurn), activeTurn }
   }
   if (receipt) {
