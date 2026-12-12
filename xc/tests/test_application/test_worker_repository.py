@@ -1,5 +1,6 @@
 import multiprocessing
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from app.application.agent_orchestrator.worker_repository import (
     assert_shared_task_storage,
 )
 from app.db.models.agent import AgentTaskExecutionRecord
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 @pytest.fixture
@@ -342,3 +344,60 @@ def test_expired_and_replaced_workers_cannot_overwrite_run(tmp_path):
         assert len(runs.list_recent()) == 1
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("expired", [True, False], ids=["expired", "live"])
+@pytest.mark.parametrize("conditional", [True, False], ids=["cas", "save"])
+def test_worker_rechecks_deadline_after_waiting_for_queue_writer(
+    admission_sessions, monkeypatch, expired, conditional
+):
+    from sqlalchemy import event
+
+    from app.application.agent_orchestrator import run_models
+    from app.application.agent_orchestrator.task_execution_models import _deadline
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    run = runs.save(AgentRun("owner", "waiting for queue writer"))
+    queue.enqueue(run)
+    claim = queue.claim("worker", lease_seconds=30)
+    bound = ClaimedRunRepository(runs, claim, "worker")
+    original = runs.get(run.run_id)
+    run.status = "running"
+    expected = claim.to_dict()
+    if not expired:
+        expected["lease_expires_at"] = _deadline(claim.lease_expires_at, 30)
+    clock = claim.heartbeat_at
+    monkeypatch.setattr(run_models, "utc_now_iso", lambda: clock)
+
+    engine = admission_sessions.kw["bind"]
+    waiting = threading.Event()
+
+    def observe_update(_connection, _cursor, statement, *_):
+        if statement.startswith("UPDATE " + AgentTaskExecutionRecord.__tablename__):
+            waiting.set()
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with admission_sessions.begin() as blocker:
+                blocker.query(AgentTaskExecutionRecord).filter_by(run_id=run.run_id).update(
+                    {AgentTaskExecutionRecord.lease_expires_at: expected["lease_expires_at"]}
+                )
+                event.listen(engine, "before_cursor_execute", observe_update)
+                if conditional:
+                    pending = pool.submit(bound.save_if_unchanged, run, original)
+                else:
+                    pending = pool.submit(bound.save, run)
+                assert waiting.wait(timeout=5)
+                # Advance after SQL parameter binding, before releasing the real lock.
+                clock = claim.lease_expires_at
+            if expired:
+                with pytest.raises(WorkerLeaseLost):
+                    pending.result(timeout=5)
+                assert runs.get(run.run_id).to_dict() == original.to_dict()
+            else:
+                assert pending.result(timeout=5)
+                assert runs.get(run.run_id).status == "running"
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_update)
+    assert queue.get(run.run_id).to_dict() == expected
