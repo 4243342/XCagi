@@ -124,9 +124,9 @@ def test_batch_keeps_completed_rows_and_retries_only_pending(db, service, tmp_pa
 
 
 def test_evicted_receipt_requires_reconciliation(service, monkeypatch):
-    from app.application.dataset_rag import document_lifecycle
+    from app.application.dataset_rag import models
 
-    monkeypatch.setattr(document_lifecycle, "_MAX_ELT_DELETIONS", 1)
+    monkeypatch.setattr(models, "_MAX_ELT_DELETIONS", 1)
     with tenant_scope(1):
         old = execute("first", "run-a")
         rollback(old)

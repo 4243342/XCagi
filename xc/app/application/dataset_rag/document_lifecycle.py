@@ -62,10 +62,6 @@ logger = logging.getLogger(__name__)
 _DATASET_DOWNLOAD_ERRORS = RECOVERABLE_ERRORS + (UnsafeDownloadPathError,)
 
 
-# A missing or evicted acknowledgement requires manual reconciliation.
-_MAX_ELT_DELETIONS = 4096
-
-
 def agent_ingest_read_repository() -> DatasetRepository:
     """Resolve the existing store without starting its writer or recovery workers."""
     from app.application import dataset_rag_app_service as service_module
@@ -525,6 +521,15 @@ class DocumentLifecycle:
         )
         if denied is not None:
             return denied
+
+        def deleted(count: int) -> dict[str, Any]:
+            return {
+                "success": True,
+                "dataset_id": dataset_key,
+                "document_id": doc_key,
+                "deleted_chunks": count,
+            }
+
         digest = document_readback.elt_deletion_digest(
             dataset_key, doc_key, expected_version, expected_metadata, context
         )
@@ -573,12 +578,7 @@ class DocumentLifecycle:
                             self._repository.lock.revision = None
                             raise RuntimeError("dataset cache does not match durable records")
                 if document_readback.elt_deletion_confirmed(state, payload, doc_key, digest):
-                    return {
-                        "success": True,
-                        "dataset_id": dataset_key,
-                        "document_id": doc_key,
-                        "deleted_chunks": 0,
-                    }
+                    return deleted(0)
                 if not orphans or state is None or expected_metadata is None:
                     return {
                         "success": False,
@@ -631,11 +631,7 @@ class DocumentLifecycle:
             persisted = False
             try:
                 state.documents.pop(doc_key, None)
-                state.elt_deletions.pop(doc_key, None)
-                if digest:
-                    state.elt_deletions[doc_key] = digest
-                    while len(state.elt_deletions) > _MAX_ELT_DELETIONS:
-                        state.elt_deletions.pop(next(iter(state.elt_deletions)))
+                state.record_elt_deletion(doc_key, digest)
                 before = len(state.chunks)
                 state.chunks = [
                     c
@@ -653,12 +649,7 @@ class DocumentLifecycle:
                     # fresh disk snapshot can establish the outcome on retry.
                     self._repository.lock.revision = None
 
-        return {
-            "success": True,
-            "dataset_id": dataset_key,
-            "document_id": doc_key,
-            "deleted_chunks": before - len(state.chunks),
-        }
+            return deleted(before - len(state.chunks))
 
     def set_chunk_enabled(
         self,
