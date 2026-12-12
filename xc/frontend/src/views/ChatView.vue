@@ -1062,6 +1062,7 @@ const {
   confirmOfficeDockingReview,
   clearOfficeDockingReview,
 } = useChatOfficeDocking({
+  scopeKey: messageSessionKey,
   addAndSaveMessage,
   stageExcelAnalysisContext,
   sendDatabaseImportMessage: async (message: string) => {

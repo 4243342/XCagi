@@ -71,6 +71,7 @@ export type ChatOfficeDockingReviewItem = {
 }
 
 export interface UseChatOfficeDockingDeps {
+  scopeKey?: import('vue').Ref<string>
   addAndSaveMessage: (content: string, role?: 'user' | 'ai' | 'task', extras?: Record<string, unknown>) => Promise<void>
   stageExcelAnalysisContext: (payload: Record<string, unknown>) => void
   sendDatabaseImportMessage: (message: string) => Promise<void>

@@ -1,3 +1,4 @@
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { primeCsrfCookie } from '@/api/core'
 import {
   CSV_FULL_READ_EMPLOYEE_ID,
@@ -34,16 +35,24 @@ const EMPLOYEE_BY_EXTENSION: Record<string, string> = {
 }
 
 let cachedWorkspaceRoot = ''
+let cachedWorkspaceEpoch = -1
 
-async function resolveWorkspaceRoot(fromUpload?: string): Promise<string> {
+async function resolveWorkspaceRoot(fromUpload?: string, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  const epoch = productReadAccountEpoch.value
   const direct = asString(fromUpload).trim()
   if (direct) return direct
-  if (cachedWorkspaceRoot) return cachedWorkspaceRoot
+  if (cachedWorkspaceRoot && epoch === cachedWorkspaceEpoch) return cachedWorkspaceRoot
   await ensureCsrf()
-  const res = await apiFetch(WORKSPACE_ROOT_PATH)
+  signal?.throwIfAborted()
+  const res = await (signal ? apiFetch(WORKSPACE_ROOT_PATH, { signal }) : apiFetch(WORKSPACE_ROOT_PATH))
   const body = await res.json().catch(() => ({}))
   const root = asString(asRecord(body?.data).workspace_root).trim()
-  if (root) cachedWorkspaceRoot = root
+  signal?.throwIfAborted()
+  if (root && epoch === productReadAccountEpoch.value) {
+    cachedWorkspaceRoot = root
+    cachedWorkspaceEpoch = epoch
+  }
   return root
 }
 
@@ -60,10 +69,10 @@ async function postOfficeFile(file: File, endpoint: string, signal?: AbortSignal
   return asRecord(body?.data || body)
 }
 
-async function uploadOfficeFile(file: File, endpoint: string): Promise<OfficeFileUploadResult> {
-  const data = await postOfficeFile(file, endpoint)
+async function uploadOfficeFile(file: File, endpoint: string, signal?: AbortSignal): Promise<OfficeFileUploadResult> {
+  const data = await postOfficeFile(file, endpoint, signal)
   const file_path = asString(data.file_path).trim()
-  const workspace_root = await resolveWorkspaceRoot(asString(data.workspace_root))
+  const workspace_root = await resolveWorkspaceRoot(asString(data.workspace_root), signal)
   if (!file_path || !workspace_root) {
     throw new Error('上传成功但未返回 file_path / workspace_root')
   }
@@ -88,12 +97,13 @@ function isMissingPlatformShellUpload(err: unknown): boolean {
   return /404|405|Not Found|Method Not Allowed/i.test(msg)
 }
 
-async function uploadViaExtractGrid(file: File): Promise<OfficeFileUploadResult> {
+async function uploadViaExtractGrid(file: File, signal?: AbortSignal): Promise<OfficeFileUploadResult> {
   await ensureCsrf()
+  signal?.throwIfAborted()
   const fd = new FormData()
   fd.append('file', file)
   fd.append('analyze_all_sheets', 'false')
-  const res = await apiFetch(EXTRACT_GRID_UPLOAD_PATH, { method: 'POST', body: fd })
+  const res = await apiFetch(EXTRACT_GRID_UPLOAD_PATH, { method: 'POST', body: fd, ...(signal ? { signal } : {}) })
   const body = await res.json().catch(() => ({}))
   if (!res.ok || body?.success === false) {
     throw new Error(String(body?.message || body?.detail || `上传失败 HTTP ${res.status}`))
@@ -101,7 +111,7 @@ async function uploadViaExtractGrid(file: File): Promise<OfficeFileUploadResult>
   const data = asRecord(body)
   const preview = asRecord(data.preview_data)
   const file_path = asString(data.file_path || preview.file_path).trim()
-  const workspace_root = await resolveWorkspaceRoot(asString(data.workspace_root))
+  const workspace_root = await resolveWorkspaceRoot(asString(data.workspace_root), signal)
   if (!file_path || !workspace_root) {
     throw new Error('extract-grid 上传成功但未返回 file_path / workspace_root')
   }
@@ -114,16 +124,18 @@ async function uploadViaExtractGrid(file: File): Promise<OfficeFileUploadResult>
   }
 }
 
-export async function uploadChatOfficeFile(file: File): Promise<OfficeFileUploadResult> {
+export async function uploadChatOfficeFile(file: File, signal?: AbortSignal): Promise<OfficeFileUploadResult> {
   try {
-    return await uploadOfficeFile(file, CHAT_OFFICE_UPLOAD)
+    return await uploadOfficeFile(file, CHAT_OFFICE_UPLOAD, signal)
   } catch (e) {
+    signal?.throwIfAborted()
     if (!isMissingPlatformShellUpload(e)) throw e
     try {
-      return await uploadOfficeFile(file, TUTORIAL_OFFICE_UPLOAD)
+      return await uploadOfficeFile(file, TUTORIAL_OFFICE_UPLOAD, signal)
     } catch (e2) {
+      signal?.throwIfAborted()
       if (!isMissingPlatformShellUpload(e2)) throw e2
-      return uploadViaExtractGrid(file)
+      return uploadViaExtractGrid(file, signal)
     }
   }
 }
