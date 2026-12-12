@@ -99,8 +99,8 @@ function saveForReceipt(path: string, payload: unknown): Promise<ApiResponse<unk
 }
 
 export const chatApi = {
-  getModelStatus(): Promise<{ ok: boolean; provider: string; model: string } & Partial<ChatModelRoute>> {
-    return api.get('/api/conversation/model-status', {}, { timeoutMs: 20_000, cache: 'no-store' })
+  getModelStatus(signal?: AbortSignal): Promise<{ ok: boolean; degraded?: boolean; provider: string; model: string } & Partial<ChatModelRoute>> {
+    return api.get('/api/conversation/model-status', {}, { signal, retry: false, timeoutMs: 20_000, cache: 'no-store' })
   },
 
   followPlatformModel(signal?: AbortSignal): Promise<{ ok: boolean }> {
