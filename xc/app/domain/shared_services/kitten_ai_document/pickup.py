@@ -40,8 +40,10 @@ def _sanitize_token(raw: str) -> str | None:
 
 def _pickup_base_dir() -> Path:
     global _CACHED_BASE
-    if _CACHED_BASE is not None:
-        return _CACHED_BASE
+    # Temporary storage may be cleaned while a desktop worker is still alive.
+    cached = _CACHED_BASE
+    if cached is not None and cached.is_dir():
+        return cached
 
     candidates: list[Path] = []
     env_dir = (os.environ.get("KITTEN_PICKUP_DIR") or "").strip()
@@ -104,6 +106,10 @@ def store_document_pickup(content: bytes, file_name: str, mime: str) -> str:
         try:
             dest.mkdir(parents=False, exist_ok=False)
         except FileExistsError:
+            continue
+        except FileNotFoundError:
+            # Cleanup raced the lookup. Retry only before any bytes are written.
+            base = _pickup_base_dir()
             continue
         try:
             meta = {"ts": time.time(), "file_name": file_name, "mime": mime}

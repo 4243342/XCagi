@@ -201,3 +201,47 @@ class TestStoreAndPopDocumentPickup:
                 assert len(result[0]) == 1024 * 100
 
                 mod._CACHED_BASE = None
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_next_document_recovers_after_pickup_directory_cleanup(tmp_path, monkeypatch, moved):
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", None)
+    monkeypatch.delenv("KITTEN_PICKUP_DIR", raising=False)
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path / "first"))
+    token = store_document_pickup(b"one", "one.txt", "text/plain")
+    assert pop_document_pickup(token) == (b"one", "one.txt", "text/plain")
+    base = _pickup_base_dir()
+    base.rmdir()
+    current = tmp_path / ("second" if moved else "first")
+    monkeypatch.setenv("WORKSPACE_ROOT", str(current))
+    second = store_document_pickup(b"two", "two.txt", "text/plain")
+    assert _pickup_base_dir() == current / ".runtime" / "kitten_document_pickup"
+    assert pop_document_pickup(token) is None
+    assert pop_document_pickup(second) == (b"two", "two.txt", "text/plain")
+    assert pop_document_pickup(second) is None
+
+
+def test_cleanup_between_directory_check_and_first_write(tmp_path, monkeypatch):
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", None)
+    monkeypatch.setenv("KITTEN_PICKUP_DIR", str(tmp_path / "pickup"))
+    base = _pickup_base_dir()
+    create = Path.mkdir
+    attempts = []
+
+    def cleanup_once(path, *args, **kwargs):
+        if path.parent == base:
+            if not attempts:
+                base.rmdir()
+            attempts.append(path)
+        return create(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", cleanup_once)
+    token = store_document_pickup(b"document", "report.txt", "text/plain")
+    assert len(attempts) == 2
+    assert list(base.iterdir()) == [base / token]
+    assert pop_document_pickup(token) == (b"document", "report.txt", "text/plain")
+    assert pop_document_pickup(token) is None
