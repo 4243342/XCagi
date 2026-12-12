@@ -96,6 +96,7 @@
       <button type="button" class="btn btn-primary btn-sm" :disabled="checkLoading || pushing || !canPush" @click="startPush(true)">
         定制推送
       </button>
+      <button v-if="pausedJob" type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading" @click="pollJob(pausedJob, observation)">重新读取原任务</button>
     </template>
   </Modal>
 </template>
@@ -115,6 +116,9 @@ const checkError = ref('')
 const checkData = ref<DeployCheckData | null>(null)
 const customOpen = ref(false)
 const pushing = ref(false)
+const admissionUnknown = ref(false)
+const pausedJob = ref('')
+let observationTimer: number | undefined
 const jobSteps = ref<DeployJobData['steps']>([])
 const jobError = ref('')
 const pollTimer = ref<number | null>(null)
@@ -159,7 +163,8 @@ const statusBanner = computed(() => {
   return null
 })
 
-const canPush = computed(() => opts.value.include_backend || opts.value.include_frontend)
+const canPush = computed(() => !admissionUnknown.value && !pausedJob.value
+  && (opts.value.include_backend || opts.value.include_frontend))
 
 function stepIcon(status: string) {
   if (status === 'done') return '✓'
@@ -169,7 +174,16 @@ function stepIcon(status: string) {
   return '○'
 }
 
+function validJob(job: DeployJobData | undefined): job is DeployJobData {
+  return !!job && typeof job.job_id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(job.job_id)
+    && ['queued', 'pending', 'running', 'done', 'error'].includes(job.status)
+    && Array.isArray(job.steps) && job.steps.every(step => step && typeof step.label === 'string'
+      && typeof step.id === 'string' && (job.status !== 'done' || ['done', 'skipped'].includes(step.status)))
+}
+
 function stopPoll() {
+  window.clearTimeout(observationTimer)
+  observationTimer = undefined
   if (pollTimer.value != null) {
     window.clearInterval(pollTimer.value)
     pollTimer.value = null
@@ -180,6 +194,8 @@ function stopPoll() {
 
 function endObservation() {
   observation++
+  admissionUnknown.value = false
+  pausedJob.value = ''
   stopPoll()
   checkRequest?.abort()
   checkRequest = null
@@ -232,15 +248,30 @@ async function runCheck(epoch = observation) {
 function pollJob(jobId: string, epoch: number) {
   if (!isCurrent(epoch)) return
   stopPoll()
+  pausedJob.value = ''
+  pushing.value = true
+  jobError.value = ''
+  function pause(reason: string) {
+    stopPoll()
+    pausedJob.value = jobId
+    pushing.value = false
+    jobError.value = reason + '。推送任务 ' + jobId + ' 的结果待核对，请勿重复推送。'
+  }
+  observationTimer = window.setTimeout(() => {
+    if (isCurrent(epoch)) pause('等待发布结果超时')
+  }, 15 * 60_000)
   pollTimer.value = window.setInterval(async () => {
     if (!isCurrent(epoch) || pollTimer.value === null || pollRequest) return
     const request = new AbortController()
     pollRequest = request
     try {
-      const res = (await xcmaxAdminApi.getDeployJob(jobId, request.signal)) as { data?: DeployJobData }
+      const res = (await xcmaxAdminApi.getDeployJob(jobId, request.signal)) as { success?: boolean; data?: DeployJobData }
       if (!isCurrent(epoch) || request.signal.aborted) return
       const job = res?.data
-      if (!job) return
+      if (res?.success === false || !validJob(job) || job.job_id !== jobId) {
+        pause('发布回执缺失或与原任务不符')
+        return
+      }
       jobSteps.value = job.steps || []
       if (job.status === 'done') {
         pushing.value = false
@@ -255,9 +286,7 @@ function pollJob(jobId: string, epoch: number) {
       }
     } catch (e) {
       if (!isCurrent(epoch) || request.signal.aborted) return
-      pushing.value = false
-      jobError.value = e instanceof Error ? e.message : String(e)
-      stopPoll()
+      pause(e instanceof Error ? e.message : String(e))
     } finally {
       if (pollRequest === request) pollRequest = null
     }
@@ -265,27 +294,37 @@ function pollJob(jobId: string, epoch: number) {
 }
 
 async function startPush(openCustom: boolean) {
-  if (disposed || !props.modelValue || pushing.value) return
+  if (disposed || !props.modelValue || pushing.value || !canPush.value) return
   endObservation()
   const epoch = observation
   if (openCustom) customOpen.value = true
   pushing.value = true
   jobError.value = ''
   jobSteps.value = []
+  // 只结束界面等待。原 POST 可能已被受理，仍允许同一窗口接收迟到的任务编号。
+  observationTimer = window.setTimeout(() => {
+    if (!isCurrent(epoch)) return
+    admissionUnknown.value = true
+    pushing.value = false
+    jobError.value = '推送受理结果未知，请核对发布状态，勿重复推送。'
+  }, 30_000)
   try {
     const res = (await xcmaxAdminApi.startDeployPush({ ...opts.value })) as {
       data?: DeployJobData
+      success?: boolean
       message?: string
     }
     if (!isCurrent(epoch)) return
-    const jobId = res?.data?.job_id
-    if (!jobId) throw new Error(res?.message || '未收到任务 ID')
-    jobSteps.value = res.data?.steps || []
-    pollJob(jobId, epoch)
+    if (res?.success === false || !validJob(res?.data)) throw new Error(res?.message || '未收到任务 ID 或推送回执无效')
+    admissionUnknown.value = false
+    jobSteps.value = res.data.steps
+    pollJob(res.data.job_id, epoch)
   } catch (e) {
     if (!isCurrent(epoch)) return
+    stopPoll()
+    admissionUnknown.value = true
     pushing.value = false
-    jobError.value = e instanceof Error ? e.message : String(e)
+    jobError.value = (e instanceof Error ? e.message : String(e)) + '。请核对推送受理状态，勿重复推送。'
   }
 }
 
