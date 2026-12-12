@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, cast, func, select
 
 from app.db.models.ai import AIConversationSession
 from app.db.models.user import User
+from app.domain.conversation.builtin_sessions import BUILTIN_SESSION_IDS
 from app.http.request_context import get_current_http_request
 from app.request_active_mod_ctx import get_request_active_mod_id
 
@@ -38,6 +39,8 @@ class ConversationStorageScope:
         )
 
     def key(self, public_id: str):
+        if public_id in BUILTIN_SESSION_IDS:
+            return self.session(public_id)
         # The original owner is immutable within this tenant and Mod.
         return and_(
             AIConversationSession.scope_tenant_id == self.tenant,

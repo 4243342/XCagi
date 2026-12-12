@@ -23,12 +23,23 @@ def test_scope_migration_preserves_unclassified_sessions_and_scoped_tombstones(
     spec = importlib.util.spec_from_file_location("conversation_scope_migration", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
+    spec = importlib.util.spec_from_file_location(
+        "pinned_scope", path.with_name("2026_12_12_pinned_scope.py")
+    )
+    pinned = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pinned)
+    from app.domain.conversation.builtin_sessions import BUILTIN_SESSION_IDS
+
+    assert pinned.PINNED == BUILTIN_SESSION_IDS
     engine = sa.create_engine(url, poolclass=sa.pool.NullPool)
     with engine.connect() as conn:
         if backend == "postgresql":
             conn.exec_driver_sql("SET LOCAL search_path TO pg_temp")
+        # SQLite reflects partial index SQL from sqlite_master, not sqlite_temp_master.
+        # This SQLite engine is an isolated in-memory database.
+        create = "CREATE TEMPORARY TABLE" if backend == "postgresql" else "CREATE TABLE"
         conn.exec_driver_sql(
-            "CREATE TEMPORARY TABLE ai_conversation_sessions "
+            f"{create} ai_conversation_sessions "
             "(session_id VARCHAR PRIMARY KEY, user_id INTEGER, revision INTEGER, deleted_at VARCHAR)"
         )
         conn.exec_driver_sql(
@@ -58,6 +69,25 @@ def test_scope_migration_preserves_unclassified_sessions_and_scoped_tombstones(
         )
         with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
             conn.execute(insert, {"key": "late", "tenant": "7", "mod": "a"})
+        monkeypatch.setattr(pinned, "op", migration.op)
+        pinned.upgrade()
+        pinned.upgrade()
+        pinned.downgrade()
+        pinned.upgrade()
+        add = sa.text(
+            "INSERT INTO ai_conversation_sessions "
+            "(session_id, user_id, revision, scope_tenant_id, scope_mod_id, public_session_id) "
+            "VALUES (:key, :owner, 0, '7', '', :sid)"
+        )
+        for sid in pinned.PINNED:
+            for owner in [1, 2]:
+                conn.execute(add, {"key": f"{sid}-{owner}", "owner": owner, "sid": sid})
+        with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+            pinned.downgrade()
+        for sid in ["shared", "pinned:codex"]:
+            with pytest.raises(sa.exc.IntegrityError), conn.begin_nested():
+                conn.execute(add, {"key": "duplicate", "owner": 2, "sid": sid})
+        assert conn.scalar(sa.text("SELECT count(*) FROM ai_conversation_sessions")) == 17
         with pytest.raises(RuntimeError, match="Cannot discard"):
             migration.downgrade()
         assert conn.exec_driver_sql(
@@ -120,3 +150,29 @@ def test_shared_store_locks_and_reads_original_scoped_rows(backend, monkeypatch)
         assert [(m["id"], m["content"], m["session_id"]) for m in page["messages"]] == [
             (original, "one", "shared")
         ]
+        with isolated() as db:
+            db.add(User(id=8, username="colleague", tenant_id=1, password="unused"))
+            db.commit()
+        # Both signed-in members start with the same built-in chat IDs.
+        for sid in (
+            "pinned:codex",
+            "pinned:claude",
+            "pinned:cursor",
+            "pinned:trae",
+            "pinned:assistant",
+            "pinned:cs",
+        ):
+            for owner in (7, 8):
+                store.save_message(
+                    session_id=sid,
+                    user_id=owner,
+                    role="user",
+                    content=str(owner),
+                    client_message_id="first",
+                )
+            assert store.delete_session(session_id=sid, user_id=7)
+            assert [
+                m["content"] for m in store.get_conversation(session_id=sid, user_id=8)["messages"]
+            ] == ["8"]
+        with pytest.raises(PermissionError):
+            store.save_message(session_id="shared", user_id=8, role="user", content="blocked")

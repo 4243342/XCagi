@@ -11,22 +11,14 @@ from sqlalchemy import select
 
 from app.db.models import UserPreference
 from app.db.session import get_host_db
+from app.domain.conversation.builtin_sessions import BUILTIN_SESSION_IDS
 from app.domain.shared_services.user_preference_service import (
     CONVERSATION_DISPLAY_OWNER_PREFIX,
     _lock_preference_write,
 )
 
 # These entries start pinned in the mobile conversation list.
-_DEFAULT_PINNED = frozenset(
-    {
-        "pinned:cs",
-        "pinned:assistant",
-        "pinned:codex",
-        "pinned:cursor",
-        "pinned:claude",
-        "pinned:trae",
-    }
-)
+_DEFAULT_PINNED = frozenset(BUILTIN_SESSION_IDS)
 State = dict[str, Any]
 
 
