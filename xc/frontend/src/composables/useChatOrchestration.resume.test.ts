@@ -750,6 +750,32 @@ describe('persisted chat turn observation through the real SDK and task workspac
     },
   )
 
+  it.each([
+    ['waiting_auth', 'waiting_auth', '等待授权'],
+    ['waiting_input', 'waiting_input', '等待补充信息'],
+    ['waiting_user', 'waiting_approval', '等待确认'],
+    ['waiting_approval', 'waiting_approval', '等待确认'],
+    ['paused', 'paused', '暂停'],
+  ])('recovers a silent waiting task after %s without submitting a decision', async (status, action, hint) => {
+    taskStatus = status
+    const reply = originalReply()
+    await api.refreshTasks()
+    await flushPromises()
+    expect(reply.workflowAction).toBe(action)
+    expect(reply.content).toContain(hint)
+    expect(reply.recoveryTaskId).toBe('original-task')
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(reply.workflowAction).toBe(action)
+    expect(reply.content).toContain(hint)
+    readReceipt = async () => terminalHistory()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flushPromises()
+    expect(reply.workflowAction).toBe('completed')
+    expect(reply.outputArtifacts).toHaveLength(1)
+    expect(resumed[0].signal?.aborted).toBe(true)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it('reads a saved blocked receipt instead of leaving only the progress note', async () => {
     const reply = originalReply()
     taskStatus = 'waiting_user'

@@ -383,7 +383,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       observation.idleTimer = window.setTimeout(async () => {
         observation.idleTimer = undefined
         if (!isCurrent() || observation.terminalDue) return
-        if (message.workflowAction === 'queued' || message.workflowAction === 'running')
+        // The approval or input may be completed in another view while both feeds are silent.
+        if (['queued', 'running', 'waiting_auth', 'waiting_input', 'waiting_approval', 'paused'].includes(message.workflowAction || ''))
           await reconcileObservedTurn(true)
         if (observation.idleTimer === undefined) checkSilentTurn(Math.min(30_000, delay * 2))
       }, delay)
@@ -557,7 +558,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       stream.onerror = reconnect
     }
     connectRunEvents()
-    if (turn.status === 'queued' || turn.status === 'running') checkSilentTurn()
+    checkSilentTurn()
     // Both feeds can trigger a receipt read; neither resubmits the request.
     void agentTaskRuntime.refreshTasks().catch(() => undefined)
     if (options.resume === false) return {
@@ -661,14 +662,19 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const interimRead = stageRead || (idleCheck && !observation.terminalDue) || (!task && !observation.terminalDue
       && ['queued', 'running'].includes(observation.message.workflowAction || ''))
     if (status && !idleCheck) {
-      observation.message.toolProgressLabel = task?.stage || activeChatTurnMessage(observation.turn)
-      if (observation.message.workflowAction !== status) {
-        observation.feedbackStatus = activeChatTurnMessage({ ...observation.turn, status, message: '' })
+      const waiting = runStatus === 'waiting_auth' || runStatus === 'waiting_input'
+      const action = waiting ? runStatus : status
+      const hint = action === 'waiting_auth' ? '原任务正在等待授权，请到任务工作区核对。'
+        : action === 'waiting_input' ? '原任务正在等待补充信息，请到任务工作区核对。'
+          : activeChatTurnMessage({ ...observation.turn, status, message: '' })
+      observation.message.toolProgressLabel = waiting ? hint : task?.stage || hint
+      if (observation.message.workflowAction !== action) {
+        observation.feedbackStatus = hint
         renderObservedFeedback(observation)
       }
-      observation.message.workflowAction = status
-      chatSessionActivity.forSession(observation.sessionId).setStatus(['waiting_approval', 'paused'].includes(status) ? 'waiting' : 'review')
-      if (status !== 'blocked' && !stageRead) return
+      observation.message.workflowAction = action
+      chatSessionActivity.forSession(observation.sessionId).setStatus(waiting || ['waiting_approval', 'paused'].includes(status) ? 'waiting' : 'review')
+      if (action !== 'blocked' && !stageRead) return
     }
     if (!stageRead && Date.now() < observation.retryAt) return
     if (stageRead) observation.stageDue = false
