@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.domain.task_lifecycle.results import verification_supports_business_completion
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -139,7 +140,10 @@ def child_result_state(child: Any) -> str:
     from app.application.agent_orchestrator.trace_payloads import _payload_status
     from app.domain.task_lifecycle.results import execution_result_pending_state
 
-    superseded = set((child.metadata.get("plan_revision") or {}).get("superseded_step_ids") or [])
+    history = read_result_history(child)
+    if history is None:
+        return "unknown"
+    superseded, _ = history
     outputs = {
         "final_output": child.final_output,
         "outputs": [
@@ -217,6 +221,8 @@ def project_child_results(
             ):
                 continue
             state = child_result_state(child)
+            if state == "unknown" and read_result_history(child) is None:
+                continue
             business_verified = False
             # A bound child with no tools has no business effect to read back;
             # the public view still refreshes its current completion message.
@@ -290,6 +296,7 @@ def _independently_verified_child(
 
         return bool(native_child_result_verified(child, read_run))
     from app.application.agent_orchestrator.clarification import control_verification_report
+    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
     from app.application.agent_orchestrator.result_verification import (
         latest_step_call,
         summarize_verification,
@@ -297,7 +304,6 @@ def _independently_verified_child(
         verified_step_output,
         verify_step_result,
     )
-    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
     from app.application.agent_orchestrator.task_background import task_execution_context
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 
@@ -608,7 +614,6 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
 
 def _result_source(run: Any) -> dict[str, Any]:
     """Bind every result version to original step/call/report/byte identities."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.clarification import control_verification_report
     from app.application.agent_orchestrator.result_verification import (
         latest_step_call,
@@ -618,7 +623,12 @@ def _result_source(run: Any) -> dict[str, Any]:
     )
     from app.application.agent_orchestrator.run_models import active_plan_steps
     from app.application.agent_orchestrator.tool_permission import redact
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
+    history = read_result_history(run)
+    if history is None or (run.metadata.get("runtime_type") == "xiaox" and "xiaox_runtime" not in run.metadata):
+        raise ValueError("invalid result history")
+    _, calls = history
     steps = [
         step
         for step in active_plan_steps(run, include_compensations=True)
@@ -646,7 +656,7 @@ def _result_source(run: Any) -> dict[str, Any]:
     )
     independent = execution_verified and verification_supports_business_completion(summary)
     native = run.metadata.get("runtime_type") == "xiaox"
-    native_calls = (run.metadata.get("xiaox_runtime") or {}).get("calls", {}) if native else {}
+    native_calls = calls if native else {}
     if native:
         from app.domain.task_lifecycle.agent_runtime_contract import validate_runtime_goal
         from app.domain.task_lifecycle.agent_runtime_results import (

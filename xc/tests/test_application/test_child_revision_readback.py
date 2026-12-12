@@ -1,0 +1,66 @@
+"""Unusable revision history must not hide sibling work or publish old success."""
+
+import copy
+
+import pytest
+
+from app.application.agent_orchestrator.run_audit_scope import child_result_state
+from app.application.agent_orchestrator.run_models import AgentRun
+from app.application.employee_runtime.scheduler_canonical import receipt
+from app.fastapi_routes.domains.agent.route_support import public_run_dict
+
+
+def _run(message, **context):
+    return AgentRun(
+        user_id="owner",
+        message=message,
+        status="completed",
+        metadata={"runtime_context": {"tenant_id": "11", **context}},
+        final_output={"message": message},
+    )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"plan_revision": "broken"},
+        {"plan_revision": []},
+        {"plan_revision": {"superseded_step_ids": 1}},
+        {"plan_revision": {"superseded_step_ids": "old"}},
+        {"plan_revision": {"superseded_step_ids": [{}]}},
+        {"plan_revision": {"superseded_step_ids": [""]}},
+        {"xiaox_runtime": {"calls": ["broken"]}},
+        {"xiaox_runtime": {"calls": {"one": {"receipt": "broken"}}}},
+    ],
+)
+def test_unreadable_history_does_not_block_sibling_or_publish_success(damage):
+    parent = _run("parent")
+    broken = _run("outdated", parent_run_id=parent.run_id)
+    good = _run("current", parent_run_id=parent.run_id)
+    broken.metadata.update(damage)
+    children = {run.run_id: run for run in (broken, good)}
+    parent.metadata["child_results"] = {key: {"status": "completed"} for key in children}
+    original = copy.deepcopy(broken.metadata)
+    view = public_run_dict(parent, read_run=children.get)["metadata"]["child_results"]
+    assert view[good.run_id]["success"] is True
+    assert view[good.run_id]["final_output"] == {"message": "current"}
+    assert view[broken.run_id]["execution_state"] == "unknown"
+    assert view[broken.run_id]["requires_reconciliation"] is True
+    assert view[broken.run_id]["retryable"] is False
+    assert view[broken.run_id]["final_output"] == {}
+    assert child_result_state(broken) == "unknown"
+    replay = receipt(broken, replay=True)
+    assert replay["run_id"] == broken.run_id
+    assert replay["success"] is False and replay["requires_reconciliation"] is True
+    assert replay["state_dimensions"]["delivery_status"] == "withheld"
+    assert broken.metadata == original and broken.status == "completed"
+
+
+@pytest.mark.parametrize(
+    "revision", [{}, {"superseded_step_ids": []}, {"superseded_step_ids": ["old"]}]
+)
+def test_valid_revision_still_reports_completed(revision):
+    run = _run("current")
+    run.metadata["plan_revision"] = revision
+    assert child_result_state(run) == "completed"
+    assert receipt(run, replay=True)["success"] is True

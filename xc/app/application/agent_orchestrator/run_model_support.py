@@ -25,6 +25,40 @@ def normalize_call_status(value: Any, *, default: str = "unknown") -> CallStatus
     return cast("CallStatus", status if status in CALL_STATUSES else "unknown")
 
 
+def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None:
+    """A missing legacy revision excludes nothing. Damaged evidence is inconclusive."""
+    revision = run.metadata.get("plan_revision", {})
+    if not isinstance(revision, dict):
+        return None
+    ids = revision.get("superseded_step_ids", [])
+    if not isinstance(ids, list) or not all(isinstance(key, str) and key.strip() for key in ids):
+        return None
+
+    runtime = run.metadata.get("xiaox_runtime", {})
+    if not isinstance(runtime, dict):
+        return None
+    calls = runtime.get("calls", {})
+    if not isinstance(calls, dict):
+        return None
+    for call in calls.values():
+        if not isinstance(call, dict):
+            return None
+        receipt = call.get("receipt")
+        if receipt is None:
+            continue
+        if not isinstance(receipt, dict):
+            return None
+        manifest = receipt.get("result_manifest")
+        if manifest is None:
+            continue
+        if not isinstance(manifest, dict):
+            return None
+        sources = manifest.get("sources", [])
+        if not isinstance(sources, list) or not all(isinstance(row, dict) for row in sources):
+            return None
+    return set(ids), calls
+
+
 def recorded_llm_usage(call: LLMCall) -> dict[str, Any] | None:
     ledger = call.metadata.get("usage_ledger")
     if (
