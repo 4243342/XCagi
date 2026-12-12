@@ -520,3 +520,73 @@ def test_started_compaction_without_completion_keeps_its_unknown_outcome(turn_st
     assert compression["failed_count"] is compression["tokens_saved"] is None
     assert metadata["lifecycle"]["turns"]["turn"]["state"] == (turn_state or "running")
     assert run.llm_calls == []
+
+
+@pytest.mark.parametrize("key", ["thread_id", "turn_id", "item_id"])
+@pytest.mark.parametrize("bad", [None, "", "  ", [], {}, 7, True])
+def test_malformed_persisted_compaction_does_not_corrupt_observation(key, bad):
+    from app.application.agent_orchestrator.run_events import run_event_from_dict
+    from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+
+    run = _run()
+    for kind, item_id, status, extra in (
+        ("item.completed", "done", "completed", {}),
+        ("item.started", "pending", None, {}),
+        ("turn.completed", "pending", "interrupted", {}),
+        ("item.completed", "bad", "completed", {key: bad}),
+    ):
+        run.events.append(run_event_from_dict({
+            "run_id": run.run_id,
+            "event_type": f"runtime.xiaox.{kind}",
+            "data": {
+                "protocol": "xiaox.lifecycle.v1",
+                "thread_id": "thread",
+                "turn_id": "turn",
+                "item_id": item_id,
+                "item_type": "contextCompaction",
+                "status": status,
+                **extra,
+            },
+        }))
+    before = copy.deepcopy(run.to_dict())
+    assert runtime_model_observation(run)["context_compression"] == {
+        "source": "agent_runs.native_lifecycle",
+        "completed_count": 1,
+        "incomplete_count": 1,
+        "interrupted_count": 1,
+        "failed_count": None,
+        "tokens_saved": None,
+    }
+    assert run.to_dict() == before
+
+
+@pytest.mark.parametrize("key", ["thread_id", "turn_id"])
+@pytest.mark.parametrize("bad", [[], {}, None, "", 1])
+def test_malformed_persisted_interruption_preserves_original_observation(key, bad):
+    from app.application.agent_orchestrator.run_events import run_event_from_dict
+    from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+
+    run = _run()
+    for kind, status, extra in (
+        ("item.started", None, {}),
+        ("turn.completed", "interrupted", {}),
+        ("turn.completed", "interrupted", {key: bad}),
+    ):
+        run.events.append(run_event_from_dict({
+            "run_id": run.run_id,
+            "event_type": f"runtime.xiaox.{kind}",
+            "data": {
+                "protocol": "xiaox.lifecycle.v1",
+                "thread_id": "thread",
+                "turn_id": "turn",
+                "item_id": "pending",
+                "item_type": "contextCompaction",
+                "status": status,
+                **extra,
+            },
+        }))
+    before = copy.deepcopy(run.to_dict())
+    compression = runtime_model_observation(run)["context_compression"]
+    assert compression["completed_count"] == 0
+    assert compression["incomplete_count"] == compression["interrupted_count"] == 1
+    assert run.to_dict() == before

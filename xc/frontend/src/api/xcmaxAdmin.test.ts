@@ -133,7 +133,21 @@ describe('xcmaxAdminApi', () => {
     const body = { include_backend: true, channel: 'stable' }
     await xcmaxAdminApi.startDeployPush(body)
     const api = (await import('./core')).default
-    expect(api.post).toHaveBeenCalledWith('/api/xcmax/admin/deploy/push', body)
+    expect(api.post).toHaveBeenCalledWith('/api/xcmax/admin/deploy/push', body, { retry: false })
+  })
+
+  it('the admin build forwards the same abort signal and never retries a deploy', async () => {
+    const { xcmaxAdminApi: admin } = await import('../../../admin-console/src/api/xcmaxAdmin')
+    const api = (await import('./core')).default
+    const { signal } = new AbortController()
+    const read = { signal, timeoutMs: 15_000, retry: false }
+    await admin.checkDeployUpdates('stable', signal)
+    expect(api.get).toHaveBeenCalledWith('/api/xcmax/admin/deploy/check', { channel: 'stable' }, read)
+    await admin.getDeployJob('job-123', signal)
+    expect(api.get).toHaveBeenCalledWith('/api/xcmax/admin/deploy/jobs/job-123', {}, read)
+    const body = { request_id: 'a'.repeat(32) }
+    await admin.startDeployPush(body)
+    expect(api.post).toHaveBeenCalledWith('/api/xcmax/admin/deploy/push', body, { retry: false })
   })
 
   it('getDeployJob calls GET with jobId', async () => {

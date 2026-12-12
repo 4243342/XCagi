@@ -456,3 +456,35 @@ it.each(['agentTaskId', 'agentRunId'] as const)('ignores an approval that settle
   expect(agentRunsApi.continueRun).toHaveBeenCalledOnce()
   expect(agentRunsApi.createTask).toHaveBeenCalledOnce()
 })
+
+it('stops before reading the old run when cancellation resolves in another conversation', async () => {
+  const sessionId = ref('original')
+  const api = useCanonicalChatTaskBridge({ sessionId, createTaskId: () => 'original-task', refreshTasks: vi.fn() })
+  const card = task()
+  vi.mocked(agentRunsApi.createTask).mockResolvedValue(receipt('queued'))
+  vi.mocked(agentRunsApi.getRun).mockResolvedValue(receipt('cancelled'))
+  vi.mocked(agentRunsApi.cancelRun).mockImplementationOnce(async () => {
+    sessionId.value = 'other'
+    return receipt('cancelled')
+  })
+  const staged = api.stageCanonicalTask(card)
+  api.cancelCanonicalTask(card)
+  await expect(staged).rejects.toThrow('会话')
+  expect(agentRunsApi.getRun).not.toHaveBeenCalled()
+  expect(card.agentRunId).toBe('original-run')
+})
+
+it('retains original task identifiers when a late cancellation arrives after returning to the conversation', async () => {
+  const sessionId = ref('original')
+  const api = useCanonicalChatTaskBridge({ sessionId, createTaskId: () => 'original-task', refreshTasks: vi.fn() })
+  const card = Object.assign(task(), { agentTaskId: 'original-task', agentRunId: 'original-run' })
+  const cancelled = receipt('cancelled')
+  cancelled.data!.tool_calls = []
+  cancelled.data!.steps = [{ step_id: 'write', node_id: 'write', status: 'pending', action: 'generate', tool_id: 'shipment_orders' }]
+  vi.mocked(agentRunsApi.cancelRun).mockResolvedValue(cancelled)
+  api.invalidateStagedTask(card, 'changed')
+  sessionId.value = 'other'
+  sessionId.value = 'original'
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(card).toMatchObject({ agentTaskId: 'original-task', agentRunId: 'original-run' })
+})

@@ -366,10 +366,25 @@ export function sanitizeCodexReplyText(text: string): string {
     .trim()
 }
 
+export function dispatchNeedsConfirmation(status: string): boolean {
+  return ['dispatching', 'dispatch_pending', 'dispatch_unknown'].includes(status)
+}
+
+export function dispatchProgressState(message: CodexSuperEmployeeMessage): string {
+  const status = String(message.status || '').trim().toLowerCase()
+  // A remote parent can describe only the devices that already received the request.
+  if (dispatchNeedsConfirmation(status) || ['dispatch_failed', 'dispatch_error'].includes(status)) return status
+  return String(message.task_status || status).trim().toLowerCase()
+}
+
 export function codexReplyFromDispatcher(message: CodexSuperEmployeeMessage | null): string {
   if (!message) return 'Codex 已收到任务，正在连接全设备执行环境。'
   const body = String(message.body || '')
-  const status = String(message.task_status || message.status || '').toLowerCase()
+  const status = dispatchProgressState(message)
+  if (status === 'cancelled') return '任务已取消。'
+  if (dispatchNeedsConfirmation(status)) {
+    return sanitizeCodexReplyText(body) || '派工结果待核对，请勿重复派工。'
+  }
   if (/未发现在线可用 Codex 设备/.test(body)) {
     return 'Codex 暂未检测到在线工作设备，任务已保留，等待设备上线后继续。'
   }
@@ -397,8 +412,8 @@ export function latestCodexResultMessage(items: CodexSuperEmployeeMessage[], req
 
 export function isCodexDispatchStillOpen(message: CodexSuperEmployeeMessage | null): boolean {
   if (!message) return false
-  const status = String(message.task_status || message.status || '').toLowerCase()
-  return !['completed', 'merged', 'failed', 'merge_conflict', 'dispatch_failed', 'dispatch_error'].includes(status)
+  const status = dispatchProgressState(message)
+  return !['completed', 'merged', 'cancelled', 'failed', 'merge_conflict', 'dispatch_failed', 'dispatch_error'].includes(status)
 }
 
 export function dutyAreaLabelForId(_id: string): string {

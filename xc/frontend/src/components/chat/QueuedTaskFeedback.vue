@@ -9,7 +9,7 @@
       </label>
       <p v-if="tooLong" role="alert">补充要求最多 16000 个字符，请缩短后再提交。</p>
       <button type="submit" class="btn btn-primary btn-sm" :disabled="busy || tooLong || !message.trim()">
-        {{ busy ? '提交中…' : requestId ? '重试此次补充' : '提交补充' }}
+        {{ checking ? '核对中…' : busy ? '提交中…' : requestId ? '重试此次补充' : '提交补充' }}
       </button>
       <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="open = false">收起</button>
     </form>
@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { agentRunsApi, type FeedbackArtifactVersion } from '@/api/agentRuns'
 import { captureAuthSession } from '@/utils/authSessionCache'
 import { readWithDeadline } from '@/utils/readDeadline'
@@ -31,8 +31,13 @@ import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 const props = defineProps<{ runId: string; turnId: string; scopeKey: string; artifactVersion?: FeedbackArtifactVersion }>()
 const open = ref(false)
 const busy = ref(false)
+const checking = ref(false)
 const available = ref(true)
-type StatusCheck = { current: () => boolean; notice: string }
+type StatusCheck = {
+  current: () => boolean
+  notice: string
+  outcome: 'acknowledged' | 'conflict' | 'denied' | 'uncertain'
+}
 const recheckSession = ref<StatusCheck>()
 const message = ref('')
 // The host measures the submitted text in Unicode code points.
@@ -49,6 +54,12 @@ try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In
 if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
 let active = true
 let statusRead: AbortController | undefined
+watch(captureAuthSession(), () => {
+  statusRead?.abort()
+  available.value = busy.value = checking.value = false
+  message.value = submittedText.value = notice.value = ''
+  recheckSession.value = undefined
+}, { flush: 'sync' })
 onBeforeUnmount(() => {
   active = false
   statusRead?.abort()
@@ -69,10 +80,10 @@ async function submit() {
   const current = () => active && currentAccount()
   const id = requestId.value || 'feedback_' + createTraceId()
   remember(id)
+  recheckSession.value = undefined
   submittedText.value = text
   busy.value = true
-  let acknowledged = false
-  let retryOnActiveRun = false
+  let outcome: StatusCheck['outcome'] = 'uncertain'
   try {
     const version = props.artifactVersion
     // The HTTP timeout may not cover adapter setup or a delayed response body.
@@ -87,13 +98,14 @@ async function submit() {
     if (!current()) return
     const receipt = result?.feedback_receipt
     if (result?.success !== true || result.data?.run_id !== props.runId || receipt?.request_id !== id
+      || (!version && receipt?.artifact_version !== undefined)
       || (version && (receipt?.artifact_version?.run_id !== version.run_id
         || receipt?.artifact_version?.artifact_id !== version.artifact_id
         || receipt?.artifact_version?.sha256 !== version.sha256))
       || typeof receipt.event_id !== 'string' || !receipt.event_id.trim()) {
       throw new Error('missing_feedback_receipt')
     }
-    acknowledged = true
+    outcome = 'acknowledged'
     remember('')
     open.value = false
     message.value = submittedText.value = ''
@@ -103,7 +115,7 @@ async function submit() {
     const code = (error as { status?: number })?.status
     if (code === 409 || code === 401 || code === 403 || code === 404) {
       available.value = false
-      retryOnActiveRun = code === 409
+      outcome = code === 409 ? 'conflict' : 'denied'
       const data = (error as { data?: { error_code?: string } })?.data
       if (code === 409 && data?.error_code === 'feedback_content_conflict') {
         // Only a confirmed mismatch permits correcting a retyped message.
@@ -113,10 +125,10 @@ async function submit() {
         notice.value = '此次提交未取得反馈回执。'
       }
     } else {
-      notice.value = '未读到反馈回执，可用原内容重试。'
+      notice.value = '未读到反馈回执。'
     }
   } finally {
-    if (current()) await readStatus({ current, notice: notice.value }, acknowledged || retryOnActiveRun)
+    if (current()) await readStatus({ current, notice: notice.value, outcome })
   }
 }
 
@@ -124,11 +136,12 @@ async function recheck() {
   const check = recheckSession.value
   if (busy.value || !check?.current()) return
   busy.value = true
-  await readStatus(check, true)
+  await readStatus(check)
 }
 
-async function readStatus(check: StatusCheck, canRecheck: boolean) {
+async function readStatus(check: StatusCheck) {
   const { current } = check
+  checking.value = true
   notice.value = check.notice
   try {
     statusRead = new AbortController()
@@ -144,22 +157,26 @@ async function readStatus(check: StatusCheck, canRecheck: boolean) {
     }
     recheckSession.value = undefined
     const status = latest.data.status
-    if (canRecheck) {
+    if (check.outcome !== 'denied') {
       available.value = status === 'queued' || status === 'running'
-      if (status === 'unknown') recheckSession.value = check
+      if (!available.value && !['completed', 'succeeded', 'failed', 'cancelled', 'rejected', 'timed_out', 'skipped'].includes(status)) {
+        recheckSession.value = check
+      }
+      if (available.value && check.outcome === 'uncertain') notice.value += '可用原内容重试。'
     }
     notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
   } catch (error) {
     if (!current()) return
     const code = (error as { status?: number })?.status
-    if (canRecheck) {
-      available.value = false
-      recheckSession.value = [401, 403, 404].includes(Number(code)) ? undefined : check
-    }
+    const denied = check.outcome === 'denied' || [401, 403, 404].includes(Number(code))
+    // A failed status read is not a receipt. Keep the original retry identity
+    // and allow a separate read without sending the feedback again.
+    available.value = available.value && !denied && check.outcome === 'uncertain'
+    recheckSession.value = denied ? undefined : check
     notice.value += ' 暂时无法读取原任务状态。'
   } finally {
     statusRead = undefined
-    if (current()) busy.value = false
+    if (current()) busy.value = checking.value = false
   }
 }
 </script>

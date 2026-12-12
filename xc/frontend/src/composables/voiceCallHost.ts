@@ -14,6 +14,7 @@ export interface VoiceChatBridge {
   messages: Ref<ChatMessage[]>
   sendMessage: ReturnType<typeof useChatView>['sendMessage']
   isLoading: Ref<boolean>
+  isRecalling?: Ref<boolean>
   isStreamingReply: Ref<boolean>
   loadingProgressText: Ref<string>
 }

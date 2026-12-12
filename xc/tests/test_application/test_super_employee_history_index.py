@@ -123,10 +123,7 @@ def test_recovery_only_shifts_offsets_when_ciphertext_width_changes(tmp_path, si
     from app.infrastructure.persistence.super_employee_history_index import RecoveryRows
 
     service = CodexSuperEmployeeService(storage_root=tmp_path)
-    original = [
-        {"user_id": owner, "role": "assistant", "body": "x" * 64}
-        for owner in (1, 2, 1, 2)
-    ]
+    original = [{"user_id": owner, "role": "assistant", "body": "x" * 64} for owner in (1, 2, 1, 2)]
     service._append_messages(original)
     repository = service._messages
     index = repository.history_index
@@ -157,6 +154,96 @@ def test_recovery_only_shifts_offsets_when_ciphertext_width_changes(tmp_path, si
         assert not expected
 
     assert repository.read_all_message_rows() == [
-        {**row, "body": "y" * size} if row["user_id"] == 1 else row
-        for row in original
+        {**row, "body": "y" * size} if row["user_id"] == 1 else row for row in original
     ]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_running_task_rotation_reaches_old_result_amid_new_arrivals(tmp_path, monkeypatch, indexed):
+    from app.infrastructure.persistence.super_employee_history_index import (
+        HistoryIndex,
+        HistoryIndexUnavailable,
+    )
+
+    if not indexed:
+
+        def unavailable(*args):
+            raise HistoryIndexUnavailable
+
+        monkeypatch.setattr(HistoryIndex, "read", unavailable)
+
+    def row(n, owner=1):
+        return {
+            "user_id": owner,
+            "role": "system",
+            "kind": DISPATCHER_MESSAGE_KIND,
+            "dispatcher": "para_api",
+            "task_id": f"task-{n}",
+            "status": "running",
+            "dispatch_request_id": f"request-{n}",
+            "body": "pending",
+        }
+
+    service = CodexSuperEmployeeService(storage_root=tmp_path)
+    service._append_messages([row(n) for n in range(1, 18)] + [row(99, 2)])
+    observed = []
+
+    def fetch(task_id):
+        observed.append(task_id)
+        if task_id == "task-1":
+            return {
+                "id": task_id,
+                "status": "completed",
+                "subtasks": [{"id": "sub", "status": "completed", "title": "original result"}],
+            }
+        return None
+
+    for newest in (17, 27, 37):
+        service = CodexSuperEmployeeService(storage_root=tmp_path)
+        if newest != 17:
+            service._append_messages([row(n) for n in range(newest - 9, newest + 1)])
+        monkeypatch.setattr(service, "_fetch_para_task", fetch)
+        observed.clear()
+        page = service.list_messages(user_id=1, limit=1)
+        assert 1 <= len(observed) <= 8
+        assert observed[0] == f"task-{newest}"
+        assert "task-99" not in observed
+    assert "task-1" in observed
+    assert page[0]["dispatch_request_id"] == "request-1"
+    assert page[0]["subtask_id"] == "sub"
+    assert page[0]["status"] == "completed"
+
+
+def test_ack_and_progress_rounds_do_not_displace_each_other(tmp_path, monkeypatch):
+    service = CodexSuperEmployeeService(storage_root=tmp_path)
+    service._append_messages(
+        [
+            {
+                "user_id": 7,
+                "role": "system",
+                "kind": DISPATCHER_MESSAGE_KIND,
+                "dispatcher": "para_api",
+                "status": "dispatch_pending" if n > 8 else "running",
+                "task_id": str(n),
+                "dispatch_request_id": str(n),
+                "body": "waiting",
+            }
+            for n in range(1, 18)
+        ]
+    )
+    for expected_ack, expected_tasks in (
+        (list(range(17, 9, -1)), list(range(17, 9, -1))),
+        ([9], [17, 9, 8, 7, 6, 5, 4, 3]),
+        (list(range(17, 9, -1)), [17, 2, 1]),
+    ):
+        service = CodexSuperEmployeeService(storage_root=tmp_path)
+        acks, tasks = [], []
+        monkeypatch.setattr(
+            service._sync,
+            "read_dispatch_receipt",
+            lambda **kw: acks.append(int(kw["request_id"])),
+        )
+        monkeypatch.setattr(service, "_fetch_para_task", lambda task: tasks.append(int(task)))
+        service.list_messages(user_id=7)
+        assert acks == expected_ack
+        assert tasks == expected_tasks

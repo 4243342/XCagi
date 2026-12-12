@@ -84,8 +84,9 @@ describe('chatApi thin wrappers', () => {
   })
 
   it('reads model status through the session-owned client endpoint without selecting another account', async () => {
-    await chatApi.getModelStatus()
-    expect(apiMock.get).toHaveBeenCalledWith('/api/conversation/model-status', {}, { timeoutMs: 20_000, cache: 'no-store' })
+    const { signal } = new AbortController()
+    await chatApi.getModelStatus(signal)
+    expect(apiMock.get).toHaveBeenCalledWith('/api/conversation/model-status', {}, { signal, retry: false, timeoutMs: 20_000, cache: 'no-store' })
   })
   it('restores platform routing only through the session-bound preference endpoint', async () => {
     const { signal } = new AbortController()

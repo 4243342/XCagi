@@ -727,6 +727,10 @@ class TestStartDeployPushDeep:
 
         with patch("asyncio.create_task", new=Mock(side_effect=_consume_scheduled_coroutine)):
             job1 = await start_deploy_push({"channel": "stable"})
+            # The mocked executor leaves job1 queued. Only a terminal task frees the slot.
+            with pytest.raises(RuntimeError):
+                await start_deploy_push({"channel": "stable"})
+            job1.status = "done"
             job2 = await start_deploy_push({"channel": "stable"})
         assert job1.job_id != job2.job_id
 

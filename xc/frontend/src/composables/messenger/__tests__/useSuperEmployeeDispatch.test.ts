@@ -53,7 +53,7 @@ describe('super employee dispatch and conversation transitions', () => {
     send.mockResolvedValue({ messages: [], dispatch: { status: 'accepted' }, message: { dispatch_request_id: 'r1' } })
     s.codexDraft.value = '  hello  '
     await s.onCodexSend()
-    expect(send).toHaveBeenCalledWith('hello', { source: 'admin_im', client_surface: 'admin_console', target_devices: ['all'] }, { scope: 'admin' })
+    expect(send).toHaveBeenCalledWith('hello', { source: 'admin_im', client_surface: 'admin_console', request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'] }, { scope: 'admin' })
     expect(s.codexDraft.value).toBe('')
     expect(s.codexBusy.value).toBe(false)
     expect(s.codexLastStatus.value).toBe('已分发')
@@ -237,4 +237,118 @@ describe('super employee dispatch and conversation transitions', () => {
     await vi.advanceTimersByTimeAsync(600)
     expect(focus).toHaveBeenCalledTimes(5)
   })
+})
+
+describe('super employee history and polling recovery', () => {
+  const running = { id: 'd', role: 'system', kind: 'dispatcher', status: 'running', body: '处理中', dispatch_request_id: 'job' }
+  const done = { id: 'result', role: 'assistant', kind: 'task_result', body: '完成', dispatch_request_id: 'job' }
+  const { CODEX_POLL_INTERVAL_MS: interval, CODEX_SUPER_EMPLOYEE_ENTRY: codex } = entries
+
+  it.each(['first', 'poll'])('ignores late %s responses after switching tools', async phase => {
+    const { s } = setup()
+    let resolve!: (rows: unknown[]) => void
+    if (phase === 'poll') m.codexFetch.mockResolvedValueOnce([running])
+    m.codexFetch.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    const opening = s.activatePinnedEntry(codex)
+    await vi.advanceTimersByTimeAsync(interval)
+    m.claudeFetch.mockResolvedValue([{ ...done, id: 'elsewhere' }])
+    await s.activatePinnedEntry(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)
+    resolve([running])
+    await opening
+    await vi.advanceTimersByTimeAsync(interval * 2)
+    expect(s.codexMessages.value.map(row => row.id)).toEqual(['elsewhere'])
+    expect(m.claudeFetch).toHaveBeenCalledOnce()
+  })
+
+  it.each(['silent', 'empty'])('keeps polling the original job after a %s read', async mode => {
+    const { s } = setup()
+    m.codexFetch.mockResolvedValueOnce([running])
+      .mockImplementationOnce(() => mode === 'silent' ? new Promise(() => {}) : Promise.resolve([]))
+      .mockResolvedValue([done])
+    await s.activatePinnedEntry(codex)
+    await vi.advanceTimersByTimeAsync(30_000 + interval * 2)
+    expect(s.codexMessages.value).toEqual([done])
+    expect(m.codexFetch).toHaveBeenCalledTimes(3)
+    expect(m.codexSend).not.toHaveBeenCalled()
+  })
+
+  it('can resume another job after a previous poll completes', async () => {
+    const { s } = setup()
+    for (const dispatch_request_id of ['first', 'second']) {
+      m.codexFetch.mockResolvedValueOnce([{ ...running, dispatch_request_id }])
+        .mockResolvedValueOnce([{ ...done, dispatch_request_id }])
+      await s.activatePinnedEntry(codex)
+      await vi.advanceTimersByTimeAsync(interval)
+      expect(s.codexStreamActive.value).toBe(false)
+      expect(s.codexMessages.value[0].id).toBe('result')
+    }
+  })
+
+  it.each(['silent', 'error'])('shows an unconfirmed result for %s reads at the polling limit', async mode => {
+    const { s } = setup()
+    m.codexFetch.mockResolvedValueOnce([running])
+    if (mode === 'silent') m.codexFetch.mockImplementation(() => new Promise(() => {}))
+    else m.codexFetch.mockRejectedValue(new Error('offline'))
+    await s.activatePinnedEntry(codex)
+    await vi.advanceTimersByTimeAsync(interval * entries.CODEX_POLL_MAX_ROUNDS + 30_000)
+    expect(s.codexStreamActive.value).toBe(false)
+    expect(s.codexStreamBody.value).toContain('待核对')
+    expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+    expect(s.codexStreamRequestId.value).toBe('job')
+    expect(m.codexSend).not.toHaveBeenCalled()
+  })
+})
+
+describe('super employee dispatch ownership', () => {
+  it('keeps an immediate tool switch from redirecting the submission or replacing new history', async () => {
+    const { s } = setup()
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+    s.codexDraft.value = 'first job'
+    let finish!: (value: unknown) => void
+    m.codexSend.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    m.claudeFetch.mockResolvedValue([{ id: 'other', role: 'user', body: 'other' }])
+    const pending = s.onCodexSend()
+    await s.activatePinnedEntry(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)
+    expect(m.claudeSend).not.toHaveBeenCalled()
+    expect(m.codexSend).toHaveBeenCalledOnce()
+    finish({ messages: [{ id: 'original' }] })
+    await pending
+    expect(s.codexMessages.value.map(row => row.id)).toEqual(['other'])
+    expect(s.codexBusy.value).toBe(false)
+  })
+
+  it('bounds an initial history read with no response', async () => {
+    const { s } = setup()
+    m.codexFetch.mockImplementationOnce(() => new Promise(() => {}))
+    const opening = s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(m.toast).toHaveBeenCalledWith(expect.stringContaining('超时'), 'error')
+    await opening
+  })
+})
+
+it('recovers a missing dispatch acknowledgement by reading only the original request', async () => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  let finish!: (rows: unknown) => void
+  m.codexSend.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  s.codexDraft.value = 'check progress'
+  const pending = s.onCodexSend()
+  const original = s.codexStreamRequestId.value
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(s.codexBusy.value).toBe(false)
+  await pending
+  expect(m.codexSend.mock.calls[0][1].request_id).toBe(original)
+  expect(s.codexStreamBody.value).toContain('待核对')
+  expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+  const result = { id: 'verified', kind: 'task_result', role: 'assistant', body: 'ok', dispatch_request_id: original }
+  m.codexFetch.mockResolvedValueOnce([{ ...result, dispatch_request_id: 'different' }]).mockResolvedValue([result])
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexStreamBody.value).toContain('待核对')
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexMessages.value).toEqual([result])
+  finish({ messages: [] })
+  await nextTick()
+  expect(s.codexMessages.value).toEqual([result])
+  expect(m.codexSend).toHaveBeenCalledOnce()
 })

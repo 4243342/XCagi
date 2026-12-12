@@ -5,7 +5,6 @@ from typing import Any
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.domain.workbook_write_contract import WORKBOOK_WRITE_REVIEW
 
-
 # These are issued by the employee runtime, never by a model or HTTP caller.
 EMPLOYEE_AUTHORITY_FIELDS = (
     "employee_id",
@@ -42,6 +41,7 @@ def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
         "_tool_approval_scope",
         "_employee_event_binding",
         "_inventory_review_duty",
+        "_file_review_duty",
         "_workbook_write_review",
         "_clarification_workbook_digests",
         "_bulk_preview_scope",
@@ -102,6 +102,7 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         "_tool_approval_scope",
         "_employee_event_binding",
         "_inventory_review_duty",
+        "_file_review_duty",
         WORKBOOK_WRITE_REVIEW,
         "_clarification_workbook_digests",
         "_bulk_preview_scope",

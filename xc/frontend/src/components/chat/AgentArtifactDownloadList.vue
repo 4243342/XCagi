@@ -16,6 +16,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import agentRunsApi from '@/api/agentRuns'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { downloadBlob } from '@/utils'
 import { ArtifactDownloadIntegrityError, verifiedArtifactDownload, type AgentArtifactDownload } from '@/utils/agentArtifactDownloads'
 import { getAuthSessionEpoch } from '@/utils/authSessionCache'
@@ -25,9 +26,10 @@ import { productReadScopeKey } from '@/utils/productReadAccountScope'
 const props = defineProps<{ files: AgentArtifactDownload[]; scope: string }>()
 const downloadingId = ref('')
 const downloadError = ref('')
-let downloadEpoch = 0
+let active: AbortController | undefined
 function retireDownload(): void {
-  downloadEpoch++
+  active?.abort()
+  active = undefined
   downloadingId.value = ''
   downloadError.value = ''
 }
@@ -38,19 +40,30 @@ onBeforeUnmount(retireDownload)
 
 async function download(file: AgentArtifactDownload): Promise<void> {
   if (downloadingId.value || !props.files.includes(file)) return
-  const requestedScope = scopeKey(), epoch = ++downloadEpoch
-  const isCurrent = () => epoch === downloadEpoch && requestedScope === scopeKey()
+  const requestedScope = scopeKey()
+  const controller = new AbortController()
+  active = controller
+  const isCurrent = () => active === controller && requestedScope === scopeKey()
   downloadingId.value = file.uri
   downloadError.value = ''
   try {
-    const response = await agentRunsApi.downloadArtifact(file.run_id, file.artifact_id)
-    if (!isCurrent()) return
-    const blob = await verifiedArtifactDownload(response, file)
-    if (isCurrent()) downloadBlob(blob, file.name)
+    const blob = await readWithDeadline(async signal => {
+      const response = await agentRunsApi.downloadArtifact(file.run_id, file.artifact_id, signal)
+      signal.throwIfAborted()
+      if (!isCurrent()) return
+      return verifiedArtifactDownload(response, file)
+    }, 120_000, '文件下载超时，请重试。', controller)
+    if (blob && isCurrent()) downloadBlob(blob, file.name)
   } catch (error) {
-    if (isCurrent()) downloadError.value = error instanceof ArtifactDownloadIntegrityError ? error.message : '下载失败，请重试。'
+    if (isCurrent()) {
+      downloadError.value = error instanceof ArtifactDownloadIntegrityError ? error.message
+        : controller.signal.aborted ? '文件下载超时，请重试。' : '下载失败，请重试。'
+    }
   } finally {
-    if (epoch === downloadEpoch) downloadingId.value = ''
+    if (active === controller) {
+      active = undefined
+      downloadingId.value = ''
+    }
   }
 }
 </script>

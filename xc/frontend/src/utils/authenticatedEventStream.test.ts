@@ -110,3 +110,68 @@ it.each(['mod', 'user'] as const)('rejects late snapshots after %s changes', asy
   expect(seen).not.toHaveBeenCalled()
   stream.close()
 })
+
+it.each(['headers', 'body', 'partial frame'])('retires a stalled shared stream during %s and admits a fresh read', async phase => {
+  vi.useFakeTimers()
+  const path = '/api/agent/tasks/events/stream'
+  const encoder = new TextEncoder()
+  let send!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({start(c) { send = c }})
+  let reply!: (response: Response) => void
+  const first = new Promise<Response>(resolve => { reply = resolve })
+  const fetchMock = vi.fn().mockReturnValueOnce(first)
+    .mockResolvedValueOnce(new Response(new ReadableStream({start(c) {
+      c.enqueue(encoder.encode('event: task.snapshot\ndata: ["fresh"]\n\n'))
+    }})))
+  vi.stubGlobal('fetch', fetchMock)
+  const a = new AuthenticatedEventStream(path)
+  const b = new AuthenticatedEventStream(path)
+  const disconnect = vi.fn(), snapshot = vi.fn(), unauthorized = vi.fn()
+  a.onerror = b.onerror = disconnect
+  a.addEventListener('task.snapshot', snapshot)
+  a.addEventListener('stream.unauthorized', unauthorized)
+  let next: AuthenticatedEventStream | undefined
+  try {
+    if (phase !== 'headers') reply(new Response(body))
+    await vi.advanceTimersByTimeAsync(20_000)
+    if (phase === 'partial frame') send.enqueue(encoder.encode('event: task.snapshot\ndata: ["old"]'))
+    expect(disconnect).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10_001)
+    expect(disconnect).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    next = new AuthenticatedEventStream(path)
+    next.addEventListener('task.snapshot', snapshot)
+    if (phase === 'headers') reply(new Response(null, {status: 401}))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(unauthorized).not.toHaveBeenCalled()
+    expect(snapshot).toHaveBeenCalledOnce()
+    expect(snapshot.mock.calls[0][0].data).toBe('["fresh"]')
+    expect(disconnect).toHaveBeenCalledTimes(2)
+  } finally { a.close(); b.close(); next?.close(); vi.useRealTimers() }
+})
+
+it('renews on complete events and heartbeats and stops watching when the last view closes', async () => {
+  vi.useFakeTimers()
+  let send!: ReadableStreamDefaultController<Uint8Array>
+  const cancel = vi.fn()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new ReadableStream({
+    start(c) { send = c }, cancel,
+  }))))
+  const stream = new AuthenticatedEventStream('/api/agent/runs/run-1/events/stream?after_event_id=ev1')
+  const disconnect = vi.fn()
+  stream.onerror = disconnect
+  try {
+    for (const text of [': keep-alive\n\n', 'event: run.event\ndata: {}\n\n', ': keep-alive\n\n']) {
+      await vi.advanceTimersByTimeAsync(20_000)
+      send.enqueue(new TextEncoder().encode(text))
+    }
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(disconnect).not.toHaveBeenCalled()
+    stream.close()
+    await vi.advanceTimersByTimeAsync(35_000)
+    expect(disconnect).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { stream.close(); vi.useRealTimers() }
+})

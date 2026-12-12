@@ -256,6 +256,17 @@ def actor_tool_denial(
     re-reading the session and mod rows for every action.
     """
     ctx = dict(context or {})
+    if "_file_review_duty" in ctx or (tool_id, action) == ("dataset_rag", "review_local_file"):
+        marker = ctx.get("_file_review_duty")
+        if (
+            not isinstance(marker, dict)
+            or (tool_id, action) != ("dataset_rag", "review_local_file")
+            or (params is not None and params != {"source_event_log_id": marker.get("source_event_log_id")})
+        ):
+            return _denial(
+                "tool_permission_denied", "文件审核仅限已委任的原观察记录", context=ctx,
+                tool_id=tool_id, action=action, reason="file_duty_review_only",
+            )
     if "_inventory_review_duty" in ctx:
         marker = ctx["_inventory_review_duty"]
         if (

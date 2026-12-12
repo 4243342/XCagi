@@ -446,3 +446,20 @@ async def test_text_fallback_preserves_source_scope(provider_text_rows):
     )
     hits = await call("q", "fixture", 5, include_domains=("example.org",))
     assert len(hits) == 1 and hits[0].snippet == "raw"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,scoped", [("tavily", False), ("tavily", True), ("serpapi", False)])
+async def test_overlong_provider_url_is_not_truncated_evidence(provider_text_rows, name, scoped):
+    key = "url" if name == "tavily" else "link"
+    prefix = "https://example.org/?record="
+    exact = prefix + "x" * (500 - len(prefix))
+    overlong = exact + "y"
+    options = {"include_domains": ("example.org",)} if scoped else {}
+    call = provider_text_rows(name, [{key: overlong}])
+    with pytest.raises(ValueError, match="未取得可核对的结果"):
+        await call("q", "fixture", 5, **options)
+
+    call = provider_text_rows(name, [{key: overlong}, {key: exact}])
+    hits = await call("q", "fixture", 1, **options)
+    assert [hit.url for hit in hits] == [exact]

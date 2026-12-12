@@ -259,6 +259,27 @@ describe('useChatOrchestration', () => {
     expect(api.isRecalling.value).toBe(false)
   })
 
+  it('shares pending recall only with another view of the same conversation', async () => {
+    const first = useChatOrchestration({ sessionId: ref('shared-recall') })
+    const sessionId = ref('shared-recall')
+    const second = useChatOrchestration({ sessionId })
+    first.messages.value = [{ role: 'user', time: '', content: '原消息', serverMessageId: 27, persistence: { id: 'server:27', status: 'saved' } }]
+    let finish!: (result: unknown) => void
+    recallMessage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = first.recallUserMessage(0)
+    try {
+      expect(second.isRecalling.value).toBe(true)
+      sessionId.value = 'other'
+      expect(second.isRecalling.value).toBe(false)
+      sessionId.value = 'shared-recall'
+      expect(second.isRecalling.value).toBe(true)
+    } finally {
+      finish({ success: false })
+      await pending
+    }
+    expect(second.isRecalling.value).toBe(false)
+  })
+
   it('unlocks the conversation without applying an unconfirmed rollback', async () => {
     const { default: chat } = await vi.importActual<typeof import('@/api/chat')>('@/api/chat')
     const { api: client } = await import('@/api/core')

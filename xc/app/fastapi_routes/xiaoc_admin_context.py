@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import or_, select
 
 from app.application.agent_task_context import scoped_personal_memory_id
+from app.application.ai_feature_isolation import SMART_CHAT, ai_feature_channel
 from app.application.user_memory.retrieve import recall_scoped_memories
 from app.db import HostSessionLocal
 from app.db.models.user import Session as UserSession
@@ -206,7 +207,8 @@ def _recall(persona_user_id: str | None, owner: str, query: str) -> dict:
     from app.application.persona_style_inject import persona_style_for_user
 
     style = persona_style_for_user(int(persona_user_id)) if persona_user_id else ""
-    hits = recall_scoped_memories(owner, query, limit=3)
+    with ai_feature_channel(SMART_CHAT):
+        hits = recall_scoped_memories(owner, query, limit=3)
     return {"style": style, "statements": [hit["content"][:600] for hit in hits[:3]]}
 
 

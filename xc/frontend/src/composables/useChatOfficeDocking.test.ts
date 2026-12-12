@@ -1,3 +1,5 @@
+import { ref } from 'vue'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -14,8 +16,9 @@ vi.mock('@/utils/officeEmployeeReadApi', () => ({
 
 import { useChatOfficeDocking } from './useChatOfficeDocking'
 
-function createHarness() {
+function createHarness(scopeKey = ref('original')) {
   const deps = {
+    scopeKey,
     addAndSaveMessage: vi.fn().mockResolvedValue(undefined),
     stageExcelAnalysisContext: vi.fn(),
     sendDatabaseImportMessage: vi.fn().mockResolvedValue(undefined),
@@ -63,7 +66,7 @@ describe('useChatOfficeDocking ELT', () => {
     const item = docking.officeDockingReviewItems.value[0]
     expect(mocks.post.mock.calls[0][0]).toBe('/api/platform-shell/office/confirm')
     expect(mocks.post.mock.calls[0][1]).toMatchObject({ intent: 'elt_parse', template_index: -1 })
-    expect(mocks.post.mock.calls[0][2]).toBeUndefined()
+    expect(mocks.post.mock.calls[0][2]).toMatchObject({ retry: false, signal: expect.any(AbortSignal) })
     expect(item.selectedTemplateIndex).toBe(-1)
     expect(item.pipeline).toBe('elt')
     docking.pickOfficeWorksheetTemplate(item.id, 9)
@@ -72,7 +75,7 @@ describe('useChatOfficeDocking ELT', () => {
     expect(item.selectedTemplateIndex).toBe(0)
     await docking.confirmOfficeDockingReview()
     expect(mocks.post.mock.calls[1][1]).toMatchObject({ intent: 'elt_save', template_index: 0, expected_sheet: '人员' })
-    expect(mocks.post.mock.calls[1][2]).toBeUndefined()
+    expect(mocks.post.mock.calls[1][2]).toMatchObject({ retry: false, signal: expect.any(AbortSignal) })
     expect(item.commitStatus).toBe('committed')
     expect(deps.sendDatabaseImportMessage).not.toHaveBeenCalled()
     expect(deps.addAndSaveMessage).toHaveBeenCalledWith(expect.stringContaining('数据对接入库：宗南.xlsx'), 'ai')
@@ -119,4 +122,66 @@ describe('useChatOfficeDocking ELT', () => {
     expect(mocks.post).toHaveBeenCalledTimes(3)
   })
 
+})
+
+describe('office review lifetime', () => {
+  const select = (...names: string[]) => ({ target: { files: names.map(name => new File(['x'], name)) } } as unknown as Event)
+  beforeEach(() => {
+    mocks.supported.mockReturnValue(true)
+    mocks.post.mockReset().mockResolvedValue({ success: true, data: { summary: '原表' } })
+    mocks.upload.mockReset().mockResolvedValue({ file_path: 'original.xlsx', workspace_root: 'test' })
+  })
+
+  it.each(['upload', 'save'])('stops the rest of a batch after scope changes during %s', async stage => {
+    const scope = ref('A')
+    const { deps, docking } = createHarness(scope)
+    let finish!: (data: unknown) => void
+    const delayed = new Promise(resolve => { finish = resolve })
+    if (stage === 'upload') mocks.upload.mockReturnValueOnce(delayed)
+    let pending = docking.onOfficeDockingFileChange(select('one.xlsx', 'two.xlsx'))
+    if (stage === 'save') {
+      await pending
+      mocks.post.mockReturnValueOnce(delayed)
+      pending = docking.confirmOfficeDockingReview()
+      productReadAccountEpoch.value++
+      finish({ success: true, data: { status: 'awaiting_approval', batch_id: 'b', approval_request_id: 'a' } })
+    } else {
+      scope.value = 'B'
+      scope.value = 'A'
+      finish({ file_path: 'old.xlsx' })
+    }
+    await pending
+    expect(mocks.post).toHaveBeenCalledTimes(stage === 'save' ? 3 : 0)
+    expect(mocks.upload).toHaveBeenCalledTimes(stage === 'save' ? 2 : 1)
+    expect(deps.addAndSaveMessage).not.toHaveBeenCalled()
+    expect(deps.stageExcelAnalysisContext).toHaveBeenCalledTimes(stage === 'save' ? 2 : 0)
+    expect(docking.officeDockingReviewItems.value).toEqual([])
+  })
+
+  it.each(['upload', 'parse', 'save'])('releases a stalled %s without resubmitting', async stage => {
+    vi.useFakeTimers()
+    try {
+      const { docking } = createHarness()
+      const stalled = new Promise(() => {})
+      if (stage === 'upload') mocks.upload.mockReturnValueOnce(stalled)
+      if (stage === 'parse') mocks.post.mockReturnValueOnce(stalled)
+      let pending = docking.onOfficeDockingFileChange(select('one.xlsx'))
+      if (stage === 'save') {
+        await pending
+        mocks.post.mockReturnValueOnce(stalled)
+        pending = docking.confirmOfficeDockingReview()
+      }
+      await vi.advanceTimersByTimeAsync(120_000)
+      const item = docking.officeDockingReviewItems.value[0]
+      expect(docking.officeDockingProcessing.value).toBe(false)
+      if (stage === 'save') {
+        expect(item.commitStatus).toBe('unknown')
+        await docking.confirmOfficeDockingReview()
+        expect(mocks.post).toHaveBeenCalledTimes(2)
+      } else expect(item.status).toBe('error')
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

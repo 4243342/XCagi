@@ -1000,6 +1000,10 @@ class SQLAlchemyAgentRunRepository:
                 if current is None:
                     raise ValueError("任务账本缺少执行记录")
                 return current, False
+            if "_file_review_duty" in (run.metadata.get("runtime_context") or {}):
+                from app.application.employee_runtime.file_review import claim_file_review
+
+                claim_file_review(db, run)
             if "_inventory_review_duty" in (run.metadata.get("runtime_context") or {}):
                 from app.application.employee_runtime.inventory_review import claim_inventory_review
 

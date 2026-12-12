@@ -208,6 +208,45 @@ export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[], activeRunId?: 
     .sort((left, right) => right.updatedAt - left.updatedAt)
 }
 
+// A bounded run list has no active_run_id. Match the server's unique highest
+// attempt rule for projection recovery, never the most recently updated worker.
+export function recoverTaskHistory(runs: AgentRun[], known: TaskItem[]): TaskItem[] {
+  const groups = new Map<string, AgentRun[]>()
+  const ids = new Set<string>()
+  for (const run of runs) {
+    if (typeof run?.run_id !== 'string' || !run.run_id.trim() || ids.has(run.run_id)
+        || typeof run.status !== 'string' || !run.status.trim()) throw new Error('运行记录不完整或重复')
+    ids.add(run.run_id)
+    const context = taskContextOf(run)
+    const attempt = asRecord(asRecord(run.metadata).task_context).attempt
+    if (!context.task_id || (attempt !== undefined && (!Number.isSafeInteger(attempt) || Number(attempt) < 1))) {
+      throw new Error('运行轮次不明确')
+    }
+    const group = groups.get(context.task_id) || []
+    group.push(run)
+    groups.set(context.task_id, group)
+  }
+
+  // The latest 200 runs can omit entire tasks. Absence is not an archive receipt.
+  const items = new Map(known.filter(item => item.type === 'agent_task').map(item => [item.id, item]))
+  for (const [taskId, history] of groups) {
+    const highest = Math.max(...history.map(run => taskContextOf(run).attempt))
+    const candidates = history.filter(run => taskContextOf(run).attempt === highest)
+    if (candidates.length !== 1) continue
+    const current = candidates[0]
+    const previous = items.get(`agent_task_${taskId}`)
+    if (previous) {
+      const attempt = Number(previous.payload?.attempt)
+      const previousId = activeRunIdOfTask(previous)
+      if (highest < attempt || (highest === attempt && previousId && previousId !== current.run_id)) continue
+      if (previousId === current.run_id && previous.updatedAt && timestamp(current.updated_at) < previous.updatedAt) continue
+    }
+    const [item] = groupAgentRunsIntoTasks(history, current.run_id)
+    items.set(item.id, item)
+  }
+  return [...items.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+}
+
 export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] {
   return asArray<AgentTaskSummary>(tasks)
     .map((summary) => {

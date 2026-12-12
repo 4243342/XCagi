@@ -8,8 +8,9 @@ from typing import Any
 
 from app.application.ai_feature_isolation import (
     allows_channel,
-    channel_of,
+    allows_memory_source,
     current_ai_feature_channel,
+    memory_channel,
 )
 from app.application.user_memory.lexical import (
     _lexical_score,
@@ -26,12 +27,6 @@ from app.domain.user_memory.policy import (
 
 logger = logging.getLogger(__name__)
 CONTEXT_HEADER = "【相关记忆】"
-
-
-def _authority_channel(record: dict[str, Any]) -> str | None:
-    return (
-        channel_of(record) or channel_of(record.get("metadata")) or channel_of(record.get("value"))
-    )
 
 
 def score_memory(query: str, record: dict[str, Any], now: datetime | str | None = None) -> float:
@@ -121,6 +116,12 @@ def filter_recalled_memories(
     }
     if capture_eligible is not None:
         capture_eligible.extend(current.values())
+    # Preserve the original lexical budget. Recheck every fact and path step
+    # against its current authority, even for replicas predating channel tags.
+    channel = current_ai_feature_channel()
+    current = {
+        key: row for key, row in current.items() if allows_memory_source(row, user_id, channel)
+    }
     accepted: list[dict[str, Any]] = []
     for hit in hits:
         if not isinstance(hit, dict):
@@ -134,13 +135,8 @@ def filter_recalled_memories(
         record = current.get(source_id)
         if record is None:
             continue
-        if metadata.get("retrieval_mode") == "lexical_exact":
-            if record.get("source_owner_id", user_id) != user_id:
-                continue
-            channel = current_ai_feature_channel()
-            sources = (record, record.get("metadata"), record.get("value"))
-            if not all(allows_channel(source, channel) for source in sources):
-                continue
+        if not allows_channel(metadata, channel):
+            continue
         try:
             revision = int(metadata.get("source_revision") or 0)
         except (TypeError, ValueError):
@@ -195,6 +191,7 @@ def _lexical_hit(user_id: str, record: dict[str, Any], text: str, score: float) 
         "metadata": {
             "source": "memory_v2",
             "source_memory_id": record["memory_id"],
+            "ai_feature_channel": memory_channel(record),
             "source_revision": int(record.get("revision") or 1),
             "source_owner_id": user_id,
         },
@@ -303,7 +300,10 @@ def _authority_supplements(
     rows = [
         {**row, "scope": "owner", "statement": memory_statement(row)} for row in eligible_snapshot
     ]
-    paths, _ = relation_paths(query, rows, max_hops=2)
+    channel = current_ai_feature_channel()
+    paths, _ = relation_paths(
+        query, [row for row in rows if allows_memory_source(row, user_id, channel)], max_hops=2
+    )
     hits = []
     for row in rows:
         source_id = str(row.get("memory_id") or "")
@@ -337,9 +337,7 @@ def _authority_supplements(
             if not score:
                 continue
             hit = _lexical_hit(user_id, row, text, score)
-            hit["metadata"].update(
-                retrieval_mode="lexical_exact", ai_feature_channel=_authority_channel(row)
-            )
+            hit["metadata"]["retrieval_mode"] = "lexical_exact"
             hits.append(hit)
     return filter_recalled_memories(user_id, hits, memory_service=memory_service)
 

@@ -16,6 +16,7 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 )
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.task_lifecycle import TaskLifecycleRecord
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 @pytest.fixture
@@ -200,3 +201,127 @@ def test_legacy_null_metadata_and_standalone_queue_remain_claimable(storage, leg
         else:
             row.payload_json = json.dumps({**json.loads(row.payload_json), "metadata": None})
     assert queue.claim("worker", lease_seconds=60).run_id == old.run_id
+
+
+@pytest.mark.parametrize("expired", [False, True], ids=["queued", "expired"])
+def test_malformed_effect_entries_do_not_block_chat(admission_sessions, expired):
+    sessions = admission_sessions
+    AgentRunRecord.__table__.create(sessions.kw["bind"])
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    previous = []
+    for index in range(8):
+        row = _admit(queue, sessions, f"old-{index}", priority=0)
+        if expired:
+            row = queue.claim("original", run_id=row.run_id, lease_seconds=10)
+        previous.append(row)
+    good = _admit(queue, sessions, "你好")
+    now = previous[-1].lease_expires_at if expired else utc_now_iso()
+    invalid = [{}, ["write"], None, 1, False, "", "  ", {"step_id": "write"}]
+    originals = {}
+    with sessions.begin() as db:
+        for row, entry in zip(previous, invalid, strict=True):
+            payload = json.dumps({"history": [], "effects": ["pending-write", entry]})
+            before = db.get(AgentTaskExecutionRecord, row.run_id)
+            originals[row.run_id] = (
+                payload,
+                before.lease_owner,
+                before.lease_expires_at,
+                before.heartbeat_at,
+            )
+            db.get(TaskLifecycleRecord, ("agent", row.tenant_id, row.run_id)).body_json = payload
+
+    assert queue.claim("poll", now=now, lease_seconds=60) is None
+    claimed = queue.claim("next", now=now, lease_seconds=60)
+    assert claimed.run_id == good.run_id and claimed.execution_count == 1
+    with sessions() as db:
+        for row in previous:
+            saved = db.get(AgentTaskExecutionRecord, row.run_id)
+            assert saved.available_at > now
+            assert saved.state == row.state
+            assert saved.execution_count == row.execution_count
+            assert saved.recovery_count == row.recovery_count
+            evidence = db.get(TaskLifecycleRecord, ("agent", row.tenant_id, row.run_id))
+            assert (
+                evidence.body_json,
+                saved.lease_owner,
+                saved.lease_expires_at,
+                saved.heartbeat_at,
+            ) == originals[row.run_id]
+
+
+def test_valid_unresolved_effect_still_requires_verification(admission_sessions):
+    sessions = admission_sessions
+    AgentRunRecord.__table__.create(sessions.kw["bind"])
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    old = _admit(queue, sessions, "write", priority=0)
+    claim = queue.claim("original", lease_seconds=10)
+    good = _admit(queue, sessions, "你好")
+    with sessions.begin() as db:
+        receipt = db.get(TaskLifecycleRecord, ("agent", old.tenant_id, old.run_id))
+        receipt.body_json = '{"history":[],"effects":["pending-write"]}'
+    claimed = queue.claim("next", now=claim.lease_expires_at, lease_seconds=60)
+    assert claimed.run_id == good.run_id
+    saved = queue.get(old.run_id)
+    assert saved.state == "unknown" and saved.last_error_code == "needs_verification"
+    assert saved.execution_count == 1 and saved.recovery_count == 0
+    with sessions() as db:
+        receipt = db.get(TaskLifecycleRecord, ("agent", old.tenant_id, old.run_id))
+        assert json.loads(receipt.body_json)["effects"] == ["pending-write"]
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"runtime_type": "xiaox", "xiaox_runtime": {"calls": {"first": 7}}},
+        {"runtime_type": "xiaox", "xiaox_runtime": {"calls": [{"child_run_id": "entry"}]}},
+        {"runtime_type": "xiaox", "xiaox_runtime": {"calls": {"first": {"child_run_id": ["x"]}}}},
+        {"execution": {"active_time": {"segments": [{"lease_owner": "original"}]}}},
+    ],
+)
+def test_expired_unreadable_time_record_does_not_block_chat(admission_sessions, metadata):
+    sessions = admission_sessions
+    AgentRunRecord.__table__.create(sessions.kw["bind"])
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    old = _admit(queue, sessions, "write", priority=0)
+    claim = queue.claim("original", lease_seconds=10)
+    good = _admit(queue, sessions, "你好")
+    with sessions.begin() as db:
+        run = db.get(AgentRunRecord, old.run_id)
+        damaged = json.dumps({**json.loads(run.payload_json), "metadata": metadata})
+        run.payload_json = damaged
+        key = ("agent", old.tenant_id, old.run_id)
+        original = db.get(TaskLifecycleRecord, key).body_json
+    claimed = queue.claim("next", now=claim.lease_expires_at, lease_seconds=60)
+    assert claimed.run_id == good.run_id
+    saved = queue.get(old.run_id)
+    assert saved.execution_count == 1 and saved.recovery_count == 0
+    assert saved.lease_owner == "original" and saved.available_at > claim.lease_expires_at
+    with sessions() as db:
+        assert db.get(AgentRunRecord, old.run_id).payload_json == damaged
+        assert db.get(TaskLifecycleRecord, key).body_json == original
+
+
+def test_unreadable_later_child_rolls_back_earlier_timing_write(admission_sessions, monkeypatch):
+    from app.application.agent_runtime import verification_budget
+    from app.domain.task_lifecycle.queue_time_records import InvalidQueueTimeRecord
+
+    sessions = admission_sessions
+    AgentRunRecord.__table__.create(sessions.kw["bind"])
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    old = _admit(queue, sessions, "original", priority=0)
+    claim = queue.claim("original", lease_seconds=10)
+    good = _admit(queue, sessions, "你好")
+
+    def interrupted(db, execution, *, now):
+        assert execution.run_id == old.run_id
+        db.get(AgentRunRecord, old.run_id).message = "partial timing update"
+        db.flush()
+        raise InvalidQueueTimeRecord("invalid later segment")
+
+    monkeypatch.setattr(verification_budget, "observe_queue_time", interrupted)
+    claimed = queue.claim("next", now=claim.lease_expires_at, lease_seconds=60)
+    assert claimed.run_id == good.run_id
+    with sessions() as db:
+        assert db.get(AgentRunRecord, old.run_id).message == "original"
+        assert db.get(AgentTaskExecutionRecord, old.run_id).available_at > claim.lease_expires_at
+        assert db.get(AgentTaskExecutionRecord, good.run_id).execution_count == 1
