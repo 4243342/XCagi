@@ -191,8 +191,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         if (result.tasks) {
           applyServerTasks(result.tasks, readId)
         } else {
-          const items = recoverTaskHistory(result.runs, options.taskList.value)
-          result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
+          const { items, recovered } = recoverTaskHistory(result.runs, options.taskList.value)
+          recovered.forEach((run) => completeFirstAiTaskFromRun(run))
           applyTaskItems(items)
         }
       } catch {

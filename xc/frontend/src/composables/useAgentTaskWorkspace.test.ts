@@ -186,6 +186,54 @@ describe('useAgentTaskWorkspace', () => {
     expect(apiMock.markTaskRead).not.toHaveBeenCalled()
   })
 
+  it.each(['missing', 'old'])('opens the authoritative conversation when the run context is %s', async mode => {
+    const state = setup()
+    const run = { ...serverRun(), metadata: { task_context: {
+      task_id: 'conversation-monthly', conversation_id: mode === 'old' ? 'old-chat' : '',
+    } } }
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [{
+      ...serverTask(), conversation_id: 'original-chat', workspace_id: 'original-workspace', active_run: run, runs: [run],
+    }] })
+    await state.workspace.refreshTasks()
+    const task = state.taskList.value[0]
+    await state.workspace.selectTask(task)
+    expect(state.onOpenConversation).toHaveBeenCalledExactlyOnceWith('original-chat')
+    expect(task.payload?.workspaceId).toBe('original-workspace')
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+  })
+
+  it.each(['empty', 'duplicate', 'bad-attempt', 'broken-step'])('recovers a separate task from %s history without unlocking controls', async mode => {
+    const state = setup()
+    const old = historyRun('run-1', 1, 'completed')
+    const bad = mode === 'empty' ? [null] : mode === 'duplicate' ? [old, old]
+      : mode === 'bad-attempt' ? [old, historyRun('bad', 2.5, 'failed')]
+        : [{ ...old, steps: [null] }]
+    apiMock.listTasks.mockRejectedValue(new Error('offline'))
+    apiMock.listRuns.mockResolvedValue({ success: true, data: [...bad, anotherTask().active_run] })
+    await state.workspace.refreshTasks()
+    expect(state.taskList.value.map(row => row.id)).toEqual(['agent_task_second'])
+    expect(state.workspace.taskSyncState.value.stale).toBe(true)
+    await state.workspace.controlTask('agent_task_second', 'cancel')
+    expect(apiMock.cancelRun).not.toHaveBeenCalled()
+    await state.workspace.selectTask(state.taskList.value[0])
+    expect(state.onOpenConversation).toHaveBeenCalledExactlyOnceWith('second')
+  })
+
+  it.each([true, false])('keeps the known row on cross-task run ID collisions, reverse=%s', async reverse => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const first = historyRun('conflict', 2, 'completed')
+    const second = { ...anotherTask().active_run, run_id: 'conflict' }
+    const independent = { ...serverRun(), run_id: 'run-3', metadata: { task_context: { task_id: 'third' } } }
+    apiMock.listTasks.mockRejectedValueOnce(new Error('offline'))
+    const data = [first, second, independent]
+    apiMock.listRuns.mockResolvedValueOnce({ success: true, data: reverse ? data.reverse() : data })
+    await state.workspace.refreshTasks()
+    expect(state.taskList.value.map(row => row.id).sort()).toEqual(['agent_task_conversation-monthly', 'agent_task_third'])
+    expect(state.taskList.value.find(row => row.id === 'agent_task_conversation-monthly')?.payload?.activeRunId).toBe('run-1')
+    expect(state.workspace.taskSyncState.value.stale).toBe(true)
+  })
+
   function anotherTask() {
     const run = { ...serverRun(), run_id: 'run-2', metadata: {
       task_context: { task_id: 'second', conversation_id: 'second' },
