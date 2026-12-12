@@ -295,7 +295,9 @@ describe('ImMessengerView.vue', () => {
 
     const input = wrapper.find('.chat-input')
     await input.setValue('修复登录问题')
-    await wrapper.find('.chat-send').trigger('click')
+    const clicked = wrapper.find('.chat-send').trigger('click')
+    expect(wrapper.getComponent({ name: 'SystemEmployeeChat' }).emitted('codex-send')).toHaveLength(1)
+    await clicked
     await flushPromises()
 
     expect(sendCodexSuperEmployeeMessage).toHaveBeenCalledWith(
