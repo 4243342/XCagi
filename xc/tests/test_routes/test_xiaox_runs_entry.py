@@ -249,3 +249,31 @@ def test_explicit_tool_task_keeps_controlled_graph_lane(runtime_entry, monkeypat
     assert run.metadata.get("runtime_type") != "xiaox"
     assert (run.steps[0].tool_id, run.steps[0].action) == ("products", "query")
     assert state.calls == state.servers == []
+
+
+def test_host_change_blocks_original_queue_with_actionable_chat_and_progress(runtime_entry, monkeypatch):
+    from app.application.agent_orchestrator.task_progress import task_progress_snapshot
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.infrastructure.xiaox import policy
+
+    state = runtime_entry
+    response = state.client.post("/api/agent/runs", json={"message": "解释库存含义"})
+    assert response.status_code == 202
+    run_id = response.json()["data"]["run_id"]
+    changed = {**policy.qualification_host_identity(), "git_sha": "a" * 40}
+    monkeypatch.setattr(policy, "qualification_host_identity", lambda: changed)
+    state.drain(run_id)
+    blocked = state.repository.get(run_id)
+    result = blocked.final_output["xiaox_result"]
+    assert result["error_code"] == "runtime_policy_blocked"
+    assert result["execution_state"] == blocked.status == "blocked"
+    assert result.get("failure_stage") == "runtime_setup"
+    progress = task_progress_snapshot(blocked)
+    assert progress["detail"] == runtime_chat_payload(result)["response"]
+    assert "模型设置" in progress["detail"] and "运行验收" in progress["detail"]
+    assert "Exact route" not in str(result)
+    tasks = state.client.get("/api/agent/tasks").json()["data"]
+    current = next(task for task in tasks if task["active_run_id"] == run_id)
+    assert current["progress"]["detail"] == progress["detail"]
+    assert state.calls == state.servers == []
+    assert state.queue.get(run_id).execution_count == 1

@@ -8,6 +8,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from app.application.agent_runtime.configuration import RuntimeSetupError
 
+RUNTIME_SETUP_BLOCKED = (
+    "运行配置未通过检查，请在模型设置中核对当前版本的运行验收和入口配置，勿重复提交原任务。"
+)
+
 _QUALIFICATION_ERRORS = {
     "runtime_qualification_required": "当前路由的运行验收尚未完成。",
     "runtime_qualification_failed": "当前模型尚未通过独立运行验收。",
@@ -138,7 +142,30 @@ def gateway_failure_message(
     result: dict[str, Any], *, reconciling: bool, not_started: bool, fallback: str
 ) -> str:
     """Describe the host stage without exposing exceptions or inferring task effects."""
-    if result.get("ok") is not False or result.get("error_code") != "runtime_unavailable":
+    if result.get("ok") is not False:
+        return fallback
+    if result.get("error_code") == "runtime_policy_blocked":
+        if (
+            result.get("failure_stage") == "runtime_setup"
+            and result.get("execution_state") == "blocked"
+            and not reconciling
+            and not any(
+                result.get(key)
+                for key in (
+                    "pending_approval",
+                    "needs_user_input",
+                    "business_receipts",
+                    "business_completed",
+                    "verified_operations",
+                    "tool_calls",
+                    "output",
+                    "execution_started",
+                )
+            )
+        ):
+            return RUNTIME_SETUP_BLOCKED
+        return fallback
+    if result.get("error_code") != "runtime_unavailable":
         return fallback
     stage = result.get("failure_stage")
     labels = {

@@ -38,6 +38,7 @@ from app.application.agent_runtime.public_result import (
     public_runtime_result,
     request_persistence_uncertain,
 )
+from app.application.agent_runtime.runtime_error_surface import RUNTIME_SETUP_BLOCKED
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
 from app.domain.task_lifecycle.agent_runtime_contract import (
@@ -800,6 +801,13 @@ async def run_runtime_task_async(
         )
         if isinstance(exc, (RuntimePolicyError, SubtaskContractError)) and not admitted:
             result["execution_state"] = "blocked"
+        if (
+            isinstance(exc, RuntimePolicyError)
+            and failure_stage == "runtime_setup"
+            and not admitted
+            and result["error_code"] == "runtime_policy_blocked"
+        ):
+            result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
         if isinstance(exc, RuntimeSetupError):
             result.update(
                 failure_stage="runtime_setup",
