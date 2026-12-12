@@ -8,6 +8,7 @@ export const APPROVAL_GRANT_REJECTED_MESSAGE =
 export const APPROVAL_GRANT_MISSING_MESSAGE = '服务端未提供当前步骤的直接审批凭证。请在原任务详情查看待办事项或审批工作台入口。'
 
 interface ApproveOptions {
+  controller?: AbortController
   runtimeContext?: Record<string, unknown>
   expectedStepId?: string
   expectedNode?: { node_id?: string; tool_id?: string; action?: string }
@@ -32,6 +33,7 @@ export async function approveRunWithFreshGrant(runId: string, options: ApproveOp
     signal => requestApproval(runId, options, signal),
     30_000,
     '审批等待超时，结果尚未确认。请核对原任务，勿重复提交。',
+    options.controller,
   )
 }
 
@@ -81,8 +83,12 @@ async function requestApproval(runId: string, options: ApproveOptions, signal: A
 }
 
 /** Task center actions require an acknowledgement for the selected run. */
-export async function approveTaskRun(runId: string, isCurrent: () => boolean): Promise<AgentRunResponse> {
-  const result = await approveRunWithFreshGrant(runId, { isCurrent })
+export async function approveTaskRun(
+  runId: string,
+  isCurrent: () => boolean,
+  options: Pick<ApproveOptions, 'controller' | 'onGrant'> = {},
+): Promise<AgentRunResponse> {
+  const result = await approveRunWithFreshGrant(runId, { ...options, isCurrent })
   if (!result) throw new Error('原审批步骤已变化，请重新核对任务状态。')
   if (result.success !== true || result.data?.run_id !== runId) {
     throw new Error('未收到原任务的审批回执，请核对任务状态，勿重复提交。')

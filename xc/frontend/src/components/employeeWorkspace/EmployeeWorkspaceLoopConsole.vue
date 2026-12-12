@@ -165,6 +165,22 @@ const visibleTasks = computed(() =>
 )
 const executor = computed(() => runtime.value.executor)
 const location = computed(() => selected.value?.workspace_path || '')
+let approvalView: AbortController | undefined
+function leaveApprovalView() {
+  approvalView?.abort()
+  approvalView = undefined
+}
+watch([historyId, selectedTaskId, () => selected.value?.active_run_id], leaveApprovalView, { flush: 'sync' })
+async function approveSelected() {
+  if (!workspaceActive || historical.value || !selected.value || actionPending.value || approvalView) return
+  const controller = new AbortController()
+  approvalView = controller
+  try {
+    await store.controlTask(selected.value.task_id, 'approve', controller.signal)
+  } finally {
+    if (approvalView === controller) approvalView = undefined
+  }
+}
 const actions = [
   { key: 'approve', label: '审批并执行' },
   { key: 'pause', label: '暂停' },
@@ -385,6 +401,7 @@ onMounted(async () => {
 })
 function leaveWorkspace() {
   workspaceActive = false
+  leaveApprovalView()
   dispatchController?.abort()
   if (historyRead) resetHistory()
   selectionVersion++
@@ -504,7 +521,7 @@ onActivated(() => {
                   :loading="actionPending === action.key"
                   :disabled="!!actionPending || !!error || stale || selectedUncertain"
                   size="small"
-                  @click="store.controlTask(selected.task_id, action.key)"
+                  @click="action.key === 'approve' ? approveSelected() : store.controlTask(selected.task_id, action.key)"
                   >{{ action.label }}</el-button
                 ></template
               >
@@ -544,7 +561,7 @@ onActivated(() => {
                   :control-state="{ needsVerification: Boolean(archiveOnly || error || actionPending || stale || selectedUncertain) }"
                   @open="openConversation"
                   @refresh="refresh"
-                  @approve="store.controlTask(selected.task_id, 'approve')"
+                  @approve="approveSelected"
                   @pause="store.controlTask(selected.task_id, 'pause')"
                   @resume="store.controlTask(selected.task_id, 'resume')"
                   @cancel="store.controlTask(selected.task_id, 'cancel')"

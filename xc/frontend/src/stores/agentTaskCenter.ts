@@ -106,6 +106,14 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   let runtimeController: AbortController | null = null
   let listController: AbortController | null = null
   let controlRead: AbortController | null = null
+  type PendingApproval = { owner?: AbortSignal; controller: AbortController; submitted: boolean; dismissed: boolean }
+  let pendingApproval: PendingApproval | null = null
+  function dismissApproval() {
+    if (!pendingApproval) return
+    pendingApproval.dismissed = true
+    // A command already sent must keep its readback, even after the drawer closes.
+    if (!pendingApproval.submitted) pendingApproval.controller.abort()
+  }
   const pendingRetries = new Map<string, { runId: string; attempt: number }>()
   let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
@@ -323,7 +331,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   async function openTask(taskId: string): Promise<void> {
-    if (selectedTaskId.value !== taskId) selectionVersion++
+    if (selectedTaskId.value !== taskId) {
+      dismissApproval()
+      selectionVersion++
+    }
     selectedTaskId.value = taskId
     drawerOpen.value = true
     selectedTask.value = tasks.value.find((task) => task.task_id === taskId) || null
@@ -359,10 +370,12 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function closeDrawer(): void {
+    if (!pendingApproval?.owner) dismissApproval()
     drawerOpen.value = false
   }
 
   function showTaskList(): void {
+    dismissApproval()
     selectionVersion++
     detailRequestVersion += 1
     detailController?.abort()
@@ -371,13 +384,18 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     selectedTaskId.value = ''
   }
 
-  async function applyControl(task: AgentTaskSummary, action: TaskControlAction, current: () => boolean): Promise<string | undefined> {
-    if (!current()) throw new Error('任务的当前运行已变更，请重新读取详情')
+  async function applyControl(
+    task: AgentTaskSummary, action: TaskControlAction, current: () => boolean, approval: PendingApproval | null,
+  ): Promise<string | undefined> {
+    if (!current()) throw new Error('任务的当前运行或可用操作已变更，请重新读取详情核对')
     const runId = controlRunId(task)
     if (!runId) throw new Error('工作区当前没有可控制的运行')
     const result =
       action === 'approve'
-        ? await approveTaskRun(runId, current)
+        ? await approveTaskRun(runId, current, approval ? {
+            controller: approval.controller,
+            onGrant: () => { approval.submitted = true },
+          } : undefined)
         : await {
             pause: agentRunsApi.pauseRun,
             cancel: agentRunsApi.cancelRun,
@@ -394,9 +412,9 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     return receipt.run_id
   }
 
-  async function controlTask(taskId: string, action: TaskControlAction): Promise<void> {
+  async function controlTask(taskId: string, action: TaskControlAction, owner?: AbortSignal): Promise<void> {
     const id = String(taskId || '').trim()
-    if (!id || actionPending.value) return
+    if (!id || actionPending.value || owner?.aborted) return
     const observed = selectedTask.value?.task_id === id ? selectedTask.value : tasks.value.find(task => task.task_id === id)
     const requestedScopeVersion = scopeVersion
     const selected = selectedTaskId.value === id
@@ -405,11 +423,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       (!selected || (selectedTaskId.value === id && selectionVersion === selection))
     actionPending.value = action
     error.value = ''
+    const controller = new AbortController()
+    const approval: PendingApproval | null = action === 'approve' && selected
+      ? { controller, owner, submitted: false, dismissed: false } : null
+    pendingApproval = approval
+    const dismiss = () => { if (pendingApproval === approval) dismissApproval() }
+    owner?.addEventListener('abort', dismiss, { once: true })
     try {
-      const controller = new AbortController()
       controlRead = controller
       const response = await readTaskState('操作前任务详情', signal => agentRunsApi.getTask(id, undefined, signal), controller)
-      if (!currentSelection()) return
+      if (!currentSelection() || approval?.dismissed) return
       if (!hasRequestedDetail(response, id)) throw new Error('工作区任务不存在或状态读取失败')
       if (observed && (controlRunId(observed) !== controlRunId(response.data) || observed.attempt !== response.data.attempt)) {
         throw new Error('任务的当前运行已变更，请重新读取详情')
@@ -422,12 +445,14 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       if (taskHasUncertainReceipt(detail)) throw new Error('当前任务结果待核对，勿重复提交')
       pendingRetries.delete(id)
       const sameTarget = () => {
-        if (!currentSelection()) return false
+        if (!currentSelection() || approval?.dismissed) return false
         const latest = selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
+        if (action === 'approve' && (detail.capabilities?.approve === false || latest?.capabilities?.approve === false
+          || (latest && taskHasUncertainReceipt(latest)))) return false
         return !latest || (latest.task_id === id && controlRunId(latest) === controlRunId(detail)
           && latest.attempt === detail.attempt)
       }
-      const expectedRunId = await applyControl(detail, action, sameTarget)
+      const expectedRunId = await applyControl(detail, action, sameTarget, approval)
       if (requestedScopeVersion !== scopeVersion) return
       if (action === 'retry' && expectedRunId && expectedRunId !== controlRunId(detail)) {
         pendingRetries.set(id, { runId: expectedRunId, attempt: detail.attempt + 1 })
@@ -465,14 +490,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       }
       pendingRetries.delete(id)
     } catch (reason) {
-      if (!currentSelection()) return
+      if (!currentSelection() || (approval?.dismissed && !approval.submitted)) return
       if (selected && selectedDetailRead.value.status === 'refreshing') {
         detailRead.value = { taskId: id, status: 'failed', message: errorMessage(reason) }
       }
       error.value = errorMessage(reason)
       stale.value = true
     } finally {
+      owner?.removeEventListener('abort', dismiss)
       if (requestedScopeVersion === scopeVersion) {
+        pendingApproval = null
         controlRead = null
         actionPending.value = ''
       }
@@ -547,6 +574,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function resetScopedReads(): void {
+    pendingApproval = null
     pendingRetries.clear()
     controlRead?.abort()
     controlRead = null

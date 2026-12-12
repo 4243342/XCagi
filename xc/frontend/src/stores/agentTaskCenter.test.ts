@@ -591,6 +591,69 @@ describe('agent task center store', () => {
     },
   )
 
+  it.each(['detail', 'grant'] as const)('drops a pending %s read when the drawer closes and reopens', async stage => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let finish!: (value: unknown) => void
+    const read = stage === 'detail' ? apiMock.getTask : apiMock.getRun
+    read.mockClear().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const approval = store.control('approve')
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+    store.closeDrawer()
+    await store.openTask(task.task_id)
+    const released = store.actionPending
+    finish(stage === 'detail' ? { success: true, data: task }
+      : { success: true, data: task.active_run, approval: { grant: 'old' } })
+    await approval
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(released).toBe('')
+    expect(store.error).toBe('')
+    expect(store.selectedDetailRead.status).toBe('ready')
+  })
+
+  it.each(['detail', 'grant'] as const)('respects a withdrawn approval on the same run during %s', async stage => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    const withdrawn = { ...task, capabilities: { ...task.capabilities, approve: false } }
+    if (stage === 'detail') apiMock.getTask.mockResolvedValueOnce({ success: true, data: withdrawn })
+    else apiMock.getRun.mockImplementationOnce(async () => {
+      store.selectedTask = withdrawn
+      return { success: true, data: task.active_run, approval: { grant: 'old' } }
+    })
+    await store.control('approve')
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(store.actionPending).toBe('')
+    expect(store.error).toContain('核对')
+  })
+
+  it.each(['accepted', 'refused'])('keeps a submitted approval tracked after close when %s', async outcome => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let settle!: () => void
+    apiMock.continueRun.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === 'accepted'
+        ? resolve({ success: true, data: task.active_run })
+        : reject(Object.assign(new Error('expired'), { status: 403 }))
+    }))
+    const approval = store.control('approve')
+    await vi.waitFor(() => expect(apiMock.continueRun).toHaveBeenCalledOnce())
+    store.closeDrawer()
+    await Promise.resolve()
+    expect(store.actionPending).toBe('approve')
+    settle()
+    await approval
+    expect(apiMock.getRun).toHaveBeenCalledOnce()
+    expect(apiMock.continueRun).toHaveBeenCalledOnce()
+    expect(store.actionPending).toBe('')
+    if (outcome === 'accepted') {
+      expect(apiMock.getTask).toHaveBeenCalledTimes(3)
+      expect(store.selectedDetailRead.status).toBe('ready')
+      expect(store.error).toBe('')
+    } else {
+      expect(store.error).toContain('核对')
+    }
+  })
+
   it('does not approve the old task after the user switches while a grant is loading', async () => {
     const store = useAgentTaskCenterStore()
     await store.openTask(task.task_id)

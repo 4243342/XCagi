@@ -8,7 +8,7 @@ import RuntimePanel from '@/components/chat/AgentTaskRuntimePanel.vue'
 import { ElDialog, ElInput, ElSelect } from 'element-plus'
 import Workspace from './EmployeeWorkspaceLoopConsole.vue'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
-const api = vi.hoisted(() => ({ listTasks: vi.fn(), getTaskRuntime: vi.fn(), getTask: vi.fn(), createTask: vi.fn() }))
+const api = vi.hoisted(() => ({ listTasks: vi.fn(), getTaskRuntime: vi.fn(), getTask: vi.fn(), createTask: vi.fn(), getRun: vi.fn(), continueRun: vi.fn() }))
 vi.mock('@/api/agentRuns', () => ({ default: api }))
 vi.mock('@/api/employeeDirectory', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/employeeDirectory')>(),
@@ -542,10 +542,10 @@ describe('workspace submission and navigation boundaries', () => {
     const control = vi.spyOn(store, 'controlTask').mockResolvedValue(undefined)
     for (const [label, action] of [['审批并执行', 'approve'], ['暂停', 'pause'], ['恢复', 'resume'], ['取消', 'cancel'], ['重试', 'retry']]) {
       await clickButton(label)
-      expect(control).toHaveBeenLastCalledWith('existing', action)
+      expect(control).toHaveBeenLastCalledWith('existing', action, ...(action === 'approve' ? [expect.any(AbortSignal)] : []))
       wrapper.findComponent(RuntimePanel).vm.$emit(action)
       await flushPromises()
-      expect(control).toHaveBeenLastCalledWith('existing', action)
+      expect(control).toHaveBeenLastCalledWith('existing', action, ...(action === 'approve' ? [expect.any(AbortSignal)] : []))
     }
     wrapper.findComponent(RuntimePanel).vm.$emit('refresh')
     await flushPromises()
@@ -717,4 +717,28 @@ it.each(['deadline', 'navigate'])('ends a stalled history read on %s and discard
   } finally {
     vi.useRealTimers()
   }
+})
+
+
+it.each(['unmount', 'history'])('abandons a pending approval read on %s without submitting it', async change => {
+  const active = { ...task.active_run, status: 'waiting_user', scheduled_for: '2027-01-03T00:00:00Z' }
+  const old = { ...active, run_id: 'old', scheduled_for: '2027-01-02T00:00:00Z' }
+  const detail = { ...task, task_id: 'employee_cron_pending', status: 'waiting_user',
+    active_run: active, runs: [active, old], history_next: '', capabilities: { approve: true } }
+  api.listTasks.mockResolvedValue({ success: true, data: [detail] })
+  api.getTask.mockResolvedValue({ success: true, data: detail })
+  let finish!: (result: unknown) => void
+  api.getRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const store = await setup({ task: detail.task_id })
+  await clickButton('审批并执行')
+  expect(api.getRun).toHaveBeenCalledOnce()
+  if (change === 'unmount') wrapper.unmount()
+  else await wrapper.get('select[aria-label="历次运行"]').setValue('old')
+  await flushPromises()
+  const pending = store.actionPending
+  finish({ success: true, data: active, approval: { grant: 'old' } })
+  await flushPromises()
+  expect(api.continueRun).not.toHaveBeenCalled()
+  expect(pending).toBe('')
+  expect(store.error).toBe('')
 })
