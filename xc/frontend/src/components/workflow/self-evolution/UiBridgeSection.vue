@@ -44,7 +44,7 @@ defineProps<{
         </button>
       </div>
       <small v-if="governanceReviewResult" class="selp-ui-bridge-review selp-ui-bridge-review--ok">
-        审计已复核：{{ asRecord(governanceReviewResult.summary).health || '正常' }}
+        审计已复核：{{ asRecord(governanceReviewResult.summary).health || '未提供健康状态' }}
       </small>
       <small v-if="governanceReviewError" class="selp-ui-bridge-review selp-ui-bridge-review--bad">
         {{ governanceReviewError }}

@@ -22,6 +22,11 @@ describe('agentRunsApi', () => {
     await agentRunsApi.downloadArtifact('run/1', 'file/2')
     expect(apiMock.download).toHaveBeenCalledWith('/api/agent/runs/run%2F1/artifacts/file%2F2')
   })
+  it('passes the download deadline through to the response body without a retry', async () => {
+    const signal = new AbortController().signal
+    await agentRunsApi.downloadArtifact('run/1', 'file/2', signal)
+    expect(apiMock.download).toHaveBeenLastCalledWith('/api/agent/runs/run%2F1/artifacts/file%2F2', {}, {signal, retry: false})
+  })
   beforeEach(() => {
     apiMock.get.mockReset().mockResolvedValue({ success: true })
     apiMock.post.mockReset().mockResolvedValue({ success: true })

@@ -137,6 +137,20 @@ describe('useChatViewHost – coverage ramp', () => {
     wrapper.unmount()
   })
 
+  it('does not replace a draft or report a send while recall is pending', async () => {
+    const deps = makeDeps({ isRecalling: ref(true), messageInput: ref('草稿') })
+    const { wrapper } = mountWithHost(deps)
+    try {
+      await nextTick()
+      const send = (window as any).__VUE_CHAT_SEND__ as (m: string) => Promise<boolean>
+      expect(await send('暂不发出')).toBe(false)
+      expect(deps.messageInput.value).toBe('草稿')
+      expect(deps.sendMessage).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('__VUE_CHAT_SEND__ 有效消息调用 sendMessage', async () => {
     const deps = makeDeps()
     const { wrapper } = mountWithHost(deps)

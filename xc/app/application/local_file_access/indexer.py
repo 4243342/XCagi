@@ -553,6 +553,11 @@ def _upsert_document(
                 dataset_id=DATASET_ID,
             )
             db.add(row)
+        if row.sha256 != digest and current.device_id and current.mode == "folder":
+            from app.application.employee_runtime.file_review import review_generation
+
+            with db.no_autoflush:
+                row._file_review_generation = review_generation(db, current)
         row.relative_path = candidate.relative_path
         row.size_bytes = int(candidate.size_bytes)
         row.mtime_ns = int(candidate.mtime_ns)

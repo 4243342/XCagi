@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import uuid
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from app.utils.scalars import coerce_float as coerce_float
@@ -23,6 +24,51 @@ def normalize_call_status(value: Any, *, default: str = "unknown") -> CallStatus
     """Unknown or future receipt states must never deserialize as success."""
     status = default if value is None else str(value).strip().lower()
     return cast("CallStatus", status if status in CALL_STATUSES else "unknown")
+
+
+def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None:
+    """A missing legacy revision excludes nothing. Damaged evidence is inconclusive."""
+    revision = run.metadata.get("plan_revision", {})
+    if not isinstance(revision, dict):
+        return None
+    ids = revision.get("superseded_step_ids", [])
+    if not isinstance(ids, list) or not all(isinstance(key, str) and key.strip() for key in ids):
+        return None
+
+    runtime = run.metadata.get("xiaox_runtime", {})
+    if not isinstance(runtime, dict):
+        return None
+    calls = runtime.get("calls", {})
+    if not isinstance(calls, dict):
+        return None
+    result = run.final_output.get("xiaox_result", {})
+    if not isinstance(result, dict):
+        return None
+    rows = result.get("business_receipts", [])
+    if not isinstance(rows, list):
+        return None
+    for call in chain(calls.values(), rows):
+        if not isinstance(call, dict):
+            return None
+        receipt = call.get("receipt")
+        if receipt is None:
+            continue
+        if not isinstance(receipt, dict):
+            return None
+        dimensions = receipt.get("state_dimensions", {})
+        if not isinstance(dimensions, dict) or not isinstance(
+            dimensions.get("approval_status", ""), str
+        ):
+            return None
+        manifest = receipt.get("result_manifest")
+        if manifest is None:
+            continue
+        if not isinstance(manifest, dict):
+            return None
+        sources = manifest.get("sources", [])
+        if not isinstance(sources, list) or not all(isinstance(row, dict) for row in sources):
+            return None
+    return set(ids), calls
 
 
 def recorded_llm_usage(call: LLMCall) -> dict[str, Any] | None:

@@ -1,4 +1,6 @@
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { useVisiblePolling } from './messenger/useVisiblePolling'
 import xcmaxMarketProxy from '@/api/xcmaxMarketProxy'
 
@@ -50,12 +52,16 @@ export function useLoopRuntimePanel(getLimit: () => number, enabled: () => boole
   async function refresh(): Promise<boolean> {
     if (loading.value || disposed || !enabled()) return false
     loading.value = true
-    controller = new AbortController()
+    const current = new AbortController()
+    controller = current
     try {
-      const payload = asRecord(await xcmaxMarketProxy.selfMaintenanceRuntimeStatus(getLimit(), controller.signal))
-      if (disposed) return false
+      const payload = asRecord(await readWithDeadline(
+        signal => xcmaxMarketProxy.selfMaintenanceRuntimeStatus(getLimit(), signal),
+        20_000, '维护状态读取超时，请刷新核对。', current,
+      ))
+      if (disposed || current !== controller) return false
       if (
-        payload.ok === false ||
+        payload.ok === false || payload.success === false ||
         payload.schema_version !== 'self_maintenance_runtime.v1' ||
         !Array.isArray(payload.run_timelines) ||
         !Array.isArray(asRecord(payload.evidence).open_run_ids) ||
@@ -69,13 +75,25 @@ export function useLoopRuntimePanel(getLimit: () => number, enabled: () => boole
       error.value = ''
       return true
     } catch (e: unknown) {
-      if (!disposed) error.value = e instanceof Error ? e.message : '维护监控连接失败'
+      if (!disposed && current === controller) error.value = e instanceof Error ? e.message : '维护监控连接失败'
       return false
     } finally {
-      if (!disposed) loading.value = false
+      if (!disposed && current === controller) {
+        controller = undefined
+        loading.value = false
+      }
     }
   }
   const polling = useVisiblePolling(refresh, 30000, 120000)
+  watch(productReadAccountEpoch, () => {
+    controller?.abort()
+    controller = undefined
+    raw.value = null
+    loading.value = false
+    error.value = ''
+    lastSuccessAt.value = ''
+    void refresh()
+  }, { flush: 'sync' })
   onMounted(() => {
     void refresh()
     polling.start()

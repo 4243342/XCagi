@@ -117,6 +117,31 @@ def test_invalid_descendant_never_hides_behind_successful_parent(monkeypatch, fa
     assert root.status == "completed"  # a derived view cannot mutate execution truth
 
 
+@pytest.mark.parametrize(
+    "damage",
+    [
+        {"plan_revision": "broken"},
+        {"plan_revision": {"superseded_step_ids": [{}]}},
+        {"xiaox_runtime": {"calls": ["broken"]}},
+        {"xiaox_runtime": {"calls": {"call": "broken"}}},
+        {"xiaox_runtime": {"calls": {"call": {"receipt": "broken"}}}},
+        {"xiaox_runtime": {"calls": {"call": {"receipt": {"result_manifest": {"sources": [1]}}}}}},
+    ],
+)
+def test_damaged_child_receipt_is_localized_without_dropping_siblings(monkeypatch, damage):
+    root, runs = _tree(monkeypatch, count=2, depth=1)
+    damaged = runs["run-result-1"]
+    damaged.metadata.update(copy.deepcopy(damage))
+    manifest = collect_result_manifest(root, runs.get)
+    assert not manifest["complete"]
+    assert any(row["code"] == "result_source_unavailable" for row in manifest["conflicts"])
+    assert damaged.run_id in manifest["affected_run_ids"]
+    assert root.run_id in manifest["affected_run_ids"]
+    assert "run-result-2" in manifest["preserved_run_ids"]
+    assert damaged.status == "completed"
+    assert all(damaged.metadata[key] == value for key, value in damage.items())
+
+
 def test_bound_artifact_dependency_localizes_downstream_invalidation(monkeypatch):
     root, runs = _tree(monkeypatch, count=2, depth=1)
     dependent = _source(

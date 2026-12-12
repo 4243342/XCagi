@@ -532,7 +532,12 @@ def test_macos_installer_reuses_clean_local_electron_distribution() -> None:
     )
     notarize = (REPO_ROOT / "desktop" / "build" / "notarize.cjs").read_text(encoding="utf-8")
 
-    assert all(s in installer for s in ("electron/install.js", "xattr -cr"))
+    install = (REPO_ROOT / "scripts/package/install-electron-with-retry.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "bash ../scripts/package/install-electron-with-retry.sh" in installer
+    assert "node node_modules/electron/install.js" in install
+    assert "xattr -cr desktop/node_modules/electron/dist" in installer
     assert '"--config.electronDist=node_modules/electron/dist"' in installer
     assert '"--config.directories.output=${package_stage}"' in installer
     assert 'for staged_file in "${package_stage}"/*' in installer
@@ -555,8 +560,15 @@ def test_macos_installer_reuses_clean_local_electron_distribution() -> None:
     )
     assert "unset CSC_LINK" in installer
     assert "SKIP_DESKTOP_BUILD=1 but desktop/dist/main.js is missing" in installer
-    assert "msg.includes('abortedUpload')" in notarize
-    assert "msg.includes('deadlineExceeded')" in notarize
+    # The hook delegates status recovery to the single-upload helper.
+    assert "require('./notary-submission.cjs')" in notarize
+    assert "=> submitOnce({" in notarize
+    helper = _desktop_runtime_source("build/notary-submission.cjs")
+    assert "msg.includes('abortedUpload')" in helper
+    assert "msg.includes('deadlineExceeded')" in helper
+    assert helper.count("await submit()") == 1
+    assert "['notarytool', 'wait', state.submission_id" in helper
+    assert "['stapler', 'validate'" in helper
 
 
 def test_desktop_staging_bundles_visible_office_employee_executors() -> None:

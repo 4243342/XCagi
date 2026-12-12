@@ -3,6 +3,7 @@ import json
 import logging
 from typing import Any
 
+from app.domain.browser_policy import MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -43,9 +44,9 @@ class PromptsMixin:
             if not isinstance(item, dict):
                 continue
             title = str(item.get("title") or "")[:300]
-            url = str(item.get("url") or "")[:500]
+            url = item.get("url")
             snippet = str(item.get("snippet") or "")[:600]
-            if url:
+            if isinstance(url, str) and 0 < len(url) <= MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH:
                 out.append({"title": title, "url": url, "snippet": snippet})
         return out
 

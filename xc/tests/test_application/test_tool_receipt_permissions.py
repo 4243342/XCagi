@@ -59,9 +59,6 @@ def test_read_or_receipt_permission_cannot_authorize_business_mutations(
             {"saved_name": "fixture.db", "unit_name": "scoped-test"},
         ),
         ("print", "print_document", {"file_path": "fixture.pdf"}),
-        ("excel_vector_index", "list", {}),
-        ("excel_vector_index", "query", {"index_id": "original", "query": "fixture"}),
-        ("excel_vector_index", "delete", {"index_id": "original"}),
     ],
 )
 def test_legacy_store_contract_hides_and_denies_tenant_admin_before_task_admission(
@@ -122,3 +119,20 @@ def test_tenant_owned_customer_deletion_and_printer_devices_remain_authorized(
     actor = trusted_actor(role="admin")
     assert get_tool_action_spec(tool, action).policy.get("data_scope") != "legacy_global"
     assert actor_tool_denial(tool, action, actor.context) is None
+
+
+@pytest.mark.parametrize("action", ["execute", "list", "query", "delete"])
+def test_excel_vector_contract_requires_owner_scope_and_action_permission(trusted_actor, action):
+    tool = "excel_vector_index"
+    spec = get_tool_action_spec(tool, action)
+    permission = f"tool.{tool}.{action}"
+    assert spec.policy["data_scope"] == "owner"
+    assert spec.permission == permission
+    if action in {"execute", "delete"}:
+        assert spec.policy["requires_write_approval"] is True
+    actor = trusted_actor(permissions=[permission])
+    assert actor_tool_denial(tool, action, actor.context) is None
+    unprivileged = trusted_actor(role="unprivileged", permissions=[])
+    denial = actor_tool_denial(tool, action, unprivileged.context)
+    assert denial["error_code"] == "tool_permission_denied"
+    assert denial["reason"] == "permission_denied"

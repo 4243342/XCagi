@@ -28,7 +28,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, type Ref } from 'vue'
+import { computed, ref, type Ref } from 'vue'
 import MatureChat from '@/components/im/MatureChat.vue'
 import {
   type CodexDisplayMessage,
@@ -86,9 +86,8 @@ function updateDraft(value: string) {
   if (isSuper.value) emit('update:codexDraft', value)
   else emit('update:dutyEmployeeDraft', value)
 }
-async function send(value: string) {
+function send(value: string) {
   updateDraft(value)
-  await nextTick()
   if (isSuper.value) emit('codex-send')
   else emit('duty-employee-send')
 }

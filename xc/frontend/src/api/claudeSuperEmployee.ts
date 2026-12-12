@@ -1,3 +1,4 @@
+import { superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
 import { apiFetch } from '@/utils/apiBase'
 import type {
   CodexSuperEmployeeApiOptions as ClaudeApiOptions,
@@ -70,7 +71,7 @@ export async function sendClaudeSuperEmployeeMessage(
 }> {
   const res = await apiFetch(claudeEndpoint(options.scope), {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: superEmployeeWriteHeaders(context),
     body: JSON.stringify({ message, context: context ?? {} }),
   })
   const data = await readJson<{

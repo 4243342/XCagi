@@ -41,6 +41,7 @@ class RecoveryRows(list):
         self.index, self.db, self.owner, self.stream = index, db, owner, stream
         self.originals = {}
         self.pending_rows = []
+        self.dispatch_rows = []
         for entry in offsets:
             self.load(entry)
 
@@ -228,33 +229,44 @@ class HistoryIndex:
 
     @staticmethod
     def select_pending(db, owner):
-        """Rotate bounded ACK observations, using only disposable index state."""
-        query = "SELECT n,pos,width,request,task FROM rows WHERE owner=? AND pending=1"
-        tail = " ORDER BY n DESC LIMIT 8"
-        cursor = db.execute(
-            "SELECT before_n FROM pending_cursor WHERE owner=?", (owner,)
-        ).fetchone()
-        selected = (
-            db.execute(query + " AND n<?" + tail, (owner, cursor[0])).fetchall()
-            if cursor
-            else []
-        )
-        if not selected:
-            selected = db.execute(query + tail, (owner,)).fetchall()
+        return HistoryIndex._observations(db, owner, tasks=False)
+
+    @staticmethod
+    def _observations(db, owner, *, tasks):
+        """ACKs and task progress rotate independently in the disposable index."""
+        # Owner tags are fixed-width. Prefixing the task cursor keeps existing ACK
+        # positions intact and allows both to reset with the index on rebuild.
+        key = b"task:" + owner if tasks else owner
+        query = "SELECT n,pos,width,request,task FROM rows WHERE owner=? AND "
+        query += "needs_dispatch=1" if tasks else "pending=1"
+        tail = " ORDER BY n DESC LIMIT ?"
+        cursor = db.execute("SELECT before_n FROM pending_cursor WHERE owner=?", (key,)).fetchone()
+        latest = db.execute(query + tail, (owner, 8)).fetchall()
+        selected = latest
+        if cursor and latest:
+            # Keep the newest active task responsive even during a long backlog.
+            head = latest[:1] if tasks else []
+            before = min(cursor[0], head[0][0]) if head else cursor[0]
+            earlier = db.execute(
+                query + " AND n<?" + tail, (owner, before, 8 - len(head))
+            ).fetchall()
+            if earlier:
+                selected = head + earlier
         if selected:
             db.execute(
                 "INSERT INTO pending_cursor(owner,before_n) VALUES (?,?) "
                 "ON CONFLICT(owner) DO UPDATE SET before_n=excluded.before_n",
-                (owner, selected[-1][0]),
+                (key, selected[-1][0]),
             )
         elif cursor:
-            db.execute("DELETE FROM pending_cursor WHERE owner=?", (owner,))
+            db.execute("DELETE FROM pending_cursor WHERE owner=?", (key,))
         return selected
 
     def select(self, db, uid, stream):
         owner = self.tag(uid)
-        predicates = ("r.legacy=1", "r.needs_static=1", "r.needs_dispatch=1")
+        predicates = ("r.legacy=1", "r.needs_static=1")
         pending = self.select_pending(db, owner)
+        dispatch = self._observations(db, owner, tasks=True)
         entries = {}
         related = set()
 
@@ -267,13 +279,16 @@ class HistoryIndex:
                     related.add(("task", task, "result"))
 
         include(pending)
+        include(dispatch)
         for predicate in predicates:
-            include(db.execute(
-                "SELECT n,pos,width,request,task FROM rows r WHERE r.owner=? AND "
-                + predicate
-                + " ORDER BY n DESC LIMIT 8",
-                (owner,),
-            ))
+            include(
+                db.execute(
+                    "SELECT n,pos,width,request,task FROM rows r WHERE r.owner=? AND "
+                    + predicate
+                    + " ORDER BY n DESC LIMIT 8",
+                    (owner,),
+                )
+            )
         for field, value, kind in related:
             support = db.execute(_RELATED_ROW_QUERIES[field, kind], (owner, value)).fetchone()
             if support:
@@ -282,6 +297,7 @@ class HistoryIndex:
         # Other candidate classes may include newer pending rows. They must not
         # displace this round's explicitly selected ACK observations.
         work.pending_rows = [work.originals[entry[0]][0] for entry in pending]
+        work.dispatch_rows = [work.originals[entry[0]][0] for entry in dispatch]
         return work
 
     def store_recovery(self, db, rows):

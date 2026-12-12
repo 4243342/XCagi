@@ -77,6 +77,7 @@ build_installer() {
   mkdir -p "${out_dir}"
   local notary_arch
   notary_arch="$(uname -m | sed 's/x86_64/x64/')"
+  export XCAGI_PRODUCT_VERSION="${VERSION}"
   export XCAGI_NOTARY_STATE_FILE="${out_dir}/mac-${notary_arch}-notarization.json"
   # Check before deleting the signed app: an unknown Apple outcome needs the
   # original submission and bundle, not a new upload.

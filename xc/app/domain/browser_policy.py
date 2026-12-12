@@ -9,6 +9,9 @@ from urllib.parse import urlsplit
 
 import idna
 
+# Search citations must fit the existing conversation context without changing their identity.
+MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH = 500
+
 
 def canonical_origin(url: str, *, configured: bool = False) -> str:
     """Normalize one exact HTTP(S) origin without accepting ambiguous authorities."""

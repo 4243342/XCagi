@@ -1,3 +1,4 @@
+import { superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
 import { apiFetch } from '@/utils/apiBase'
 import type {
   CodexSuperEmployeeApiOptions as CursorApiOptions,
@@ -70,7 +71,7 @@ export async function sendCursorSuperEmployeeMessage(
 }> {
   const res = await apiFetch(cursorEndpoint(options.scope), {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: superEmployeeWriteHeaders(context),
     body: JSON.stringify({ message, context: context ?? {} }),
   })
   const data = await readJson<{

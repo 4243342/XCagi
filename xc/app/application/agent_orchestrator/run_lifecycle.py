@@ -159,10 +159,12 @@ def _compensation_blocks_continuation(run: AgentRun) -> bool:
 
 def requires_retry_reconciliation(run: AgentRun, *, respect_retry_policy: bool = True) -> bool:
     from app.application.agent_orchestrator.result_verification import verification_blocked
+    from app.application.agent_orchestrator.run_model_support import read_result_history
 
     recovery = run.metadata.get("recovery")
     return (
-        verification_blocked(run)
+        read_result_history(run) is None
+        or verification_blocked(run)
         or bool(run.metadata.get("compensated_node_ids"))
         or _compensation_blocks_continuation(run)
         or (respect_retry_policy and bool(run.metadata.get("non_retryable")))

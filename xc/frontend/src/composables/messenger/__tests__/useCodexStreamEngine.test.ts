@@ -45,3 +45,59 @@ describe('completed super-employee replies', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+describe('multi-device task progress', () => {
+  const dispatcher = {
+    id: 'd', role: 'system' as const, kind: 'dispatcher', dispatch_request_id: 'original',
+    task_id: 'task', created_at: 'now', body: '任务运行中，进度 50%',
+  }
+  const partial = {
+    ...dispatcher, role: 'assistant' as const, id: 'partial', subtask_id: 'one',
+    kind: 'codex_result', body: '第一台设备已完成', status: 'completed',
+  }
+
+  it.each(['dispatch_pending', 'dispatch_unknown', 'dispatching'])(
+    'keeps an incomplete dispatch open on reload even if a remote parent completed (%s)', status => {
+      vi.useFakeTimers()
+      const stream = engine()
+      const snapshot = [
+        { ...dispatcher, status, task_status: 'completed', body: '部分设备待核对' },
+        { ...partial, task_status: 'completed' },
+      ]
+      expect(stream.syncCodexStreamFromMessages(snapshot)).toBe(true)
+      expect(stream.syncCodexStreamFromMessages(snapshot, 'original')).toBe(true)
+      expect(stream.codexStreamRequestId.value).toBe('original')
+      expect(stream.codexStreamBody.value).toContain('待核对')
+      stream.stopCodexTypewriter(true)
+    },
+  )
+
+  it('keeps checking a running parent and only settles on the final result', () => {
+    vi.useFakeTimers()
+    const stream = engine()
+    const snapshot = [{ ...dispatcher, task_status: 'running' }, { ...partial, task_status: 'running' }]
+    expect(stream.syncCodexStreamFromMessages(snapshot, 'original')).toBe(true)
+    expect(stream.codexStreamMessageId.value).not.toBe('partial')
+    expect(stream.syncCodexStreamFromMessages([
+      { ...dispatcher, task_status: 'completed' },
+      partial,
+      { ...partial, id: 'last', subtask_id: 'two', body: '全部完成', task_status: 'completed' },
+    ], 'original')).toBe(false)
+    expect(stream.codexStreamBody.value).toBe('全部完成')
+  })
+
+  it('keeps checking when only one subtask remains on the history page', () => {
+    vi.useFakeTimers()
+    const stream = engine()
+    expect(stream.syncCodexStreamFromMessages([{ ...partial, task_status: 'running' }], 'original')).toBe(true)
+    stream.stopCodexTypewriter(true)
+  })
+
+  it('shows cancellation even when an earlier subtask returned successfully', () => {
+    const stream = engine()
+    const rows = [{ ...dispatcher, task_status: 'cancelled' }, partial]
+    expect(stream.syncCodexStreamFromMessages(rows, 'original')).toBe(false)
+    expect(stream.codexStreamBody.value).toContain('已取消')
+    expect(stream.codexStreamActive.value).toBe(false)
+  })
+})

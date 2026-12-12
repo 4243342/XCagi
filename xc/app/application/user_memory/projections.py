@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from functools import wraps
 from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
+from app.application.ai_feature_isolation import memory_channel
 from app.application.user_memory.protocols import MemoryOperation
 from app.domain.employee.memory_scope import (
     MemoryScope,
@@ -215,6 +216,8 @@ def _write_current_projection(
         "memory_type": record.get("memory_type"),
         "key": record.get("key"),
     }
+    if channel := memory_channel(record):
+        metadata["ai_feature_channel"] = channel
     status: dict[str, str] = {}
     # ERP-bound claims have no trusted actor/source authorization at the
     # vector/Mem0 indexer. Remove replicas and use Persy's verified read path.

@@ -1049,12 +1049,50 @@ describe('shared office stream consistency', () => {
     vi.stubGlobal('EventSource', Stream)
     apiMock.listTasks.mockResolvedValue({ success: true, data: [task] })
     apiMock.getTaskRuntime.mockResolvedValue({ success: true, data: { running: true, max_workers: 4, active_count: 1 } })
-    apiMock.getTask.mockResolvedValue({ success: true, data: task })
+    apiMock.getTask.mockReset().mockResolvedValue({ success: true, data: task })
     store = useAgentTaskCenterStore()
   })
   afterEach(() => {
     store.stop()
     vi.unstubAllGlobals()
+  })
+
+  it.each(['drawer', 'workspace'])('replaces an obsolete first %s detail read on a new attempt', async view => {
+    store.start()
+    await store.refresh()
+    let reply!: (value: unknown) => void
+    const next = { ...task, attempt: 2, active_run_id: 'run-2',
+      active_run: { ...task.active_run, run_id: 'run-2' } }
+    apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+      .mockResolvedValueOnce({ success: true, data: { ...next, title: '新运行详情' } })
+    store.selectedTaskId = task.task_id
+    const pending = view === 'drawer' ? store.openTask(task.task_id) : store.refreshDetail()
+    const originalSignal = apiMock.getTask.mock.calls[0][2]
+    Stream.current.emit([task])
+    expect(originalSignal.aborted).toBe(false)
+    Stream.current.emit([next])
+    expect(originalSignal.aborted).toBe(true)
+    await store.refreshDetail()
+    reply({ success: true, data: task })
+    await pending
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask).toMatchObject({ title: '新运行详情', attempt: 2, active_run_id: 'run-2' })
+    expect(apiMock.getTask).toHaveBeenCalledTimes(2)
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+  })
+
+  it('does not let an earlier submission read replace a revisited selection', async () => {
+    await store.openTask(task.task_id)
+    let reply!: (value: unknown) => void
+    apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+    const pending = store.recoverSubmittedTask('submission', new AbortController(), () => true)
+    store.showTaskList()
+    await store.openTask(task.task_id)
+    reply({ success: true, data: { ...task, task_id: 'submission' } })
+    expect(await pending).toBe(false)
+    expect(store.selectedTaskId).toBe(task.task_id)
+    expect(store.selectedDetailRead.status).toBe('ready')
   })
 
   it('suspends background reconnects, refreshes the selected task on foreground and removes timers on stop', async () => {

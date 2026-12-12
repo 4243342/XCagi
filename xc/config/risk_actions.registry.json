@@ -3302,6 +3302,14 @@
       "description": "Dataset/RAG 文档库工具。用于文档入库、检索问答、版本治理、索引重建和文档删除。",
       "availability": "shared",
       "actions": {
+        "review_local_file": {
+          "permission": "dataset.read",
+          "risk": "low",
+          "approval": "always",
+          "idempotent": true,
+          "required_params": ["source_event_log_id"],
+          "availability": "shared"
+        },
         "ingest_document": {
           "risk": "medium",
           "idempotent": false,
