@@ -694,7 +694,12 @@ class SQLAlchemyTaskExecutionRepository:
                 # fencing, as before. This snapshot only disqualifies candidates.
                 try:
                     receipt = SessionBook.decode_body(payload, strict=True)
-                    if not isinstance(receipt.get("effects", []), list):
+                    # Recovery compares effect IDs as strings. Never coerce or
+                    # discard an unreadable entry to make a write replayable.
+                    pending = receipt.get("effects", [])
+                    if not isinstance(pending, list) or any(
+                        not isinstance(effect, str) or not effect.strip() for effect in pending
+                    ):
                         raise TaskLifecycleError("原执行回执格式异常")
                 except TaskLifecycleError:
                     defer_queue_candidate(
@@ -741,8 +746,23 @@ class SQLAlchemyTaskExecutionRepository:
                     if fenced != 1:
                         continue
                     from app.application.agent_runtime.verification_budget import observe_queue_time
+                    from app.domain.task_lifecycle.queue_time_records import (
+                        InvalidQueueTimeRecord,
+                    )
 
-                    ownership_mismatch = observe_queue_time(db, candidate, now=current)
+                    # A later child can be unreadable after an earlier child was
+                    # observed. Roll back only this candidate's timing updates.
+                    try:
+                        with db.begin_nested():
+                            ownership_mismatch = observe_queue_time(db, candidate, now=current)
+                    except InvalidQueueTimeRecord:
+                        defer_queue_candidate(
+                            db,
+                            candidate,
+                            current=str(now or utc_now_iso()),
+                            reason="invalid_queue_time",
+                        )
+                        continue
                     effects = list(
                         book.get(
                             "agent", str(candidate.tenant_id or ""), str(candidate.run_id)
