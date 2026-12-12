@@ -320,7 +320,7 @@ export async function captureViewport(options: CaptureOptions = {}): Promise<Cap
     result = makeFailure(String(backend), 'no_backend', `unsupported capture backend: ${backend}`, startedAt, options)
   }
 
-  if (options.signal?.aborted || (!result.ok && result.reason === 'aborted')) {
+  if (options.signal?.aborted || (result.ok === false && result.reason === 'aborted')) {
     result = makeFailure(String(backend), 'aborted', 'capture aborted', startedAt, { ...options, autoTextFallback: false })
   } else {
     result = cacheResult(cacheKey, result, options)
