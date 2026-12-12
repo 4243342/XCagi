@@ -11,6 +11,7 @@ type DynamicShipmentTask = ShipmentTask & Record<string, unknown>
 
 interface CanonicalChatTaskBridgeOptions {
   sessionId: Ref<string>
+  captureCurrent?: () => () => boolean
   createTaskId: (prefix: string) => string
   refreshTasks: (afterAction?: boolean) => Promise<void>
 }
@@ -26,9 +27,10 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
   watch(options.sessionId, () => { generation++ }, { flush: 'sync' })
   function captureConversation() {
     const account = captureAuthSession()
+    const viewCurrent = options.captureCurrent?.()
     const original = generation
     return () => {
-      if (original !== generation || !account()) throw new Error('原会话已切换，请在原任务中核对。')
+      if (original !== generation || !account() || viewCurrent?.() === false) throw new Error('原会话已切换，请在原任务中核对。')
     }
   }
   const staging = new Map<string, Promise<AgentRunResponse>>()
@@ -151,7 +153,10 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       mutableTask.agentRunId = created.data.run_id
       if (mutableTask.agentCancelRequested) {
         await agentRunsApi.cancelRun(created.data.run_id)
-        return readOriginalRun(created.data.run_id, taskId)
+        checkConversation()
+        const receipt = await readOriginalRun(created.data.run_id, taskId)
+        checkConversation()
+        return receipt
       }
       return created
     }).catch(error => {
@@ -257,7 +262,9 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     mutableTask.agentRestageRequested = true
     if (!runId) return
     const taskId = mutableTask.agentTaskId
+    const checkConversation = captureConversation()
     void agentRunsApi.cancelRun(runId).then((receipt) => {
+      checkConversation()
       if (receipt.success !== true || receipt.data?.run_id !== runId || !cancelledBeforeExecution(receipt)) return
       if (mutableTask.agentRunId !== runId || mutableTask.agentTaskId !== taskId) return
       checkTaskIdentity(receipt.data, taskId)

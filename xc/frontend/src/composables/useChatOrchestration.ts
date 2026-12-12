@@ -830,6 +830,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   onDeactivated(() => { localViewRevision++; stopTurnObservation() })
   onBeforeUnmount(stopTurnObservation)
   const canonicalTaskBridge = useCanonicalChatTaskBridge({
+    captureCurrent: () => captureLocalScope().isCurrent,
     sessionId,
     createTaskId,
     refreshTasks: agentTaskRuntime.refreshTasks,
