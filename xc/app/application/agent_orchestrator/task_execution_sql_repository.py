@@ -853,17 +853,22 @@ class SQLAlchemyTaskExecutionRepository:
             return None
         if session is None:
             self._ensure_schema()
-        now = utc_now_iso()
         with nullcontext(session) if session is not None else self._session_scope() as db:
             from app.db.models.agent import AgentTaskExecutionRecord
             from app.domain.task_lifecycle.adapters import execution_transition_allowed
 
+            if require_claim:
+                # SQLite ignores FOR UPDATE. A renewal between the read and CAS
+                # would change updated_at and leave the finished worker running.
+                _begin_queue_write(db)
             query = db.query(AgentTaskExecutionRecord).filter_by(run_id=str(run_id or ""))
             # Approval expiry locks run before queue. The conditional transition
             # below fences the approval decision against concurrent queue changes.
             if approval_actor is None:
                 query = query.with_for_update()
             existing = query.one_or_none()
+            # Time spent waiting for the writer lock counts against this lease.
+            now = utc_now_iso()
             from app.domain.task_lifecycle.control import (
                 SessionBook,
                 TaskLifecycleError,

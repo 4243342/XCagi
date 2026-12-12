@@ -75,6 +75,37 @@ describe('useChatMessages', () => {
     messages = useChatMessages(ref('session-1'))
   })
 
+  it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {
+    const api = (await import('@/api/chat')).default
+    messages.loadMessages([{ role: 'ai', content: 'current', time: '', persistence: { id: 'server:80', status: 'saved' } }],
+      { revision: 0, has_more: true, next_before_id: 80 })
+    let finish!: (page: never) => void
+    vi.mocked(api.getConversation).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    vi.useFakeTimers()
+    try {
+      const pending = mode === 'earlier' ? messages.loadEarlierMessages() : messages.syncFromServer({ required: mode === 'required' })
+      const settled = vi.fn()
+      void pending.then(settled, settled)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(settled).toHaveBeenCalledOnce()
+      expect(vi.mocked(api.getConversation).mock.calls[0][2]?.aborted).toBe(true)
+      if (mode === 'required') await expect(pending).rejects.toThrow('超时')
+      if (mode === 'sync') expect(await pending).toBe(false)
+      if (mode === 'earlier') {
+        expect(messages.earlierMessagesLoading.value).toBe(false)
+        expect(messages.earlierMessagesError.value).toContain('超时')
+        expect(messages.messagesHaveEarlier.value).toBe(true)
+        vi.mocked(api.getConversation).mockResolvedValueOnce({ success: true, revision: 0, messages: [] } as never)
+        await messages.loadEarlierMessages()
+        expect(messages.earlierMessagesError.value).toBe('')
+        expect(api.getConversation).toHaveBeenCalledTimes(2)
+      }
+      finish({ success: true, id: 'session-1', revision: 0, messages: [{ id: 1, role: 'ai', content: 'late' }] } as never)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(messages.messages.value.map(m => m.content)).toEqual(['current'])
+    } finally { vi.useRealTimers() }
+  })
+
   it.each([1, null])('rejects an older pending page after revision %s replaces it', async revision => {
     const api = (await import('@/api/chat')).default
     const chat = useChatMessages(ref('revision-page-race'))
@@ -143,7 +174,7 @@ describe('useChatMessages', () => {
     vi.mocked(api.getConversation).mockResolvedValueOnce({ success: true, revision: 0,
       has_more: false, messages: [row(1)] } as never)
     await chat.loadEarlierMessages()
-    expect(api.getConversation).toHaveBeenLastCalledWith('refresh-loaded-history', { before_id: 80, limit: 80 })
+    expect(api.getConversation).toHaveBeenLastCalledWith('refresh-loaded-history', { before_id: 80, limit: 80 }, expect.any(AbortSignal))
     expect(chat.messages.value.map(message => message.content)).toEqual(['message 1', 'message 80', 'message 160'])
     vi.mocked(api.getConversation).mockResolvedValueOnce(latest as never)
     await chat.syncFromServer()
@@ -560,7 +591,7 @@ describe('useChatMessages', () => {
     vi.mocked(api.getConversation).mockResolvedValueOnce({ success: true, revision: 0, has_more: false,
       messages: [1, 2, 3].map(row) } as never)
     await chat.loadEarlierMessages()
-    expect(api.getConversation).toHaveBeenLastCalledWith('paged-history', { before_id: 4, limit: 80 })
+    expect(api.getConversation).toHaveBeenLastCalledWith('paged-history', { before_id: 4, limit: 80 }, expect.any(AbortSignal))
     expect(chat.messages.value.map(row => row.content)).toEqual([1, 2, 3, 4, 5].map(id => `message-${id}`))
     expect(chat.messagesHaveEarlier.value).toBe(false)
     const keys = chat.messages.value.map(chatMessageKey)
@@ -586,7 +617,7 @@ describe('useChatMessages', () => {
     vi.mocked(api.getConversation).mockResolvedValueOnce({ success: true, revision: 0, has_more: false,
       messages: rows(gap ? [1, 2, 3, 4, 5, 6] : [1]) } as never)
     await chat.loadEarlierMessages()
-    expect(api.getConversation).toHaveBeenLastCalledWith('cursor-refresh', { before_id: gap ? 7 : 2, limit: 80 })
+    expect(api.getConversation).toHaveBeenLastCalledWith('cursor-refresh', { before_id: gap ? 7 : 2, limit: 80 }, expect.any(AbortSignal))
     expect(chat.messages.value.map(row => row.content)).toEqual((gap ? [1, 2, 3, 4, 5, 6, 7, 8] : [1, 2, 3, 4, 5]).map(id => `message-${id}`))
   })
 
@@ -607,7 +638,7 @@ describe('useChatMessages', () => {
     expect(chat.messagesHaveEarlier.value).toBe(true)
     vi.mocked(api.getConversation).mockResolvedValueOnce({ success: true, revision: 0, has_more: false, messages: rows([1, 2, 3, 4, 5, 6]) } as never)
     await chat.loadEarlierMessages()
-    expect(api.getConversation).toHaveBeenLastCalledWith('detached-page', { before_id: 7, limit: 80 })
+    expect(api.getConversation).toHaveBeenLastCalledWith('detached-page', { before_id: 7, limit: 80 }, expect.any(AbortSignal))
     expect(chat.messages.value.map(row => row.content)).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(id => `message-${id}`))
   })
 
@@ -822,7 +853,7 @@ describe('required initial conversation readiness', () => {
     let finish!: (value: Awaited<ReturnType<typeof api.getConversation>>) => void
     vi.mocked(api.getConversation).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const pending = chat.syncFromServer({ required: true })
-    expect(api.getConversation).toHaveBeenCalledWith('required-session')
+    expect(api.getConversation).toHaveBeenCalledWith('required-session', {}, expect.any(AbortSignal))
     expect(chat.messages.value.some(row => row.content.includes('server initial reply'))).toBe(false)
     finish({ success: true, id: 'required-session', messages: [{ role: 'assistant', content: 'server initial reply' }] } as never)
     await expect(pending).resolves.toBe(true)
