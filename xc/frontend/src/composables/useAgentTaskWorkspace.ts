@@ -47,10 +47,15 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let readSequence = 0
   const verification = new Map<string, { runId: string; attempt: number; after: number }>()
 
-  function applyTaskItems(serverTasks: TaskItem[], readId?: number): void {
-    snapshotRevision += 1
-    const localTasks = options.taskList.value.filter((task) => !['agent_task', 'agent_run'].includes(task.type))
-    options.taskList.value = [...serverTasks, ...localTasks]
+  function applyTaskItems(serverTasks: TaskItem[], readId?: number, partial = false): void {
+    if (!partial) snapshotRevision += 1
+    // A mixed snapshot can refresh individual tasks, but cannot prove that
+    // another task disappeared or supersede an outstanding full read.
+    const incoming = new Set(serverTasks.map(task => task.id))
+    const retained = options.taskList.value.filter(task => task.type === 'agent_task'
+      ? partial && !incoming.has(task.id)
+      : task.type !== 'agent_run')
+    options.taskList.value = [...serverTasks, ...retained]
     const known = new Set(options.taskList.value.map((task) => task.id))
     options.expandedTaskIds.value = options.expandedTaskIds.value.filter((id) => known.has(id))
     if (!known.has(options.activeTaskId.value)) {
@@ -65,7 +70,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       }
       return
     }
-    taskSyncState.value = { checking: false, stale: false, lastVerifiedAt: Date.now(), error: '' }
+    if (!partial) taskSyncState.value = { checking: false, stale: false, lastVerifiedAt: Date.now(), error: '' }
     for (const task of serverTasks) {
       const check = verification.get(task.id)
       if (!check || readId <= check.after) continue
@@ -87,28 +92,32 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   // Compare only server snapshots. Display timestamps can include Date.now()
   // placeholders or partial history and must not outrank a confirmed task.
-  type TaskVersion = { attempt: number; runId: string; updated: number }
+  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number }
   let verifiedTasks = new Map<string, TaskVersion>()
 
-  function validateAndRecordTaskEvidence(tasks: AgentTaskSummary[]): boolean {
+  function applyServerTasks(tasks: AgentTaskSummary[], readId: number): boolean {
     // Validate the full snapshot before using any of its rows for completion
     // or for unlocking a previously unconfirmed command.
+    const seen = new Set<string>()
     const next = new Map<string, TaskVersion>()
+    const fresh: AgentTaskSummary[] = []
     for (const task of tasks) {
-      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || next.has(task.task_id)
+      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || seen.has(task.task_id)
         || (task.attempt !== undefined && (!Number.isSafeInteger(task.attempt) || task.attempt < 1))
         || typeof task.status !== 'string' || !task.status.trim()
         || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)) {
         throw new Error('任务列表与运行编号无法核对')
       }
+      seen.add(task.task_id)
       const previous = verifiedTasks.get(task.task_id)
       const runId = task.active_run_id || task.active_run?.run_id || ''
       const updated = Date.parse(task.updated_at || task.active_run?.updated_at || '')
       // Legacy summaries can omit attempt. They cannot supersede a numbered retry.
       const attempt = task.attempt ?? 1
       if (previous) {
-        if (attempt < previous.attempt) return false
+        if (attempt < previous.attempt) continue
         if (attempt === previous.attempt) {
+          if (previous.readId > readId && !(updated > previous.updated)) continue
           if (previous.runId && previous.runId !== runId) {
             // Older servers may return the original attempt number on a retry.
             // Only the new run explicitly named in its receipt can replace it.
@@ -117,24 +126,27 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
               throw new Error('同一轮次的运行编号不一致')
             }
           }
-          if (Number.isFinite(previous.updated) && !(updated >= previous.updated)) return false
+          if (Number.isFinite(previous.updated) && !(updated >= previous.updated)) continue
         }
       }
-      next.set(task.task_id, { attempt, runId, updated })
+      next.set(task.task_id, { attempt, runId, updated, readId })
+      fresh.push(task)
     }
-    tasks.forEach((task) => {
+    // A poll that started before a mixed stream update cannot remove a task
+    // found only in that update. A later complete poll can still retire it.
+    const partial = fresh.length !== tasks.length || [...verifiedTasks].some(
+      ([id, previous]) => previous.readId > readId && !seen.has(id),
+    )
+    if (partial && !fresh.length) return false
+    const items = taskSummariesToTaskItems(fresh)
+    fresh.forEach((task) => {
       const runs = [...(Array.isArray(task.runs) ? task.runs : []), ...(task.active_run ? [task.active_run] : [])]
       runs.forEach((run) => completeFirstAiTaskFromRun(run))
     })
-    verifiedTasks = next
-    return true
-  }
-
-  function applyServerTasks(tasks: AgentTaskSummary[]): void {
-    if (!validateAndRecordTaskEvidence(tasks)) return
-    applyTaskItems(taskSummariesToTaskItems(tasks), ++readSequence)
-    // A superseded list can still occupy a browser connection for a full timeout.
-    refreshController?.abort()
+    if (partial) next.forEach((version, id) => verifiedTasks.set(id, version))
+    else verifiedTasks = next
+    applyTaskItems(items, readId, partial)
+    return !partial
   }
 
   async function refreshTasks(afterAction = false): Promise<void> {
@@ -168,8 +180,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         }, 12_000, '任务列表读取超时', controller)
         if (!isCurrent() || controller.signal.aborted) return
         if (result.tasks) {
-          if (!validateAndRecordTaskEvidence(result.tasks)) return
-          applyTaskItems(taskSummariesToTaskItems(result.tasks), readId)
+          applyServerTasks(result.tasks, readId)
         } else {
           const items = recoverTaskHistory(result.runs, options.taskList.value)
           result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
@@ -220,7 +231,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       try {
         const snapshot = JSON.parse((event as MessageEvent).data)
         if (!Array.isArray(snapshot)) throw new Error('invalid task snapshot')
-        applyServerTasks(snapshot as AgentTaskSummary[])
+        if (applyServerTasks(snapshot as AgentTaskSummary[], ++readSequence)) refreshController?.abort()
         reconnectFailures = 0
       } catch { markStale() }
     })

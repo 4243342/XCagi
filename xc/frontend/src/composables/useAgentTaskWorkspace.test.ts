@@ -426,6 +426,56 @@ describe('useAgentTaskWorkspace', () => {
     },
   )
 
+  it.each(['stream', 'poll', 'stream-before-short-poll'])('updates other tasks in a mixed-age %s without confirming the old row', async source => {
+    vi.useFakeTimers()
+    const streams: EventTarget[] = []
+    globalThis.EventSource = class extends EventTarget {
+      constructor() { super(); streams.push(this) }
+      close() {}
+    } as unknown as typeof EventSource
+    const original = { ...serverTask(), updated_at: '2026-08-10T09:00:00Z' }
+    const other = anotherTask()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [original, other] })
+    const { workspace, taskList } = setup()
+    workspace.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const id = 'agent_task_conversation-monthly'
+    apiMock.cancelRun.mockRejectedValueOnce(new Error('lost'))
+    await workspace.controlTask(id, 'cancel')
+    const recent = { ...other, status: 'completed', updated_at: '2026-08-10T09:01:00Z' }
+    const mixed = [serverTask('paused'), recent]
+    let finish!: (value: unknown) => void
+    apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = workspace.refreshTasks()
+    if (source !== 'poll') {
+      streams[0].dispatchEvent(new MessageEvent('task.snapshot', { data: JSON.stringify(mixed) }))
+      expect(apiMock.listTasks.mock.calls.at(-1)?.[1].aborted).toBe(false)
+    } else {
+      finish({ success: true, data: mixed })
+      await pending
+    }
+    const status = (key: string) => taskList.value.find(item => item.id === key)?.status
+    expect(status('agent_task_second')).toBe('success')
+    expect(status(id)).toBe('running')
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    const fresh = [{ ...original, status: 'cancelled', updated_at: '2026-08-10T09:02:00Z' }, recent]
+    if (source !== 'poll') {
+      finish({ success: true, data: source === 'stream' ? fresh : fresh.slice(0, 1) })
+      await pending
+    } else {
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: fresh })
+      await workspace.refreshTasks()
+    }
+    expect(status(id)).toBe('cancelled')
+    expect(status('agent_task_second')).toBe('success')
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: fresh.slice(0, 1) })
+    await workspace.refreshTasks()
+    expect(status('agent_task_second')).toBeUndefined()
+    expect(workspace.taskSyncState.value.stale).toBe(false)
+    workspace.stop()
+  })
+
   it('forgets the previous account snapshot when the workspace stops', async () => {
     const { workspace, taskList } = setup()
     apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...serverTask('completed'), attempt: 4 }] })
