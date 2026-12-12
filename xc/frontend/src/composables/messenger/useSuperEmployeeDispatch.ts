@@ -12,7 +12,9 @@
  * 入参为父组件持有的共享 ref 与回调；返回的 ref / computed / 函数由父组件
  * 解构后继续供模板与其余 composable 使用。WebSocket / 普通会话 IO 仍由父组件负责。
  */
-import { computed, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { watch, computed, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
 import api from '@/api'
 import { showAppToast } from '@/composables/useAppToast'
 import { productErrorMessage } from '@/utils/productErrorMessage'
@@ -152,17 +154,40 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     codexStreamActive,
     scrollCodexToBottom,
     stopCodexTypewriter,
-    stopCodexPolling,
+    stopCodexPolling: stopStreamPolling,
     startCodexTypewriter,
     syncCodexStreamFromMessages,
     startCodexPolling,
     isCodexPollingActive,
+    progressUnconfirmed,
   } = useCodexStreamEngine({
     codexMessages,
     codexScrollEl,
     activeSystemEntry,
     fetchActiveSuperMessages,
   })
+
+  let historyRead: AbortController | undefined
+  let conversationVersion = 0
+  const submitting = new Set<ActiveSuperTool>()
+
+  function stopCodexPolling() {
+    historyRead?.abort()
+    historyRead = undefined
+    stopStreamPolling()
+  }
+
+  function retireConversation() {
+    conversationVersion++
+    const tool = activeSuperTool(activeSystemEntry.value)
+    codexBusy.value = tool !== null && submitting.has(tool)
+    stopCodexPolling()
+    stopCodexTypewriter(true)
+    codexDispatch.value = null
+    codexMessages.value = []
+  }
+  watch([activeSystemEntry, localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], retireConversation, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(retireConversation)
 
   function sendActiveSuperMessage(message: string, context: Record<string, unknown>) {
     const tool = activeSuperTool(activeSystemEntry.value)
@@ -206,7 +231,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         role: 'assistant',
         body: codexStreamBody.value,
         created_at: codexStreamCreatedAt.value || new Date().toISOString(),
-        status: 'running',
+        status: progressUnconfirmed.value ? 'unconfirmed' : 'running',
         kind: 'codex_stream',
         dispatch_request_id: codexStreamRequestId.value,
         streaming: codexStreamActive.value,
@@ -395,8 +420,12 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
 
   async function loadCodexConversation(options: { syncStream?: boolean } = {}): Promise<void> {
     if (!isAdminCustomerServiceConsole.value) return
+    historyRead?.abort()
+    const controller = new AbortController()
+    historyRead = controller
     try {
-      const next = await fetchActiveSuperMessages()
+      const next = await readWithDeadline(fetchActiveSuperMessages, 30_000, '加载员工对话超时，请重新打开对话', controller)
+      if (controller !== historyRead) return
       codexMessages.value = next
       if (options.syncStream !== false) {
         const shouldContinue = syncCodexStreamFromMessages(next, codexStreamRequestId.value)
@@ -406,11 +435,14 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         }
       }
       await nextTick()
-      scrollCodexToBottom()
+      if (controller === historyRead) scrollCodexToBottom()
     } catch (error) {
-      showAppToast(error instanceof Error ? error.message : '加载 Codex 对话失败', 'error')
+      if (controller === historyRead) showAppToast(error instanceof Error ? error.message : '加载 Codex 对话失败', 'error')
     } finally {
-      focusCodexInput()
+      if (controller === historyRead) {
+        historyRead = undefined
+        focusCodexInput()
+      }
     }
   }
 
@@ -478,11 +510,13 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   }
 
   async function onCodexSend(): Promise<void> {
-    if (!isSuperEmployeeEntry(activeSystemEntry.value)) return
-    if (codexBusy.value) return
+    const tool = activeSuperTool(activeSystemEntry.value)
+    if (!tool || codexBusy.value || submitting.has(tool)) return
+    const version = conversationVersion
     const text = codexDraft.value.trim()
     if (!text) return
     closeOverlappingAssistantFloat()
+    submitting.add(tool)
     codexBusy.value = true
     stopCodexPolling()
     const localRequestId = `local-${Date.now()}`
@@ -506,14 +540,15 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       active: true,
       reset: true,
     })
-    await nextTick()
-    scrollCodexToBottom()
+    // Dispatch to the selected tool before yielding to a navigation event.
+    void nextTick(() => { if (version === conversationVersion) scrollCodexToBottom() })
     try {
       const result = await sendActiveSuperMessage(text, {
         source: codexContextSource.value,
         client_surface: codexApiScope.value === 'mobile' ? 'mobile' : 'admin_console',
         target_devices: ['all'],
       })
+      if (version !== conversationVersion) return
       codexDispatch.value = result.dispatch ?? null
       codexMessages.value = result.messages
       const requestId = String(
@@ -525,14 +560,15 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       const shouldContinue = syncCodexStreamFromMessages(result.messages, requestId)
       if (shouldContinue) startCodexPolling(requestId)
       await nextTick()
-      scrollCodexToBottom()
-      focusCodexInput()
+      if (version === conversationVersion) scrollCodexToBottom()
     } catch (error) {
+      if (version !== conversationVersion) return
       stopCodexTypewriter(true)
       showAppToast(error instanceof Error ? error.message : 'Codex 调用失败', 'error')
     } finally {
-      codexBusy.value = false
-      focusCodexInput()
+      submitting.delete(tool)
+      if (activeSuperTool(activeSystemEntry.value) === tool) codexBusy.value = false
+      if (version === conversationVersion) focusCodexInput()
     }
   }
 
