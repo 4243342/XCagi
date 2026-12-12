@@ -15,6 +15,7 @@ import logging
 from dataclasses import replace
 from unittest.mock import Mock
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -253,3 +254,64 @@ def test_legacy_feedback_without_document_id_is_aggregate_only_for_its_author(tm
     summary = service.feedback_summary("kb-refund", access_context=_ctx())
     assert summary["up"] == 1 and summary["latest"] == []
     assert path.read_bytes() == snapshot
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [False, True, {}, {"x": 1}, [], [1], 10**400, "1e500", "NaN", "-Infinity", "invalid"],
+)
+def test_feedback_score_http_rejects_whole_invalid_record_and_recovers(tmp_path, bad):
+    service = _service(tmp_path)
+    view = DatasetViews(
+        service=lambda: service,
+        access=lambda request: _ctx(),
+        tenant_scope=_dataset_read_tenant_scope,
+        memories=Mock(),
+        dataset_id="kb",
+        logger=logging.getLogger(__name__),
+    )
+    app = FastAPI()
+    app.include_router(DatasetViewRoutes(views=lambda: view).router)
+    url = "/datasets/kb/feedback"
+    path = tmp_path / "dataset_feedback.json"
+    with TestClient(app, raise_server_exceptions=False) as client:
+        accepted = client.post(
+            url,
+            json={
+                "rating": "up",
+                "citations": [
+                    {},
+                    {"score": None},
+                    {"score": ""},
+                    {"score": "0.89"},
+                    {"score": 0.25},
+                    {"score": 1},
+                ],
+            },
+        )
+        rows = accepted.json()["feedback"]["citations"]
+        assert [row["score"] for row in rows] == [0.0, 0.0, 0.0, 0.89, 0.25, 1.0]
+        before = path.read_bytes()
+        failed = client.post(
+            url, json={"rating": "down", "citations": [{"score": 1}, {"score": bad}]}
+        )
+        assert failed.status_code == 200
+        assert failed.json()["success"] is False
+        assert "score" in failed.json()["message"]
+        assert path.read_bytes() == before
+        assert client.post(url, json={"rating": "down"}).json()["success"] is True
+        service = _service(tmp_path)
+        summary = client.get(url).json()
+        assert (summary["total"], summary["up"], summary["down"]) == (2, 1, 1)
+        assert service.feedback_summary("kb", access_context=_ctx("other"))["total"] == 0
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
+def test_feedback_rejects_nonfinite_scores_after_access_check(tmp_path, score):
+    service = _service(tmp_path)
+    request = {"dataset_id": "kb", "rating": "down", "citations": [{"score": score}]}
+    denied = service.record_feedback(**request, access_context=_ctx(permissions=frozenset()))
+    assert denied["error_code"] == "dataset_permission_denied"
+    invalid = service.record_feedback(**request, access_context=_ctx())
+    assert invalid["success"] is False and "score" in invalid["message"]
+    assert not (tmp_path / "dataset_feedback.json").exists()
