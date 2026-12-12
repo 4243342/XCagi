@@ -162,6 +162,79 @@ def test_recovery_and_completion_refuse_an_unrelated_backup(tmp_path: Path) -> N
     assert all((root / name).read_bytes() == data for name, data in old.items())
 
 
+@pytest.mark.parametrize("bound", ["release", "sha", "artifact", None])
+@pytest.mark.parametrize(
+    ("reason", "bound_exit", "poll_exit"),
+    [
+        ("update_lock_busy", 75, 0),
+        ("timed_lock", 75, 75),
+        ("manifest_frozen", 75, 0),
+        ("identity_transaction_pending", 78, 78),
+        ("manifest_missing", 78, 0),
+        ("artifact_already_present", 0, 0),
+    ],
+)
+def test_bound_update_reports_why_it_did_not_apply(
+    tmp_path: Path, reason: str, bound_exit: int, poll_exit: int, bound: str | None
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    root = tmp_path / "private-host"
+    root.mkdir()
+    manifest = root / "private-manifest.json"
+    marker = root / "private-freeze"
+    lock = tmp_path / "private-lock"
+    digest = "c" * 64
+    env = {
+        "PATH": os.environ["PATH"],
+        "FHD_MANIFEST_PATH": str(manifest),
+        "FHD_MANIFEST_FREEZE_MARKER": str(marker),
+        "FHD_AUTO_UPDATE_LOCK": str(lock),
+        "FHD_DEPLOY_ROOT": str(root),
+        "FHD_DEPLOY_LOG": str(tmp_path / "private-log"),
+        "FHD_DR_SYNC_SCRIPT": "/bin/true",
+    }
+    if bound == "release":
+        env["FHD_OFFICIAL_MAIN_RELEASE"] = "1"
+    if bound in {"release", "sha"}:
+        env["FHD_EXPECTED_RELEASE_SHA"] = GIT_SHA
+    if bound in {"release", "artifact"}:
+        env["FHD_EXPECTED_ARTIFACT_SHA256"] = digest
+    if reason == "timed_lock":
+        env["FHD_AUTO_UPDATE_LOCK_WAIT_SECONDS"] = "1"
+        reason = "update_lock_busy"
+    if reason != "manifest_missing":
+        manifest.write_text(
+            json.dumps(
+                {
+                    "git_sha": GIT_SHA,
+                    "artifact": "private-archive.tar.gz",
+                    "sha256": digest,
+                    "admin_console_sha256": ADMIN_SHA,
+                }
+            )
+        )
+    if reason == "manifest_frozen":
+        marker.write_text("private-freeze-reason")
+    if reason == "identity_transaction_pending":
+        (root / ".deploy-identity-pending").write_text("private-recovery")
+    (root / ".deploy-sha256").write_text(digest)
+    before = {p.name: p.read_bytes() for p in root.iterdir()}
+    with lock.open("w") as handle:
+        if reason == "update_lock_busy":
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = subprocess.run(
+            ["bash", str(FHD_ROOT / "scripts/deploy/fhd-auto-update.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    assert result.returncode == (bound_exit if bound else poll_exit)
+    assert result.stdout == ""
+    assert result.stderr == (f"[release-activation] {reason}\n" if bound else "")
+    assert {p.name: p.read_bytes() for p in root.iterdir()} == before
+
+
 def test_incomplete_identity_transaction_blocks_auto_update_before_sha_short_circuit() -> None:
     auto = (FHD_ROOT / "scripts/deploy/fhd-auto-update.sh").read_text(encoding="utf-8")
     freeze = auto.index('if [[ -f "$FREEZE_MARKER" ]]')
