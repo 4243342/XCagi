@@ -1274,6 +1274,41 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
     expect(deps.applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '导入完成')
   })
 
+  it.each([false, true])('办公文件只结束等待，不取消、不重复提交、不显示迟到消息（已有回执 %s）', async received => {
+    const { round, appliedTexts } = setup()
+    const timers = captureTimers()
+    let finish!: () => void
+    let originalSignal: AbortSignal | undefined
+    h.state.sseScript = async (emit, signal) => {
+      originalSignal = signal
+      if (received) emit({ type: 'done', result: { success: true, response: '已收到回执' } })
+      await new Promise<void>(resolve => { finish = resolve })
+      emit({ type: 'done', result: { success: true, response: '迟到的导入结果' } })
+    }
+    try {
+      const running = round.executeRemoteChatRound(['导入 客户.xlsx'], undefined, scope())
+      await vi.waitFor(() => expect(finish).toBeDefined())
+      const deadline = timers.scheduled.find(timer => timer.ms === 180_000)
+      expect(deadline).toBeDefined()
+      deadline?.cb()
+      await running
+      expect(originalSignal?.aborted).toBe(false)
+      expect(h.sendChatStream).toHaveBeenCalledOnce()
+      expect(h.resumeChatStream).not.toHaveBeenCalled()
+      const shown = appliedTexts().at(-1)
+      if (received) {
+        expect(shown).toBe('已收到回执')
+        expect(h.getConversation).not.toHaveBeenCalled()
+      } else {
+        expect(h.getConversation).toHaveBeenCalled()
+        expect(shown).toMatch(/核对|未知/)
+      }
+      finish()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(appliedTexts().at(-1)).toBe(shown)
+    } finally { timers.restore() }
+  })
+
   it('硬超时计时器触发时中断流', async () => {
     const { round, deps, appliedTexts } = setup()
     deps.chatRequest.resolveChatTimeoutMs.mockReturnValue(120_000)

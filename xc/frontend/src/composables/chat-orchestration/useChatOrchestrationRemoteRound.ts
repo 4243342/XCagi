@@ -35,6 +35,7 @@ import { captureAuthSession, probeEnterpriseSession } from '@/utils/authSessionC
 import { noteModelPath } from '@/components/sidebar/modelPathHealth'
 import { modelOutcomeFromText, readChatExecution } from '@/components/chat/chatFailureRecovery'
 import type { PlannerChatOptions } from '../useChatRequest'
+import { OfficeReceiptTimeout, waitForOfficeReceipt } from './officeReceipt'
 import { isOfficeEltToolMessage } from '@/domain/optionalTemplateSelection'
 import { parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { isFixedRuntimePayload, isRuntimeQueued, isRuntimeWaiting, pendingRuntimeRunId, runtimeContinuationFromPayload } from '@/utils/chatRuntimeContinuation'
@@ -529,14 +530,17 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } else streamMessage.liveSteps = projected
         }
       }
+      let detachedImport = false
       const aiChatRound = useAiSdkChatRound({
         onEvent: (event) => {
+          if (detachedImport) return
           if (event.type === 'tool_call') toolProjectionDirty = true
           if (event.type === 'tool_call' || event.type === 'tool_progress'
             || (event.type === 'token' && event.ephemeral)) textProgressNotified = false
           plannerEventHandler?.(event)
         },
         onMessage: (message) => {
+          if (detachedImport) return
           if (earlyQueue || !canUpdateStream() || !streamMessage) return
           if (streamMessage.streamStatus !== 'streaming') streamMessage.streamStatus = 'streaming'
           if (!toolProjectionDirty) return
@@ -545,10 +549,12 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         },
         // 附件工件取数轨迹：累积到当前 assistant 消息，气泡「附件读取」按需展开。
         onTrace: (items) => {
+          if (detachedImport) return
           if (replaying || !canUpdateStream() || !streamMessage || !items.length) return
           streamMessage.trace = [...(streamMessage.trace || []), ...items]
         },
         onText: (value) => {
+          if (detachedImport) return
           if (!streamTextFromAi) return
           streamPlain = value
           if (!canUpdateStream()) return
@@ -810,7 +816,14 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           }
         }
         plannerEventHandler = handlePlannerEventRef
-        const roundResult = await aiChatRound.send(submittedBody, controller.signal)
+        const submitted = aiChatRound.send(submittedBody, controller.signal)
+        const roundResult = await (officeToolRun ? waitForOfficeReceipt(submitted).catch(error => {
+          if (!(error instanceof OfficeReceiptTimeout)) throw error
+          detachedImport = true
+          // A complete receipt can precede stream closure.
+          if (receivedDone || awaitingAuthorization || sseError) return { text: streamPlain, error: null }
+          throw error
+        }) : submitted)
         // Read the final receipt even when the event stream finishes before rAF.
         flushToolProjection()
         plannerEventHandler = null
@@ -854,10 +867,10 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
                 ? stallText
                 : `请求超时（>${Math.floor(timeoutMsS / 1000)}s）或已中断`
             : errorMessage(err, '流式对话失败')
-        const dropped = observationInterrupted || !sseError && (timedOut || err instanceof IncompletePlannerSseError
+        const dropped = detachedImport || observationInterrupted || !sseError && (timedOut || err instanceof IncompletePlannerSseError
           || [408, 502, 503, 504].includes(Number(asRecord(err).status))
           || /failed to fetch|network\s*error|econnrefused|econnreset|err_connection|socket hang up|load failed|网络中断|连接中断/i.test(errText))
-        if (dropped && canUpdateStream() && requestScope.turnId && !requestScope.signal?.aborted && handlePlannerEventRef) {
+        if (dropped && !detachedImport && canUpdateStream() && requestScope.turnId && !requestScope.signal?.aborted && handlePlannerEventRef) {
           // 只读回放按原 turn 取事件，提交端点不会再次收到原指令。
           const recoveryHint = '连接已中断，正在恢复本轮回复…'
           setLoadingProgress(recoveryHint, requestScope.sessionId)
