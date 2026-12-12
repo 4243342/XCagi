@@ -157,7 +157,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
     const current = deps.captureCurrent()
     const shipment = task.type === 'shipment_generate' && !task.agentReceiptPending && !asRecord(task).agentRunId
     const preview = previews.get(task)
-    if (shipment && task.orderNumberUnconfirmed) return
+    if (task.orderNumberUnconfirmed && !task.agentReceiptPending) return
     if (shipment && (preview || !String(task.customOrderNumber || '').trim())) {
       isExecuting.value = true
       try {
