@@ -420,6 +420,15 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
     )
     if repaired:
         result = latest["result"]
+    # Resuming a previously unclaimed task closes the old request as paused.
+    # Never publish that superseded pause over the live queue acknowledgement.
+    if result.get("execution_state") == "paused" and run.status in (
+        "queued",
+        "planning",
+        "running",
+        "retrying",
+    ):
+        return None, False
     if (
         run.status in {"paused", "cancelled", "rejected"}
         and result.get("execution_state") != run.status
@@ -758,11 +767,6 @@ def reconcile_queued_chat_reply(
                     return False
         result, repair_retry = queued_delivery_result(run, turn_id)
         if not publish or not isinstance(result, dict) or result.get("run_id") != run_id:
-            return False
-        if (
-            run.status in {"paused", "cancelled", "rejected"}
-            and result.get("execution_state") != run.status
-        ):
             return False
         payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         result_digest = canonical_digest(result)

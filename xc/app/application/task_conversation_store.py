@@ -258,6 +258,7 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.ai_chat.conversation_history import QUEUE_CONTROL_MESSAGES
     from app.application.ai_chat.queued_chat_delivery import valid_chat_queue_metadata
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
@@ -309,12 +310,10 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
             requires_reconciliation=status == "unknown",
             retryable=False,
             message={
-                "paused": "原任务已暂停。",
-                "cancelled": "原任务已取消。",
+                **QUEUE_CONTROL_MESSAGES,
                 "rejected": "原任务已被拒绝。",
                 "failed": "原任务执行失败，请查看任务回执。",
                 "blocked": "原任务已阻断，请核对任务状态。",
-                "unknown": "原任务已停止，已有调用的结果仍待核对，请勿重复提交。",
             }.get(status, "原任务尚未完成，请继续查看回执。"),
         )
         if status in {"running", "planning", "retrying"}:
@@ -597,6 +596,7 @@ class TaskConversationStore:
                             "message_id": row["id"],
                             "message": row["content"],
                             "requires_reconciliation": status == "unknown",
+                            **({"retryable": False} if status in {"cancelled", "unknown"} else {}),
                         },
                     )
                     break

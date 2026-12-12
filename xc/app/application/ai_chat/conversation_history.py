@@ -26,6 +26,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+QUEUE_CONTROL_MESSAGES = {
+    "paused": "原任务已暂停。",
+    "cancelled": "原任务已取消。",
+    "unknown": "原任务已停止，执行结果仍待核对，请勿重复提交。",
+}
+
 _SECRET_TEXT = re.compile(
     r"(?i)(\b(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|secret|密码|口令)\b\s*[:=]\s*)([^\s,;]+)|"
     r"(\bBearer\s+)[A-Za-z0-9._~+/=-]+"
@@ -326,13 +332,14 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         # Only the original queued request may replay current child artifacts.
         # A later turn can reuse the run; never attach its files to an old reply.
         pending = run.metadata.get("_xiaox_queued_request") or {}
-        if (
+        original_queued_turn = (
             summary.get("status") == "queued"
             and queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context))
             and pending.get("request_key") == key
             and request.get("turn_id") == turn_id
-            and request.get("state") in {"queued", "returned"}
-        ):
+            and request.get("state") in ("queued", "returned")
+        )
+        if original_queued_turn:
             from app.infrastructure.xiaox.receipts import intermediate_artifacts
 
             if files := intermediate_artifacts(run, repository.get):
@@ -343,28 +350,47 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         ) not in {"completed", "queued"}:
             continue
         if summary.get("status") == "queued":
-            if queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context)) and (
-                files := _stopped_workbook_files(repository, run, key, turn_id)
-            ):
+            if queued_chat_binding(metadata) != (turn_id, run_id, conversation_key(context)):
+                continue
+            if files := _stopped_workbook_files(repository, run, key, turn_id):
+                status = "unknown"
                 row["content"] = "本轮已结束，原任务结果仍待核对。"
-                row["metadata"] = json.dumps(
-                    {
-                        **metadata,
-                        "summary": {**summary, "status": "unknown", "success": False},
-                        "ui": {
-                            **ui,
-                            "workflowAction": "unknown",
-                            "execution": {"effect": "unknown", "outcome": "unknown"},
-                            "runtimeContinuation": {
-                                "runId": None,
-                                "status": "unknown",
-                                "sessionId": scope.session_id,
-                            },
-                            "intermediateArtifacts": files,
+                ui = {**ui, "intermediateArtifacts": files}
+            elif (
+                original_queued_turn
+                and run.status in ("paused", "cancelled")
+                and run.run_id == run_id
+                and run.metadata.get("runtime_current_request_key") == key
+                and pending.get("state") == request["state"]
+                and isinstance(request.get("result"), dict)
+                and request["result"].get("run_id") == run_id
+            ):
+                from app.application.agent_orchestrator.run_lifecycle import (
+                    requires_retry_reconciliation,
+                )
+
+                status = "unknown" if requires_retry_reconciliation(run) else run.status
+                row["content"] = QUEUE_CONTROL_MESSAGES[status]
+            else:
+                continue
+            if status == "unknown":
+                ui = {**ui, "execution": {"effect": "unknown", "outcome": "unknown"}}
+            row["metadata"] = json.dumps(
+                {
+                    **metadata,
+                    "summary": {**summary, "status": status, "success": False},
+                    "ui": {
+                        **ui,
+                        "workflowAction": status,
+                        "runtimeContinuation": {
+                            "runId": None,
+                            "status": status,
+                            "sessionId": scope.session_id,
                         },
                     },
-                    ensure_ascii=False,
-                )
+                },
+                ensure_ascii=False,
+            )
             continue
         if run.status != "completed":
             continue
