@@ -354,6 +354,7 @@ onUnmounted(() => {
             </DutyRosterHeader>
           <p class="dg-task-sync" role="status">
             {{ taskCenter.stale ? '任务状态待核对，接入恢复后自动同步' : taskCenter.connected ? '任务状态实时同步' : '任务状态定时核对中' }} · 连线表示编制或依赖关系
+            <span v-if="viewMode === 'department'"> · 绿色虚线表示管线，拖动缩略图可移动视野</span>
           </p>
           <!-- ══ Error / 降级提示 ═══════════════════════════════════════════ -->
           <p v-if="error" class="dg-error">
@@ -439,6 +440,7 @@ onUnmounted(() => {
             <!-- ── Flow + detail ─────────────────────────────────────────── -->
             <div v-else class="dg-flow-wrap">
             <DutyFlowGraph
+              :department="viewMode === 'department'"
               :flow-nodes="liveFlowNodes"
               :flow-edges="flowEdges"
               :flow-bg-pattern-color="flowBgPatternColor"
