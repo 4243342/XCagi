@@ -85,26 +85,53 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
   }
 
-  function validateAndRecordTaskEvidence(tasks: AgentTaskSummary[]): void {
+  // Compare only server snapshots. Display timestamps can include Date.now()
+  // placeholders or partial history and must not outrank a confirmed task.
+  type TaskVersion = { attempt: number; runId: string; updated: number }
+  let verifiedTasks = new Map<string, TaskVersion>()
+
+  function validateAndRecordTaskEvidence(tasks: AgentTaskSummary[]): boolean {
     // Validate the full snapshot before using any of its rows for completion
     // or for unlocking a previously unconfirmed command.
-    const ids = new Set<string>()
+    const next = new Map<string, TaskVersion>()
     for (const task of tasks) {
-      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || ids.has(task.task_id)
+      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || next.has(task.task_id)
+        || (task.attempt !== undefined && (!Number.isSafeInteger(task.attempt) || task.attempt < 1))
         || typeof task.status !== 'string' || !task.status.trim()
         || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)) {
         throw new Error('任务列表与运行编号无法核对')
       }
-      ids.add(task.task_id)
+      const previous = verifiedTasks.get(task.task_id)
+      const runId = task.active_run_id || task.active_run?.run_id || ''
+      const updated = Date.parse(task.updated_at || task.active_run?.updated_at || '')
+      // Legacy summaries can omit attempt. They cannot supersede a numbered retry.
+      const attempt = task.attempt ?? 1
+      if (previous) {
+        if (attempt < previous.attempt) return false
+        if (attempt === previous.attempt) {
+          if (previous.runId && previous.runId !== runId) {
+            // Older servers may return the original attempt number on a retry.
+            // Only the new run explicitly named in its receipt can replace it.
+            const expected = verification.get(`agent_task_${task.task_id}`)
+            if (!runId || expected?.runId !== runId || expected.attempt !== attempt + 1) {
+              throw new Error('同一轮次的运行编号不一致')
+            }
+          }
+          if (Number.isFinite(previous.updated) && !(updated >= previous.updated)) return false
+        }
+      }
+      next.set(task.task_id, { attempt, runId, updated })
     }
     tasks.forEach((task) => {
       const runs = [...(Array.isArray(task.runs) ? task.runs : []), ...(task.active_run ? [task.active_run] : [])]
       runs.forEach((run) => completeFirstAiTaskFromRun(run))
     })
+    verifiedTasks = next
+    return true
   }
 
   function applyServerTasks(tasks: AgentTaskSummary[]): void {
-    validateAndRecordTaskEvidence(tasks)
+    if (!validateAndRecordTaskEvidence(tasks)) return
     applyTaskItems(taskSummariesToTaskItems(tasks), ++readSequence)
     // A superseded list can still occupy a browser connection for a full timeout.
     refreshController?.abort()
@@ -141,7 +168,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         }, 12_000, '任务列表读取超时', controller)
         if (!isCurrent() || controller.signal.aborted) return
         if (result.tasks) {
-          validateAndRecordTaskEvidence(result.tasks)
+          if (!validateAndRecordTaskEvidence(result.tasks)) return
           applyTaskItems(taskSummariesToTaskItems(result.tasks), readId)
         } else {
           const items = recoverTaskHistory(result.runs, options.taskList.value)
@@ -230,6 +257,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     lifecycleVersion += 1
     refreshInFlight = null
     verification.clear()
+    verifiedTasks.clear()
     taskControlStates.value = {}
     taskSyncState.value = { checking: false, stale: true, lastVerifiedAt: 0, error: '' }
     releaseHiddenPageTimers()
