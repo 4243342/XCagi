@@ -21,6 +21,12 @@ from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+def _report_key(row: dict[str, Any]) -> tuple[str, str]:
+    payload = row.get("payload")
+    fallback = payload.get("work_order_id") if isinstance(payload, dict) else ""
+    return str(row.get("work_order_id") or fallback or ""), ChatFormatting.report_relay_task_id(row)
+
+
 class ProgressSync:
     def __init__(
         self,
@@ -50,10 +56,8 @@ class ProgressSync:
         ]
         if not rows:
             return
-        final_task_ids = {
-            ChatFormatting.report_relay_task_id(row)
-            for row in rows
-            if ExecutionResultPolicy.is_final_report(row)
+        final_reports = {
+            _report_key(row) for row in rows if ExecutionResultPolicy.is_final_report(row)
         }
         pending_reports = [
             row
@@ -61,7 +65,7 @@ class ProgressSync:
             if str(row.get("kind") or "") == "work_report"
             and (row.get("payload") or {}).get("protocol") != GROUP_CONTRACT_PROTOCOL
             and ChatFormatting.report_relay_task_id(row)
-            and (ChatFormatting.report_relay_task_id(row) not in final_task_ids)
+            and _report_key(row) not in final_reports
         ]
         if not pending_reports:
             return
@@ -81,6 +85,13 @@ class ProgressSync:
                 continue
             if not isinstance(task, dict) or not task:
                 continue
+            payload = task.get("payload")
+            context = payload.get("context") if isinstance(payload, dict) else None
+            if task.get("task_id") and str(task["task_id"]) != task_id:
+                continue
+            if isinstance(context, dict) and context.get("work_order_id"):
+                if str(context["work_order_id"]) != _report_key(report)[0]:
+                    continue
             status = str(task.get("status") or "").strip().lower()
             if status in ExecutionResultPolicy.TERMINAL:
                 self.append_report(task=task)
@@ -136,10 +147,8 @@ class ProgressSync:
         ]
         if not rows:
             return
-        final_task_ids = {
-            ChatFormatting.report_relay_task_id(row)
-            for row in rows
-            if ExecutionResultPolicy.is_final_report(row)
+        final_reports = {
+            _report_key(row) for row in rows if ExecutionResultPolicy.is_final_report(row)
         }
         pending_reports = [
             row
@@ -148,7 +157,7 @@ class ProgressSync:
             and (row.get("payload") or {}).get("protocol") != GROUP_CONTRACT_PROTOCOL
             and str(row.get("sender_id") or "") in _SUPER_EMPLOYEE_IDS
             and ChatFormatting.report_relay_task_id(row)
-            and (ChatFormatting.report_relay_task_id(row) not in final_task_ids)
+            and _report_key(row) not in final_reports
         ]
         if not pending_reports:
             return

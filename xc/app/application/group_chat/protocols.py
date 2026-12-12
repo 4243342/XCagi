@@ -176,3 +176,4 @@ class ConversationActions:
     discuss: RunDiscussion
     dispatch: DispatchWork
     followup: AppendFollowup
+    recover_acceptances: Callable[[int, str, Rows], bool]

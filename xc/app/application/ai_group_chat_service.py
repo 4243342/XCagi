@@ -118,7 +118,9 @@ from app.application.group_chat.work_dispatch import WorkDispatch
 from app.application.group_chat.work_reports import WorkReports
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
 from app.mod_sdk.assistant_ssot import assistant_display_for_side, xiaoc_display_name
-from app.utils.path_io.json_records import encode_json_line as _safe_json_line
+from app.utils.path_io.json_records import encode_json_line
+
+_safe_json_line = encode_json_line
 
 
 def _with_bound_tenant(func: Callable):
@@ -237,7 +239,7 @@ class AiGroupChatService:
             messages, providers, lambda **kw: self.append_relay_work_report(**kw), make_row
         )
         self._work_reports = WorkReports(
-            groups, messages, progress_sources, make_row, assistant_name
+            groups, messages, progress_sources, make_row, self._root, assistant_name
         )
         self._work_dispatch = WorkDispatch(
             messages, make_row, runtime_context=runtime_context, assistant_name=assistant_name
@@ -263,6 +265,7 @@ class AiGroupChatService:
                 discuss=lambda **kw: self._run_super_discussion_then_route(**kw),
                 dispatch=lambda **kw: self._dispatch_work(**kw),
                 followup=lambda **kw: self._append_acceptance_followup(**kw),
+                recover_acceptances=self._work_reports.recover_acceptances,
             ),
             progress_sources,
             make_row,

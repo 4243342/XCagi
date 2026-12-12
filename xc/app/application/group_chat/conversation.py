@@ -152,14 +152,20 @@ class GroupConversation:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         self.progress.relay(user_id=user_id, group_id=group_id)
         self.progress.super_employee(user_id=user_id, group_id=group_id)
-        rows = [
-            ChatProjection.public_message(r)
-            for r in self.messages.read()
-            if int(r.get("user_id") or 0) == int(user_id)
-            and str(r.get("group_id")) == str(group_id)
-            and group_row_visible(r)
-        ]
-        return rows[-max(1, min(int(limit), 300)) :]
+
+        def visible_rows():
+            return [
+                r
+                for r in self.messages.read()
+                if int(r.get("user_id") or 0) == int(user_id)
+                and str(r.get("group_id")) == str(group_id)
+                and group_row_visible(r)
+            ]
+
+        rows = visible_rows()
+        if self.actions.recover_acceptances(user_id, group_id, rows):
+            rows = visible_rows()
+        return [ChatProjection.public_message(r) for r in rows[-max(1, min(int(limit), 300)) :]]
 
     def delete_message(self, *, user_id: int, group_id: str, message_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)

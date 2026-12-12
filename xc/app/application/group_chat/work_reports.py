@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from filelock import FileLock, Timeout
 
 from app.application.group_chat.constants import _XIAOC_ASSISTANT_ID
 from app.application.group_chat.evidence import ExecutionResultPolicy
@@ -14,7 +17,7 @@ from app.application.group_chat.protocols import (
     MessageStore,
     ProgressSources,
 )
-from app.application.group_chat.storage import GroupChatRepository
+from app.application.group_chat.storage import GroupChatRepository, group_row_visible
 from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
 
@@ -26,8 +29,10 @@ class WorkReports:
         messages: MessageStore,
         progress: ProgressSources,
         make_row: MessageFactory,
+        root: Path,
         assistant_name: str = "",
     ) -> None:
+        self.acceptance_lock = root / ".work-acceptance.lock"
         self.groups = groups
         self.messages = messages
         self.progress = progress
@@ -64,7 +69,7 @@ class WorkReports:
             # Contract work orders are projected from SQL by WorkDispatch.
             return None
         existing = self.relay_report_message(
-            user_id=user_id, group_id=group_id, task_id=task_id, final_only=True
+            user_id=user_id, group_id=group_id, task_id=task_id, final_order=work_order_id
         )
         if existing is not None:
             self.append_work_acceptance_if_ready(
@@ -99,7 +104,7 @@ class WorkReports:
         return ChatProjection.public_message(row)
 
     def relay_report_message(
-        self, *, user_id: int, group_id: str, task_id: str, final_only: bool = False
+        self, *, user_id: int, group_id: str, task_id: str, final_order: str | None = None
     ) -> dict[str, Any] | None:
         for row in self.messages.read():
             if int(row.get("user_id") or 0) != int(user_id):
@@ -108,7 +113,10 @@ class WorkReports:
                 continue
             if row.get("kind") != "relay_work_report":
                 continue
-            if final_only and not ExecutionResultPolicy.is_final_report(row):
+            if final_order is not None and (
+                str(row.get("work_order_id") or "") != final_order
+                or not ExecutionResultPolicy.is_final_report(row)
+            ):
                 continue
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             if not isinstance(payload, dict):
@@ -120,17 +128,67 @@ class WorkReports:
                 return row
         return None
 
+    def recover_acceptances(self, user_id: int, group_id: str, rows: list[dict[str, Any]]) -> bool:
+        """Retry only the missing receipt after a crash between the two appends."""
+        orders: dict[str, None] = {}
+        accepted: set[str] = set()
+        expected: dict[str, set[str]] = {}
+        finished: dict[str, set[str]] = {}
+        for row in rows:
+            order = str(row.get("work_order_id") or "")
+            if not order:
+                continue
+            kind = row.get("kind")
+            if kind == "work_acceptance":
+                accepted.add(order)
+            elif kind == "work_order":
+                payload = row.get("payload")
+                if payload is None or (
+                    isinstance(payload, dict) and payload.get("protocol") != GROUP_CONTRACT_PROTOCOL
+                ):
+                    orders[order] = None
+            elif kind == "work_report" or ExecutionResultPolicy.is_final_report(row):
+                task = ChatFormatting.report_relay_task_id(row)
+                if task:
+                    index = expected if kind == "work_report" else finished
+                    index.setdefault(order, set()).add(task)
+
+        changed = False
+        for order in orders:
+            if order in accepted or not expected.get(order):
+                continue
+            if expected[order] <= finished.get(order, set()):
+                receipt = self.append_work_acceptance_if_ready(
+                    user_id=user_id, group_id=group_id, work_order_id=order
+                )
+                changed = changed or receipt is not None
+        return changed
+
     def append_work_acceptance_if_ready(
         self, *, user_id: int, group_id: str, work_order_id: str
     ) -> dict[str, Any] | None:
         if not work_order_id:
             return None
+        # Two clients may reopen the same chat concurrently. Never block a
+        # poll behind a writer. The next read retries a missed receipt.
+        lock = FileLock(self.acceptance_lock)
+        try:
+            guard = lock.acquire(timeout=0)
+        except Timeout:
+            return None
+        with guard:
+            return self._accept_current_order(user_id, group_id, work_order_id)
+
+    def _accept_current_order(
+        self, user_id: int, group_id: str, work_order_id: str
+    ) -> dict[str, Any] | None:
         rows = [
             row
             for row in self.messages.read()
             if int(row.get("user_id") or 0) == int(user_id)
             and str(row.get("group_id") or "") == str(group_id)
             and (str(row.get("work_order_id") or "") == str(work_order_id))
+            and group_row_visible(row)
         ]
         if not rows:
             return None
