@@ -15,7 +15,9 @@ from tests.test_application.test_ai_group_chat_service import (
     "prior",
     ["running", "missing", "legacy", "partial", "unconfirmed", "awaiting_parent", "reconcile"],
 )
-@pytest.mark.parametrize("final", ["completed", "failed", "merge_conflict"])
+@pytest.mark.parametrize(
+    "final", ["completed", "failed", "merge_conflict", "cancelled", "canceled"]
+)
 def test_partial_result_does_not_claim_final_report(tmp_path, monkeypatch, prior, final):
     task_id = "original-task"
     employee = "codex-super-employee"
@@ -85,7 +87,7 @@ def test_partial_result_does_not_claim_final_report(tmp_path, monkeypatch, prior
 
     result.update(task_status=final, status=final, body="共三条记录")
     dispatcher.update(task_status=final, status=final, reconciliation_required=False)
-    expected = "blocked" if final == "merge_conflict" else final
+    expected = {"merge_conflict": "blocked", "canceled": "cancelled"}.get(final, final)
     restarted = make_service(tmp_path)
     restarted.get_messages(**identity)
     history = restarted.get_messages(**identity)

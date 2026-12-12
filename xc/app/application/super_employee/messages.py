@@ -11,6 +11,7 @@ from typing import Any
 from filelock import Timeout
 
 from app.application.message_repository import MessageRepository
+from app.domain.super_employee import confirmed_cancellation
 from app.infrastructure.persistence.super_employee_history_index import RecoveryRows
 
 from .common import (
@@ -52,6 +53,8 @@ class MessageSynchronizer:
             type(value) not in (str, int) or str(value) != task_id for value in identifiers
         ):
             return None
+        if task.get("status") == "canceled":
+            return {**task, "status": "cancelled"}
         return task
 
     def read_dispatch_receipt(
@@ -250,7 +253,7 @@ class MessageSynchronizer:
             if str(row.get("kind") or "") != DISPATCHER_MESSAGE_KIND:
                 return False
             task_id = str(row.get("task_id") or "").strip()
-            if not task_id:
+            if not task_id or confirmed_cancellation(row):
                 return False
             request_id = str(row.get("dispatch_request_id") or "")
             if request_id and request_id in direct_request_ids:
@@ -392,6 +395,8 @@ class MessageSynchronizer:
             "task_id": task_id,
             "task_status": task_status,
         }
+        if status == task_status == "cancelled":
+            patch["cancellation_confirmed"] = True
         changed = False
         for key, value in patch.items():
             if value and row.get(key) != value:
@@ -413,7 +418,9 @@ class MessageSynchronizer:
             if type(value := item.get("progress")) in (int, float) and 0 <= value <= 100
         ]
         progress = round(sum(progress_values) / len(progress_values)) if progress_values else 0
-        if status in {"completed", "merged"}:
+        if status in {"cancelled", "canceled"}:
+            head = "Para 任务已取消。"
+        elif status in {"completed", "merged"}:
             head = f"Para 任务已完成，{tool} 执行结果已回传。"
         elif status in {"failed", "merge_conflict"} or failed:
             head = f"Para 任务需要处理，{tool} 错误或冲突信息已回传。"

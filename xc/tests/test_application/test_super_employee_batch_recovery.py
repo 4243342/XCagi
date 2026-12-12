@@ -133,3 +133,60 @@ def test_readback_keeps_original_receipt_until_a_matching_observation(tmp_path, 
     assert restored["dispatch"]["status"] == "completed"
     assert requests[before:] == [("GET", "para.test", "/api/tasks/task-original")]
     assert outbox.read_bytes() == original
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+@pytest.mark.parametrize("state", ["cancelled", "canceled"])
+def test_cancelled_without_child_receipts_stops_polling(tmp_path, monkeypatch, indexed, state):
+    service = CodexSuperEmployeeService(storage_root=tmp_path)
+    service._append_messages([_dispatch("stopped"), _dispatch("second")])
+    observations = []
+
+    def fetch(task):
+        observations.append(task)
+        if task == "stopped":
+            return {"id": task, "status": state, "subtasks": []}
+        return _completed(task)
+
+    for _ in range(3):
+        reader = CodexSuperEmployeeService(storage_root=tmp_path)
+        monkeypatch.setattr(reader, "_fetch_para_task", fetch)
+        if not indexed:
+
+            def unavailable(*args):
+                raise HistoryIndexUnavailable
+
+            monkeypatch.setattr(reader._messages.history_index, "read", unavailable)
+        page = reader.group_task_messages(user_id=1, task_ids={"stopped", "second"})
+        [stopped] = [m for m in page if m["task_id"] == "stopped"]
+        assert stopped["kind"] == "dispatcher"
+        assert stopped["status"] == stopped["task_status"] == "cancelled"
+        assert "已取消" in stopped["body"]
+        assert any("result second" in m["body"] for m in page)
+    assert Counter(observations) == {"stopped": 1, "second": 1}
+
+
+def test_cancelled_prefix_keeps_uncertain_dispatch_eligible(tmp_path, monkeypatch):
+    service = CodexSuperEmployeeService(storage_root=tmp_path)
+    service._append_messages(
+        [
+            dict(_dispatch("prefix"), status="dispatch_unknown", reconciliation_required=True),
+            dict(_dispatch("legacy"), status="cancelled", task_status="cancelled"),
+        ]
+    )
+    observed = []
+
+    def fetch(task):
+        observed.append(task)
+        return {"id": task, "status": "cancelled"}
+
+    for _ in range(2):
+        reader = CodexSuperEmployeeService(storage_root=tmp_path)
+        monkeypatch.setattr(reader, "_fetch_para_task", fetch)
+        page = reader.group_task_messages(user_id=1, task_ids={"prefix", "legacy"})
+        [prefix] = [m for m in page if m["task_id"] == "prefix"]
+        assert prefix["status"] == "dispatch_unknown"
+        assert prefix["reconciliation_required"] and not prefix.get("cancellation_confirmed")
+        [legacy] = [m for m in page if m["task_id"] == "legacy"]
+        assert "已取消" in legacy["body"]
+    assert Counter(observed) == {"prefix": 2, "legacy": 1}

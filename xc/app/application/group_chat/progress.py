@@ -300,6 +300,8 @@ class ProgressSync:
         status = str(message.get("task_status") or "").strip().lower()
         if not status and not message.get("subtask_id"):
             status = str(message.get("status") or "").strip().lower()
+        if status == "canceled":
+            return "cancelled"
         if status == "merge_conflict":
             return "blocked"
         if status == "merged":

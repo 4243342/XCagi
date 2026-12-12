@@ -14,7 +14,11 @@ from pathlib import Path
 
 from cryptography.fernet import InvalidToken
 
-from app.domain.super_employee import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
+from app.domain.super_employee import (
+    DISPATCHER_MESSAGE_KIND,
+    PARA_TERMINAL_TASK_STATUSES,
+    confirmed_cancellation,
+)
 
 _RELATED_ROW_QUERIES = {
     ("request", "direct"): (
@@ -128,7 +132,11 @@ class HistoryIndex:
             int(bool(upgrade)),
             int(bool(direct)),
             int(bool(result)),
-            int((row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES),
+            # 2 excludes confirmed cancellations even without a child result.
+            # Older rows keep their eligibility until a matching observation.
+            2
+            if confirmed_cancellation(row)
+            else int((row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES),
         )
 
     @contextmanager
@@ -209,7 +217,7 @@ class HistoryIndex:
                     """UPDATE rows AS r SET
                     needs_static=(static=1 AND NOT EXISTS (
                         SELECT 1 FROM rows x WHERE x.owner=r.owner AND x.request=r.request AND x.blocks=1)),
-                    needs_dispatch=(dispatcher=1 AND length(r.task)>0 AND NOT EXISTS (
+                    needs_dispatch=(dispatcher=1 AND r.terminal<>2 AND length(r.task)>0 AND NOT EXISTS (
                         SELECT 1 FROM rows x WHERE x.owner=r.owner AND length(r.request)>0
                         AND x.request=r.request AND x.direct=1) AND NOT (r.terminal=1 AND (
                             EXISTS (SELECT 1 FROM rows x WHERE x.owner=r.owner AND x.task=r.task AND x.result=1)
@@ -366,16 +374,19 @@ class HistoryIndex:
             params = (owner, self.tag(task_id))
             dispatch = db.execute(
                 "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=1 "
-                "ORDER BY n DESC LIMIT 1", params,
+                "ORDER BY n DESC LIMIT 1",
+                params,
             ).fetchone()
             result = db.execute(
                 "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND result=1 "
-                "ORDER BY n DESC LIMIT 1", params,
+                "ORDER BY n DESC LIMIT 1",
+                params,
             ).fetchone()
             if not result:
                 result = db.execute(
                     "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=0 "
-                    "ORDER BY n DESC LIMIT 1", params,
+                    "ORDER BY n DESC LIMIT 1",
+                    params,
                 ).fetchone()
             offsets.extend(entry for entry in (dispatch, result) if entry)
         rows = RecoveryRows(self, db, sorted(offsets), uid, stream)
