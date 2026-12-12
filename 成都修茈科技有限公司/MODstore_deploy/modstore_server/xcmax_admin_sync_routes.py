@@ -127,6 +127,22 @@ class InvalidDeliveryId(ValueError):
     pass
 
 
+class InvalidSyncPayload(ValueError):
+    pass
+
+
+def _encode_sync_payload(payload: Any) -> str:
+    """Accept only objects that can be read back by _stored_payload_matches."""
+    if not isinstance(payload, dict):
+        raise InvalidSyncPayload("invalid sync payload")
+    try:
+        text = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        text.encode("utf-8")
+        return text
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise InvalidSyncPayload("invalid sync payload") from exc
+
+
 class DeliveryConflict(ValueError):
     """A peer reused a delivery ID for different content."""
 
@@ -198,11 +214,8 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                 operation = str(raw.get("operation") or "sync").strip()
                 if not entity_type or not entity_id:
                     continue
-                payload = raw.get("payload") or {}
-                try:
-                    payload_json = json.dumps(payload, ensure_ascii=False, default=str)
-                except RECOVERABLE_ERRORS:
-                    payload_json = "{}"
+                payload = raw.get("payload", {})
+                payload_json = _encode_sync_payload(payload)
                 origin_node = str(raw.get("origin_node") or "remote").strip() or "remote"
                 identity = _push_identity(raw)
                 if identity is not None:
@@ -270,7 +283,7 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
         }
     except DeliveryConflict as exc:
         return _facade().JSONResponse({"success": False, "message": str(exc)}, status_code=409)
-    except InvalidDeliveryId as exc:
+    except (InvalidDeliveryId, InvalidSyncPayload) as exc:
         return _facade().JSONResponse({"success": False, "message": str(exc)}, status_code=400)
     except RECOVERABLE_ERRORS:
         _facade().logger.exception("sync_receive failed")

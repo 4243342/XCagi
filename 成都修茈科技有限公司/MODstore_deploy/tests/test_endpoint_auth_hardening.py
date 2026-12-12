@@ -449,3 +449,68 @@ def test_sync_replay_requires_matching_durable_inbox(monkeypatch, tmp_path, alte
         assert conn.execute("SELECT * FROM xcmax_inbox").fetchall() == before
         assert conn.execute("SELECT count(*) FROM xcmax_changes").fetchone()[0] == 1
         assert conn.execute("SELECT inbox_id FROM xcmax_push_receipts").fetchall() == [(1,)]
+
+
+@pytest.fixture
+def sync_delivery(monkeypatch, tmp_path):
+    from uuid import uuid4
+
+    from modstore_server import xcmax_admin_api as api
+
+    path = tmp_path / "delivery.db"
+    monkeypatch.setenv("XCMAX_SYNC_DB_PATH", str(path))
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic-peer")
+    monkeypatch.setattr(api, "_schema_ready", False)
+    event = {"delivery_id": str(uuid4()), "entity_type": "ecosystem", "entity_id": "item"}
+    with _client(api.router) as client:
+        client.headers["X-XCMAX-Sync-Token"] = "synthetic-peer"
+        yield client, path, event
+
+
+@pytest.mark.parametrize(
+    "payload", [None, False, True, 0, 1, "", "x", [], [1], {"n": float("inf")}, {"text": "\ud800"}]
+)
+def test_sync_unreadable_payload_rolls_back_whole_delivery(sync_delivery, payload):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from uuid import uuid4
+
+    client, path, event = sync_delivery
+    bad = {**event, "payload": payload}
+    valid = {**event, "delivery_id": str(uuid4()), "payload": {"n": 0}}
+    legacy = {k: v for k, v in bad.items() if k != "delivery_id"}
+    for body in (bad, [valid, bad], [valid, legacy]):
+        response = client.post(
+            "/api/xcmax/sync/receive",
+            content=json.dumps(body),
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 400
+        assert response.json()["success"] is False
+    with closing(sqlite3.connect(path)) as db:
+        for table in ("xcmax_inbox", "xcmax_changes", "xcmax_push_receipts"):
+            assert db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "fields", [{}, {"payload": {}}, {"payload": {"n": 0, "v": [False, None, "样本"]}}]
+)
+def test_sync_object_matches_after_commit_and_replay(sync_delivery, fields):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    client, path, event = sync_delivery
+    for applied in (1, 0):
+        response = client.post("/api/xcmax/sync/receive", json={**event, **fields})
+        assert response.status_code == 200
+        assert response.json()["delivery_ids"] == [event["delivery_id"]]
+        assert response.json()["apply_result"]["applied"] == applied
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT delivery_id FROM xcmax_push_receipts").fetchall() == [
+            (event["delivery_id"],)
+        ]
+        for table in ("xcmax_inbox", "xcmax_changes"):
+            [(raw,)] = db.execute(f"SELECT payload_json FROM {table}").fetchall()
+            assert json.loads(raw) == fields.get("payload", {})
