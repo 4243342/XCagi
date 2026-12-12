@@ -550,6 +550,7 @@ const registerVoiceChatBridge = () => {
     messages,
     sendMessage: chatSendMessage,
     isLoading,
+    isRecalling,
     isStreamingReply,
     loadingProgressText,
   }
@@ -1123,6 +1124,7 @@ function protectComposerLineBreak(event: InputEvent) {
 }
 
 const { onAutoRefreshToolbarChange: _legacyWechatToolbarChange } = useChatViewHost({
+  isRecalling,
   pageScopeKey: () => messageSessionKey.value,
   modsStore,
   modsFromStore,
