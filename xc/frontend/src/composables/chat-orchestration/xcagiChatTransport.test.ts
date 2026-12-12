@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UIMessageChunk } from 'ai'
+import { parseChatStreamErrorResponse } from '@/api/chat'
 import { useAiSdkChatRound } from './useAiSdkChatRound'
 import { stepsFromAiParts, type AgentStepView } from '@/utils/agentStepChain'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
@@ -82,6 +83,53 @@ describe('xcagiChatTransport trace event', () => {
   })
 })
 
+
+describe('stream cancellation', () => {
+  beforeEach(() => {
+    sendChatStream.mockReset()
+    resumeChatStream.mockReset()
+  })
+
+  it('never submits a request after the caller has stopped the turn', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const result = await useAiSdkChatRound({}).send({}, controller.signal)
+    expect(result).toMatchObject({ aborted: true, error: { name: 'AbortError' } })
+    expect(sendChatStream).not.toHaveBeenCalled()
+  })
+
+  it('preserves a known HTTP denial when its response body stalls', async () => {
+    const controller = new AbortController()
+    resumeChatStream.mockResolvedValueOnce({ ok: false, status: 403 })
+    vi.mocked(parseChatStreamErrorResponse).mockImplementationOnce(() => {
+      controller.abort()
+      return new Promise(() => {})
+    })
+    const result = await useAiSdkChatRound({}).resume('original', controller.signal)
+    expect(result).toMatchObject({ aborted: true, error: { status: 403 } })
+    expect(resumeChatStream).toHaveBeenCalledOnce()
+    expect(sendChatStream).not.toHaveBeenCalled()
+  })
+
+  it('releases the late response body without forwarding events into replay', async () => {
+    const controller = new AbortController()
+    const onEvent = vi.fn()
+    const cancel = vi.fn()
+    let resolve!: (response: Response) => void
+    sendChatStream.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const round = useAiSdkChatRound({ onEvent })
+    const pending = round.send({ context: { turn_id: 'original' } }, controller.signal)
+    controller.abort()
+    expect((await pending).aborted).toBe(true)
+    resumeChatStream.mockResolvedValueOnce(sseResponse(['{"type":"done","result":{"response":"原回复"}}']))
+    const replay = round.resume('original')
+    resolve(new Response(new ReadableStream({ cancel })))
+    expect((await replay).error).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(onEvent).toHaveBeenCalledOnce()
+    expect(onEvent.mock.calls[0][0].result.response).toBe('原回复')
+  })
+})
 
 describe('native AI SDK tool stream', () => {
   it('resumes at the original opaque SSE cursor and keeps the consumed text only once', async () => {

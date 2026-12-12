@@ -903,7 +903,7 @@ describe('executeRemoteChatRound 断线续传与超时', () => {
     }
 
     const running = round.executeRemoteChatRound(['执行'], undefined, scope({ signal: aborter.signal }))
-    await vi.waitFor(() => expect(h.sendChatStream).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(attempt).toBe(1))
     aborter.abort()
     await running
 
@@ -1226,7 +1226,7 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
     expect(h.sendChatStream).not.toHaveBeenCalled()
   })
 
-  it('外部终止信号已触发时立即中止流', async () => {
+  it('请求开始前已停止时不提交、不回放、不显示模拟回复', async () => {
     const { round, deps } = setup()
     const aborter = new AbortController()
     aborter.abort()
@@ -1237,8 +1237,9 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
 
     await round.executeRemoteChatRound(['你好'], undefined, scope({ signal: aborter.signal }))
 
-    expect((h.sendChatStream.mock.calls[0][1] as { signal: AbortSignal }).signal.aborted).toBe(true)
-    expect(deps.applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '已收到')
+    expect(h.sendChatStream).not.toHaveBeenCalled()
+    expect(h.resumeChatStream).not.toHaveBeenCalled()
+    expect(deps.applyPlainTextToMessageIndex).not.toHaveBeenCalled()
   })
 
   it('流式卡住超过阈值时标记超时并终断', async () => {

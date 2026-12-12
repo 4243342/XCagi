@@ -1473,6 +1473,45 @@ describe('useChatOrchestration stream', () => {
     expect(applyPlainTextToMessageIndex).toHaveBeenCalledWith(0, 'late')
   })
 
+  it.each(['headers', 'reader', 'replay'])('recovers the original turn when %s ignores abort', async phase => {
+    vi.useFakeTimers()
+    try {
+      let late: (() => void) | undefined
+      if (phase === 'headers') {
+        sendChatStream.mockReturnValueOnce(new Promise(resolve => { late = () => resolve({ ok: true, body: {} }) }))
+      } else if (phase === 'reader') {
+        readPlannerSseResponse.mockImplementationOnce((_res, onEvent) => new Promise<void>(resolve => {
+          late = () => {
+            onEvent({ type: 'done', result: { success: true, response: '过期结果' } })
+            resolve()
+          }
+        }))
+      } else {
+        sendChatStream.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        resumeChatStream.mockReturnValueOnce(new Promise(resolve => { late = () => resolve({ ok: true, body: {} }) }))
+      }
+      getConversation.mockImplementationOnce(async (_sid, params) => ({ success: true, id: 'original',
+        turn_receipt: { turn_id: params.turn_id, receipt_kind: 'turn', durable: true, status: 'completed', message: '原轮次回执' },
+      }))
+      const api = useChatOrchestration({ sessionId: ref('original') })
+      api.messages.value = [{ role: 'ai', content: '', time: '', streamingShell: true }]
+      const pending = api.sendMessage('核对原始进度')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(phase === 'replay' ? 20_001 : 40_001)
+      await flushPromises()
+      expect(api.isLoading.value).toBe(false)
+      expect(api.isStreamingReply.value).toBe(false)
+      await pending
+      late!()
+      await flushPromises()
+      expect(sendChatStream).toHaveBeenCalledTimes(1)
+      expect(resumeChatStream).toHaveBeenCalledTimes(1)
+      expect(getConversation).toHaveBeenCalledTimes(1)
+      expect(applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '原轮次回执')
+      expect(continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it('turns a silent thinking stream into a recoverable timeout', async () => {
     vi.useFakeTimers()
     try {
