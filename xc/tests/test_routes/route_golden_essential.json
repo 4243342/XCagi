@@ -266,6 +266,7 @@
   "/api/lan/status",
   "/api/local-files/grants",
   "/api/local-files/grants/{grant_id}",
+  "/api/local-files/grants/{grant_id}/review-duty",
   "/api/local-files/grants/{grant_id}/revoke",
   "/api/local-files/grants/{grant_id}/sync",
   "/api/local-files/status",
