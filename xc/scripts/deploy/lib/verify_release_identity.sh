@@ -21,6 +21,7 @@ verify_release_identity_payload() {
     VERIFICATION_MODE="$verification_mode" python3 - <<'PY'
 import json
 import os
+import re
 import sys
 
 def unique_object(pairs):
@@ -65,10 +66,9 @@ build = payload.get("build", payload)
 if not isinstance(build, dict):
     print("[identity] malformed build identity", file=sys.stderr)
     raise SystemExit(1)
-actual_sha = str(build.get("git_sha") or "")
-actual_digest = str(build.get("image_digest") or "")
-actual_artifact = str(build.get("artifact_sha256") or "")
-actual_admin = str(build.get("admin_console_sha256") or "")
+if "git_sha" in payload and payload["git_sha"] != build.get("git_sha"):
+    print("[identity] conflicting deployment identities", file=sys.stderr)
+    raise SystemExit(1)
 expected_sha = os.environ["EXPECTED_GIT_SHA"]
 expected_digest = os.environ.get("EXPECTED_IMAGE_DIGEST", "")
 expected_artifact = os.environ.get("EXPECTED_ARTIFACT_SHA256", "")
@@ -78,31 +78,22 @@ expected_admin = os.environ.get("EXPECTED_ADMIN_CONSOLE_SHA256", "")
 if expected_admin and "admin_console_git_sha" in build and build["admin_console_git_sha"] != expected_sha:
     print("[identity] admin console git SHA mismatch", file=sys.stderr)
     raise SystemExit(1)
-if actual_sha != expected_sha:
-    print(
-        f"[identity] git SHA mismatch expected={expected_sha} actual={actual_sha or '<missing>'}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-if expected_digest and actual_digest != expected_digest:
-    print(
-        f"[identity] image digest mismatch expected={expected_digest} actual={actual_digest or '<missing>'}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-if expected_artifact and actual_artifact != expected_artifact:
-    print(
-        f"[identity] artifact SHA256 mismatch expected={expected_artifact} actual={actual_artifact or '<missing>'}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-if expected_admin and actual_admin != expected_admin:
-    print(
-        f"[identity] admin console SHA256 mismatch expected={expected_admin} actual={actual_admin or '<missing>'}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-print(json.dumps({"admin_console_sha256": actual_admin, "artifact_sha256": actual_artifact, "git_sha": actual_sha, "image_digest": actual_digest}, sort_keys=True))
+# Echo checked identities and well-formed optional checksums only. Remote fields
+# (including optional digests) must never become arbitrary public log text.
+verified = {}
+for field, expected, label in (
+    ("git_sha", expected_sha, "git SHA"),
+    ("image_digest", expected_digest, "image digest"),
+    ("artifact_sha256", expected_artifact, "artifact SHA256"),
+    ("admin_console_sha256", expected_admin, "admin console SHA256"),
+):
+    if expected and build.get(field) != expected:
+        print(f"[identity] {label} mismatch", file=sys.stderr)
+        raise SystemExit(1)
+    value = build.get(field)
+    pattern = r"sha256:[0-9a-f]{64}" if field == "image_digest" else r"[0-9a-f]{64}"
+    verified[field] = expected or (value if isinstance(value, str) and re.fullmatch(pattern, value) else "")
+print(json.dumps(verified, sort_keys=True))
 PY
 }
 

@@ -33,8 +33,60 @@ def trusted_actor(monkeypatch, admission_sessions):
     yield from trusted_actors_on_engine(engine, monkeypatch)
 
 
-@pytest.mark.parametrize(
-    "scenario",
+def check_busy_notice(case, job, run_id, scenario):
+    """Hold each real fence until the observer has returned without a write."""
+    from app.application.employee_runtime import scheduler_canonical as cron
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.user import User
+    from app.domain.shared_services.user_preference_service import _lock_preference_write
+
+    actor = case.actor
+
+    def scan():
+        # The dispatcher reuses its already initialized repository. A cold
+        # repository would first take the independent schema bootstrap lock.
+        return reconcile_cron_failure_notices(
+            repository=case.repository, stopped=lambda: False, cursor={}
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with actor.factory.begin() as locked:
+            if scenario == "busy_enrollment":
+                _lock_preference_write(
+                    locked,
+                    cron._REGISTRATION_PREFIX + cron.task_id(job, actor.context),
+                    cron._REGISTRATION_KEY,
+                )
+            elif scenario == "busy_owner":
+                locked.get(User, actor.user_id, with_for_update=True)
+            elif scenario == "busy_session":
+                locked.query(UserSession).filter_by(
+                    session_id=actor.session_id
+                ).with_for_update().one()
+            elif scenario == "busy_queue":
+                locked.get(AgentTaskExecutionRecord, run_id, with_for_update=True)
+            before = locked.query(MobileNotificationOutbox).count()
+            assert worker.submit(scan).result(timeout=2) == 0
+            assert locked.query(MobileNotificationOutbox).count() == before
+            assert locked.get(AgentTaskExecutionRecord, run_id).execution_count == 1
+
+
+def notice_scenarios(scenarios):
+    """Both databases cover enrollment contention. Only PostgreSQL has row locks."""
+    row_locks = {"busy_owner", "busy_session", "busy_queue"}
+    return pytest.mark.parametrize(
+        ("admission_sessions", "scenario"),
+        [
+            (backend, scenario)
+            for backend in ("sqlite", "postgres")
+            for scenario in scenarios
+            if backend == "postgres" or scenario not in row_locks
+        ],
+        indirect=["admission_sessions"],
+    )
+
+
+@notice_scenarios(
     [
         "queued",
         "late_opt_in",
@@ -45,6 +97,10 @@ def trusted_actor(monkeypatch, admission_sessions):
         "success",
         "dependency",
         "cancelled",
+        "busy_enrollment",
+        "busy_owner",
+        "busy_session",
+        "busy_queue",
         "rollback",
         "disabled",
         "tenant_changed",
@@ -149,6 +205,8 @@ def test_original_failure_notice_requires_same_current_enrollment(
         opened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         return reconcile_cron_failure_notices(repository=opened, stopped=lambda: False, cursor={})
 
+    if scenario.startswith("busy_"):
+        check_busy_notice(case, job, run_id, scenario)
     if scenario == "rollback":
 
         def reject(mapper, connection, target):
@@ -166,7 +224,7 @@ def test_original_failure_notice_requires_same_current_enrollment(
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         counts = list(workers.map(lambda _: scan(), range(2)))
-    if scenario not in {"queued", "rollback"}:
+    if scenario not in {"queued", "rollback"} and not scenario.startswith("busy_"):
         assert sum(counts) == 0
         with actor.factory() as db:
             assert db.query(MobileNotificationOutbox).count() == 0
@@ -210,3 +268,35 @@ def test_original_failure_notice_requires_same_current_enrollment(
         )
     assert case.repository.get(run_id).status == "failed"
     assert case.queue.get(run_id).execution_count == 1
+
+
+@pytest.mark.parametrize("budget", [7, 5000])
+def test_notice_lock_budget_is_local_and_never_raises_shorter_limits(admission_sessions, budget):
+    from app.application.employee_runtime.scheduler_failure_notice import _begin_notice_write
+
+    engine = admission_sessions.kw["bind"]
+    with engine.connect() as connection:
+        sqlite = engine.dialect.name == "sqlite"
+        query = (
+            "PRAGMA busy_timeout"
+            if sqlite
+            else ("SELECT setting FROM pg_settings WHERE name = 'lock_timeout'")
+        )
+        initial = int(connection.exec_driver_sql(query).scalar_one())
+        connection.commit()
+        try:
+            with admission_sessions(bind=connection) as db:
+                if sqlite:
+                    connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+                else:
+                    db.connection().exec_driver_sql(f"SET LOCAL lock_timeout = '{budget}ms'")
+                _begin_notice_write(db, "test-registration")
+                observed = int(connection.exec_driver_sql(query).scalar_one())
+                assert observed == (budget if sqlite else min(budget, 50))
+                db.rollback()
+            assert int(connection.exec_driver_sql(query).scalar_one()) == (
+                budget if sqlite else initial
+            )
+        finally:
+            if sqlite:
+                connection.exec_driver_sql(f"PRAGMA busy_timeout={initial}")

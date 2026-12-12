@@ -24,6 +24,17 @@ describe('approval API functions', () => {
     mockResolveApprovalApiPath.mockImplementation((p: string) => p)
   })
 
+  it('passes the shared chat deadline to both the list and the decision without retries', async () => {
+    const { signal } = new AbortController()
+    mockApi.get.mockResolvedValueOnce({ success: true, data: [] })
+    mockApi.post.mockResolvedValueOnce({ success: true })
+    await approvalApi.getMyRequests(42, 1, 500, undefined, signal)
+    await approvalApi.approve(17, 42, '同意', signal)
+    const options = { headers: { 'X-User-ID': '42' }, signal, retry: false }
+    expect(mockApi.get).toHaveBeenCalledWith('/api/approval/requests', expect.any(Object), options)
+    expect(mockApi.post).toHaveBeenCalledWith('/api/approval/requests/17/approve', expect.any(Object), options)
+  })
+
   describe('getPendingApprovals', () => {
     it('returns data with requests list on success', async () => {
       mockApi.get.mockResolvedValue({ success: true, data: [{ id: 1 }] })

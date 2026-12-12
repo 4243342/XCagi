@@ -4,6 +4,8 @@ import json
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from app.application import dataset_rag_app_service as datasets
 from app.application import user_memory_vector_app_service as vectors
 from app.application.agent_orchestrator.run_knowledge import RunKnowledge
@@ -220,3 +222,75 @@ def test_reviewed_terminal_feedback_is_recalled_only_in_its_authorized_scope(
         db.get(User, actor.user_id).tenant_id = actor.tenant_id + 1
     moved = trusted_actor(user_id=actor.user_id, tenant_id=actor.tenant_id + 1)
     assert _recall(moved, "changed-tenant") == []
+
+
+@pytest.mark.parametrize(("prior_status", "interrupt"), [("completed", False), ("failed", True)])
+def test_replanned_success_remembers_only_verified_actions(
+    monkeypatch, tmp_path, official_customer_readback, prior_status, interrupt
+):
+    from app.application.agent_orchestrator.plan_revision import effect_safe_completion_steps
+    from app.application.agent_orchestrator.result_verification import (
+        bind_execution_receipt,
+        freeze_verification_contract,
+    )
+    from app.application.agent_orchestrator.run_knowledge import (
+        reconcile_unavailable_terminal_memory,
+    )
+    from app.application.agent_orchestrator.run_models import ToolCall
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+
+    actor, _, result = official_customer_readback
+    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+    service = _open_memory_stores(monkeypatch, tmp_path)
+    context = _context(actor, "replanned-chat")
+    retired = AgentStep("old", "products", "query", status=prior_status, attempt_count=1)
+    current = AgentStep("new", "customers", "query", attempt_count=1)
+    run = AgentRun(user_id=str(actor.user_id), message="查询客户", steps=[retired, current])
+    run.metadata.update(
+        runtime_context=context,
+        task_context={"task_id": "replanned-query", "root_run_id": run.run_id},
+        plan_revision={"superseded_step_ids": [retired.step_id]},
+    )
+    prior = ToolCall(retired.step_id, retired.node_id, retired.tool_id, retired.action)
+    freeze_verification_contract(
+        run, retired, prior, get_tool_action_spec("products", "query"), context
+    )
+    prior.status = prior_status
+    prior.output = retired.output = (
+        {"success": False, "error_code": "not_found"}
+        if prior_status == "failed"
+        else {"success": True, "data": []}
+    )
+    bind_execution_receipt(prior)
+    run.tool_calls.append(prior)
+    bind_official_customer_readback(run, current, actor, result, verified=True)
+    run.status = "completed"
+    run.final_output = {"node_outputs": {current.node_id: current.output}}
+    assert effect_safe_completion_steps(run) == [current]
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    saved = repo.save(run)
+
+    def unavailable(*args, **kwargs):
+        raise TimeoutError("temporary memory outage")
+
+    with monkeypatch.context() as offline:
+        if interrupt:
+            offline.setattr(service, "propose_memory_candidate", unavailable)
+        RunKnowledge(repo).remember_run_outcome_for(saved)
+    receipt = saved.metadata["memory_feedback"]
+    assert receipt["memory_status"] == ("unavailable" if interrupt else "pending")
+    repo.save(saved)
+    restarted = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    service = _open_memory_stores(monkeypatch, tmp_path)
+    assert reconcile_unavailable_terminal_memory(
+        repository=restarted, cursor={}, stopped=lambda: False
+    ) == int(interrupt)
+    recovered = restarted.get(run.run_id)
+    assert recovered.metadata["memory_feedback"]["feedback_id"] == receipt["feedback_id"]
+    assert recovered.metadata["memory_feedback"]["memory_status"] == "pending"
+    assert [call.status for call in recovered.tool_calls] == [prior_status, "completed"]
+    (candidate,) = service.list_memories(scoped_personal_memory_id(context))
+    assert candidate["value"]["actions"] == ["customers.query"]

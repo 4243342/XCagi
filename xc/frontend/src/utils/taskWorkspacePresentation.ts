@@ -79,6 +79,14 @@ export function taskNeedsApproval(task: AgentTaskSummary | null | undefined): bo
   return task.approval_required === true || task.attention_state === 'approval_required' || dimension(task, 'approval_status') === 'pending'
 }
 
+export function taskProgressDetail(task: AgentTaskSummary | null | undefined): string {
+  const progress = task?.progress
+  if (!progress) return ''
+  if (progress.basis === 'status' && progress.status === 'blocked'
+    && (task.status !== 'blocked' || !Number.isInteger(task.attempt) || task.attempt < 1 || task.attempt !== progress.attempt)) return ''
+  return progress.detail
+}
+
 export function taskProgressPercent(task: AgentTaskSummary | null | undefined): number {
   if (!task) return 0
   const value = Number(task.progress?.percent)

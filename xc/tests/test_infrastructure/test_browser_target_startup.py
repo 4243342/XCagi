@@ -56,7 +56,7 @@ def test_native_startup_waits_for_owned_endpoint_publication(
 
 
 @pytest.mark.asyncio
-async def test_owned_endpoint_accepts_delayed_file_without_reconnecting(tmp_path):
+async def test_owned_endpoint_accepts_delayed_file_without_reconnecting(tmp_path, monkeypatch):
     path = tmp_path / "DevToolsActivePort"
     task = asyncio.create_task(target_session._owned_endpoint(path))
     await asyncio.sleep(0.02)
@@ -66,6 +66,38 @@ async def test_owned_endpoint_accepts_delayed_file_without_reconnecting(tmp_path
         12345,
         "/devtools/browser/synthetic-owned-browser",
     )
+    for prefix in ("", "12345\n"):
+        with monkeypatch.context() as patch:
+            await _check_initial_write(tmp_path, patch, prefix)
+
+
+async def _check_initial_write(tmp_path, monkeypatch, prefix):
+    path = tmp_path / "DevToolsActivePort"
+    original_open = Path.open
+    opened = asyncio.Event()
+    reads = []
+
+    def open_once(candidate, *args, **kwargs):
+        source = original_open(candidate, *args, **kwargs)
+        if candidate == path:
+            reads.append(source)
+            opened.set()
+        return source
+
+    with path.open("w") as writer:
+        writer.write(prefix)
+        writer.flush()
+        monkeypatch.setattr(Path, "open", open_once)
+        task = asyncio.create_task(target_session._owned_endpoint(path))
+        await asyncio.wait_for(opened.wait(), timeout=1)
+        await asyncio.sleep(0.01)
+        writer.write("12345\n/devtools/browser/synthetic-published"[len(prefix) :])
+        writer.flush()
+        assert await asyncio.wait_for(task, timeout=0.5) == (
+            12345,
+            "/devtools/browser/synthetic-published",
+        )
+    assert len(reads) == 1 and reads[0].closed
 
 
 @pytest.mark.asyncio

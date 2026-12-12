@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -25,6 +26,58 @@ from app.application.dataset_rag.models import (
 )
 from app.application.dataset_rag.repository import DatasetRepository
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+
+def elt_deletion_digest(
+    dataset: str,
+    document: str,
+    version: int | None,
+    metadata: dict[str, Any] | None,
+    context: DatasetAccessContext | None,
+) -> str | None:
+    if (
+        dataset != "office-docking"
+        or not document.startswith("elt-")
+        or context is None
+        or not context.tenant_id
+        or not context.actor_id
+        or type(version) is not int
+        or version < 1
+        or not metadata
+        or set(metadata) != {"elt_run_id", "content_hash"}
+        or not all(isinstance(value, str) and value for value in metadata.values())
+    ):
+        return None
+    identity = [dataset, document, context.tenant_id, context.actor_id, version, metadata]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def elt_deletion_confirmed(
+    state: _DatasetState | None,
+    payload: dict[str, Any] | None,
+    doc_key: str,
+    digest: str | None,
+) -> bool:
+    """Require the same receipt and complete removal in memory and on disk."""
+    if not digest or state is None or payload is None:
+        return False
+    receipts = payload.get("elt_deletions")
+    chunks = payload.get("chunks")
+    return (
+        doc_key not in state.documents
+        and doc_key not in payload["documents"]
+        and state.elt_deletions.get(doc_key) == digest
+        and isinstance(receipts, dict)
+        and receipts.get(doc_key) == digest
+        and isinstance(chunks, list)
+        and all(
+            isinstance(row, dict)
+            and isinstance(row.get("metadata"), dict)
+            and row["metadata"].get("document_id") != doc_key
+            for row in chunks
+        )
+        and all((chunk.metadata or {}).get("document_id") != doc_key for chunk in state.chunks)
+    )
 
 
 def _snapshot_document(snapshot: dict[str, Any], document_id: str) -> tuple[dict, list[dict]]:

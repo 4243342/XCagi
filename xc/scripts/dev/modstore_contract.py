@@ -41,7 +41,9 @@ PINNED_STORE_TREES = {
     # Combined cycle receipt isolation, database pool reuse and rankings scaffold (#2703–#2705).
     # #1663: persisted Butler activation across versions and owner-scoped execution.
     # #1663: parse only text policy values, preserving empty historical defaults.
-    "modstore_server": "75a603b0c787fd47b4e56a84a8eaefbf282a72e2",
+    # #1662: compare the stored inbox original before confirming a redelivery.
+    # Desktop duty report analysis uses the existing Butler without tools (#1661).
+    "modstore_server": "86f469777cc8d96ac062a5861add4940402aba11",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

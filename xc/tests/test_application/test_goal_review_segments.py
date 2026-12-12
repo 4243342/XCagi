@@ -302,6 +302,34 @@ def test_unknown_original_model_request_blocks_the_next_segment(segmented):
     assert len(segmented.requests) == 2
 
 
+def _begin_hierarchy_review(state):
+    from app.application.agent_runtime import goal_verification_task as checkpoint
+
+    state.store.update(
+        state.run_id, lambda _run, metadata: metadata.update(active_phase="execution")
+    )
+    state.store.revise_hierarchy(
+        state.run_id,
+        {
+            "expected_version": 0,
+            "parent_node_id": "root",
+            "reason": "保存原目标分解检查点",
+            "nodes": [
+                {
+                    "node_id": "remaining",
+                    "goal": "解释原库存概念",
+                    "kind": "composite",
+                    "covers": ["original"],
+                }
+            ],
+        },
+        generation=state.generation,
+    )
+    state.job = checkpoint.begin_verification(
+        state.store, state.run_id, generation=state.generation, rows=[], output=state.output
+    )
+
+
 @pytest.mark.parametrize("with_hierarchy", [False, True])
 def test_segment_checkpoint_survives_sql_reopen_even_if_next_request_was_in_progress(
     review_task, with_hierarchy
@@ -313,29 +341,7 @@ def test_segment_checkpoint_survives_sql_reopen_even_if_next_request_was_in_prog
 
     state = review_task
     if with_hierarchy:
-        state.store.update(
-            state.run_id, lambda _run, metadata: metadata.update(active_phase="execution")
-        )
-        state.store.revise_hierarchy(
-            state.run_id,
-            {
-                "expected_version": 0,
-                "parent_node_id": "root",
-                "reason": "保存原目标分解检查点",
-                "nodes": [
-                    {
-                        "node_id": "remaining",
-                        "goal": "解释原库存概念",
-                        "kind": "composite",
-                        "covers": ["original"],
-                    }
-                ],
-            },
-            generation=state.generation,
-        )
-        state.job = checkpoint.begin_verification(
-            state.store, state.run_id, generation=state.generation, rows=[], output=state.output
-        )
+        _begin_hierarchy_review(state)
     raw = {"id": "settled", "status": "completed", "output": []}
     identity = checkpoint.review_input_identity(state.job)
     segment_state = {
@@ -444,10 +450,75 @@ def test_segment_cache_requires_unique_authoritative_original_sql_calls(segmente
     assert len(segmented.requests) == 2
 
 
-def test_context_overflow_preserves_original_goals_without_a_model_call(verifier):
+@pytest.mark.parametrize("window", [8192, 16000, 32000])
+def test_context_overflow_preserves_original_goals_without_a_model_call(verifier, window):
+    verifier.config.context_window = window
     verifier.run.message = "原始目标" * 10000
     verifier.run.metadata["runtime_goal_contract"] = build_goal_contract(verifier.run)
     report = verifier.verify()
     assert not report["accepted"] and report["error_code"] == "goal_verification_context_exhausted"
     assert not verifier.requests
     assert report["attempts"][0]["estimated_input_tokens"] > verifier.config.context_window
+
+
+@pytest.mark.parametrize(
+    "review_task",
+    [{"message": "原始目标" * 10000, "requirements": [{"source": "原始目标", "kind": "reply"}]}],
+    indirect=True,
+)
+@pytest.mark.parametrize("with_hierarchy", [False, True])
+def test_capacity_rejection_survives_original_sql_job(review_task, with_hierarchy, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_runtime import goal_verification_task as checkpoint
+    from app.application.agent_runtime.verification_budget import JOB_KEY
+    from app.infrastructure.xiaox.binding import XiaoxBindingStore
+
+    state = review_task
+    if with_hierarchy:
+        _begin_hierarchy_review(state)
+    binding = state.store.get(state.run_id)
+    monkeypatch.setattr(
+        "app.application.agent_runtime.goal_verifier._goal_client",
+        lambda *args, **kwargs: pytest.fail("unexpected model call"),
+    )
+    report = verify_runtime_goal(
+        binding, SimpleNamespace(context_window=8192), rows=[], output=state.output
+    )
+    assert report["error_code"] == "goal_verification_context_exhausted"
+    assert report["accepted"] is False
+    assert review_input_identity(report) == review_input_identity(state.job)
+    assert ("hierarchy_digest" in report) is with_hierarchy
+
+    def finish(value):
+        return checkpoint.finish_verification(
+            state.store,
+            state.run_id,
+            job_id=state.job["job_id"],
+            generation=state.generation,
+            review=value,
+        )
+
+    for key in review_input_identity(report):
+        forged = dict(report, **{key: "other"})
+        forged.pop("report_digest")
+        forged["report_digest"] = canonical_digest(forged)
+        with pytest.raises(XiaoxBindingError) as error:
+            finish(forged)
+        assert error.value.code == "goal_verification_changed"
+    finish(report)
+    reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=state.actor.factory))
+    saved = reopened.get(state.run_id).run
+    job = saved.metadata[JOB_KEY]
+    assert saved.metadata["runtime_goal_verification"] == report
+    assert job["report_digest"] == report["report_digest"]
+    assert job["state"] == "blocked" and job["error_code"] == report["error_code"]
+    assert not checkpoint.resumable_verification(saved, [], respect_backoff=False)
+    assert (
+        saved.message
+        == saved.metadata["runtime_goal_contract"]["request"]["text"]
+        == "原始目标" * 10000
+    )
+    assert saved.tool_calls == binding.run.tool_calls == []
+    assert saved.llm_calls == binding.run.llm_calls

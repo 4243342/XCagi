@@ -93,22 +93,31 @@ def verify_runtime_goal(
     context_window = int(getattr(config, "context_window", 0) or 0)
     estimated_input_tokens = estimate_context_tokens([{"role": "user", "content": original_text}])
     if context_window and estimated_input_tokens >= context_window - 512:
-        return {
-            "protocol": GOAL_PROTOCOL,
-            "verifier_version": VERIFIER_VERSION,
-            "status": "unavailable",
-            "mode": "business",
-            "accepted": False,
-            "review": None,
-            "feedback": "原目标超过当前模型容量，全部原文保留；不能删减目标后宣称核验完成。",
-            "error_code": "goal_verification_context_exhausted",
-            "attempts": [
-                {
-                    "attempt": 1,
-                    "estimated_input_tokens": estimated_input_tokens,
-                }
-            ],
-        }
+        # Bind the refusal to the same original inputs as begin_verification.
+        # No model request, inventory expansion or cached verdict is needed.
+        from app.application.agent_runtime.goal_verification_task import _identity
+
+        reviewed_output = plan_delivery.output if plan_delivery is not None else output
+        identity = _identity(binding.run, rows, reviewed_output)
+        return _finish_report(
+            {
+                **review_input_identity(identity),
+                "protocol": GOAL_PROTOCOL,
+                "verifier_version": VERIFIER_VERSION,
+                "status": "unavailable",
+                "mode": "business",
+                "accepted": False,
+                "review": None,
+                "feedback": "原目标超过当前模型容量，全部原文保留；不能删减目标后宣称核验完成。",
+                "error_code": "goal_verification_context_exhausted",
+                "attempts": [
+                    {
+                        "attempt": 1,
+                        "estimated_input_tokens": estimated_input_tokens,
+                    }
+                ],
+            }
+        )
     validate_runtime_goal(binding.run)
     contract = binding.run.metadata["runtime_goal_contract"]
     answers = goal_answers(binding.run)

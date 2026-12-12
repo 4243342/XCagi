@@ -59,13 +59,26 @@ def terminal_stream_response(stream: Any) -> dict[str, Any]:
     import httpx
     from openai import APIError, APITimeoutError
 
+    # The SDK wraps read errors, but closing after [DONE] can raise directly.
+    timeouts: tuple[type[Exception], ...] = (httpx.TimeoutException,)
+    errors: tuple[type[Exception], ...] = (httpx.HTTPError,)
+    try:
+        import httpx2
+    except ImportError:
+        pass
+    else:
+        timeouts += (httpx2.TimeoutException,)
+        errors += (httpx2.HTTPError,)
+
     try:
         with stream:
             events = list(stream)
-    except httpx.TimeoutException as exc:
-        raise APITimeoutError(request=exc.request) from exc
-    except httpx.HTTPError as exc:
-        raise APIError("Verification stream interrupted", request=exc.request, body=None) from exc
+    except timeouts as exc:
+        raise APITimeoutError(request=stream.response.request) from exc
+    except errors as exc:
+        raise APIError(
+            "Verification stream interrupted", request=stream.response.request, body=None
+        ) from exc
     terminal = next(
         (
             event.response
@@ -81,7 +94,8 @@ def terminal_stream_response(stream: Any) -> dict[str, Any]:
             request=stream.response.request,
             body=None,
         )
-    return terminal.model_dump()
+    payload: dict[str, Any] = terminal.model_dump()
+    return payload
 
 
 def verbatim_blocks(text: str) -> list[str]:
@@ -707,6 +721,12 @@ def finish_verification(
                 "attempt": job["attempts"],
                 "job_id": job_id,
                 "report_digest": review.get("report_digest"),
+                # Only the fixed capacity code belongs in live and replayed chat events.
+                **(
+                    {"failure_kind": code}
+                    if state == "unavailable" and code == "goal_verification_context_exhausted"
+                    else {}
+                ),
             },
         )
         if run.metadata.get("replanning_decisions"):

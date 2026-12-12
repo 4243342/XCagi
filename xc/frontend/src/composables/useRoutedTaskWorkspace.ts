@@ -4,7 +4,7 @@ import { APPROVAL_GRANT_REJECTED_MESSAGE, approveRunWithFreshGrant } from '@/api
 import { showAppToast } from './useAppToast'
 import type { AgentStateDimensions, AgentTaskSummary } from '@/api/agentRuns'
 import type { TaskItem } from './useChatPersistence'
-import { taskNeedsApproval, taskProgressPercent, taskStateDimensions, taskStatusLabel, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
+import { taskNeedsApproval, taskProgressDetail, taskProgressPercent, taskStateDimensions, taskStatusLabel, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
 
 export interface RoutedTaskWorkspaceProps {
   workspaceTaskId?: string
@@ -53,13 +53,16 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
     const payload = localTask?.payload || {}
     const rawStatus = String(summary?.status || payload.rawRunStatus || localTask?.status || '')
     const summaryProgress = summary ? taskProgressPercent(summary) : undefined
+    const progress = summary?.progress
+    const detail = progress?.basis === 'files' || (progress?.basis === 'status' && progress.status === 'blocked')
+      ? taskProgressDetail(summary) : ''
     const stage = summary?.progress?.stage || localTask?.stage || taskStatusLabel(rawStatus)
     return {
       title: String(summary?.title || localTask?.title || workspaceTaskId.value),
       status: rawStatus,
       stage: stage === '等待依赖解除' ? '任务已阻塞，请核对原因' : String(stage),
       progress: summary?.progress?.indeterminate ? undefined : summaryProgress ?? localTask?.progress,
-      ...(summary?.progress?.basis === 'files' ? { detail: summary.progress.detail } : {}),
+      ...(detail ? { detail } : {}),
       unreadCount: taskUnreadCount(summary),
       approvalRequired: taskNeedsApproval(summary),
       stateDimensions: taskStateDimensions(summary || payload.stateDimensions as AgentStateDimensions | undefined),

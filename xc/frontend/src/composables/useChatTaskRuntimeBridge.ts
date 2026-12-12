@@ -49,19 +49,24 @@ export function useChatTaskRuntimeBridge(options: UseChatTaskRuntimeBridgeOption
 
   async function loadSession(conversationId: string): Promise<void> {
     const requestedVersion = scopeVersion
+    workspace.invalidateSelection()
     await options.loadConversation(conversationId)
     if (requestedVersion !== scopeVersion) return
     await workspace.refreshTasks()
   }
 
   function newConversation(): void {
+    workspace.invalidateSelection()
     options.newConversation()
     void workspace.refreshTasks()
   }
 
   async function selectTask(task: TaskItem): Promise<void> {
     if (task.type === 'agent_task') await workspace.selectTask(task)
-    else options.toggleExpanded(task.id)
+    else {
+      workspace.invalidateSelection()
+      options.toggleExpanded(task.id)
+    }
   }
 
   async function controlTask(taskId: string, action: 'cancel' | 'retry'): Promise<void> {

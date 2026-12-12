@@ -6,6 +6,7 @@ import os
 from copy import deepcopy
 
 from sqlalchemy import inspect, select
+from sqlalchemy.exc import OperationalError
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_execution_models import _deadline, same_execution_run
@@ -17,6 +18,7 @@ from app.domain.task_lifecycle.clarification_deadline import (
     pending_question,
     unexecuted_target,
 )
+from app.utils.operational_errors import is_database_transaction_conflict
 from app.utils.time import utc_now_iso
 
 
@@ -34,10 +36,14 @@ def publish_deadline(db, run: AgentRun, previous: AgentRun | None) -> None:
     prior_step = (
         next((s for s in previous.steps if s.step_id == step.step_id), None) if previous else None
     )
-    if prior_step and any(
-        e.event_type == "step.clarification_required"
-        and clarification_event_step_id(e) == step.step_id
-        for e in previous.events
+    if (
+        previous is not None
+        and prior_step
+        and any(
+            e.event_type == "step.clarification_required"
+            and clarification_event_step_id(e) == step.step_id
+            for e in previous.events
+        )
     ):
         # Re-rendering the original question (including after pause) cannot
         # renew an existing deadline or impose a new one on a historical wait.
@@ -142,15 +148,40 @@ def guard_answer(db, previous, candidate, *, now):
     return True
 
 
-def _expire(repository, run_id):
+def _fence_expiry(db, run_id):
     from app.application.agent_orchestrator.task_execution_sql_repository import (
         fence_unleased_observation,
     )
+
+    connection = db.connection()
+    if connection.dialect.name == "postgresql":
+        # Cover the queue, parent and receipt locks for this transaction only.
+        timeout = int(
+            connection.exec_driver_sql(
+                "SELECT setting FROM pg_settings WHERE name = 'lock_timeout'"
+            ).scalar_one()
+        )
+        if timeout == 0 or timeout > 50:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '50ms'")
+    elif connection.dialect.name == "sqlite":
+        # The queue fence acquires the SQLite writer. Restore the pooled setting.
+        timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        if timeout > 50:
+            connection.exec_driver_sql("PRAGMA busy_timeout=50")
+            try:
+                return fence_unleased_observation(db, run_id)
+            finally:
+                connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
+    return fence_unleased_observation(db, run_id)
+
+
+def _expire(repository, run_id):
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
-    from app.domain.task_lifecycle.control import SessionBook, remember
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+    from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError, remember
 
     with repository.transaction() as db:
-        if not fence_unleased_observation(db, run_id):
+        if not _fence_expiry(db, run_id):
             return False
         record = db.get(AgentRunRecord, run_id, with_for_update=True)
         run = repository._record_to_run(record) if record is not None else None
@@ -166,7 +197,13 @@ def _expire(repository, run_id):
             return False
         book = SessionBook(db)
         tenant = tenant_id_of_run(run)
-        history = book.get("agent", tenant, run_id)
+        row = db.get(TaskLifecycleRecord, ("agent", tenant, run_id), with_for_update=True)
+        try:
+            history = book.decode_body(row.body_json if row is not None else None, strict=True)
+        except TaskLifecycleError:
+            return False
+        if not isinstance(history.get("effects", []), list):
+            return False
         # This decision is exclusively about the missing answer. All original
         # calls, independent results and unsettled effect IDs stay intact.
         updated = deepcopy(run)
@@ -242,6 +279,11 @@ def reconcile_input_deadlines(*, repository, stopped, cursor):
             run is not None
             and input_deadline_elapsed(run, utc_now_iso(), tenant_id_of_run(run)) is True
         ):
-            count += _expire(repository, run_id)
+            try:
+                count += _expire(repository, run_id)
+            except OperationalError as error:
+                # Revisit the rolled-back wait after the cursor wraps.
+                if not is_database_transaction_conflict(error):
+                    raise
         cursor["after"] = run_id
     return count

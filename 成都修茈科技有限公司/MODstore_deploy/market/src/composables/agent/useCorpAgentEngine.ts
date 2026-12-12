@@ -51,6 +51,7 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
     pending.progressText = '正在连接咨询服务…'
 
     const context: AgentContext = {
+      signal: controller.signal,
       route: pathname,
       pageTitle: document.title,
       pageSummary: publicSupport ? '官网公开产品与客服咨询（未登录，无个人工单权限）' : getCorpPageKnowledge(pageId).title,
@@ -115,8 +116,10 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
     const pending = makeAssistantMsg('…', true)
     agentStore.addMessage(pending)
 
+    const controller = new AbortController()
+    agentStore.requestController = controller
     try {
-      const taskResult = await runCorpQuickTask(action)
+      const taskResult = await runCorpQuickTask(action, controller.signal)
       if (generation !== agentStore.conversationGeneration) return
       if (taskResult?.assistantReply) {
         agentStore.updateMessage(pending.id, { content: taskResult.assistantReply, isLoading: false })
@@ -133,6 +136,7 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       agentStore.setMode('error')
     } finally {
       if (generation === agentStore.conversationGeneration) {
+        if (agentStore.requestController === controller) agentStore.requestController = null
         agentStore.isLoading = false
         if (agentStore.mode === 'thinking') agentStore.setMode('idle')
       }

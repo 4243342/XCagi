@@ -52,27 +52,29 @@ class CrossEncoderReranker:
         self._model_name = model_name
         self._model: Any | None = None
         self._backend = ""
+        self._model_lock = threading.Lock()
 
     def _model_or_none(self) -> Any | None:
-        if self._model is not None:
-            return self._model
-        try:
-            from fastembed.rerank.cross_encoder import TextCrossEncoder
+        with self._model_lock:
+            if self._model is not None:
+                return self._model
+            try:
+                from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-            self._model = TextCrossEncoder(model_name=self._model_name)
-            self._backend = "fastembed"
-            return self._model
-        except RECOVERABLE_ERRORS:
-            logger.debug("fastembed rerank 不可用，尝试 sentence-transformers")
-        try:
-            from sentence_transformers import CrossEncoder
+                self._model = TextCrossEncoder(model_name=self._model_name)
+                self._backend = "fastembed"
+                return self._model
+            except RECOVERABLE_ERRORS:
+                logger.debug("fastembed rerank 不可用，尝试 sentence-transformers")
+            try:
+                from sentence_transformers import CrossEncoder
 
-            self._model = CrossEncoder(self._model_name)
-            self._backend = "sentence-transformers"
-        except RECOVERABLE_ERRORS:
-            logger.warning("rerank 模型不可用：%s", self._model_name, exc_info=True)
-            return None
-        return self._model
+                self._model = CrossEncoder(self._model_name)
+                self._backend = "sentence-transformers"
+            except RECOVERABLE_ERRORS:
+                logger.warning("rerank 模型不可用：%s", self._model_name, exc_info=True)
+                return None
+            return self._model
 
     @property
     def unit_score_contract(self) -> dict[str, str] | None:

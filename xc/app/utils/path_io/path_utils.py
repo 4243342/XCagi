@@ -199,7 +199,7 @@ def get_log_dir() -> str:
 
 
 def get_shipment_output_dir() -> str:
-    from app.infrastructure.tenant_scope import current_tenant_id
+    from app.domain.context.current_request import current_tenant_id
 
     root = get_app_data_dir()
     tenant = current_tenant_id()

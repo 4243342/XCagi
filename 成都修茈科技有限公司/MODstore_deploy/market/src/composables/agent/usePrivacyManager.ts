@@ -21,6 +21,9 @@ export function usePrivacyManager() {
 
     if (permission.confirmStrategy === 'auto') return true
 
+    // Replacing the current card would leave its caller waiting indefinitely.
+    if (agentStore.pendingAction) return false
+
     // 生成 pending action，等待用户确认
     return new Promise<boolean>((resolve) => {
       const id = `action-${++_actionCounter}`

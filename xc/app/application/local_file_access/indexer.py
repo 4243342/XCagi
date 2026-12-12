@@ -251,6 +251,18 @@ def _mark_error(grant_id: int, owner_id: int, tenant: int, *, purge: bool = Fals
         pass
 
 
+def _file_version(candidate: CandidateFile) -> tuple[int, int, int]:
+    info = candidate.path.stat()
+    if (info.st_size, info.st_mtime_ns) != (candidate.size_bytes, candidate.mtime_ns):
+        raise LocalFileAccessError("local_file_changed", "文件在索引期间发生变化，等待下次扫描")
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _require_version(candidate: CandidateFile, version: tuple[int, int, int]) -> None:
+    if _file_version(candidate) != version:
+        raise LocalFileAccessError("local_file_changed", "文件在索引期间发生变化，等待下次扫描")
+
+
 def _sha256(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -342,6 +354,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
             # access or mutation, recheck eligibility and read the authoritative row.
             if not _still_active(grant_id, owner_id, tenant):
                 return
+            stored_id = None
             try:
                 state = _existing_document(grant_id, owner_id, tenant, path)
                 if (
@@ -352,7 +365,9 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                 ):
                     skipped += 1
                     continue
+                version = _file_version(candidate)
                 digest = _sha256(candidate.path)
+                _require_version(candidate, version)
                 if not _still_active(grant_id, owner_id, tenant):
                     return
                 if state is not None and state.status == "indexed" and state.sha256 == digest:
@@ -367,6 +382,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                     else _document_id(grant_id, candidate.relative_path)
                 )
                 text, parser, parser_meta = extract_text(candidate.path)
+                _require_version(candidate, version)
                 if not _still_active(grant_id, owner_id, tenant):
                     return
                 with tenant_scope(tenant):
@@ -396,6 +412,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                     )
                 # 以知识库回执里的 document_id 为准，删除时才能命中同一条文档。
                 stored_id = str(((result.get("document") or {}).get("document_id")) or document_id)
+                _require_version(candidate, version)
                 _upsert_document(
                     grant_id,
                     owner_id,
@@ -404,11 +421,12 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                     candidate,
                     digest,
                     stored_id,
+                    grant.device_id,
                 )
                 indexed += 1
             except (LocalFileAccessError,) + RECOVERABLE_ERRORS as exc:
                 failed += 1
-                _record_failure(grant_id, owner_id, tenant, path, str(exc))
+                _record_failure(grant_id, owner_id, tenant, path, str(exc), stored_id=stored_id)
                 audit_log(
                     "local_file_access.index_error",
                     actor_id=owner_id,
@@ -490,8 +508,34 @@ def _upsert_document(
     candidate,
     digest: str,
     document_id: str,
+    device_id: str,
 ) -> None:
+    from app.db.models.user import User
+
     with tenant_scope(tenant), get_db() as db:
+        # Ingestion happens outside SQL. Serialize publication with revocation,
+        # retaining a late document ID for cleanup through the error path.
+        grant_query = db.query(LocalFileGrant).filter(
+            LocalFileGrant.id == grant_id,
+            LocalFileGrant.tenant_id == tenant,
+            LocalFileGrant.owner_user_id == owner_id,
+            LocalFileGrant.device_id == device_id,
+            LocalFileGrant.is_active.is_(True),
+        )
+        if db.get_bind().dialect.name == "sqlite":
+            # SQLite has no row locks. Acquire the writer before checking the grant.
+            grant_query.update(
+                {LocalFileGrant.updated_at: LocalFileGrant.updated_at}, synchronize_session=False
+            )
+        current = grant_query.with_for_update(read=True, skip_locked=True).first()
+        if current is None or not _on_current_device(current):
+            raise LocalFileAccessError("local_file_grant_changed", "目录授权已变更，未确认索引")
+        if device_id and db.scalar(
+            select(User.id).where(
+                User.id == owner_id, User.tenant_id == tenant, User.is_active.is_(True)
+            ).with_for_update(read=True, skip_locked=True)
+        ) is None:
+            raise LocalFileAccessError("local_file_owner_changed", "目录所属账号已变更，未确认索引")
         row = (
             db.query(LocalFileDocument)
             .filter(
@@ -521,7 +565,9 @@ def _upsert_document(
         db.commit()
 
 
-def _record_failure(grant_id: int, owner_id: int, tenant: int, path: str, error: str) -> None:
+def _record_failure(
+    grant_id: int, owner_id: int, tenant: int, path: str, error: str, *, stored_id: str | None = None
+) -> None:
     with tenant_scope(tenant), get_db() as db:
         row = (
             db.query(LocalFileDocument)
@@ -540,6 +586,10 @@ def _record_failure(grant_id: int, owner_id: int, tenant: int, path: str, error:
                 dataset_id=DATASET_ID,
             )
             db.add(row)
+        # Ingest may have succeeded before the source changed. Keep its canonical
+        # ID for the next sync or purge without publishing an indexed receipt.
+        if stored_id:
+            row.document_id = stored_id
         row.status = "error"
         row.last_error = str(error or "")[:2000]
         row.attempt_count = int(row.attempt_count or 0) + 1
@@ -691,23 +741,50 @@ def status_snapshot(grant_id: int, owner_id: int, tenant: int) -> dict[str, Any]
 FILE_EVENT = "observation.file_changed"
 
 
+def _pending_observations(db):
+    # A competing consumer owns its locked rows. A later pass can retry them.
+    return (
+        db.query(NeuroEventLog)
+        .filter(
+            NeuroEventLog.event_type == FILE_EVENT,
+            NeuroEventLog.source == "local_file_index",
+            NeuroEventLog.side_effect == "observation_pending",
+        )
+        .with_for_update(skip_locked=True)
+    )
+
+
 def _acknowledge(db, row: NeuroEventLog, payload: dict | None = None) -> bool:
-    if row.event_type != FILE_EVENT or row.source != "local_file_index":
+    try:
+        original = json.loads(row.payload)
+    except (ValueError, RecursionError):
+        original = None
+    envelope = original.get("observation") if isinstance(original, dict) else None
+    valid = (
+        isinstance(envelope, dict)
+        and envelope.get("protocol") == "xcagi.observation.v1"
+        and type(envelope.get("sequence")) is int
+        and envelope["sequence"] == row.id
+    )
+    if payload is not None and (not valid or payload != {**original, "event_log_id": row.id}):
         return False
-    original = json.loads(row.payload)
-    if payload is not None and payload != {**original, "event_log_id": row.id}:
-        return False
-    # Atomic acknowledgement of the exact original evidence. Duplicate signals
-    # and competing startup consumers cannot modify source facts or run tools.
-    return bool(
+    # Only SQL recovery can quarantine an unreadable original. Never change
+    # evidence or count a quarantine as a successful acknowledgement.
+    updated = (
         db.query(NeuroEventLog)
         .filter(
             NeuroEventLog.id == row.id,
+            NeuroEventLog.event_type == FILE_EVENT,
+            NeuroEventLog.source == "local_file_index",
             NeuroEventLog.payload == row.payload,
             NeuroEventLog.side_effect == "observation_pending",
         )
-        .update({"side_effect": "observation_consumed"}, synchronize_session=False)
+        .update(
+            {"side_effect": "observation_consumed" if valid else "observation_invalid"},
+            synchronize_session=False,
+        )
     )
+    return valid and bool(updated)
 
 
 def consume_file_observation(event) -> bool:
@@ -718,7 +795,7 @@ def consume_file_observation(event) -> bool:
     if type(identity) is not int or identity <= 0:
         return False
     with get_host_db() as db:
-        row = db.get(NeuroEventLog, identity)
+        row = _pending_observations(db).filter(NeuroEventLog.id == identity).first()
         return bool(row is not None and _acknowledge(db, row, payload))
 
 
@@ -726,12 +803,7 @@ def reconcile_file_observations(*, limit: int = 100) -> int:
     """A process restart or bus outage reads the same pending SQL receipts."""
     with get_host_db() as db:
         rows = (
-            db.query(NeuroEventLog)
-            .filter(
-                NeuroEventLog.event_type == FILE_EVENT,
-                NeuroEventLog.source == "local_file_index",
-                NeuroEventLog.side_effect == "observation_pending",
-            )
+            _pending_observations(db)
             .order_by(NeuroEventLog.id)
             .limit(max(1, min(int(limit), 200)))
         )

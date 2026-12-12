@@ -149,7 +149,7 @@ function buildDepartmentGraph(emps: EmpRow[]) {
         padding: '0',
         color,
         fontWeight: '700',
-        fontSize: '0.78rem',
+        fontSize: '16px',
       },
     })
 
@@ -185,11 +185,12 @@ function buildDepartmentGraph(emps: EmpRow[]) {
           color: 'var(--color-text-primary,#172033)',
           border: deployed ? `1px solid ${color}55` : '1px dashed #d97706',
           borderRadius: '10px',
-          padding: '8px 12px',
+          padding: '7px 10px',
           width: `${NODE_W}px`,
           minWidth: `${NODE_W}px`,
           maxWidth: `${NODE_W}px`,
-          fontSize: '0.78rem',
+          fontSize: '16.5px',
+          lineHeight: '18px',
           boxSizing: 'border-box',
         },
       })
@@ -366,9 +367,8 @@ function buildCraftPipelineEdgesForDept(deptId: string, idSet: Set<string>): Edg
         id: `pipeline-${deptId}-${i}-${prev}-${curr}`,
         source: deptNodeId(deptId, prev),
         target: deptNodeId(deptId, curr),
-        label: '管线',
+        ariaLabel: '管线',
         style: { stroke: '#4ade80', strokeWidth: 2 },
-        labelStyle: { fill: '#4ade80', fontSize: '10px' },
         animated: true,
         markerEnd: { type: 'arrowclosed', color: '#4ade80' } as unknown as Edge['markerEnd'],
       })
@@ -514,11 +514,10 @@ watch([onDutyEmployees, healthMap, depsMap, viewMode, empLlmMap, capabilityMap, 
   const topology = JSON.stringify([viewMode.value, flowNodes.value.map(n => [n.id, n.parentNode, n.position]), flowEdges.value.map(e => [e.id, e.source, e.target])])
   if (!flowNodes.value.length || fittedTopology === topology) return
   fittedTopology = topology
-  const fitOpts =
-    viewMode.value === 'department'
-      ? { padding: 0.06, minZoom: 0.65, maxZoom: 1.1, duration: 300 }
-      : { padding: 0.12, maxZoom: 1, duration: 300 }
-  nextTick(() => { void fitView(fitOpts) })
+  // The department canvas positions its first group when its width is known.
+  if (viewMode.value !== 'department') {
+    nextTick(() => { void fitView({ padding: 0.12, maxZoom: 1, duration: 300 }) })
+  }
 }, { deep: true })
 
 watch(viewMode, (mode) => {

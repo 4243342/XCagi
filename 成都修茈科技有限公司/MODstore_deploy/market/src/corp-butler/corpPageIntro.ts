@@ -27,12 +27,19 @@ export function prefersReducedMotion(): boolean {
   }
 }
 
+// Allow the 45 s primary synthesizer and the fallback to finish. Each
+// playback covers a single sentence (normally at most 120 characters).
+const SYNTHESIS_WAIT_MS = 90_000
+const PLAYBACK_WAIT_MS = 120_000
+let speechRequest: AbortController | undefined
 let corpIntroAudio: HTMLAudioElement | null = null
 let corpSubtitleGen = 0
 let finishPlayingSentence: (() => void) | undefined
 
 export function stopCorpIntroSpeech(): void {
   if (typeof window === 'undefined') return
+  speechRequest?.abort()
+  speechRequest = undefined
   if (corpIntroAudio) {
     try {
       corpIntroAudio.pause()
@@ -47,14 +54,15 @@ export function stopCorpIntroSpeech(): void {
   endTtsSubtitles(corpSubtitleGen)
 }
 
-async function fetchCorpTtsDataUri(text: string): Promise<string | null> {
+async function fetchCorpTtsDataUri(text: string, signal: AbortSignal): Promise<string | null> {
   const res = await fetch(CORP_TTS_PATH, {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ text }),
     credentials: 'same-origin',
   })
-  if (!res.ok) return null
+  if (signal.aborted || !res.ok) return null
   let json: Record<string, unknown> = {}
   try {
     json = (await res.json()) as Record<string, unknown>
@@ -101,6 +109,21 @@ export function speakCorpIntro(text: string): Promise<void> {
   const zhLines = lines.length ? lines : [plain]
   corpSubtitleGen = beginTtsSubtitles(zhLines)
   const gen = corpSubtitleGen
+  const controller = new AbortController()
+  speechRequest = controller
+  const stopped = new Promise<null>(resolve => {
+    controller.signal.addEventListener('abort', () => resolve(null), { once: true })
+  })
+  async function waitForSentence<T>(pending: Promise<T>, limit: number) {
+    const timer = setTimeout(() => {
+      if (speechRequest === controller) stopCorpIntroSpeech()
+    }, limit)
+    try {
+      return await Promise.race([pending, stopped])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   setTtsSubtitleIndex(0, gen)
 
   return (async () => {
@@ -108,7 +131,7 @@ export function speakCorpIntro(text: string): Promise<void> {
       // 按句请求 TTS：当前句字幕与该句音频一一对应，避免整段均分导致不同步
       const prefetch = new Map<number, Promise<string | null>>()
       const ensure = (i: number) => {
-        if (!prefetch.has(i)) prefetch.set(i, fetchCorpTtsDataUri(zhLines[i]!))
+        if (!prefetch.has(i)) prefetch.set(i, fetchCorpTtsDataUri(zhLines[i]!, controller.signal).catch(() => null))
         return prefetch.get(i)!
       }
       // 预取首句 + 下一句
@@ -119,13 +142,15 @@ export function speakCorpIntro(text: string): Promise<void> {
         if (!isTtsSubtitleSession(gen)) return
         setTtsSubtitleIndex(i, gen)
         if (i + 1 < zhLines.length) void ensure(i + 1)
-        const uri = await ensure(i)
+        const uri = await waitForSentence(ensure(i), SYNTHESIS_WAIT_MS)
         if (!uri || !isTtsSubtitleSession(gen)) continue
-        await playDataUri(uri, gen)
+        await waitForSentence(playDataUri(uri, gen), PLAYBACK_WAIT_MS)
       }
     } catch {
       // fail-open：不使用 speechSynthesis
     } finally {
+      if (speechRequest === controller) speechRequest = undefined
+      controller.abort()
       endTtsSubtitles(gen)
     }
   })()

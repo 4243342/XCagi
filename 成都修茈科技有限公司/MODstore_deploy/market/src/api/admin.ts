@@ -126,7 +126,10 @@ export const admin = {
     max_concurrency?: number
     allow_high_risk_real_run?: boolean
   }) => req('/api/admin/duty-graph/runs', { method: 'POST', body: JSON.stringify(payload || {}) }),
-  adminDutyGraphRunDetail: (runId: number | string) => req(`/api/admin/duty-graph/runs/${encodeURIComponent(String(runId))}`),
+  adminDutyGraphRunDetail: (runId: number | string, signal?: AbortSignal) => {
+    const path = `/api/admin/duty-graph/runs/${encodeURIComponent(String(runId))}`
+    return signal ? req(path, { signal }) : req(path)
+  },
   adminDutyGraphHealth: () => req('/api/admin/duty-graph/health'),
   adminEmployeeAutonomyDashboard: (limitRecent = 30) =>
     req(`/api/admin/employee-autonomy/dashboard?limit_recent=${encodeURIComponent(String(limitRecent))}`),

@@ -294,6 +294,7 @@ def _task_envelope(
     execution_repository: TaskExecutionRepository | None = None,
     viewer: AgentPrincipal | None = None,
     cron_page: list[Any] | None = None,
+    snapshot_only: bool = False,
 ) -> dict[str, Any]:
     if include_runs:
         runs = (
@@ -366,6 +367,14 @@ def _task_envelope(
     payload["control_command"] = command.to_dict() if command is not None else None
     payload["timeout_observation"] = timeout_observation
     payload["execution"] = execution.to_dict() if execution is not None else None
+    if snapshot_only:
+        from app.application.agent_orchestrator.run_diagnostic_evidence import task_history_evidence
+
+        payload["snapshot_only"] = True
+        payload["capabilities"] = {}
+        payload["history_executions"] = [
+            task_history_evidence(task, run, executions.get(run.run_id)) for run in runs
+        ]
     return cast("dict[str, Any]", payload)
 
 
@@ -501,10 +510,8 @@ def _read_task_envelope(
             execution_repository=queue,
             viewer=principal,
             cron_page=page,
+            snapshot_only=snapshot_only,
         )
-        if snapshot_only:
-            data["snapshot_only"] = True
-            data["capabilities"] = {}
         if page is not None:
             data["history_next"] = next_cursor
             for item, run in zip(data["runs"], page, strict=True):

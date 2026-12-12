@@ -184,13 +184,14 @@ class EmployeeDispatcher:
             "status": "dispatch_unknown",
             **receipt,
         }
-        request["dispatch_receipt"] = receipt
+        # Keep the in-memory cursor on the last durable receipt if replacement fails.
         outbox = self._outbox(
-            request,
+            {**request, "dispatch_receipt": receipt},
             status=receipt["status"],
             accepted=receipt["accepted"],
             reason=str(receipt.get("reason") or ""),
         )
+        request["dispatch_receipt"] = receipt
         return {**outbox, **receipt}
 
     def _unknown_dispatch(self, request: dict[str, Any], reason: str) -> dict[str, Any]:
@@ -375,50 +376,29 @@ class EmployeeDispatcher:
             )
         ):
             receipt.update(status="accepted", accepted=True, reconciliation_required=False)
-        if (
-            receipt.get("dispatcher") == "para_api"
-            and api_url == receipt.get("api_url")
-            and pending_key
-        ):
+        lookup = receipt.get("dispatcher") == "para_api" and pending_key
+        resume = receipt.get("status") == "dispatch_pending" and continue_plan
+        if (lookup or resume) and api_url == receipt.get("api_url"):
             try:
                 with self._remote.client() as client:
                     token = self._remote.token(client, api_url)
-                    result = self._remote.request(
-                        client,
-                        api_url,
-                        token,
-                        "GET",
-                        f"/api/tasks/by-request/{quote(str(pending_key), safe='')}",
-                    )
-                    recovered = self._original_receipt(receipt, result)
-                    if recovered is None:
-                        return self._unknown_dispatch(
-                            request, "para original request receipt mismatch"
-                        )
-                    receipt = recovered
-                    self._persist_receipt(request, receipt)
-                    if not receipt["accepted"] and continue_plan:
-                        return self.create_para_task(
+                    if lookup:
+                        result = self._remote.request(
                             client,
                             api_url,
                             token,
-                            request,
-                            [],
-                            tier=int(receipt.get("para_tier") or 2),
+                            "GET",
+                            f"/api/tasks/by-request/{quote(str(pending_key), safe='')}",
                         )
-            except _PARA_ERRORS:
-                if not task_id:
-                    return self._persist_receipt(request, receipt)
-            else:
-                return self._persist_receipt(request, receipt)
-        if (
-            receipt.get("status") == "dispatch_pending"
-            and continue_plan
-            and api_url == receipt.get("api_url")
-        ):
-            try:
-                with self._remote.client() as client:
-                    token = self._remote.token(client, api_url)
+                        recovered = self._original_receipt(receipt, result)
+                        if recovered is None:
+                            return self._unknown_dispatch(
+                                request, "para original request receipt mismatch"
+                            )
+                        receipt = recovered
+                        saved = self._persist_receipt(request, receipt)
+                        if receipt["accepted"] or not continue_plan:
+                            return saved
                     return self.create_para_task(
                         client,
                         api_url,
@@ -428,9 +408,10 @@ class EmployeeDispatcher:
                         tier=int(receipt.get("para_tier") or 2),
                     )
             except _PARA_ERRORS as exc:
-                if request.get("dispatch_receipt", {}).get("pending_request_id"):
-                    return self._unknown_dispatch(request, str(exc))
-                return self._persist_receipt(request, {**receipt, "reason": str(exc)[:500]})
+                if receipt.get("status") == "dispatch_pending":
+                    return self._resume_error(request, exc)
+                if not task_id:
+                    return self._persist_receipt(request, receipt)
         if (
             continue_plan
             and task_id
@@ -452,6 +433,16 @@ class EmployeeDispatcher:
             except _PARA_ERRORS:
                 pass
         return self._persist_receipt(request, receipt)
+
+    def _resume_error(self, request: dict[str, Any], exc: Exception) -> dict[str, Any]:
+        # A continuation may already have sent more devices. Never restore the
+        # prefix captured before create_para_task advanced the durable outbox.
+        latest = request["dispatch_receipt"]
+        if latest.get("pending_request_id"):
+            return self._unknown_dispatch(request, str(exc))
+        if latest.get("status") == "dispatch_pending":
+            latest = {**latest, "reason": str(exc)[:500]}
+        return self._persist_receipt(request, latest)
 
     def dispatch_to_para(self, request: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
         api_url = self._remote.api_url()
@@ -703,13 +694,8 @@ class EmployeeDispatcher:
                     "pending_device_id",
                 ):
                     pending.pop(key, None)
-                try:
-                    # Persist proof before making the original suffix resumable.
-                    # Readback remains read-only; only approved execution sends.
-                    return self._persist_receipt(request, pending)
-                except RECOVERABLE_ERRORS:
-                    request["dispatch_receipt"] = intent
-                    raise
+                # Persist proof before making the original suffix resumable.
+                return self._persist_receipt(request, pending)
             except _PARA_ERRORS as exc:
                 return self._unknown_dispatch(request, str(exc))
             result_task = result.get("task")
