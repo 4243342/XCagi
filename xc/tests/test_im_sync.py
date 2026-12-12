@@ -113,6 +113,72 @@ def test_record_change_on_mark_read(im_db):
     assert result["last_read_message_id"] == msg_id
 
 
+@pytest.mark.parametrize("status", ["pending", "sent", "failed", "missing"])
+def test_read_replay_reuses_only_deliverable_or_sent_changes(im_db, status, monkeypatch):
+    from app.db.xcmax_sync import SyncDb
+
+    db = SyncDb()
+    svc = ImApplicationService(im_db)
+    conv = svc.get_or_create_direct(1, 2)["id"]
+    first = svc.send_message(conv, 1, "first")["message"]["id"]
+    second = svc.send_message(conv, 1, "second")["message"]["id"]
+    ticks = iter(range(100, 110))
+    monkeypatch.setattr(
+        "app.domain.shared_services.xcmax_sync_service.utc_now_ms", lambda: next(ticks)
+    )
+
+    def reads():
+        return [row for row in db.get_changes() if row["entity_type"] == "im_read_state"]
+
+    svc.mark_read(conv, 2, second, record_sync=status != "missing")
+    if status in ("sent", "failed"):
+        item = next(row for row in db.get_pending_outbox() if row["entity_type"] == "im_read_state")
+        if status == "sent":
+            db.mark_outbox_sent(item["id"])
+        else:
+            db.mark_outbox_failed(item["id"], "offline", retry=False)
+    svc.mark_read(conv, 2, second)
+    svc.mark_read(conv, 2, first)
+    assert len(reads()) == (2 if status == "failed" else 1)
+    assert reads()[-1]["payload"]["last_read_message_id"] == second
+
+    third = svc.send_message(conv, 1, "third")["message"]["id"]
+    svc.mark_read(conv, 2, third)
+    assert reads()[-1]["payload"]["last_read_message_id"] == third
+
+
+def test_concurrent_read_replay_respects_origin_and_extra_fields(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.db.xcmax_sync import SyncDb
+
+    db = SyncDb()
+    monkeypatch.setenv("XCMAX_NODE_ID", "host-a")
+
+    def emit(tick, **extra):
+        payload = {
+            "conversation_id": 1,
+            "user_id": 2,
+            "last_read_message_id": 3,
+            "meta": {"updated_at_ms": tick},
+            **extra,
+        }
+        return db.append_change("im_read_state", "1:2", "update", payload, actor="2")
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = set(pool.map(emit, range(1, 17)))
+    assert len(ids) == 1
+    assert len(db.get_changes()) == 1
+    assert len(db.get_pending_outbox()) == 1
+    monkeypatch.setenv("XCMAX_NODE_ID", "host-b")
+    other = emit(17)
+    assert other not in ids
+    assert emit(18) == other
+    assert emit(19, tenant_id=5) != other
+    assert emit(20) != other
+    assert len(db.get_changes()) == 4
+
+
 def test_list_contacts_includes_enterprise_dedicated_cs(im_db):
     svc = ImApplicationService(im_db)
     contacts = svc.list_contacts(1)
@@ -257,69 +323,3 @@ def test_named_node_receipts_reconcile_persisted_history_and_refuse_other_origin
     db.enqueue_inbox([original])
     assert apply_inbox()["conflicts"] == 1
     assert mobile_im_events(db, 1, None, since=0)[0] == []
-
-
-@pytest.mark.parametrize("status", ["pending", "sent", "failed", "missing"])
-def test_read_replay_reuses_only_deliverable_or_sent_changes(im_db, status, monkeypatch):
-    from app.db.xcmax_sync import SyncDb
-
-    db = SyncDb()
-    svc = ImApplicationService(im_db)
-    conv = svc.get_or_create_direct(1, 2)["id"]
-    first = svc.send_message(conv, 1, "first")["message"]["id"]
-    second = svc.send_message(conv, 1, "second")["message"]["id"]
-    ticks = iter(range(100, 110))
-    monkeypatch.setattr(
-        "app.domain.shared_services.xcmax_sync_service.utc_now_ms", lambda: next(ticks)
-    )
-
-    def reads():
-        return [row for row in db.get_changes() if row["entity_type"] == "im_read_state"]
-
-    svc.mark_read(conv, 2, second, record_sync=status != "missing")
-    if status in ("sent", "failed"):
-        item = next(row for row in db.get_pending_outbox() if row["entity_type"] == "im_read_state")
-        if status == "sent":
-            db.mark_outbox_sent(item["id"])
-        else:
-            db.mark_outbox_failed(item["id"], "offline", retry=False)
-    svc.mark_read(conv, 2, second)
-    svc.mark_read(conv, 2, first)
-    assert len(reads()) == (2 if status == "failed" else 1)
-    assert reads()[-1]["payload"]["last_read_message_id"] == second
-
-    third = svc.send_message(conv, 1, "third")["message"]["id"]
-    svc.mark_read(conv, 2, third)
-    assert reads()[-1]["payload"]["last_read_message_id"] == third
-
-
-def test_concurrent_read_replay_respects_origin_and_extra_fields(monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    from app.db.xcmax_sync import SyncDb
-
-    db = SyncDb()
-    monkeypatch.setenv("XCMAX_NODE_ID", "host-a")
-
-    def emit(tick, **extra):
-        payload = {
-            "conversation_id": 1,
-            "user_id": 2,
-            "last_read_message_id": 3,
-            "meta": {"updated_at_ms": tick},
-            **extra,
-        }
-        return db.append_change("im_read_state", "1:2", "update", payload, actor="2")
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        ids = set(pool.map(emit, range(1, 17)))
-    assert len(ids) == 1
-    assert len(db.get_changes()) == 1
-    assert len(db.get_pending_outbox()) == 1
-    monkeypatch.setenv("XCMAX_NODE_ID", "host-b")
-    other = emit(17)
-    assert other not in ids
-    assert emit(18) == other
-    assert emit(19, tenant_id=5) != other
-    assert emit(20) != other
-    assert len(db.get_changes()) == 4
