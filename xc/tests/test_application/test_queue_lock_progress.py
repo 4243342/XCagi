@@ -182,3 +182,89 @@ def test_direct_late_decision_never_uses_background_deferral(admission_sessions,
     assert queue.resolve_approval(pending.run_id, "approve", "owner") is None
     assert queue.get(pending.run_id).last_error_code == "approval_timeout"
     assert queue.get(pending.run_id).execution_count == 0
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+@pytest.mark.parametrize("recover", [False, True])
+def test_claim_skips_busy_history_without_spending_attempt(admission_sessions, recover):
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    queue, tasks = queued(admission_sessions, 2)
+    first, second = tasks
+    if recover:
+        original = queue.claim("original", lease_seconds=3, run_id=first.run_id)
+        assert queue.mark_open_effect(
+            first.run_id, "write", owner_id="original", execution_count=original.execution_count
+        )
+    before = queue.get(first.run_id).to_dict()
+    history = queue.lifecycle(first.run_id)
+    at = _deadline(utc_now_iso(), 10)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with admission_sessions.begin() as db:
+            db.query(TaskLifecycleRecord).filter_by(
+                module="agent", task_id=first.run_id
+            ).with_for_update().one()
+            future = pool.submit(queue.claim, "peer", lease_seconds=30, now=at)
+            assert future.result(timeout=2).run_id == second.run_id
+            assert queue.get(first.run_id).to_dict() == before
+            assert queue.lifecycle(first.run_id) == history
+    result = queue.claim("next", lease_seconds=30, now=at)
+    if recover:
+        assert result is None
+        assert queue.get(first.run_id).state == "unknown"
+        assert queue.lifecycle(first.run_id)["effects"] == history["effects"]
+    else:
+        assert result.run_id == first.run_id and result.execution_count == 1
+
+
+@pytest.mark.parametrize("admission_sessions", ["sqlite"], indirect=True)
+@pytest.mark.parametrize("expiry", [False, True])
+def test_background_claim_yields_to_sqlite_writer(admission_sessions, expiry):
+    queue, tasks = queued(admission_sessions)
+    if expiry:
+        runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+        pending = runs.save(AgentRun("owner", "review", status="waiting_user"))
+        queue.enqueue_waiting_approval(pending, approver="owner")
+    at = _deadline(utc_now_iso(), 172800)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with admission_sessions.begin() as db:
+            db.query(Record).update({Record.updated_at: Record.updated_at})
+            future = pool.submit(queue.claim, "poll", lease_seconds=30, now=at)
+            with pytest.raises(OperationalError):
+                future.result(timeout=2)
+    assert queue.get(tasks[0].run_id).execution_count == 0
+    if expiry:
+        assert queue.get(pending.run_id).state == "waiting_approval"
+    result = queue.claim("retry", lease_seconds=30, now=at)
+    assert result.run_id == tasks[0].run_id and result.execution_count == 1
+    if expiry:
+        assert queue.get(pending.run_id).last_error_code == "approval_timeout"
+
+
+@pytest.mark.parametrize("delay_at", ["checkout", "history"])
+def test_expired_worker_cannot_open_effect_after_storage_wait(
+    admission_sessions, monkeypatch, delay_at
+):
+    queue, _ = queued(admission_sessions)
+    clock = utc_now_iso()
+    first = queue.claim("first", lease_seconds=5, now=clock)
+    before = queue.lifecycle(first.run_id)
+    engine = admission_sessions.kw["bind"]
+
+    def delay(*args):
+        nonlocal clock
+        if delay_at == "checkout" or "task_lifecycle_records" in args[2]:
+            clock = first.lease_expires_at
+
+    monkeypatch.setattr(sql_queue, "utc_now_iso", lambda: clock)
+    hook = "checkout" if delay_at == "checkout" else "after_cursor_execute"
+    event.listen(engine, hook, delay)
+    try:
+        assert not queue.mark_open_effect(
+            first.run_id, "late-write", owner_id="first", execution_count=first.execution_count
+        )
+    finally:
+        event.remove(engine, hook, delay)
+    assert clock == first.lease_expires_at
+    assert queue.get(first.run_id).to_dict() == first.to_dict()
+    assert queue.lifecycle(first.run_id) == before

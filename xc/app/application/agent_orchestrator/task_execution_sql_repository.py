@@ -81,6 +81,21 @@ def _begin_queue_write(db: Session) -> None:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
+def _begin_poll_write(db: Session) -> None:
+    """Keep a polling writer from spending other workers' leases in SQLite."""
+    connection = db.connection()
+    if connection.dialect.name != "sqlite":
+        return
+    budget = int(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
+    try:
+        if budget > 50:
+            connection.exec_driver_sql("PRAGMA busy_timeout=50")
+        _begin_queue_write(db)
+    finally:
+        if budget > 50:
+            connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+
+
 def _elapsed_approval_rows(
     db: Session, current: str, timeout_seconds: float
 ) -> list[AgentTaskExecutionRecord]:
@@ -188,7 +203,10 @@ def expire_sql_approvals(
             return False
     else:
         rows = [candidate]
-    _begin_queue_write(db)
+    if candidate is None:
+        _begin_poll_write(db)
+    else:
+        _begin_queue_write(db)
     # Standalone queues can precede run storage. Lock run before queue, as
     # approval commits do, and recheck the original clock after acquiring locks.
     has_runs = inspect(db.connection()).has_table(AgentRunRecord.__tablename__)
@@ -619,7 +637,8 @@ class SQLAlchemyTaskExecutionRepository:
                 .limit(8)
             )
             book = SessionBook(db)
-            if db.get_bind().dialect.name == "postgresql":
+            postgres = db.get_bind().dialect.name == "postgresql"
+            if postgres:
                 # Preserve approval lock order. Fetch one available queue row at
                 # a time so another coordinator can still claim its neighbours.
                 self._expire_approvals(db, book, current)
@@ -630,9 +649,28 @@ class SQLAlchemyTaskExecutionRepository:
                 snapshot = query.all()
                 self._expire_approvals(db, book, current)
                 if snapshot:
-                    _begin_queue_write(db)
+                    if wanted:
+                        _begin_queue_write(db)
+                    else:
+                        _begin_poll_write(db)
                 candidates = iter(snapshot)
             for candidate, payload in candidates:
+                if postgres and payload is not None:
+                    # The nullable side of the outer join cannot be locked by
+                    # the candidate cursor. Never treat a busy receipt as empty.
+                    history = (
+                        db.query(Lifecycle.body_json)
+                        .filter_by(
+                            module="agent",
+                            tenant_id=str(candidate.tenant_id or ""),
+                            task_id=candidate.run_id,
+                        )
+                        .with_for_update(skip_locked=True)
+                        .one_or_none()
+                    )
+                    if history is None:
+                        continue
+                    payload = history[0]
                 # Invalid history must not abort an entire poll or erase a
                 # possible side effect. Re-read the authoritative receipt after
                 # fencing, as before. This snapshot only disqualifies candidates.
@@ -826,16 +864,7 @@ class SQLAlchemyTaskExecutionRepository:
             )
             connection = db.connection()
             if connection.dialect.name == "sqlite":
-                # A busy writer is retried by the dispatcher. Do not spend
-                # every peer's lease waiting on a single database-wide lock.
-                budget = int(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
-                try:
-                    if budget > 50:
-                        connection.exec_driver_sql("PRAGMA busy_timeout=50")
-                    _begin_queue_write(db)
-                finally:
-                    if budget > 50:
-                        connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+                _begin_poll_write(db)
             elif connection.dialect.name == "postgresql":
                 if owned.with_for_update(nowait=True).one_or_none() is None:
                     return False
@@ -1110,26 +1139,43 @@ class SQLAlchemyTaskExecutionRepository:
         self._ensure_schema()
         with self._session_scope() as db:
             from app.db.models.agent import AgentTaskExecutionRecord
+            from app.db.models.task_lifecycle import TaskLifecycleRecord
             from app.domain.task_lifecycle.control import SessionBook
 
-            now = utc_now_iso()
+            # Verify ownership before reading history. Waiting for either row
+            # consumes the lease; fence the effect with a fresh clock afterwards.
+            _begin_queue_write(db)
             query = db.query(AgentTaskExecutionRecord).filter(
                 AgentTaskExecutionRecord.run_id == str(run_id or ""),
                 AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
                 AgentTaskExecutionRecord.lease_owner == owner_id,
                 AgentTaskExecutionRecord.execution_count == execution_count,
-                AgentTaskExecutionRecord.lease_expires_at > now,
             )
+            record = query.with_for_update().one_or_none()
             if (
-                query.update({AgentTaskExecutionRecord.updated_at: now}, synchronize_session=False)
+                record is None
+                or not record.lease_expires_at
+                or record.lease_expires_at <= utc_now_iso()
+            ):
+                return False
+            book = SessionBook(db)
+            payload = (
+                db.query(TaskLifecycleRecord.body_json)
+                .filter_by(
+                    module="agent", tenant_id=str(record.tenant_id or ""), task_id=record.run_id
+                )
+                .with_for_update()
+                .scalar()
+            )
+            body = book.decode_body(payload)
+            now = utc_now_iso()
+            if (
+                query.filter(AgentTaskExecutionRecord.lease_expires_at > now).update(
+                    {AgentTaskExecutionRecord.updated_at: now}, synchronize_session=False
+                )
                 != 1
             ):
                 return False
-            record = db.get(AgentTaskExecutionRecord, str(run_id or ""))
-            if record is None:
-                return False
-            book = SessionBook(db)
-            body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
             effects = set(body.get("effects") or [])
             effects.add(str(effect_id or "dispatch"))
             body["effects"] = sorted(effects)
