@@ -94,6 +94,9 @@ export interface AgentStateDimensions {
 
 export interface NativeContextCapacity {
   scope: 'last_execution_request'
+  unit: 'tokens'
+  route_identity: string | null
+  usage_basis: 'responses.usage.input_tokens' | null
   status: 'observed' | 'unknown'
   request_id: string
   attempt: number | null
