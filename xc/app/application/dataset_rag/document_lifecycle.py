@@ -62,6 +62,34 @@ logger = logging.getLogger(__name__)
 _DATASET_DOWNLOAD_ERRORS = RECOVERABLE_ERRORS + (UnsafeDownloadPathError,)
 
 
+# A missing or evicted acknowledgement requires manual reconciliation.
+_MAX_ELT_DELETIONS = 4096
+
+
+def _elt_deletion_digest(
+    dataset: str,
+    document: str,
+    version: int | None,
+    metadata: dict[str, Any] | None,
+    context: DatasetAccessContext | None,
+) -> str | None:
+    if (
+        dataset != "office-docking"
+        or not document.startswith("elt-")
+        or context is None
+        or not context.tenant_id
+        or not context.actor_id
+        or type(version) is not int
+        or version < 1
+        or not metadata
+        or set(metadata) != {"elt_run_id", "content_hash"}
+        or not all(isinstance(value, str) and value for value in metadata.values())
+    ):
+        return None
+    identity = [dataset, document, context.tenant_id, context.actor_id, version, metadata]
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
 def agent_ingest_read_repository() -> DatasetRepository:
     """Resolve the existing store without starting its writer or recovery workers."""
     from app.application import dataset_rag_app_service as service_module
@@ -458,6 +486,7 @@ class DocumentLifecycle:
                     ):
                         return {"success": False, "error_code": "dataset_chunk_review_required"}
                     document.disabled_chunk_keys = previous.disabled_chunk_keys
+                state.elt_deletions.pop(doc_id, None)
                 state.documents[doc_id] = document
                 state.chunks = [
                     c
@@ -520,6 +549,9 @@ class DocumentLifecycle:
         )
         if denied is not None:
             return denied
+        digest = _elt_deletion_digest(
+            dataset_key, doc_key, expected_version, expected_metadata, context
+        )
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             if state is None or doc_key not in state.documents:
@@ -532,10 +564,11 @@ class DocumentLifecycle:
                     and type(expected_metadata.get("grant_id")) is int
                 )
                 orphans = [
-                    chunk.metadata
+                    chunk.metadata or {}
                     for chunk in (state.chunks if state and local_withdrawal else [])
                     if (chunk.metadata or {}).get("document_id") == doc_key
                 ]
+                payload = None
                 durable_store = self._repository.storage_path.exists()
                 if orphans and not durable_store:
                     self._repository.lock.revision = None
@@ -563,7 +596,31 @@ class DocumentLifecycle:
                         if doc_key in payload["documents"] or durable_orphans != orphans:
                             self._repository.lock.revision = None
                             raise RuntimeError("dataset cache does not match durable records")
-                if not orphans:
+                if (
+                    digest
+                    and durable_store
+                    and payload is not None
+                    and state is not None
+                    and state.elt_deletions.get(doc_key) == digest
+                    and payload.get("elt_deletions", {}).get(doc_key) == digest
+                    and isinstance(payload.get("chunks"), list)
+                    and not any(
+                        not isinstance(row, dict)
+                        or not isinstance(row.get("metadata"), dict)
+                        or row["metadata"].get("document_id") == doc_key
+                        for row in payload["chunks"]
+                    )
+                    and not any(
+                        (chunk.metadata or {}).get("document_id") == doc_key for chunk in state.chunks
+                    )
+                ):
+                    return {
+                        "success": True,
+                        "dataset_id": dataset_key,
+                        "document_id": doc_key,
+                        "deleted_chunks": 0,
+                    }
+                if not orphans or state is None or expected_metadata is None:
                     return {
                         "success": False,
                         "dataset_id": dataset_key,
@@ -615,6 +672,11 @@ class DocumentLifecycle:
             persisted = False
             try:
                 state.documents.pop(doc_key, None)
+                state.elt_deletions.pop(doc_key, None)
+                if digest:
+                    state.elt_deletions[doc_key] = digest
+                    while len(state.elt_deletions) > _MAX_ELT_DELETIONS:
+                        state.elt_deletions.pop(next(iter(state.elt_deletions)))
                 before = len(state.chunks)
                 state.chunks = [
                     c

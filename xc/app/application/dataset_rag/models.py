@@ -115,6 +115,8 @@ class _DatasetState:
     chunks: list[RetrievedChunk] = field(default_factory=list)
     index: dict[str, Any] = field(default_factory=dict)
     rebuild_jobs: dict[str, DatasetRebuildJob] = field(default_factory=dict)
+    # Internal acknowledgements live in the same atomic snapshot as deletion.
+    elt_deletions: dict[str, str] = field(default_factory=dict, repr=False)
     # Derived from the current chunk generation. Never persisted or used for authorization.
     chunks_by_document: dict[str, list[RetrievedChunk]] | None = field(
         default=None, init=False, repr=False, compare=False
