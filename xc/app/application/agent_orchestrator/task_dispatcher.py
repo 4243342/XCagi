@@ -515,12 +515,6 @@ class AgentTaskDispatcher:
                 "replay_inventory_reviews",
                 self._inventory_review_cursor,
             ),
-            (
-                "file_review",
-                "app.application.employee_runtime.file_review",
-                "replay_file_reviews",
-                self._file_review_cursor,
-            ),
             ("feedback", None, "_recover_feedback", None),
             (
                 "telemetry",
@@ -535,6 +529,12 @@ class AgentTaskDispatcher:
 
         if isinstance(self._run_repo, SQLAlchemyAgentRunRepository):
             scans += (
+                (
+                    "file_review",
+                    "app.application.employee_runtime.file_review",
+                    "replay_file_reviews",
+                    self._file_review_cursor,
+                ),
                 (
                     "cron_failure_notice",
                     "app.application.employee_runtime.scheduler_failure_notice",

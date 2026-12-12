@@ -249,8 +249,12 @@ def test_recovery_dispatcher_and_concurrent_consumers(desktop, monkeypatch):
     monkeypatch.setattr(dispatcher, "_recover_outcome", only_file)
     dispatcher._recover_outcomes()
     scan = dispatcher._outcome_workers["file_review"]
-    scan.thread.join(timeout=10)
+    original = scan.thread
+    original.join(timeout=10)
     assert scan.outcome == "ok"
+    dispatcher._recover_outcomes()
+    assert dispatcher._outcome_workers["file_review"].thread is original
+    dispatcher.stop(timeout=2)
     with d.factory() as db:
         assert db.query(AgentTaskRecord).count() == 2
     assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 2
