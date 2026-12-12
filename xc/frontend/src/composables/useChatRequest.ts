@@ -38,6 +38,7 @@ export interface UseChatRequestDeps {
   injectExcelContextPayload: (ctx: Record<string, unknown>, parts: string[]) => boolean
   consumeMultimodalIntoPlannerContext: (ctx: Record<string, unknown>, parts: string[]) => void
   captureArtifacts?: typeof captureChatArtifacts
+  getAttachmentIdentity?: () => string
   readDesktopNavigation?: () => DesktopNavigationItem[]
 }
 
@@ -49,6 +50,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     injectExcelContextPayload,
     consumeMultimodalIntoPlannerContext,
     captureArtifacts = captureChatArtifacts,
+    getAttachmentIdentity = resolveChatIdentity,
     readDesktopNavigation,
   } = deps
 
@@ -82,8 +84,13 @@ export function useChatRequest(deps: UseChatRequestDeps) {
 
   // 一个 turn 的首次提交决定附件；同 turn 重连和显式 retry 均复用快照。
   const artifactBatches = new Map<string, ReturnType<typeof captureChatArtifacts>>()
-  function artifactsForTurn(session: string, turn: string, retryOf?: string, scope?: ChatRequestScope) {
+  function artifactsForTurn(session: string, turn: string, options?: PlannerChatOptions, scope?: ChatRequestScope) {
+    const retryOf = options?.retryOf
     const identity = scope?.identity || ''
+    const emptyBatch = { ids: [], uploadIds: [], complete: () => {} }
+    if (options?.expectedWorkflowPlanId || scope?.isCurrent?.() === false || (identity && identity !== getAttachmentIdentity())) {
+      return { batch: emptyBatch, includeDraft: false }
+    }
     // 按仍在界面历史中的 turn 保留，不能按发给模型的 40 条窗口淘汰可重试消息。
     const history = [...(scope?.messages || []), ...(sessionId?.value === session ? messages.value : [])]
     const visibleTurns = new Set(history.map(message => message.turnId).filter(Boolean))
@@ -97,14 +104,14 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     }
     const key = JSON.stringify([identity, session, retryOf || turn])
     let batch = artifactBatches.get(key)
+    // Only a new turn in the active composer may take pending files.
+    const includeDraft = !batch && !retryOf && progressKey() === progressKey(session)
     if (!batch) {
-      // 找不到原 turn 时不能误拿输入框中新选择的文件。
-      batch = retryOf || progressKey() !== progressKey(session)
-        ? { ids: [], uploadIds: [], complete: () => {} } : captureArtifacts()
+      batch = includeDraft ? captureArtifacts() : emptyBatch
       artifactBatches.set(key, batch)
     }
     artifactBatches.set(JSON.stringify([identity, session, turn]), batch)
-    return batch
+    return { batch, includeDraft }
   }
 
   function buildPlannerChatRequestPayload(
@@ -141,8 +148,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     // industry 由后端根据 session account_kind 自动派生（单一真相源），前端不传
     const contextParts = [`最近对话 ${compactHistory.length} 条`]
     const isActive = progressKey() === progressKey(scopedSessionId)
-    const includeDraft = isActive && !plannerOpts?.expectedWorkflowPlanId
-    const artifactBatch = artifactsForTurn(scopedSessionId, turnId, plannerOpts?.retryOf, scope)
+    const { batch: artifactBatch, includeDraft } = artifactsForTurn(scopedSessionId, turnId, plannerOpts, scope)
     const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch, includeDraft)
     if (includeDraft) consumeMultimodalIntoPlannerContext(contextPayload, contextParts)
     const linkedCount = compactHistory.length + (hasExcelContext ? 1 : 0)
@@ -220,9 +226,9 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       ...approvalContext(scope),
     }
     const contextParts = [`最近对话 ${compactHistory.length} 条`]
-    const artifactBatch = artifactsForTurn(scopedSessionId, turnId, undefined, scope)
-    const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch)
-    consumeMultimodalIntoPlannerContext(contextPayload, contextParts)
+    const { batch: artifactBatch, includeDraft } = artifactsForTurn(scopedSessionId, turnId, undefined, scope)
+    const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch, includeDraft)
+    if (includeDraft) consumeMultimodalIntoPlannerContext(contextPayload, contextParts)
     const linkedCount = compactHistory.length + (hasExcelContext ? 1 : 0)
     lastRequestContextSummary.value = `已关联上下文：${contextParts.join(' + ')}（共 ${linkedCount}）`
     const reqOpts = { signal: fetchOptions.signal }

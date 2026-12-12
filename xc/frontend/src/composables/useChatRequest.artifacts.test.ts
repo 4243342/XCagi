@@ -152,3 +152,48 @@ describe('request attachment batch lifecycle', () => {
   })
 
 })
+
+it('keeps staged workbooks for the next message when confirming a plan in the same chat', async () => {
+  const request = setup()
+  stage('next')
+  await request.requestChatByMode('确认', {}, { expectedWorkflowPlanId: 'plan' }, scope('approval'))
+  expect(artifacts(send.mock.calls[0][0])).toBeUndefined()
+  expect(uploadIds(send.mock.calls[0][0])).toBeUndefined()
+  expect(artifacts(request.buildPlannerChatRequestPayload('new', undefined, scope('new')).body)).toEqual(['next'])
+})
+
+it.each(['retry', 'reconnect', 'batch', 'stale', 'inactive'])('leaves the new composer intact on %s', async mode => {
+  const inject = vi.fn(() => false)
+  const consume = vi.fn()
+  const request = useChatRequest({
+    messages: ref([]), sessionId: ref('conversation'), lastRequestContextSummary: ref(''),
+    injectExcelContextPayload: inject, consumeMultimodalIntoPlannerContext: consume,
+  })
+  request.buildPlannerChatRequestPayload('first', undefined, scope('first'))
+  inject.mockClear()
+  consume.mockClear()
+  stage('next')
+  if (mode === 'batch' || mode === 'inactive') {
+    await request.requestChatByModeBatch(['again'], {}, mode === 'batch' ? scope('first') : { ...scope('other'), sessionId: 'other' })
+  } else if (mode === 'stale') {
+    request.buildPlannerChatRequestPayload('old', undefined, { ...scope('late'), isCurrent: () => false })
+  } else if (mode === 'retry') {
+    request.buildPlannerChatRequestPayload('retry', { retryOf: 'first' }, scope('retry'))
+  } else request.buildPlannerChatRequestPayload('again', undefined, scope('first'))
+  expect(consume).not.toHaveBeenCalled()
+  expect(inject).not.toHaveBeenCalled()
+  expect(artifacts(request.buildPlannerChatRequestPayload('new', undefined, scope('new')).body)).toEqual(['next'])
+  expect(consume).toHaveBeenCalledTimes(1)
+})
+
+it('checks the live module identity before taking a pending attachment', () => {
+  const request = useChatRequest({
+    messages: ref([]), sessionId: ref('conversation'), lastRequestContextSummary: ref(''),
+    injectExcelContextPayload: () => false, consumeMultimodalIntoPlannerContext: () => {},
+    getAttachmentIdentity: () => 'live-module',
+  })
+  stage('next')
+  const build = (identity: string) => request.buildPlannerChatRequestPayload('send', undefined, { ...scope(identity), identity }).body
+  expect(artifacts(build('old-module'))).toBeUndefined()
+  expect(artifacts(build('live-module'))).toEqual(['next'])
+})

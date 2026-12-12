@@ -260,6 +260,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     sessionId,
     lastRequestContextSummary,
     captureArtifacts: excelCtx.captureChatArtifacts,
+    getAttachmentIdentity: () => resolveChatIdentity(String(modsStore.activeModId || '')),
     readDesktopNavigation: useDesktopNavigationContext(),
     injectExcelContextPayload,
     consumeMultimodalIntoPlannerContext,
