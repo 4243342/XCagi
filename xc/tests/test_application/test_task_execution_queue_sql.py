@@ -491,3 +491,76 @@ def test_live_finish_rolls_back_on_open_child_time_ownership_drift(
     assert case.repository.get(case.child_id).to_dict() == case.child_before
     assert case.read_raw_child() == case.raw_child_before
     assert case.repository.get(case.parent_id).to_dict() == case.parent_before
+
+
+@pytest.mark.parametrize("target", ["succeeded", "waiting_approval"])
+def test_same_claim_heartbeat_cannot_strand_settlement(waiting_effect, monkeypatch, tmp_path, target):
+    """Renew on an independent SQLite connection between reading and settling the claim."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.utils.operational_errors import is_database_lock_error
+
+    case = waiting_effect()
+    run_id = case.run.run_id
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'queue-receipts.sqlite'}", connect_args={"timeout": 0}
+    )
+    other = SQLAlchemyTaskExecutionRepository(
+        session_factory=sessionmaker(bind=engine), auto_create=False
+    )
+    before = case.queue.lifecycle(run_id)["history"]
+    update = Query.update
+    attempted = []
+
+    def renew():
+        return other.heartbeat(
+            run_id,
+            case.claim.lease_owner,
+            execution_count=case.claim.execution_count,
+            lease_seconds=600,
+        )
+
+    def racing_update(query, values, *args, **kwargs):
+        if AgentTaskExecutionRecord.state in values and not attempted:
+            attempted.append(True)
+            try:
+                assert renew()
+            except OperationalError as exc:
+                # No sleep: a busy writer completes first, then the late heartbeat loses.
+                assert is_database_lock_error(exc)
+        return update(query, values, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(Query, "update", racing_update)
+        settled = _finish(case, target=target)
+        assert attempted == [True]
+        assert settled is not None and settled.state == target
+        assert not renew()
+        persisted = other.get(run_id)
+        assert persisted.state == target
+        assert persisted.execution_count == case.claim.execution_count
+        assert not persisted.lease_owner
+        history = other.lifecycle(run_id)["history"]
+        assert history[:-1] == before and history[-1]["to"] == target
+        _one_business_write(case)
+    finally:
+        engine.dispose()
+
+
+def test_claim_expiring_while_waiting_for_writer_cannot_finish(waiting_effect, monkeypatch):
+    from app.application.agent_orchestrator import task_execution_sql_repository as sql_queue
+
+    case = waiting_effect()
+    before = case.queue.lifecycle(case.run.run_id)
+    row = case.queue.get(case.run.run_id).to_dict()
+    begin = sql_queue._begin_queue_write
+
+    def acquire_after_expiry(db):
+        begin(db)
+        monkeypatch.setattr(sql_queue, "utc_now_iso", lambda: case.claim.lease_expires_at)
+
+    monkeypatch.setattr(sql_queue, "_begin_queue_write", acquire_after_expiry)
+    assert _finish(case, target="succeeded") is None
+    assert case.queue.get(case.run.run_id).to_dict() == row
+    assert case.queue.lifecycle(case.run.run_id) == before
+    _one_business_write(case)
