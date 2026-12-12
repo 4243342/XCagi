@@ -283,7 +283,9 @@ def test_daily_self_maintenance_keeps_skip_and_completed_as_success(status):
     assert raise_if_self_maintenance_scheduler_failed(result) is result
 
 
-@pytest.mark.parametrize("status", ["failed", "blocked", "kb_schema_failed", ""])
+@pytest.mark.parametrize(
+    "status", ["failed", "blocked", "kb_schema_failed", "waiting_reconciliation", "", "secret_token"]
+)
 def test_daily_self_maintenance_soft_failure_raises_without_raw_error(status):
     from modstore_server.maintenance_loop.schedule import (
         raise_if_self_maintenance_scheduler_failed,
@@ -295,7 +297,7 @@ def test_daily_self_maintenance_soft_failure_raises_without_raw_error(status):
         )
     message = str(caught.value)
     assert "must-not-leak" not in message
-    if status in {"failed", "blocked", "kb_schema_failed"}:
+    if status in {"failed", "blocked", "kb_schema_failed", "waiting_reconciliation"}:
         assert message.startswith(f"self_maintenance_loop_daily_failed:{status}:")
         assert "scheduler_exception:TimeoutExpired" in message
     else:
@@ -306,9 +308,16 @@ def test_daily_self_maintenance_soft_failure_is_a_runtime_failure(db_ready):
     from modstore_server.maintenance_loop.schedule import (
         raise_if_self_maintenance_scheduler_failed,
     )
-    from modstore_server.scheduler_runtime import get_runtime_status, track_job_run
+    from modstore_server.models import get_session_factory
+    from modstore_server.scheduler_runtime import (
+        _rebuild_job_health,
+        get_runtime_status,
+        record_job_run,
+        track_job_run,
+    )
 
-    job_id = _job("self_maintenance_loop_daily")
+    job_id = "self_maintenance_loop_daily"
+    record_job_run(job_id=job_id, status="success", started_at=datetime.now(timezone.utc))
     with pytest.raises(RuntimeError):
         with track_job_run(job_id):
             raise_if_self_maintenance_scheduler_failed(
@@ -320,8 +329,56 @@ def test_daily_self_maintenance_soft_failure_is_a_runtime_failure(db_ready):
     assert entry["state"] == "failing"
     assert entry["last_status"] == "failed"
     assert entry["consecutive_failures"] == 1
-    assert entry["last_error_code"] == "scheduler_exception:RuntimeError"
+    expected = "self_maintenance_loop_daily_failed:failed:scheduler_exception:ConnectError"
+    assert entry["last_error_code"] == expected
     assert "must-not-leak" not in json.dumps(entry)
+
+    with get_session_factory()() as session:
+        _rebuild_job_health(session)
+        session.commit()
+    rebuilt = _find(get_runtime_status(), job_id)
+    assert rebuilt["last_error_code"] == expected
+    assert rebuilt["last_status"] == "failed"
+    assert rebuilt["consecutive_failures"] == 1
+
+
+@pytest.mark.parametrize(
+    "status, cause, expected",
+    [
+        ("blocked", "secret_token", "blocked:unclassified"),
+        ("kb_schema_failed", "secret_token", "kb_schema_failed:unclassified"),
+        ("waiting_reconciliation", None, "waiting_reconciliation:unclassified"),
+        ("secret_token", "secret_token", "invalid_status:unclassified"),
+    ],
+)
+def test_daily_maintenance_failure_receipt_is_fixed_vocabulary(status, cause, expected):
+    from modstore_server.maintenance_loop.schedule import (
+        raise_if_self_maintenance_scheduler_failed,
+    )
+    from modstore_server.scheduler_runtime import public_error_code
+
+    with pytest.raises(RuntimeError) as caught:
+        raise_if_self_maintenance_scheduler_failed({"status": status, "error": cause})
+    assert public_error_code("self_maintenance_loop_daily", repr(caught.value)) == (
+        f"self_maintenance_loop_daily_failed:{expected}"
+    )
+    assert "secret_token" not in repr(caught.value)
+    assert public_error_code("other_job", repr(caught.value)) == "scheduler_exception:RuntimeError"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "RuntimeError('api_key=must-not-leak')",
+        "RuntimeError('self_maintenance_loop_daily_failed:failed:secret_token')",
+        "RuntimeError('self_maintenance_loop_daily_failed:secret_token:unclassified')",
+        "RuntimeError('self_maintenance_loop_daily_failed:failed:unclassified extra')",
+    ],
+)
+def test_daily_maintenance_unrecognized_legacy_error_is_not_exposed(error):
+    from modstore_server.scheduler_runtime import public_error_code
+
+    assert public_error_code("self_maintenance_loop_daily", error) == "scheduler_exception:RuntimeError"
 
 
 def test_deferred_employee_cron_is_not_reported_as_failure(db_ready):
