@@ -162,6 +162,7 @@ class AgentTaskDispatcher:
         self._diagnostic_continue = False
         self._goal_verification_cursor: dict[str, str] = {}
         self._inventory_review_cursor: dict[str, str] = {}
+        self._file_review_cursor: dict[str, str] = {}
         self._cron_failure_notice_cursor: dict[str, str] = {}
         self._purchase_notice_cursor: dict[str, str] = {}
         self._owner_reply_cursor: dict[str, str] = {}
@@ -513,6 +514,12 @@ class AgentTaskDispatcher:
                 "app.application.employee_runtime.inventory_review",
                 "replay_inventory_reviews",
                 self._inventory_review_cursor,
+            ),
+            (
+                "file_review",
+                "app.application.employee_runtime.file_review",
+                "replay_file_reviews",
+                self._file_review_cursor,
             ),
             ("feedback", None, "_recover_feedback", None),
             (

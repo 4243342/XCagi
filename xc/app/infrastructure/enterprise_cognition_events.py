@@ -175,6 +175,8 @@ def _capture(session, flush_context) -> None:
                     "mtime_ns": row.mtime_ns,
                     "status": "deleted" if row in session.deleted else row.status,
                 }
+                if generation := vars(row).pop("_file_review_generation", None):
+                    payload["file_review_generation"] = generation
                 receipt = NeuroEventLog(
                     created_at=utc_now_naive(),
                     event_type="observation.file_changed",
