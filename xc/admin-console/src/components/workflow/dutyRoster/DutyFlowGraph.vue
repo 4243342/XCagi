@@ -23,6 +23,10 @@ const props = defineProps<{
 
 const { dimensions, setViewport } = useVueFlow('admin-duty-graph')
 const compact = computed(() => dimensions.value.width < 1200)
+const controlsPosition = computed(() => {
+  if (!props.department) return 'bottom-left'
+  return compact.value ? 'top-left' : 'top-right'
+})
 
 // Fit-all can shrink 12px labels to 4px. Start at the first department,
 // leaving room for the minimap. Only entering this view should reset a user's pan.
@@ -57,7 +61,7 @@ watch(
                 @node-click="handleNodeClick"
               >
                 <Background :pattern-color="flowBgPatternColor" :gap="24" />
-                <Controls position="bottom-left" />
+                <Controls :position="controlsPosition" />
                 <MiniMap
                   position="top-right"
                   :mask-color="miniMapMaskColor"

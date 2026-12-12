@@ -172,3 +172,72 @@ def test_ios_store_tuple_is_explicit_and_consumed_by_build_and_readback(marketin
     ]
     assert "FLUTTER_BUILD_NAME=" in common and "IOS_MARKETING_VERSION" in common
     assert "FLUTTER_BUILD_NUMBER=" in common and "IOS_BUILD_NUMBER" in common
+
+
+@pytest.mark.parametrize(
+    ("scenario", "attempts", "exit_code"),
+    [
+        ("healthy", 1, 0),
+        ("dns", 2, 0),
+        ("persistent", 3, 1),
+        ("mixed", 1, 1),
+        ("partial", 1, 1),
+        ("compile", 1, 1),
+        ("cancel", 1, 130),
+        ("pub", 0, 1),
+        ("changed", 2, 1),
+    ],
+)
+def test_unsigned_ios_build_retries_only_cocoapods_dns(tmp_path, scenario, attempts, exit_code):
+    root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((root / ".github/workflows/build-all-packages.yml").read_text())
+    steps = workflow["jobs"]["mobile-ios"]["steps"]
+    prepare = next(step for step in steps if step.get("name") == "Prepare Flutter release")
+    work = tmp_path / "mobile-flutter-poc"
+    work.mkdir()
+    (tmp_path / "scripts").symlink_to(root / "xc/scripts", target_is_directory=True)
+    flutter = tmp_path / "flutter"
+    flutter.write_text(
+        """#!/usr/bin/env bash
+echo "$*" >> calls
+if [[ "$1" == pub ]]; then
+  [[ "$SCENARIO" != pub ]]
+  exit $?
+fi
+case "$SCENARIO:$(wc -l < calls | tr -d ' ')" in
+  healthy:*|dns:3) exit 0 ;;
+  compile:*|changed:3) echo "Xcode build failed"; exit 1 ;;
+esac
+echo "      CDN: trunk URL couldn't be downloaded: https://cdn.jsdelivr.net/one Response: Couldn't resolve host name, retries: 1"
+echo "    [!] CDN: trunk Repo update failed - 2 error(s):"
+echo "    CDN: trunk URL couldn't be downloaded: https://cdn.jsdelivr.net/one Response: Couldn't resolve host name"
+if [[ "$SCENARIO" == mixed ]]; then
+  echo "    CDN: trunk URL couldn't be downloaded: https://cdn.jsdelivr.net/two Response: HTTP 403"
+elif [[ "$SCENARIO" != partial ]]; then
+  echo "    CDN: trunk URL couldn't be downloaded: https://cdn.jsdelivr.net/two Response: Couldn't resolve host name" >&2
+fi
+echo "Error running pod install"
+[[ "$SCENARIO" == cancel ]] && exit 130
+exit 1
+"""
+    )
+    flutter.chmod(0o755)
+    sleeper = tmp_path / "sleep"
+    sleeper.write_text("#!/bin/sh\nexit 0\n")
+    sleeper.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-c", prepare["run"]],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "SCENARIO": scenario,
+            "IOS_MARKETING_VERSION": "1.0.1",
+            "IOS_BUILD_NUMBER": "53",
+        },
+        cwd=work,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == exit_code
+    command = "build ios --release --no-codesign --build-name 1.0.1 --build-number 53"
+    assert (work / "calls").read_text().splitlines() == ["pub get"] + [command] * attempts
