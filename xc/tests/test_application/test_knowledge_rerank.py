@@ -219,3 +219,94 @@ def test_semantic_rerank_passes_auto_flag(monkeypatch):
     monkeypatch.setattr("app.infrastructure.rag.reranker.get_default_reranker", fake_get)
     top = _semantic_rerank_chunks("q", [_chunk("a", 0.1)], top_k=1, auto=True)
     assert top is not None and seen["auto"] is True
+
+@pytest.mark.parametrize("backend", ["fastembed", "sentence-transformers"])
+def test_cross_encoder_loads_once_under_concurrent_score(monkeypatch, backend):
+    import sys
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from app.infrastructure.rag.reranker import CrossEncoderReranker
+
+    entered = threading.Event()
+    release = threading.Event()
+    second_load = threading.Event()
+    second_started = threading.Event()
+    calls = []
+
+    class Model:
+        def rerank(self, query, passages):
+            return [0.75] * len(passages)
+
+        def predict(self, pairs):
+            return [0.75] * len(pairs)
+
+    def construct(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(5)
+        else:
+            second_load.set()
+        return Model()
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("not installed")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "fastembed.rerank.cross_encoder",
+        SimpleNamespace(TextCrossEncoder=construct if backend == "fastembed" else unavailable),
+    )
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=construct)
+    )
+    engine = CrossEncoderReranker("test")
+
+    def second():
+        second_started.set()
+        return engine.score("q", ["a"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(engine.score, "q", ["a"])
+        try:
+            assert entered.wait(5)
+            other = pool.submit(second)
+            assert second_started.wait(5)
+            second_load.wait(0.25)
+        finally:
+            release.set()
+        assert first.result(timeout=5) == other.result(timeout=5) == [0.75]
+    assert len(calls) == 1
+    assert engine._backend == backend
+    assert engine.score("q", ["b"]) == [0.75]
+    assert len(calls) == 1
+
+
+def test_cross_encoder_retries_after_failed_initialization(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from app.infrastructure.rag.reranker import CrossEncoderReranker
+
+    def unavailable(*args, **kwargs):
+        raise ImportError("not installed")
+
+    monkeypatch.setitem(
+        sys.modules, "fastembed.rerank.cross_encoder", SimpleNamespace(TextCrossEncoder=unavailable)
+    )
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=unavailable)
+    )
+    engine = CrossEncoderReranker("test")
+    assert engine.score("q", ["a"]) == []
+    monkeypatch.setitem(
+        sys.modules,
+        "fastembed.rerank.cross_encoder",
+        SimpleNamespace(
+            TextCrossEncoder=lambda **kw: SimpleNamespace(rerank=lambda q, p: [0.5])
+        ),
+    )
+    assert engine.score("q", ["a"]) == [0.5]
+    assert engine._backend == "fastembed"

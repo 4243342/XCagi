@@ -15,6 +15,7 @@ from app.application.agent_runtime.runtime_error_surface import (
     actionable_execution_failure,
     gateway_failure_message,
     public_runtime_failure,
+    runtime_explicitly_not_started,
 )
 from app.application.agent_task_context import authenticated_task_owner
 from app.domain.task_lifecycle.agent_runtime_results import (
@@ -191,17 +192,8 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         and not result.get("business_receipts")
         and not result.get("tool_calls")
     )
-    explicitly_not_started = (
-        result.get("execution_started") is False
-        and result.get("ok") is False
-        and state in {"failed", "blocked"}
-        and not reconciling
-        and not result.get("business_completed")
-        and not result.get("verified_operations")
-        and not result.get("pending_approval")
-        and not result.get("needs_user_input")
-        and not result.get("business_receipts")
-        and not result.get("tool_calls")
+    explicitly_not_started = runtime_explicitly_not_started(
+        result, state=state, reconciling=reconciling
     )
     if qualification_blocked:
         text = "当前模型未通过运行验收，请在模型服务中查看。"

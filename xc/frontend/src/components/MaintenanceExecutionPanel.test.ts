@@ -2,6 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Panel from '../../../admin-console/src/components/admin/MaintenanceExecutionPanel.vue'
 import api from '@/api/core'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { appConfirm } from '@/utils/appDialog'
 vi.mock('@/api/core', () => ({ default: { get: vi.fn(), post: vi.fn() } }))
 vi.mock('@/utils/appDialog', () => ({ appConfirm: vi.fn(async () => true) }))
 const snapshot = { ok: true, connected: true, environment: '隔离验收', tasks: [{ action: 'restart_service', label: '重启服务' }], executions: [{ id: '1', label: '重启服务', action: 'restart_service', status: 'running', recovery: 'unverified' }], pending: [] }
@@ -47,5 +49,71 @@ it('distinguishes an unreadable snapshot from an unconfigured executor and recov
   await flushPromises()
   expect(wrapper.text()).toContain('执行服务已连接')
   expect(wrapper.text()).toContain('编号 1')
+  wrapper.unmount()
+})
+
+it('ends a stalled snapshot and ignores its late result after a successful refresh', async () => {
+  let finish!: (data: unknown) => void
+  vi.mocked(api.get).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const wrapper = mount(Panel)
+  await vi.advanceTimersByTimeAsync(25_000)
+  await flushPromises()
+  expect(wrapper.text()).toContain('维护状态读取超时')
+  expect(wrapper.find('button').attributes('disabled')).toBeUndefined()
+  await wrapper.find('button').trigger('click')
+  await flushPromises()
+  finish({ ...snapshot, environment: '过期环境' })
+  await flushPromises()
+  expect(wrapper.text()).toContain('隔离验收')
+  expect(wrapper.text()).not.toContain('过期环境')
+  wrapper.unmount()
+})
+
+it('bounds evidence reads and rejects a different execution after reopening', async () => {
+  const wrapper = mount(Panel, { global: { stubs: { ElDrawer: { template: '<div><slot /></div>' } } } })
+  await flushPromises()
+  const logs = () => wrapper.findAll('button').find(button => button.text() === '执行日志')!.trigger('click')
+  vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
+  await logs()
+  await vi.advanceTimersByTimeAsync(25_000)
+  await flushPromises()
+  expect(wrapper.text()).toContain('执行日志读取超时')
+  vi.mocked(api.get).mockResolvedValueOnce({ ok: true, id: '2', status: 'succeeded', entries: [{ log: '其他执行' }] })
+  await logs()
+  await flushPromises()
+  expect(wrapper.text()).toContain('执行日志返回不完整')
+  expect(wrapper.text()).not.toContain('其他执行')
+  vi.mocked(api.get).mockResolvedValueOnce({ ok: true, id: '1', status: 'running', entries: [{ log: '原执行' }] })
+  await logs()
+  await flushPromises()
+  expect(wrapper.text()).toContain('原执行')
+  wrapper.unmount()
+})
+
+it('retires evidence reads and pending confirmations on account changes', async () => {
+  const wrapper = mount(Panel, { global: { stubs: { ElDrawer: { template: '<div><slot /></div>' } } } })
+  await flushPromises()
+  let confirm!: (answer: boolean) => void
+  vi.mocked(appConfirm).mockReturnValueOnce(new Promise(resolve => { confirm = resolve }))
+  await wrapper.findAll('button').find(button => button.text() === '取消任务')!.trigger('click')
+  vi.mocked(api.get).mockReturnValueOnce(new Promise(() => {}))
+  await wrapper.findAll('button').find(button => button.text() === '执行日志')!.trigger('click')
+  const signal = vi.mocked(api.get).mock.calls.at(-1)?.[2]?.signal
+  productReadAccountEpoch.value++
+  confirm(true)
+  await flushPromises()
+  expect(signal?.aborted).toBe(true)
+  expect(api.post).not.toHaveBeenCalled()
+  expect(wrapper.text()).not.toContain('隔离验收')
+  expect(wrapper.text()).not.toContain('编号 1')
+  wrapper.unmount()
+})
+
+it('does not accept malformed execution rows as a live snapshot', async () => {
+  vi.mocked(api.get).mockResolvedValueOnce({ ...snapshot, executions: [null] })
+  const wrapper = mount(Panel)
+  await flushPromises()
+  expect(wrapper.text()).toContain('维护状态返回不完整')
+  expect(wrapper.text()).not.toContain('申请重启服务')
   wrapper.unmount()
 })

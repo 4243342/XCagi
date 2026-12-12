@@ -16,9 +16,14 @@ import math
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+
+if TYPE_CHECKING:
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
+    from app.application.agent_orchestrator.task_models import AgentTask
 
 _PROTOCOL = "xcagi.agent-diagnostic-reproduction.v1"
 _SCOPE = "diagnostic_classification"
@@ -187,6 +192,47 @@ def _enum(value: Any, allowed: frozenset[str]) -> str:
 def _code(value: Any) -> str:
     text = str(value or "")
     return text if not text or text in _CONTROL_CODES else "unclassified_failure"
+
+
+def task_history_evidence(
+    task: AgentTask, run: AgentRun, execution: AgentTaskExecution | None
+) -> dict[str, Any]:
+    """Describe a single original attempt without deriving a business outcome."""
+    from app.application.agent_orchestrator.task_execution_models import same_execution_run
+
+    context = _dict(run.metadata.get("task_context"))
+    attempt = context.get("attempt")
+    if type(attempt) is not int or attempt < 1:
+        attempt = None
+    item: dict[str, Any] = {
+        "run_id": run.run_id,
+        "attempt": attempt,
+        "run_status": _enum(run.status, _STATES),
+        "execution": None,
+    }
+    if (
+        execution is None
+        or not same_execution_run(run, execution)
+        or (context.get("task_id"), run.user_id, tenant_id_of_run(run))
+        != (task.task_id, task.user_id, task.tenant_id)
+        or attempt is None
+        or attempt > task.attempt
+        or (run.run_id == task.active_run_id) != (attempt == task.attempt)
+    ):
+        return item
+    code = execution.last_error_code
+    item["execution"] = {
+        "state": _enum(execution.state, _STATES),
+        "execution_count": execution.execution_count,
+        "recovery_count": execution.recovery_count,
+        "heartbeat_at": execution.heartbeat_at,
+        "updated_at": execution.updated_at,
+        "finished_at": execution.finished_at,
+        "last_error_code": code
+        if code in {"needs_verification", "retries_exhausted", "approval_timeout", "input_expired"}
+        else _code(code),
+    }
+    return item
 
 
 def _model_states(runtime: dict[str, Any]) -> dict[str, Any]:

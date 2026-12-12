@@ -340,6 +340,29 @@ describe('butler API', () => {
     mReq.mockClear()
   })
 
+  it.each(['headers', 'body', 'intake', 'json'])('ends a stalled public %s request even when abort is ignored', async phase => {
+    vi.useFakeTimers()
+    try {
+      const cancel = vi.fn()
+      const response = new Response(new ReadableStream({ cancel }), { headers: { 'Content-Type': 'text/event-stream' } })
+      let connect!: (value: Response) => void
+      if (phase === 'intake' || phase === 'json') mReq.mockReturnValueOnce(new Promise(() => {}))
+      else vi.mocked(requestStreamResponse).mockReturnValueOnce(phase === 'body' ? Promise.resolve(response)
+        : new Promise<Response>(resolve => { connect = resolve }))
+      const content = vi.fn()
+      const pending = phase === 'intake' ? butler.agentCorpIntakeFill({ message: '预填' })
+        : butler.agentCorpChat({ messages: [] }, undefined, phase === 'json' ? undefined : content)
+      const failed = vi.fn()
+      void pending.catch(failed)
+      await vi.advanceTimersByTimeAsync(phase === 'intake' ? 12_000 : phase === 'json' ? 100_000 : 105_000)
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ status: 408 }))
+      if (phase === 'headers') connect(response)
+      await vi.advanceTimersByTimeAsync(0)
+      if (phase === 'headers' || phase === 'body') expect(cancel).toHaveBeenCalledOnce()
+      expect(content).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it('delivers UTF-8 body deltas before the result, across fragmented and combined SSE frames', async () => {
     let send!: ReadableStreamDefaultController<Uint8Array>
     const stream = new ReadableStream<Uint8Array>({ start(controller) { send = controller } })

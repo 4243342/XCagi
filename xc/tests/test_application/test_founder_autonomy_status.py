@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+import pytest
+
 from app.application.founder_autonomy_status import (
     build_founder_autonomy_snapshot,
     build_public_founder_autonomy_projection,
@@ -147,6 +149,90 @@ def test_burn_in_receipts_do_not_prove_production_workforce() -> None:
     assert snapshot["live_summary"]["production_proven_employees"] == 0
     assert any(
         item["kind"] == "employee_receipt" and item["count"] == 55
+        for item in snapshot["attention"]["items"]
+    )
+
+
+def _workforce_snapshot(**changes):
+    roster = [f"employee-{i}" for i in range(12)]
+    coverage = {
+        **_ready_workforce(12),
+        "ok": True,
+        "assignment_required_count": 12,
+        "proof_required_count": 10,
+        "production_proof_required_count": 10,
+        "invalid_handler_count": 0,
+        "planned_employee_ids": roster,
+        "assigned_employee_ids": roster,
+        "employee_ids": roster,
+        "production_employee_ids": roster,
+        **changes,
+    }
+    return build_founder_autonomy_snapshot(
+        closure={"planned_employee_ids": roster},
+        employee_capability=coverage,
+        surfaces=_surfaces(),
+        generated_at=NOW,
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"assigned_count": 11, "assigned_employee_ids": [f"employee-{i}" for i in range(11)]},
+        {"assigned_count": 13},
+        {"assigned_employee_ids": ["employee-1"] * 12},
+        {"planned_employee_ids": [f"employee-{i}" for i in range(1, 13)]},
+        {"shell_count": False},
+        {"invalid_handler_count": 1},
+        {"ok": False},
+        {"success": False},
+    ],
+)
+def test_partial_or_unverified_assignment_cannot_prove_staffing(changes):
+    snapshot = _workforce_snapshot(**changes)
+    dimensions = _dimensions(snapshot)
+    for dimension, key in (
+        ("system", "staffing"),
+        ("customer", "capacity"),
+        ("founder", "employees"),
+    ):
+        assert key in {gate["key"] for gate in dimensions[dimension]["gaps"]}
+    proof = build_public_founder_autonomy_projection(snapshot)["proof"]
+    assert proof["employee_workforce_ready"] is False
+    assert proof["employee_production_workforce_ready"] is False
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"production_workforce_ready": "false"},
+        {
+            "production_proven_count": 9,
+            "production_employee_ids": [f"employee-{i}" for i in range(9)],
+        },
+        {"production_employee_ids": ["employee-1"] * 12},
+        {"production_employee_ids": [f"employee-{i}" for i in range(1, 13)]},
+    ],
+)
+def test_production_proof_is_checked_independently_of_capability(changes):
+    snapshot = _workforce_snapshot(**changes)
+    assert snapshot["live_summary"]["employee_workforce_ready"] is True
+    assert snapshot["live_summary"]["employee_production_workforce_ready"] is False
+    assert "employees" in {gate["key"] for gate in _dimensions(snapshot)["founder"]["gaps"]}
+
+
+def test_daily_production_threshold_does_not_claim_full_coverage():
+    snapshot = _workforce_snapshot(
+        workforce_ready="false",
+        production_proven_count=10,
+        production_employee_ids=[f"employee-{i}" for i in range(10)],
+        production_proof_ratio=0.8333,
+    )
+    assert snapshot["live_summary"]["employee_workforce_ready"] is False
+    assert snapshot["live_summary"]["employee_production_workforce_ready"] is True
+    assert any(
+        item["kind"] == "employee_receipt" and item["count"] == 2
         for item in snapshot["attention"]["items"]
     )
 

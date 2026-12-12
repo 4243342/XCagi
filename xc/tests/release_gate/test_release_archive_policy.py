@@ -140,8 +140,13 @@ def test_every_deployment_tar_extractor_verifies_before_unpacking() -> None:
     apply = (FHD_ROOT / "scripts/deploy/fhd-apply-release.sh").read_text(encoding="utf-8")
     push = (FHD_ROOT / "scripts/deploy/fhd-push-release.sh").read_text(encoding="utf-8")
     staging = (FHD_ROOT / "scripts/deploy/fhd-bootstrap-staging-cvm.sh").read_text(encoding="utf-8")
-    workflow = (FHD_ROOT.parent / ".github/workflows/fhd-deploy.yml").read_text(encoding="utf-8")
-    root_ci = (FHD_ROOT.parent / ".github/workflows/fhd-ci-cd.yml").read_text(encoding="utf-8")
+    workflows = FHD_ROOT.parent / ".github/workflows"
+    publish = (workflows / "publish-release.yml").read_text(encoding="utf-8")
+    handoff = publish.split("  server-auto-update:", 1)[1]
+    assert handoff.index("bash scripts/deploy/fhd-pack-release.sh") < handoff.index(
+        "bash scripts/deploy/fhd-push-release.sh"
+    )
+    assert "tar -x" not in handoff
     fhd_ci = (FHD_ROOT / ".github/workflows/ci-cd.yml").read_text(encoding="utf-8")
 
     assert apply.index('python3 "$ARCHIVE_VERIFY" --archive "$TARBALL"') < apply.index(
@@ -151,10 +156,19 @@ def test_every_deployment_tar_extractor_verifies_before_unpacking() -> None:
     assert staging.index('python3 "$TRUSTED_ARCHIVE_VERIFY" --archive "$TARBALL"') < staging.index(
         'tar -xzf "$TARBALL"'
     )
-    assert workflow.index(r'python3 "\$TRUSTED_VERIFIER" --archive "\$TARBALL"') < workflow.index(
-        r'tar -xzf "\$TARBALL"'
-    )
-    for ci_workflow in (root_ci, fhd_ci):
+    # The standalone repo hands the package to the verified push script.
+    # A distribution that also ships the legacy controllers must still verify those.
+    legacy = workflows / "fhd-deploy.yml"
+    if legacy.exists():
+        workflow = legacy.read_text(encoding="utf-8")
+        assert workflow.index(
+            r'python3 "\$TRUSTED_VERIFIER" --archive "\$TARBALL"'
+        ) < workflow.index(r'tar -xzf "\$TARBALL"')
+    ci_workflows = [fhd_ci]
+    legacy_ci = workflows / "fhd-ci-cd.yml"
+    if legacy_ci.exists():
+        ci_workflows.append(legacy_ci.read_text(encoding="utf-8"))
+    for ci_workflow in ci_workflows:
         assert ci_workflow.index(
             'python3 scripts/deploy/lib/verify_release_archive.py --archive "$artifact"'
         ) < ci_workflow.index('tar -xzf "$artifact"')
@@ -348,7 +362,9 @@ def test_cvm_watcher_uses_only_the_selected_deployment_for_probes() -> None:
 
     assert 'PROBE_ROOT="${PROBE_DEPLOY_ROOT}"' in watcher
     assert watcher.count("PROBE_ROOT=") == 1
-    assert 'PROBE_SCRIPT="${PROBE_DEPLOY_ROOT}/scripts/autonomy/corp_site_health_probe.py"' in watcher
+    assert (
+        'PROBE_SCRIPT="${PROBE_DEPLOY_ROOT}/scripts/autonomy/corp_site_health_probe.py"' in watcher
+    )
     assert 'PYTHONPATH="\\$PROBE_ROOT\\${PYTHONPATH:+:\\$PYTHONPATH}"' in watcher
     assert 'WATCHER_ROOT="${DEPLOY_ROOT}"' in watcher
     assert watcher.count("WATCHER_ROOT=") == 1
@@ -365,3 +381,113 @@ def test_release_archive_rejects_inactive_migration_sources(tmp_path: Path) -> N
     result = _verify(archive)
     assert result.returncode == 1
     assert "forbidden path component: _archive_pre_baseline_2026_06_22" in result.stderr
+
+
+def test_server_repack_time_comes_from_bound_original() -> None:
+    import yaml
+
+    workflow = yaml.safe_load(
+        (FHD_ROOT.parent / ".github/workflows/publish-release.yml").read_text()
+    )
+    server = workflow["jobs"]["server-auto-update"]
+    assert 240 <= server["timeout-minutes"] <= 360
+    source = next(s for s in server["steps"] if s.get("id") == "source")
+    assert ".updated_at | fromdateiso8601" in source["run"]
+    pack = next(s for s in server["steps"] if "fhd-pack-release.sh" in s.get("run", ""))
+    assert pack["env"]["FHD_RELEASE_BUILD_EPOCH"] == "${{ steps.source.outputs.build_epoch }}"
+    for step in server["steps"]:
+        if "run" in step:
+            subprocess.run(["bash", "-n"], input=step["run"], text=True, check=True)
+
+
+def test_server_repack_reuses_only_the_same_build_and_payload(tmp_path: Path) -> None:
+    """Exercise the actual archive, identity, verifier and manifest section with local inputs."""
+    import json
+    import os
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the production server relay runs on Ubuntu with GNU tar and date")
+    pack = (FHD_ROOT / "scripts/deploy/fhd-pack-release.sh").read_text()
+    section = pack[pack.index('release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null') :]
+    section = section[: section.index("deploy_emit pack ok")]
+    script = (
+        'set -euo pipefail\n. "$FHD_ROOT/scripts/deploy/lib/version.sh"\n'
+        'GIT_SHA=$(release_checkout_sha "$FHD_ROOT")\n'
+        'ARTIFACT_BASE="example"\nTARBALL="$OUT_DIR/example.tar.gz"\n' + section
+    )
+
+    def build(target, epoch, timestamp, changed=False):
+        stage = target / "stage"
+        stage.mkdir(parents=True)
+        names = REQUIRED_RUNTIME_MEMBERS
+        for name in names if target.name == "a" else reversed(names):
+            path = stage / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"payload")
+        if changed:
+            (stage / "requirements-langgraph-runtime.txt").write_bytes(b"different")
+        for path in [stage, *stage.rglob("*")]:
+            os.utime(path, (timestamp, timestamp))
+        result = subprocess.run(
+            ["bash", "-c", script],
+            env={
+                "PATH": os.environ["PATH"],
+                "FHD_ROOT": str(FHD_ROOT),
+                "FHD_RELEASE_BUILD_EPOCH": epoch,
+                "OUT_DIR": str(target),
+                "STAGING": str(stage),
+                "ARCHIVE_VERIFY": str(VERIFIER),
+                "ARCHIVE_VERIFY_SHA256": "b" * 64,
+                "ADMIN_CONSOLE_SHA256": "c" * 64,
+                "CHANNEL": "stable",
+                "VERSION": "1.0.0.0",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode:
+            return result
+        manifest = json.loads((target / "fhd-manifest.json").read_text())
+        archive = target / manifest["artifact"]
+        with tarfile.open(archive, "r:gz") as bundle:
+            identity = json.load(bundle.extractfile("./.build-identity.json"))
+        assert manifest["built_at"] == identity["built_at"]
+        return manifest, archive.read_bytes()
+
+    first = build(tmp_path / "a", "1780000000", 1780000000)
+    retry = build(tmp_path / "b", "1780000000", 1780086400)
+    assert isinstance(first, tuple) and isinstance(retry, tuple)
+    assert first[0] == retry[0]
+    assert first[1] == retry[1]
+    assert first[0]["built_at"] == "2026-05-28T20:26:40Z"
+    # Resume the actual partial byte stream, then check the whole archive.
+    partial = tmp_path / "payload.part"
+    offset = len(first[1]) // 2
+    partial.write_bytes(first[1][:offset])
+    transferred = subprocess.run(
+        [
+            "rsync",
+            "--archive",
+            "--partial",
+            "--append-verify",
+            "--stats",
+            "--no-human-readable",
+            str(tmp_path / "b" / retry[0]["artifact"]),
+            str(partial),
+        ],
+        env={**os.environ, "LC_ALL": "C"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert partial.read_bytes() == first[1]
+    assert f"Literal data: {len(first[1]) - offset} bytes" in transferred.stdout
+    for alternative in (
+        build(tmp_path / "c", "1780000001", 1780086400),
+        build(tmp_path / "d", "1780000000", 1780086400, changed=True),
+    ):
+        assert alternative[0]["sha256"] != first[0]["sha256"]
+        assert alternative[0]["artifact"] != first[0]["artifact"]
+    assert build(tmp_path / "invalid", "not-a-timestamp", 1780000000).returncode != 0

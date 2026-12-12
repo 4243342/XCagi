@@ -245,7 +245,15 @@ exit 73'
   for attempt in 1 2 3; do
     if [[ "$transfer_mode" == "rsync" ]]; then
       if rsync --archive --partial "$rsync_resume_flag" --timeout=180 \
-          -e "$RSYNC_SHELL" "$src" "${REMOTE}:${part}"; then
+          --progress -e "$RSYNC_SHELL" "$src" "${REMOTE}:${part}" |
+          awk -v attempt="$attempt" '
+            BEGIN { RS = "[\r\n]"; threshold = 10 }
+            $2 ~ /^[0-9]+%$/ && $2 + 0 >= threshold && $2 + 0 <= 100 {
+              printf "[release-transfer] attempt=%d progress=%d%%\n", attempt, $2
+              threshold = (int(($2 + 0) / 10) + 1) * 10
+              fflush()
+            }
+          '; then
         :
       else
         echo "[warn] rsync attempt $attempt interrupted for $(basename "$src"); partial retained" >&2
@@ -580,7 +588,7 @@ REMOTE_PROMOTE
 emit_production_diagnostic() {
   local phase="$1" payload="${2:-}"
   # Public repository: only emit fixed, allowlisted fields from the existing probe.
-  # No additional server command, raw logs, credentials, or customer data.
+  # Never forward raw logs, credentials, or customer data.
   if ! printf '%s' "$payload" | python3 "$SCRIPT_DIR/lib/production_diagnostic_receipt.py" "$GIT_SHA" "$phase" "$SHA256" "$ADMIN_CONSOLE_SHA256"; then
     echo '[production-diagnostic] receipt generation unavailable' >&2
   fi
@@ -608,10 +616,18 @@ if [[ "$APPLY_NOW" == "1" ]]; then
     "$REMOTE_DEPLOY_ROOT/scripts/deploy/lib/verify_release_archive.py" "$ARCHIVE_VERIFY_SHA256" "$REMOTE_TARBALL" \
     "$REMOTE_TARBALL" "${XCMAX_PRESERVE_RELEASE_HISTORY:-0}" "$APPLY_LOCK_WAIT_SECONDS" "$REMOTE_MANIFEST" "$REMOTE_DIR" "$REMOTE_DEPLOY_ROOT" "$GIT_SHA" "$SHA256" "$OFFICIAL_MAIN_RELEASE"
 
+  printf -v HEALTH_COMMAND 'curl --noproxy "*" -fsS --max-time 10 %q 2>/dev/null' "$REMOTE_HEALTH_URL"
   deploy_emit apply started "host=$HOST git_sha=$GIT_SHA mode=${DEPLOY_MODE:-tarball}"
   if ! "${SSH[@]}" "$REMOTE" "$APPLY_COMMAND"; then
     deploy_emit apply failed "remote_auto_update_failed"
-    emit_production_diagnostic apply_failed
+    # The updater may have restored the previous release or lost its reply.
+    # Read the current state once. This must never retry or certify activation.
+    REMOTE_HEALTH_PAYLOAD=""
+    if command -v timeout >/dev/null 2>&1; then
+      REMOTE_HEALTH_PAYLOAD="$(timeout 20 "${SSH[@]}" -o BatchMode=yes -o ConnectTimeout=5 \
+        "$REMOTE" "$HEALTH_COMMAND" 2>/dev/null)" || REMOTE_HEALTH_PAYLOAD=""
+    fi
+    emit_production_diagnostic apply_failed "$REMOTE_HEALTH_PAYLOAD"
     echo "[err] 远端自动应用失败；发布未通过" >&2
     exit 1
   fi
@@ -622,7 +638,6 @@ if [[ "$APPLY_NOW" == "1" ]]; then
   fi
   deploy_emit verify started \
     "url=$REMOTE_HEALTH_URL git_sha=$GIT_SHA retries=$HEALTH_RETRIES interval=${HEALTH_INTERVAL}s"
-  printf -v HEALTH_COMMAND 'curl --noproxy "*" -fsS --max-time 10 %q 2>/dev/null' "$REMOTE_HEALTH_URL"
   REMOTE_HEALTH_PAYLOAD=""
   HEALTH_STATE="remote_health_unreachable"
   HEALTH_READY=0

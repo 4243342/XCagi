@@ -1,7 +1,7 @@
 import type { AgentArtifact, AgentRun, AgentRunEvent, AgentRunStep, AgentTaskCapabilities, AgentTaskSummary, AgentToolCall } from '@/api/agentRuns'
 import type { TaskItem, TaskStatus } from '@/composables/useChatPersistence'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
-import { runHasUncertainReceipt, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
+import { activeRunOfSummary, runHasUncertainReceipt, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskStateDimensions } from '@/utils/taskWorkspacePresentation'
 
 export type TaskWorkspaceRun = AgentRun & { capabilities?: AgentTaskCapabilities }
@@ -137,7 +137,7 @@ function capabilitiesOf(run: TaskWorkspaceRun) {
   }
 }
 
-export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[]): TaskItem[] {
+export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[], activeRunId?: string): TaskItem[] {
   const groups = new Map<string, TaskWorkspaceRun[]>()
   asArray<TaskWorkspaceRun>(runs).forEach((run) => {
     if (!asString(run.run_id).trim()) return
@@ -149,7 +149,7 @@ export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[]): TaskItem[] {
   return [...groups.entries()]
     .map(([taskId, groupedRuns]) => {
       const ordered = [...groupedRuns].sort((left, right) => timestamp(left.created_at) - timestamp(right.created_at))
-      const current = latestRun(ordered)
+      const current = ordered.find(run => run.run_id === activeRunId) || latestRun(ordered)
       const context = taskContextOf(current)
       const firstContext = taskContextOf(ordered[0])
       const steps = asArray<AgentRunStep>(current.steps)
@@ -212,8 +212,14 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
   return asArray<AgentTaskSummary>(tasks)
     .map((summary) => {
       const runs = asArray<AgentRun>(summary.runs)
-      const activeRun = summary.active_run
-      const base = groupAgentRunsIntoTasks(runs.length ? runs : activeRun ? [activeRun] : [])[0]
+      const activeRun = activeRunOfSummary(summary)
+      // The history may lag behind the dedicated snapshot, even for the same run.
+      const history = activeRun
+        ? [...runs.filter(run => run.run_id !== activeRun.run_id), activeRun]
+        : runs
+      const activeId = summary.active_run_id || activeRun?.run_id
+      const groups = groupAgentRunsIntoTasks(history, activeId)
+      const base = activeId ? groups.find(item => activeRunIdOfTask(item) === activeId) : groups[0]
       const uncertain = taskHasUncertainReceipt(summary)
       const rawStatus = uncertain ? 'unknown' : asString(summary.status || activeRun?.status || 'unknown')
       const capabilities = uncertain ? { approve: false, pause: false, resume: false, cancel: false, retry: false, evidence: true } : summary.capabilities
@@ -281,7 +287,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           attempt: summary.attempt ?? base.payload?.attempt,
           activeRunId: summary.active_run_id || activeRun?.run_id,
           contextCapacity: activeRun?.context_capacity || (activeRun ? undefined : asRecord(base.payload).contextCapacity),
-          runCount: Number(summary.run_count || runs.length),
+          runCount: Number(summary.run_count || history.length),
           resultReadVersion: summary.result_read_version,
           attentionState: summary.attention_state || '',
           controlCommand,

@@ -45,8 +45,50 @@ def test_daily_local_times_execute_real_csv_and_notify(
     )
 
 
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_locked_first_enrollment_does_not_delay_the_other_csv_notice(
+    canonical_cron, monkeypatch, tmp_path, record_testsuite_property
+):
+    _exercise_calendar(
+        canonical_cron,
+        monkeypatch,
+        tmp_path,
+        record_testsuite_property,
+        monthly=False,
+        contended=True,
+    )
+
+
+def _observe_unlocked_peer(case, receipts, plans, context):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.domain.shared_services.user_preference_service import _lock_preference_write
+
+    first, second = sorted(range(2), key=lambda i: receipts[i]["run_id"])
+    job = plans[first][0]
+    cursor = {}
+
+    def scan():
+        return reconcile_cron_failure_notices(
+            repository=case.repository, stopped=lambda: False, cursor=cursor
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with case.actor.factory.begin() as db:
+            _lock_preference_write(
+                db, cron._REGISTRATION_PREFIX + cron.task_id(job, context), cron._REGISTRATION_KEY
+            )
+            assert worker.submit(scan).result(timeout=2) == 1
+            peer = db.query(MobileNotificationOutbox).filter_by(title="定时任务结果已就绪").one()
+            assert json.loads(peer.data_json)["run_id"] == receipts[second]["run_id"]
+            assert db.get(AgentTaskExecutionRecord, receipts[first]["run_id"]).result_notice_pending
+    # The same observer wraps its cursor, then picks up only the deferred row.
+    assert scan() == 0
+    assert scan() == 1
+
+
 def _exercise_calendar(
-    canonical_cron, monkeypatch, tmp_path, record_testsuite_property, *, monthly
+    canonical_cron, monkeypatch, tmp_path, record_testsuite_property, *, monthly, contended=False
 ):
     case = canonical_cron
     actor = case.actor
@@ -180,10 +222,13 @@ def _exercise_calendar(
     for record, (_, _, _, original, _) in zip(receipts, plans, strict=True):
         assert case.repository.get(record["run_id"]).to_dict() == original
         assert case.queue.get(record["run_id"]).execution_count == 1
-    observed = reconcile_cron_failure_notices(
-        repository=case.repository, stopped=lambda: False, cursor={}
-    )
-    assert observed == 2
+    if contended:
+        _observe_unlocked_peer(case, receipts, plans, context)
+    else:
+        observed = reconcile_cron_failure_notices(
+            repository=case.repository, stopped=lambda: False, cursor={}
+        )
+        assert observed == 2
     assert (
         reconcile_cron_failure_notices(repository=case.repository, stopped=lambda: False, cursor={})
         == 0
@@ -290,6 +335,7 @@ def _exercise_calendar(
         "scope": "Isolated original SQL owner/session, calendar admission, approval and real employee subprocess/CSV converter/verifier/artifact readback/result outbox. Synthetic table and local workspace only. No executor or verifier doubles; not physical-device/production or wall-clock background trigger acceptance.",
         "receipts": receipts,
         "result_notices": len(notes),
+        "first_enrollment_locked": contended,
         "repeat_observer_new_notices": 0,
         "future_occurrences_waiting_approval": 2,
         "original_artifact_http_after_next_slot": True,
@@ -298,7 +344,11 @@ def _exercise_calendar(
         "acks_do_not_mark_read": True,
     }
     record_testsuite_property(
-        "native_cron_delivery" if monthly else "native_daily_delivery",
+        (
+            "native_contended_delivery"
+            if contended
+            else ("native_cron_delivery" if monthly else "native_daily_delivery")
+        ),
         json.dumps(evidence, ensure_ascii=False),
     )
     if monthly and (target := os.environ.get("CRON_NATIVE_CSV_OUTPUT")):

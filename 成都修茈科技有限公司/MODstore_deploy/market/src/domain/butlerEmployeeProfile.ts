@@ -123,9 +123,9 @@ export const BUTLER_PROFILE = {
           },
           {
             name: '员工任务发布',
-            brief: '订阅 xc-butler-task-broadcast-v1 总线，接收值班图发布的任务并代为处理。',
+            brief: '在当前页面接收值班图发布的任务，等待上一轮结束后依次处理。',
             kind: 'skill',
-            how: 'butlerTaskBus · BroadcastChannel + 内部 EventTarget',
+            how: 'butlerTaskBus · 当前页面 EventTarget',
           },
         ],
       },

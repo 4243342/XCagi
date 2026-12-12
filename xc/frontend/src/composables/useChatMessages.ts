@@ -1,5 +1,6 @@
 import { ref, computed, shallowRef, watch, getCurrentScope, onScopeDispose, type Ref } from 'vue'
 import { storeToRefs } from 'pinia'
+import { readWithDeadline } from '@/utils/readDeadline'
 import chatApi from '../api/chat'
 import { boundedChatMessageCache, CHAT_HISTORY_PAGE_SIZE, clearChatFileDownloads, isServerHistoryCopy, localChatCacheRows, LOCAL_CHAT_CACHE_VERSION, localMessagePersistence, samePersistedMessage, useChatMessagePersistence } from './useChatMessagePersistence'
 import { speakText, stopSpeaking, cleanTextForSpeech } from '../utils/tts'
@@ -21,6 +22,11 @@ import { isDurableChatScope } from '@/utils/chatSessionRestore'
 import { restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
 import { readChatExecution } from '@/components/chat/chatFailureRecovery'
 import { normalizeServerContentToHtml } from '@/utils/sanitizeHtml'
+
+function readConversationPage(sid: string, params: { before_id?: number; limit?: number } = {}) {
+  return readWithDeadline(signal => chatApi.getConversation(sid, params, signal),
+    20_000, '会话消息读取超时，请重试')
+}
 
 const WELCOME_MESSAGE_PREFIX = '您好！我是您的'
 
@@ -299,7 +305,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
     earlierMessagesLoading.value = true
     earlierMessagesError.value = ''
     try {
-      const page = asRecord(await chatApi.getConversation(sid, { before_id: beforeMessageId, limit: CHAT_HISTORY_PAGE_SIZE }))
+      const page = asRecord(await readConversationPage(sid, { before_id: beforeMessageId, limit: CHAT_HISTORY_PAGE_SIZE }))
       if (!currentOwner() || scope !== storageKey.value || epoch !== historyEpoch) return
       if (page.success !== true) throw new Error('更早消息未读取成功，请重试')
       if (expectedRevision !== null && page.revision !== expectedRevision) {
@@ -763,7 +769,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         && scope.every((value, i) => value === [sessionId.value, activeModId.value, productReadAccountEpoch.value][i])
       let data
       try {
-        data = await chatApi.getConversation(sid)
+        data = await readConversationPage(sid)
       } catch (error) {
         const status = asRecord(error).status
         if (read === latestHistoryRead && sameScope() && (status === 401 || status === 403 || status === 404)) {

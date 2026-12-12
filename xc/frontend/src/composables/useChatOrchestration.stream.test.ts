@@ -701,6 +701,17 @@ describe('useChatOrchestration stream', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it.each(['session', 'run'])('ignores a completed receipt from another %s after a disconnect', async mismatch => {
+    getConversation.mockResolvedValueOnce({ success: true, id: mismatch === 'session' ? 'other' : 'original',
+      turn_receipt: { turn_id: 'turn', run_id: mismatch === 'run' ? 'other' : 'run', status: 'completed', message: '旧回复' },
+    })
+    const result = await readDroppedRoundOutcome('original', 'turn', 'run', () => true)
+    expect(result.status).toBe('unknown')
+    expect(result.text).not.toContain('旧回复')
+    expect(getRun).not.toHaveBeenCalled()
+    expect(sendChatStream).not.toHaveBeenCalled()
+  })
+
   it('preserves a blocked active turn before consulting an older run failure', async () => {
     getConversation.mockResolvedValueOnce({ active_turn: {
       turn_id: 'turn-blocked', run_id: 'run-blocked', status: 'blocked', message: '请先核对原任务的回执。',
@@ -744,7 +755,7 @@ describe('useChatOrchestration stream', () => {
     expect(api.messages.value[0].workflowAction).toBe('failed')
   })
 
-  it.each(['completed', 'failed', 'switched', 'pending'])('recovers a durable text turn after disconnect: %s', async outcome => {
+  it.each(['completed', 'failed', 'switched', 'pending', 'wrong_session'])('recovers a durable text turn after disconnect: %s', async outcome => {
     vi.useFakeTimers()
     try {
       const sessionId = ref('original')
@@ -757,7 +768,7 @@ describe('useChatOrchestration stream', () => {
       } })
       if (outcome === 'pending') getConversation.mockImplementation(processing)
       else getConversation.mockImplementationOnce(processing).mockImplementationOnce(processing)
-        .mockImplementationOnce(async (_id, params) => ({ success: true, turn_receipt: {
+        .mockImplementationOnce(async (_id, params) => ({ success: true, id: outcome === 'wrong_session' ? 'other' : 'original', turn_receipt: {
           receipt_kind: 'turn', durable: true, turn_id: params.turn_id, status: outcome === 'failed' ? 'failed' : 'completed',
           message: outcome === 'failed' ? '原任务执行失败' : '市场查询结果',
         } }))
@@ -769,6 +780,10 @@ describe('useChatOrchestration stream', () => {
       if (outcome === 'pending') {
         await vi.advanceTimersByTimeAsync(60_000)
         expect(getConversation).toHaveBeenCalledTimes(6)
+        expect(api.messages.value[0].workflowAction).toBe('unknown')
+        expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toContain('仍待核对')
+      } else if (outcome === 'wrong_session') {
+        expect(getConversation).toHaveBeenCalledTimes(3)
         expect(api.messages.value[0].workflowAction).toBe('unknown')
         expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toContain('仍待核对')
       } else if (outcome === 'switched') {
@@ -835,6 +850,66 @@ describe('useChatOrchestration stream', () => {
     expect(await api.reconcileTurnMessage(0)).toEqual({ ok: false, message: '本轮幂等记录不足以确认业务结果，请在原任务中核对。' })
     expect(reconcileTurn).toHaveBeenCalledWith('turn_import', expect.any(AbortSignal))
     expect(api.messages.value[0]).toEqual(message)
+  })
+
+  it.each([
+    { success: 'false' },
+    { effect: 'committed', committed: false },
+    { effect: 'none', committed: true },
+    { effect: 'partial', committed: false },
+    { effect: 'partial', records: 1 },
+    { effect: 'committed', in_flight: 1 },
+    { effect: 'committed', unknown: 1 },
+    { effect: 'committed', failed: 1 },
+    { effect: 'other' },
+    { committed: 'true' },
+    { records: 0 },
+    { records: '2' },
+    { records: -1 },
+    { records: 1.5 },
+    { records: undefined },
+    { unknown: -1 },
+    { unknown: null },
+    { effect: 'unknown', in_flight: 0, unknown: 0 },
+    { effect: 'unknown', records: 2, in_flight: 1, unknown: 1 },
+    { effect: 'partial', failed: 0 },
+    { effect: 'none', committed: false, in_flight: 1 },
+    { effect: 'none', committed: false, failed: 3 },
+    { intent: 'another_intent' },
+  ])('keeps the original reply when a reconciliation receipt is inconsistent (%j)', async patch => {
+    const api = useChatOrchestration({ sessionId: ref('receipt') })
+    api.messages.value = [{ role: 'ai', content: '待核对', time: '', turnId: 'turn_a' }]
+    const original = api.messages.value[0]
+    reconcileTurn.mockResolvedValueOnce({
+      success: 'success' in patch ? patch.success : true,
+      execution: { idempotency_key: 'turn_a', intent: 'chat_turn', committed: true, effect: 'committed', records: 2, ...patch },
+    })
+    expect(await api.reconcileTurnMessage(0)).toMatchObject({ ok: false })
+    expect(api.messages.value[0]).toBe(original)
+  })
+
+  it('does not erase a confirmed write when the later ledger has only reads', async () => {
+    const api = useChatOrchestration({ sessionId: ref('confirmed') })
+    api.messages.value = [{ role: 'ai', content: '已确认', time: '', turnId: 'turn_a',
+      execution: { idempotencyKey: 'turn_a', intent: 'chat_turn', committed: true, effect: 'committed' } }]
+    reconcileTurn.mockResolvedValueOnce({ success: true, execution: {
+      idempotency_key: 'turn_a', committed: false, effect: 'none', records: 1,
+    } })
+    expect(await api.reconcileTurnMessage(0)).toMatchObject({ ok: false })
+    expect(api.messages.value[0].execution?.committed).toBe(true)
+  })
+
+  it.each([
+    { effect: 'committed', committed: true, records: 1, failed: 0, in_flight: 0, unknown: 0 },
+    { effect: 'partial', committed: true, records: 2, failed: 1, in_flight: 0, unknown: 0 },
+    { effect: 'unknown', committed: true, records: 2, failed: 0, in_flight: 1, unknown: 0 },
+    { effect: 'unknown', committed: false, records: 1, failed: 0, in_flight: 0, unknown: 1 },
+  ])('keeps the original ledger outcome for %j', async receipt => {
+    const api = useChatOrchestration({ sessionId: ref('ledger') })
+    api.messages.value = [{ role: 'ai', content: '待核对', time: '', turnId: 'turn_a' }]
+    reconcileTurn.mockResolvedValueOnce({ success: true, execution: { idempotency_key: 'turn_a', ...receipt } })
+    expect(await api.reconcileTurnMessage(0)).toEqual({ ok: true })
+    expect(api.messages.value[0].execution).toMatchObject({ committed: receipt.committed, effect: receipt.effect })
   })
 
   it('bounds manual reconciliation and ignores a late success', async () => {
@@ -1126,7 +1201,9 @@ describe('useChatOrchestration stream', () => {
 
   function approvalHost(run = true) {
     const sessionId = ref('s')
-    const api = useChatOrchestration({ sessionId })
+    const scope = effectScope()
+    onTestFinished(() => scope.stop())
+    const api = scope.run(() => useChatOrchestration({ sessionId }))!
     api.messages.value = ['A', 'B'].map(id => ({ role: 'ai', content: `计划 ${id}`, time: '12:00',
       approvalCard: { id: `card-${id}`, plan_id: `plan-${id}`, ...(run ? { run_id: `run-${id}` } : {}), status: 'pending' },
     }))
@@ -1234,6 +1311,77 @@ describe('useChatOrchestration stream', () => {
     } finally { test.wrapper.unmount() }
   })
 
+  it.each(['list', 'decision', 'mismatch', 'rejected', 'mode'])('releases chat and stops subsequent approvals after %s', async phase => {
+    const mode = useApprovalMode()
+    mode.setEnabled(true)
+    mode.setMode('auto')
+    const test = approvalHost()
+    const rows = [41, 42].map(id => ({ id, request_no: 'req-' + id, status: 'pending', applicant_id: 1, business_type: 'workflow_tool' }))
+    const list = { success: true, data: { requests: rows } }
+    const receipt = { success: true, data: { id: 41, request_no: 'req-41', status: 'approved' } }
+    requestChatByModeWithTimeout.mockResolvedValue({ success: true, response: '已提交审批请求', data: {
+      action: 'approval_pending', data: { plan_id: 'plan-A', approval_request_ids: rows.map(row => row.request_no) },
+    } })
+    getRun.mockResolvedValue({ success: true, data: { run_id: 'run-A', status: 'waiting_user' } })
+    let finish!: (value: unknown) => void
+    const delayed = new Promise(resolve => { finish = resolve })
+    const reading = phase === 'list' || phase === 'mode'
+    approvalGetMyRequests.mockResolvedValue(reading ? delayed : list)
+    approvalApprove.mockResolvedValue(phase === 'decision' ? delayed : phase === 'rejected' ? { success: false }
+      : { ...receipt, data: { ...receipt.data, request_no: 'other' } })
+    vi.useFakeTimers()
+    try {
+      const pending = test.api.confirmWorkflowFromCard('card-A')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(approvalGetMyRequests).toHaveBeenCalledOnce()
+      if (phase === 'mode') {
+        mode.setMode('manual')
+        mode.setMode('auto')
+        finish(list)
+      }
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(test.api.isLoading.value).toBe(false)
+      expect(test.first.submitting).toBe(false)
+      expect(test.first.status).toBe('confirmed')
+      await pending
+      if (phase !== 'mode') expect(test.wrapper.get('[role="alert"]').text()).toContain('审批')
+      if (phase === 'list' || phase === 'decision') expect(approvalGetMyRequests.mock.calls[0][4].aborted).toBe(true)
+      finish(reading ? list : receipt)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(approvalApprove).toHaveBeenCalledTimes(reading ? 0 : 1)
+      expect(requestChatByModeWithTimeout.mock.calls.map(call => call[2]?.expectedWorkflowPlanId)).toEqual(['plan-A'])
+      expect(test.second.status).toBe('pending')
+    } finally {
+      mode.setEnabled(false)
+      mode.setMode('manual')
+      finish(undefined)
+      vi.useRealTimers()
+      test.wrapper.unmount()
+    }
+  })
+
+  it('releases the chat after the original cancellation receipt even if the task list stalls', async () => {
+    const test = approvalHost()
+    cancelRun.mockResolvedValueOnce({ success: true, data: { run_id: 'run-A', status: 'cancelled' } })
+    let finish!: (value: unknown) => void
+    listTasks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    vi.useFakeTimers()
+    try {
+      const pending = test.api.cancelWorkflowFromCard('card-A')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(listTasks).toHaveBeenCalled()
+      expect(test.first.status).toBe('cancelled')
+      expect(test.first.submitting).toBe(false)
+      expect(test.api.isLoading.value).toBe(false)
+      await pending
+    } finally {
+      finish?.({ success: true, data: [] })
+      await vi.advanceTimersByTimeAsync(0)
+      vi.useRealTimers()
+      test.wrapper.unmount()
+    }
+  })
+
   it('auto mode approves the created workflow request after plan confirmation', async () => {
     const { useApprovalMode } = await import('./useApprovalMode')
     const mode = useApprovalMode()
@@ -1246,8 +1394,8 @@ describe('useChatOrchestration stream', () => {
     const test = approvalHost()
     try {
       await test.api.confirmWorkflowFromCard('card-A')
-      expect(approvalGetMyRequests).toHaveBeenCalledWith(1)
-      expect(approvalApprove).toHaveBeenCalledWith(41, 1, expect.stringContaining('自动审批模式'))
+      expect(approvalGetMyRequests).toHaveBeenCalledWith(1, 1, 500, undefined, expect.any(AbortSignal))
+      expect(approvalApprove).toHaveBeenCalledWith(41, 1, expect.stringContaining('自动审批模式'), expect.any(AbortSignal))
     } finally {
       mode.setEnabled(false)
       mode.setMode('manual')
@@ -1471,6 +1619,45 @@ describe('useChatOrchestration stream', () => {
     await second
     expect(api.isLoading.value).toBe(false)
     expect(applyPlainTextToMessageIndex).toHaveBeenCalledWith(0, 'late')
+  })
+
+  it.each(['headers', 'reader', 'replay'])('recovers the original turn when %s ignores abort', async phase => {
+    vi.useFakeTimers()
+    try {
+      let late: (() => void) | undefined
+      if (phase === 'headers') {
+        sendChatStream.mockReturnValueOnce(new Promise(resolve => { late = () => resolve({ ok: true, body: {} }) }))
+      } else if (phase === 'reader') {
+        readPlannerSseResponse.mockImplementationOnce((_res, onEvent) => new Promise<void>(resolve => {
+          late = () => {
+            onEvent({ type: 'done', result: { success: true, response: '过期结果' } })
+            resolve()
+          }
+        }))
+      } else {
+        sendChatStream.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        resumeChatStream.mockReturnValueOnce(new Promise(resolve => { late = () => resolve({ ok: true, body: {} }) }))
+      }
+      getConversation.mockImplementationOnce(async (_sid, params) => ({ success: true, id: 'original',
+        turn_receipt: { turn_id: params.turn_id, receipt_kind: 'turn', durable: true, status: 'completed', message: '原轮次回执' },
+      }))
+      const api = useChatOrchestration({ sessionId: ref('original') })
+      api.messages.value = [{ role: 'ai', content: '', time: '', streamingShell: true }]
+      const pending = api.sendMessage('核对原始进度')
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(phase === 'replay' ? 20_001 : 40_001)
+      await flushPromises()
+      expect(api.isLoading.value).toBe(false)
+      expect(api.isStreamingReply.value).toBe(false)
+      await pending
+      late!()
+      await flushPromises()
+      expect(sendChatStream).toHaveBeenCalledTimes(1)
+      expect(resumeChatStream).toHaveBeenCalledTimes(1)
+      expect(getConversation).toHaveBeenCalledTimes(1)
+      expect(applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '原轮次回执')
+      expect(continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   })
 
   it('turns a silent thinking stream into a recoverable timeout', async () => {

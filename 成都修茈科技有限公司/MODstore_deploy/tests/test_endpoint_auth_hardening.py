@@ -397,3 +397,55 @@ def test_sync_delivery_replay_uses_persisted_identity_and_rolls_back_conflicting
         assert conn.execute("SELECT count(*) FROM xcmax_push_receipts").fetchone()[0] == 2
         assert conn.execute("SELECT count(*) FROM xcmax_changes").fetchone()[0] == 4
         assert conn.execute("SELECT count(*) FROM xcmax_inbox").fetchone()[0] == 4
+
+
+@pytest.mark.parametrize(
+    "alter",
+    [
+        "DELETE FROM xcmax_inbox",
+        "UPDATE xcmax_inbox SET origin_node='other'",
+        "UPDATE xcmax_inbox SET entity_type='other'",
+        "UPDATE xcmax_inbox SET entity_id='other'",
+        "UPDATE xcmax_inbox SET operation='delete'",
+        """UPDATE xcmax_inbox SET payload_json='{"v":true,"ok":true}'""",
+        """UPDATE xcmax_inbox SET payload_json='{"v":2,"v":1,"ok":true}'""",
+        """UPDATE xcmax_inbox SET payload_json='{'""",
+    ],
+)
+def test_sync_replay_requires_matching_durable_inbox(monkeypatch, tmp_path, alter):
+    import sqlite3
+    from contextlib import closing
+    from uuid import uuid4
+
+    from modstore_server import xcmax_admin_api as api
+
+    path = tmp_path / "peer.db"
+    monkeypatch.setenv("XCMAX_SYNC_DB_PATH", str(path))
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic-peer")
+    monkeypatch.setattr(api, "_schema_ready", False)
+    headers = {"X-XCMAX-Sync-Token": "synthetic-peer"}
+    url = "/api/xcmax/sync/receive"
+    event = {
+        "origin_node": "peer",
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "sample",
+        "operation": "sync",
+        "payload": {"v": 1, "ok": True},
+    }
+    with _client(api.router) as client:
+        assert client.post(url, json=event, headers=headers).status_code == 200
+        reordered = {**event, "payload": {"ok": True, "v": 1}}
+        replay = client.post(url, json=reordered, headers=headers)
+        assert replay.json()["delivery_ids"] == [event["delivery_id"]]
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(alter)
+        before = conn.execute("SELECT * FROM xcmax_inbox").fetchall()
+    with _client(api.router) as client:
+        batch = [{**event, "delivery_id": str(uuid4())}, event]
+        response = client.post(url, json=batch, headers=headers)
+        assert response.status_code == 409 and "收件记录 1" in response.json()["message"]
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT * FROM xcmax_inbox").fetchall() == before
+        assert conn.execute("SELECT count(*) FROM xcmax_changes").fetchone()[0] == 1
+        assert conn.execute("SELECT inbox_id FROM xcmax_push_receipts").fetchall() == [(1,)]

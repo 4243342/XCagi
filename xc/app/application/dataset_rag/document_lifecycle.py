@@ -458,6 +458,7 @@ class DocumentLifecycle:
                     ):
                         return {"success": False, "error_code": "dataset_chunk_review_required"}
                     document.disabled_chunk_keys = previous.disabled_chunk_keys
+                state.elt_deletions.pop(doc_id, None)
                 state.documents[doc_id] = document
                 state.chunks = [
                     c
@@ -520,6 +521,18 @@ class DocumentLifecycle:
         )
         if denied is not None:
             return denied
+
+        def deleted(count: int) -> dict[str, Any]:
+            return {
+                "success": True,
+                "dataset_id": dataset_key,
+                "document_id": doc_key,
+                "deleted_chunks": count,
+            }
+
+        digest = document_readback.elt_deletion_digest(
+            dataset_key, doc_key, expected_version, expected_metadata, context
+        )
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             if state is None or doc_key not in state.documents:
@@ -532,10 +545,11 @@ class DocumentLifecycle:
                     and type(expected_metadata.get("grant_id")) is int
                 )
                 orphans = [
-                    chunk.metadata
+                    chunk.metadata or {}
                     for chunk in (state.chunks if state and local_withdrawal else [])
                     if (chunk.metadata or {}).get("document_id") == doc_key
                 ]
+                payload = None
                 durable_store = self._repository.storage_path.exists()
                 if orphans and not durable_store:
                     self._repository.lock.revision = None
@@ -563,7 +577,9 @@ class DocumentLifecycle:
                         if doc_key in payload["documents"] or durable_orphans != orphans:
                             self._repository.lock.revision = None
                             raise RuntimeError("dataset cache does not match durable records")
-                if not orphans:
+                if document_readback.elt_deletion_confirmed(state, payload, doc_key, digest):
+                    return deleted(0)
+                if not orphans or state is None or expected_metadata is None:
                     return {
                         "success": False,
                         "dataset_id": dataset_key,
@@ -615,6 +631,7 @@ class DocumentLifecycle:
             persisted = False
             try:
                 state.documents.pop(doc_key, None)
+                state.record_elt_deletion(doc_key, digest)
                 before = len(state.chunks)
                 state.chunks = [
                     c
@@ -632,12 +649,7 @@ class DocumentLifecycle:
                     # fresh disk snapshot can establish the outcome on retry.
                     self._repository.lock.revision = None
 
-        return {
-            "success": True,
-            "dataset_id": dataset_key,
-            "document_id": doc_key,
-            "deleted_chunks": before - len(state.chunks),
-        }
+            return deleted(before - len(state.chunks))
 
     def set_chunk_enabled(
         self,

@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { useChatTaskRuntimeBridge } from './useChatTaskRuntimeBridge'
 import { useModsStore } from '@/stores/mods'
 import { useAccountProfileStore } from '@/stores/accountProfile'
-const workspace = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), archiveCompletedTasks: vi.fn() }))
+const workspace = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn(), archiveCompletedTasks: vi.fn(), invalidateSelection: vi.fn(), refreshTasks: vi.fn() }))
 vi.mock('./useAgentTaskWorkspace', () => ({ useAgentTaskWorkspace: () => workspace }))
 vi.mock('@/stores/mods', async () => { const { reactive } = await import('vue'); const state = reactive({ activeModId: 'a' }); return { useModsStore: () => state } })
 vi.mock('@/stores/accountProfile', async () => { const { reactive } = await import('vue'); const state = reactive({ localUserId: 1 }); return { useAccountProfileStore: () => state } })
@@ -35,5 +35,22 @@ it('does not clear the new scope history after an old archive completes', async 
   resolve()
   await pending
   expect(clearLocalHistory).not.toHaveBeenCalled()
+  scope.stop()
+})
+
+
+it.each(['history', 'new', 'local'])('invalidates the previous task selection before switching to %s', async destination => {
+  const scope = effectScope()
+  workspace.invalidateSelection.mockClear()
+  const change = vi.fn(() => { expect(workspace.invalidateSelection).toHaveBeenCalledOnce() })
+  const bridge = scope.run(() => useChatTaskRuntimeBridge({
+    taskList: ref([]), activeTaskId: ref('old'), expandedTaskIds: ref(['old']),
+    sortTaskList: vi.fn(), persist: vi.fn(), loadConversation: async () => change(),
+    newConversation: change, jumpToMessage: vi.fn(), toggleExpanded: change, clearLocalHistory: vi.fn(),
+  }))!
+  if (destination === 'history') await bridge.loadSession('next')
+  if (destination === 'new') bridge.newConversation()
+  if (destination === 'local') await bridge.selectTask({ id: 'local-task', type: 'local' } as never)
+  expect(change).toHaveBeenCalledOnce()
   scope.stop()
 })

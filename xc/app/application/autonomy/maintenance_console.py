@@ -176,14 +176,25 @@ def request_run(kind, request_id, actor):
 def execution_detail(execution_id):
     execution_id = str(int(execution_id))
     item = api("GET", f"execution/{execution_id}")
-    if str(item.get("job", {}).get("id")) not in bindings().values():
+    if not isinstance(item, dict) or not isinstance(item.get("job"), dict):
+        raise requests.RequestException("维护执行详情回执无效")
+    if str(item["job"].get("id")) not in bindings().values():
         raise ValueError("该执行记录不属于已授权维护任务")
+    if int(execution_id) < 1 or str(item.get("id")) != execution_id:
+        raise requests.RequestException("维护执行详情编号不符")
     return item
 
 
 def execution_evidence(execution_id):
     item = execution_detail(execution_id)
     output = api("GET", f"execution/{int(execution_id)}/output?lastlines=200")
+    if (
+        not isinstance(output, dict)
+        or not isinstance(output.get("entries"), list)
+        or ("id" in output and str(output["id"]) != str(item["id"]))
+        or any(not isinstance(row, dict) for row in output["entries"][-200:])
+    ):
+        raise requests.RequestException("维护执行日志回执无效")
     return {
         "id": str(item["id"]),
         "status": item.get("status", "unknown"),
@@ -193,7 +204,7 @@ def execution_evidence(execution_id):
         "log_complete": output.get("completed", False),
         "entries": [
             {key: row.get(key) for key in ("time", "level", "node", "stepctx", "log")}
-            for row in output.get("entries", [])[-200:]
+            for row in output["entries"][-200:]
         ],
     }
 

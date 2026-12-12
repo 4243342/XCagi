@@ -46,6 +46,17 @@ log() {
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"
 }
 
+# A polling cron may legitimately find no work. A one-shot release bound
+# to a candidate must tell its caller why it did not activate that candidate.
+finish_without_apply() {
+  local reason="$1" bound_exit="$2" poll_exit="${3:-0}"
+  if [[ "${FHD_OFFICIAL_MAIN_RELEASE:-0}" == 1 || -n "${FHD_EXPECTED_RELEASE_SHA:-}" || -n "${FHD_EXPECTED_ARTIFACT_SHA256:-}" ]]; then
+    printf '[release-activation] %s\n' "$reason" >&2
+    exit "$bound_exit"
+  fi
+  exit "$poll_exit"
+}
+
 record_dora_deployment() {
   local status="$1"
   local environment="staging"
@@ -262,25 +273,25 @@ exec 9>"$LOCK"
 if [[ "$LOCK_WAIT_SECONDS" -gt 0 ]]; then
   if ! flock -w "$LOCK_WAIT_SECONDS" 9; then
     log "等待另一更新实例超时 (${LOCK_WAIT_SECONDS}s)"
-    exit 75
+    finish_without_apply update_lock_busy 75 75
   fi
 elif ! flock -n 9; then
   log "另一实例运行中，跳过"
-  exit 0
+  finish_without_apply update_lock_busy 75
 fi
 
 if [[ -f "$FREEZE_MARKER" ]]; then
   log "manifest 已冻结，跳过自动发布: $FREEZE_MARKER"
-  exit 0
+  finish_without_apply manifest_frozen 75
 fi
 if [[ -e "$DEPLOY_ROOT/.deploy-identity-pending" ]]; then
   log "ERROR: 上次发布身份事务未完成，拒绝自动发布并保留恢复材料: $DEPLOY_ROOT/.deploy-identity-pending"
-  exit 78
+  finish_without_apply identity_transaction_pending 78 78
 fi
 
 if [[ ! -f "$MANIFEST" ]]; then
   log "manifest 不存在: $MANIFEST"
-  exit 0
+  finish_without_apply manifest_missing 78
 fi
 
 IFS='|' read -r DEPLOY_MODE REMOTE_SHA ARTIFACT VERSION GIT_SHA IMAGE IMAGE_DIGEST CHANNEL ADMIN_CONSOLE_SHA256 ARCHIVE_VERIFY_SHA256 BUILT_AT COMMIT_AT <<<"$(
@@ -344,7 +355,7 @@ if [[ "$DEPLOY_MODE" == "image" ]]; then
   if [[ "$IMAGE_DIGEST" == "$LOCAL_DIGEST" && "${FHD_FORCE_APPLY:-0}" != "1" ]]; then
     log "已是最新（compose） version=$VERSION digest=${IMAGE_DIGEST:0:19}..."
     sync_dr_release
-    exit 0
+    finish_without_apply artifact_already_present 0
   fi
 
   if ! authorize_production_release "$CHANNEL" "${GIT_SHA:-$IMAGE_DIGEST}"; then
@@ -392,7 +403,7 @@ fi
 if [[ "$REMOTE_SHA" == "$LOCAL_SHA" && "${FHD_FORCE_APPLY:-0}" != "1" ]]; then
   log "已是最新 version=$VERSION sha=$GIT_SHA"
   sync_dr_release
-  exit 0
+  finish_without_apply artifact_already_present 0
 fi
 
 if [[ ! "$ARCHIVE_VERIFY_SHA256" =~ ^[0-9a-f]{64}$ ]]; then

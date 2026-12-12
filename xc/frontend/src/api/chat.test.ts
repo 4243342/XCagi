@@ -4,6 +4,7 @@ const apiMock = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
   put: vi.fn(),
+  delete: vi.fn(),
 }))
 const sse = vi.hoisted(() => ({
   readPlannerSseResponse: vi.fn().mockResolvedValue(undefined),
@@ -50,9 +51,36 @@ describe('chatApi thin wrappers', () => {
       expect.objectContaining({ method: 'GET', signal, credentials: 'include' }))
     expect(vi.mocked(fetch).mock.calls[0][1]?.body).toBeUndefined()
   })
+  it.each([
+    ['clear', apiMock.post, () => chatApi.clearConversations(), 20_000],
+    ['rename', apiMock.put, () => chatApi.renameConversation('sid', 'title'), 20_000],
+    ['delete', apiMock.delete, () => chatApi.deleteConversation('sid'), 20_000],
+    ['recall', apiMock.post, () => chatApi.recallMessage('sid', 12), 90_000],
+  ] as const)('bounds %s without replaying a change when the adapter ignores abort', async (_, adapter, submit, timeoutMs) => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (result: unknown) => void
+      adapter.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const pending = submit()
+      const outcome = vi.fn()
+      void pending.then(outcome, error => outcome(error.message))
+      await vi.advanceTimersByTimeAsync(timeoutMs - 1)
+      expect(outcome).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toHaveBeenCalledWith(expect.stringContaining('结果未确认'))
+      expect(adapter.mock.calls[0][2]).toMatchObject({ retry: false, signal: { aborted: true } })
+      finish({ success: true })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(outcome).toHaveBeenCalledTimes(1)
+      expect(adapter).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('uses the dedicated rollback and recall route', async () => {
     await chatApi.recallMessage('session/one', 12)
-    expect(apiMock.post).toHaveBeenCalledWith('/api/conversations/session%2Fone/messages/12/recall', {}, { timeoutMs: 90_000 })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/conversations/session%2Fone/messages/12/recall', {}, expect.objectContaining({ signal: expect.any(AbortSignal), retry: false }))
   })
 
   it('reads model status through the session-owned client endpoint without selecting another account', async () => {

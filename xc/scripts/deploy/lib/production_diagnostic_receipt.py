@@ -95,6 +95,9 @@ def receipt(raw, expected, phase, expected_artifact=None, expected_admin=None):
             try:
                 decoded = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
                 if isinstance(decoded, dict):
+                    if "build" in decoded and "git_sha" in decoded:
+                        if decoded["git_sha"] != obj(decoded["build"]).get("git_sha"):
+                            raise ValueError("conflicting deployment identities")
                     payload, probe = decoded, "received"
             except (ValueError, RecursionError):
                 pass

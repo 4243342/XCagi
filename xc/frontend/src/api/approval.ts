@@ -165,12 +165,12 @@ export const approvalApi = {
   /**
    * 获取我发起的审批请求
    */
-  async getMyRequests(userId: number, page = 1, pageSize = 500, status?: 'approved' | 'rejected') {
+  async getMyRequests(userId: number, page = 1, pageSize = 500, status?: 'approved' | 'rejected', signal?: AbortSignal) {
     try {
       const data = await api.get(
         ap('/api/approval/requests'),
         { applicant_id: userId, page, page_size: pageSize, ...(status ? { status } : {}) },
-        { headers: { 'X-User-ID': userId.toString() } },
+        { headers: { 'X-User-ID': userId.toString() }, ...(signal ? { signal, retry: false } : {}) },
       )
       return withRequestList(data as Record<string, unknown>)
     } catch (error) {
@@ -199,7 +199,7 @@ export const approvalApi = {
   /**
    * 审批通过
    */
-  async approve(requestId: number, approverId: number, opinion: string) {
+  async approve(requestId: number, approverId: number, opinion: string, signal?: AbortSignal) {
     try {
       const data = await api.post(
         ap(`/api/approval/requests/${requestId}/approve`),
@@ -209,6 +209,7 @@ export const approvalApi = {
         },
         {
           headers: { 'X-User-ID': approverId.toString() },
+          ...(signal ? { signal, retry: false } : {}),
         },
       )
       return data

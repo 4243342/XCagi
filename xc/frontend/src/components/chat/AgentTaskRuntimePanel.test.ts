@@ -48,11 +48,70 @@ describe('AgentTaskRuntimePanel', () => {
       global: { mocks: { $t: (key: string) => key } },
     })
 
-  it('labels the original input observation without inventing current capacity', async () => {
+  const observation = {
+    scope: 'last_execution_request', request_id: 'original-request', status: 'observed',
+    route_identity: 'a'.repeat(64), unit: 'tokens', usage_basis: 'responses.usage.input_tokens',
+    recent_input: 1500, window_capacity: 32000, recent_input_ratio: 0.046875,
+    auto_compact_at: 28000, observed_at: 1000, current_remaining: null,
+  }
+
+  it.each([1e16, -1, 'invalid', null])('keeps the task readable with an invalid observation time %j', observed_at => {
+    const view = mountTask({ payload: { ...task.payload, contextCapacity: { ...observation, observed_at } } })
+    expect(view.text()).toContain('business_db.read')
+    expect(view.text()).toContain('最近执行请求输入 未知')
+    expect(view.text()).not.toContain('%')
+    expect(view.text()).not.toContain('Invalid Date')
+  })
+
+  it.each([
+    { status: 'unknown' }, { status: undefined }, { usage_basis: 'estimate' },
+    { recent_input: -1 }, { recent_input: '1500' }, { recent_input: 1.5 },
+    { route_identity: null }, { recent_input: Number.MAX_SAFE_INTEGER + 1 },
+  ])('does not promote unverified usage to measured tokens %j', patch => {
+    const view = mountTask({ payload: { contextCapacity: { ...observation, ...patch } } })
+    expect(view.text()).toContain('最近执行请求输入 未知')
+    expect(view.text()).not.toContain('%')
+  })
+
+  it.each([{ scope: 'verification' }, { request_id: '  ' }, { request_id: 5 }, { unit: 'bytes' }])(
+    'omits unrelated or unbound context facts %j', patch => {
+      const view = mountTask({ payload: { contextCapacity: { ...observation, ...patch } } })
+      expect(view.text()).not.toContain('模型上下文容量')
+    })
+
+  it.each([0.95, -1, '0.046875', null, 1.5])('does not estimate or coerce an inconsistent ratio %j', recent_input_ratio => {
+    const view = mountTask({ payload: { contextCapacity: { ...observation, recent_input_ratio } } })
+    expect(view.text()).toContain('最近执行请求输入 1500')
+    expect(view.text()).not.toContain('%')
+  })
+
+  it('shows a measured zero but suppresses an invalid threshold', () => {
+    const view = mountTask({ payload: { contextCapacity: { ...observation, recent_input: 0, recent_input_ratio: 0, auto_compact_at: 32000 } } })
+    expect(view.text()).toContain('最近执行请求输入 0 · 路由窗口 32000 tokens（0.0%）')
+    expect(view.text()).toContain('原生压缩阈值 未知')
+  })
+
+  it('drops prior readings when the next request has no verified usage', async () => {
     const view = mountTask({ payload: { contextCapacity: {
-      scope: 'last_execution_request', request_id: 'original-request', recent_input: 1500, window_capacity: 32000,
-      recent_input_ratio: 0.046875, auto_compact_at: 28000, observed_at: 1000, current_remaining: null,
+      ...observation, recent_input: 1234, window_capacity: 12000, recent_input_ratio: 0.102833,
     } } })
+    expect(view.text()).toContain('10.3%')
+    expect(view.text()).toContain('1970-01-01T00:16:40.000Z')
+    await view.setProps({ task: { ...task, payload: {
+      ...task.payload, contextCapacity: {
+        ...observation, request_id: 'next-request', status: 'unknown', recent_input: null,
+        recent_input_ratio: null, observed_at: null, usage_basis: null,
+      },
+    } } })
+    expect(view.text()).toContain('next-request')
+    expect(view.text()).toContain('最近执行请求输入 未知 · 路由窗口 32000 tokens')
+    expect(view.text()).not.toContain('original-request')
+    expect(view.text()).not.toContain('10.3%')
+    expect(view.text()).not.toContain('1970-01-01')
+  })
+
+  it('labels the original input observation without inventing current capacity', async () => {
+    const view = mountTask({ payload: { contextCapacity: observation } })
     expect(view.text()).toContain('最近执行请求输入 1500 · 路由窗口 32000 tokens（4.7%）')
     expect(view.text()).toContain('当前线程剩余未知')
     expect(view.text()).toContain('original-request')

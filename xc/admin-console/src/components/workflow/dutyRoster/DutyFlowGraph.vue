@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { VueFlow } from '@vue-flow/core'
+import { computed, watch } from 'vue'
+import { useVueFlow, VueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
 import { MiniMap } from '@vue-flow/minimap'
@@ -10,7 +11,8 @@ import type { DutyLoopCore } from './useDutyLoopCore'
 import type { DutyRosterState } from './useDutyRosterState'
 import type { DutyWorkshop } from './useDutyWorkshop'
 
-defineProps<{
+const props = defineProps<{
+  department: boolean
   flowNodes: Deref<DutyRosterState['flowNodes']>
   flowEdges: Deref<DutyRosterState['flowEdges']>
   flowBgPatternColor: string
@@ -18,6 +20,25 @@ defineProps<{
   nodeLoopActive: Deref<DutyLoopCore['nodeLoopActive']>
   handleNodeClick: Deref<DutyWorkshop['onNodeClick']>
 }>()
+
+const { dimensions, setViewport } = useVueFlow('admin-duty-graph')
+const compact = computed(() => dimensions.value.width < 1200)
+
+// Fit-all can shrink 12px labels to 4px. Start at the first department,
+// leaving room for the minimap. Only entering this view should reset a user's pan.
+watch(
+  () => props.department && props.flowNodes.length > 0 && dimensions.value.width > 0,
+  ready => {
+    if (!ready) return
+    const width = dimensions.value.width
+    const group = props.flowNodes.find(node => node.type === 'group')
+    const style = group?.style
+    const groupWidth = style && typeof style === 'object' && 'width' in style ? parseFloat(String(style.width)) : 0
+    const zoom = groupWidth > 0 ? Math.min(1, Math.max(0.75, (width - 18) / groupWidth)) : 1
+    void setViewport({ x: 9, y: compact.value ? 100 : 12, zoom })
+  },
+  { flush: 'post', immediate: true },
+)
 </script>
 
 <template>
@@ -29,14 +50,23 @@ defineProps<{
                 :elements-selectable="true"
                 :min-zoom="0.1"
                 :elevate-edges-on-select="false"
-                fit-view-on-init
+                :fit-view-on-init="!department"
                 class="dg-flow"
+                :class="{ 'dg-flow--department': department }"
                 style="width: 100%; height: 100%;"
                 @node-click="handleNodeClick"
               >
                 <Background :pattern-color="flowBgPatternColor" :gap="24" />
                 <Controls position="bottom-left" />
-                <MiniMap position="top-right" :mask-color="miniMapMaskColor" />
+                <MiniMap
+                  position="top-right"
+                  :mask-color="miniMapMaskColor"
+                  :width="compact ? 96 : 134"
+                  :height="compact ? 68 : 100"
+                  aria-label="员工图谱缩略图"
+                  pannable
+                  zoomable
+                />
                 <!-- 六部门 / 物理分区：父级 group 容器 -->
                 <template #node-group="{ label }">
                   <div class="dg-group-node">

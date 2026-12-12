@@ -9,8 +9,8 @@
     <p class="action-preview__label">{{ action.label }}</p>
     <p v-if="action.risk === 'high'" class="action-preview__warn">⚠️ 此操作无法撤销，请确认后继续</p>
     <div class="action-preview__btns">
-      <button type="button" class="action-btn action-btn--cancel" @click="$emit('cancel')">取消</button>
-      <button type="button" class="action-btn action-btn--confirm" :class="`action-btn--${action.risk}`" @click="$emit('confirm')">
+      <button type="button" class="action-btn action-btn--cancel" @click="$emit('cancel', action.id)">取消</button>
+      <button type="button" class="action-btn action-btn--confirm" :class="`action-btn--${action.risk}`" @click="$emit('confirm', action.id)">
         {{ action.risk === 'high' ? `确认执行` : '确认' }}
       </button>
     </div>
@@ -23,8 +23,8 @@ import type { PendingAction } from '../../types/agent'
 
 const props = defineProps<{ action: PendingAction }>()
 defineEmits<{
-  (e: 'confirm'): void
-  (e: 'cancel'): void
+  (e: 'confirm', id: string): void
+  (e: 'cancel', id: string): void
 }>()
 
 const riskLabel = computed(() => {
