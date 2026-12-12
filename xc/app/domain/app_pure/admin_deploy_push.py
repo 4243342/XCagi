@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -247,6 +248,13 @@ class DeployStep:
     finished_at: float | None = None
 
 
+DeployOwner = tuple[int | None, ...]
+
+
+def valid_deploy_request_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
 @dataclass
 class DeployJob:
     job_id: str
@@ -256,6 +264,7 @@ class DeployJob:
     error: str = ""
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
+    owner: DeployOwner | None = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -284,8 +293,11 @@ _JOB_LOCK = asyncio.Lock()
 _ACTIVE_JOB: str | None = None
 
 
-def get_deploy_job(job_id: str) -> DeployJob | None:
-    return _JOBS.get(job_id)
+def get_deploy_job(job_id: str, *, owner: DeployOwner | None = None) -> DeployJob | None:
+    job = _JOBS.get(job_id)
+    if job is None or job.owner != owner:
+        return None
+    return job
 
 
 async def _run_shell_step(
@@ -420,7 +432,12 @@ async def _execute_deploy_job(job: DeployJob) -> None:
         _ACTIVE_JOB = None
 
 
-async def start_deploy_push(options: dict[str, Any] | None = None) -> DeployJob:
+async def start_deploy_push(
+    options: dict[str, Any] | None = None,
+    *,
+    request_id: str | None = None,
+    owner: DeployOwner | None = None,
+) -> DeployJob:
     """管理端：仅推送到 update 站，企业端需自行拉取。"""
     global _ACTIVE_JOB
     opts = dict(options or {})
@@ -430,13 +447,22 @@ async def start_deploy_push(options: dict[str, Any] | None = None) -> DeployJob:
     opts.setdefault("channel", "stable")
 
     async with _JOB_LOCK:
+        # A retry reads the same job even after it finished. A new intent gets a new ID.
+        if request_id is not None:
+            if not valid_deploy_request_id(request_id) or not owner:
+                raise ValueError("无效的发布请求标识")
+            previous = _JOBS.get(request_id)
+            if previous is not None:
+                if previous.owner != owner or previous.options != opts:
+                    raise RuntimeError("发布请求与原任务不一致")
+                return previous
         if _ACTIVE_JOB and _JOBS.get(_ACTIVE_JOB, DeployJob("", {})).status in (
             "queued",
             "running",
         ):
             raise RuntimeError("已有推送任务进行中，请稍候")
-        job_id = uuid.uuid4().hex[:12]
-        job = DeployJob(job_id=job_id, options=opts, steps=_build_steps(opts))
+        job_id = request_id or uuid.uuid4().hex[:12]
+        job = DeployJob(job_id=job_id, options=opts, steps=_build_steps(opts), owner=owner)
         _JOBS[job_id] = job
         _ACTIVE_JOB = job_id
 

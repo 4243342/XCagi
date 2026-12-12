@@ -7,8 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminDeployUpdateModal from './AdminDeployUpdateModal.vue'
-import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
-import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { invalidateEnterpriseSessionCache } from '../../utils/authSessionCache'
+import { productReadAccountEpoch } from '../../utils/productReadAccountScope'
 
 type Job = {
   id: string
@@ -54,9 +54,16 @@ const server = createServer((request, response) => {
   response.setHeader('connection', 'close')
   const path = new URL(request.url || '/', 'http://localhost').pathname
   if (request.method === 'POST' && path === '/test-host/api/xcmax/admin/deploy/push') {
-    request.resume()
+    let body = ''
+    request.setEncoding('utf8')
+    request.on('data', part => { body += part })
     request.on('end', () => {
-      const job: Job = { id: `job-${++sequence}`, delay: nextDelay, status: 'running', calls: 0, active: 0, peak: 0, aborted: 0 }
+      const key = JSON.parse(body).request_id
+      if (key && request.headers['idempotency-key'] !== key) {
+        response.writeHead(400).end('{}')
+        return
+      }
+      const job: Job = { id: key || `job-${++sequence}`, delay: nextDelay, status: 'running', calls: 0, active: 0, peak: 0, aborted: 0 }
       jobs.set(job.id, job)
       pushes.push({ job, response })
       if (!holdPush) reply(response, admitted(job))
@@ -344,24 +351,54 @@ describe('AdminDeployUpdateModal original lifecycle over real HTTP', () => {
     expect(pushes).toHaveLength(1)
   })
 
-  it('close and reopen keeps a new job when the previous push response arrives late', async () => {
+  it('reopens an unknown admission by its original key and only starts a new intent after done', async () => {
     holdPush = true
     const wrapper = openModal()
     const oldJob = await start(wrapper)
+    expect(oldJob.id).toMatch(/^[0-9a-f]{32}$/)
+    await advance(30_000)
     await wrapper.setProps({ modelValue: false })
     await wrapper.setProps({ modelValue: true })
-    await until(() => checkCalls === 1 && wrapper.findAll('button')[2].attributes('disabled') === undefined, 'reopened check')
+    await until(() => checkCalls === 1 && !wrapper.text().includes('正在检测更新'), 'reopened check')
+    expect(wrapper.text()).toContain(oldJob.id)
+    expect(wrapper.findAll('button')[2].attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button')[2].trigger('click')
+    expect(pushes).toHaveLength(1)
+    oldJob.status = 'done'
+    await wrapper.findAll('button').find(btn => btn.text() === '重新读取原任务')!.trigger('click')
+    await advance(1200)
+    await until(() => oldJob.calls === 1, 'read by original request ID')
+    await advance(5)
+    await until(() => wrapper.emitted('done')?.length === 1, 'original job verified')
     holdPush = false
     const newJob = await start(wrapper)
+    expect(newJob.id).not.toBe(oldJob.id)
     reply(pushes[0].response, admitted(oldJob))
-    await advance(1_200)
+    await advance(1200)
     await until(() => newJob.calls === 1, 'new job status')
     await advance(5)
     await until(() => wrapper.text().includes(`${newJob.id}:1`), 'new job rendered')
     expect(wrapper.text()).not.toContain(oldJob.id)
-    expect(oldJob.calls).toBe(0)
+    expect(oldJob.calls).toBe(1)
     expect(pushes).toHaveLength(2)
-    expect(wrapper.emitted('done')).toBeUndefined()
+    expect(wrapper.emitted('done')).toHaveLength(1)
+  })
+
+  it('preserves a known job after closing, and clears the reference on account switch', async () => {
+    const wrapper = openModal()
+    const job = await start(wrapper)
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
+    await until(() => checkCalls === 1, 'reopened status')
+    expect(wrapper.text()).toContain(job.id)
+    expect(wrapper.findAll('button')[2].attributes('disabled')).toBeDefined()
+    productReadAccountEpoch.value++
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
+    await until(() => checkCalls === 2 && wrapper.findAll('button')[2].attributes('disabled') === undefined, 'new account')
+    expect(wrapper.text()).not.toContain(job.id)
+    expect(job.calls).toBe(0)
+    expect(pushes).toHaveLength(1)
   })
 
   it('does not repeat done or its check while that check is delayed', async () => {
