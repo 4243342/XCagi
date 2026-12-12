@@ -660,7 +660,7 @@ jobs:
             tests/test_application/test_agent_state_snapshot.py \
             tests/test_application/test_agent_run_repository.py \
             tests/test_routes/test_employee_cron_history.py \
-            tests/test_application/test_agent_task_admission.py::test_observation_fence_serializes_queue_claim \
+            tests/test_application/test_queue_observation_fence.py \
             tests/test_routes/test_agent_task_scope_queries.py
           python - <<'PY'
           import os
