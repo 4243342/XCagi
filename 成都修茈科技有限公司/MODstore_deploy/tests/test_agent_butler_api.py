@@ -526,7 +526,7 @@ class TestButlerSkills:
         from fastapi import FastAPI
 
         from modstore_server import agent_butler_api, eskill_api
-        from modstore_server.models import ESkill, ESkillRun, ESkillVersion
+        from modstore_server.models import ESkill, ESkillRun, ESkillVersion, User
 
         app = FastAPI()
         app.include_router(agent_butler_api.router)
@@ -534,8 +534,15 @@ class TestButlerSkills:
         client = TestClient(app)
         url = "/api/agent/butler/skills"
         with life_database() as db:
-            for model in (ESkill, ESkillVersion, ESkillRun):
-                model.__table__.create(db.get_bind())
+            # Match the host's SQLite foreign-key enforcement regardless of import order.
+            db.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+            for model in (User, ESkill, ESkillVersion, ESkillRun):
+                model.__table__.create(db.connection())
+            db.add_all(
+                User(id=owner, username=f"skill-owner-{owner}", password_hash="!")
+                for owner in (42, 43)
+            )
+            db.commit()
             _auth_overrides(app, mock_user, db)
             for owner, domain in [(42, "butler"), (43, "butler"), (42, "other")]:
                 mock_user.id = owner

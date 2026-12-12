@@ -180,7 +180,7 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         else:
             receipt_table = None
         namespaces = src.execute(
-            "SELECT value FROM sync_meta WHERE key='outbox_delivery_namespace_v1' LIMIT 2"
+            "SELECT value FROM sync_meta WHERE key COLLATE BINARY='outbox_delivery_namespace_v1' LIMIT 2"
         ).fetchall()
         namespace = uuid.UUID(namespaces[0][0]) if len(namespaces) == 1 else None
         if len(namespaces) > 1:

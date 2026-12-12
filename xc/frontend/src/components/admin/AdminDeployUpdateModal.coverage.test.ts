@@ -652,6 +652,24 @@ describe('AdminDeployUpdateModal - coverage ramp', () => {
       wrapper.unmount()
     })
 
+    it('独立核实后结束等待不会自动推送或判定成功', async () => {
+      vi.mocked(xcmaxAdminApi.startDeployPush).mockResolvedValue({ data: makeJobData({ status: 'queued' }) } as never)
+      vi.mocked(xcmaxAdminApi.getDeployJob).mockRejectedValueOnce(new Error('未取得回执'))
+      const wrapper = mountModal(true)
+      await wrapper.findAll('button')[2].trigger('click')
+      await flushPromises()
+      await lastInterval()!()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('结束核对')
+      expect(wrapper.findAll('button')[2].attributes('disabled')).toBeDefined()
+      await wrapper.findAll('input[type=checkbox]').at(-1)!.setValue(true)
+      await wrapper.findAll('button').find(btn => btn.text() === '结束核对')!.trigger('click')
+      expect(wrapper.findAll('button')[2].attributes('disabled')).toBeUndefined()
+      expect(wrapper.emitted('done')).toBeUndefined()
+      expect(xcmaxAdminApi.startDeployPush).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    })
+
     it('job status=running 时不停止推送', async () => {
       vi.mocked(xcmaxAdminApi.startDeployPush).mockResolvedValue({
         data: makeJobData({

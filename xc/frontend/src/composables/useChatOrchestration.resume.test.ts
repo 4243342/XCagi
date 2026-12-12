@@ -504,6 +504,29 @@ describe('persisted chat turn observation through the real SDK and task workspac
     },
   )
 
+  it.each(['duplicate', 'blocked-duplicate', 'other-turn', 'other-run', 'waiting-auth', 'uncertain'])(
+    'keeps a queued reply unconfirmed when the saved message has %s evidence', async field => {
+      const { turnId, reply, publishReceipt } = await beginQueuedTurn('stream')
+      const data = terminalHistory('completed', 'fresh', turnId)
+      const row = data.messages[0]
+      if (field.includes('duplicate')) data.messages.push({ ...row, content: '另一条回复' })
+      if (field === 'blocked-duplicate') Object.assign(data, {
+        active_turn: { turn_id: turnId, run_id: 'original-run', status: 'blocked' },
+      })
+      Object.assign(row, { ui_payload: { turnId, runId: 'original-run' } })
+      if (field === 'other-turn') row.metadata.ui.turnId = 'other'
+      if (field === 'other-run') Object.assign(row.metadata.ui, { runId: 'other' })
+      if (field === 'waiting-auth') Object.assign(row.metadata.ui, { workflowAction: 'waiting_auth' })
+      if (field === 'uncertain') Object.assign(row.metadata.ui, { execution: { effect: 'unknown' } })
+      await publishReceipt(data)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reply.workflowAction).not.toBe('completed')
+      expect(reply.content).not.toMatch(/原文件交付已恢复|另一条回复/)
+      expect(reply.outputArtifacts).toBeUndefined()
+      expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+    },
+  )
+
   it.each(['row', 'receipt'])('allows a pending saved %s to catch up with its completed run', async field => {
     taskStatus = 'completed'
     const data = terminalHistory()

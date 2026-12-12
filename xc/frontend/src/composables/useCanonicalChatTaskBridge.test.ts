@@ -54,6 +54,57 @@ describe('canonical task receipts', () => {
     expect(agentRunsApi.continueRun).toHaveBeenCalledOnce()
   })
 
+  it.each(['create', 'read', 'recheck', 'approval'])('does not attribute a different task to the current card at %s', async phase => {
+    const wrong = receipt('completed', { node_outputs: { last: { message: 'other task' } } })
+    wrong.data!.metadata = { task_context: { task_id: 'other-task' } }
+    const waiting = { ...receipt('waiting_user'), approval: { grant: 'valid' } } as AgentRunResponse
+    const card = phase === 'create' ? task() : Object.assign(task(), { agentTaskId: 'original-task', agentRunId: 'original-run' })
+    vi.mocked(agentRunsApi.getRun).mockResolvedValue(phase === 'read' ? wrong : waiting)
+    vi.mocked(agentRunsApi.createTask).mockResolvedValue(phase === 'approval' ? waiting : wrong)
+    vi.mocked(agentRunsApi.continueRun).mockResolvedValue(wrong)
+    await expect(bridge().executeCanonicalTask(card)).rejects.toThrow('原任务标识不匹配')
+    expect(card).toHaveProperty('agentTaskId', 'original-task')
+    if (phase === 'create') {
+      expect(card).not.toHaveProperty('agentRunId')
+      expect(card.agentReceiptPending).toBe(true)
+    }
+    expect(agentRunsApi.continueRun).toHaveBeenCalledTimes(phase === 'approval' ? 1 : 0)
+  })
+
+  it('does not bind an unrelated active run while reconciling a missing receipt', async () => {
+    const card = Object.assign(task(), { agentTaskId: 'original-task', agentReceiptPending: true })
+    vi.mocked(agentRunsApi.getTask).mockResolvedValue({
+      success: true, data: { task_id: 'original-task', active_run_id: 'original-run' },
+    } as Awaited<ReturnType<typeof agentRunsApi.getTask>>)
+    const wrong = receipt('completed')
+    wrong.data!.metadata = { task_context: { task_id: 'other-task' } }
+    vi.mocked(agentRunsApi.getRun).mockResolvedValueOnce(wrong).mockResolvedValueOnce(receipt('completed'))
+    const api = bridge()
+    await expect(api.executeCanonicalTask(card)).rejects.toThrow('原任务标识不匹配')
+    expect(card).not.toHaveProperty('agentRunId')
+    expect(card.agentReceiptPending).toBe(true)
+    expect((await api.executeCanonicalTask(card))!.ok).toBe(true)
+    expect(agentRunsApi.getTask).toHaveBeenCalledTimes(2)
+    expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+    expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+  })
+
+  it('keeps the existing identity when a cancellation belongs to another task', async () => {
+    const cancelled = receipt('cancelled')
+    cancelled.data!.metadata = { task_context: { task_id: 'other-task' } }
+    cancelled.data!.tool_calls = []
+    cancelled.data!.steps = [{ step_id: 'write', node_id: 'write', status: 'pending', action: 'generate', tool_id: 'shipment_orders' }]
+    vi.mocked(agentRunsApi.cancelRun).mockResolvedValue(cancelled)
+    vi.mocked(agentRunsApi.getRun).mockResolvedValue(cancelled)
+    const card = Object.assign(task(), { agentTaskId: 'original-task', agentRunId: 'original-run' })
+    const api = bridge()
+    api.invalidateStagedTask(card, 'changed-number')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(card).toMatchObject({ agentTaskId: 'original-task', agentRunId: 'original-run' })
+    await expect(api.stageCanonicalTask(card)).rejects.toThrow('原任务标识不匹配')
+    expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+  })
+
   it('declines an API-only card without inventing a task identity or making a request', async () => {
     const card: ShipmentTask = { type: 'custom', api_url: '/api/unregistered', method: 'POST', payload: {} }
     const api = bridge()
@@ -203,9 +254,12 @@ describe('canonical task receipts', () => {
     vi.mocked(agentRunsApi.getRun).mockResolvedValue(waiting)
     const card = Object.assign(task(), { agentRunId: 'original-run', ...(mode === 'mismatched' ? { agentTaskId: 'wrong-task' } : {}) })
 
-    const response = await bridge().executeCanonicalTask(card)
-
-    expect(await response!.json()).toMatchObject({ success: false, execution_state: 'waiting_user', message: expect.stringContaining('原任务标识') })
+    const response = bridge().executeCanonicalTask(card)
+    if (mode === 'mismatched') {
+      await expect(response).rejects.toThrow('原任务标识不匹配')
+    } else {
+      expect(await (await response)!.json()).toMatchObject({ success: false, execution_state: 'waiting_user', message: expect.stringContaining('原任务标识') })
+    }
     expect(agentRunsApi.createTask).not.toHaveBeenCalled()
     expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
     expect(card.agentRunId).toBe('original-run')
@@ -386,4 +440,19 @@ it('recovers a lost creation receipt by task ID without another admission', asyn
   expect(agentRunsApi.getTask).toHaveBeenCalledExactlyOnceWith('original-task', undefined, expect.any(AbortSignal))
   expect(agentRunsApi.createTask).toHaveBeenCalledOnce()
   expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+})
+
+it.each(['agentTaskId', 'agentRunId'] as const)('ignores an approval that settles after the card changes %s', async field => {
+  const card = Object.assign(task(), { agentRunId: 'original-run', agentTaskId: 'original-task' })
+  const waiting = { ...receipt('waiting_user'), approval: { grant: 'valid' } } as AgentRunResponse
+  vi.mocked(agentRunsApi.getRun).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.createTask).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.continueRun).mockImplementationOnce(async () => {
+    card[field] = 'replacement'
+    return receipt('completed')
+  })
+  await expect(bridge().executeCanonicalTask(card)).rejects.toThrow('原任务已变更')
+  expect(card[field]).toBe('replacement')
+  expect(agentRunsApi.continueRun).toHaveBeenCalledOnce()
+  expect(agentRunsApi.createTask).toHaveBeenCalledOnce()
 })

@@ -11,6 +11,21 @@ from fastapi.responses import JSONResponse
 from app.application.admin_control.protocols import AdminGate, ErrorPolicy
 
 
+def _request_owner(request: Request) -> tuple[int | None, ...] | None:
+    from app.application.session_account_meta import load_session_account_meta
+    from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
+
+    sid = _session_id_from_request(request)
+    meta = load_session_account_meta(sid, require_current_admin=True) if sid else None
+    if not meta or meta.get("account_kind") != "admin" or not meta.get("market_is_admin"):
+        return None
+    keys = ("market_user_id", "local_user_id", "tenant_id", "impersonating_market_user_id")
+    owner = tuple(meta.get(key) for key in keys)
+    if not any(owner[:2]) or any(v is not None and type(v) is not int for v in owner):
+        return None
+    return owner
+
+
 class Deployment:
     def __init__(self, *, errors: ErrorPolicy, gate: AdminGate) -> None:
         self._errors = errors
@@ -48,9 +63,26 @@ class Deployment:
         if ssh_key:
             options["ssh_key"] = ssh_key
         try:
-            from app.domain.app_pure.admin_deploy_push import start_deploy_push
+            from app.domain.app_pure.admin_deploy_push import (
+                start_deploy_push,
+                valid_deploy_request_id,
+            )
 
-            job = await start_deploy_push(options)
+            if "request_id" in payload:
+                key = payload["request_id"]
+                header = request.headers.get("Idempotency-Key")
+                if not valid_deploy_request_id(key) or (header is not None and header != key):
+                    return JSONResponse(
+                        {"success": False, "message": "发布请求标识无效"}, status_code=400
+                    )
+                owner = _request_owner(request)
+                if not owner:
+                    return JSONResponse(
+                        {"success": False, "message": "无法确认发布账号"}, status_code=403
+                    )
+                job = await start_deploy_push(options, request_id=key, owner=owner)
+            else:
+                job = await start_deploy_push(options)
             return {"success": True, "data": job.to_dict()}
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("admin deploy push failed to start: %s", exc)
@@ -67,11 +99,14 @@ class Deployment:
         normalized_job_id = "".join(ch for ch in str(job_id or "") if ch.isalnum() or ch in "-_")[
             :128
         ]
-        if not normalized_job_id:
+        if not normalized_job_id or normalized_job_id != job_id:
             return JSONResponse({"success": False, "message": "job_id 无效"}, status_code=400)
         from app.domain.app_pure.admin_deploy_push import get_deploy_job
 
-        job = get_deploy_job(normalized_job_id)
+        if len(normalized_job_id) == 32:
+            job = get_deploy_job(normalized_job_id, owner=_request_owner(request))
+        else:
+            job = get_deploy_job(normalized_job_id)
         if job is None:
             return JSONResponse({"success": False, "message": "推送任务不存在"}, status_code=404)
         return {"success": True, "data": job.to_dict()}

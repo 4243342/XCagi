@@ -23,6 +23,8 @@ python scripts/sync_recovery_audit.py --source /private/source-copy.db \
 
 - receipt_verified_applied：原投递 UUID、完整指纹、收件行和状态一致。仍须核对权威业务对象；不能以收件状态冒充业务验收。
 - receipt_verified_pending / conflict / skipped：原件已持久收件但未证明业务完成。沿原授权入口处理 pending；冲突/跳过按原业务事实逐条核对，不统一 apply/skip。
+- receipt_identity_conflict 表示按对端索引查到了候选记录，但记录重复，或原始节点、投递编号、指纹中至少一项不一致。即使其中一条记录完全匹配，也要保留冲突，不能标为已送达。
+- 对端索引没有命中候选时才记为 receipt_absent_unknown。源端命名空间键必须逐字匹配，缺少原键时保留 legacy_identity_unknown。
 - receipt_absent_unknown / legacy_identity_unknown / peer_ledger_unavailable：缺回执并不证明未发送，可能是旧协议或缺账本。禁止自动重放或生成新 ID。
 - 所有 mismatch/invalid/unknown：单独隔离核对，禁止覆写原件和游标。
 - other_destination_rows 非零：当前报告未覆盖整个待发库，按真实授权目标继续独立对账。

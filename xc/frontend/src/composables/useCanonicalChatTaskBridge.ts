@@ -66,6 +66,16 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     })
   }
 
+  // Older run receipts omit task_context. An explicit conflicting identity
+  // must never become the result or cancellation evidence for this card.
+  function checkTaskIdentity(run: AgentRun | undefined, expected: unknown) {
+    const actual = asRecord(run?.metadata?.task_context).task_id
+    if (actual == null) return
+    if (typeof actual !== 'string' || !actual.trim() || (expected && actual !== expected)) {
+      throw new Error('原任务标识不匹配，请在任务工作区核对原任务。')
+    }
+  }
+
   function cancelledBeforeExecution(receipt: AgentRunResponse): boolean {
     const run = receipt.data
     return Boolean(run?.status === 'cancelled' && !runHasUncertainReceipt(run) &&
@@ -76,7 +86,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       asRecord(run.metadata?.execution).state !== 'active' && (!receipt.execution || receipt.execution.execution_count === 0))
   }
 
-  async function readOriginalRun(runId: string): Promise<AgentRunResponse> {
+  async function readOriginalRun(runId: string, taskId: unknown): Promise<AgentRunResponse> {
     const receipt = await readWithDeadline(
       signal => agentRunsApi.getRun(runId, signal),
       12_000,
@@ -85,6 +95,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     if (receipt.success !== true || receipt.data?.run_id !== runId || !receipt.data.status) {
       throw new Error('原任务回执不匹配，请核对任务状态')
     }
+    checkTaskIdentity(receipt.data, taskId)
     return receipt
   }
 
@@ -99,12 +110,20 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       if (mutableTask.agentTaskId !== id || result.success !== true || result.data?.task_id !== id || !result.data.active_run_id) {
         throw new Error('尚未核实原任务，请稍后核对。')
       }
-      mutableTask.agentRunId = result.data.active_run_id
+      const active = result.data.active_run_id
+      if (typeof active !== 'string' || !active.trim() || mutableTask.agentRunId) throw new Error('尚未核实原任务，请稍后核对。')
+      const receipt = await readOriginalRun(active, id)
+      checkConversation()
+      if (mutableTask.agentTaskId !== id || mutableTask.agentRunId || !mutableTask.agentReceiptPending) {
+        throw new Error('原任务已变更，请核对当前任务')
+      }
+      mutableTask.agentRunId = active
+      return receipt
     }
     const runId = String(mutableTask.agentRunId || '')
     if (runId) {
       const originalTaskId = mutableTask.agentTaskId
-      const receipt = await readOriginalRun(runId)
+      const receipt = await readOriginalRun(runId, originalTaskId)
       checkConversation()
       if (mutableTask.agentRunId !== runId || mutableTask.agentTaskId !== originalTaskId) {
         throw new Error('原任务已变更，请核对当前任务')
@@ -128,10 +147,11 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       if (mutableTask.agentTaskId !== taskId || created.success !== true || !created.data?.run_id || !created.data.status) {
         throw new Error('任务回执不完整，请核对原任务')
       }
+      checkTaskIdentity(created.data, taskId)
       mutableTask.agentRunId = created.data.run_id
       if (mutableTask.agentCancelRequested) {
         await agentRunsApi.cancelRun(created.data.run_id)
-        return readOriginalRun(created.data.run_id)
+        return readOriginalRun(created.data.run_id, taskId)
       }
       return created
     }).catch(error => {
@@ -183,6 +203,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
           throw new Error('原任务已变更，请核对当前任务')
         }
         if (checked.success !== true || checked.data?.run_id !== run.run_id) throw new Error('原任务回执不匹配，请核对任务状态')
+        checkTaskIdentity(checked.data, taskId)
         run = checked.data
         mutableTask.agentTaskId = taskId
         if (JSON.stringify([canonicalTaskRequest(task), paramsOverride]) !== preview) {
@@ -194,7 +215,11 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
             runtime_context: { source: 'chat_task_card_approval' },
           }).finally(() => { void refreshList(true) })
           checkConversation()
+          if (mutableTask.agentRunId !== run.run_id || mutableTask.agentTaskId !== taskId) {
+            throw new Error('原任务已变更，请核对当前任务')
+          }
           if (approved.success !== true || approved.data?.run_id !== run.run_id || !approved.data.status) throw new Error('审批结果不可用，请核对原任务')
+          checkTaskIdentity(approved.data, taskId)
           run = approved.data
         }
       }
@@ -231,9 +256,11 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     mutableTask.agentCancelRequested = true
     mutableTask.agentRestageRequested = true
     if (!runId) return
+    const taskId = mutableTask.agentTaskId
     void agentRunsApi.cancelRun(runId).then((receipt) => {
-      if (receipt.data?.run_id !== runId || !cancelledBeforeExecution(receipt)) return
-      if (mutableTask.agentRunId !== runId) return
+      if (receipt.success !== true || receipt.data?.run_id !== runId || !cancelledBeforeExecution(receipt)) return
+      if (mutableTask.agentRunId !== runId || mutableTask.agentTaskId !== taskId) return
+      checkTaskIdentity(receipt.data, taskId)
       delete mutableTask.agentRunId
       delete mutableTask.agentTaskId
       delete mutableTask.agentCancelRequested
