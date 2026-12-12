@@ -73,6 +73,29 @@ function durableRecallMessageId(message: ChatMessage): number | undefined {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
 
+// The turn ledger counts reads as records too. Only check lower bounds on writes.
+function consistentTurnReceipt(receipt: Record<string, unknown>): boolean {
+  const { records, effect, committed, intent, in_flight: pending, unknown, failed } = receipt
+  if (intent !== undefined && intent !== 'chat_turn') return false
+  const isCount = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  if (typeof committed !== 'boolean' || !isCount(records)) return false
+  const running = pending === undefined ? 0 : pending
+  const unresolved = unknown === undefined ? 0 : unknown
+  const failures = failed === undefined ? 0 : failed
+  if (!isCount(running) || !isCount(unresolved) || !isCount(failures)) return false
+  const unsettled = running + unresolved
+  if (unsettled + failures + Number(committed) > records) return false
+  if (effect === 'unknown') {
+    return unsettled > 0 || (pending === undefined && unknown === undefined && records > failures + Number(committed))
+  }
+  if (unsettled > 0) return false
+  if (effect === 'none') return !committed
+  if (effect === 'partial') return committed && records >= 2 && (failed === undefined || failures > 0)
+  // Older successful receipts used "created".
+  return (effect === 'committed' || effect === 'created') && committed && !failures
+}
+
 export function useChatOrchestration(options: UseChatViewOptions) {
   const tutorialStore = useTutorialStore()
   const modsStore = useModsStore()
@@ -1365,15 +1388,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       } | null
       if (!scope.isCurrent() || messages.value[index] !== message) return { ok: false }
       const execution = result?.execution
-      if (!result?.success || !execution) {
+      if (result?.success !== true || !execution) {
         return { ok: false, message: String(result?.message || '核对失败，请稍后重试。') }
       }
       if (execution.idempotency_key !== turnId) {
         return { ok: false, message: '回执与当前轮次不符，请在原任务中核对。' }
       }
       const recordedOutcome = message.execution && chatExecutionOutcome(message.execution)
-      if ((execution.records === 0 || execution.effect === 'none')
-        && (recordedOutcome === 'partial' || recordedOutcome === 'unknown' || ['unknown', 'blocked'].includes(message.workflowAction || ''))) {
+      const wouldLoseWrite = message.execution?.committed === true && execution.committed !== true
+      const uncertain = recordedOutcome === 'partial' || recordedOutcome === 'unknown'
+        || ['unknown', 'blocked'].includes(message.workflowAction || '')
+      if (!consistentTurnReceipt(execution) || wouldLoseWrite || (execution.effect === 'none' && uncertain)) {
         return { ok: false, message: '本轮幂等记录不足以确认业务结果，请在原任务中核对。' }
       }
       messages.value[index] = {
