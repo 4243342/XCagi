@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -187,6 +188,22 @@ def _source_document_ids(citations: list[dict[str, Any]] | None) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
+def _citation_score(value: object) -> float:
+    """Keep the legacy zero default only for absent, null or empty-string scores."""
+    if value is None or value == "":
+        return 0.0
+    error = "citation score must be a finite number"
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(error)
+    try:
+        score = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(error) from exc
+    if not math.isfinite(score):
+        raise ValueError(error)
+    return score
+
+
 def _bounded_citations(citations: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     bounded: list[dict[str, Any]] = []
     for row in (citations or [])[:10]:
@@ -198,7 +215,7 @@ def _bounded_citations(citations: list[dict[str, Any]] | None) -> list[dict[str,
                 "chunk_index": row.get("chunk_index")
                 if isinstance(row.get("chunk_index"), int)
                 else None,
-                "score": float(row.get("score") or 0.0),
+                "score": _citation_score(row.get("score")),
             }
         )
     return bounded
