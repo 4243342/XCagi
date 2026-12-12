@@ -12,6 +12,7 @@
  * 入参为父组件持有的共享 ref 与回调；返回的 ref / computed / 函数由父组件
  * 解构后继续供模板与其余 composable 使用。WebSocket / 普通会话 IO 仍由父组件负责。
  */
+import { createTraceId } from '@/utils/networkStability'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { watch, computed, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
@@ -519,7 +520,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     submitting.add(tool)
     codexBusy.value = true
     stopCodexPolling()
-    const localRequestId = `local-${Date.now()}`
+    const localRequestId = createTraceId()
     const now = new Date().toISOString()
     codexDraft.value = ''
     codexMessages.value = [
@@ -542,12 +543,16 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     })
     // Dispatch to the selected tool before yielding to a navigation event.
     void nextTick(() => { if (version === conversationVersion) scrollCodexToBottom() })
+    const wait = new AbortController()
     try {
-      const result = await sendActiveSuperMessage(text, {
+      const receipt = sendActiveSuperMessage(text, {
+        request_id: localRequestId,
         source: codexContextSource.value,
         client_surface: codexApiScope.value === 'mobile' ? 'mobile' : 'admin_console',
         target_devices: ['all'],
       })
+      // Bound only the wait for the receipt. The remote operation may already be running.
+      const result = await readWithDeadline(() => receipt, 30_000, '派工回执超时', wait)
       if (version !== conversationVersion) return
       codexDispatch.value = result.dispatch ?? null
       codexMessages.value = result.messages
@@ -563,6 +568,15 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       if (version === conversationVersion) scrollCodexToBottom()
     } catch (error) {
       if (version !== conversationVersion) return
+      if (wait.signal.aborted) {
+        startCodexTypewriter({
+          body: `派工回执待核对，正在查询原请求 ${localRequestId}，请勿重复派工。`,
+          requestId: localRequestId, active: false,
+        })
+        progressUnconfirmed.value = true
+        startCodexPolling(localRequestId)
+        return
+      }
       stopCodexTypewriter(true)
       showAppToast(error instanceof Error ? error.message : 'Codex 调用失败', 'error')
     } finally {

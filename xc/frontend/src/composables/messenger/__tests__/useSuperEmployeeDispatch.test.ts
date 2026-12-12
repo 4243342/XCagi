@@ -53,7 +53,7 @@ describe('super employee dispatch and conversation transitions', () => {
     send.mockResolvedValue({ messages: [], dispatch: { status: 'accepted' }, message: { dispatch_request_id: 'r1' } })
     s.codexDraft.value = '  hello  '
     await s.onCodexSend()
-    expect(send).toHaveBeenCalledWith('hello', { source: 'admin_im', client_surface: 'admin_console', target_devices: ['all'] }, { scope: 'admin' })
+    expect(send).toHaveBeenCalledWith('hello', { source: 'admin_im', client_surface: 'admin_console', request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'] }, { scope: 'admin' })
     expect(s.codexDraft.value).toBe('')
     expect(s.codexBusy.value).toBe(false)
     expect(s.codexLastStatus.value).toBe('已分发')
@@ -325,4 +325,30 @@ describe('super employee dispatch ownership', () => {
     expect(m.toast).toHaveBeenCalledWith(expect.stringContaining('超时'), 'error')
     await opening
   })
+})
+
+it('recovers a missing dispatch acknowledgement by reading only the original request', async () => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  let finish!: (rows: unknown) => void
+  m.codexSend.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  s.codexDraft.value = 'check progress'
+  const pending = s.onCodexSend()
+  const original = s.codexStreamRequestId.value
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(s.codexBusy.value).toBe(false)
+  await pending
+  expect(m.codexSend.mock.calls[0][1].request_id).toBe(original)
+  expect(s.codexStreamBody.value).toContain('待核对')
+  expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+  const result = { id: 'verified', kind: 'task_result', role: 'assistant', body: 'ok', dispatch_request_id: original }
+  m.codexFetch.mockResolvedValueOnce([{ ...result, dispatch_request_id: 'different' }]).mockResolvedValue([result])
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexStreamBody.value).toContain('待核对')
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexMessages.value).toEqual([result])
+  finish({ messages: [] })
+  await nextTick()
+  expect(s.codexMessages.value).toEqual([result])
+  expect(m.codexSend).toHaveBeenCalledOnce()
 })

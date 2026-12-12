@@ -303,7 +303,7 @@ describe('ImMessengerView.vue', () => {
       {
         source: 'admin_im',
         client_surface: 'admin_console',
-        target_devices: ['all'],
+        request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'],
       },
       { scope: 'admin' },
     )
@@ -320,7 +320,7 @@ describe('ImMessengerView.vue', () => {
       {
         source: 'admin_im',
         client_surface: 'admin_console',
-        target_devices: ['all'],
+        request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'],
       },
       { scope: 'admin' },
     )
@@ -358,7 +358,7 @@ describe('ImMessengerView.vue', () => {
       {
         source: 'mobile_im',
         client_surface: 'mobile',
-        target_devices: ['all'],
+        request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'],
       },
       { scope: 'mobile' },
     )
