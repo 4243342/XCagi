@@ -114,10 +114,30 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   const codexBusy = ref(false)
   const codexDispatch = ref<CodexSuperEmployeeDispatch | null>(null)
   const dutyEmployeeMessages = ref<Record<string, DutyEmployeeChatMessage[]>>({})
-  const dutyEmployeeDraft = ref('')
-  const dutyEmployeeBusy = ref(false)
+  const dutyDrafts = ref(new Map<string, string>())
+  const dutySubmissions = ref(new Set<string>())
+  const dutyId = computed(() => {
+    const entry = activeSystemEntry.value
+    return entry && isDutyEmployeeEntry(entry) ? entry.id : ''
+  })
+  const dutyEmployeeDraft = computed({
+    get: () => dutyDrafts.value.get(dutyId.value) ?? '',
+    set: (value: string) => {
+      if (value && dutyId.value) dutyDrafts.value.set(dutyId.value, value)
+      else dutyDrafts.value.delete(dutyId.value)
+    },
+  })
+  const dutyEmployeeBusy = computed({
+    get: () => dutySubmissions.value.has(dutyId.value),
+    set: (busy: boolean) => {
+      if (busy && dutyId.value) dutySubmissions.value.add(dutyId.value)
+      else dutySubmissions.value.delete(dutyId.value)
+    },
+  })
+  let dutyOwner = 0
   let dutyReceiptTimer: ReturnType<typeof setTimeout> | null = null
   let dutyReceiptGeneration = 0
+  let dutyRead: AbortController | undefined
   const employeeTransport = {
     post: (path: string, body: Record<string, unknown>, signal: AbortSignal) => api.post(path, body, { retry: false, signal }),
     get: (path: string, signal: AbortSignal) => api.get(path, {}, { retry: false, quiet: true, signal }),
@@ -253,7 +273,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       return codexBusy.value ? '提交中' : codexStreamActive.value ? '回复中' : '可派工'
     }
     if (isDutyEmployeeEntry(entry) && entry.status === 'planned') return '未安装'
-    return dutyEmployeeBusy.value && activeSystemEntry.value?.id === entry.id ? '执行中' : '可对话'
+    return dutySubmissions.value.has(entry.id) ? '执行中' : '可对话'
   }
 
   function systemEntryLastStatus(entry: SystemEmployeeEntry): string {
@@ -269,6 +289,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       [employeeId]: [...(dutyEmployeeMessages.value[employeeId] || []), message],
     }
     void nextTick(() => {
+      if (dutyId.value !== employeeId) return
       const el = dutyEmployeeScrollEl.value
       if (el) el.scrollTop = el.scrollHeight
     })
@@ -279,6 +300,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     const requestKey = String(result.idempotency_key || '')
     const rows = dutyEmployeeMessages.value[entry.id] || []
     const previous = requestKey ? rows.find(row => row.role === 'assistant' && row.request_key === requestKey) : undefined
+    if (previous && (previous.status === '已回复' || previous.status === '失败')) return false
     const message: DutyEmployeeChatMessage = {
       id: previous?.id || id || `duty-receipt-${requestKey}`,
       role: 'assistant',
@@ -296,13 +318,27 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   async function refreshDutyEmployeeReceipts(): Promise<boolean> {
     const entry = activeSystemEntry.value
     if (!entry || !isDutyEmployeeEntry(entry)) return false
-    const receipts = await readPendingAdminEmployeeReceipts(entry.id, employeeTransport, localUserId.value)
-    if (activeSystemEntry.value?.id !== entry.id) return false
-    return receipts.map(result => applyDutyReceipt(entry, result)).some(Boolean)
+    dutyRead?.abort()
+    const controller = new AbortController()
+    dutyRead = controller
+    let pending = false
+    try {
+      await readPendingAdminEmployeeReceipts(entry.id, employeeTransport, localUserId.value, undefined, {
+        signal: controller.signal,
+        onReceipt(result) {
+          if (applyDutyReceipt(entry, result)) pending = true
+        },
+      })
+      return !controller.signal.aborted && pending
+    } finally {
+      if (dutyRead === controller) dutyRead = undefined
+    }
   }
 
   function stopDutyReceiptPolling(): void {
     dutyReceiptGeneration += 1
+    dutyRead?.abort()
+    dutyRead = undefined
     if (dutyReceiptTimer !== null) clearTimeout(dutyReceiptTimer)
     dutyReceiptTimer = null
   }
@@ -318,7 +354,16 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     }
     dutyReceiptTimer = setTimeout(() => { void poll() }, 3000)
   }
-  if (getCurrentScope()) onScopeDispose(stopDutyReceiptPolling)
+  function retireDutyOwner() {
+    dutyOwner++
+    stopDutyReceiptPolling()
+    dutyEmployeeMessages.value = {}
+    dutyDrafts.value.clear()
+    dutySubmissions.value.clear()
+  }
+  watch(dutyId, stopDutyReceiptPolling, { flush: 'sync' })
+  watch([localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], retireDutyOwner, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(retireDutyOwner)
 
   function codexMessageRoleLabel(message: CodexSuperEmployeeMessage): string {
     if (message.role === 'user') return codexSenderLabel.value
@@ -596,6 +641,8 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     if (dutyEmployeeBusy.value) return
     const text = dutyEmployeeDraft.value.trim()
     if (!text) return
+    const owner = dutyOwner
+    const version = conversationVersion
     const localId = `duty-${entry.id}-${Date.now()}`
     const now = new Date().toISOString()
     dutyEmployeeDraft.value = ''
@@ -619,9 +666,14 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
           employee_id: entry.id,
           employee_name: entry.display_name,
         },
-      }, employeeTransport, localUserId.value)
-      if (applyDutyReceipt(entry, result, `${localId}-assistant`)) startDutyReceiptPolling()
+      }, {
+        ...employeeTransport,
+        canSubmit: () => owner === dutyOwner && version === conversationVersion && dutyId.value === entry.id,
+      }, localUserId.value)
+      if (owner !== dutyOwner) return
+      if (applyDutyReceipt(entry, result, `${localId}-assistant`) && dutyId.value === entry.id) startDutyReceiptPolling()
     } catch (error) {
+      if (owner !== dutyOwner) return
       appendDutyEmployeeMessage(entry.id, {
         id: `${localId}-error`,
         role: 'assistant',
@@ -630,7 +682,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         status: '失败',
       })
     } finally {
-      dutyEmployeeBusy.value = false
+      if (owner === dutyOwner) dutySubmissions.value.delete(entry.id)
     }
   }
 

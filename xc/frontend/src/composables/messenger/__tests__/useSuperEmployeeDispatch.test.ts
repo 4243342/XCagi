@@ -352,3 +352,114 @@ it('recovers a missing dispatch acknowledgement by reading only the original req
   expect(s.codexMessages.value).toEqual([result])
   expect(m.codexSend).toHaveBeenCalledOnce()
 })
+
+describe('duty employee dispatch ownership', () => {
+  const other = entries.normalizeDutyEmployee({ id: 'second', name: 'Second' })!
+  function holdSubmission() {
+    let release!: () => void
+    m.post.mockImplementationOnce((_url, body) => new Promise(resolve => {
+      release = () => resolve({ success: true, execution_state: 'completed',
+        idempotency_key: body.idempotency_key, run_id: body.task, data: { message: body.task + ' result' } })
+    }))
+    return () => release()
+  }
+
+  it('keeps the pending send and draft on the original employee across navigation', async () => {
+    const { p, s } = setup()
+    p.activeSystemEntry.value = duty
+    s.dutyEmployeeDraft.value = 'first'
+    const releaseFirst = holdSubmission()
+    const first = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(1))
+    p.activeSystemEntry.value = other
+    expect(s.dutyEmployeeBusy.value).toBe(false)
+    expect(s.systemEntryRuntimeStatus(duty)).toBe('执行中')
+    s.dutyEmployeeDraft.value = 'second'
+    p.activeSystemEntry.value = duty
+    expect(s.dutyEmployeeDraft.value).toBe('')
+    expect(s.dutyEmployeeBusy.value).toBe(true)
+    p.activeSystemEntry.value = other
+    expect(s.dutyEmployeeDraft.value).toBe('second')
+    const releaseSecond = holdSubmission()
+    const second = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(2))
+    releaseFirst()
+    await first
+    expect(s.dutyEmployeeBusy.value).toBe(true)
+    expect(s.activeDutyEmployeeMessages.value.map(x => x.body)).toEqual(['second'])
+    releaseSecond()
+    await second
+    expect(s.activeDutyEmployeeMessages.value.at(-1)?.body).toBe('second result')
+    p.activeSystemEntry.value = duty
+    expect(s.activeDutyEmployeeMessages.value.at(-1)?.body).toBe('first result')
+    expect(s.dutyEmployeeBusy.value).toBe(false)
+  })
+
+  it('retires the old account messages and ignores late replies without unlocking the new owner', async () => {
+    const { p, s } = setup()
+    p.activeSystemEntry.value = duty
+    s.dutyEmployeeDraft.value = 'old'
+    const releaseOld = holdSubmission()
+    const old = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(1))
+    p.localUserId.value = 23
+    expect(s.activeDutyEmployeeMessages.value).toEqual([])
+    expect(s.dutyEmployeeBusy.value).toBe(false)
+    s.dutyEmployeeDraft.value = 'new'
+    const releaseNew = holdSubmission()
+    const fresh = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(2))
+    releaseOld()
+    await old
+    expect(s.dutyEmployeeBusy.value).toBe(true)
+    releaseNew()
+    await fresh
+    expect(s.activeDutyEmployeeMessages.value.map(x => x.body)).toEqual(['new', 'new result'])
+  })
+
+  it('does not dispatch after leaving the employee during request preparation', async () => {
+    const { p, s } = setup()
+    p.activeSystemEntry.value = duty
+    s.dutyEmployeeDraft.value = 'not sent'
+    const pending = s.onDutyEmployeeSend()
+    p.activeSystemEntry.value = other
+    await pending
+    expect(m.post).not.toHaveBeenCalled()
+    expect(localStorage.length).toBe(0)
+    p.activeSystemEntry.value = duty
+    expect(s.activeDutyEmployeeMessages.value.at(-1)).toMatchObject({ status: '失败', body: expect.stringContaining('未提交') })
+  })
+})
+
+it('shows ready duty receipts during a slow read and leaves pending keys recoverable on navigation', async () => {
+  const { p, s } = setup()
+  p.activeSystemEntry.value = duty
+  m.post.mockImplementation(async (_path, body) => ({
+    success: false, execution_state: 'queued', idempotency_key: body.idempotency_key, run_id: body.task,
+  }))
+  for (const text of ['slow', 'ready']) {
+    s.dutyEmployeeDraft.value = text
+    await s.onDutyEmployeeSend()
+  }
+  const rows = s.activeDutyEmployeeMessages.value
+  const slow = rows.find(x => x.run_id === 'slow')!
+  const ready = rows.find(x => x.run_id === 'ready')!
+  const done = (row: typeof slow) => ({ success: true, execution_state: 'completed',
+    idempotency_key: row.request_key, run_id: row.run_id, data: { message: row.run_id + ' result' } })
+  let finish!: () => void
+  m.get.mockImplementation(async (path: string) => path.endsWith(slow.request_key!)
+    ? new Promise(resolve => { finish = () => resolve(done(slow)) }) : done(ready))
+  const pending = s.refreshDutyEmployeeReceipts()
+  await vi.waitFor(() => expect(s.activeDutyEmployeeMessages.value.find(x => x.request_key === ready.request_key)?.status).toBe('已回复'))
+  expect(localStorage.length).toBe(1)
+  p.activeSystemEntry.value = null
+  expect(m.get.mock.calls.find(([path]) => path.endsWith(slow.request_key!))![2].signal.aborted).toBe(true)
+  finish()
+  expect(await pending).toBe(false)
+  expect(localStorage.length).toBe(1)
+  m.get.mockResolvedValue(done(slow))
+  await s.activatePinnedEntry(duty)
+  expect(s.activeDutyEmployeeMessages.value.filter(x => x.status === '已回复')).toHaveLength(2)
+  expect(localStorage.length).toBe(0)
+  expect(m.post).toHaveBeenCalledTimes(2)
+})
