@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import uuid
+from itertools import chain
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from app.utils.scalars import coerce_float as coerce_float
@@ -40,13 +41,24 @@ def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None
     calls = runtime.get("calls", {})
     if not isinstance(calls, dict):
         return None
-    for call in calls.values():
+    result = run.final_output.get("xiaox_result", {})
+    if not isinstance(result, dict):
+        return None
+    rows = result.get("business_receipts", [])
+    if not isinstance(rows, list):
+        return None
+    for call in chain(calls.values(), rows):
         if not isinstance(call, dict):
             return None
         receipt = call.get("receipt")
         if receipt is None:
             continue
         if not isinstance(receipt, dict):
+            return None
+        dimensions = receipt.get("state_dimensions", {})
+        if not isinstance(dimensions, dict) or not isinstance(
+            dimensions.get("approval_status", ""), str
+        ):
             return None
         manifest = receipt.get("result_manifest")
         if manifest is None:

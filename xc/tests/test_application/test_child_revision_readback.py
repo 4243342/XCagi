@@ -64,3 +64,22 @@ def test_valid_revision_still_reports_completed(revision):
     run.metadata["plan_revision"] = revision
     assert child_result_state(run) == "completed"
     assert receipt(run, replay=True)["success"] is True
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        1,
+        "broken",
+        [{}, "broken"],
+        [{"receipt": 1}],
+        [{"receipt": {"state_dimensions": {"approval_status": []}}}],
+    ],
+)
+def test_broken_business_receipts_do_not_look_complete(rows):
+    run = _run("stale")
+    run.final_output["xiaox_result"] = {"business_receipts": rows}
+    replay = receipt(run, replay=True)
+    assert replay["execution_state"] == "unknown"
+    assert replay["success"] is False
+    assert replay["state_dimensions"]["delivery_status"] == "withheld"
