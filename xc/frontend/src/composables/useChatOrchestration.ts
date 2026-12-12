@@ -96,6 +96,9 @@ function consistentTurnReceipt(receipt: Record<string, unknown>): boolean {
   return (effect === 'committed' || effect === 'created') && committed && !failures
 }
 
+// Main chat and floating assistant can mount separate views of one account and conversation.
+const recalling = reactive(new Set<string>())
+
 export function useChatOrchestration(options: UseChatViewOptions) {
   const tutorialStore = useTutorialStore()
   const modsStore = useModsStore()
@@ -105,7 +108,6 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     `${getAuthSessionEpoch()}:${productReadAccountEpoch.value}:${resolveChatIdentity(String(modsStore.activeModId || ''))}`
   const chatSessionActivity = useChatSessionActivity(sessionId, chatIdentity)
   const { isLoading, isStreamingReply, isSessionBusy, statuses } = chatSessionActivity
-  const recalling = reactive(new Set<string>())
   const recallKey = computed(() => JSON.stringify([chatIdentity(), String(sessionId.value || '').trim() || 'default']))
   const isRecalling = computed(() => recalling.has(recallKey.value))
   const {

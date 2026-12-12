@@ -232,6 +232,35 @@ describe('FloatingChatAssistant', () => {
     expect(sendMessageMock).toHaveBeenCalledWith(draft)
   })
 
+  it('keeps a floating draft until recall in the linked chat finishes', async () => {
+    const wrapper = await openAssistant()
+    const previous = voiceChatBridge.value
+    const isRecalling = ref(false)
+    const sendMessage = vi.fn()
+    try {
+      voiceChatBridge.value = {
+        messages: ref([]), sendMessage, isLoading: ref(false), isRecalling,
+        isStreamingReply: ref(false), loadingProgressText: ref(''),
+      }
+      const input = wrapper.get('.floating-chat-input')
+      await input.setValue('查一下库存')
+      isRecalling.value = true
+      await input.trigger('keydown', { key: 'Enter' })
+      await wrapper.get('form').trigger('submit')
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input.element).toHaveProperty('value', '查一下库存')
+      expect(wrapper.get('.floating-chat-send').element).toHaveProperty('disabled', true)
+      expect(wrapper.text()).toContain('正在撤回')
+      isRecalling.value = false
+      await nextTick()
+      expect(sendMessage).not.toHaveBeenCalled()
+      await wrapper.get('form').trigger('submit')
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith('查一下库存')
+    } finally {
+      voiceChatBridge.value = previous
+    }
+  })
+
   it('submitMessage sends message and clears draft', async () => {
     sendMessageMock.mockResolvedValue(undefined)
     const wrapper = await openAssistant()
