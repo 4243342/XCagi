@@ -96,6 +96,16 @@ def invoice(
                 "message": "订单已取消，禁止开票；如已有凭证，请先核对",
             }
 
+        # Bind explicit customer identity before either first posting or replay.
+        if partner_id is not None and (
+            type(partner_id) is not int or partner_id != order.customer_id
+        ):
+            return {
+                "success": False,
+                "error_code": "invoice_reconciliation_required",
+                "message": "开票客户与原销售订单不一致，须核对，禁止开票",
+            }
+
         existing = find_sale_invoice_entry(ctx, order_id)
         if existing is not None:
             # A previous posting is a successful replay only if the original
@@ -107,7 +117,6 @@ def invoice(
                     and expected > 0
                     and order.tenant_id is not None
                     and order.invoice_status == "invoiced"
-                    and (partner_id is None or partner_id == order.customer_id)
                     and (journal_date is None or journal_date == existing.journal_date)
                     and (not description or description == existing.description)
                     and (
