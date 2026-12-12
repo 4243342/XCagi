@@ -61,8 +61,9 @@ export function matchCorpIntakeIntent(ctx: AgentContext): CorpIntakeMatch | null
   return null
 }
 
-export async function runIntakeFillFromMessage(userMessage: string, pageSummary: string): Promise<SkillExecuteResult> {
+export async function runIntakeFillFromMessage(userMessage: string, pageSummary: string, signal?: AbortSignal): Promise<SkillExecuteResult> {
   const bridge = await waitForBridge()
+  signal?.throwIfAborted()
   if (!bridge) {
     scrollToIntake()
     return reply(`${intakeFormPlacementHint()}问卷尚未就绪，请刷新页面后重试；您也可以直接在表单中逐步填写。`)
@@ -76,8 +77,9 @@ export async function runIntakeFillFromMessage(userMessage: string, pageSummary:
       message: userMessage,
       current_draft: bridge.getState(),
       page_summary: pageSummary.slice(0, 3500),
-    })) as { success?: boolean; reply?: string; draft?: Partial<ContactIntakeState> }
+    }, signal)) as { success?: boolean; reply?: string; draft?: Partial<ContactIntakeState> }
 
+    signal?.throwIfAborted()
     const draft = res?.draft || {}
     const assistantText = (res?.reply || '').trim()
     if (!Object.keys(draft).length) {
@@ -100,13 +102,16 @@ export async function runIntakeFillFromMessage(userMessage: string, pageSummary:
       filled.length > 0 ? `\n\n已尝试写入：${filled.join('、')}。请在${intakeFormPlacementHint()}核对，不确定的项请自行修改。` : ''
     return reply((assistantText || `已根据您的描述预填问卷，请在${intakeFormPlacementHint()}逐步核对。`) + tail)
   } catch {
+    signal?.throwIfAborted()
     scrollToIntake()
     return reply(`智能预填暂时不可用，已为您定位到问卷区域。请直接在${intakeFormPlacementHint()}分步填写，或稍后再试。`)
   }
 }
 
 export async function executeCorpIntakeMatch(match: CorpIntakeMatch, ctx: AgentContext): Promise<SkillExecuteResult> {
+  const signal = ctx.signal
   const bridge = await waitForBridge()
+  signal?.throwIfAborted()
   if (!bridge) {
     scrollToIntake()
     return reply(`请先在${intakeFormPlacementHint()}打开需求问卷；若未显示，请刷新页面（Cmd+Shift+R）。`)
@@ -116,7 +121,7 @@ export async function executeCorpIntakeMatch(match: CorpIntakeMatch, ctx: AgentC
   }
 
   if (match.kind === 'fill') {
-    return runIntakeFillFromMessage(ctx.userMessage, ctx.pageSummary || '')
+    return runIntakeFillFromMessage(ctx.userMessage, ctx.pageSummary || '', signal)
   }
 
   if (match.kind === 'review') {
@@ -138,11 +143,32 @@ export async function executeCorpIntakeMatch(match: CorpIntakeMatch, ctx: AgentC
   return reply(`已跳转到「${labels[match.stepId]}」步骤，请继续在${intakeFormPlacementHint()}填写。`)
 }
 
-export async function runIntakeQuickTask(action: QuickAction): Promise<SkillExecuteResult | null> {
+export async function runIntakeQuickTask(action: QuickAction, signal?: AbortSignal): Promise<SkillExecuteResult | null> {
   if (!action.task) return null
+  signal?.throwIfAborted()
+  if (action.task === 'navigate') {
+    const href = action.payload?.href?.trim()
+    if (!href) return reply('请说明要前往的页面。')
+    // Keep the existing transition delay under the active turn's cancellation.
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () => {
+        window.clearTimeout(timer)
+        reject(signal?.reason)
+      }
+      const timer = window.setTimeout(() => {
+        signal?.removeEventListener('abort', cancel)
+        resolve()
+      }, 400)
+      signal?.addEventListener('abort', cancel, { once: true })
+    })
+    signal?.throwIfAborted()
+    window.location.assign(href)
+    return reply(`正在为您打开「${action.label}」…`)
+  }
 
   const bridge = await waitForBridge()
-  if (!bridge && action.task !== 'navigate') {
+  signal?.throwIfAborted()
+  if (!bridge) {
     scrollToIntake()
     return reply('问卷加载中，请稍候再点任务卡片，或刷新页面。')
   }
@@ -151,7 +177,7 @@ export async function runIntakeQuickTask(action: QuickAction): Promise<SkillExec
     case 'intake_fill': {
       const prompt =
         action.payload?.prompt?.trim() || action.message?.trim() || `请根据我的描述帮我填写${intakeFormPlacementHint()}需求问卷`
-      return runIntakeFillFromMessage(prompt, '')
+      return runIntakeFillFromMessage(prompt, '', signal)
     }
     case 'intake_step': {
       const stepId = (action.payload?.stepId || 'profile') as IntakeStepId
@@ -167,15 +193,6 @@ export async function runIntakeQuickTask(action: QuickAction): Promise<SkillExec
         scrollToIntake()
       }
       return reply(`已打开提交前核对页，请检查${intakeFormPlacementHint()}内容后提交。`)
-    }
-    case 'navigate': {
-      const href = action.payload?.href?.trim()
-      if (!href) return reply('请说明要前往的页面。')
-      const target = href.startsWith('http') ? href : href
-      window.setTimeout(() => {
-        window.location.assign(target)
-      }, 400)
-      return reply(`正在为您打开「${action.label}」…`)
     }
     default:
       return null

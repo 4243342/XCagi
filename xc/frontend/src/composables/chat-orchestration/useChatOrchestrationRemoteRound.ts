@@ -242,7 +242,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
   }
 
   async function executeRemoteChatRound(remoteMessages: string[], opts?: PlannerChatOptions, scope?: ChatRequestScope) {
-    if (!remoteMessages.length) return
+    if (!remoteMessages.length || scope?.signal?.aborted) return
     const requestScope = scope || { sessionId: sessionId.value, messages: [...messages.value] }
     if (!requestScope.isCurrent) Object.assign(requestScope, chatSessionActivity.beginRound(requestScope.sessionId))
     const identity = requestScope.identity ?? resolveChatIdentity(String(modsStore.activeModId || ''))

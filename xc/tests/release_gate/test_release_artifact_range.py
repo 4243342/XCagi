@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import textwrap
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -127,8 +128,10 @@ def test_original_workflow_digest_precedes_extraction(tmp_path, origin, mode):
         )
     )
     code = WORKFLOW.read_text().split("          fetch() {", 1)[1].split('          fetch "', 1)[0]
+    # GitHub removes the YAML scalar indentation before bash sees the here-doc.
+    function = textwrap.dedent("          fetch() {" + code)
     result = subprocess.run(
-        ["bash", "-c", "set -euo pipefail\nfetch() {" + code + "\nfetch 17 artifacts/test"],
+        ["bash", "-c", "set -euo pipefail\n" + function + "\nfetch 17 artifacts/test"],
         cwd=tmp_path,
         capture_output=True,
         timeout=12,

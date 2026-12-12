@@ -267,13 +267,29 @@ jobs:
             export https_proxy=http://127.0.0.1:7890 http_proxy=http://127.0.0.1:7890
             echo "Range reads use the local forward proxy"
           fi
+          # Reclaim only obsolete artifact copies before the first large transfer.
+          # Validate the inventory first. A malformed response must never trigger eviction.
+          cache_root="$HOME/.xcagi-relay-cache"
+          [[ ! -L "$cache_root" ]]
+          jq -e 'type == "array" and length > 0 and all(.[];
+            .id | type == "number" and . > 0 and . == floor)' \
+            "$RUNNER_TEMP/build-artifacts.json" >/dev/null
+          for cached in "$cache_root"/*.zip; do
+            [[ -f "$cached" && ! -L "$cached" ]] || continue
+            name=$(basename "$cached" .zip)
+            [[ "$name" =~ ^[1-9][0-9]*$ ]] || continue
+            keep=$(jq -r --arg id "$name" 'any(.[]; (.id | tostring) == $id)' \
+              "$RUNNER_TEMP/build-artifacts.json")
+            if [[ "$keep" == false ]]; then rm -f -- "$cached"; fi
+          done
+          df -Pk "$HOME" .
           # One stream to GitHub sustains about 0.3 MB/s from this relay, so
           # every artifact is fetched as small byte ranges over a bounded set
           # of connections and accepted only when the reassembled archive
           # matches the digest the build run published for that artifact.
           fetch() {
             local id=$1 dir=$2 size digest chunk parts start end i
-            local expected actual parts_dir="$dir/.parts"
+            local expected actual parts_dir="$dir/.parts" reserve=$((512 * 1024 * 1024))
             local cache_dir="$HOME/.xcagi-relay-cache"
             local cache="$cache_dir/$id.zip"
             size=$(jq -er --argjson id "$id" '.[] | select(.id == $id) | .size_in_bytes' \
@@ -283,15 +299,64 @@ jobs:
             [[ "$size" =~ ^[1-9][0-9]*$ ]]
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
             mkdir -p "$dir" "$cache_dir"
-            # A retry after an unrelated failure must not re-transfer gigabytes
-            # that this relay already verified.
+            free_bytes() {
+              python3 -c 'import shutil,sys; print(shutil.disk_usage(sys.argv[1]).free)' "$1"
+            }
+            extract_verified() {
+              # Check extracted bytes even on a cache hit. Match the exclusions
+              # below so the alternate Windows data does not inflate this budget.
+              local expanded
+              expanded=$(python3 - "$cache" "$dir" <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import PurePosixPath
+          archive, target = sys.argv[1:]
+          def keep(name):
+              return target != "artifacts/windows" or not any(
+                  part == "win-unpacked" or part.endswith(".zip") for part in PurePosixPath(name).parts
+              )
+          if zipfile.is_zipfile(archive):
+              with zipfile.ZipFile(archive) as bundle:
+                  print(sum(row.file_size for row in bundle.infolist() if keep(row.filename)))
+          else:
+              with tarfile.open(archive) as bundle:
+                  print(sum(row.size for row in bundle if keep(row.name)))
+          PY
+              )
+              [[ "$expanded" =~ ^[0-9]+$ ]]
+              if [[ $(free_bytes "$dir") -lt $((expanded + reserve)) ]]; then
+                echo "::error::Insufficient relay space to extract artifact $id"
+                df -Pk "$dir"
+                return 1
+              fi
+              if [[ "$dir" == artifacts/windows ]]; then
+                # Keep Setup.exe, its blockmap, latest.yml and the original receipt.
+                # The unpacked Electron tree and alternate ZIP are not published.
+                tar -xf "$cache" -C "$dir" --exclude=win-unpacked --exclude='*.zip'
+              else
+                tar -xf "$cache" -C "$dir"
+              fi
+              # On a small relay, leave room for the other installers and the
+              # temporary macOS OTA signature check. Originals remain on Actions.
+              if (( size >= 128 * 1024 * 1024 )) && [[ $(free_bytes "$cache_dir") -lt $((8 * 1024 * 1024 * 1024)) ]]; then
+                rm -f -- "$cache"
+              fi
+            }
+            # Cache hits still require the exact digest from this build.
+            [[ ! -L "$cache" ]]
             if [[ -f "$cache" ]] &&
               [[ "$(shasum -a 256 "$cache" | cut -d' ' -f1)" == "${digest#sha256:}" ]]; then
               echo "Reusing cached artifact $id"
-              tar -xf "$cache" -C "$dir"
+              extract_verified
               return 0
             fi
             rm -f "$cache"
+            # Reserve 512 MiB for runner diagnostics and cleanup, even on failure.
+            if [[ $(free_bytes "$dir") -lt $((size + reserve)) ||
+                  $(free_bytes "$cache_dir") -lt $((size + reserve)) ]]; then
+              echo "::error::Insufficient relay space for artifact $id ($size bytes)"
+              df -Pk "$cache_dir" "$dir"
+              return 1
+            fi
             rm -rf "$parts_dir"
             mkdir -p "$parts_dir"
             chunk=$(( 4 * 1024 * 1024 ))
@@ -313,28 +378,35 @@ jobs:
               echo "::error::Cannot download artifact $id"
               return 1
             fi
+            # Consume each checked range once, instead of retaining all ranges
+            # alongside the assembled archive. Never expose a partial cache hit.
+            local assembled part
+            assembled=$(mktemp "$parts_dir/assembling.XXXXXXXX")
             i=0
             while [[ $i -lt $parts ]]; do
               start=$(( i * chunk ))
               end=$(( start + chunk - 1 ))
               if (( end >= size )); then end=$(( size - 1 )); fi
               expected=$(( end - start + 1 ))
-              actual=$(wc -c < "$parts_dir/part$(printf '%04d' "$i")" | tr -d ' ')
+              part="$parts_dir/part$(printf '%04d' "$i")"
+              actual=$(wc -c < "$part" | tr -d ' ')
               if [[ "$actual" != "$expected" ]]; then
                 echo "::error::Artifact $id part $i holds $actual bytes, expected $expected"
                 return 1
               fi
+              cat "$part" >> "$assembled"
+              rm -f -- "$part"
               i=$(( i + 1 ))
             done
-            cat "$parts_dir"/part* > "$cache"
-            rm -rf "$parts_dir"
-            actual=$(shasum -a 256 "$cache" | cut -d' ' -f1)
+            actual=$(shasum -a 256 "$assembled" | cut -d' ' -f1)
             if [[ "$actual" != "${digest#sha256:}" ]]; then
               echo "::error::Artifact $id digest $actual does not match $digest"
-              rm -f "$cache"
+              rm -f -- "$assembled"
               return 1
             fi
-            tar -xf "$cache" -C "$dir"
+            mv "$assembled" "$cache"
+            rm -rf "$parts_dir"
+            extract_verified
           }
           fetch "${{ steps.identity.outputs.windows }}" artifacts/windows
           fetch "${{ steps.identity.outputs.mac_arm64 }}" artifacts/macos-arm64
@@ -346,13 +418,6 @@ jobs:
           fetch "${{ steps.identity.outputs.intel_receipt }}" artifacts/receipts/macos-x64
           fetch "${{ steps.identity.outputs.ios_receipt }}" artifacts/receipts/ios
           fetch "${{ steps.identity.outputs.harmony_receipt }}" artifacts/receipts/harmony
-          # Drop archives from earlier builds so the cache cannot grow without
-          # bound on the relay host.
-          for cached in "$HOME/.xcagi-relay-cache"/*.zip; do
-            [[ -e "$cached" ]] || continue
-            jq -e --argjson id "$(basename "$cached" .zip)" '.[] | select(.id == $id)' \
-              "$RUNNER_TEMP/build-artifacts.json" >/dev/null || rm -f "$cached"
-          done
       - name: Install existing metadata signing dependencies
         run: uv pip install --python "$(command -v python3)" cryptography PyYAML
       - name: Stage installers and generate manifests
