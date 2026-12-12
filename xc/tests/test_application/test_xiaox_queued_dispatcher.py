@@ -95,3 +95,56 @@ def test_restart_after_queue_write_outage_reuses_returned_xiaox_receipt(runtime_
     assert state.queue.get(run_id).state == "succeeded"
     assert state.repository.get(run_id).status == "completed"
     assert len(state.calls) == 1
+
+
+def test_chat_completes_behind_expired_unreadable_effect(runtime_entry):
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    state = runtime_entry
+
+    def admit(message, request_id):
+        response = state.client.post(
+            "/api/agent/runs", json={"message": message, "request_id": request_id}
+        )
+        assert response.status_code == 202, response.text
+        return response.json()["data"]["run_id"]
+
+    old = admit("旧任务", "old-effect")
+    claim = state.queue.claim("old-worker", run_id=old, lease_seconds=120)
+    key = ("agent", claim.tenant_id, old)
+    damaged = '{"history":[],"effects":["pending-write",{}]}'
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentTaskExecutionRecord, old)
+        row.lease_expires_at = claim.heartbeat_at
+        row.priority = 0
+        db.get(TaskLifecycleRecord, key).body_json = damaged
+    fresh = admit("你好", "fresh-chat")
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=state.queue,
+        run_repository=state.repository,
+        max_workers=1,
+        poll_seconds=0.1,
+        lease_seconds=120,
+    )
+    set_agent_task_dispatcher_for_tests(dispatcher)
+    dispatcher.start()
+    try:
+        admitted_by = time.monotonic() + 15
+        deadline = admitted_by + state.settings.turn_timeout_seconds
+        while time.monotonic() < deadline:
+            status = state.queue.get(fresh).state
+            if status == "queued" and time.monotonic() >= admitted_by:
+                raise AssertionError("chat still waiting behind the unreadable receipt")
+            if status not in {"queued", "running", "claimed"}:
+                break
+            time.sleep(0.1)
+        assert state.queue.get(fresh).state == "succeeded"
+        assert state.repository.get(fresh).status == "completed"
+        assert [call["run_id"] for call in state.calls] == [fresh]
+        assert state.queue.get(old).execution_count == 1
+        assert state.queue.get(old).recovery_count == 0
+        with state.actor.factory() as db:
+            assert db.get(TaskLifecycleRecord, key).body_json == damaged
+    finally:
+        dispatcher.stop(timeout=15)

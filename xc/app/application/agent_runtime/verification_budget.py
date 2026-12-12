@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from app.application.agent_runtime.queue_time_records import queue_activity, queue_time_calls
 from app.domain.task_lifecycle.goal_review_models import VERIFIER_VERSION as VERIFIER_VERSION
 
 JOB_KEY = "runtime_goal_verification_task"
@@ -703,19 +704,14 @@ def observe_queue_time(db, execution, *, now, finished=False) -> bool:
     ):
         return False
     ownership_mismatch = False
-    child_ids = [queued.run_id]
-    if queued.metadata.get("runtime_type") == "xiaox":
-        child_ids += [
-            row["child_run_id"]
-            for row in (queued.metadata.get("xiaox_runtime", {}).get("calls") or {}).values()
-            if row.get("child_run_id")
-        ]
+    calls = queue_time_calls(queued)
+    child_ids = [queued.run_id, *(row["child_run_id"] for row in calls if row.get("child_run_id"))]
     for child_id in sorted(
         set(child_ids), key=lambda identity: (identity == queued.run_id, identity)
     ):
         preview_record = db.get(AgentRunRecord, child_id)
         preview = _record_to_run(preview_record) if preview_record is not None else None
-        if not preview or not (preview.metadata.get("execution") or {}).get("active_time"):
+        if not queue_activity(preview):
             continue
         saved = (
             db.query(AgentRunRecord)
@@ -725,7 +721,7 @@ def observe_queue_time(db, execution, *, now, finished=False) -> bool:
             .one_or_none()
         )
         child = _record_to_run(saved) if saved is not None else None
-        activity = (child.metadata.get("execution") or {}).get("active_time") if child else None
+        activity = queue_activity(child)
         if child is None or not activity:
             continue
         changed = False
@@ -739,7 +735,7 @@ def observe_queue_time(db, execution, *, now, finished=False) -> bool:
             # Leave unrelated intervals available for original-effect reconciliation.
             if child_id != queued.run_id and not any(
                 _owned_time_child(queued, child, call)
-                for call in (queued.metadata.get("xiaox_runtime", {}).get("calls") or {}).values()
+                for call in calls
             ):
                 ownership_mismatch = True
                 continue
