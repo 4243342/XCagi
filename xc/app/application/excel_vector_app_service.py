@@ -151,8 +151,8 @@ class ExcelVectorIngestApplicationService:
             # 行级分块：对精准定位最有效
             for row_idx, (_, row) in enumerate(normalized.iterrows(), start=1):
                 row_pairs = []
-                for col in columns:
-                    value = str(row.get(col, "")).strip()
+                for col, cell in zip(columns, row):
+                    value = str(cell).strip()
                     if value:
                         row_pairs.append(f"{col}: {value}")
                 if not row_pairs:
@@ -174,7 +174,7 @@ class ExcelVectorIngestApplicationService:
                 )
 
             # 窗口分块：提升跨行问题召回能力
-            row_records = normalized.to_dict(orient="records")
+            row_records = list(normalized.itertuples(index=False, name=None))
             for start in range(0, len(row_records), self._chunk_window_size):
                 part = row_records[start : start + self._chunk_window_size]
                 if not part:
@@ -183,8 +183,8 @@ class ExcelVectorIngestApplicationService:
                 rendered_rows: list[str] = []
                 for rel_idx, record in enumerate(part, start=1):
                     items = []
-                    for col in columns:
-                        value = str(record.get(col, "")).strip()
+                    for col, cell in zip(columns, record):
+                        value = str(cell).strip()
                         if value:
                             items.append(f"{col}: {value}")
                     if items:
