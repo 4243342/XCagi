@@ -53,6 +53,7 @@ class UpstreamRequest(Protocol):
         authorization: str,
         return_error_payload: bool,
         sensitive: bool = False,
+        timeout: float | None = None,
         retries: int | None = None,
     ) -> Awaitable[AdminResult]: ...
 

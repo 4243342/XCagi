@@ -15,6 +15,19 @@ export type ButlerTaskPublishEvent = ButlerTaskPublishPayload & {
   emittedAt: number
 }
 
+export type ButlerAdmission = 'queued' | 'consent' | 'unavailable'
+type LocalTask = CustomEvent<ButlerTaskPublishEvent> & { admission?: ButlerAdmission }
+
+function fromDutyGraph(event: ButlerTaskPublishEvent) {
+  return event.source === 'admin-duty-graph' || event.source === 'admin-duty-graph:all-hands'
+}
+
+export function deliveryError(admission?: ButlerAdmission): string {
+  if (admission === 'queued') return ''
+  if (admission === 'consent') return '尚未提交。请先同意启用数字管家，再重新发布。'
+  return '当前页面的数字管家未接收任务，请检查登录状态和管家面板。'
+}
+
 const TASK_EVENT = 'xc:butler:publish-task'
 const CHANNEL_NAME = 'xc-butler-task-broadcast-v1'
 const localBus = new EventTarget()
@@ -68,16 +81,21 @@ function isTaskEvent(value: unknown): value is ButlerTaskPublishEvent {
   )
 }
 
-function dispatchLocal(event: ButlerTaskPublishEvent): void {
+function dispatchLocal(event: ButlerTaskPublishEvent): ButlerAdmission | undefined {
   if (!event.employeeId || !event.brief) return
   if (seenEventIds.has(event.eventId)) return
   rememberEventId(event.eventId)
-  localBus.dispatchEvent(new CustomEvent<ButlerTaskPublishEvent>(TASK_EVENT, { detail: event }))
+  const local: LocalTask = new CustomEvent(TASK_EVENT, { detail: event })
+  localBus.dispatchEvent(local)
+  return local.admission
 }
 
-export function publishButlerTask(payload: ButlerTaskPublishPayload): ButlerTaskPublishEvent {
+export function publishButlerTask(payload: ButlerTaskPublishPayload): ButlerTaskPublishEvent & { admission?: ButlerAdmission } {
   const event = toEvent(payload)
-  dispatchLocal(event)
+  const admission = dispatchLocal(event)
+  // Duty graph instructions belong to this tab. A second open panel must
+  // not execute the same task or receive a report for another account.
+  if (fromDutyGraph(event)) return { ...event, admission: admission ?? 'unavailable' }
   const bc = ensureChannel()
   try {
     bc?.postMessage({
@@ -91,11 +109,16 @@ export function publishButlerTask(payload: ButlerTaskPublishPayload): ButlerTask
   return event
 }
 
-export function subscribeButlerTask(handler: (event: ButlerTaskPublishEvent) => void): () => void {
+export function subscribeButlerTask(handler: (event: ButlerTaskPublishEvent) => ButlerAdmission | void): () => void {
   const onLocal = (ev: Event) => {
     const detail = (ev as CustomEvent<ButlerTaskPublishEvent | undefined>).detail
     if (!detail || !isTaskEvent(detail)) return
-    handler(detail)
+    const admission = handler(detail)
+    if (admission) {
+      const local = ev as LocalTask
+      local.admission = admission
+      ev.stopImmediatePropagation()
+    }
   }
   localBus.addEventListener(TASK_EVENT, onLocal as EventListener)
 
@@ -110,7 +133,7 @@ export function subscribeButlerTask(handler: (event: ButlerTaskPublishEvent) => 
       | undefined
     if (!data || data.topic !== TASK_EVENT) return
     if (typeof data.originId === 'string' && data.originId === originId) return
-    if (!isTaskEvent(data.event)) return
+    if (!isTaskEvent(data.event) || fromDutyGraph(data.event)) return
     dispatchLocal(data.event)
   }
   bc?.addEventListener('message', onMessage)

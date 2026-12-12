@@ -214,7 +214,7 @@ const { loadNoKeyEmployees, alignSingleEmployeeToAuto, gotoAddKey } = nokey
 const panels = useDutyPanels(state, nokey)
 const { closeOtherPanels, togglePanel, openNoKeyPanel, isDetailOpen, toggleDetail } = panels
 const run = useDutyRun(state, data, exec, selection)
-const { startGraphRun, stopRunPolling, dispatchTask, publishTaskToButler } = run
+const { startGraphRun, pollRunDetail, stopRunPolling, dispatchTask, managementTaskId, managementRequestKey, publishTaskToButler } = run
 const core = useDutyLoopCore(state, { focusEmployee, router })
 const {
   nodeLoopActive, employeeSpaceLocation, loopOpenRunCount, loopParticipantIdSet, loopParticipantIds,
@@ -229,7 +229,7 @@ const { loopParticipantList, selectedLoopParticipant, selectedLoopTimelineSummar
 const allhands = useDutyAllHands(state, panels, { focusEmployee })
 const {
   stopAllHandsPolling, resetAllHandsProgress, runAllHands, askAllHandsQuestion, toggleAllHandsRow,
-  requestPlainLang, publishFollowUpToButler, copyAllHandsMeetingMinutes, downloadAllHandsMeetingMinutes,
+  requestPlainLang, publishFollowUpToButler, followUpBusy, followUpAnswer, copyAllHandsMeetingMinutes, downloadAllHandsMeetingMinutes,
   focusAllHandsEmployee, allHandsAreaPalette,
 } = allhands
 const workshop = useDutyWorkshop(state, { focusEmployee, syncEmployeeRouteQuery, router })
@@ -354,6 +354,7 @@ onUnmounted(() => {
             </DutyRosterHeader>
           <p class="dg-task-sync" role="status">
             {{ taskCenter.stale ? '任务状态待核对，接入恢复后自动同步' : taskCenter.connected ? '任务状态实时同步' : '任务状态定时核对中' }} · 连线表示编制或依赖关系
+            <span v-if="viewMode === 'department'"> · 绿色虚线表示管线，拖动缩略图可移动视野</span>
           </p>
           <!-- ══ Error / 降级提示 ═══════════════════════════════════════════ -->
           <p v-if="error" class="dg-error">
@@ -397,6 +398,7 @@ onUnmounted(() => {
               :latest-run="latestRun"
               :employees="employees"
               :start-graph-run="startGraphRun"
+              :poll-run-detail="pollRunDetail"
             />
             <DutyAllHandsPanel
               v-model:all-hands-with-research="allHandsWithResearch"
@@ -419,6 +421,8 @@ onUnmounted(() => {
               :copy-all-hands-meeting-minutes="copyAllHandsMeetingMinutes"
               :download-all-hands-meeting-minutes="downloadAllHandsMeetingMinutes"
               :focus-all-hands-employee="focusAllHandsEmployee"
+              :follow-up-busy="followUpBusy"
+              :follow-up-answer="followUpAnswer"
               :publish-follow-up-to-butler="publishFollowUpToButler"
               :request-plain-lang="requestPlainLang"
               :run-all-hands="runAllHands"
@@ -439,6 +443,7 @@ onUnmounted(() => {
             <!-- ── Flow + detail ─────────────────────────────────────────── -->
             <div v-else class="dg-flow-wrap">
             <DutyFlowGraph
+              :department="viewMode === 'department'"
               :flow-nodes="liveFlowNodes"
               :flow-edges="flowEdges"
               :flow-bg-pattern-color="flowBgPatternColor"
@@ -485,6 +490,8 @@ onUnmounted(() => {
               :task-snapshot="selectedTaskSnapshot"
               :fetch-exec-metrics="fetchExecMetrics"
               :dispatch-task="dispatchTask"
+              :management-task-id="managementTaskId"
+              :management-request-key="managementRequestKey"
               :publish-task-to-butler="publishTaskToButler"
               :is-detail-open="isDetailOpen"
               :toggle-detail="toggleDetail"

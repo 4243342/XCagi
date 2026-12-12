@@ -71,6 +71,8 @@ describe('agent task center store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    apiMock.getTask.mockReset()
+    apiMock.retryRun.mockReset()
     apiMock.listTasks.mockResolvedValue({ success: true, data: [task] })
     apiMock.getTaskRuntime.mockResolvedValue({
       success: true,
@@ -567,6 +569,105 @@ describe('agent task center store', () => {
     await store.control('pause')
     expect(store.error).toBe('暂停失败')
     expect(store.actionPending).toBe('')
+  })
+
+  it.each(['pause', 'resume', 'approve', 'cancel', 'retry'] as const)(
+    'checks the original selected task after %s even outside the recent window', async action => {
+      const store = useAgentTaskCenterStore()
+      await store.openTask(task.task_id)
+      const run = { ...task.active_run, status: 'queued', run_id: action === 'retry' ? 'run-2' : 'run-1' }
+      const updated = { ...task, status: run.status, active_run_id: run.run_id, active_run: run,
+        attempt: action === 'retry' ? 2 : 1 }
+      if (action === 'retry') apiMock.retryRun.mockResolvedValueOnce({ success: true, data: { ...run, task_id: task.task_id } })
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+      apiMock.getTask.mockResolvedValueOnce({ success: true, data: task })
+        .mockResolvedValueOnce({ success: true, data: updated })
+      await store.control(action)
+      expect(store.error).toBe('')
+      expect(store.actionPending).toBe('')
+      expect(store.selectedTask).toMatchObject(updated)
+      expect(store.selectedDetailRead.status).toBe('ready')
+      expect(apiMock.getTask).toHaveBeenCalledTimes(3)
+    },
+  )
+
+  it('does not approve the old task after the user switches while a grant is loading', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let finish!: (value: unknown) => void
+    apiMock.getRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const command = store.control('approve')
+    await vi.waitFor(() => expect(apiMock.getRun).toHaveBeenCalledOnce())
+    store.showTaskList()
+    finish({ success: true, data: task.active_run, approval: { grant: 'old' } })
+    await command
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(store.actionPending).toBe('')
+    expect(store.error).toBe('')
+  })
+
+  it('does not dispatch on a selection changed during the preflight read', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    const promise = store.control('cancel')
+    store.showTaskList()
+    await promise
+    expect(apiMock.cancelRun).not.toHaveBeenCalled()
+    expect(store.actionPending).toBe('')
+  })
+
+  it('does not confirm a retry from a different task even if the run is listed', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.retryRun.mockResolvedValueOnce({ success: true, data: { ...task.active_run, task_id: 'other' } })
+    await store.controlTask(task.task_id, 'retry')
+    expect(store.error).toContain('核对')
+    expect(store.stale).toBe(true)
+  })
+
+  it('does not reuse an in-flight detail that predates the action', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let finish!: (value: unknown) => void
+    apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const staleRead = store.refreshDetail()
+    const updated = { ...task, status: 'paused', active_run: { ...task.active_run, status: 'paused' } }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: task })
+      .mockResolvedValueOnce({ success: true, data: updated })
+    const action = store.control('pause')
+    await vi.waitFor(() => expect(apiMock.listTasks).toHaveBeenCalledOnce())
+    finish({ success: true, data: task })
+    await Promise.all([staleRead, action])
+    expect(store.selectedTask?.status).toBe('paused')
+    expect(store.actionPending).toBe('')
+  })
+
+  it('lets a selected task recover before a stalled list refresh', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let finish!: (value: unknown) => void
+    apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const action = store.control('pause')
+    await vi.waitFor(() => expect(apiMock.listTasks).toHaveBeenCalledOnce())
+    expect(store.actionPending).toBe('')
+    finish({ success: true, data: [] })
+    await action
+  })
+
+  it('keeps a timed out post-action read distinct from a rejected command', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      await store.openTask(task.task_id)
+      apiMock.getTask.mockResolvedValueOnce({ success: true, data: task })
+        .mockReturnValueOnce(new Promise(() => {}))
+      const action = store.control('pause')
+      await vi.advanceTimersByTimeAsync(12000)
+      await action
+      expect(store.actionPending).toBe('')
+      expect(store.selectedDetailRead.status).toBe('failed')
+      expect(store.error).toContain('勿重复提交')
+      expect(apiMock.pauseRun).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
   })
 
   it('does not verify an acknowledged pause against an empty list', async () => {

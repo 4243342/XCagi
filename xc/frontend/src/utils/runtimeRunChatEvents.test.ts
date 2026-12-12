@@ -72,6 +72,17 @@ describe('durable runtime events in chat', () => {
       .toEqual([{ type: 'thinking', delta: '原模型请求的终态回执尚未核实。' }])
   })
 
+  it('does not infer capacity refusal from free text, unknown codes or unrelated verdicts', () => {
+    for (const data of [
+      { status: 'unavailable', failure_reason: 'goal_verification_context_exhausted' },
+      { status: 'unavailable', failure_kind: 'private provider response' },
+      { status: 'needs_work', failure_kind: 'goal_verification_context_exhausted' },
+    ]) {
+      expect(runtimeRunChatEvents(event('runtime.goal.verified', data)))
+        .toEqual([{ type: 'thinking', delta: '目标核验未通过，请查看原任务回执。' }])
+    }
+  })
+
   it('uses the runtime goal status when reporting verification', () => {
     expect(runtimeRunChatEvents(event('runtime.goal.verified', { status: 'verified' })))
       .toEqual([{ type: 'thinking', delta: '目标核验已通过。' }])

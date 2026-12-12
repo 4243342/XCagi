@@ -73,6 +73,29 @@ function durableRecallMessageId(message: ChatMessage): number | undefined {
   return Number.isSafeInteger(id) && id > 0 ? id : undefined
 }
 
+// The turn ledger counts reads as records too. Only check lower bounds on writes.
+function consistentTurnReceipt(receipt: Record<string, unknown>): boolean {
+  const { records, effect, committed, intent, in_flight: pending, unknown, failed } = receipt
+  if (intent !== undefined && intent !== 'chat_turn') return false
+  const isCount = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  if (typeof committed !== 'boolean' || !isCount(records)) return false
+  const running = pending === undefined ? 0 : pending
+  const unresolved = unknown === undefined ? 0 : unknown
+  const failures = failed === undefined ? 0 : failed
+  if (!isCount(running) || !isCount(unresolved) || !isCount(failures)) return false
+  const unsettled = running + unresolved
+  if (unsettled + failures + Number(committed) > records) return false
+  if (effect === 'unknown') {
+    return unsettled > 0 || (pending === undefined && unknown === undefined && records > failures + Number(committed))
+  }
+  if (unsettled > 0) return false
+  if (effect === 'none') return !committed
+  if (effect === 'partial') return committed && records >= 2 && (failed === undefined || failures > 0)
+  // Older successful receipts used "created".
+  return (effect === 'committed' || effect === 'created') && committed && !failures
+}
+
 export function useChatOrchestration(options: UseChatViewOptions) {
   const tutorialStore = useTutorialStore()
   const modsStore = useModsStore()
@@ -348,7 +371,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const index = messages.value.indexOf(observation.message)
     if (index < 0) return
     applyPlainTextToMessageIndex(index,
-      runtimeRunFeedbackText(observation.events, observation.turn.runId, observation.feedbackStatus))
+      runtimeRunFeedbackText(observation.events, observation.turn.runId, observation.feedbackStatus, observation.turn.turnId))
   }
 
   function observeActiveTurn(turn: ActiveChatTurn, options: ChatTurnObservationOptions = {}) {
@@ -488,7 +511,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         observation.lastEventId = event.event_id
         observation.events.push(event)
         message.agentRunTrace = buildAgentRunTraceFromEvents(observation.events, turn.runId)
-        const projectedEvents = runtimeRunChatEvents(event)
+        const projectedEvents = runtimeRunChatEvents(event, turn.turnId)
         for (const projected of projectedEvents) {
           if (projected.type === 'model_activity') message.waitingHint = '模型正在分析任务…'
           if (projected.type === 'tool_call') {
@@ -1200,17 +1223,28 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     if (!targetNos.size) return
     const userId = Number(getRuntimeTenantStorageScopeInput()?.localUserId)
     if (!Number.isSafeInteger(userId) || userId <= 0) return
-    const listed = await approvalApi.getMyRequests(userId)
-    const requests = Array.isArray(listed?.data?.requests) ? listed.data.requests : []
-    for (const request of requests) {
-      if (!targetNos.has(String(request.request_no || ''))) continue
-      if (String(request.status || '') !== 'pending') continue
-      if (Number(request.applicant_id) !== userId) continue
-      if (String(request.business_type || '') !== 'workflow_tool') continue
-      if (!isCurrent() || !autoApprovalActive.value) return
-      await approvalApi.approve(Number(request.id), userId, '自动审批模式：确认本轮 AI 工作流写入')
-      if (!isCurrent()) return
-    }
+    if (!isCurrent()) return
+    const unconfirmed = '自动审批结果未确认，请到审批工作台核对原申请，勿重复提交。'
+    await readWithDeadline(async signal => {
+      const active = () => !signal.aborted && isCurrent() && autoApprovalActive.value
+      const listed = await approvalApi.getMyRequests(userId, 1, 500, undefined, signal)
+      if (!active()) return
+      if (listed?.success !== true || !Array.isArray(listed.data?.requests)) throw new Error(unconfirmed)
+      for (const request of listed.data.requests) {
+        const requestNo = String(request.request_no || '')
+        if (!targetNos.has(requestNo) || request.status !== 'pending') continue
+        if (Number(request.applicant_id) !== userId || request.business_type !== 'workflow_tool') continue
+        const id = Number(request.id)
+        if (!Number.isSafeInteger(id) || id <= 0) throw new Error(unconfirmed)
+        if (!active()) return
+        targetNos.delete(requestNo)
+        const receipt = asRecord(await approvalApi.approve(id, userId, '自动审批模式：确认本轮 AI 工作流写入', signal))
+        if (!active()) return
+        const data = asRecord(receipt.data)
+        if (receipt.success !== true || data.id !== id || data.request_no !== requestNo
+          || (data.status !== 'approved' && data.status !== 'in_progress')) throw new Error(unconfirmed)
+      }
+    }, 30_000, '自动审批等待超时，请到审批工作台核对原申请，勿重复提交。')
   }
 
   async function controlWorkflowFromCard(cardId: string, action: 'confirm' | 'cancel', automatic?: () => boolean) {
@@ -1222,6 +1256,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const round = chatSessionActivity.beginRound()
     const scope = captureLocalScope()
     const isCurrent = () => scope.isCurrent() && messages.value.some(msg => msg.approvalCard === card)
+    const modeRevision = approvalRevision
     const canSubmit = () => isCurrent() && (!automatic || automatic())
     round.setLoading(true)
     card.submitting = true
@@ -1305,9 +1340,9 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         if (payload.task) showTaskConfirm(payload.task)
         if (payload.autoAction) handleAutoAction(payload.autoAction, control)
         await syncAgentRunFromPayload(payload, control, isCurrent).catch(() => undefined)
-        if (action === 'confirm') await approveChatRequestIfAutomatic(payload, isCurrent)
+        if (action === 'confirm') await approveChatRequestIfAutomatic(payload, () => modeRevision === approvalRevision && isCurrent())
       }
-      if (isCurrent()) await agentTaskRuntime.refreshTasks().catch(() => undefined)
+      if (isCurrent()) void agentTaskRuntime.refreshTasks().catch(() => undefined)
     } catch (error) {
       if (isCurrent()) card.error = error instanceof Error ? error.message : '操作未确认，请核对原任务后重试'
     } finally {
@@ -1398,15 +1433,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       } | null
       if (!scope.isCurrent() || messages.value[index] !== message) return { ok: false }
       const execution = result?.execution
-      if (!result?.success || !execution) {
+      if (result?.success !== true || !execution) {
         return { ok: false, message: String(result?.message || '核对失败，请稍后重试。') }
       }
       if (execution.idempotency_key !== turnId) {
         return { ok: false, message: '回执与当前轮次不符，请在原任务中核对。' }
       }
       const recordedOutcome = message.execution && chatExecutionOutcome(message.execution)
-      if ((execution.records === 0 || execution.effect === 'none')
-        && (recordedOutcome === 'partial' || recordedOutcome === 'unknown' || ['unknown', 'blocked'].includes(message.workflowAction || ''))) {
+      const wouldLoseWrite = message.execution?.committed === true && execution.committed !== true
+      const uncertain = recordedOutcome === 'partial' || recordedOutcome === 'unknown'
+        || ['unknown', 'blocked'].includes(message.workflowAction || '')
+      if (!consistentTurnReceipt(execution) || wouldLoseWrite || (execution.effect === 'none' && uncertain)) {
         return { ok: false, message: '本轮幂等记录不足以确认业务结果，请在原任务中核对。' }
       }
       messages.value[index] = {

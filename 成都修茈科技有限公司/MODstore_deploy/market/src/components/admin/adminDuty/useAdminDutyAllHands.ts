@@ -3,13 +3,14 @@
  *
  * 由 AdminDutyEmployeeGraph.vue 原文机械迁出。
  */
+import { showAppToast } from '../../../composables/useAppToast'
 import { ApiError } from '../../../infrastructure/http/client'
 import { watch } from 'vue'
 import { useAuthStore } from '../../../stores/auth'
 import { waitForReceipt } from '../../../application/workbenchReceipt'
-import { readMeeting, startMeeting } from '../../../application/allHandsSession'
+import { matchesMeetingQuestion, readMeeting, startMeeting } from '../../../application/allHandsSession'
 import { api } from '../../../api'
-import { publishButlerTask } from '../../../utils/agent/butlerTaskBus'
+import { deliveryError, publishButlerTask } from '../../../utils/agent/butlerTaskBus'
 import { isDeployedDutyRosterRow } from './adminDutyConstants'
 import type { AdminDutyState } from './useAdminDutyState'
 import type { AdminDutyPanels } from './useAdminDutyPanels'
@@ -31,6 +32,7 @@ export function useAdminDutyAllHands(s: AdminDutyState, panels: AdminDutyPanels,
   let generation = 0
   const explanations = new Map<string, AbortController>()
   const failedExplanations = new Set<string>()
+  let submittedQuestion = ''
   let failures = 0
   let until = 0
   const auth = useAuthStore()
@@ -40,6 +42,7 @@ export function useAdminDutyAllHands(s: AdminDutyState, panels: AdminDutyPanels,
     allHandsError.value = ''
     allHandsReport.value = null
     allHandsQuestion.value = ''
+    submittedQuestion = ''
     allHandsMeetingMinutes.value = null
     allHandsMeetingMinutesEmail.value = null
     allHandsPlainText.value = {}
@@ -95,7 +98,15 @@ function parseAllHandsReportFromArtifact(artifact: Record<string, unknown> | nul
   const raw = (artifact as Record<string, unknown>).all_hands_report
   if (!raw || typeof raw !== 'object') return null
   const report = raw as Partial<AllHandsReport>
-  if (!Array.isArray(report.employees)) return null
+  if (report.ok !== true || !report.summary || typeof report.summary !== 'object'
+    || Array.isArray(report.summary) || !Array.isArray(report.employees)) return null
+  for (const row of report.employees) {
+    if (typeof row?.employee_id !== 'string' || !row.employee_id.trim()
+      || !Array.isArray(row.warnings) || !Array.isArray(row.recent_failures)
+      || !Array.isArray(row.research_sources) || row.research_sources.some(item => !item)
+      || row.recent_failures.some(item => !item)
+      || (row.report_markdown != null && typeof row.report_markdown !== 'string')) return null
+  }
   return report as AllHandsReport
 }
 
@@ -197,12 +208,15 @@ async function pollAllHandsSession(sessionId: string) {
     const sess = (await readMeeting(sessionId, auth.user?.id, until - Date.now())) as AllHandsSessionSnapshot
     if (!current()) return
     failures = 0
-    applyAllHandsProgress(sess?.planning_record?.progress ?? null)
+    if (sess.status === 'running') applyAllHandsProgress(sess.planning_record?.progress)
     if (sess.status === 'done') {
       allHandsBusy.value = false
       const report = parseAllHandsReportFromArtifact(sess.artifact ?? null)
-      if (!report) {
-        allHandsError.value = '全员汇报完成，但未返回有效报告内容'
+      if (!report || !matchesMeetingQuestion(report, submittedQuestion)) {
+        const raw = sess.artifact?.all_hands_report as Partial<AllHandsReport> | undefined
+        allHandsError.value = raw?.ok === false && typeof raw.error === 'string' && raw.error.trim()
+          ? raw.error : '报告内容未确认，请核对原会议，勿重复发起。'
+        allHandsReport.value = null
         allHandsMeetingMinutes.value = null
         allHandsMeetingMinutesEmail.value = null
         return
@@ -218,9 +232,9 @@ async function pollAllHandsSession(sessionId: string) {
       applyAllHandsReport(report)
       const art = sess.artifact
       if (art && typeof art === 'object') {
-        const mmRaw = (art as Record<string, unknown>).meeting_minutes
-        allHandsMeetingMinutes.value =
-          mmRaw && typeof mmRaw === 'object' ? (mmRaw as MeetingMinutesBlock) : null
+        const minutes = art.meeting_minutes as MeetingMinutesBlock | undefined
+        allHandsMeetingMinutes.value = minutes && typeof minutes === 'object'
+          && (minutes.text == null || typeof minutes.text === 'string') ? minutes : null
         const emRaw = (art as Record<string, unknown>).meeting_minutes_email
         allHandsMeetingMinutesEmail.value =
           emRaw && typeof emRaw === 'object' ? (emRaw as MeetingMinutesEmailMeta) : null
@@ -289,19 +303,20 @@ async function runAllHands(opts: { withQuestion?: boolean; recheck?: boolean } =
     const realIds = employees.value.filter(isDeployedDutyRosterRow).map((e) => e.id)
     const cap = Math.max(1, realIds.length || 8)
     resetAllHandsProgress(cap)
-    const useQuestion = opts.withQuestion === true && allHandsQuestion.value.trim().length > 0
+    const question = opts.withQuestion ? allHandsQuestion.value.trim() : ''
     const payload: Record<string, unknown> = {
       employee_ids: realIds,
-      with_research: useQuestion ? false : allHandsWithResearch.value,
+      with_research: question ? false : allHandsWithResearch.value,
       max_employees: cap,
       concurrency: 2,
     }
-    if (useQuestion) {
-      payload.user_question = allHandsQuestion.value.trim()
+    if (question) {
+      payload.user_question = question
       payload.synthesize = true
     }
     const sid = await startMeeting(payload)
     if (epoch !== generation) return
+    submittedQuestion = question
     allHandsSessionId.value = sid
     void pollAllHandsSession(sid)
   } catch (e: unknown) {
@@ -424,7 +439,7 @@ function focusAllHandsEmployee(id: string) {
 
 function publishFollowUpToButler(row: AllHandsEmployeeRow) {
   // 把单个员工的汇报作为 brief 推到数字管家事件总线，让管家做后续动作
-  publishButlerTask({
+  const delivery = publishButlerTask({
     source: 'admin-duty-graph:all-hands',
     employeeId: row.employee_id,
     employeeName: row.name,
@@ -440,6 +455,8 @@ function publishFollowUpToButler(row: AllHandsEmployeeRow) {
     allowHighRisk: false,
     maxConcurrency: 2,
   })
+  const error = deliveryError(delivery.admission)
+  showAppToast(error || '数字管家已在当前页面接收跟进任务，请在对话中查看进度。', { variant: error ? 'error' : 'info' })
 }
 
 
