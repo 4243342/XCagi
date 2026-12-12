@@ -693,14 +693,7 @@ class SQLAlchemyTaskExecutionRepository:
                 # possible side effect. Re-read the authoritative receipt after
                 # fencing, as before. This snapshot only disqualifies candidates.
                 try:
-                    receipt = SessionBook.decode_body(payload, strict=True)
-                    # Recovery compares effect IDs as strings. Never coerce or
-                    # discard an unreadable entry to make a write replayable.
-                    pending = receipt.get("effects", [])
-                    if not isinstance(pending, list) or any(
-                        not isinstance(effect, str) or not effect.strip() for effect in pending
-                    ):
-                        raise TaskLifecycleError("原执行回执格式异常")
+                    SessionBook.decode_body(payload, strict=True)
                 except TaskLifecycleError:
                     defer_queue_candidate(
                         db, candidate, current=str(now or utc_now_iso()), reason="invalid_receipt"
@@ -909,18 +902,13 @@ class SQLAlchemyTaskExecutionRepository:
 
             # Connection checkout and writer contention count against the lease.
             current = str(now or utc_now_iso())
-            updated = (
-                owned.filter(AgentTaskExecutionRecord.lease_expires_at > current)
-                .update(
-                    {
-                        AgentTaskExecutionRecord.heartbeat_at: current,
-                        AgentTaskExecutionRecord.lease_expires_at: _deadline(
-                            current, lease_seconds
-                        ),
-                        AgentTaskExecutionRecord.updated_at: current,
-                    },
-                    synchronize_session=False,
-                )
+            updated = owned.filter(AgentTaskExecutionRecord.lease_expires_at > current).update(
+                {
+                    AgentTaskExecutionRecord.heartbeat_at: current,
+                    AgentTaskExecutionRecord.lease_expires_at: _deadline(current, lease_seconds),
+                    AgentTaskExecutionRecord.updated_at: current,
+                },
+                synchronize_session=False,
             )
             return updated == 1
 

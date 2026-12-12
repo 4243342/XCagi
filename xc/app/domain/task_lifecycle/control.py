@@ -161,6 +161,12 @@ class SessionBook:
             not isinstance(loaded, dict) or not isinstance(loaded.get("history", []), list)
         ):
             raise TaskLifecycleError("审批原始回执无效，需核对原始记录")
+        if strict:
+            effects = loaded.get("effects", [])
+            if not isinstance(effects, list) or any(
+                not isinstance(effect, str) or not effect.strip() for effect in effects
+            ):
+                raise TaskLifecycleError("原执行回执格式异常，需核对原始记录")
         return loaded if isinstance(loaded, dict) else empty_body()
 
     def put(self, module: str, tenant: str, task_id: str, body: dict[str, Any]) -> None:
