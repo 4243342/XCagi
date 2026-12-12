@@ -40,6 +40,7 @@ type StatusCheck = {
 }
 // A running snapshot cannot undo these explicit refusals.
 const refusalNotices = new Map([
+  ['reconciliation_required', '原任务的记录尚需核对，请查看任务详情，勿重复提交。'],
   ['request_limit', '原任务已达到请求上限，请查看原任务的进度和回执。'],
   ['artifact_version_unavailable', '此文件版本已不可用，请刷新原任务并核对文件版本。'],
   ['owner_changed', '任务归属或授权已变化，请核对当前账号和业务范围。'],

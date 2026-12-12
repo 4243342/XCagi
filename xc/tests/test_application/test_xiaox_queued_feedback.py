@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.application.agent_runtime import gateway
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -193,6 +195,7 @@ def test_chat_feedback_is_bound_to_its_queue_turn_and_cannot_resume_a_paused_tas
     assert len(goal_answers(state.repository.get(run_id))) == 1
     assert state.client.post(f"/api/agent/runs/{run_id}/pause").status_code == 200
     paused = state.repository.get(run_id).to_dict()
+    assert state.client.post(endpoint, json=body).json()["feedback_receipt"] == receipt
     command = state.repository.latest_task_control(run_id).to_dict()
     result = state.client.post(endpoint, json={**body, "request_id": "feedback-after-pause"})
     assert result.status_code == 409 and result.json()["success"] is False
@@ -255,3 +258,50 @@ def test_full_feedback_ledger_rejects_new_text_but_replays_the_original_receipt(
     assert state.repository.get(run_id).to_dict() == before
     assert state.queue.get(run_id).execution_count == 0
     assert state.repository.latest_task_control(run_id) is None
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["missing", "unrelated", "wrong-turn", "lost-request", "malformed", "digest", "ledger"],
+)
+def test_lost_feedback_receipt_never_acknowledges_or_repeats_inconsistent_input(
+    runtime_entry, damage
+):
+    state = runtime_entry
+    run_id = create(state, request_id="original-turn")
+    endpoint = f"/api/agent/runs/{run_id}/resume"
+    body = {
+        "request_id": "lost-feedback",
+        "message": "只显示合计",
+        "runtime_context": {"queued_feedback_for_turn": "original-turn"},
+    }
+    response = state.client.post(endpoint, json=body)
+    assert response.status_code == 202
+    event_id = response.json()["feedback_receipt"]["event_id"]
+    saved = state.repository.get(run_id)
+    requests = saved.metadata["runtime_requests"]
+    key = next(k for k, row in requests.items() if row.get("feedback_event_id") == event_id)
+    if damage == "missing":
+        requests[key]["feedback_event_id"] = "missing-event"
+    elif damage == "unrelated":
+        requests[key]["feedback_event_id"] = saved.events[0].event_id
+    elif damage == "wrong-turn":
+        requests[key]["turn_id"] = "unrelated"
+    elif damage == "ledger":
+        saved.metadata["runtime_requests"] = ["incomplete"]
+    elif damage == "digest":
+        requests[key]["digest"] = "0" * 64
+    elif damage == "malformed":
+        requests[key] = ["bad-record"]
+    else:
+        del requests[key]
+    assert state.repository.save_if_unchanged(saved, state.repository.get(run_id))
+    state.actor.factory.kw["bind"].dispose()
+    before = state.repository.get(run_id).to_dict()
+    result = state.client.post(endpoint, json=body)
+    assert result.status_code == 409, result.status_code
+    assert result.json()["error_code"] == "reconciliation_required"
+    assert "feedback_receipt" not in result.json()
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.repository.latest_task_control(run_id) is None
+    assert state.queue.get(run_id).execution_count == 0

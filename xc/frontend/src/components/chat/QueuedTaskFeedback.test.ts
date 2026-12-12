@@ -463,6 +463,7 @@ it('waits for an active run before unlocking a retry after a paused or unavailab
 })
 
 it.each([
+  ['reconciliation_required', '勿重复提交'],
   ['request_limit', '上限'],
   ['artifact_version_unavailable', '文件版本'],
   ['owner_changed', '账号'],

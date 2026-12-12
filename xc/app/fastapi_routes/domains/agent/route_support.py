@@ -656,9 +656,11 @@ def control_xiaox_run(
             # current ownership, expiry and bytes again before any model request.
             turn_input = {**(original_input or {}), "attachment_upload_ids": upload_ids}
         request_key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
-        requests = run.metadata.get("runtime_requests") or {}
+        requests = run.metadata.get("runtime_requests", {})
+        if not isinstance(requests, dict) or not isinstance(requests.get(request_key, {}), dict):
+            raise XiaoxBindingError("reconciliation_required", "原请求记录需要核对")
         duplicate = request_key in requests
-        existing = requests.get(request_key) or {}
+        existing = requests.get(request_key, {})
         if action == "resume" and (
             scoped_feedback
             or (

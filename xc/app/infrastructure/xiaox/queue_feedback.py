@@ -140,6 +140,54 @@ def _verified_feedback_file(
     raise invalid
 
 
+def _checked_feedback_receipt(
+    run: AgentRun, requests: dict[str, Any], key: str, request_id: str
+) -> dict[str, Any]:
+    """An orphaned answer cannot be treated as either a new request or an acknowledgement."""
+    invalid = XiaoxBindingError("reconciliation_required", "原补充记录与回执不一致")
+    receipt = requests.get(key, {})
+    if not isinstance(receipt, dict):
+        raise invalid
+    answers = [
+        event
+        for event in run.events
+        if event.event_type == "runtime.input_answered"
+        and isinstance(event.data, dict)
+        and event.data.get("request_key") == key
+    ]
+    if not answers and "feedback_event_id" not in receipt:
+        return receipt
+    if len(answers) != 1:
+        raise invalid
+    event = answers[0]
+    if (
+        event.run_id != run.run_id
+        or not isinstance(event.event_id, str)
+        or not event.event_id.strip()
+        or receipt.get("feedback_event_id") != event.event_id
+        or receipt.get("turn_id") != request_id
+        or receipt.get("state") != "returned"
+        or not isinstance(receipt.get("feedback_source_key"), str)
+        or not receipt["feedback_source_key"].strip()
+    ):
+        raise invalid
+    answer = event.data.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        raise invalid
+    identity: dict[str, Any] = {"queued_feedback": answer}
+    inputs = event.data.get("input_data")
+    if inputs is not None:
+        version = inputs.get("artifact_version") if isinstance(inputs, dict) else None
+        if not isinstance(version, dict):
+            raise invalid
+        identity["artifact_version"] = {
+            field: version.get(field) for field in ("run_id", "artifact_id", "sha256")
+        }
+    if receipt.get("digest") != canonical_digest(identity):
+        raise invalid
+    return receipt
+
+
 def accept_queue_feedback(
     store: XiaoxBindingStore,
     parent: AgentRun,
@@ -191,9 +239,11 @@ def accept_queue_feedback(
         db.get(UserSession, context["_actor_authorization"]["session_row_id"], with_for_update=True)
         store._validate_authority(current, metadata, db, credential_current=credential_current)
         store._validate_goal(current, metadata)
-        requests = current.metadata["runtime_requests"]
-        pending = current.metadata.get("_xiaox_queued_request") or {}
-        receipt = requests.get(key) or {}
+        requests = current.metadata.get("runtime_requests")
+        pending = current.metadata.get("_xiaox_queued_request", {})
+        if not isinstance(requests, dict) or not isinstance(pending, dict):
+            raise XiaoxBindingError("reconciliation_required", "原队列记录需要核对")
+        receipt = _checked_feedback_receipt(current, requests, key, request_id)
         source_key = receipt.get("feedback_source_key", pending.get("request_key"))
         if source_turn is not None and source_key != canonical_digest(
             {"turn_id": source_turn, "owner": current.user_id}
@@ -225,7 +275,9 @@ def accept_queue_feedback(
             pending.get("state") != "queued"
             or pending.get("worker_turn_id") == request_id
             or pending.get("request_key") != current.metadata.get("runtime_current_request_key")
-            or (requests.get(pending.get("request_key")) or {}).get("state") != "queued"
+            or not isinstance(pending.get("request_key"), str)
+            or not isinstance(requests.get(pending["request_key"]), dict)
+            or requests[pending["request_key"]].get("state") != "queued"
             or context.get("parent_run_id")
             or current.metadata.get("subtask_contract")
         ):
