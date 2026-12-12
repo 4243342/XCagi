@@ -292,11 +292,11 @@ const allHandsQuestion = computed({
 
                     <div class="dg-allhands-meta">
                       <span v-if="row.area" class="dg-allhands-meta-tag">{{ row.area }}</span>
-                      <span class="dg-allhands-meta-tag">handlers: {{ row.manifest_signals.handlers.join(', ') || '—' }}</span>
-                      <span v-if="row.manifest_signals.workflow_id > 0" class="dg-allhands-meta-tag">
+                      <span class="dg-allhands-meta-tag">handlers: {{ Array.isArray(row.manifest_signals?.handlers) ? row.manifest_signals.handlers.join(', ') || '—' : '—' }}</span>
+                      <span v-if="row.manifest_signals?.workflow_id > 0" class="dg-allhands-meta-tag">
                         workflow #{{ row.manifest_signals.workflow_id }}
                       </span>
-                      <span v-if="row.manifest_signals.depends_on.length" class="dg-allhands-meta-tag">
+                      <span v-if="Array.isArray(row.manifest_signals?.depends_on) && row.manifest_signals.depends_on.length" class="dg-allhands-meta-tag">
                         依赖: {{ row.manifest_signals.depends_on.join(', ') }}
                       </span>
                       <span v-if="(row.duration_ms ?? 0) > 0" class="dg-allhands-meta-tag">

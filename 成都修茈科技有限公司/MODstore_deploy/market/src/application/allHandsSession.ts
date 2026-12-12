@@ -29,3 +29,18 @@ export async function readMeeting(id: string, owner: number | undefined, remaini
   }
   return result
 }
+
+// The draft can change while the meeting runs. Match both independently
+// produced question fields against the submitted text, never the live input.
+export function matchesMeetingQuestion(report: {
+  summary?: { user_question?: string }
+  synthesized_answer?: { question: string; markdown: string; cited_employees: string[]; error?: string } | null
+}, question: string) {
+  const recorded = report.summary?.user_question
+  if (recorded !== undefined && recorded !== question) return false
+  const answer = report.synthesized_answer
+  if (answer == null) return (recorded ?? '') === question
+  return !!question && answer.question === question && typeof answer.markdown === 'string'
+    && Array.isArray(answer.cited_employees) && answer.cited_employees.every(id => typeof id === 'string')
+    && (!answer.error || !answer.markdown.trim())
+}
