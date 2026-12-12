@@ -108,11 +108,25 @@ class TestSanitizeWebSearchResults:
         assert len(result) == 0
 
     def test_fields_truncated(self, mixin):
-        hits = [{"title": "t" * 400, "url": "u" * 600, "snippet": "s" * 700}]
+        prefix = "https://example.org/?record="
+        url = prefix + "x" * (500 - len(prefix))
+        hits = [{"title": "t" * 400, "url": url, "snippet": "s" * 700}]
         result = mixin._sanitize_web_search_results(hits)
         assert len(result[0]["title"]) <= 300
-        assert len(result[0]["url"]) <= 500
+        assert result[0]["url"] == url
         assert len(result[0]["snippet"]) <= 600
+
+    @pytest.mark.parametrize("size", [501, 2048])
+    def test_overlong_url_is_skipped_not_rewritten(self, mixin, size):
+        prefix = "https://example.org/?record="
+        bad = prefix + "x" * (size - len(prefix))
+        good = "https://example.org/exact"
+        result = mixin._sanitize_web_search_results([{"url": bad}, {"url": good}])
+        assert [hit["url"] for hit in result] == [good]
+
+    @pytest.mark.parametrize("value", [123, ["https://example.org"], {"url": "https://example.org"}])
+    def test_non_text_url_is_not_evidence(self, mixin, value):
+        assert mixin._sanitize_web_search_results([{"url": value}]) == []
 
 
 # ---------------------------------------------------------------------------
