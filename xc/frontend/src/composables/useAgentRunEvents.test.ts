@@ -173,6 +173,28 @@ describe('useAgentRunEvents', () => {
     }])
   })
 
+  it('does not label a newer retry with the last execution or an older unread result', async () => {
+    const list = useChatTaskList()
+    list.upsertTask({
+      id: 'agent_task_order', type: 'agent_task', source: 'agent', title: '原任务', status: 'failed',
+      payload: {
+        serverBacked: true, taskId: 'order', activeRunId: 'first', attempt: 1,
+        attentionState: 'result_unread', resultReadVersion: 'old', execution: { state: 'failed' },
+        controlCommand: { action: 'cancel', status: 'requested' },
+      },
+    })
+    agentRunsApiMock.listEvents.mockResolvedValue({ data: [] })
+    agentRunsApiMock.getRun.mockResolvedValue({ data: {
+      run_id: 'second', status: 'queued', metadata: { task_context: { task_id: 'order', attempt: 2 } },
+    } })
+    await useAgentRunEventSync(list).syncAgentRunEvents('second')
+    const payload = list.taskList.value[0].payload
+    expect(payload?.activeRunId).toBe('second')
+    for (const field of ['attentionState', 'resultReadVersion', 'execution', 'controlCommand']) {
+      expect(payload?.[field]).toBeUndefined()
+    }
+  })
+
   it('discards mixed snapshot events and deduplicates overlapping detail and feed evidence', async () => {
     const upsertTask = vi.fn()
     const event = { run_id: 'current', event_id: 'started', event_type: 'tool.started' }

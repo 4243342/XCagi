@@ -48,6 +48,7 @@ export function useChatTaskList(options: UseChatTaskListOptions = {}) {
     if (typeof diagnosticRun === 'string' && diagnosticRun && taskList.value.some(task =>
       task.type === 'agent_task' && knownRuns(task).includes(diagnosticRun))) return
 
+    let replaceRunPayload = false
     const incoming = partial.type === 'agent_task' && partial.payload?.activeRunId
     if (typeof incoming === 'string' && incoming && partial.payload?.serverBacked) {
       const current = taskList.value.find(task => task.type === 'agent_task' && task.id === partial.id)
@@ -60,6 +61,9 @@ export function useChatTaskList(options: UseChatTaskListOptions = {}) {
         // strictly newer attempt may change an established run selection.
         if (selected && selected !== incoming && (ids.includes(incoming)
           || !Number.isSafeInteger(next) || !Number.isSafeInteger(previous) || next <= previous)) return
+        // Execution counters, pending commands and read receipts belong to
+        // one attempt. Keep their history IDs, never the old controls.
+        replaceRunPayload = selected !== incoming
         const runIds = [...new Set([...ids, incoming])]
         partial = { ...partial, payload: {
           ...partial.payload, runIds,
@@ -97,7 +101,7 @@ export function useChatTaskList(options: UseChatTaskListOptions = {}) {
       taskList.value[idx] = {
         ...current,
         ...partial,
-        payload: { ...(current.payload || {}), ...(partial.payload || {}) },
+        payload: replaceRunPayload ? partial.payload : { ...(current.payload || {}), ...(partial.payload || {}) },
         updatedAt: now,
       } as TaskItem
     }
