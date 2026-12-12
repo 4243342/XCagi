@@ -4,7 +4,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from uuid import uuid4
 
-from sqlalchemy import String, and_, cast, select
+from sqlalchemy import String, and_, cast, func, select
 
 from app.db.models.ai import AIConversationSession
 from app.db.models.user import User
@@ -15,6 +15,12 @@ from app.request_active_mod_ctx import get_request_active_mod_id
 worker_mod: ContextVar[tuple[str, str, str] | None] = ContextVar(
     "conversation_worker_mod", default=None
 )
+
+
+def storage_tenant(owner: int, tenant: str) -> str:
+    # Platform accounts have no enterprise. This private storage key must never
+    # become an execution tenant or allow business operations.
+    return tenant or f"account:{owner}"
 
 
 @dataclass(frozen=True)
@@ -59,14 +65,23 @@ def _verified_scope(owner: int | None) -> ConversationStorageScope | None:
     verified = getattr(request.state, "verified_conversation_scope", None) if request else None
     if mod and worker_mod.get() is not None:
         verified = worker_mod.get()
-    if verified is not None and (verified[1] or mod):
+    if verified is not None:
         actor, tenant, selected = verified
-        if actor != str(owner) or selected != mod or not tenant:
+        if actor != str(owner) or selected != mod or (mod and not tenant):
             raise PermissionError("Conversation owner or scope changed")
-        return ConversationStorageScope(owner, tenant, mod)
+        if tenant:
+            return ConversationStorageScope(owner, tenant, mod)
     if mod:
         raise PermissionError("An authorized conversation Mod is required")
     return None
+
+
+def _account_tenant(owner: int):
+    # COALESCE inside SELECT distinguishes an existing tenantless account
+    # from a missing user, for which the scalar subquery still returns NULL.
+    return select(func.coalesce(cast(User.tenant_id, String), storage_tenant(owner, ""))).where(
+        User.id == owner
+    )
 
 
 def session_page_scope(owner: int):
@@ -74,7 +89,7 @@ def session_page_scope(owner: int):
     scope = _verified_scope(owner)
     if scope:
         return scope.matches()
-    tenant = select(cast(User.tenant_id, String)).where(User.id == owner).scalar_subquery()
+    tenant = _account_tenant(owner).scalar_subquery()
     return and_(
         AIConversationSession.user_id == owner,
         AIConversationSession.scope_tenant_id == tenant,
@@ -87,7 +102,7 @@ def storage_scope(db, owner: int | None) -> ConversationStorageScope:
     scope = _verified_scope(owner)
     if scope:
         return scope
-    tenant = db.scalar(select(User.tenant_id).where(User.id == owner))
+    tenant = db.scalar(_account_tenant(owner))
     if tenant is None:
         raise PermissionError("A durable conversation tenant is required")
     return ConversationStorageScope(owner, str(tenant), "")

@@ -240,3 +240,24 @@ def test_restart_pointer_is_independent_per_authorized_mod(mod_histories, tmp_pa
                 active_conversation_for(actor.user_id, tenant_id=str(actor.tenant_id), mod_id=name)
                 == f"last-{name or 'host'}"
             )
+
+
+def test_tenantless_platform_accounts_have_independent_private_history(trusted_actor):
+    from app.db.models import AIConversationSession
+
+    actors = [trusted_actor(role="admin", tenant_id=None) for _ in range(2)]
+    for actor in actors:
+        store.save_message(
+            session_id="pinned:codex",
+            user_id=actor.user_id,
+            role="user",
+            content=str(actor.user_id),
+        )
+    for actor in actors:
+        page = store.get_conversation(session_id="pinned:codex", user_id=actor.user_id)
+        assert [m["content"] for m in page["messages"]] == [str(actor.user_id)]
+        with actor.factory() as db:
+            row = db.query(AIConversationSession).filter_by(user_id=actor.user_id).one()
+            assert row.scope_tenant_id == f"account:{actor.user_id}"
+    with pytest.raises(PermissionError):
+        store.prepare_revision(session_id="pinned:codex", user_id=999999)

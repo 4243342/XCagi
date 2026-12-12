@@ -54,6 +54,7 @@ def remember_active_conversation(
     temporary: Path | None = None
     try:
         from app.application.task_conversation_store import get_db
+        from app.domain.conversation.storage_scope import storage_tenant
 
         with _lock(f"{key}-active"), get_db() as db:
             begin_conversation_write(db)
@@ -64,7 +65,7 @@ def remember_active_conversation(
                 expected_revision=(context or {}).get("_conversation_revision"),
             )
             if (session.scope_tenant_id, session.scope_mod_id) != (
-                payload["tenant_id"],
+                storage_tenant(int(payload["owner"]), payload["tenant_id"]),
                 payload["mod_id"],
             ):
                 return

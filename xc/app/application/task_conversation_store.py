@@ -15,7 +15,7 @@ from app.domain.conversation.message_visibility import (
     ordered_public_sessions,
     public_messages,
 )
-from app.domain.conversation.storage_scope import session_page_scope
+from app.domain.conversation.storage_scope import session_page_scope, storage_tenant
 from app.domain.shared_services.conversation_service import (
     ConversationRevisionError as ConversationRevisionError,
 )
@@ -691,9 +691,9 @@ class TaskConversationStore:
             )
             if session is None:
                 return None
-            if (
-                expected_scope is not None
-                and (session.scope_tenant_id, session.scope_mod_id) != expected_scope
+            if expected_scope is not None and (session.scope_tenant_id, session.scope_mod_id) != (
+                storage_tenant(user_id, expected_scope[0]),
+                expected_scope[1],
             ):
                 return None
             messages = (

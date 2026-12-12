@@ -4,7 +4,7 @@
 
 | 字段 | 含义 |
 |---|---|
-| scope_tenant_id | 经核实的企业编号 |
+| scope_tenant_id | 经核实的企业编号。无企业的平台账号使用独立的 `account:<用户编号>` 存储键，不授予业务权限 |
 | scope_mod_id | 经授权的模块编号，空字符串指宿主 |
 | public_session_id | 该企业和模块下的对外会话编号 |
 

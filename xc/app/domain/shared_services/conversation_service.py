@@ -26,7 +26,7 @@ from app.domain.conversation.message_visibility import (
     ordered_public_sessions,
     public_messages,
 )
-from app.domain.conversation.storage_scope import session_page_scope, storage_scope
+from app.domain.conversation.storage_scope import session_page_scope, storage_scope, storage_tenant
 from app.domain.shared_services.mobile_push import notify_user
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -316,9 +316,9 @@ class ConversationService(NeuroEventPublisherMixin):
                 create=True,
                 employee_memory=_employee_memory,
             )
-            if (
-                expected_scope is not None
-                and (session.scope_tenant_id, session.scope_mod_id) != expected_scope
+            if expected_scope is not None and (session.scope_tenant_id, session.scope_mod_id) != (
+                storage_tenant(owner, expected_scope[0]),
+                expected_scope[1],
             ):
                 raise ConversationRevisionError("conversation scope changed before projection")
             for item in messages:

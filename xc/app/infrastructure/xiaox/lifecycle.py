@@ -710,12 +710,13 @@ def publication_error_in_session(
         conversation = context.get("conversation_id") or context.get("session_id")
         if conversation and not context.get("_mod_authorization"):
             from app.db.models.ai import AIConversationSession
+            from app.domain.conversation.storage_scope import storage_tenant
 
             row = (
                 db.query(AIConversationSession)
                 .filter_by(
                     public_session_id=conversation,
-                    scope_tenant_id=str(context.get("tenant_id") or ""),
+                    scope_tenant_id=storage_tenant(actor.id, str(context.get("tenant_id") or "")),
                     scope_mod_id="",
                     user_id=actor.id,
                 )
