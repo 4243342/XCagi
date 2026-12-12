@@ -1,5 +1,5 @@
 import type { AgentSkill, SkillResult } from '../../../types/agent'
-import { readMeeting, startMeeting } from '../../../application/allHandsSession'
+import { matchesMeetingQuestion, readMeeting, startMeeting } from '../../../application/allHandsSession'
 
 type SessionSnapshot = {
   status: string
@@ -71,7 +71,7 @@ function summarizeReply(question: string, report: AllHandsReport): string {
   return lines.join('\n')
 }
 
-async function pollSession(sessionId: string, owner?: number, signal?: AbortSignal): Promise<AllHandsReport> {
+async function pollSession(sessionId: string, question: string, owner?: number, signal?: AbortSignal): Promise<AllHandsReport> {
   const t0 = Date.now()
   while (Date.now() - t0 < MAX_POLL_MS) {
     if (signal?.aborted) throw new Error(`已停止等待原会议 ${sessionId}，请核对原会议，勿重复发起。`)
@@ -82,10 +82,14 @@ async function pollSession(sessionId: string, owner?: number, signal?: AbortSign
       const raw = (artifact as Record<string, unknown>).all_hands_report
       if (raw && typeof raw === 'object') {
         const report = raw as AllHandsReport
-        if (report.ok !== true) throw new Error(report.error || '未取得有效汇报')
-        return report
+        if (report.ok === false) throw new Error(report.error || '未取得有效汇报')
+        const rows = report.employees
+        const usableRows = Array.isArray(rows) && rows.length > 0
+          && rows.every(row => typeof row?.employee_id === 'string' && row.employee_id.trim())
+        if (report.ok === true && matchesMeetingQuestion(report, question)
+          && (report.synthesized_answer?.markdown.trim() || usableRows)) return report
       }
-      throw new Error('全员大会会话已完成，但未返回有效报告内容')
+      throw new Error(`报告内容未确认，请核对原会议 ${sessionId}，勿重复发起。`)
     }
     if (sess.status === 'error') {
       throw new Error(String(sess.error || '全员大会失败'))
@@ -126,7 +130,7 @@ export const askAllHandsSkill: AgentSkill = {
         max_employees: 20,
         concurrency: 2,
       }, context.signal)
-      const report = await pollSession(sid, context.userId, context.signal)
+      const report = await pollSession(sid, question, context.userId, context.signal)
       const reply = summarizeReply(question, report)
       return {
         success: true,
