@@ -421,6 +421,7 @@ def _sync_grant(grant_id: int, owner_id: int, tenant: int) -> None:
                     candidate,
                     digest,
                     stored_id,
+                    grant.device_id,
                 )
                 indexed += 1
             except (LocalFileAccessError,) + RECOVERABLE_ERRORS as exc:
@@ -507,8 +508,34 @@ def _upsert_document(
     candidate,
     digest: str,
     document_id: str,
+    device_id: str,
 ) -> None:
+    from app.db.models.user import User
+
     with tenant_scope(tenant), get_db() as db:
+        # Ingestion happens outside SQL. Serialize publication with revocation,
+        # retaining a late document ID for cleanup through the error path.
+        grant_query = db.query(LocalFileGrant).filter(
+            LocalFileGrant.id == grant_id,
+            LocalFileGrant.tenant_id == tenant,
+            LocalFileGrant.owner_user_id == owner_id,
+            LocalFileGrant.device_id == device_id,
+            LocalFileGrant.is_active.is_(True),
+        )
+        if db.get_bind().dialect.name == "sqlite":
+            # SQLite has no row locks. Acquire the writer before checking the grant.
+            grant_query.update(
+                {LocalFileGrant.updated_at: LocalFileGrant.updated_at}, synchronize_session=False
+            )
+        current = grant_query.with_for_update(read=True, skip_locked=True).first()
+        if current is None or not _on_current_device(current):
+            raise LocalFileAccessError("local_file_grant_changed", "目录授权已变更，未确认索引")
+        if device_id and db.scalar(
+            select(User.id).where(
+                User.id == owner_id, User.tenant_id == tenant, User.is_active.is_(True)
+            ).with_for_update(read=True, skip_locked=True)
+        ) is None:
+            raise LocalFileAccessError("local_file_owner_changed", "目录所属账号已变更，未确认索引")
         row = (
             db.query(LocalFileDocument)
             .filter(

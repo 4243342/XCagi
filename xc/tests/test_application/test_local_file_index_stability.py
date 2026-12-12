@@ -152,3 +152,77 @@ def test_local_file_mtime_migration_preserves_history_and_nanoseconds(monkeypatc
         assert conn.scalars(
             sa.text("SELECT mtime_ns FROM local_file_documents ORDER BY mtime_ns")
         ).all() == [0, 123456789, stamp]
+
+
+@pytest.mark.parametrize("change", ["revoke", "device", "disabled", "unavailable"])
+def test_late_ingest_after_grant_change_preserves_cleanup_without_indexing(
+    tmp_path, monkeypatch, change
+):
+    from app.db.models.local_file import LocalFileGrant
+    from app.db.models.user import User
+    from app.db.session import get_db
+
+    owner = {"revoke": 83109, "device": 83110, "disabled": 83111, "unavailable": 83112}[change]
+    with tenant_scope(1), get_db() as db:
+        db.add(
+            User(id=owner, username=f"source-{owner}", password="hash", tenant_id=1, is_active=True)
+        )
+    device = "original-device"
+    monkeypatch.setattr("app.utils.deployment.is_desktop_mode", lambda: True)
+    monkeypatch.setattr(
+        "app.utils.device_system.device_identity.get_stable_device_id", lambda: device
+    )
+    monkeypatch.setattr(indexer, "request_purge", lambda *_: True)
+    doc = _write(tmp_path / "source.txt", "before")
+    deleted = []
+
+    class Dataset:
+        def ingest_document(self, **kwargs):
+            nonlocal device
+            if change == "unavailable":
+                if holder.get_bind().dialect.name == "postgresql":
+                    holder.query(User).filter(User.id == owner).with_for_update().one()
+                else:
+                    device = "different-desktop"
+            elif change == "revoke":
+                service.revoke_grant(owner_id=owner, tenant=1, grant_id=grant_id)
+            elif change == "disabled":
+                with get_db() as db:
+                    db.get(User, owner).is_active = False
+            else:
+                with get_db() as db:
+                    db.get(LocalFileGrant, grant_id).device_id = "other-device"
+            return {"success": True, "document": {"document_id": "late-receipt"}}
+
+        def delete_document(self, dataset, document_id, **kwargs):
+            deleted.append((document_id, kwargs["expected_metadata"]))
+            return {"success": True}
+
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service", Dataset
+    )
+    with tenant_scope(1):
+        grant_id = service.create_grant(
+            owner_id=owner, tenant=1, mode="folder", root_path=str(tmp_path)
+        )["id"]
+        with get_db() as holder:
+            indexer._sync_grant(grant_id, owner, 1)
+        row = indexer._existing_document(grant_id, owner, 1, str(doc))
+        assert row.status == "error"
+        assert row.document_id == "late-receipt"
+        assert row.last_indexed_at is None
+        assert not row.sha256
+        if change == "disabled":
+            with get_db() as db:
+                db.get(User, owner).is_active = True
+            service.revoke_grant(owner_id=owner, tenant=1, grant_id=grant_id)
+        if change == "unavailable":
+            device = "original-device"
+            service.revoke_grant(owner_id=owner, tenant=1, grant_id=grant_id)
+        if change == "device":
+            with get_db() as db:
+                db.get(LocalFileGrant, grant_id).device_id = device
+            service.revoke_grant(owner_id=owner, tenant=1, grant_id=grant_id)
+        indexer._purge_grant(grant_id, owner, 1)
+        assert deleted == [("late-receipt", {"grant_id": grant_id, "local_file": True})]
+        assert indexer._existing_document(grant_id, owner, 1, str(doc)) is None
