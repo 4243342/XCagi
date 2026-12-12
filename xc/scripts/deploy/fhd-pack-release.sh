@@ -235,7 +235,26 @@ cp "$FHD_ROOT/scripts/ci/_approval_ledger_client.py" \
   "$STAGING/scripts/ci/"
 
 release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null
-BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+# A retry of the same official workflow must rebuild the same bytes for rsync
+# to find its run- and digest-bound partial. Use the triggering build's UTC
+# completion time, never a retry timestamp. Local packages retain the old clock.
+TAR_BUILD_ARGS=()
+if [[ -n "${FHD_RELEASE_BUILD_COMPLETED_AT:-}" ]]; then
+  BUILT_AT="$FHD_RELEASE_BUILD_COMPLETED_AT"
+  BUILD_EPOCH="$(python3 - "$BUILT_AT" <<'PY_EPOCH'
+import datetime, sys
+fmt = "%Y-%m-%dT%H:%M:%SZ"
+value = datetime.datetime.strptime(sys.argv[1], fmt).replace(tzinfo=datetime.timezone.utc)
+if value.strftime(fmt) != sys.argv[1]:
+    raise SystemExit("invalid original build timestamp")
+print(int(value.timestamp()))
+PY_EPOCH
+)"
+  # The official runner uses GNU tar. Keep the actual file permission bits.
+  TAR_BUILD_ARGS=(--format=gnu --sort=name --mtime="@$BUILD_EPOCH" --owner=0 --group=0 --numeric-owner)
+else
+  BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+fi
 COMMIT_AT="$(git -C "$FHD_ROOT" show -s --format=%cI "$GIT_SHA")"
 python3 - <<'PY' "$STAGING/.build-identity.json" "$VERSION" "$GIT_SHA" "$BUILT_AT" "$COMMIT_AT" "$CHANNEL" "$ADMIN_CONSOLE_SHA256"
 import json, sys
@@ -267,7 +286,7 @@ TAR_XATTR_ARGS=()
 if tar --no-xattrs -cf /dev/null --files-from /dev/null >/dev/null 2>&1; then
   TAR_XATTR_ARGS+=(--no-xattrs)
 fi
-COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" -C "$STAGING" -czf "$TARBALL" .
+COPYFILE_DISABLE=1 tar "${TAR_XATTR_ARGS[@]}" "${TAR_BUILD_ARGS[@]}" -C "$STAGING" -czf "$TARBALL" .
 python3 "$ARCHIVE_VERIFY" --archive "$TARBALL"
 SHA256="$(python3 - <<'PY' "$TARBALL"
 import hashlib, sys

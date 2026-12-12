@@ -245,7 +245,15 @@ exit 73'
   for attempt in 1 2 3; do
     if [[ "$transfer_mode" == "rsync" ]]; then
       if rsync --archive --partial "$rsync_resume_flag" --timeout=180 \
-          -e "$RSYNC_SHELL" "$src" "${REMOTE}:${part}"; then
+          --progress -e "$RSYNC_SHELL" "$src" "${REMOTE}:${part}" |
+          awk -v attempt="$attempt" '
+            BEGIN { RS = "[\r\n]"; threshold = 10 }
+            $2 ~ /^[0-9]+%$/ && $2 + 0 >= threshold && $2 + 0 <= 100 {
+              printf "[release-transfer] attempt=%d progress=%d%%\n", attempt, $2
+              threshold = (int(($2 + 0) / 10) + 1) * 10
+              fflush()
+            }
+          '; then
         :
       else
         echo "[warn] rsync attempt $attempt interrupted for $(basename "$src"); partial retained" >&2
