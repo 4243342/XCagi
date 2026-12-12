@@ -48,7 +48,20 @@ def _admit(queue, sessions, message, *, priority=100):
     return queue.enqueue(run, priority=priority)
 
 
-@pytest.mark.parametrize("fault", ["string", "array", "empty_array", "history", "json", "effects"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "string",
+        "array",
+        "empty_array",
+        "history",
+        "json",
+        "effects",
+        "duplicate",
+        "surrogate",
+        "overflow",
+    ],
+)
 def test_damaged_queue_window_does_not_starve_chat(storage, fault):
     queue, sessions = storage
     previous = [_admit(queue, sessions, str(i), priority=0) for i in range(8)]
@@ -62,6 +75,12 @@ def test_damaged_queue_window_does_not_starve_chat(storage, fault):
                 receipt.body_json = '{"history":{},"effects":["old-write"]}'
             elif fault == "effects":
                 receipt.body_json = '{"history":[],"effects":1}'
+            elif fault == "duplicate":
+                receipt.body_json = '{"history":[],"effects":["open-write"],"effects":[]}'
+            elif fault == "surrogate":
+                receipt.body_json = '{"history":[{"code":"\\ud800"}],"effects":[]}'
+            elif fault == "overflow":
+                receipt.body_json = '{"history":[{"at":1e309}],"effects":[]}'
             elif fault == "json":
                 receipt.body_json = '{"history":['
             else:
@@ -325,3 +344,41 @@ def test_unreadable_later_child_rolls_back_earlier_timing_write(admission_sessio
         assert db.get(AgentRunRecord, old.run_id).message == "original"
         assert db.get(AgentTaskExecutionRecord, old.run_id).available_at > claim.lease_expires_at
         assert db.get(AgentTaskExecutionRecord, good.run_id).execution_count == 1
+
+
+def test_expired_duplicate_effects_after_restart_never_replays_write(admission_sessions):
+    sessions = admission_sessions
+    AgentRunRecord.__table__.create(sessions.kw["bind"])
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    old = _admit(queue, sessions, "write", priority=0)
+    claim = queue.claim("original", lease_seconds=10)
+    good = _admit(queue, sessions, "你好")
+    key = ("agent", old.tenant_id, old.run_id)
+    damaged = '{"history":[],"effects":["pending-write"],"effects":[]}'
+    with sessions.begin() as db:
+        db.get(TaskLifecycleRecord, key).body_json = damaged
+
+    restored = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    claimed = restored.claim("next", now=claim.lease_expires_at, lease_seconds=60)
+    assert claimed.run_id == good.run_id and claimed.execution_count == 1
+    saved = restored.get(old.run_id)
+    assert saved.state == "running" and saved.lease_owner == "original"
+    assert saved.execution_count == 1 and saved.recovery_count == 0
+    assert saved.available_at > claim.lease_expires_at
+    with sessions.begin() as db:
+        receipt = db.get(TaskLifecycleRecord, key)
+        assert receipt.body_json == damaged
+        # Simulate restoration from an authoritative copy, not an automatic repair.
+        receipt.body_json = json.dumps(
+            {"history": [{"note": "核对 📋"}], "effects": ["pending-write"]}
+        )
+
+    reopened = SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    assert reopened.claim("later", now=saved.available_at, lease_seconds=60) is None
+    checked = reopened.get(old.run_id)
+    assert checked.state == "unknown" and checked.last_error_code == "needs_verification"
+    assert checked.execution_count == 1 and checked.recovery_count == 0
+    with sessions() as db:
+        body = json.loads(db.get(TaskLifecycleRecord, key).body_json)
+        assert body["effects"] == ["pending-write"]
+        assert body["history"][0]["note"] == "核对 📋"

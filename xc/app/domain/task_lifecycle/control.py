@@ -116,6 +116,13 @@ class MemoryBook:
         return current[1]
 
 
+def _unique_receipt_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate lifecycle receipt field")
+    return fields
+
+
 class SessionBook:
     """Lifecycle log stored in the same database as the task row."""
 
@@ -139,7 +146,13 @@ class SessionBook:
         if payload is None:
             return empty_body()
         try:
-            loaded = json.loads(payload)
+            if strict:
+                # An ambiguous effects list must never authorize a replay. Check
+                # that the entire receipt can also survive the next UTF-8 write.
+                loaded = json.loads(payload, object_pairs_hook=_unique_receipt_fields)
+                json.dumps(loaded, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            else:
+                loaded = json.loads(payload)
         except (ValueError, RecursionError) as exc:
             if strict:
                 raise TaskLifecycleError("审批原始回执无效，需核对原始记录") from exc

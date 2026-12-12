@@ -278,7 +278,21 @@ def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
     assert current.status == "waiting_user"
 
 
-@pytest.mark.parametrize("fault", ["queue", "run", "history", "json", "shape", "effects"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "queue",
+        "run",
+        "history",
+        "json",
+        "shape",
+        "effects",
+        "duplicate",
+        "surrogate",
+        "overflow",
+        "nested",
+    ],
+)
 def test_deadline_scan_preserves_unavailable_receipts_and_continues(
     isolated_business_engine, monkeypatch, trusted_actor, fault
 ):
@@ -301,6 +315,12 @@ def test_deadline_scan_preserves_unavailable_receipts_and_continues(
 
     key = ("agent", tenant_id_of_run(first), first.run_id)
     damaged = {"json": "{", "shape": "[]", "effects": '{"effects":{},"history":[]}'}
+    damaged.update(
+        duplicate='{"effects":["unsettled"],"effects":[],"history":[]}',
+        surrogate='{"effects":[],"history":[{"code":"\\ud800"}]}',
+        overflow='{"effects":[],"history":[{"at":1e309}]}',
+        nested='{"effects":[],"history":[{"code":"original","code":"changed"}]}',
+    )
     if fault in damaged:
         with factory.begin() as db:
             db.get(TaskLifecycleRecord, key).body_json = damaged[fault]
