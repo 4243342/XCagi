@@ -224,7 +224,7 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.expandedTaskIds.value).toEqual([])
   })
 
-  it.each(['selection', 'run', 'attempt', 'missing', 'uncertain'])(
+  it.each(['selection', 'conversation', 'run', 'attempt', 'missing', 'uncertain', 'revoked', 'completed'])(
     'does not approve against an obsolete %s while awaiting the grant', async change => {
       const state = setup()
       apiMock.listTasks.mockResolvedValue({ success: true, data: [serverTask('waiting_user'), anotherTask()] })
@@ -234,19 +234,47 @@ describe('useAgentTaskWorkspace', () => {
       apiMock.getRun.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
       const pending = state.workspace.controlTask(first.id, 'approve')
       if (change === 'selection') await state.workspace.selectTask(second)
+      else if (change === 'conversation') state.workspace.invalidateSelection()
       else {
-        const updated = serverTask(change === 'uncertain' ? 'unknown' : 'waiting_user')
+        const updated = serverTask(change === 'uncertain' ? 'unknown' : change === 'completed' ? 'completed' : 'waiting_user')
+        if (change === 'revoked') Object.assign(updated, { capabilities: { approve: false } })
         if (change === 'run') updated.active_run_id = updated.active_run.run_id = 'replacement'
         if (change === 'attempt') updated.attempt++
         apiMock.listTasks.mockResolvedValueOnce({ success: true, data: change === 'missing' ? [] : [updated] })
         await state.workspace.refreshTasks()
       }
+      await flushPromises()
+      const beforeRelease = state.workspace.taskControlStates.value[first.id].pending
       release({ success: true, data: serverRun('waiting_user'), approval: { grant: 'old' } })
       await pending
       expect(apiMock.continueRun).not.toHaveBeenCalled()
-      expect(state.workspace.taskControlStates.value[first.id].pending).toBeUndefined()
+      expect(beforeRelease).toBeUndefined()
+      expect(state.workspace.taskControlStates.value[first.id].needsVerification).toBeFalsy()
+      if (change === 'selection') {
+        expect(state.workspace.taskSyncState.value.stale).toBe(false)
+        await state.workspace.controlTask(second.id, 'pause')
+        expect(apiMock.pauseRun).toHaveBeenCalledOnce()
+      }
     },
   )
+
+  it('keeps a submitted approval pending through navigation until readback', async () => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    let release!: (value: unknown) => void
+    apiMock.continueRun.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const pending = state.workspace.controlTask(id, 'approve')
+    await flushPromises()
+    expect(apiMock.continueRun).toHaveBeenCalledOnce()
+    state.workspace.invalidateSelection()
+    await flushPromises()
+    expect(state.workspace.taskControlStates.value[id].pending).toBe('approve')
+    release({ success: true, data: serverRun() })
+    await pending
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(state.workspace.taskControlStates.value[id].message).toContain('已重新核对')
+  })
 
   it('does not verify a lost request using a contradictory task snapshot', async () => {
     const state = setup()
