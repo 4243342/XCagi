@@ -33,7 +33,7 @@ def runtime(tmp_path, monkeypatch):
         model.__table__.create(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
     with sessions.begin() as db:
-        db.add(User(id=7, username="receipt-owner", password="test"))
+        db.add(User(id=7, tenant_id=2, username="receipt-owner", password="test"))
 
     @contextmanager
     def isolated_db():
@@ -82,8 +82,19 @@ def runtime(tmp_path, monkeypatch):
         )
     ]
     repository.save(run)
-    yield SimpleNamespace(run=run, repo=repository, conversation=conversation, sessions=sessions)
-    engine.dispose()
+    from app.domain.conversation.storage_scope import worker_mod
+    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
+
+    active = set_request_active_mod_id("sales")
+    verified = worker_mod.set(("7", "2", "sales"))
+    try:
+        yield SimpleNamespace(
+            run=run, repo=repository, conversation=conversation, sessions=sessions
+        )
+    finally:
+        worker_mod.reset(verified)
+        reset_request_active_mod_id(active)
+        engine.dispose()
 
 
 def freeze(runtime, *, evidence_size=1):
@@ -300,7 +311,15 @@ def test_late_observation_cannot_repopulate_a_revised_conversation(runtime):
     report, _ = freeze(runtime)
     with runtime.sessions.begin() as db:
         db.add(
-            AIConversationSession(session_id="session-17", user_id=7, revision=1, message_count=0)
+            AIConversationSession(
+                session_id="session-17",
+                public_session_id="session-17",
+                scope_mod_id="sales",
+                scope_tenant_id="2",
+                user_id=7,
+                revision=1,
+                message_count=0,
+            )
         )
     previous = runtime.repo.get(runtime.run.run_id).to_dict()
     assert (

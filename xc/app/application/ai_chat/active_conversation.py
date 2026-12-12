@@ -57,12 +57,17 @@ def remember_active_conversation(
 
         with _lock(f"{key}-active"), get_db() as db:
             begin_conversation_write(db)
-            lock_conversation_session(
+            session = lock_conversation_session(
                 db,
                 session_id=payload["conversation_id"],
                 user_id=int(payload["owner"]),
                 expected_revision=(context or {}).get("_conversation_revision"),
             )
+            if (session.scope_tenant_id, session.scope_mod_id) != (
+                payload["tenant_id"],
+                payload["mod_id"],
+            ):
+                return
             cipher = _pointer_cipher(create=True)
             if path.is_file():
                 stored = path.read_text(encoding="utf-8").strip()
@@ -108,12 +113,15 @@ def active_conversation_for(owner: Any, *, tenant_id: str = "", mod_id: str = ""
         return ""
     if str(data.get("tenant_id") or "") != str(tenant_id or ""):
         return ""
+    if data.get("mod_id") != mod_id:
+        return ""
     conversation_id = str(data.get("conversation_id") or "").strip()
     if (
         not conversation_id
         or task_conversation_store.memory_snapshot(
             session_id=conversation_id,
             user_id=int(data["owner"]),
+            expected_scope=(tenant_id, mod_id),
         )
         is None
     ):
@@ -146,6 +154,8 @@ def _key(owner: Any, tenant_id: str, mod_id: str) -> str:
     durable = durable_user_id(owner)
     if durable is None:
         return ""
-    # The pointer is per owner and tenant. A mod header must not hide it.
+    # Keep existing host pointers while giving each authorized Mod its own file.
     scope = [str(durable), str(tenant_id or "")]
+    if mod_id:
+        scope.append(mod_id)
     return hashlib.sha256(json.dumps(scope, ensure_ascii=False).encode()).hexdigest()

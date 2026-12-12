@@ -713,7 +713,12 @@ def publication_error_in_session(
 
             row = (
                 db.query(AIConversationSession)
-                .filter_by(session_id=conversation)
+                .filter_by(
+                    public_session_id=conversation,
+                    scope_tenant_id=str(context.get("tenant_id") or ""),
+                    scope_mod_id="",
+                    user_id=actor.id,
+                )
                 .populate_existing()
                 .with_for_update(skip_locked=True)
                 .one_or_none()

@@ -139,7 +139,10 @@ def test_native_message_receipt_freezes_the_scope_of_the_new_row(
     }
     with owner.factory() as reopened:
         row = reopened.query(AIConversation).one()
-        assert (row.id, row.session_id, row.user_id, row.content) == (
+        assert row.session_id == row.session.session_id
+        assert row.session.scope_tenant_id == str(owner.tenant_id)
+        assert row.session.scope_mod_id == mod_id
+        assert (row.id, row.session.public_session_id, row.user_id, row.content) == (
             receipt["message_id"],
             session,
             str(owner.user_id),
@@ -152,7 +155,7 @@ def test_native_message_receipt_freezes_the_scope_of_the_new_row(
             "user_id": row.user_id,
             "tenant_id": str(owner.tenant_id),
             "mod_id": mod_id,
-            "session_id": row.session_id,
+            "session_id": row.session.public_session_id,
             "revision": 0,
             "role": row.role,
             "intent": row.intent,

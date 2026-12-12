@@ -1,0 +1,93 @@
+"""Map a public conversation to a single durable session, never to a legacy row."""
+
+from contextvars import ContextVar
+from dataclasses import dataclass
+from uuid import uuid4
+
+from sqlalchemy import String, and_, cast, select
+
+from app.db.models.ai import AIConversationSession
+from app.db.models.user import User
+from app.http.request_context import get_current_http_request
+from app.request_active_mod_ctx import get_request_active_mod_id
+
+# Only set after an authorized worker binding has been checked against the host session.
+worker_mod: ContextVar[tuple[str, str, str] | None] = ContextVar(
+    "conversation_worker_mod", default=None
+)
+
+
+@dataclass(frozen=True)
+class ConversationStorageScope:
+    owner: int
+    tenant: str
+    mod: str
+
+    def matches(self):
+        return and_(
+            AIConversationSession.user_id == self.owner,
+            AIConversationSession.scope_tenant_id == self.tenant,
+            AIConversationSession.scope_mod_id == self.mod,
+            AIConversationSession.public_session_id.is_not(None),
+        )
+
+    def key(self, public_id: str):
+        # The original owner is immutable within this tenant and Mod.
+        return and_(
+            AIConversationSession.scope_tenant_id == self.tenant,
+            AIConversationSession.scope_mod_id == self.mod,
+            AIConversationSession.public_session_id == public_id,
+        )
+
+    def session(self, public_id: str):
+        return and_(self.matches(), AIConversationSession.public_session_id == public_id)
+
+    def new_session(self, public_id: str) -> dict:
+        return {
+            "session_id": "conversation:" + uuid4().hex,
+            "public_session_id": public_id,
+            "scope_tenant_id": self.tenant,
+            "scope_mod_id": self.mod,
+        }
+
+
+def _verified_scope(owner: int | None) -> ConversationStorageScope | None:
+    if type(owner) is not int or owner <= 0:
+        raise PermissionError("A durable conversation owner is required")
+    mod = get_request_active_mod_id()
+    request = get_current_http_request()
+    verified = getattr(request.state, "verified_conversation_scope", None) if request else None
+    if mod and worker_mod.get() is not None:
+        verified = worker_mod.get()
+    if verified is not None and (verified[1] or mod):
+        actor, tenant, selected = verified
+        if actor != str(owner) or selected != mod or not tenant:
+            raise PermissionError("Conversation owner or scope changed")
+        return ConversationStorageScope(owner, tenant, mod)
+    if mod:
+        raise PermissionError("An authorized conversation Mod is required")
+    return None
+
+
+def session_page_scope(owner: int):
+    # Keep paging to one query even when no request context is present.
+    scope = _verified_scope(owner)
+    if scope:
+        return scope.matches()
+    tenant = select(cast(User.tenant_id, String)).where(User.id == owner).scalar_subquery()
+    return and_(
+        AIConversationSession.user_id == owner,
+        AIConversationSession.scope_tenant_id == tenant,
+        AIConversationSession.scope_mod_id == "",
+        AIConversationSession.public_session_id.is_not(None),
+    )
+
+
+def storage_scope(db, owner: int | None) -> ConversationStorageScope:
+    scope = _verified_scope(owner)
+    if scope:
+        return scope
+    tenant = db.scalar(select(User.tenant_id).where(User.id == owner))
+    if tenant is None:
+        raise PermissionError("A durable conversation tenant is required")
+    return ConversationStorageScope(owner, str(tenant), "")

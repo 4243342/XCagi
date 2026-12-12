@@ -15,6 +15,7 @@ from app.domain.conversation.message_visibility import (
     ordered_public_sessions,
     public_messages,
 )
+from app.domain.conversation.storage_scope import session_page_scope
 from app.domain.shared_services.conversation_service import (
     ConversationRevisionError as ConversationRevisionError,
 )
@@ -57,7 +58,7 @@ def _session_row(
 ) -> dict[str, Any]:
     title, summary, count, updated = public_session_metadata(db, session, has_private=has_private)
     return {
-        "session_id": session.session_id,
+        "session_id": session.public_session_id,
         "revision": int(session.revision or 0),
         "title": title,
         "summary": summary or "",
@@ -67,10 +68,10 @@ def _session_row(
     }
 
 
-def _message_row(message: AIConversation) -> dict[str, Any]:
+def _message_row(message: AIConversation, session_id: str) -> dict[str, Any]:
     return {
         "id": message.id,
-        "session_id": message.session_id,
+        "session_id": session_id,
         "role": message.role,
         "content": message.content,
         "intent": message.intent or "",
@@ -355,7 +356,7 @@ class TaskConversationStore:
                 indexed_match = (
                     db.query(AIConversation)
                     .filter(
-                        AIConversation.session_id == session_id,
+                        AIConversation.session_id == session.session_id,
                         AIConversation.user_id == str(user_id),
                         AIConversation.client_message_id == client_message_id,
                     )
@@ -369,7 +370,7 @@ class TaskConversationStore:
                 legacy_candidates = (
                     db.query(AIConversation)
                     .filter(
-                        AIConversation.session_id == session_id,
+                        AIConversation.session_id == session.session_id,
                         AIConversation.user_id == str(user_id),
                         AIConversation.client_message_id.is_(None),
                         AIConversation.conversation_metadata.contains(marker, autoescape=True),
@@ -398,7 +399,7 @@ class TaskConversationStore:
                 metadata = json.dumps(payload, ensure_ascii=False)
 
             message = AIConversation(
-                session_id=session_id,
+                session_id=session.session_id,
                 user_id=str(user_id),
                 role=role,
                 content=content,
@@ -439,8 +440,8 @@ class TaskConversationStore:
             session = (
                 db.query(AIConversationSession)
                 .filter(
-                    AIConversationSession.session_id == session_id,
-                    AIConversationSession.user_id == user_id,
+                    session_page_scope(user_id),
+                    AIConversationSession.public_session_id == session_id,
                     AIConversationSession.deleted_at.is_(None),
                     ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
                 )
@@ -455,7 +456,7 @@ class TaskConversationStore:
                     "next_after_id": None,
                 }
             query = db.query(AIConversation).filter(
-                AIConversation.session_id == session_id,
+                AIConversation.session_id == session.session_id,
                 AIConversation.user_id == str(user_id),
                 public_messages(db),
             )
@@ -495,7 +496,7 @@ class TaskConversationStore:
                 rows.reverse()
             return {
                 "session": _session_row(db, session),
-                "messages": [_message_row(row) for row in rows],
+                "messages": [_message_row(row, session_id) for row in rows],
                 "has_more": more,
                 "next_before_id": int(rows[0].id) if more and rows and not ascending else None,
                 "next_after_id": int(rows[-1].id) if more and rows and ascending else None,
@@ -642,7 +643,7 @@ class TaskConversationStore:
     ) -> list[dict[str, Any]]:
         with get_db() as db:
             query = ordered_public_sessions(db, include_private_presence=True).filter(
-                AIConversationSession.user_id == user_id
+                session_page_scope(user_id)
             )
             if newest_created:
                 query = query.order_by(None).order_by(
@@ -674,14 +675,15 @@ class TaskConversationStore:
         session_id: str,
         user_id: int,
         include_messages: bool = False,
+        expected_scope: tuple[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """The SQL lifecycle and surviving transcript are the projection authority."""
         with get_db() as db:
             session = (
                 db.query(AIConversationSession)
                 .filter(
-                    AIConversationSession.session_id == session_id,
-                    AIConversationSession.user_id == user_id,
+                    session_page_scope(user_id),
+                    AIConversationSession.public_session_id == session_id,
                     AIConversationSession.deleted_at.is_(None),
                     ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
                 )
@@ -689,11 +691,16 @@ class TaskConversationStore:
             )
             if session is None:
                 return None
+            if (
+                expected_scope is not None
+                and (session.scope_tenant_id, session.scope_mod_id) != expected_scope
+            ):
+                return None
             messages = (
                 (
                     db.query(AIConversation)
                     .filter(
-                        AIConversation.session_id == session_id,
+                        AIConversation.session_id == session.session_id,
                         AIConversation.user_id == str(user_id),
                         public_messages(db),
                     )
@@ -706,15 +713,17 @@ class TaskConversationStore:
             )
             return {
                 "revision": int(session.revision),
-                "messages": [_message_row(message) for message in reversed(messages)],
+                "messages": [_message_row(message, session_id) for message in reversed(messages)],
             }
 
     def has_legacy_employee_memory(self, *, session_id: str, user_id: int) -> bool:
         with get_db() as db:
             return (
                 db.query(AIConversation.id)
+                .join(AIConversationSession)
                 .filter(
-                    AIConversation.session_id == session_id,
+                    session_page_scope(user_id),
+                    AIConversationSession.public_session_id == session_id,
                     AIConversation.user_id == str(user_id),
                     employee_memory_rows(db),
                 )
@@ -732,13 +741,13 @@ class TaskConversationStore:
     ) -> tuple[int, list[dict[str, Any]]]:
         with get_db() as db:
             session = lock_conversation_session(db, session_id=session_id, user_id=user_id)
-            suffix = _message_suffix(db, session_id, user_id, message_id)
+            suffix = _message_suffix(db, session.session_id, user_id, message_id)
             rows = suffix.order_by(AIConversation.id).limit(1001).all()
             if not rows or rows[0].id != message_id or rows[0].role != "user":
                 raise PermissionError("只能撤回当前会话中自己发送的消息")
             if len(rows) > 1000:
                 raise ConversationRevisionError("撤回范围过大，请从更近的消息开始")
-            return int(session.revision or 0), [_message_row(row) for row in rows]
+            return int(session.revision or 0), [_message_row(row, session_id) for row in rows]
 
     def delete_messages_from(
         self,
@@ -758,7 +767,7 @@ class TaskConversationStore:
                 user_id=user_id,
                 expected_revision=expected_revision,
             )
-            suffix = _message_suffix(db, session_id, user_id, message_id)
+            suffix = _message_suffix(db, session.session_id, user_id, message_id)
             target = suffix.filter(AIConversation.id == message_id).first()
             if target is None or target.role != "user":
                 raise PermissionError("only user messages can be withdrawn")
@@ -774,7 +783,7 @@ class TaskConversationStore:
             deleted = suffix.delete(synchronize_session=False)
             session.revision += 1
             remaining = db.query(AIConversation).filter(
-                AIConversation.session_id == session_id,
+                AIConversation.session_id == session.session_id,
                 AIConversation.user_id == str(user_id),
                 public_messages(db),
             )
@@ -792,7 +801,7 @@ class TaskConversationStore:
             sessions = (
                 db.query(AIConversationSession)
                 .filter(
-                    AIConversationSession.user_id == user_id,
+                    session_page_scope(user_id),
                     AIConversationSession.deleted_at.is_(None),
                     ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
                 )

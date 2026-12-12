@@ -161,7 +161,7 @@ def test_dispatcher_recovers_chat_delivery_after_restart_without_reexecuting(
         with state.actor.factory.begin() as db:
             session = (
                 db.query(AIConversationSession)
-                .filter_by(session_id=context["conversation_id"])
+                .filter_by(public_session_id=context["conversation_id"])
                 .one()
             )
             if control == "deleted":
@@ -439,7 +439,7 @@ def test_history_control_refresh_requires_original_turn_scope(runtime_entry, mon
     elif changed == "revision":
         with state.actor.factory.begin() as db:
             db.query(AIConversationSession).filter_by(
-                session_id=context["conversation_id"]
+                public_session_id=context["conversation_id"]
             ).one().revision += 1
     elif changed == "turn":
         controlled.metadata["runtime_requests"][key]["turn_id"] = "other-turn"
@@ -590,7 +590,9 @@ def test_delivery_prioritizes_recent_receipts_and_advances_bounded_history(
         run = state.drain(queued["run_id"])
         deliveries.append((context, queued, ack, run))
     with state.actor.factory.begin() as db:
-        db.query(AIConversationSession).filter_by(session_id="old-invalid").one().revision += 1
+        db.query(AIConversationSession).filter_by(
+            public_session_id="old-invalid"
+        ).one().revision += 1
     monkeypatch.setattr(ConversationService, "settle_queued_reply", original_settle)
     restored = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
     cursor = {}
@@ -681,9 +683,9 @@ def test_delivery_and_business_write_use_same_host_then_mod_lock_order(
         ):
             host_locked.set()
             assert delivery_waiting_for_host.wait(timeout=3)
-            db.query(AIConversationSession).filter_by(session_id=context["conversation_id"]).update(
-                {"title": "并发业务更新"}
-            )
+            db.query(AIConversationSession).filter_by(
+                public_session_id=context["conversation_id"]
+            ).update({"title": "并发业务更新"})
             db.commit()
 
     monkeypatch.setattr(conversation_service, "begin_conversation_write", begin)

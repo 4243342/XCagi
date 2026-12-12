@@ -1,16 +1,12 @@
-"""History APIs and recovery use the same authorized Mod lifecycle database."""
-
-import json
+"""History APIs and recovery use the same authorized Mod scope in the shared database."""
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 
 from app.application.agent_orchestrator.run_lifecycle import continuation_conversation_error
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.task_conversation_store import task_conversation_store as store
-from app.db.db_base import Base
 from app.db.models.user import Session as UserSession
 from app.fastapi_app.middleware_extra import register_extra_middleware
 from app.fastapi_routes.domains.conversation.conversation_routes import router
@@ -20,38 +16,15 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture(params=["native", "compat"])
-def mod_histories(trusted_actor, tmp_path, monkeypatch, request):
-    from app import db as db_module
-    from app.db.models.user import User
+def mod_histories(trusted_actor, monkeypatch, request):
     from app.fastapi_routes.domains.conversation.history_routes import router as compat_router
 
     owner = trusted_actor(role="admin")
     actors = {"": owner}
-    engines = []
-    urls = {}
+    # Keep all actors in the same enterprise store. The retired physical
+    # Mod database mapping correctly blocks startup until reconciled.
     for name in ("private-a", "private-b"):
         actors[name] = trusted_actor(user_id=owner.user_id, role="admin", mod_id=name)
-        engine = create_engine(f"sqlite:///{tmp_path / (name + '.sqlite')}")
-        engines.append(engine)
-        urls[name] = str(engine.url)
-        Base.metadata.create_all(engine)
-        with engine.begin() as db:
-            db.execute(
-                User.__table__.insert(),
-                {
-                    "id": owner.user_id,
-                    "username": "owner",
-                    "password": "unused",
-                    "tenant_id": 7,
-                    "role": "admin",
-                    "is_active": True,
-                },
-            )
-    monkeypatch.setenv("XCAGI_MOD_DATABASE_URLS", json.dumps(urls))
-    monkeypatch.setattr(db_module, "_get_test_db_manager", lambda: None)
-    # trusted_actor deliberately replaces routing for ordinary unit tests;
-    # restore the production router to exercise separate physical databases.
-    monkeypatch.setattr("app.db.session.SessionLocal", db_module.SessionLocal)
     monkeypatch.setattr(
         "app.domain.shared_services.conversation_service.notify_user", lambda *a, **kw: None
     )
@@ -68,12 +41,8 @@ def mod_histories(trusted_actor, tmp_path, monkeypatch, request):
         app.include_router(router)
         app.include_router(compat_router, prefix="/api")
     register_extra_middleware(app)
-    try:
-        with TestClient(app) as client:
-            yield actors, client
-    finally:
-        for engine in engines:
-            engine.dispose()
+    with TestClient(app) as client:
+        yield actors, client
 
 
 def _recovery(actor, session="shared"):
@@ -202,3 +171,72 @@ def test_compat_durable_mod_selector_cannot_replace_authenticated_database(mod_h
         ][0]["content"]
         == "private-b"
     )
+
+
+def test_owner_tenant_change_preserves_each_transcript_and_tombstone(trusted_actor):
+    from app.db.models import AIConversationSession, User
+
+    actor = trusted_actor(tenant_id=7)
+    args = {"user_id": actor.user_id, "session_id": "shared"}
+    store.save_message(**args, role="user", content="first")
+    with actor.factory.begin() as db:
+        db.get(User, actor.user_id).tenant_id = 8
+    assert store.get_conversation(**args)["messages"] == []
+    store.save_message(**args, role="user", content="second")
+    assert store.clear_sessions(user_id=actor.user_id) == 1
+    with actor.factory.begin() as db:
+        db.get(User, actor.user_id).tenant_id = 7
+        sessions = db.query(AIConversationSession).filter_by(public_session_id="shared").all()
+        assert {(s.scope_tenant_id, s.deleted_at is not None) for s in sessions} == {
+            ("7", False),
+            ("8", True),
+        }
+    assert [row["content"] for row in store.get_conversation(**args)["messages"]] == ["first"]
+
+
+def test_unclassified_history_is_preserved_outside_host_scope(trusted_actor):
+    from app.db.models import AIConversation, AIConversationSession
+
+    actor = trusted_actor(tenant_id=7)
+    args = {"user_id": actor.user_id, "session_id": "old"}
+    with actor.factory.begin() as db:
+        db.add(AIConversationSession(**args, revision=4))
+        db.flush()
+        db.add(
+            AIConversation(
+                session_id="old", user_id=str(actor.user_id), role="user", content="keep"
+            )
+        )
+    assert store.get_conversation(**args)["messages"] == []
+    assert store.list_sessions(user_id=actor.user_id, limit=10) == []
+    assert store.clear_sessions(user_id=actor.user_id) == 0
+    assert not store.delete_session(**args)
+    with pytest.raises(PermissionError, match="reconcile"):
+        store.save_message(**args, role="user", content="unrelated")
+    with actor.factory() as db:
+        assert db.query(AIConversationSession).one().revision == 4
+        assert db.query(AIConversation).one().content == "keep"
+
+
+def test_restart_pointer_is_independent_per_authorized_mod(mod_histories, tmp_path, monkeypatch):
+    from app.application.ai_chat.active_conversation import (
+        active_conversation_for,
+        remember_active_conversation,
+    )
+
+    monkeypatch.setenv("XCAGI_DIALOGUE_MEMORY_DIR", str(tmp_path / "pointers"))
+    actors, _ = mod_histories
+    for name, actor in actors.items():
+        with agent_mod_execution_scope(actor.principal.mod_authorization):
+            sid = f"last-{name or 'host'}"
+            store.prepare_revision(session_id=sid, user_id=actor.user_id)
+            remember_active_conversation(
+                {"tenant_id": actor.tenant_id, "local_user_id": actor.user_id, "mod_id": name},
+                conversation_id=sid,
+            )
+    for name, actor in actors.items():
+        with agent_mod_execution_scope(actor.principal.mod_authorization):
+            assert (
+                active_conversation_for(actor.user_id, tenant_id=str(actor.tenant_id), mod_id=name)
+                == f"last-{name or 'host'}"
+            )

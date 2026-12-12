@@ -168,18 +168,38 @@ class TestConversationServiceUncoveredBranches:
         with conversation_storage.begin() as db:
             db.add_all(
                 [
-                    AIConversationSession(session_id="first", user_id=1),
-                    AIConversationSession(session_id="second", user_id=7),
+                    AIConversationSession(
+                        session_id="first",
+                        public_session_id="first",
+                        scope_mod_id="",
+                        scope_tenant_id="7",
+                        user_id=1,
+                    ),
+                    AIConversationSession(
+                        session_id="second",
+                        public_session_id="second",
+                        scope_mod_id="",
+                        scope_tenant_id="7",
+                        user_id=7,
+                    ),
                     AIConversationSession(session_id="unowned", user_id=None),
                     AIConversationSession(
-                        session_id="deleted", user_id=1, deleted_at=datetime.now(), revision=1
+                        session_id="deleted",
+                        public_session_id="deleted",
+                        scope_mod_id="",
+                        scope_tenant_id="7",
+                        user_id=1,
+                        deleted_at=datetime.now(),
+                        revision=1,
                     ),
                 ]
             )
 
         result = svc.get_sessions(user_id="", limit=10)
 
-        assert {row[1] for row in result} == {"first", "second", "unowned"}
+        assert result == []
+        assert [row[1] for row in svc.get_sessions(user_id="1")] == ["first"]
+        assert [row[1] for row in svc.get_sessions(user_id="7")] == ["second"]
 
     def test_get_sessions_query_error_rollback_not_called(self):
         from app.domain.shared_services.conversation_service import ConversationService
@@ -207,7 +227,7 @@ class TestConversationServiceUncoveredBranches:
             "app.domain.shared_services.conversation_service.get_db",
             return_value=_mock_db_ctx(mock_db),
         ):
-            result = svc.update_session_title("s1", "")
+            result = svc.update_session_title("s1", "", user_id="1")
 
         assert result is True
         assert session.title == ""
@@ -222,7 +242,7 @@ class TestConversationServiceUncoveredBranches:
 
         with conversation_storage() as db:
             session = db.query(AIConversationSession).one()
-            assert session.session_id == session_id and session.user_id == 7
+            assert session.public_session_id == session_id and session.user_id == 7
             assert session.deleted_at is not None and session.revision == 1
             assert session.title is None and session.summary is None
             assert session.message_count == 0

@@ -97,6 +97,21 @@ class AIConversation(Base):
 
 class AIConversationSession(Base):
     __tablename__ = "ai_conversation_sessions"
+    __table_args__ = (
+        Index(
+            "uq_conversation_scope_session",
+            "scope_tenant_id",
+            "scope_mod_id",
+            "public_session_id",
+            unique=True,
+        ),
+    )
+
+    # NULL means unclassified. Only a verified host conversation uses an empty Mod ID.
+    # The physical session_id remains the stable foreign key for messages and tombstones.
+    scope_tenant_id: Mapped[Optional[str]] = mapped_column(String)
+    scope_mod_id: Mapped[Optional[str]] = mapped_column(String)
+    public_session_id: Mapped[Optional[str]] = mapped_column(String)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     session_id: Mapped[str] = mapped_column(String, unique=True, nullable=False)
