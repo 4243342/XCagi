@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.application.ai_feature_isolation import allows_memory_source, current_ai_feature_channel
 from app.application.user_memory.protocols import (
     MemoryAccess,
     MemoryListing,
@@ -72,7 +73,11 @@ class MemoryQueries:
             self.ports.list_memories(user_id, status="active", memory_type=memory_type)
         )
         # Owner-scoped planner formatting lacks live ERP actor/Mod authorization.
-        active = [record for record in active if not is_erp_bound_memory(record)]
+        channel = current_ai_feature_channel()
+        active = [
+            record for record in active
+            if not is_erp_bound_memory(record) and allows_memory_source(record, user_id, channel)
+        ]
         if not active:
             return "【MemoryV2】无已确认记忆。"
         type_order = {"preference": 0, "entity": 1, "episodic": 2}

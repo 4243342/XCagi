@@ -4,7 +4,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.application import ai_feature_isolation, user_memory_vector_app_service as service
+from app.application import ai_feature_isolation
+from app.application import user_memory_vector_app_service as service
 from app.application.user_memory import retrieve
 from app.infrastructure.memory import semantic_projection
 
@@ -85,6 +86,17 @@ def test_governed_recall_filters_before_limit(monkeypatch, space, prefix, top_k)
 def test_partial_recall_fills_only_authorized_exact_identifier(
     tmp_path, monkeypatch, database, space
 ):
+    _check_recall_window(tmp_path, monkeypatch, database, space, "exact")
+
+
+@pytest.mark.parametrize("space", ["semantic", "legacy_hash"])
+@pytest.mark.parametrize("database", ["sqlite", "postgres"])
+@pytest.mark.parametrize("scenario", ["empty", "untagged_index", "filtered_index"])
+def test_chat_evidence_respects_authority_channel(tmp_path, monkeypatch, database, space, scenario):
+    _check_recall_window(tmp_path, monkeypatch, database, space, scenario)
+
+
+def _check_recall_window(tmp_path, monkeypatch, database, space, scenario):
     import os
     from uuid import uuid4
 
@@ -126,6 +138,12 @@ def test_partial_recall_fills_only_authorized_exact_identifier(
         fact("extra", "INV-7392"),
         fact("outside-budget", "INV-7392"),
     ]
+    if scenario != "exact":
+        rows = [
+            fact("dock", "general workflow dock-only", ai_feature_channel="business_docking"),
+            fact("chat", "general workflow chat-only", metadata={"ai_feature_channel": "smart_chat"}),
+            fact("legacy", "general workflow legacy"),
+        ]
     memory = UserMemory(user_id=owner, memory_v2_records=rows)
     authority.UserMemoryStore().save_memory(owner, memory)
     other = [1.0] + [0.0] * 255
@@ -156,6 +174,32 @@ def test_partial_recall_fills_only_authorized_exact_identifier(
         }
 
     try:
+        if scenario != "exact":
+            if scenario != "empty":
+                tag = {"ai_feature_channel": "business_docking"} if scenario == "filtered_index" else {}
+                store.upsert_chunks(owner, [chunk("dock", rows[0]["value"], other, **tag)])
+            rag = service.UserMemoryRagApplicationService(
+                vector_store=store, embedder=None if space == "semantic" else embedder
+            )
+            with ai_feature_isolation.ai_feature_channel("smart_chat"):
+                result = rag.query(owner, "general workflow", top_k=3, min_score=0)
+                ids = {h["metadata"]["source_memory_id"] for h in result["hits"]}
+                assert ids == {"chat", "legacy"}
+                from app.application.ai_chat import chat_evidence, conversation_history
+
+                monkeypatch.setenv("XCAGI_MEMORY_RAG_MIN_SCORE", "0")
+                monkeypatch.setattr(service, "get_user_memory_rag_app_service", lambda: rag)
+                monkeypatch.setattr(conversation_history, "authorized_memory_context", lambda *_: (owner, None))
+                monkeypatch.setattr(chat_evidence, "_prepare_history", lambda *_: {})
+                evidence = chat_evidence.prepare_chat_evidence(
+                    Mock(), {"local_user_id": 7, "session_id": "fixture"}, "general workflow"
+                )["chat_memory_evidence"]
+                assert "chat-only" in evidence and "dock-only" not in evidence
+            with ai_feature_isolation.ai_feature_channel("business_docking"):
+                hits = rag.query(owner, "general workflow", top_k=3, min_score=0)["hits"]
+                ids = {h["metadata"]["source_memory_id"] for h in hits}
+                assert "dock" in ids and "chat" not in ids
+            return
         store.upsert_chunks(owner, [chunk("other", "general workflow", other),
                                    chunk("exact", "Use INV-7392.", orthogonal),
                                    chunk("projection-channel", "INV-7392", orthogonal,
@@ -214,3 +258,29 @@ def test_exact_candidates_recheck_revision_and_deduplicate(monkeypatch):
     )
     assert [hit["metadata"]["source_memory_id"] for hit in result] == ["direct", "new"]
     assert authority.list_memories.call_count == 2
+
+
+def test_rebuilt_projection_uses_record_channel_instead_of_indexing_context(monkeypatch):
+    from app.application.user_memory import projections
+    from app.infrastructure.memory import mem0_backend
+
+    vector, replica = Mock(), Mock()
+    monkeypatch.setattr(service, "get_user_memory_vector_ingest_app_service", lambda: vector)
+    monkeypatch.setattr(mem0_backend, "get_long_term_memory", lambda: replica)
+    record = {
+        "memory_id": "doc", "revision": 1, "status": "active", "eligible_for_planner": True,
+        "source_policy": "trusted", "value": {"statement": "synthetic", "channel": "business_docking"},
+    }
+    owner = "personal-memory:v1:fixture"
+    with ai_feature_isolation.ai_feature_channel("smart_chat"):
+        projections._write_current_projection(owner, "doc", record)
+        record.update(revision=2, value={"statement": "corrected", "channel": "smart_chat"})
+        projections._write_current_projection(owner, "doc", record)
+        record.update(revision=3, value="legacy")
+        projections._write_current_projection(owner, "doc", record)
+    for backend in (vector, replica):
+        metadata = [call.kwargs["metadata"] for call in backend.upsert_governed.call_args_list]
+        assert [row.get("ai_feature_channel") for row in metadata] == [
+            "business_docking", "smart_chat", None,
+        ]
+        assert [row["source_revision"] for row in metadata] == [1, 2, 3]
