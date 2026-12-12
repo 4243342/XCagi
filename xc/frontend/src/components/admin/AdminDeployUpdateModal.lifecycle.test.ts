@@ -7,8 +7,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import AdminDeployUpdateModal from './AdminDeployUpdateModal.vue'
-import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
-import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { invalidateEnterpriseSessionCache } from '../../utils/authSessionCache'
+import { productReadAccountEpoch } from '../../utils/productReadAccountScope'
 
 type Job = {
   id: string

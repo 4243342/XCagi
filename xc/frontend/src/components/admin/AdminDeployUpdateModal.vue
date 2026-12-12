@@ -112,8 +112,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Modal from '@/components/Modal.vue'
 import { usePendingDeployJob } from './usePendingDeployJob'
 import { xcmaxAdminApi, type DeployCheckData, type DeployJobData } from '@/api/xcmaxAdmin'
-import { getAuthSessionEpoch } from '@/utils/authSessionCache'
-import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { getAuthSessionEpoch } from '../../utils/authSessionCache'
+import { productReadAccountEpoch } from '../../utils/productReadAccountScope'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; done: [] }>()

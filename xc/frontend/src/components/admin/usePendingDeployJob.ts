@@ -1,6 +1,6 @@
 import { computed, getCurrentInstance, shallowRef, type App, type ShallowRef } from 'vue'
-import { getAuthSessionEpoch } from '@/utils/authSessionCache'
-import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { getAuthSessionEpoch } from '../../utils/authSessionCache'
+import { productReadAccountEpoch } from '../../utils/productReadAccountScope'
 
 // Only the job reference survives a route remount. Results come from the original job API.
 type Pending = { id: string; session: number; account: number }
