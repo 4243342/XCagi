@@ -217,6 +217,10 @@ class InvalidDeliveryId(ValueError):
     pass
 
 
+class InvalidDeliveryPayload(ValueError):
+    pass
+
+
 class DeliveryConflict(ValueError):
     """A peer reused a delivery ID for different content."""
 
@@ -239,7 +243,13 @@ def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
     if canonical != delivery_id:
         raise InvalidDeliveryId("invalid sync delivery_id")
     origin = str(item.get("origin_node") or "remote").strip() or "remote"
-    serialized = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    try:
+        if not isinstance(item.get("payload", {}), dict):
+            raise ValueError("sync object required")
+        serialized = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        decode_sync_object(serialized)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise InvalidDeliveryPayload("invalid sync change payload") from exc
     return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
