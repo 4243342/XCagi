@@ -11,24 +11,35 @@
       <p v-if="plan.pricing_status === 'verified_quote' && plan.pricing_summary">原工单已确认报价 · {{ plan.pricing_summary }}</p>
       <p v-else>报价待确认</p>
       <template v-if="plan.manifest">
-        <EnterpriseSolutionManifest :manifest="plan.manifest" :receipt="states[plan.work_order_no]?.receipt || plan.configuration_receipt" />
+        <EnterpriseSolutionManifest :manifest="plan.manifest" :receipt="pending.has(planKey(plan)) ? undefined : states[plan.work_order_no]?.receipt || plan.configuration_receipt" />
         <button type="button" :disabled="states[plan.work_order_no]?.busy || pending.has(planKey(plan))" @click="configure(plan, true)">应用已确认的配置</button>
-        <button type="button" :disabled="states[plan.work_order_no]?.busy" @click="configure(plan, false)">复核本机配置</button>
+        <button type="button" :disabled="states[plan.work_order_no]?.busy || applying.has(planKey(plan))" @click="configure(plan, false)">复核本机配置</button>
         <p v-if="states[plan.work_order_no]?.message" role="status">{{ states[plan.work_order_no].message }}</p>
       </template>
       <button type="button" :disabled="composerBusy" @click="usePlan(plan, false)">梳理实施步骤</button>
-      <button type="button" :disabled="composerBusy" @click="usePlan(plan, true)">准备交给小C执行</button>
+      <button type="button" :disabled="composerBusy || pending.has(planKey(plan))" @click="usePlan(plan, true)">准备交给小C执行</button>
     </article>
   </details>
 </template>
 
-<script setup lang="ts">
+<script lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
-import EnterpriseSolutionManifest, { type SolutionManifest, type SolutionReceipt } from './EnterpriseSolutionManifest.vue'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch } from '@/utils/apiBase'
 import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+
+// The assistant can be destroyed and reopened without ending the login session.
+const pending = ref(new Map<string, symbol>())
+const applying = ref(new Set<string>())
+watch([getAuthSessionEpoch, productReadAccountEpoch], () => {
+  pending.value.clear()
+  applying.value.clear()
+}, { flush: 'sync' })
+</script>
+
+<script setup lang="ts">
+import EnterpriseSolutionManifest, { type SolutionManifest, type SolutionReceipt } from './EnterpriseSolutionManifest.vue'
 
 type Plan = { work_order_no: string; summary: string; delivery_scope: string; pricing_status: string; acceptance_criteria?: string; pricing_summary?: string; manifest?: SolutionManifest; configuration_receipt?: SolutionReceipt; approval_digest?: string }
 const props = defineProps<{ composerBusy: boolean }>()
@@ -39,7 +50,6 @@ const message = ref('')
 const failed = ref(false)
 let generation = 0
 const waits = new Set<AbortController>()
-const pending = ref(new Set<string>())
 const planKey = (plan: Plan) => JSON.stringify([plan.work_order_no, plan.approval_digest])
 class PlanChanged extends Error {}
 
@@ -127,7 +137,12 @@ async function configure(plan: Plan, apply: boolean) {
   const id = plan.work_order_no
   const key = planKey(plan)
   if (!plans.value.includes(plan) || !plan.manifest || states.value[id]?.busy || (apply && pending.value.has(key))) return
-  if (apply) pending.value.add(key)
+  if (applying.value.has(key)) return
+  const attempt = apply ? Symbol() : pending.value.get(key)
+  if (apply && attempt) {
+    pending.value.set(key, attempt)
+    applying.value.add(key)
+  }
   const receipt = states.value[id]?.receipt
   const request = generation
   const current = captureAuthSession()
@@ -137,8 +152,10 @@ async function configure(plan: Plan, apply: boolean) {
       `/api/workspace/enterprise-solutions/${encodeURIComponent(id)}/${apply ? 'apply' : 'verification'}`, plan, apply,
     )
     if (request !== generation || !current()) return
+    if (attempt !== pending.value.get(key)) throw new Error()
     if (result.work_order_no !== id) throw new Error()
     if (!completeReceipt(plan, result) || (apply && typeof result.reported !== 'boolean')) throw new Error()
+    applying.value.delete(key)
     pending.value.delete(key)
     const message = apply
       ? (result.reported ? '本机配置结果已回传原工单。' : '已取得本机结果，原工单回执尚未确认。可重新应用以回传。')
@@ -153,11 +170,13 @@ async function configure(plan: Plan, apply: boolean) {
       return
     }
     states.value[id] = { busy: false, receipt, message: '本次操作结果尚未确认，请复核本机配置后重试。' }
+  } finally {
+    if (apply && attempt === pending.value.get(key)) applying.value.delete(key)
   }
 }
 
 function usePlan(plan: Plan, execute: boolean) {
-  if (props.composerBusy || !plans.value.includes(plan)) return
+  if (props.composerBusy || !plans.value.includes(plan) || (execute && pending.value.has(planKey(plan)))) return
   const terms = plan.pricing_status === 'verified_quote' && plan.pricing_summary
     ? `原工单已确认报价 · ${plan.pricing_summary}。付款以原工单为准。` : '报价待确认。'
   const acceptance = plan.acceptance_criteria ? `\n验收条件 · ${plan.acceptance_criteria}` : ''
@@ -169,7 +188,6 @@ function usePlan(plan: Plan, execute: boolean) {
   emit('use', `${goal} ${plan.work_order_no}。\n\n${plan.summary}\n交付范围 · ${plan.delivery_scope}${workflow}${acceptance}\n${terms}\n缺少资料或授权时请先询问。需要验收时请提供可独立核验的结果。`)
 }
 watch([getAuthSessionEpoch, productReadAccountEpoch], () => {
-  pending.value.clear()
   clear()
   failed.value = true
   message.value = '账号已切换，请重新读取当前企业的方案。'
