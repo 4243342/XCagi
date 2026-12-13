@@ -91,3 +91,65 @@ def test_original_receipt_outside_visible_page(tmp_path, monkeypatch, state, ind
     assert all("reconciliation_required" not in row for row in page)
     if state == "old":
         assert not any(m["task_id"] == "original" for m in page)
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_group_rechecks_inconsistent_child_before_accepting(tmp_path, monkeypatch, indexed):
+    service = make_service(tmp_path)
+    group = service.create_group(user_id=1, name="任务回读")
+    identity = {"user_id": 1, "group_id": group["id"]}
+    _shared_setup_acceptance_0(service, "order", group, "已接单", "汇总", "汇总", "original")
+    employee = CodexSuperEmployeeService(storage_root=tmp_path)
+    employee._append_messages(
+        [
+            {
+                "role": "system",
+                "user_id": 1,
+                "task_id": "original",
+                "kind": "dispatcher",
+                "status": "running",
+                "body": "正在汇总",
+            }
+        ]
+    )
+    observations = []
+
+    def observe(task):
+        observations.append(task)
+        first = len(observations) == 1
+        return {
+            "id": task,
+            "status": " COMPLETED ",
+            "subTasks": [
+                {
+                    "id": "entry",
+                    "task_id": "other" if first else task,
+                    "status": " Completed ",
+                    "logs": [{"content": "不相关结果" if first else "三条记录已汇总"}],
+                }
+            ],
+        }
+
+    def source(_):
+        reader = CodexSuperEmployeeService(storage_root=tmp_path)
+        monkeypatch.setattr(reader, "_fetch_para_task", observe)
+        if not indexed:
+
+            def unavailable(*args):
+                raise HistoryIndexUnavailable
+
+            monkeypatch.setattr(reader._messages.history_index, "read", unavailable)
+        return reader
+
+    monkeypatch.setattr(AiGroupChatService, "_mobile_relay_service", staticmethod(SimpleNamespace))
+    monkeypatch.setattr(AiGroupChatService, "_super_employee_service", staticmethod(source))
+    initial = service.get_messages(**identity)
+    assert not any(m["kind"] in {"relay_work_report", "work_acceptance"} for m in initial)
+    for _ in range(2):
+        page = make_service(tmp_path).get_messages(**identity)
+        [receipt] = [m for m in page if m["kind"] == "work_acceptance"]
+        assert receipt["status"] == "completed"
+        [report] = [m for m in page if m["kind"] == "relay_work_report"]
+        assert "三条记录已汇总" in report["body"]
+    assert observations == ["original", "original"]
+    assert all("不相关结果" not in m["body"] for m in employee._read_all_message_rows())

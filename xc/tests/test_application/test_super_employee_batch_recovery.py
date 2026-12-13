@@ -30,7 +30,23 @@ def _completed(task):
 
 
 @pytest.mark.parametrize("indexed", [True, False])
-@pytest.mark.parametrize("fault", ["timeout", "foreign", "missing", "conflict", "malformed"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "timeout",
+        "foreign",
+        "missing",
+        "conflict",
+        "malformed",
+        "no_state",
+        "blank_state",
+        "invalid_state",
+        "invalid_children",
+        "foreign_child",
+        "malformed_child",
+        "invalid_child_state",
+    ],
+)
 def test_fault_isolated_and_only_original_observation_retried(
     tmp_path, monkeypatch, indexed, fault
 ):
@@ -50,6 +66,20 @@ def test_fault_isolated_and_only_original_observation_retried(
                 return dict(reply, task_id="wrong")
             if fault == "missing":
                 reply.pop("id")
+            if fault == "no_state":
+                reply.pop("status")
+            if fault == "blank_state":
+                reply["status"] = "  "
+            if fault == "invalid_state":
+                reply["status"] = ["completed"]
+            if fault == "invalid_children":
+                reply["subtasks"] = {"status": "completed"}
+            if fault == "foreign_child":
+                reply["subtasks"][0]["task_id"] = "second"
+            if fault == "malformed_child":
+                reply["subTasks"] = [None]
+            if fault == "invalid_child_state":
+                reply["subtasks"][0]["status"] = ["failed"]
             if fault == "malformed":
                 return ["invalid"]
         return reply
@@ -101,7 +131,7 @@ def test_invalid_progress_does_not_block_valid_sibling(tmp_path, monkeypatch, pr
     assert any("result second" in m["body"] for m in page)
 
 
-@pytest.mark.parametrize("fault", ["timeout", "conflict", "wrong", "missing"])
+@pytest.mark.parametrize("fault", ["timeout", "conflict", "wrong", "missing", "child", "state"])
 def test_readback_keeps_original_receipt_until_a_matching_observation(tmp_path, monkeypatch, fault):
     from pathlib import Path
 
@@ -124,6 +154,12 @@ def test_readback_keeps_original_receipt_until_a_matching_observation(tmp_path, 
             return _completed("other")
         if fault == "missing":
             return {"status": "completed"}
+        if fault == "child":
+            reply = _completed(task)
+            reply["subtasks"][0]["task_id"] = "other"
+            return reply
+        if fault == "state":
+            return dict(_completed(task), status=None)
         return dict(_completed(task), task_id="other")
 
     monkeypatch.setattr(reader, "_fetch_para_task", fetch)
@@ -136,7 +172,7 @@ def test_readback_keeps_original_receipt_until_a_matching_observation(tmp_path, 
 
 
 @pytest.mark.parametrize("indexed", [True, False])
-@pytest.mark.parametrize("state", ["cancelled", "canceled"])
+@pytest.mark.parametrize("state", ["cancelled", "canceled", " CANCELED ", "CANCELLED"])
 def test_cancelled_without_child_receipts_stops_polling(tmp_path, monkeypatch, indexed, state):
     service = CodexSuperEmployeeService(storage_root=tmp_path)
     service._append_messages([_dispatch("stopped"), _dispatch("second")])

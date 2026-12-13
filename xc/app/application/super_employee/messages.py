@@ -53,9 +53,33 @@ class MessageSynchronizer:
             type(value) not in (str, int) or str(value) != task_id for value in identifiers
         ):
             return None
-        if task.get("status") == "canceled":
-            return {**task, "status": "cancelled"}
-        return task
+        state = task.get("status")
+        if not isinstance(state, str) or not state.strip():
+            return None
+        state = state.strip().lower()
+        observed = {**task, "status": "cancelled" if state == "canceled" else state}
+        # Validate the entire observation before writing any progress or child result.
+        for field in ("subTasks", "subtasks"):
+            children = task.get(field)
+            if children is None:
+                continue
+            if not isinstance(children, list):
+                return None
+            normalized = []
+            for child in children:
+                if not isinstance(child, dict):
+                    return None
+                parent = child.get("task_id", task_id)
+                if type(parent) not in (str, int) or str(parent) != task_id:
+                    return None
+                if "status" in child:
+                    status = child["status"]
+                    if not isinstance(status, str) or not status.strip():
+                        return None
+                    child = {**child, "status": status.strip().lower()}
+                normalized.append(child)
+            observed[field] = normalized
+        return observed
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str
