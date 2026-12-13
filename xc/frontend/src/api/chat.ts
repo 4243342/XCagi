@@ -1,3 +1,4 @@
+import { clientShellRequestHeaders, withClientShellHeaders } from '@/utils/clientShell'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { api, buildFullApiUrl } from './core'
 import { readCurrentMarketAccessToken } from './marketAccount'
@@ -119,13 +120,13 @@ export const chatApi = {
     const { headers: hdr, ...rest } = init
     const url = buildFullApiUrl(resolveChatStreamPath())
     const body = JSON.stringify(payload)
-    const headers = withChatCsrfHeader({
+    const headers = withClientShellHeaders(withChatCsrfHeader({
       'Content-Type': 'application/json',
       'X-Request-ID': createTraceId(),
       ...readMarketBearerHeader(),
       ...getActiveExtensionModHeaders(url),
-      ...(hdr as Record<string, string>),
-    })
+      ...(hdr instanceof Headers || Array.isArray(hdr) ? Object.fromEntries(new Headers(hdr).entries()) : hdr),
+    }))
     return fetch(url, {
       method: 'POST',
       credentials: 'include',
@@ -141,7 +142,7 @@ export const chatApi = {
     return fetch(`${buildFullApiUrl('/api/ai/chat/stream/resume')}?${query}`, {
       method: 'GET',
       credentials: 'include',
-      headers: { 'X-Request-ID': createTraceId(), ...readMarketBearerHeader(), ...getActiveExtensionModHeaders() },
+      headers: { 'X-Request-ID': createTraceId(), ...readMarketBearerHeader(), ...getActiveExtensionModHeaders(), ...clientShellRequestHeaders() },
       cache: 'no-store',
       signal,
     })
