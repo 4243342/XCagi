@@ -249,3 +249,87 @@ def test_explicit_tool_task_keeps_controlled_graph_lane(runtime_entry, monkeypat
     assert run.metadata.get("runtime_type") != "xiaox"
     assert (run.steps[0].tool_id, run.steps[0].action) == ("products", "query")
     assert state.calls == state.servers == []
+
+
+def test_host_change_blocks_original_queue_with_actionable_chat_and_progress(runtime_entry, monkeypatch):
+    from app.application.agent_orchestrator.task_progress import task_progress_snapshot
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.infrastructure.xiaox import policy
+
+    state = runtime_entry
+    response = state.client.post("/api/agent/runs", json={"message": "解释库存含义"})
+    assert response.status_code == 202
+    run_id = response.json()["data"]["run_id"]
+    changed = {**policy.qualification_host_identity(), "git_sha": "a" * 40}
+    monkeypatch.setattr(policy, "qualification_host_identity", lambda: changed)
+    state.drain(run_id)
+    blocked = state.repository.get(run_id)
+    result = blocked.final_output["xiaox_result"]
+    assert result["error_code"] == "runtime_policy_blocked"
+    assert result["execution_state"] == blocked.status == "blocked"
+    assert result.get("failure_stage") == "runtime_setup"
+    progress = task_progress_snapshot(blocked)
+    assert progress["detail"] == runtime_chat_payload(result)["response"]
+    assert "模型设置" in progress["detail"] and "运行验收" in progress["detail"]
+    assert "Exact route" not in str(result)
+    tasks = state.client.get("/api/agent/tasks").json()["data"]
+    current = next(task for task in tasks if task["active_run_id"] == run_id)
+    assert current["progress"]["detail"] == progress["detail"]
+    assert state.calls == state.servers == []
+    assert state.queue.get(run_id).execution_count == 1
+
+
+def test_setup_retry_keeps_original_run_and_control_receipt_when_double_clicked(runtime_entry):
+    state = runtime_entry
+    settings = state.settings
+    state.settings = replace(settings, qualification_file=None)
+    created = state.client.post("/api/agent/runs", json={"message": "解释库存含义"})
+    run_id = created.json()["data"]["run_id"]
+    blocked = state.drain(run_id)
+    assert blocked.status == "blocked" and not state.calls
+    state.settings = settings
+    endpoint = f"/api/agent/runs/{run_id}/retry"
+    retried = state.client.post(endpoint)
+    assert retried.status_code == 202, retried.text
+    queued = state.repository.get(run_id)
+    assert queued.status == state.queue.get(run_id).state == "queued"
+    command = state.repository.latest_task_control(run_id)
+    assert command.status == "applied"
+    duplicate = state.client.post(endpoint)
+    assert duplicate.status_code == 409, duplicate.text
+    assert state.repository.latest_task_control(run_id).command_id == command.command_id
+    assert state.repository.get(run_id).to_dict() == queued.to_dict()
+    assert state.drain(run_id).status == "completed"
+    assert len(state.calls) == 1 and state.calls[0]["run_id"] == run_id
+    assert len(state.repository.list_recent()) == 1
+
+
+@pytest.mark.parametrize("action", ["resume", "retry"])
+def test_control_against_pending_queue_never_invents_a_resume(runtime_entry, action):
+    state = runtime_entry
+    created = state.client.post("/api/agent/runs", json={"message": "解释库存含义"})
+    run_id = created.json()["data"]["run_id"]
+    before = state.repository.get(run_id).to_dict()
+    queue = state.queue.get(run_id).to_dict()
+    refused = state.client.post(f"/api/agent/runs/{run_id}/{action}", json={})
+    assert refused.status_code == 409
+    assert refused.json()["runtime_result"]["error_code"] == "binding_conflict"
+    assert state.repository.latest_task_control(run_id) is None
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.queue.get(run_id).to_dict() == queue
+    assert not state.calls
+
+
+def test_late_resume_cannot_supersede_a_pending_pause_on_the_original_queue(runtime_entry):
+    from app.application.agent_orchestrator.task_execution_models import ExecutionControlConflict
+
+    state = runtime_entry
+    created = state.client.post("/api/agent/runs", json={"message": "解释库存含义"})
+    run_id = created.json()["data"]["run_id"]
+    run = state.repository.get(run_id)
+    pause = state.repository.request_task_control(run_id, "pause", requested_by=run.user_id)
+    with pytest.raises(ExecutionControlConflict):
+        state.repository.request_task_control(run_id, "resume", requested_by=run.user_id)
+    assert state.repository.latest_task_control(run_id).to_dict() == pause.to_dict()
+    assert state.repository.get(run_id).to_dict() == run.to_dict()
+    assert state.queue.get(run_id).execution_count == 0
