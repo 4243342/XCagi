@@ -159,6 +159,7 @@ const needsReview = computed(() => review.value !== 'none');
 const reviewReady = computed(() => review.value === 'check');
 const loading = ref(false);
 const sessionReady = ref(false);
+const recoveringHost = ref(false);
 let selection = 0;
 const showMembers = ref(false);
 const dispatchMode = ref(false);
@@ -184,6 +185,7 @@ function retireDirectory() {
 let pending: AbortController | undefined;
 function retireSelection() {
   selection++;
+  recoveringHost.value = false;
   olderFailed.value = false;
   membership?.abort();
   membership = undefined;
@@ -226,6 +228,7 @@ function accessDenied(error: unknown) {
 function pauseGroup() {
   if (!activeGroup.value) return;
   deniedGroups.add(activeGroup.value.id);
+  recoveringHost.value = false;
   sessionReady.value = false;
   transport.retire();
   if (sending.value) {
@@ -237,8 +240,15 @@ function pauseGroup() {
   chatError.value = '群聊已暂停，请核对登录状态和访问权限后重新连接';
 }
 const receiptError = useAiGroupResultRefresh(() => activeGroup.value?.id || '',
-  () => sessionReady.value && !loading.value
-    && (sessionAvailable.value || transport.interrupted.value), mergeMessages, pauseGroup);
+  () => !loading.value && (recoveringHost.value || (sessionReady.value
+    && (sessionAvailable.value || transport.interrupted.value))), rows => {
+    mergeMessages(rows);
+    if (recoveringHost.value) {
+      sessionReady.value = true;
+      recoveringHost.value = false;
+      chatError.value = '';
+    }
+  }, pauseGroup);
 watch(productReadAccountEpoch, () => {
   retireSelection();
   listRead?.abort();
@@ -355,7 +365,19 @@ async function selectGroup(g: AiGroup): Promise<void> {
     }
     const enabled = await transport.start(g.id);
     if (selected !== selection) return;
-    if (!enabled && !checkHost) await readHost();
+    if (!enabled && !checkHost) {
+      // Only retry the initial host GET. Access checks and uncertain dispatches
+      // still require an explicit reconnect, never a replay of the original send.
+      try { await readHost(); }
+      catch (error) {
+        if (selected !== selection) return;
+        const status = (error as { status?: number } | null)?.status;
+        if (status && status < 500 && status !== 408) throw error;
+        recoveringHost.value = true;
+        chatError.value = '群消息加载失败，将自动重试。也可手动重新连接。';
+        return;
+      }
+    }
     if (selected !== selection) return;
     deniedGroups.delete(g.id);
     if (interrupted.has(g.id)) {
