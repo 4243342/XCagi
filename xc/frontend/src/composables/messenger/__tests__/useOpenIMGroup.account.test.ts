@@ -592,3 +592,108 @@ it('keeps a retry available when the first page has more history but no cursor',
     expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'next' }))
   } finally { wrapper.unmount() }
 })
+
+it.each(['cycle', 'sdk-error', 'foreign-end', 'broken-list'])('rejects %s without consuming the history page or marking it read', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+      .mockResolvedValueOnce(historyPage('second'))
+      .mockResolvedValueOnce(historyPage('third'))
+    await transport.history()
+    await transport.history(true)
+    await transport.history(true)
+    receive.mockClear()
+    fake.read.mockClear()
+    fake.history.mockResolvedValueOnce({
+      cycle: historyPage('first'),
+      'sdk-error': { ...historyPage('last', true), errCode: 1001 },
+      'foreign-end': { data: { messageList: [{ groupID: 'other', clientMsgID: 'last' }], isEnd: true } },
+      'broken-list': { data: { messageList: null, isEnd: true } },
+    }[mode])
+    await expect(transport.history(true)).rejects.toThrow('历史消息加载失败')
+    expect(receive).not.toHaveBeenCalled()
+    expect(fake.read).not.toHaveBeenCalled()
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('last', true))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'third' }))
+    expect(transport.hasOlder.value).toBe(false)
+    fake.history.mockResolvedValueOnce(historyPage('new')).mockResolvedValueOnce(historyPage('first'))
+    await transport.start('another')
+    await transport.history(true)
+    expect(transport.hasOlder.value).toBe(true)
+  } finally { wrapper.unmount() }
+})
+
+it.each(['old-end', 'old-error', 'old-ack'])('keeps a successful reconnect after a late %s', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    let settle!: () => void
+    const pending = new Promise((resolve, reject) => {
+      settle = () => mode === 'old-end' ? resolve(historyPage('stale', true)) : reject(new Error('offline'))
+    })
+    if (mode === 'old-ack') fake.read.mockReturnValueOnce(pending)
+    else fake.history.mockReturnValueOnce(pending)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    fake.history.mockResolvedValueOnce(historyPage('new'))
+    fake.callbacks.get('OnConnectSuccess')!(undefined)
+    await flushPromises()
+    receive.mockClear()
+    fake.read.mockClear()
+    settle()
+    await flushPromises()
+    expect(transport.error.value).toBe('')
+    expect(transport.hasOlder.value).toBe(true)
+    expect(receive).not.toHaveBeenCalled()
+    expect(fake.read).not.toHaveBeenCalled()
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'new' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['lookup', 'late-ack'])('keeps live messages during %s without a stale read marker', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    const row = { id: 'live', group_id: 'local', sender_id: 'employee', role: 'ai', body: 'result' }
+    const data = { groupID: 'remote', sendID: 'worker',
+      customElem: { extension: 'xcagi-group-v1', data: JSON.stringify(row) } }
+    let finish!: () => void
+    let starting: Promise<boolean> | undefined
+    if (mode === 'lookup') {
+      fake.conversation.mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ data: { conversationID: 'current' } })
+      }))
+      starting = transport.start('local')
+      await flushPromises()
+    } else {
+      fake.read.mockReturnValueOnce(new Promise((_, reject) => { finish = () => reject(new Error('offline')) }))
+    }
+    fake.read.mockClear()
+    fake.callbacks.get('OnRecvNewMessage')!({ data })
+    expect(receive).toHaveBeenCalledWith([row])
+    if (starting) expect(fake.read).not.toHaveBeenCalled()
+    else await transport.history()
+    finish()
+    await starting
+    await flushPromises()
+    expect(fake.read).toHaveBeenLastCalledWith(starting ? 'current' : 'conversation')
+    expect(transport.error.value).toBe('')
+  } finally { wrapper.unmount() }
+})
+
+it('still accepts an earlier page when a newer refresh fails', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    let finish!: () => void
+    fake.history.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(historyPage('usable')) }))
+    const first = transport.history()
+    fake.history.mockRejectedValueOnce(new Error('offline'))
+    await expect(transport.history()).rejects.toThrow('offline')
+    finish()
+    await first
+    expect(transport.hasOlder.value).toBe(true)
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'usable' }))
+  } finally { wrapper.unmount() }
+})

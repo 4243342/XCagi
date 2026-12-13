@@ -111,8 +111,12 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   let localGroup = ''
   let conversationID = ''
   let oldest = ''
+  const visitedCursors = new Set<string>()
   let browsingHistory = false
   let olderRead: Promise<void> | undefined
+  let latestRequest = 0
+  let acceptedLatest = 0
+  let readMarker = 0
   let generation = 0
   let unsubscribe = () => {}
   let connecting: AbortController | undefined
@@ -124,6 +128,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe = () => {}
     session = undefined
     localGroup = conversationID = oldest = ''
+    visitedCursors.clear()
     browsingHistory = false
     olderRead = undefined
     connected.value = interrupted.value = hasOlder.value = false
@@ -145,15 +150,26 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     if (!sdk || !session || !conversationID) return
     const captured = generation
     const client = sdk
+    // A newer, validated latest page supersedes an earlier refresh, never
+    // a request for older history. Failed refreshes do not win this race.
+    const request = older ? 0 : ++latestRequest
+    const superseded = () => captured !== generation || (!older && request < acceptedLatest)
     const page = await readWithDeadline(() => client.getAdvancedHistoryMessageList({
       conversationID, startClientMsgID: older ? oldest : '', count: 100, viewType: 0,
-    }), 15_000, '历史消息读取超时')
-    if (captured !== generation) return
-    if (page.data.errCode || typeof page.data.isEnd !== 'boolean') throw new Error('历史消息加载失败')
+    }), 15_000, '历史消息读取超时').catch(cause => {
+      if (!superseded()) throw cause
+    })
+    if (superseded()) return
+    if (page?.errCode || page?.data?.errCode || typeof page?.data?.isEnd !== 'boolean'
+      || !Array.isArray(page.data.messageList)
+      || (page.data.messageList.length && !page.data.messageList.some(item => item?.groupID === session?.groupID))) {
+      throw new Error('历史消息加载失败')
+    }
     const cursor = page.data.messageList.find(item =>
       item?.groupID === session?.groupID && typeof item.clientMsgID === 'string' && item.clientMsgID.trim(),
     )?.clientMsgID
-    if (older && !page.data.isEnd && (!cursor || cursor === oldest)) throw new Error('历史消息加载失败')
+    if (older && !page.data.isEnd && (!cursor || visitedCursors.has(cursor))) throw new Error('历史消息加载失败')
+    if (!older) acceptedLatest = request
     receive(page.data.messageList.map(item => decodeGroupMessage(item, localGroup, session!))
       .filter((row): row is AiGroupMessage => row !== null))
     if (captured !== generation) return
@@ -161,14 +177,19 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     // With no usable first cursor, let the user retry from the newest page.
     // Never discard an existing position when a refresh lacks a cursor.
     if (older || (!browsingHistory && (!oldest || page.data.isEnd || cursor))) {
+      // A new latest page starts a chain. Background refreshes during pagination
+      // must never forget a previous position or a cycle can consume pages forever.
       if (older) browsingHistory = true
+      else visitedCursors.clear()
+      if (cursor) visitedCursors.add(cursor)
       hasOlder.value = !page.data.isEnd
       oldest = cursor || ''
     }
     error.value = ''
     if (document.visibilityState === 'visible') {
+      const marker = ++readMarker
       try { await readWithDeadline(() => markGroupRead(client, conversationID), 5000, '已读同步超时') }
-      catch { if (captured === generation) error.value = '已读状态同步失败，请重新连接' }
+      catch { if (!superseded() && marker === readMarker) error.value = '已读状态同步失败，请重新连接' }
     }
   }
 
@@ -199,6 +220,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe()
     session = undefined
     localGroup = conversationID = oldest = ''
+    visitedCursors.clear()
     browsingHistory = false
     olderRead = undefined
     hasOlder.value = interrupted.value = false
@@ -266,7 +288,11 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       const row = decodeGroupMessage(event.data, groupId, data)
       if (!row) return
       receive([row])
-      if (document.visibilityState === 'visible') void markGroupRead(sdk!, conversationID).catch(() => { if (current()) error.value = '已读状态同步失败' })
+      if (!current() || !conversationID || document.visibilityState !== 'visible') return
+      const marker = ++readMarker
+      void markGroupRead(sdk!, conversationID).catch(() => {
+        if (current() && marker === readMarker) error.value = '已读状态同步失败'
+      })
     }
     const current = () => captured === generation && epoch === productReadAccountEpoch.value
     const refresh = () => {
