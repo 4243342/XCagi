@@ -537,6 +537,8 @@ function receiptStatus(message: ChatMessage): ReceiptStatus {
   if (state === 'cancelled' || state === 'interrupted' || state === 'rejected' || state === 'not_started') return state
   if (state === 'waiting_auth') return 'authorization'
   if (message.workflowAction === 'waiting_approval' || message.approvalCard?.status === 'pending' || message.agentRunTrace?.status === 'waiting') return 'waiting'
+  if (state === 'failed' && message.execution?.intent === 'business_read'
+    && message.execution.committed === false && message.execution.effect === 'none') return 'failed'
   if (hasUnreceiptedTools(message)) return 'unknown'
   if (outcome === 'partial' || message.execution?.effect === 'partial') return 'partial'
   const toolState = chainState(stepChainFor(message))
