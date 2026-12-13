@@ -426,7 +426,10 @@ class XiaoxToolBridge:
         preferred_actions: set[str] | None = None,
         exact_lookup: bool = False,
     ) -> Iterator[ToolActionSpecV2]:
-        from app.application.capability_catalog import authorized_tool_specs, capability_history_rates
+        from app.application.capability_catalog import (
+            authorized_tool_specs,
+            capability_history_rates,
+        )
 
         allowed_actions = binding.metadata.get("allowed_actions")
         preferred_actions = preferred_actions or set()
@@ -858,7 +861,6 @@ class XiaoxToolBridge:
     ) -> ToolActionSpecV2:
         """Resolve the same live actor contract for discovery, plan review and execution."""
         from app.application.capability_catalog import authorized_tool_specs
-
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
         try:
@@ -1051,7 +1053,9 @@ class XiaoxToolBridge:
                 raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
-            from app.application.super_employee.engineering_action import engineering_approval_preview
+            from app.application.super_employee.engineering_action import (
+                engineering_approval_preview,
+            )
 
             approval_preview = engineering_approval_preview(params)
         if (spec.tool_id, spec.action) == ("employee", "execute"):
@@ -1222,13 +1226,12 @@ class XiaoxToolBridge:
                 self.orchestrator.execute_dispatched_run(child.run_id)
             except BOUNDARY_ERRORS as exc:
                 logger.exception("Xiaox child dispatch failed: %s", child.run_id)
-                self.orchestrator.fail_dispatched_run(child.run_id, open_effects=not safe_read)
+                kind = operational_failure_category(exc)
+                self.orchestrator.fail_dispatched_run(
+                    child.run_id, open_effects=not safe_read, failure_kind=kind
+                )
                 receipt = self._evidence(binding, call_id, dispatched=True)
-                # Return the durable child receipt instead of a second, ambiguous
-                # MCP error. Programming errors still propagate for diagnostics.
-                if isinstance(exc, INFRA_TRANSIENT) and operational_failure_category(exc) in {
-                    "transient", "permission", "permanent",
-                }:
+                if isinstance(exc, INFRA_TRANSIENT) and kind in {"transient", "permission", "permanent"}:
                     return receipt
                 raise
             # Return the admitted call's receipt even if dispatch consumed the budget.

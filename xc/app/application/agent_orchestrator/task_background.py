@@ -16,6 +16,7 @@ from app.application.agent_orchestrator.run_lifecycle import (
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.runtime_context import merge_runtime_context
 from app.application.agent_orchestrator.task_plan import UnifiedTaskPlanMixin
+from app.domain.task_lifecycle.action_feedback import failure_classification
 from app.domain.task_lifecycle.budget import apply_ai_budget_metadata
 
 _WORKER_EXECUTION_FAILED = "worker_execution_failed"
@@ -369,7 +370,9 @@ class BackgroundTaskExecutionMixin:
         self._repo.save_if_unchanged(current, previous)
         return cast("AgentRun | None", self._repo.get(run_id))
 
-    def fail_dispatched_run(self, run_id: str, *, open_effects: bool = True) -> AgentRun | None:
+    def fail_dispatched_run(
+        self, run_id: str, *, open_effects: bool = True, failure_kind: str = ""
+    ) -> AgentRun | None:
         run = self._repo.get(run_id)
         if run is None or run.status not in {"queued", "running", "retrying"}:
             return cast("AgentRun | None", run)
@@ -398,7 +401,7 @@ class BackgroundTaskExecutionMixin:
                 "reason": _WORKER_EXECUTION_FAILED,
             }
             run.metadata["non_retryable"] = True
-        run.add_event(
+        failed = run.add_event(
             "task.worker_failed",
             "工作流执行器在工具启动前失败"
             if unsubmitted
@@ -406,8 +409,10 @@ class BackgroundTaskExecutionMixin:
             {
                 "error_code": _WORKER_EXECUTION_FAILED,
                 "execution_state": "failed" if unsubmitted else "unknown",
+                **failure_classification(failure_kind),
             },
         )
+        run.metadata["worker_failure_event_id"] = failed.event_id
         self._repo.save_if_unchanged(run, previous)
         return cast("AgentRun | None", self._repo.get(run_id))
 

@@ -443,6 +443,26 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
                     count("待安装", summary.get("pending_install"))
             count("企业客户", data.get("enterprise_customers"))
     values = [f"{label} {next(iter(nums))}" for label, nums in facts.items() if len(nums) == 1]
+    dispatch_reasons = {
+        "permission": "查询派发时权限不足，请核对当前账号的查询权限。",
+        "transient": "查询派发时服务暂时不可用，请稍后再查。",
+        "permanent": "查询派发失败，请管理员检查服务配置。",
+        "programming": "查询派发时发生程序错误，请联系管理员。",
+    }
+    for row in reversed(rows):
+        receipt = row.get("receipt") or {}
+        if (
+            row.get("read_only") is True and row.get("state") == receipt.get("status") == "failed"
+            and receipt.get("error_code") == "worker_execution_failed"
+            and receipt.get("failure_stage") == "dispatch"
+            and receipt.get("success") is False and receipt.get("tool_calls") == []
+            and row.get("child_run_id") and row["child_run_id"] == receipt.get("run_id")
+            and row.get("child_task_id") and row["child_task_id"] == receipt.get("task_id")
+            and not _read_receipt_conflicts(row, receipt)
+            and isinstance(kind := receipt.get("failure_kind"), str) and kind in dispatch_reasons
+        ):
+            prefix = "已取得的统计：" + "，".join(values) + "。" if values else ""
+            return prefix + "有一项查询未启动。" + dispatch_reasons[kind]
     return ("已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
             if values else READ_FAILURE_MESSAGE)
 
