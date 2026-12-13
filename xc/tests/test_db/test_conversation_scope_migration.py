@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -42,15 +43,27 @@ def test_scope_migration_preserves_unclassified_sessions_and_scoped_tombstones(
             f"{create} ai_conversation_sessions "
             "(session_id VARCHAR PRIMARY KEY, user_id INTEGER, revision INTEGER, deleted_at VARCHAR)"
         )
+        # Run the release checklist itself on a schema with no message body or title.
+        guide = Path(__file__).parents[2] / "docs/CONVERSATION_SCOPE_MIGRATION.md"
+        totals, breakdown = re.findall(r"```sql\n(.*?)```", guide.read_text(encoding="utf-8"), re.S)
+        conn.exec_driver_sql(f"{create} ai_conversations (session_id VARCHAR)")
+        assert conn.exec_driver_sql(totals).one() == (0, 0, 0, 0, 0, 0)
+        conn.exec_driver_sql(
+            "INSERT INTO ai_conversations VALUES ('shared'), ('shared'), ('missing')"
+        )
         conn.exec_driver_sql(
             "INSERT INTO ai_conversation_sessions VALUES ('shared', 1, 4, 'deleted'), "
             "('other', 1, 2, NULL)"
         )
+        original = conn.exec_driver_sql(totals).one()
+        assert original == (2, 1, 2, 6, 3, 1)
         monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
         migration.upgrade()
         migration.upgrade()
         migration.downgrade()
         migration.upgrade()
+        assert conn.exec_driver_sql(totals).one() == original
+        assert conn.exec_driver_sql(breakdown).all() == [("unclassified", 2, 1, 2)]
         assert conn.exec_driver_sql(
             "SELECT * FROM ai_conversation_sessions ORDER BY session_id"
         ).all() == [
@@ -94,6 +107,25 @@ def test_scope_migration_preserves_unclassified_sessions_and_scoped_tombstones(
             "SELECT session_id, revision FROM ai_conversation_sessions "
             "WHERE public_session_id='shared' ORDER BY session_id"
         ).all() == [("one", 0), ("three", 0), ("two", 1)]
+
+        conn.exec_driver_sql(
+            "INSERT INTO ai_conversation_sessions "
+            "(session_id, user_id, scope_tenant_id, scope_mod_id, public_session_id) VALUES "
+            "('employee-memory:sample', 1, NULL, NULL, NULL), "
+            "('partial', 1, '7', NULL, 'legacy'), ('missing-owner', NULL, '7', '', 'other'), "
+            "('empty-tenant', 1, ' ', '', 'empty'), ('empty-public', 1, '7', '', ' ')"
+        )
+        conn.exec_driver_sql(
+            "INSERT INTO ai_conversations VALUES ('partial'), ('employee-memory:sample'), "
+            "('pinned:codex-1'), ('pinned:codex-2'), ('two')"
+        )
+        assert conn.exec_driver_sql(breakdown).all() == [
+            ("employee_prefix", 1, 0, 1),
+            ("incomplete", 4, 0, 1),
+            ("scope_present", 15, 1, 3),
+            ("unclassified", 2, 1, 2),
+        ]
+        assert conn.exec_driver_sql(totals).one() == (22, 2, 17, 7, 8, 1)
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgresql"])
