@@ -256,7 +256,10 @@ def _check_fractional_history(page, tmp_path, prefix):
         assert "数量待核对" in entry.inner_text()
         assert "验收 0.5，差异 0.5" in entry.inner_text()
         assert entry.get_by_role("button", name="登记差异处置").is_visible()
-    page.screenshot(path=str(EVIDENCE / f"{prefix}-history-review.png"), full_page=True)
+    # Keep supplemental views separate from the eight required root screenshots.
+    review = EVIDENCE / "quantity-review"
+    review.mkdir(exist_ok=True)
+    page.screenshot(path=str(review / f"{prefix}-history-review.png"), full_page=True)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT * FROM receipt ORDER BY rowid").fetchall() == original
 
