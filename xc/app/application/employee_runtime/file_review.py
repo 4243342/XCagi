@@ -338,7 +338,7 @@ def review_local_file(context, params) -> dict:
         return {"success": False, "error_code": "file_review_unavailable"}
 
 
-def consider_file_source(receipt_id):
+def consider_file_source(receipt_id, *, stopped=None):
     from app.application.agent_orchestrator import AgentOrchestrator, SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import create_unified_task
     from app.db.models import AgentTaskRecord
@@ -401,6 +401,9 @@ def consider_file_source(receipt_id):
         orchestrator = AgentOrchestrator()
         if not isinstance(orchestrator._repo, SQLAlchemyAgentRunRepository):
             raise PermissionError("file_review_requires_sql")
+        # Actor and source checks may outlive the dispatcher recovery window.
+        if stopped and stopped():
+            return None
         return create_unified_task(
             orchestrator=orchestrator,
             user_id=str(owner),
@@ -445,11 +448,13 @@ def replay_file_reviews(*, repository=None, cursor=None, stopped=None):
         if stopped and stopped():
             return
         try:
-            consider_file_source(receipt_id)
+            consider_file_source(receipt_id, stopped=stopped)
         except BOUNDARY_ERRORS:
             import logging
 
             logging.getLogger(__name__).warning("File review deferred for receipt %s", receipt_id)
+        if stopped and stopped():
+            return
         cursor["after"] = str(receipt_id)
     if len(rows) < 16:
         cursor.clear()
