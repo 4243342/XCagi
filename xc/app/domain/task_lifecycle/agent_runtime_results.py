@@ -509,7 +509,9 @@ def classify_runtime_result(
     # Only terminal host-classified reads can fail without a write to reconcile.
     # Missing, conflicting or active receipts and unsettled model usage stay fenced.
     if (
-        ("unknown" in states or (runtime_status == "failed" and "failed" in states))
+        runtime_status in {"failed", "completed"}
+        and (not result.get("error_code") or result["error_code"] == "business_read_failed")
+        and ("unknown" in states or (runtime_status == "failed" and "failed" in states))
         and not model_unsettled(metadata)
         and not execution_result_outcome_unknown(result, include_execution=True)
         and not result.get("pending_approval")
