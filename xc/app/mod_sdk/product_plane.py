@@ -74,8 +74,42 @@ def automatic_employee_runtime_enabled() -> bool:
     return not is_enterprise_client_plane()
 
 
+def company_duty_session(employee_id: str, context: dict[str, Any] | None) -> bool:
+    """An FHD company release may also serve the enterprise SKU.
+
+    This applies only to a single platform duty request, never pack discovery,
+    automatic workers or customer features. Recheck the live SQL grant.
+    """
+    if not context or not is_enterprise_client_plane():
+        return False
+    from app.node_role import company_platform_host, passive_node_enabled
+
+    if (
+        passive_node_enabled()
+        or not company_platform_host()
+        or employee_id not in _admin_duty_employee_ids()
+        or context.get("_mod_authorization")
+        or context.get("tenant_id")
+    ):
+        return False
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        _bound_actor,
+        company_control_session,
+    )
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+
+    try:
+        actor = _bound_actor(context)
+    except AgentModAuthorizationError:
+        return False
+    return is_platform_admin(actor) and company_control_session(context["_actor_authorization"])
+
+
 def employee_execution_block_reason(
-    employee_id: str, manifest: dict[str, Any] | None = None
+    employee_id: str,
+    manifest: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
 ) -> str | None:
     from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
@@ -83,7 +117,11 @@ def employee_execution_block_reason(
         isinstance(manifest, dict) and is_retired_duty_employee_id(manifest.get("id"))
     ):
         return "员工岗位已退役。"
-    if is_enterprise_client_plane() and is_control_plane_employee(employee_id, manifest):
+    if (
+        is_enterprise_client_plane()
+        and is_control_plane_employee(employee_id, manifest)
+        and not company_duty_session(employee_id, context)
+    ):
         return "企业桌面端不执行管理控制面员工。"
     return None
 
