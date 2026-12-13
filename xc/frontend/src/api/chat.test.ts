@@ -44,6 +44,20 @@ beforeEach(() => {
 })
 
 describe('chatApi thin wrappers', () => {
+  it.each([['1', 'admin'], ['0', 'enterprise']])('uses the %s shell for chat and resume', async (flag, shell) => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', flag)
+    try {
+      await chatApi.sendChatStream({ message: 'hi' } as never, { headers: { 'x-xcmax-client-shell': 'stale' } })
+      await chatApi.resumeChatStream('turn')
+      expect(fetch).toHaveBeenCalledTimes(2)
+      for (const [, init] of vi.mocked(fetch).mock.calls) {
+        expect(new Headers(init?.headers).get('X-XCMAX-Client-Shell')).toBe(shell)
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('observes a submitted turn using only its identifier on a GET request', async () => {
     const signal = new AbortController().signal
     await chatApi.resumeChatStream('turn/id', signal)

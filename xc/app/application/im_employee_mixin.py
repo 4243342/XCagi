@@ -294,6 +294,7 @@ class ImEmployeeMixin:
             "conversation_id": conv["id"],
             "employee_user_id": emp_uid,
             "message": result.get("message"),
+            "updated_at_ms": result.get("updated_at_ms"),
             "member_user_ids": result.get("member_user_ids") or [],
             "created": conv.get("created", False),
         }

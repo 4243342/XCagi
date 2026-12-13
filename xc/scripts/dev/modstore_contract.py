@@ -47,7 +47,8 @@ PINNED_STORE_TREES = {
     # #1662: validate original pull pages with the replay decoder.
     # #1663 / #2848: preserve bounded daily maintenance failures through ledger rebuilds.
     # #2898: refresh only live employee cron registrations without issuing duty receipts.
-    "modstore_server": "1ce55ac3307f3f7cd6d69f2415df7d63eca628d5",
+    # #1663: bind the management-only planning grant to the original L4 lease.
+    "modstore_server": "a0f00fa2b1864590363ff83e07969eaa04ba0d37",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

@@ -1,0 +1,52 @@
+name: MODstore release CI
+run-name: CI/CD ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$GITHUB_REPOSITORY" = xcagi/XCagi && test "$GITHUB_REF" = refs/heads/main
+  engineering:
+    needs: source
+    uses: ./.github/workflows/engineering-checks.yml
+  agent:
+    needs: source
+    uses: ./.github/workflows/fhd-agent-cross-module-contracts.yml
+  store:
+    needs: source
+    uses: ./.github/workflows/modstore-ci-backend-python.yml
+  receipt:
+    needs: [engineering, agent, store]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Bind successful contract suites to this exact attempt
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          suites = {k: v["result"] for k, v in json.loads(os.environ["RESULTS"]).items()}
+          if suites != dict.fromkeys(("engineering", "agent", "store"), "success"):
+              raise SystemExit("Incomplete release suites")
+          sha = os.environ["GITHUB_SHA"]
+          Path("business-contract-evidence.json").write_text(json.dumps({
+              "source_sha": sha, "test_sha": sha, "execution_environment": "github-actions",
+              "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "suites": suites,
+          }))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-combined-${{ github.run_attempt }}
+          path: business-contract-evidence.json
+          if-no-files-found: error
+          retention-days: 14

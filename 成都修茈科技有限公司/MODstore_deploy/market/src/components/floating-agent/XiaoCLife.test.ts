@@ -411,7 +411,7 @@ describe('企业唯一小 C 管理界面', () => {
   it('模型预算必须显式填写期限，授权提交保留编辑开始的版本', async () => {
     vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot())
     const update = vi.spyOn(xiaocLifeApi, 'update').mockImplementation(async (_, change) =>
-      snapshot({ revision: 5, owner_user_id: 11, policy: change.policy }),
+      snapshot({ revision: 5, owner_user_id: 11, policy: { ...snapshot().policy, ...change.policy } }),
     )
     const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
     await flushPromises()
@@ -502,12 +502,139 @@ describe('企业唯一小 C 管理界面', () => {
 })
 
 describe('明确无限预算授权', () => {
+  const planning = 'input[aria-label="管理端规划不限额"]'
+
+  function grant() {
+    return {
+      ...snapshot().policy,
+      daily_token_unlimited: true,
+      authorization_indefinite: false,
+      authorization_expires_at: new Date(Date.now() + 48 * 3600_000).toISOString().replace(/:\d\d\.\d{3}Z$/, ':37.419Z'),
+    }
+  }
+
+  async function openGrant(initial: XiaoCLifeState) {
+    const read = vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(initial)
+    const update = vi.spyOn(xiaocLifeApi, 'update')
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    await click(wrapper, '设置预算')
+    return { wrapper, read, update }
+  }
+
+  it('原 L4 管理员明确授权后独立回读，保留原到期精度和关闭时的轮次', async () => {
+    const policy = grant()
+    const { wrapper, read, update } = await openGrant(snapshot({ owner_user_id: 11, policy }))
+    expect((wrapper.get(planning).element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.text()).toContain('可能产生费用')
+    await wrapper.get(planning).setValue(true)
+    expect(wrapper.get('input[type=datetime-local]').attributes('disabled')).toBeDefined()
+    expect(wrapper.findAllComponents(ElInputNumber)[1].props('disabled')).toBe(true)
+    expect(update).not.toHaveBeenCalled()
+    const authorized = { ...policy, management_planning_unlimited: true }
+    const next = snapshot({ owner_user_id: 11, revision: 5, policy: authorized })
+    update.mockResolvedValue(next)
+    read.mockResolvedValue(next)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith(4, { policy: authorized })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('设置已保存')
+    expect(wrapper.text()).toContain('0 / 不限额')
+  })
+
+  it.each(['非原授权人', 'L3', 'L5', '有限 token', '长期', '无期限', '已到期', '暂停', '运行中', '用量未知'])('阻止不满足条件的规划授权 %s', async (kind) => {
+    const initial = snapshot({ owner_user_id: 11, policy: grant() })
+    if (kind === '非原授权人') initial.owner_user_id = 22
+    if (kind === 'L3') initial.level = 3
+    if (kind === 'L5') initial.level = 5
+    if (kind === '有限 token') initial.policy.daily_token_unlimited = false
+    if (kind === '长期') initial.policy.authorization_indefinite = true
+    if (kind === '无期限') initial.policy.authorization_expires_at = null
+    if (kind === '已到期') initial.policy.authorization_expires_at = new Date(Date.now() - 60_000).toISOString()
+    if (kind === '暂停') initial.paused = true
+    if (kind === '运行中') initial.activity = { phase: 'decide' }
+    if (kind === '用量未知') initial.unknown_usage = true
+    const { wrapper, update } = await openGrant(initial)
+    expect(wrapper.get(planning).attributes('disabled')).toBeDefined()
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('无原期限时不自动续期，只允许显式填写未来 24 小时内的期限', async () => {
+    const { wrapper } = await openGrant(snapshot({ owner_user_id: 11, policy: { ...grant(), authorization_expires_at: null } }))
+    const date = wrapper.get('input[type=datetime-local]')
+    const later = (hours: number) => {
+      const time = new Date(Date.now() + hours * 3600_000)
+      return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+    }
+    expect((date.element as HTMLInputElement).value).toBe('')
+    await date.setValue(later(25))
+    expect(wrapper.get(planning).attributes('disabled')).toBeDefined()
+    await date.setValue(later(12))
+    expect(wrapper.get(planning).attributes('disabled')).toBeUndefined()
+    expect((wrapper.get(planning).element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('旧版有限期限可显式启用，申请必须声明非长期且不能预先延长到期时间', async () => {
+    const policy: XiaoCLifeState['policy'] = grant()
+    delete policy.authorization_indefinite
+    const { wrapper, update, read } = await openGrant(snapshot({ owner_user_id: 11, policy }))
+    const date = wrapper.get('input[type=datetime-local]')
+    const expiry = (date.element as HTMLInputElement).value
+    const extended = new Date(Date.now() + 72 * 3600_000)
+    await date.setValue(new Date(extended.getTime() - extended.getTimezoneOffset() * 60_000).toISOString().slice(0, 16))
+    expect(wrapper.get(planning).attributes('disabled')).toBeDefined()
+    await date.setValue(expiry)
+    await wrapper.get(planning).setValue(true)
+    const authorized = { ...policy, authorization_indefinite: false, management_planning_unlimited: true }
+    const next = snapshot({ owner_user_id: 11, revision: 5, policy: authorized })
+    update.mockResolvedValue(next)
+    read.mockResolvedValue(next)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith(4, { policy: authorized })
+    expect(wrapper.text()).toContain('设置已保存')
+  })
+
+  it.each(['缺字段', '未生效', '原轮次被改', '跨账号'])('回读不一致时不报成功 %s', async (kind) => {
+    const policy = grant()
+    const { wrapper, read, update } = await openGrant(snapshot({ owner_user_id: 11, policy }))
+    const original = snapshot({ owner_user_id: 11, revision: 5, policy: { ...policy, management_planning_unlimited: true } })
+    const confirmed = { ...original, policy: { ...original.policy } }
+    if (kind === '缺字段') delete confirmed.policy.management_planning_unlimited
+    if (kind === '未生效') confirmed.policy.management_planning_unlimited = false
+    if (kind === '原轮次被改') confirmed.policy.daily_cycle_limit = 1
+    if (kind === '跨账号') confirmed.owner_user_id = 22
+    update.mockResolvedValue(original)
+    read.mockResolvedValue(confirmed)
+    await wrapper.get(planning).setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledOnce()
+    expect(wrapper.text()).not.toContain('设置已保存')
+    expect(wrapper.text()).toContain('暂时无法确认')
+  })
+
+  it('已过期仍能单独撤销，不修改到期时间和其他预算字段', async () => {
+    const policy = { ...grant(), management_planning_unlimited: true, authorization_expires_at: new Date(Date.now() - 1000).toISOString() }
+    const { wrapper, read, update } = await openGrant(snapshot({ owner_user_id: 11, policy }))
+    const next = snapshot({ owner_user_id: 11, revision: 5, policy: { ...policy, management_planning_unlimited: false } })
+    update.mockResolvedValue(next)
+    read.mockResolvedValue(next)
+    await wrapper.get(planning).setValue(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith(4, { policy: { management_planning_unlimited: false } })
+    expect(wrapper.text()).toContain('已关闭管理端规划不限额')
+    expect(wrapper.text()).toContain('0 / 4')
+  })
+
   it('requires an explicit choice to repair a malformed daily budget and preserves the current level', async () => {
     const policy = { ...snapshot().policy, daily_token_limit: 'invalid', authorization_expires_at: 'permanent' }
     const initial = snapshot({ level: 3, revision: 9, policy: policy as unknown as XiaoCLifeState['policy'] })
     vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(initial)
     const update = vi.spyOn(xiaocLifeApi, 'update').mockImplementation(async (_, change) =>
-      snapshot({ level: 3, revision: 10, owner_user_id: 11, policy: change.policy }),
+      snapshot({ level: 3, revision: 10, owner_user_id: 11, policy: { ...snapshot().policy, ...change.policy } }),
     )
     const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
     await flushPromises()

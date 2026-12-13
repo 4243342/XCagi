@@ -302,3 +302,40 @@ def test_missing_or_interrupted_callback_receipt_never_releases_budget(
     saved = state["tasks"]["a"]
     assert state["halted"] and saved["status"] == "unknown"
     assert runtime._consumed(saved, "cost_cents") == saved["reservation"]["cost_cents"]
+
+
+def test_management_refusal_is_terminal_and_does_not_retry(database):
+    decision = proposal(database, rows=[opportunity(employee_id="intake-dispatcher")])
+    state = runtime.run_portfolio_cycle(decision, owner_user_id=7)
+    task = state["tasks"]["a"]
+    assert task["status"] == "failed" and task["completed_at"]
+    receipt = task["execution_receipt"]
+    assert receipt["accepted"] is False
+    assert receipt["detail"]["code"] == "management_dispatch_required"
+    assert receipt["detail"]["employee_id"] == "intake-dispatcher"
+    assert not task["calls"]
+    assert runtime.run_portfolio_cycle(decision, owner_user_id=7)["processed"] == 0
+
+
+def test_nested_management_exception_stays_unknown(monkeypatch):
+    from modstore_server import employee_executor
+    from modstore_server.services.employee import ManagementDispatchRequired
+
+    def nested(*args, **kwargs):
+        raise ManagementDispatchRequired(
+            "intake-dispatcher", "intake-dispatcher", retired=False
+        )
+
+    monkeypatch.setattr(employee_executor, "execute_employee_task", nested)
+    with pytest.raises(ManagementDispatchRequired):
+        runtime._execute(
+            dict(
+                opportunity(employee_id="other-pack"),
+                decision_id="d",
+                lease_token="l",
+                owner_user_id=7,
+                input_data={},
+                customer_goal_ids=[],
+                deadline=datetime.now(UTC).isoformat(),
+            )
+        )
