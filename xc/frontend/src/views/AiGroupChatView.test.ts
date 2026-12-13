@@ -702,6 +702,34 @@ describe('recovering group management receipts', () => {
     expect(wrapper.get('.aigc-members [role="alert"]').text()).toContain('移出')
   })
 
+  it('keeps an uncertain removal locked when the same group has conflicting membership', async () => {
+    removeAiGroupMember.mockRejectedValueOnce(new Error('lost response'))
+    const wrapper = await drawer()
+    await wrapper.get('.aigc-text-btn--danger').trigger('click')
+    await flushPromises()
+    fetchAiGroups.mockResolvedValueOnce([sampleGroup, { ...sampleGroup, members: [] }])
+    await wrapper.get('.aigc-member-check').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.aigc-member-check').exists()).toBe(true)
+    expect(wrapper.emitted('group-updated')).toBeUndefined()
+    expect(removeAiGroupMember).toHaveBeenCalledOnce()
+  })
+
+  it('keeps creation locked while a directory refresh is incomplete', async () => {
+    vi.spyOn(window, 'prompt').mockReturnValue('新群')
+    createAiGroup.mockRejectedValueOnce(new Error('lost response'))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.aigc-icon-btn').trigger('click')
+    await flushPromises()
+    fetchAiGroups.mockResolvedValueOnce([null, sampleGroup])
+    await wrapper.get('.aigc-list [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('核对群列表')
+    expect(wrapper.get('.aigc-icon-btn').attributes('disabled')).toBeDefined()
+    expect(createAiGroup).toHaveBeenCalledOnce()
+  })
+
   it('allows checking the list after a lost create receipt without creating twice', async () => {
     vi.spyOn(window, 'prompt').mockReturnValue('新群')
     createAiGroup.mockReturnValueOnce(new Promise(() => {}))
@@ -754,4 +782,33 @@ describe('recovering group management receipts', () => {
     expect(removeAiGroupMember).toHaveBeenCalledOnce()
   })
 
+})
+
+describe('group directory recovery', () => {
+  it.each([
+    [null], [{ ...sampleGroup, id: ' ' }], [{ ...sampleGroup, id: 'bad-members', members: [null] }],
+    [{ ...sampleGroup, id: 'duplicate' }, { ...sampleGroup, id: 'duplicate' }],
+  ])('opens only the unambiguous group after damaged entries %#', async (...bad) => {
+    vi.clearAllMocks()
+    fetchAiGroups.mockResolvedValue([...bad, sampleGroup])
+    fetchAiGroupMessages.mockResolvedValue([])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('.aigc-group')).toHaveLength(1)
+    expect(fetchAiGroupMessages).toHaveBeenCalledExactlyOnceWith('g1', 'admin', expect.any(AbortSignal))
+    expect(wrapper.get('.aigc-list__body [role="alert"]').text()).toContain('重试')
+  })
+
+  it('recovers an unreadable directory without selecting an invalid group', async () => {
+    vi.clearAllMocks()
+    fetchAiGroups.mockResolvedValueOnce([{ ...sampleGroup, id: '' }]).mockResolvedValue([sampleGroup])
+    fetchAiGroupMessages.mockResolvedValue([])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(fetchAiGroupMessages).not.toHaveBeenCalled()
+    await wrapper.get('.aigc-list__body [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.aigc-group')).toHaveLength(1)
+    expect(wrapper.find('.aigc-list__body [role="alert"]').exists()).toBe(false)
+  })
 })

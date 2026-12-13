@@ -27,7 +27,7 @@
           </div>
         </button>
         <div v-if="listFailed" class="aigc-empty" role="alert">
-          群列表加载失败 <button class="aigc-text-btn" @click="loadGroups()">重试</button>
+          {{ groups.length ? '部分群聊无法核对' : '群列表加载失败' }} <button class="aigc-text-btn" @click="loadGroups()">重试</button>
         </div>
         <div v-else-if="!groups.length" class="aigc-empty">{{ loadingGroups ? '加载中…' : '暂无群聊' }}</div>
       </div>
@@ -307,6 +307,16 @@ function messageAvatarSrc(message: AiGroupMessage): string | null {
   return resolved ? withBaseUrl(resolved) : null;
 }
 
+function readableGroups(rows: AiGroup[]): AiGroup[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (typeof row?.id === 'string') counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
+  }
+  return rows.filter(row => typeof row?.id === 'string' && row.id.trim() && counts.get(row.id) === 1
+    && typeof row.name === 'string' && Array.isArray(row.members)
+    && row.members.every(member => typeof member?.employee_id === 'string' && member.employee_id.trim()));
+}
+
 async function loadGroups(): Promise<void> {
   const epoch = productReadAccountEpoch.value;
   listRead?.abort();
@@ -318,9 +328,11 @@ async function loadGroups(): Promise<void> {
   try {
     const rows = await readWithDeadline(signal => fetchAiGroups('admin', signal), 15_000, '群列表加载超时', controller);
     if (!current()) return;
-    groups.value = rows;
-    createUnconfirmed.value = false;
-    if (!activeGroup.value && rows.length) void selectGroup(rows[0]);
+    const readable = readableGroups(rows);
+    groups.value = readable;
+    listFailed.value = readable.length !== rows.length;
+    if (!listFailed.value) createUnconfirmed.value = false;
+    if (!activeGroup.value && readable.length) void selectGroup(readable[0]);
   } catch {
     if (current()) listFailed.value = true;
   } finally {
@@ -476,7 +488,7 @@ async function updateMembers(change?: PickEmployee | string): Promise<void> {
   const action = typeof change === 'string' ? '移出' : change ? '添加' : '核对';
   try {
     const updated = await readWithDeadline(async signal => {
-      if (!change) return (await fetchAiGroups('admin', signal)).find(row => row.id === g.id);
+      if (!change) return readableGroups(await fetchAiGroups('admin', signal)).find(row => row.id === g.id);
       return typeof change === 'string'
         ? removeAiGroupMember(g.id, change, 'admin', signal)
         : addAiGroupMember(g.id, change, 'admin', signal);
