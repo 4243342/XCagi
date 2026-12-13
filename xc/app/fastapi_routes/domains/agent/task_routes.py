@@ -766,6 +766,13 @@ def create_agent_task(
     body: dict[str, Any] = Depends(admitted_task_body),
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any] | JSONResponse:
+    from app.application.admin_control.cron_authority import occurrence_scope
+
+    with occurrence_scope(body):
+        return _create_admitted_task(body, principal)
+
+
+def _create_admitted_task(body, principal):
     data = body or {}
     params = data.get("params") or {}
     runtime_context_raw = data.get("runtime_context") or {}

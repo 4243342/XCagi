@@ -24,6 +24,7 @@ const order = ref<Order>()
 const message = ref('')
 const busy = ref(false)
 const ready = ref(false)
+const refused = ref(false)
 const expanded = ref(false)
 const more = ref(false)
 const read = { retry: false, quiet: true, authRetried: true }
@@ -31,7 +32,7 @@ let epoch = 0
 
 function reset() {
   epoch++
-  busy.value = ready.value = expanded.value = more.value = false
+  busy.value = ready.value = refused.value = expanded.value = more.value = false
   order.value = selected.value = undefined
   records.value = []
   message.value = ''
@@ -68,10 +69,10 @@ async function preview() {
   const start = epoch
   busy.value = true
   order.value = undefined
-  ready.value = false
+  ready.value = refused.value = false
   message.value = ''
   try {
-    const detail = await api.get<{ original_order?: Order }>(path + '/cron/' + id, {}, read)
+    const detail = await api.get<{ original_order?: Order; can_accept?: boolean }>(path + '/cron/' + id, {}, read)
     if (start !== epoch) return
     const item = detail.original_order
     if (!item?.task_id || item.params.input.management_source_ref.job_run_id !== id) {
@@ -79,6 +80,11 @@ async function preview() {
       return
     }
     order.value = item
+    if (detail.can_accept !== true) {
+      refused.value = true
+      message.value = '当前账号只能预览，请使用获准派工的平台管理员账号。'
+      return
+    }
     // Market receipts remain deferred. Check for prior host admission on reopen.
     try {
       await api.get('/api/agent/tasks/' + encodeURIComponent(item.task_id), {}, read)
@@ -110,6 +116,13 @@ async function submit() {
   } catch (error) {
     if (start !== epoch) return
     const status = (error as { status?: number }).status
+    if (status === 401 || status === 403 || status === 422) {
+      refused.value = true
+      message.value = status === 403 ? '接单被拒绝，请核对当前账号的管理主机派工权限。'
+        : status === 401 ? '登录已失效，请重新登录后读取回执。'
+          : '原始回执格式无效，请核对来源。'
+      return
+    }
     message.value = status === 409 ? '回执已变化或有人接单，请核对原任务。'
       : '未确认受理，请核对原任务，勿重复派工。'
   } finally {
@@ -135,7 +148,7 @@ async function submit() {
         {{ order.params.input.management_skill_id }} · {{ order.task_id }}<br>{{ order.params.task }}
       </p>
       <button v-if="ready" class="dg-btn dg-btn--outline" :disabled="busy" @click="submit">交给小 X</button>
-      <button v-if="order && !ready" class="dg-btn dg-btn--outline" :disabled="busy"
+      <button v-if="order && !ready && !refused" class="dg-btn dg-btn--outline" :disabled="busy"
         @click="center.openTask(order.task_id)">核对原任务</button>
       <span role="status">{{ busy ? '处理中…' : message }}</span>
     </template>

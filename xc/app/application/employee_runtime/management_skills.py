@@ -27,7 +27,11 @@ def load_management_skill(
     ):
         raise ValueError("管理技能与当前运行或员工不匹配")
     actor = _bound_actor(context)
-    if actor.role != "admin" or actor.tier != "admin" or actor.tenant_id is not None:
+    from app.application.admin_control.cron_authority import scoped_occurrence
+
+    if actor.role != "admin" or actor.tier != "admin" or (
+        actor.tenant_id is not None and not scoped_occurrence(employee_id, context, skill=skill)
+    ):
         raise ValueError("管理技能需要平台管理端任务授权")
     owner_root = Path(pack["pack_dir"]).resolve()
     if not verify_direct_python_pack_trust(owner_root, context=context)[0]:
@@ -78,7 +82,7 @@ def verify_management_call(
     if (
         actor.role != "admin"
         or actor.tier != "admin"
-        or actor.tenant_id is not None
+        or (actor.tenant_id is not None and not company_duty_session(employee_id, context))
         or context.get("_mod_authorization")
     ):
         raise ValueError("管理端派工需要平台管理员身份")

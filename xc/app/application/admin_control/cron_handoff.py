@@ -93,18 +93,20 @@ def original_cron_order(detail: dict, record_id: int) -> dict[str, Any] | None:
     }
 
 
-def claim_occurrence(order: dict, user_id: str) -> bool:
+def claim_occurrence(order: dict, user_id: str, tenant_id: str = "") -> bool:
     """Only the original operator can retry a slot, even from another host worker."""
     from app.db import HostSessionLocal
     from app.db.models.agent import AgentTaskRecord
     from app.db.models.task_lifecycle import TaskLifecycleIdempotency as Claim
 
     key = ("management_cron", "", order["task_id"])
-    fingerprint = canonical_digest([user_id, order])
+    from app.application.admin_control.cron_authority import occurrence_fingerprint
+
+    fingerprint = occurrence_fingerprint(order, user_id, tenant_id)
     with HostSessionLocal() as db:
         prior = db.get(Claim, key)
         if prior is None:
-            if db.query(AgentTaskRecord.id).filter_by(tenant_id="", task_id=key[2]).first():
+            if db.query(AgentTaskRecord.id).filter_by(tenant_id=tenant_id, task_id=key[2]).first():
                 return False
             db.add(
                 Claim(
