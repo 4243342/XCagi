@@ -772,8 +772,14 @@ def reconcile_queued_chat_reply(
         result, repair_retry = queued_delivery_result(run, turn_id)
         if not publish or result is None or not chat_result_consistent(run, key, result):
             return False
-        payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         result_digest = canonical_digest(result)
+        if sweep is not None:
+            prior = _mapping(_mapping(run.metadata.get("delivery_receipts")).get(key))
+            if _delivered_receipt(prior) and _delivery_receipt_matches(
+                prior, run, turn_id, result_digest
+            ):
+                return False
+        payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         delivery_attempt = (repository, run, turn_id, result)
         token = set_request_active_mod_id(mod)
         try:

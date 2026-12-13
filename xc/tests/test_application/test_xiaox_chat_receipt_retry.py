@@ -91,3 +91,85 @@ def test_reply_receipt_defers_unsafe_retries(runtime_entry, monkeypatch, fault):
     current = state.repository.get(run.run_id)
     assert delivery_receipt(current, context["turn_id"])["message_ids"] == ack["message_ids"][-1:]
     assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
+
+
+@pytest.mark.parametrize("status", ["completed", "waiting_user", "paused"])
+def test_sweep_skips_writer_for_exact_delivered_turn(runtime_entry, monkeypatch, status):
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.ai_chat import chat_recovery_write, queued_chat_delivery
+
+    state = runtime_entry
+    context, queued, ack = queue_chat(state, monkeypatch)
+    if status != "completed":
+        runtime_waiting(state, monkeypatch, status)
+    run = state.drain(queued["run_id"])
+    saved = delivery_receipt(run, context["turn_id"])
+    assert saved["state"] == "delivered"
+    assert saved["message_ids"] == ack["message_ids"][-1:]
+    restored = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
+    writes = []
+    begin = chat_recovery_write.begin_reply_write
+
+    def observe(db, *, sweep):
+        writes.append(sweep)
+        return begin(db, sweep=sweep)
+
+    monkeypatch.setattr(chat_recovery_write, "begin_reply_write", observe)
+    monkeypatch.setattr(queued_chat_delivery, "begin_reply_write", observe)
+    cursor = {}
+    for _ in range(2):
+        assert (
+            queued_chat_delivery.reconcile_pending_chat_replies(
+                repository=restored, cursor=cursor, limit=1
+            )
+            == 0
+        )
+    assert writes == []
+    assert restored.get(run.run_id).to_dict() == run.to_dict()
+    assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("run_id", "old-run"),
+        ("turn_id", "old-turn"),
+        ("scope", {}),
+        ("result_digest", "old-result"),
+        ("message_ids", [False]),
+        ("message_ids", []),
+        ("state", "failed"),
+    ],
+)
+def test_sweep_still_repairs_incomplete_or_stale_delivery(runtime_entry, monkeypatch, field, value):
+    import json
+
+    from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
+    from app.db.models import AIConversation
+    from app.db.models.agent import AgentRunRecord
+    from app.domain.shared_services.conversation_service import ConversationService
+
+    state = runtime_entry
+    context, queued, ack = queue_chat(state, monkeypatch)
+    with monkeypatch.context() as offline:
+        offline.setattr(ConversationService, "settle_queued_reply", delivery_offline)
+        run = state.drain(queued["run_id"])
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, run.run_id)
+        data = json.loads(row.payload_json)
+        key = data["metadata"]["_xiaox_queued_request"]["request_key"]
+        prior = data["metadata"]["delivery_receipts"][key]
+        prior.update(state="delivered", message_ids=ack["message_ids"][-1:])
+        prior[field] = value
+        row.payload_json = json.dumps(data)
+    assert reconcile_pending_chat_replies(repository=state.repository) == 1
+    assert reconcile_pending_chat_replies(repository=state.repository) == 0
+    current = state.repository.get(run.run_id)
+    saved = delivery_receipt(current, context["turn_id"])
+    assert saved["state"] == "delivered"
+    assert saved["message_ids"] == ack["message_ids"][-1:]
+    with state.actor.factory() as db:
+        rows = db.query(AIConversation).order_by(AIConversation.id).all()
+        assert [r.id for r in rows] == ack["message_ids"]
+        assert rows[-1].content == run.final_output["xiaox_result"]["output"]
+    assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
