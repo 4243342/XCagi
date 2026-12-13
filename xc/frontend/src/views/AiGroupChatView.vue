@@ -172,8 +172,9 @@ const chatRows = computed(() => messages.value.map(m => ({ id: m.id, body: m.bod
   label: messageUi(m).badge,
 })));
 async function loadOlder() {
+  const selected = selection;
   try { await transport.history(true); }
-  catch { chatError.value = '历史消息加载失败，请重试'; }
+  catch { if (selected === selection) chatError.value = '历史消息加载失败，请重试'; }
 }
 
 const addableEmployees = computed(() => {

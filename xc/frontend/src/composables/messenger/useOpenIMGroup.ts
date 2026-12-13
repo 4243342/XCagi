@@ -1,5 +1,5 @@
 import { readWithDeadline } from '@/utils/readDeadline'
-import { onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import type { MessageItem, ConversationItem, WSEvent, getSDK as GetSDK } from '@openim/wasm-client-sdk'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
@@ -68,6 +68,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   const connected = ref(false)
   const active = ref(false)
   const error = ref('')
+  const connectionError = ref('')
   const hasOlder = ref(false)
   let session: Session | undefined
   let localGroup = ''
@@ -79,9 +80,10 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   async function history(older = false) {
     if (!sdk || !session || !conversationID) return
     const captured = generation
-    const page = await sdk.getAdvancedHistoryMessageList({
+    const client = sdk
+    const page = await readWithDeadline(() => client.getAdvancedHistoryMessageList({
       conversationID, startClientMsgID: older ? oldest : '', count: 100, viewType: 0,
-    })
+    }), 15_000, '历史消息读取超时')
     if (captured !== generation) return
     if (page.data.errCode) throw new Error('历史消息加载失败')
     hasOlder.value = !page.data.isEnd
@@ -90,8 +92,8 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       .filter((row): row is AiGroupMessage => row !== null))
     error.value = ''
     if (document.visibilityState === 'visible') {
-      try { await markGroupRead(sdk, conversationID) }
-      catch { error.value = '已读状态同步失败，请重新连接' }
+      try { await readWithDeadline(() => markGroupRead(client, conversationID), 5000, '已读同步超时') }
+      catch { if (captured === generation) error.value = '已读状态同步失败，请重新连接' }
     }
   }
 
@@ -124,7 +126,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     hasOlder.value = false
     active.value = false
     connected.value = false
-    error.value = ''
+    connectionError.value = error.value = ''
     const epoch = productReadAccountEpoch.value
     // Retire the old platform session before the host issues its replacement token.
     connection = connection.catch(() => undefined).then(async () => {
@@ -185,12 +187,36 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       const row = decodeGroupMessage(event.data, groupId, data)
       if (!row) return
       receive([row])
-      if (document.visibilityState === 'visible') void markGroupRead(sdk!, conversationID).catch(() => { error.value = '已读状态同步失败' })
+      if (document.visibilityState === 'visible') void markGroupRead(sdk!, conversationID).catch(() => { if (current()) error.value = '已读状态同步失败' })
     }
     const current = () => captured === generation && epoch === productReadAccountEpoch.value
-    const reconnect = () => { if (!current()) return; connected.value = true; void history().catch(() => { error.value = '历史消息同步失败，请重新连接' }) }
-    const disconnect = () => { if (current()) connected.value = false }
-    const expired = () => { if (!current()) return; owner = ''; connected.value = false; error.value = '消息连接已失效，请重新连接' }
+    const refresh = () => {
+      if (!current() || !connected.value) return
+      void history().catch(() => {
+        if (current()) error.value = '历史消息同步失败，请重新连接'
+      })
+    }
+    const reconnect = () => {
+      if (!current()) return
+      connectionError.value = ''
+      connected.value = true
+      refresh()
+    }
+    const disconnect = () => {
+      if (!current()) return
+      connected.value = false
+      connectionError.value = '即时消息连接中断，可重新连接'
+    }
+    const expired = () => {
+      if (!current()) return
+      generation++
+      unsubscribe()
+      connecting?.abort()
+      session = undefined
+      owner = ownerToken = ''
+      connected.value = hasOlder.value = false
+      connectionError.value = '消息连接已失效，请重新连接'
+    }
     sdk.on(CbEvents.OnRecvNewMessage, onMessage)
     sdk.on(CbEvents.OnConnectSuccess, reconnect)
     sdk.on(CbEvents.OnConnecting, disconnect)
@@ -198,7 +224,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     sdk.on(CbEvents.OnKickedOffline, expired)
     sdk.on(CbEvents.OnUserTokenExpired, expired)
     sdk.on(CbEvents.OnUserTokenInvalid, expired)
-    const visibility = () => { if (document.visibilityState === 'visible' && connected.value) void history().catch(() => { error.value = '历史消息同步失败，请重新连接' }) }
+    const visibility = () => { if (document.visibilityState === 'visible') refresh() }
     document.addEventListener('visibilitychange', visibility)
     unsubscribe = () => {
       sdk?.off(CbEvents.OnRecvNewMessage, onMessage)
@@ -218,7 +244,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unread(conversations.data)
     await history()
     if (!current()) return true
-    connected.value = true
+    connected.value = !connectionError.value
     return true
   }
   watch(productReadAccountEpoch, () => {
@@ -226,8 +252,8 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     session = undefined
     localGroup = ''; conversationID = ''; oldest = ''
     active.value = false; connected.value = false; hasOlder.value = false
-    error.value = '账号已切换，请重新打开会话'
+    connectionError.value = '账号已切换，请重新打开会话'
   }, { flush: 'sync' })
   onUnmounted(() => { generation++; connecting?.abort(); unsubscribe() })
-  return { start, history, connected, active, error, hasOlder }
+  return { start, history, connected, active, error: computed(() => connectionError.value || error.value), hasOlder }
 }
