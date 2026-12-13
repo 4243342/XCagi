@@ -66,6 +66,12 @@ function hasRequestedDetail(response: AgentTaskResponse, id: string): response i
     !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0
 }
 
+function detailStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null): boolean {
+  return latest?.task_id === detail.task_id && latest.user_id === detail.user_id && latest.tenant_id === detail.tenant_id
+    && latest.attempt === detail.attempt && !!controlRunId(detail) && controlRunId(latest) === controlRunId(detail)
+    && latest.status !== detail.status && Date.parse(latest.updated_at || '') > Date.parse(detail.updated_at || '')
+}
+
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
   return {
     ...detail,
@@ -311,18 +317,22 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         && !tasks.value.some(task => task.task_id === requestedTaskId)
       const response = await readTaskState('任务详情', async signal => {
         const first = await agentRunsApi.getTask(requestedTaskId, undefined, signal)
-        if (!noBaseline || signal.aborted || !isCurrent() || !hasRequestedDetail(first, requestedTaskId)) return first
-        // A deep link can start before the first list snapshot. If that snapshot
-        // already shows a newer attempt, re-read once within the original budget.
+        if (signal.aborted || !isCurrent() || !hasRequestedDetail(first, requestedTaskId)) return first
+        // A list update can overtake an in-flight detail read even within one run.
+        // Share the original deadline and allow at most one additional GET.
         const latest = selectedTask.value
-        if (latest?.task_id !== requestedTaskId || latest.user_id !== first.data.user_id
-          || latest.tenant_id !== first.data.tenant_id || !Number.isSafeInteger(latest.attempt)
-          || latest.attempt <= first.data.attempt) return first
+        const newerAttempt = noBaseline && latest?.task_id === requestedTaskId
+          && latest.user_id === first.data.user_id && latest.tenant_id === first.data.tenant_id
+          && Number.isSafeInteger(latest.attempt) && latest.attempt > first.data.attempt
+        if (!newerAttempt && !detailStatusBehind(first.data, latest)) return first
         return agentRunsApi.getTask(requestedTaskId, undefined, signal)
       }, controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
+      }
+      if (detailStatusBehind(response.data, selectedTask.value)) {
+        throw new Error('任务状态已更新，详情尚未同步，请重新读取')
       }
       publishDetail(response.data)
     } catch (reason) {
