@@ -18,6 +18,7 @@ from app.domain.task_lifecycle.results import (
     verification_supports_business_completion,
 )
 
+READ_FAILURE_MESSAGE = "业务数据读取未完成，统计结果不完整。请重新查询。"
 INCOMPLETE_GOAL_MESSAGE = (
     "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
 )
@@ -398,6 +399,31 @@ def failure_diagnostics(run: Any, result: dict[str, Any]) -> dict[str, str]:
     return {"failure_stage": stage, "failure_kind": kind, "failure_reason": reason}
 
 
+def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
+    """Every business call must be a verified read or a matching failed read."""
+    failed = False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("read_only") is not True:
+            return False
+        if receipt_verified(row):
+            continue
+        receipt = row.get("receipt")
+        if (
+            not isinstance(receipt, dict)
+            or row.get("state") not in (
+                "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
+            )
+            or receipt.get("status") != row["state"]
+            or receipt.get("success") is not False
+            or receipt.get("pending_approval")
+            or receipt.get("committed")
+            or receipt.get("verified")
+        ):
+            return False
+        failed = True
+    return failed
+
+
 def classify_runtime_result(
     result: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -434,6 +460,20 @@ def classify_runtime_result(
         and not receipt_verified(row)
         for row in rows
     )
+    # Only terminal host-classified reads can fail without a write to reconcile.
+    # Missing, conflicting or active receipts and unsettled model usage stay fenced.
+    if (
+        ("unknown" in states or (runtime_status == "failed" and "failed" in states))
+        and not model_unsettled(metadata)
+        and not execution_result_outcome_unknown(result, include_execution=True)
+        and not result.get("pending_approval")
+        and terminal_read_failure(rows)
+    ):
+        result.update(
+            exit_status="failed", execution_state="failed", error_code="business_read_failed",
+            error=READ_FAILURE_MESSAGE, output=READ_FAILURE_MESSAGE, reconciliation_required=False,
+        )
+        return "failed"
     if "unknown" in states or unbound_write or model_unsettled(metadata):
         notice = "执行或模型计量结果尚未确定，请核对原任务回执"
         lines = [notice + "。"]
