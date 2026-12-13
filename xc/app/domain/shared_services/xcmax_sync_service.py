@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import importlib
 import ipaddress
@@ -84,9 +85,17 @@ def _peer_base_url(remote_host: str | None, remote_port: int | None) -> str:
 
 def _read_sync_object(response: Any, limit: int) -> dict[str, Any]:
     # A valid prefix alone cannot acknowledge a page or a pending delivery.
-    raw = response.read(limit + 1)
+    # HTTPResponse.read(amt) can return a short body without raising when
+    # Content-Length is known. Capture the remaining size before read mutates it.
+    expected = getattr(response, "length", None)
+    try:
+        raw = response.read(limit + 1)
+    except http.client.IncompleteRead as exc:
+        raise ConnectionError("incomplete sync response") from exc
     if len(raw) > limit:
         raise ValueError("sync response exceeds byte limit")
+    if isinstance(expected, int) and len(raw) < expected:
+        raise ConnectionError("incomplete sync response")
     return decode_sync_object(raw)
 
 
@@ -126,7 +135,7 @@ def _prime_csrf_cookie(
         req = urllib.request.Request(f"{base_url}/api/health", method="GET")
         with _open_sync_request(opener, req, timeout=10) as resp:
             resp.read(4096)
-    except RECOVERABLE_ERRORS as exc:
+    except (*RECOVERABLE_ERRORS, http.client.IncompleteRead) as exc:
         logger.debug("prime sync csrf cookie failed: %s", exc)
     return _csrf_token_from_jar(jar)
 
