@@ -69,6 +69,7 @@ PUBLIC_AGENT_ERROR = "Agent 执行失败，详细信息已记录"
 PUBLIC_AGENT_SERVICE_ERROR = "Agent 服务暂时不可用，请稍后重试"
 PUBLIC_APPROVAL_ERROR = "approval_grant 无效、过期或与当前步骤不匹配"
 _XIAOX_CONTROL_MESSAGES = {
+    "request_limit": "原任务已达到请求上限，请查看原任务的进度和回执",
     "feedback_content_conflict": "补充内容或文件版本与原请求不一致，请核对原文和版本",
     "artifact_version_unavailable": "原任务的该文件版本已不可用，请刷新文件回执",
     "reconciliation_required": "原任务执行结果尚需核对，暂不能恢复或重试",
@@ -104,6 +105,7 @@ _XIAOX_PUBLIC_CONTROL_CODES = {
     "invalid_ttl": "invalid_ttl",
     "owner_changed": "owner_changed",
     "reconciliation_required": "reconciliation_required",
+    "request_limit": "request_limit",
     "resume_context_missing": "resume_context_missing",
     "run_inactive": "run_inactive",
     "runtime_budget_exhausted": "runtime_budget_exhausted",
@@ -345,33 +347,48 @@ def internal_error_response(operation: str) -> JSONResponse:
 
 def _feedback_target(run: Any) -> dict[str, str] | None:
     """Advertise only the original root conversation eligible for scoped feedback."""
-    context = run.metadata.get("runtime_context") or {}
-    pending = run.metadata.get("_xiaox_queued_request") or {}
-    key = pending.get("request_key")
+    context = run.metadata.get("runtime_context")
+    pending = run.metadata.get("_xiaox_queued_request")
+    requests = run.metadata.get("runtime_requests")
     if (
         run.metadata.get("runtime_type") != "xiaox"
         or run.status not in {"queued", "running"}
+        or not isinstance(context, dict)
         or context.get("parent_run_id")
         or run.metadata.get("subtask_contract")
+        or not isinstance(pending, dict)
         or pending.get("state") != "queued"
-        or not key
-        or key != run.metadata.get("runtime_current_request_key")
+        or not isinstance(requests, dict)
     ):
         return None
-    source = (run.metadata.get("runtime_requests") or {}).get(key) or {}
-    turn = source.get("turn_id")
+    from app.infrastructure.xiaox.queue_feedback import matches_feedback_source
+
+    key = pending.get("request_key")
+    if (
+        not isinstance(key, str)
+        or key != run.metadata.get("runtime_current_request_key")
+        or not matches_feedback_source(requests, key, run)
+    ):
+        return None
+    source = requests[key]
     session = context.get("session_id") or context.get("conversation_id")
     if (
         source.get("state") == "queued"
-        and isinstance(turn, str) and turn
-        and isinstance(session, str) and session
+        and len(source["turn_id"]) <= 160
+        and isinstance(session, str)
+        and session.strip()
+        and context.get("conversation_id") in (None, "", session)
     ):
-        return {"turn_id": turn, "session_id": session}
+        return {"turn_id": source["turn_id"], "session_id": session}
     return None
 
 
 def run_response(
-    run: Any, *, principal: AgentPrincipal, read_run: Callable[[str], Any] | None = None
+    run: Any,
+    *,
+    principal: AgentPrincipal,
+    read_run: Callable[[str], Any] | None = None,
+    feedback_request_id: str | None = None,
 ) -> dict[str, Any]:
     if run_owned_by(run, principal):
         from app.infrastructure.xiaox.receipt_projection import refresh_xiaox_receipts
@@ -425,6 +442,17 @@ def run_response(
             extra["reconciliation_required"] = True
         if target := _feedback_target(run):
             extra["feedback_target"] = target
+            if feedback_request_id:
+                from app.infrastructure.xiaox.queue_feedback import (
+                    has_queue_feedback_evidence,
+                    read_queue_feedback_receipt,
+                )
+
+                if receipt := read_queue_feedback_receipt(run, feedback_request_id):
+                    extra["feedback_receipt"] = receipt
+                elif has_queue_feedback_evidence(run, feedback_request_id):
+                    extra.pop("feedback_target")
+                    extra["feedback_reconciliation_required"] = True
         command = repository.latest_task_control(run.run_id)
         if command is not None:
             extra["control_command"] = command.to_dict()
@@ -655,9 +683,11 @@ def control_xiaox_run(
             # current ownership, expiry and bytes again before any model request.
             turn_input = {**(original_input or {}), "attachment_upload_ids": upload_ids}
         request_key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
-        requests = run.metadata.get("runtime_requests") or {}
+        requests = run.metadata.get("runtime_requests", {})
+        if not isinstance(requests, dict) or not isinstance(requests.get(request_key, {}), dict):
+            raise XiaoxBindingError("reconciliation_required", "原请求记录需要核对")
         duplicate = request_key in requests
-        existing = requests.get(request_key) or {}
+        existing = requests.get(request_key, {})
         if action == "resume" and (
             scoped_feedback
             or (

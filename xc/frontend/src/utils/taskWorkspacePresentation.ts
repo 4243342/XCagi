@@ -54,7 +54,14 @@ export function taskStatusOf(task: AgentTaskSummary | null | undefined): string 
   const status = task.status || 'unknown'
   if (['cancelled', 'rejected', 'paused'].includes(status)) return status
   if (taskNeedsApproval(task)) return 'waiting_approval'
-  if (status === 'waiting_user') return task.attention_state === 'input_required' ? 'waiting_input' : status
+  if (status === 'waiting_user') {
+    const progress = task.progress
+    if (progress?.status === status && progress.attempt === task.attempt && Number.isSafeInteger(task.attempt) && task.attempt > 0) {
+      if (progress.wait_reason === 'authorization') return 'waiting_auth'
+      if (progress.wait_reason === 'input') return 'waiting_input'
+    }
+    return task.attention_state === 'input_required' ? 'waiting_input' : status
+  }
   if (dimension(task, 'execution_status') === 'completed') {
     const verification = dimension(task, 'verification_status')
     if (verification === 'running') return 'verifying'

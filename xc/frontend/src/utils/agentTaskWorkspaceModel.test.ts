@@ -145,6 +145,7 @@ describe('groupAgentRunsIntoTasks', () => {
       capabilities: { approve, pause: true, resume: false, cancel: true, retry: false, evidence: true },
     }])
     expect(task.payload?.stateDimensions).toMatchObject({ approval_status: 'pending' })
+    expect(task.stage).toBe('等待审批')
     expect(task.payload?.capabilities).toMatchObject({ approve })
   })
 
@@ -154,7 +155,7 @@ describe('groupAgentRunsIntoTasks', () => {
       ['planning', 'running', '正在生成执行计划'],
       ['running', 'running', '执行中'],
       ['retrying', 'running', '正在重试'],
-      ['waiting_user', 'blocked', '等待审批或用户确认'],
+      ['waiting_user', 'blocked', '等待处理'],
       ['blocked', 'blocked', '任务已阻塞，请核对原因'],
       ['paused', 'paused', '已暂停，可继续'],
       ['completed', 'success', '任务完成'],

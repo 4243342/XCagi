@@ -1,4 +1,3 @@
-import { webcrypto } from 'node:crypto'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
@@ -616,6 +615,7 @@ describe('ChatView interactions', () => {
 
   it('通话轮复用当前消息与发送通道，卸载后清空登记', async () => {
     const wrapper = await mountChatView()
+    expect(voiceChatBridge.value?.conversationKey?.value).toBeTruthy()
     expect(voiceChatBridge.value?.messages).toBe(messagesRef)
     expect(voiceChatBridge.value?.isStreamingReply).toBe(mockChatViewApi.isStreamingReply)
     expect(voiceChatBridge.value?.loadingProgressText).toBe(mockChatViewApi.loadingProgressText)

@@ -20,6 +20,7 @@ from app.application.agent_orchestrator.runtime_context import merge_runtime_con
 from app.application.agent_orchestrator.session_renewal import renew_approval_session
 from app.application.agent_orchestrator.task_execution_models import (
     require_execution_identity,
+    resumed_execution_state,
     xiaox_queue_outcome,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -98,19 +99,55 @@ def _verified_xiaox_child_effects(db: Any, run: AgentRun, effects: list[str]) ->
 
 def unresolved_effects(db: Any, run: AgentRun, *, clear_confirmed: bool = False) -> list[str]:
     """Only a durable successful step receipt can settle an old open effect."""
-    from app.application.agent_orchestrator.result_verification import verified_effect_receipt
-    from app.application.agent_orchestrator.task_models import tenant_id_of_run
     from app.domain.task_lifecycle.control import SessionBook
 
     book = SessionBook(db)
-    tenant = tenant_id_of_run(run)
-    body = book.get("agent", tenant, run.run_id)
+    body = book.get("agent", tenant_id_of_run(run), run.run_id)
+    return _remaining_effects(db, run, body, clear_confirmed=clear_confirmed)
+
+
+def _continuation_body(db: Any, run: AgentRun) -> dict[str, Any] | None:
+    from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError
+
+    try:
+        return SessionBook(db).get("agent", tenant_id_of_run(run), run.run_id, strict=True)
+    except TaskLifecycleError:
+        return None
+
+
+def startup_effects(db: Any, run: AgentRun) -> list[str] | None:
+    """An unreadable history must neither authorize replay nor stall unrelated runs."""
+    body = _continuation_body(db, run)
+    if body is None:
+        return None
+    return _remaining_effects(db, run, body, clear_confirmed=False)
+
+
+def _require_continuation_receipt(
+    db: Any, run: AgentRun, *, observation_only: bool = False
+) -> None:
+    body = _continuation_body(db, run)
+    if body is None:
+        raise ApprovalGrantError("原任务执行回执异常，请先核对原始记录")
+    if observation_only:
+        if body.get("effects"):
+            raise ApprovalGrantError("原任务仍有未结清副作用，核验只能更新观察")
+    elif _remaining_effects(db, run, body, clear_confirmed=True):
+        raise ApprovalGrantError("任务仍有未确认的业务写入，需要人工核对")
+
+
+def _remaining_effects(
+    db: Any, run: AgentRun, body: dict[str, Any], *, clear_confirmed: bool
+) -> list[str]:
+    from app.application.agent_orchestrator.result_verification import verified_effect_receipt
+    from app.domain.task_lifecycle.control import SessionBook
+
     completed = {step.step_id for step in run.steps if verified_effect_receipt(run, step)}
     completed.update(_verified_xiaox_child_effects(db, run, body.get("effects") or []))
     remaining = sorted(set(body.get("effects") or []) - completed)
     if clear_confirmed and not remaining and body.get("effects"):
         body["effects"] = []
-        book.put("agent", tenant, run.run_id, body)
+        SessionBook(db).put("agent", tenant_id_of_run(run), run.run_id, body)
     return remaining
 
 
@@ -132,7 +169,7 @@ def reconcile_xiaox_receipts(
         model_unsettled,
         receipt_verified,
     )
-    from app.domain.task_lifecycle.control import SessionBook, remember
+    from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError, remember
     from app.infrastructure.xiaox.binding import (
         XiaoxBinding,
         XiaoxBindingError,
@@ -228,7 +265,12 @@ def reconcile_xiaox_receipts(
             if fenced != 1:
                 return None
             book = SessionBook(db)
-            body = book.get("agent", str(execution.tenant_id or ""), previous.run_id)
+            try:
+                body = book.get(
+                    "agent", str(execution.tenant_id or ""), previous.run_id, strict=True
+                )
+            except TaskLifecycleError:
+                return None
             if body.get("effects") or execution.last_error_code == "needs_verification":
                 return None
         for child_id, child in children.items():
@@ -382,13 +424,11 @@ def retry_and_enqueue(
             raise ApprovalGrantError(error)
         if verification_lease_token:
             from app.application.agent_orchestrator.stale_run_reconciler import _owns_current_task
-            from app.application.agent_orchestrator.task_models import tenant_id_of_run
             from app.application.agent_orchestrator.verification_recovery import (
                 VERIFICATION_RECOVERY_KEY,
                 verification_can_finalize,
                 verification_can_resume_checkpoint,
             )
-            from app.domain.task_lifecycle.control import SessionBook
             from app.domain.task_lifecycle.machine import DEFAULT_MAX_ATTEMPTS
             from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
@@ -415,8 +455,7 @@ def retry_and_enqueue(
                 raise ApprovalGrantError("原回执或授权未满足自动最终确认条件")
             # Observation is not effect reconciliation. Even a successful readback
             # cannot clear an outstanding effect, nor renew a login/approval.
-            if SessionBook(db).get("agent", tenant_id_of_run(run), run.run_id).get("effects"):
-                raise ApprovalGrantError("原任务仍有未结清副作用，核验只能更新观察")
+            _require_continuation_receipt(db, run, observation_only=True)
             now = time.time() if verification_time is None else verification_time
             if float(recovery.get("lease_until") or 0) <= now:
                 raise VerificationLeaseExpired("原核验观察租约已过期，需要重新核验")
@@ -430,8 +469,7 @@ def retry_and_enqueue(
                 "reason_code": reason,
             }
         else:
-            if unresolved_effects(db, run, clear_confirmed=True):
-                raise ApprovalGrantError("任务仍有未确认的业务写入，需要人工核对")
+            _require_continuation_receipt(db, run)
             renew_approval_session(
                 run,
                 principal_id=principal_id,
@@ -520,8 +558,7 @@ def resume_and_enqueue(
             raise ApprovalGrantError("任务执行结果尚需人工核对，不能恢复执行")
         if any(step.status == "running" for step in run.steps):
             raise ApprovalGrantError("任务存在执行结果未确认的步骤，需要先核对")
-        if unresolved_effects(db, run, clear_confirmed=True):
-            raise ApprovalGrantError("任务仍有未确认的业务写入，需要人工核对")
+        _require_continuation_receipt(db, run)
         renew_approval_session(
             run,
             principal_id=principal_id,
@@ -531,7 +568,8 @@ def resume_and_enqueue(
         )
         context = merge_runtime_context(run, runtime_context)
         next_status = resumed_run_status(run)
-        queue_state = "waiting_approval" if next_status == "waiting_user" else next_status
+        run.status = next_status
+        queue_state = resumed_execution_state(run)
         if execution is not None and not execution_transition_allowed(
             str(execution.state), queue_state
         ):
@@ -589,7 +627,6 @@ def resume_and_enqueue(
             "requested_by": principal_id,
             "command_id": command.command_id,
         }
-        run.status = next_status
         if next_status == "queued":
             run.metadata["dispatch"] = {
                 "state": "queued",
@@ -605,7 +642,22 @@ def resume_and_enqueue(
         runs.save_in_session(db, run)
         if next_status == "queued":
             queue.enqueue_in_session(db, run, requested_by=principal_id)
-        elif execution is not None:
+        elif execution is not None and execution.state != queue_state:
+            from app.domain.task_lifecycle.control import SessionBook, remember
+
+            # Restoring a wait is not a new approval request. Keep its original deadline.
+            book = SessionBook(db)
+            tenant = tenant_id_of_run(run)
+            body = book.get("agent", tenant, run_id, strict=True)
+            remember(
+                body,
+                at=now,
+                source=execution.state,
+                target=queue_state,
+                code="",
+                actor=principal_id,
+            )
+            book.put("agent", tenant, run_id, body)
             execution.state = queue_state
             execution.updated_at = now
     return run

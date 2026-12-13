@@ -84,3 +84,19 @@ export function taskHasUncertainReceipt(task: AgentTaskSummary): boolean {
   const activeRun = activeRunOfSummary(task)
   return task.status === 'unknown' || task.metadata?.reconciliation_required === true || Boolean(activeRun && runHasUncertainReceipt(activeRun))
 }
+
+/** A rejected duplicate may trigger a fresh read, never a control acknowledgement. */
+export function isQueuedControlConflict(reason: unknown, action: string, runId: string, taskId: string): boolean {
+  const error = asRecord(reason)
+  const body = asRecord(error.data)
+  const run = asRecord(body.data)
+  const context = asRecord(asRecord(run.metadata).task_context)
+  const execution = asRecord(body.execution)
+  const result = asRecord(body.runtime_result)
+  return (action === 'resume' || action === 'retry') && error.status === 409
+    && body.success === false && body.error_code === 'binding_conflict'
+    && result.ok === false && result.error_code === 'binding_conflict' && result.run_id === runId
+    && run.run_id === runId && run.status === 'queued' && (!('task_id' in run) || run.task_id === taskId)
+    && (!('task_id' in context) || context.task_id === taskId)
+    && execution.run_id === runId && execution.task_id === taskId && execution.state === 'queued'
+}

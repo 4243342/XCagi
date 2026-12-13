@@ -552,6 +552,7 @@ const startVoiceCallFromHost = () => {
  */
 const registerVoiceChatBridge = () => {
   voiceChatBridge.value = {
+    conversationKey: messageSessionKey,
     messages,
     sendMessage: chatSendMessage,
     isLoading,
@@ -647,6 +648,7 @@ async function controlWorkspaceTask(action: 'approve' | 'pause' | 'cancel' | 're
 
 const { approveTaskWithFeedback, approveRunFromChat } = useTaskApprovalFeedback({
   currentSessionId, approveTask, syncSessionMessages,
+  pageScopeKey: () => JSON.stringify([messageSessionKey.value, workspaceTaskId.value, visibleActiveTaskId.value]),
 })
 
 const messageInput = ref('')
