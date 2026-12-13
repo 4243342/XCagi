@@ -17,6 +17,10 @@ class MemorySnapshotCapacityError(ValueError):
     """The original JSON authority exceeds its supported verification capacity."""
 
 
+class MemorySnapshotIntegrityError(ValueError):
+    """The original snapshot contains ambiguous or conflicting owner identities."""
+
+
 class JsonMemoryStorage:
     MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 
@@ -37,8 +41,25 @@ class JsonMemoryStorage:
         if not self.path.exists():
             return {}
         with self.path.open("r", encoding="utf-8") as stream:
-            data = json.load(stream)
-        return self.decode_snapshot(data, deserialize=self.deserialize)
+            return self.parse_snapshot(stream.read(), deserialize=self.deserialize)
+
+    @staticmethod
+    def _unique_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        data: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in data:
+                raise MemorySnapshotIntegrityError("memory snapshot contains duplicate JSON members")
+            data[key] = value
+        return data
+
+    @classmethod
+    def parse_snapshot(
+        cls, content: str, *, deserialize: Callable[[JsonObject], UserMemory] = UserMemory.from_dict
+    ) -> dict[str, UserMemory]:
+        """Parse the original JSON authority without silently overwriting members."""
+        return cls.decode_snapshot(
+            json.loads(content, object_pairs_hook=cls._unique_members), deserialize=deserialize
+        )
 
     @staticmethod
     def decode_snapshot(
@@ -47,7 +68,15 @@ class JsonMemoryStorage:
         """Decode an already opened snapshot without creating users or writing caches."""
         if not isinstance(data, dict):
             raise ValueError("memory store must contain an object")
-        return {user_id: deserialize(value) for user_id, value in data.items()}
+        memories: dict[str, UserMemory] = {}
+        for user_id, value in data.items():
+            if not isinstance(value, dict) or value.get("user_id") != user_id:
+                raise MemorySnapshotIntegrityError("memory snapshot owner mismatch")
+            memory = deserialize(value)
+            if memory.user_id != user_id:
+                raise MemorySnapshotIntegrityError("memory snapshot owner mismatch")
+            memories[user_id] = memory
+        return memories
 
     def write(self, memories: dict[str, UserMemory]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
