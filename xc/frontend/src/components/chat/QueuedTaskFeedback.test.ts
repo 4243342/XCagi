@@ -605,3 +605,74 @@ it('lets a returning user check status before retyping and checks again if the t
   expect(send).toHaveBeenCalledOnce()
   expect(restored.text()).toContain('暂时无法确认原会话和轮次')
 })
+
+it.each(['lost', 'recheck', 'retyped'])('recovers the exact durable feedback receipt after %s without a second POST', async mode => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('lost'))
+  const read = vi.spyOn(agentRunsApi, 'getRun').mockImplementation(async (_run, _signal, id) => ({
+    ...activeRun(), feedback_receipt: receipt(id || 'missing').feedback_receipt,
+  }))
+  if (mode !== 'lost') read.mockRejectedValueOnce(new Error('offline'))
+  let wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  if (mode !== 'lost') {
+    wrapper.unmount()
+    if (mode === 'recheck') {
+      wrapper = mount(QueuedTaskFeedback, { props })
+      await wrapper.findAll('button').find(b => b.text() === '重新核对原任务')!.trigger('click')
+    } else {
+      wrapper = await form()
+      await wrapper.get('textarea').setValue('different draft')
+      await wrapper.get('form').trigger('submit')
+    }
+    await flushPromises()
+  }
+  expect(send).toHaveBeenCalledOnce()
+  expect(read).toHaveBeenLastCalledWith('parent', expect.any(AbortSignal), send.mock.calls[0][3])
+  expect(wrapper.text()).toContain('原编号的补充已收到')
+  expect(wrapper.find('form').exists()).toBe(false)
+  expect(sessionStorage.length).toBe(0)
+  if (mode === 'retyped') {
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.get('textarea').element.value).toBe('different draft')
+    expect(wrapper.get('textarea').element.readOnly).toBe(false)
+  }
+})
+
+it.each(['wrong-id', 'blank-event', 'wrong-version', 'foreign-turn'])('does not confirm a %s status receipt', async mode => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('lost'))
+  vi.spyOn(agentRunsApi, 'getRun').mockImplementation(async (_run, _signal, id) => ({
+    ...activeRun(),
+    feedback_target: mode === 'foreign-turn' ? { ...originalTarget, turn_id: 'foreign' } : originalTarget,
+    feedback_receipt: {
+      request_id: mode === 'wrong-id' ? 'other' : id || '',
+      event_id: mode === 'blank-event' ? ' ' : 'evt',
+      artifact_version: mode === 'wrong-version' ? { run_id: 'child', artifact_id: 'file', sha256: 'b'.repeat(64) } : undefined,
+    },
+  }))
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('已收到')
+  expect(Object.values(sessionStorage)).toEqual([send.mock.calls[0][3]])
+})
+
+it.each(['match', 'sha256', 'artifact_id', 'run_id', 'missing'])('only recovers the requested file version on GET (%s)', async mode => {
+  const version = { run_id: 'child', artifact_id: 'report', sha256: 'a'.repeat(64) }
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('lost'))
+  vi.spyOn(agentRunsApi, 'getRun').mockImplementation(async (_run, _signal, id) => ({
+    ...activeRun(),
+    feedback_receipt: {
+      request_id: id || '', event_id: 'event',
+      artifact_version: mode === 'missing' ? undefined : mode === 'match' ? version : { ...version, [mode]: 'b'.repeat(64) },
+    },
+  }))
+  const wrapper = mount(QueuedTaskFeedback, { props: { ...props, artifactVersion: version } })
+  await wrapper.get('button').trigger('click')
+  await wrapper.get('textarea').setValue('只修改这份表')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(send).toHaveBeenCalledOnce()
+  expect(wrapper.text().includes('原编号的补充已收到')).toBe(mode === 'match')
+  expect(sessionStorage.length).toBe(mode === 'match' ? 0 : 1)
+})

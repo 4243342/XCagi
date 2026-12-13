@@ -384,7 +384,11 @@ def _feedback_target(run: Any) -> dict[str, str] | None:
 
 
 def run_response(
-    run: Any, *, principal: AgentPrincipal, read_run: Callable[[str], Any] | None = None
+    run: Any,
+    *,
+    principal: AgentPrincipal,
+    read_run: Callable[[str], Any] | None = None,
+    feedback_request_id: str | None = None,
 ) -> dict[str, Any]:
     if run_owned_by(run, principal):
         from app.infrastructure.xiaox.receipt_projection import refresh_xiaox_receipts
@@ -438,6 +442,11 @@ def run_response(
             extra["reconciliation_required"] = True
         if target := _feedback_target(run):
             extra["feedback_target"] = target
+            if feedback_request_id:
+                from app.infrastructure.xiaox.queue_feedback import read_queue_feedback_receipt
+
+                if receipt := read_queue_feedback_receipt(run, feedback_request_id):
+                    extra["feedback_receipt"] = receipt
         command = repository.latest_task_control(run.run_id)
         if command is not None:
             extra["control_command"] = command.to_dict()

@@ -196,6 +196,7 @@ export interface AgentVerificationReport {
 }
 
 export interface AgentRunResponse extends ApiResponse<AgentRun> {
+  feedback_receipt?: { request_id: string; event_id: string; artifact_version?: FeedbackArtifactVersion }
   feedback_target?: { turn_id: string; session_id: string }
   approval?: AgentApprovalGrant
   capabilities?: AgentTaskCapabilities
@@ -476,7 +477,7 @@ export const agentRunsApi = {
 
   sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string, artifactVersion?: FeedbackArtifactVersion, signal?: AbortSignal) {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}/resume`
-    return api.post<AgentRunResponse & { feedback_receipt?: { request_id: string; event_id: string; artifact_version?: FeedbackArtifactVersion } }>(
+    return api.post<AgentRunResponse>(
       url, { request_id: requestId, message, runtime_context: { queued_feedback_for_turn: turnId, ...(artifactVersion ? { artifact_version: artifactVersion } : {}) } },
       { timeoutMs: 15_000, quiet: true, retry: false, signal, headers: getActiveExtensionModHeaders(url) },
     )
@@ -491,10 +492,10 @@ export const agentRunsApi = {
     return requestTaskResult<AgentRunResponse>(url, {})
   },
 
-  getRun(runId: string, signal?: AbortSignal): Promise<AgentRunResponse> {
+  getRun(runId: string, signal?: AbortSignal, feedbackRequestId?: string): Promise<AgentRunResponse> {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}`
     const headers = getActiveExtensionModHeaders(url)
-    return api.get<AgentRunResponse>(url, {}, { timeoutMs: 30_000, quiet: true,
+    return api.get<AgentRunResponse>(url, feedbackRequestId ? { feedback_request_id: feedbackRequestId } : {}, { timeoutMs: 30_000, quiet: true,
       ...(Object.keys(headers).length ? { headers } : {}), ...(signal ? { signal } : {}) })
   },
 

@@ -375,3 +375,33 @@ def accept_queue_feedback(
         ):
             raise XiaoxBindingError("binding_conflict", "原任务状态已变化，请重新读取")
         return event.event_id
+
+
+def read_queue_feedback_receipt(run: AgentRun, request_id: str) -> dict[str, Any] | None:
+    """Project one checked receipt for the owned run's current queued turn."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", request_id):
+        return None
+    requests = run.metadata.get("runtime_requests")
+    if not isinstance(requests, dict):
+        return None
+    key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
+    try:
+        entry = _checked_feedback_receipt(run, requests, key, request_id)
+        event_id = entry.get("feedback_event_id")
+        if not event_id or entry.get("feedback_source_key") != run.metadata.get(
+            "runtime_current_request_key"
+        ):
+            return None
+        events = [event for event in run.events if event.event_id == event_id]
+        if len(events) != 1:
+            return None
+        result: dict[str, Any] = {"event_id": event_id, "request_id": request_id}
+        inputs = events[0].data.get("input_data")
+        if inputs is not None:
+            version = inputs["artifact_version"]
+            public = {k: version.get(k) for k in ("run_id", "artifact_id", "sha256")}
+            _validate_feedback_version(public)
+            result["artifact_version"] = public
+        return result
+    except (TypeError, ValueError):
+        return None

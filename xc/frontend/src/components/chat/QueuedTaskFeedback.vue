@@ -22,7 +22,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { agentRunsApi, type FeedbackArtifactVersion } from '@/api/agentRuns'
+import { agentRunsApi, type AgentRunResponse, type FeedbackArtifactVersion } from '@/api/agentRuns'
 import { captureAuthSession } from '@/utils/authSessionCache'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { createTraceId } from '@/utils/networkStability'
@@ -90,6 +90,14 @@ function remember(id: string) {
   } catch { /* The active form still holds the same request ID. */ }
 }
 
+function matchesReceipt(receipt: AgentRunResponse['feedback_receipt'], id: string) {
+  const version = props.artifactVersion
+  return !!receipt && receipt.request_id === id && typeof receipt.event_id === 'string' && !!receipt.event_id.trim()
+    && (version ? receipt.artifact_version?.run_id === version.run_id
+      && receipt.artifact_version.artifact_id === version.artifact_id
+      && receipt.artifact_version.sha256 === version.sha256 : receipt.artifact_version === undefined)
+}
+
 async function submit() {
   const text = message.value.trim()
   if (!text || tooLong.value || busy.value || !available.value) return
@@ -100,7 +108,7 @@ async function submit() {
   if (id === restoredId) {
     busy.value = true
     await readStatus({ current, outcome: 'restored', notice: restoredNotice })
-    if (!current() || !available.value) return
+    if (!current() || !available.value || requestId.value !== id) return
   }
   remember(id)
   recheckSession.value = undefined
@@ -119,13 +127,7 @@ async function submit() {
       feedbackRequest,
     )
     if (!current()) return
-    const receipt = result?.feedback_receipt
-    if (result?.success !== true || result.data?.run_id !== props.runId || receipt?.request_id !== id
-      || (!version && receipt?.artifact_version !== undefined)
-      || (version && (receipt?.artifact_version?.run_id !== version.run_id
-        || receipt?.artifact_version?.artifact_id !== version.artifact_id
-        || receipt?.artifact_version?.sha256 !== version.sha256))
-      || typeof receipt.event_id !== 'string' || !receipt.event_id.trim()) {
+    if (result?.success !== true || result.data?.run_id !== props.runId || !matchesReceipt(result.feedback_receipt, id)) {
       throw new Error('missing_feedback_receipt')
     }
     outcome = 'acknowledged'
@@ -173,8 +175,9 @@ async function readStatus(check: StatusCheck) {
   notice.value = check.notice
   try {
     statusRead = new AbortController()
+    const lookup = check.outcome === 'restored' || check.outcome === 'uncertain' ? requestId.value : ''
     const latest = await readWithDeadline(
-      signal => agentRunsApi.getRun(props.runId, signal),
+      signal => lookup ? agentRunsApi.getRun(props.runId, signal, lookup) : agentRunsApi.getRun(props.runId, signal),
       12_000,
       '原任务状态读取超时',
       statusRead,
@@ -189,6 +192,15 @@ async function readStatus(check: StatusCheck) {
       const activeRun = status === 'queued' || status === 'running'
       const target = latest.feedback_target
       available.value = activeRun && target?.turn_id === props.turnId && target.session_id === props.sessionId
+      if (available.value && lookup && matchesReceipt(latest.feedback_receipt, lookup)) {
+        remember('')
+        open.value = false
+        submittedText.value = ''
+        if (lookup !== restoredId) message.value = ''
+        notice.value = '已核对回执，原编号的补充已收到，未再次发送。'
+        if (message.value) notice.value += ' 本次重填内容保留为未发送草稿。'
+        return
+      }
       if (activeRun && !available.value) notice.value += ' 暂时无法确认原会话和轮次，请重新核对原任务。'
       if (!available.value && !['completed', 'succeeded', 'failed', 'cancelled', 'rejected', 'timed_out', 'skipped'].includes(status)) {
         recheckSession.value = check

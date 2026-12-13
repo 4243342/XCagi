@@ -438,3 +438,64 @@ def test_status_read_does_not_offer_damaged_feedback_target(runtime_entry, monke
         row.payload_json = original
     assert state.client.get(url).json()["feedback_target"] == target
     assert state.calls == [] and state.queue.get(run_id).execution_count == 0
+
+
+@pytest.mark.parametrize("damage", ["none", "owner", "source", "digest", "event"])
+def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
+    runtime_entry, monkeypatch, damage
+):
+    from tests.test_application.test_xiaox_chat_delivery import queue_chat
+
+    state = runtime_entry
+    context, queued, _ = queue_chat(state, monkeypatch)
+    run_id = queued["run_id"]
+    url = f"/api/agent/runs/{run_id}"
+    request_id = "feedback_read_1"
+    params = {"feedback_request_id": request_id}
+    body = {
+        "request_id": request_id,
+        "runtime_context": {"queued_feedback_for_turn": context["turn_id"]},
+        "message": "按客户分类",
+    }
+    assert "feedback_receipt" not in state.client.get(url, params=params).json()
+    receipt = state.client.post(url + "/resume", json=body).json()["feedback_receipt"]
+    assert "feedback_receipt" not in state.client.get(url).json()
+    assert (
+        "feedback_receipt"
+        not in state.client.get(url, params={"feedback_request_id": "feedback_other"}).json()
+    )
+    valid = state.client.get(url, params=params).json()
+    assert valid.get("feedback_receipt") == receipt
+    run = state.repository.get(run_id)
+    requests = run.metadata["runtime_requests"]
+    entry = next(row for row in requests.values() if row.get("turn_id") == request_id)
+    if damage == "owner":
+        event = next(e for e in run.events if e.data.get("source_id") == receipt["event_id"])
+        event.data["owner_id"] = "other"
+    elif damage == "source":
+        entry["feedback_source_key"] = "foreign"
+    elif damage == "digest":
+        entry["digest"] = "0" * 64
+    elif damage == "event":
+        entry["feedback_event_id"] = "missing"
+    if damage == "owner":
+        import json
+
+        from app.db.models.agent import AgentRunRecord
+
+        with state.actor.factory.begin() as db:
+            row = db.get(AgentRunRecord, run_id)
+            payload = json.loads(row.payload_json)
+            [record] = [e for e in payload["events"] if e["event_id"] == event.event_id]
+            record["data"] = event.data
+            row.payload_json = json.dumps(payload)
+    elif damage != "none":
+        assert state.repository.save_if_unchanged(run, state.repository.get(run_id))
+    state.actor.factory.kw["bind"].dispose()
+    before = state.repository.get(run_id).to_dict()
+    for _ in range(2):
+        result = state.client.get(url, params=params)
+        assert result.status_code == 200
+        assert result.json().get("feedback_receipt") == (receipt if damage == "none" else None)
+    assert state.repository.get(run_id).to_dict() == before
+    assert state.calls == [] and state.queue.get(run_id).execution_count == 0
