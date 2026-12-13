@@ -529,3 +529,32 @@ it('does not treat SDK errors as missing unread counts', async () => {
     expect(transport.connected.value).toBe(false)
   } finally { wrapper.unmount() }
 })
+
+it.each(['during', 'after', 'timeout'])('keeps the first older cursor across a refresh %s an unsuccessful request', async mode => {
+  const { transport, wrapper } = await openConnectedGroup()
+  vi.useFakeTimers()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    let rejectPage!: (error: Error) => void
+    fake.history.mockReturnValueOnce(new Promise((_, reject) => { rejectPage = reject }))
+    const older = transport.history(true).catch(() => 'failed')
+    if (mode === 'after') {
+      rejectPage(new Error('offline'))
+      expect(await older).toBe('failed')
+    }
+    fake.history.mockResolvedValueOnce(historyPage('newest', true))
+    fake.callbacks.get('OnConnectSuccess')!(undefined)
+    await flushPromises()
+    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(15_000)
+    if (mode === 'during') rejectPage(new Error('offline'))
+    expect(await older).toBe('failed')
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('second'))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'first' }))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'second' }))
+    expect(transport.hasOlder.value).toBe(false)
+  } finally { vi.useRealTimers(); wrapper.unmount() }
+})

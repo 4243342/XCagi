@@ -132,6 +132,9 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   async function history(older = false) {
     if (!older) return readPage(false)
     if (olderRead) return olderRead
+    // Preserve the cursor before waiting. A reconnect may return an end page
+    // while the first older read is offline or still in flight.
+    if (oldest && hasOlder.value) browsingHistory = true
     const pending = readPage(true)
     olderRead = pending
     try { await pending }
