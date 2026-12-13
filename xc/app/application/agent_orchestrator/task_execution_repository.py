@@ -443,7 +443,8 @@ class InMemoryTaskExecutionRepository:
             body["effects"] = []
         if visible in APPROVAL_STATES:
             body["approver"] = body.get("approver") or row.user_id
-            body["approval_requested_at"] = now
+            if previous != "paused" or "approval_requested_at" not in body:
+                body["approval_requested_at"] = now
         remember(
             body,
             at=now,

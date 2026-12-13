@@ -642,7 +642,22 @@ def resume_and_enqueue(
         runs.save_in_session(db, run)
         if next_status == "queued":
             queue.enqueue_in_session(db, run, requested_by=principal_id)
-        elif execution is not None:
+        elif execution is not None and execution.state != queue_state:
+            from app.domain.task_lifecycle.control import SessionBook, remember
+
+            # Restoring a wait is not a new approval request. Keep its original deadline.
+            book = SessionBook(db)
+            tenant = tenant_id_of_run(run)
+            body = book.get("agent", tenant, run_id, strict=True)
+            remember(
+                body,
+                at=now,
+                source=execution.state,
+                target=queue_state,
+                code="",
+                actor=principal_id,
+            )
+            book.put("agent", tenant, run_id, body)
             execution.state = queue_state
             execution.updated_at = now
     return run

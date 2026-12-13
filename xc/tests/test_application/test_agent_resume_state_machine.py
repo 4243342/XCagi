@@ -331,10 +331,16 @@ def test_resume_keeps_original_wait_without_execution(repository, paired_queue, 
     repository.save(run)
     paired_queue.enqueue(run, requested_by="owner")
     assert paired_queue.transition(run.run_id, expected).state == expected
+    original = paired_queue.lifecycle(run.run_id)
     assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
     result = service.resume_run(run.run_id, requested_by="owner", execution_queue=paired_queue)
     assert result.status == "waiting_user"
     assert paired_queue.get(run.run_id).state == expected
+    history = paired_queue.lifecycle(run.run_id)
+    assert history["history"][-1]["from"] == "paused"
+    assert history["history"][-1]["to"] == expected
+    if kind == "approval":
+        assert history["approval_requested_at"] == original["approval_requested_at"]
     assert paired_queue.claim("worker", run_id=run.run_id, lease_seconds=60) is None
     assert not service.executed
 
