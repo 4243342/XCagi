@@ -56,6 +56,7 @@ BLOCKED_SUMMARIES = {
     "litellm_budget_below_minimum": "LiteLLM 网关当前周期的预算余量低于准入下限，本轮未调用模型。",
     "litellm_budget_unknown": "暂时无法核实 LiteLLM 网关当前周期的预算余量，本轮未调用模型。",
     "research_not_configured": "尚未配置自托管 SearXNG，兴趣探索等待研究来源配置。",
+    "planning_hold_requires_review": "原拒绝请求仍单独预留，请核对替代线路与授权。",
     "model_usage_unknown": "模型调用用量尚未核实，已保留预算等待原回执，本轮不采纳模型建议。",
     "portfolio_task_exceeds_life_cycle_budget": "原批准任务所需令牌超过本轮可用预算，尚未执行该任务。",
     "life_policy_changed_or_lease_lost": "全局授权已改变或本轮租约已失效，已停止后续行动并保留已有回执。",
@@ -553,6 +554,28 @@ class CyclePorts:
         except HTTPException as exc:
             raise LifeBlocked("platform_model_not_configured") from exc
         provider, model = route["provider"], route["model"]
+        hold = self.state.get("isolated_planning_hold")
+        if hold:
+            from modstore_server.llm_catalog import get_models_for_credentials
+            from modstore_server.llm_key_resolver import platform_credentials
+
+            if (
+                provider != "litellm"
+                or not self.state["policy"].get("management_planning_unlimited")
+                or hold["owner_user_id"] != self.claim["owner_user_id"]
+                or hold["grant_revision"] != self.state.get("management_planning_grant_revision")
+            ):
+                raise LifeBlocked("planning_hold_requires_review")
+            key, base = platform_credentials(provider)
+            catalog = await get_models_for_credentials(
+                hold["owner_user_id"], provider, api_key=key, base_url=base, force_refresh=False
+            )
+            model = hold["replacement"]
+            if (
+                model not in (catalog.get("runtime_models") or [])
+                or model == hold["denial"]["model"]
+            ):
+                raise LifeBlocked("planning_hold_requires_review")
         diagnostics: dict[str, str] = {}
         admission = await planning_admission(
             provider, model, owner_user_id=self.claim["owner_user_id"], diagnostics=diagnostics
@@ -562,6 +585,8 @@ class CyclePorts:
             if diagnostic in BLOCKED_SUMMARIES:
                 self.details["quota_diagnostic"] = diagnostic
             raise LifeBlocked("platform_quota_unknown_or_exhausted")
+        if hold and admission.get("budget_source") != "xiaoc_management_planning_unlimited":
+            raise LifeBlocked("planning_hold_requires_review")
         admission = dict(admission)
         admission["max_total_tokens"] = min(
             admission["max_total_tokens"], self.claim["reserved_tokens"]
