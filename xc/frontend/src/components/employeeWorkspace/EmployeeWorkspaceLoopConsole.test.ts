@@ -894,14 +894,15 @@ it.each(['fresh', 'still-old', 'denied', 'new-selection', 'other-run', 'other-ow
   },
 )
 
-it.each(['running', 'waiting_input', 'queued', 'paused', 'failed', 'completed', 'hidden', 'denied', 'detached'])(
+it.each(['running', 'waiting_input', 'queued', 'paused', 'failed', 'completed', 'hidden', 'denied', 'detached', 'partial'])(
   'checks an active task even when it stays outside the latest 200 entries (%s)', async mode => {
     vi.useFakeTimers()
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     try {
-      const status = ['hidden', 'denied', 'detached'].includes(mode) ? 'running' : mode
+      const status = ['hidden', 'denied', 'detached', 'partial'].includes(mode) ? 'running' : mode
       const original = { ...task, status, active_run: { ...task.active_run, status } }
       const recent = Array.from({ length: 200 }, (_, i) => ({ ...task, task_id: 'newer-' + i }))
+      if (mode === 'partial') recent[0].task_id = ''
       api.listTasks.mockResolvedValue({ success: true, data: recent })
       api.getTask.mockReset().mockResolvedValue({ success: true, data: original })
       const store = await setup({ task: task.task_id })

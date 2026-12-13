@@ -53,11 +53,16 @@ function validTaskSnapshot(task: AgentTaskSummary): boolean {
 }
 
 function validSummaries(rows: AgentTaskSummary[]): AgentTaskSummary[] {
+  // Count before validation so a broken copy cannot select a conflicting run.
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (typeof row?.task_id === 'string') counts.set(row.task_id, (counts.get(row.task_id) ?? 0) + 1)
+  }
   // A lightweight update can advance the run ID before replacing the embedded
   // run. Keep the new summary without attributing the old run to this attempt.
   return rows.map(row => row?.active_run_id && row.active_run?.run_id && row.active_run.run_id !== row.active_run_id
     ? { ...row, active_run: undefined }
-    : row).filter(validTaskSnapshot)
+    : row).filter(row => validTaskSnapshot(row) && counts.get(row.task_id) === 1)
 }
 
 function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
@@ -66,7 +71,7 @@ function hasRequestedDetail(response: AgentTaskResponse, id: string): response i
     !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0
 }
 
-function detailStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null): boolean {
+function taskStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null): boolean {
   if (!latest || latest.task_id !== detail.task_id || latest.user_id !== detail.user_id || latest.tenant_id !== detail.tenant_id
     || latest.attempt !== detail.attempt || !controlRunId(detail) || controlRunId(latest) !== controlRunId(detail)
     || latest.status === detail.status) return false
@@ -75,6 +80,13 @@ function detailStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary |
   // A terminal update can share the last progress tick's timestamp.
   return summaryAt > detailAt || (summaryAt === detailAt && AGENT_TERMINAL_STATES.has(latest.status)
     && !AGENT_TERMINAL_STATES.has(detail.status))
+}
+
+function mergeListSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary | null): AgentTaskSummary {
+  // A reconnect may replay the last progress tick after the terminal event.
+  // Explicit reconciliation evidence must still reach the task controls.
+  if (known && taskStatusBehind(incoming, known) && !taskHasUncertainReceipt(incoming)) return known
+  return mergeTaskSnapshot(incoming, known)
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
@@ -191,7 +203,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (!stale.value) lastVerifiedAt.value = Date.now()
     const previous = new Map(tasks.value.map((task) => [task.task_id, task]))
     tasks.value = valid.map((task) => {
-      const merged = mergeTaskSnapshot(mergeTaskSnapshot(task, previous.get(task.task_id)), selectedTask.value)
+      const merged = mergeListSnapshot(mergeListSnapshot(task, previous.get(task.task_id)), selectedTask.value)
       // A list without a newer revision cannot undo the post-command read.
       if (confirmed && merged.task_id === confirmed.task_id && merged.attempt === confirmed.attempt
           && controlRunId(merged) === controlRunId(confirmed)
@@ -329,14 +341,14 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         const newerAttempt = noBaseline && latest?.task_id === requestedTaskId
           && latest.user_id === first.data.user_id && latest.tenant_id === first.data.tenant_id
           && Number.isSafeInteger(latest.attempt) && latest.attempt > first.data.attempt
-        if (!newerAttempt && !detailStatusBehind(first.data, latest)) return first
+        if (!newerAttempt && !taskStatusBehind(first.data, latest)) return first
         return agentRunsApi.getTask(requestedTaskId, undefined, signal)
       }, controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
       }
-      if (detailStatusBehind(response.data, selectedTask.value)) {
+      if (taskStatusBehind(response.data, selectedTask.value)) {
         throw new Error('任务状态已更新，详情尚未同步，请重新读取')
       }
       publishDetail(response.data)

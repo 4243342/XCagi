@@ -1270,6 +1270,53 @@ describe('shared office stream consistency', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['completed', 'succeeded', 'failed', 'timed_out', 'cancelled', 'rejected'])(
+    'preserves %s when a same-tick progress snapshot arrives after reconnect', async status => {
+      const updated_at = '2026-12-13T01:00:00.123Z'
+      const terminal = { ...task, updated_at, status, active_run: { ...task.active_run, status },
+        capabilities: { ...task.capabilities, pause: false, cancel: false } }
+      const delayed = { ...task, updated_at, status: 'running', active_run: { ...task.active_run, status: 'running' } }
+      store.start()
+      await store.refresh()
+      store.selectedTaskId = task.task_id
+      Stream.current.emit([terminal])
+      Stream.current.emit([delayed])
+      expect(store.tasks[0]).toMatchObject(terminal)
+      expect(store.selectedTask).toMatchObject(terminal)
+      expect(apiMock.pauseRun).not.toHaveBeenCalled()
+      Stream.current.emit([{ ...delayed, attempt: 2, active_run_id: 'run-2',
+        active_run: { ...delayed.active_run, run_id: 'run-2' } }])
+      expect(store.selectedTask).toMatchObject({ status: 'running', attempt: 2, active_run_id: 'run-2' })
+    },
+  )
+
+  it.each(['uncertain', 'newer', 'different-run'])('accepts a %s update after a terminal snapshot', async mode => {
+    const updated_at = '2026-12-13T01:00:00Z'
+    const completed = { ...task, updated_at, status: 'completed', active_run: { ...task.active_run, status: 'completed' } }
+    const runId = mode === 'different-run' ? 'run-2' : task.active_run_id
+    const next = { ...task, status: 'running', active_run_id: runId,
+      active_run: { ...task.active_run, run_id: runId, status: 'running' },
+      updated_at: mode === 'newer' ? '2026-12-13T01:00:01Z' : updated_at,
+      metadata: { reconciliation_required: mode === 'uncertain' } }
+    store.start()
+    await store.refresh()
+    Stream.current.emit([completed])
+    Stream.current.emit([next])
+    expect(store.tasks[0]).toMatchObject(next)
+  })
+
+  it('keeps the verified detail when the task reappears in a same-tick HTTP list', async () => {
+    const updated_at = '2026-12-13T01:00:00Z'
+    const completed = { ...task, updated_at, status: 'completed', active_run: { ...task.active_run, status: 'completed' } }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: completed })
+    await store.openTask(task.task_id)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...task, updated_at }] })
+    await store.refresh()
+    expect(store.selectedTask).toMatchObject(completed)
+    expect(store.tasks[0]).toMatchObject(completed)
+    expect(store.selectedDetailRead.status).toBe('ready')
+  })
+
   it.each(['drawer', 'workspace'])('replaces an obsolete first %s detail read on a new attempt', async view => {
     store.start()
     await store.refresh()
@@ -1425,6 +1472,25 @@ describe('shared office stream consistency', () => {
     Stream.current.onerror?.()
     expect(store.stale).toBe(true)
     expect(store.tasks).toHaveLength(1)
+  })
+
+  it.each(['stream', 'http', 'broken-copy'])('isolates duplicate task IDs in the %s list', async mode => {
+    store.start()
+    await store.refresh()
+    const other = { ...task, task_id: 'other', title: '正常运行' }
+    const duplicate = mode === 'broken-copy' ? { ...task, runs: [null] } : { ...task, status: 'completed' }
+    const snapshot = [task, other, duplicate]
+    if (mode === 'http') {
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: snapshot })
+      await store.refresh()
+    } else Stream.current.emit(snapshot)
+    expect(store.tasks.map(row => row.task_id)).toEqual(['other'])
+    expect(store.stale).toBe(true)
+    expect(store.error).toContain('部分任务')
+    Stream.current.emit([other, task])
+    expect(store.tasks.map(row => row.task_id)).toEqual(['other', task.task_id])
+    expect(store.stale).toBe(false)
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
   })
 
   it.each(['stream', 'http'])('isolates damaged run arrays without freezing valid %s progress', async transport => {

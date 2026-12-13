@@ -383,7 +383,9 @@ let detailVerifiedAt = 0
 watch(selectedDetailRead, read => {
   if (read.status === 'ready') detailVerifiedAt = Date.now()
 }, { immediate: true, flush: 'sync' })
-watch(() => store.lastVerifiedAt, now => {
+// Partial lists can still trigger an independent detail read without marking the list verified.
+watch(tasks, () => {
+  const now = Date.now()
   const detail = selected.value
   if (!workspaceActive || document.visibilityState === 'hidden' || historical.value || loadingHistory.value
     || actionPending.value || selectedDetailRead.value.status !== 'ready' || !detail
