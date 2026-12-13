@@ -5,7 +5,7 @@ import { defineStore } from 'pinia'
 import agentRunsApi from '@/api/agentRuns'
 import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
-import { buildFullApiUrl } from '@/api/core'
+import { buildFullApiUrl, shouldRetryRead } from '@/api/core'
 import { AGENT_TERMINAL_STATES, isQueuedControlConflict, pendingTaskAction, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
@@ -140,7 +140,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const stale = ref(true)
   const lastVerifiedAt = ref(0)
   const error = ref('')
-  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'refreshing' | 'ready' | 'failed'; message: string }
+  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'refreshing' | 'ready' | 'failed'; message: string; retryOutsideList?: boolean }
   const detailRead = ref<DetailRead>({ taskId: '', status: 'idle', message: '' })
   const selectedDetailRead = computed<DetailRead>(() => detailRead.value.taskId === selectedTaskId.value
     ? detailRead.value
@@ -309,15 +309,25 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function refreshDetail(): Promise<void> {
+    return startDetailRead(false)
+  }
+
+  function refreshOutsideList(): Promise<void> {
+    // Only a failed heartbeat on a previously verified detail earns one retry.
+    // A second failure leaves the manual retry control in place.
+    return startDetailRead(selectedDetailRead.value.status === 'ready')
+  }
+
+  function startDetailRead(heartbeat: boolean): Promise<void> {
     if (detailInFlight && ['loading', 'refreshing'].includes(selectedDetailRead.value.status)) return detailInFlight
-    const request = readSelectedDetail()
+    const request = readSelectedDetail(heartbeat)
     detailInFlight = request
     return request.finally(() => {
       if (detailInFlight === request) detailInFlight = null
     })
   }
 
-  async function readSelectedDetail(): Promise<void> {
+  async function readSelectedDetail(heartbeat: boolean): Promise<void> {
     if (!selectedTaskId.value) return
     const requestedTaskId = selectedTaskId.value
     const requestedScopeVersion = scopeVersion
@@ -355,7 +365,8 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     } catch (reason) {
       if (!isCurrent()) return
       const message = reason instanceof Error && reason.message ? reason.message : '任务详情读取失败，请刷新核对'
-      detailRead.value = { taskId: requestedTaskId, status: 'failed', message }
+      const retryOutsideList = heartbeat && (controller.signal.aborted || shouldRetryRead(reason, {}))
+      detailRead.value = { taskId: requestedTaskId, status: 'failed', message, ...(retryOutsideList && { retryOutsideList }) }
       error.value = errorMessage(reason)
     } finally {
       if (controller === detailController) detailController = null
@@ -807,6 +818,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     pendingEmployeeSubmission,
     refresh,
     refreshDetail,
+    refreshOutsideList,
     restartForScope,
     resumeAfterLogin,
     showTaskList,

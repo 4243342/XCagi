@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import { ApiError } from '@/api/core'
 import { fetchEmployeeDirectory } from '@/api/employeeDirectory'
 import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import RuntimePanel from '@/components/chat/AgentTaskRuntimePanel.vue'
@@ -934,6 +935,50 @@ it.each(['running', 'waiting_input', 'queued', 'paused', 'failed', 'completed', 
       visibility.mockRestore()
       vi.useRealTimers()
     }
+  },
+)
+
+it.each(['timeout', 'offline', 'restart', 'persistent', 'switched', 'missing', 'invalid'])(
+  'bounds recovery after a verified task outside the list loses its heartbeat (%s)', async mode => {
+    vi.useFakeTimers()
+    try {
+      const running = { ...task, status: 'running', active_run: { ...task.active_run, status: 'running' } }
+      api.listTasks.mockResolvedValue({ success: true, data: [] })
+      api.getTask.mockReset().mockResolvedValueOnce({ success: true, data: running })
+      const store = await setup({ task: task.task_id })
+      const unavailable = new ApiError('暂不可用', 503, null)
+      if (mode === 'timeout') api.getTask.mockReturnValueOnce(new Promise(() => {}))
+      else if (mode === 'invalid') api.getTask.mockResolvedValueOnce({ success: true, data: {} })
+      else if (mode === 'missing') api.getTask.mockRejectedValueOnce(Object.assign(new Error('已删除'), { status: 404 }))
+      else if (mode === 'offline') api.getTask.mockRejectedValueOnce(new ApiError('网络错误', 0, null))
+      else api.getTask.mockRejectedValueOnce(unavailable)
+      if (mode === 'persistent') api.getTask.mockRejectedValue(unavailable)
+      else api.getTask.mockResolvedValue({ success: true, data: { ...task, title: '已同步终态' } })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await store.refresh()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(store.selectedDetailRead.status).toBe('failed')
+      if (mode === 'switched') await wrapper.vm.$router.replace({ query: {} })
+      await store.refresh()
+      await flushPromises()
+      expect(api.getTask).toHaveBeenCalledTimes(2)
+      for (const elapsed of [3000, 15000, 15000, 15000, 15000]) {
+        await vi.advanceTimersByTimeAsync(elapsed)
+        await store.refresh()
+        await flushPromises()
+        if (elapsed === 3000 && mode === 'timeout') expect(api.getTask).toHaveBeenCalledTimes(2)
+      }
+      if (['missing', 'invalid', 'switched'].includes(mode)) expect(api.getTask).toHaveBeenCalledTimes(2)
+      else {
+        expect(api.getTask).toHaveBeenCalledTimes(3)
+        expect(api.getTask.mock.calls[2][0]).toBe(task.task_id)
+        if (mode === 'persistent') expect(wrapper.text()).toContain('重新读取详情')
+        else expect(wrapper.text()).toContain('已同步终态')
+      }
+      expect(api.createTask).not.toHaveBeenCalled()
+      expect(api.continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   },
 )
 

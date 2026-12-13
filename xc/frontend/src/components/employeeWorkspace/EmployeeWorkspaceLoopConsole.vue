@@ -379,19 +379,19 @@ function openConversation() {
 }
 // An active task may never return to the latest 200 entries. Use the existing
 // list heartbeat, rate-limited across SSE bursts, without another polling timer.
-let detailVerifiedAt = 0
+let lastDetailCheckAt = 0
 watch(selectedDetailRead, read => {
-  if (read.status === 'ready') detailVerifiedAt = Date.now()
+  if (read.status === 'ready' || read.retryOutsideList) lastDetailCheckAt = Date.now()
 }, { immediate: true, flush: 'sync' })
 // Partial lists can still trigger an independent detail read without marking the list verified.
 watch(tasks, () => {
   const now = Date.now()
   const detail = selected.value
   if (!workspaceActive || document.visibilityState === 'hidden' || historical.value || loadingHistory.value
-    || actionPending.value || selectedDetailRead.value.status !== 'ready' || !detail
-    || AGENT_TERMINAL_STATES.has(detail.status) || now - detailVerifiedAt < 15_000
+    || actionPending.value || (selectedDetailRead.value.status !== 'ready' && !selectedDetailRead.value.retryOutsideList) || !detail
+    || AGENT_TERMINAL_STATES.has(detail.status) || now - lastDetailCheckAt < 15_000
     || tasks.value.some(row => row.task_id === detail.task_id)) return
-  void store.refreshDetail()
+  void store.refreshOutsideList()
 })
 
 // If the task does reappear, compare against its last detail immediately.
