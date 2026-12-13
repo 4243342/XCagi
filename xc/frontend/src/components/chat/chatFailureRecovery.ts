@@ -21,15 +21,24 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
   const row = asRecord(payload)
   const data = asRecord(row.data)
   const nested = asRecord(data.data)
-  const raw = asRecord(row.execution || data.execution || nested.execution)
-  const started = row.execution_started ?? data.execution_started ?? nested.execution_started
-  const partial = [row, data, nested].some(item => item.execution_outcome === 'partial')
+  const layers = [row, data, nested]
+  const records = layers.filter(item => item.execution).map(item => asRecord(item.execution))
+  const raw = records[0] ?? {}
+  const notStarted = layers.some(item => item.execution_started === false)
+  const noWrite = notStarted || layers.some(item => ['none', 'not_executed'].includes(String(item.execution_outcome)))
+  const partial = layers.some(item => item.execution_outcome === 'partial')
+  // 网关与业务响应可能各自携带回执。外层旧预览不能盖过内层已写入的证据。
+  const mixed = records.slice(1).some(other =>
+    (typeof other.committed === 'boolean' && other.committed !== raw.committed)
+    || (other.outcome === 'partial' && raw.outcome !== 'partial')
+    || (other.effect === 'partial' && raw.effect !== 'partial')
+    || (raw.committed === true && ['none', 'not_executed'].includes(String(other.outcome))))
   const uncertain = requiresTurnReconciliation(row) || requiresTurnReconciliation(raw) || raw.effect === 'unknown'
-    || conflictingChatExecution(raw, started === false)
-    || (partial && (started === false || raw.committed !== true))
+    || mixed || records.some(record => conflictingChatExecution(record, noWrite))
+    || (partial && (noWrite || raw.committed !== true))
   if (!uncertain && typeof raw.committed !== 'boolean') {
     // 模型/规划阶段就失败时，后端会明确标记尚未开始执行：本回合没有任何业务写入。
-    if (started === false) {
+    if (notStarted) {
       return { idempotencyKey: '', intent: '', committed: false, effect: 'none', outcome: 'not_executed' }
     }
     return undefined

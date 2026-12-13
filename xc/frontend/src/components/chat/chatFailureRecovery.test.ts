@@ -102,3 +102,23 @@ it('keeps a confirmed partial write distinct from a no-write receipt and an unkn
   expect(chatFailureRecoveryText(record)).toContain('部分步骤已写入')
   expect(readChatExecution({ execution_outcome: 'partial', execution: { committed: true, outcome: 'none' } })?.outcome).toBe('unknown')
 })
+
+describe('mixed receipt envelopes', () => {
+  const preview = { committed: false, effect: 'preview', confirmable: true }
+  const written = { committed: true, effect: 'committed' }
+
+  it.each([
+    { execution: preview, data: { execution: written } },
+    { execution: written, data: { data: { execution: preview } } },
+    { execution: preview, data: { execution: { effect: 'partial' } } },
+    { execution: written, data: { execution_outcome: 'not_executed' } },
+    { execution_started: true, execution: written, data: { execution_started: false } },
+    { execution: preview, data: { execution: { outcome: 'partial', committed: false } } },
+  ])('checks conflicting receipts across response layers %j', payload => {
+    expect(readChatExecution(payload)).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+  })
+
+  it('keeps a matching repeated preview confirmable', () => {
+    expect(readChatExecution({ execution: preview, data: { execution: { ...preview } } })).toMatchObject(preview)
+  })
+})
