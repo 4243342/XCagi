@@ -135,6 +135,11 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     // A command already sent must keep its readback, even after the drawer closes.
     if (!pendingApproval.submitted) pendingApproval.controller.abort()
   }
+  // Keep an uncertain admission across route changes in this app only. The
+  // draft is never written to browser storage or sent by a navigation event.
+  const pendingEmployeeSubmission = ref<{
+    taskId: string; scope: string; employeeId: string; task: string; skill: string
+  } | null>(null)
   const pendingRetries = new Map<string, { runId: string; attempt: number }>()
   let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
@@ -601,6 +606,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   function resetScopedReads(): void {
     pendingApproval = null
     pendingRetries.clear()
+    pendingEmployeeSubmission.value = null
     controlRead?.abort()
     controlRead = null
     runtimeController?.abort()
@@ -742,6 +748,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     markTaskRead,
     openTask,
     recoverSubmittedTask,
+    pendingEmployeeSubmission,
     refresh,
     refreshDetail,
     restartForScope,

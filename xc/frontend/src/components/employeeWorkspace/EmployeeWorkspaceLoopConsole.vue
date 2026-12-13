@@ -19,6 +19,7 @@ import {
 } from 'element-plus'
 import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
+import { getApiBase } from '@/utils/apiBase'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
@@ -46,12 +47,28 @@ const managementSkill = ref('')
 const managementSkills = computed(() => isAdminConsoleSpa()
   ? employees.value.find(row => row.pack_id === employeeId.value)?.management_skills ?? []
   : [])
-watch(employeeId, () => { managementSkill.value = '' })
+watch(employeeId, () => { managementSkill.value = '' }, { flush: 'sync' })
 const employeeError = ref('')
 const taskText = ref('')
 const submitting = ref(false)
 const submitError = ref('')
-const pendingSubmission = ref<{ taskId: string; fingerprint: string } | null>(null)
+const { pendingEmployeeSubmission: pendingSubmission } = storeToRefs(store)
+function dispatchScope() {
+  return JSON.stringify([employeeDirectoryScope(), getApiBase(), isAdminConsoleSpa()])
+}
+function restoreSubmission() {
+  const saved = pendingSubmission.value
+  if (!saved) return
+  if (saved.scope !== dispatchScope()) {
+    pendingSubmission.value = null
+    return
+  }
+  employeeId.value = saved.employeeId
+  managementSkill.value = saved.skill
+  taskText.value = saved.task
+  submitError.value = '上次派发尚未确认，请先按原编号核对任务。'
+}
+restoreSubmission()
 let dispatchController: AbortController | null = null
 let scopeVersion = 0
 let workspaceActive = true
@@ -238,6 +255,7 @@ async function loadEmployees() {
   }
 }
 function openCompose() {
+  restoreSubmission()
   compose.value = true
   void loadEmployees()
   if (route.query.compose) void router.replace({ query: { ...route.query, compose: undefined } })
@@ -251,11 +269,11 @@ function clearConfirmedSubmission() {
 
 async function checkSubmission() {
   const id = pendingSubmission.value?.taskId
-  if (!id || submitting.value) return
+  if (!id || submitting.value || pendingSubmission.value?.scope !== dispatchScope()) return
   const version = scopeVersion
   const selection = selectionVersion
   const current = () => workspaceActive && selection === selectionVersion
-    && version === scopeVersion && pendingSubmission.value?.taskId === id
+    && version === scopeVersion && pendingSubmission.value?.taskId === id && pendingSubmission.value.scope === dispatchScope()
   const controller = new AbortController()
   dispatchController = controller
   submitting.value = true
@@ -284,14 +302,19 @@ async function submit() {
   if (managementSkill.value && !managementSkills.value.some(skill => skill.id === managementSkill.value)) return
   const params = { employee_id: employeeId.value, task: taskText.value.trim(),
     ...(managementSkill.value ? { input: { management_skill_id: managementSkill.value } } : {}) }
-  const fingerprint = JSON.stringify(params)
-  if (pendingSubmission.value && pendingSubmission.value.fingerprint !== fingerprint) {
+  const saved = pendingSubmission.value
+  const scope = dispatchScope()
+  if (saved && (saved.scope !== scope || saved.task !== params.task
+      || saved.employeeId !== employeeId.value || saved.skill !== managementSkill.value)) {
     submitError.value = '上次提交结果尚未确认，请先刷新任务列表；请勿更换内容后重复提交。'
     return
   }
   const selection = selectionVersion
   const previouslyUnconfirmed = !!pendingSubmission.value
-  pendingSubmission.value ||= { taskId: `employee-${crypto.randomUUID()}`, fingerprint }
+  pendingSubmission.value ||= {
+    taskId: `employee-${crypto.randomUUID()}`, scope,
+    employeeId: employeeId.value, task: params.task, skill: managementSkill.value,
+  }
   const id = pendingSubmission.value.taskId
   const controller = new AbortController()
   dispatchController = controller
@@ -312,7 +335,7 @@ async function submit() {
         client_surface: isAdminConsoleSpa() ? 'admin_console' : 'enterprise_desktop',
       },
     }, signal), 30_000, '派发回执等待超时，请先核对原任务', controller)
-    if (version !== scopeVersion) return
+    if (version !== scopeVersion || pendingSubmission.value?.taskId !== id || scope !== dispatchScope()) return
     if (response?.success !== true || typeof response.data?.run_id !== 'string' || !response.data.run_id.trim()
       || (response.execution && (response.execution.task_id !== id || response.execution.run_id !== response.data.run_id))) {
       throw new Error(response?.message || '任务提交未确认')
@@ -321,7 +344,7 @@ async function submit() {
     void store.refresh()
     if (workspaceActive && selection === selectionVersion) await selectTask(id)
   } catch (reason) {
-    if (version !== scopeVersion) return
+    if (version !== scopeVersion || pendingSubmission.value?.taskId !== id || scope !== dispatchScope()) return
     const status = Number((reason as { status?: number })?.status || 0)
     if (!previouslyUnconfirmed && [400, 401, 403, 404, 422].includes(status)) pendingSubmission.value = null
     submitError.value = `${reason instanceof Error ? reason.message : '提交未确认'}${pendingSubmission.value ? '。再次提交将核对同一任务。' : ''}`
@@ -415,6 +438,7 @@ onDeactivated(leaveWorkspace)
 onActivated(() => {
   if (workspaceActive) return
   workspaceActive = true
+  restoreSubmission()
   if (typeof route.query.task === 'string' && route.query.task && route.query.task !== selectedTaskId.value) {
     void selectTask(route.query.task)
   }

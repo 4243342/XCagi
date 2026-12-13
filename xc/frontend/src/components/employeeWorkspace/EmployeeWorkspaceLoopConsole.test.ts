@@ -39,8 +39,7 @@ const task = {
   },
 }
 let wrapper: ReturnType<typeof mount>
-async function setup(query: Record<string, string> = {}) {
-  const pinia = createPinia()
+async function setup(query: Record<string, string> = {}, pinia = createPinia()) {
   setActivePinia(pinia)
   const store = useAgentTaskCenterStore()
   vi.spyOn(store, 'start').mockImplementation(() => {})
@@ -289,6 +288,69 @@ async function submitTask() {
   await flushPromises()
 }
 describe('employee dispatch confirmation', () => {
+  it.each(['lost', 'navigating'])('recovers the same dispatch on remount after %s without replay', async mode => {
+    const pinia = createPinia()
+    await setup({}, pinia)
+    await composeTask('只派一次')
+    if (mode === 'lost') api.createTask.mockRejectedValueOnce(new Error('offline'))
+    else api.createTask.mockReturnValueOnce(new Promise(() => {}))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    wrapper.unmount()
+    await setup({}, pinia)
+    await clickButton('新建任务')
+    expect(wrapper.text()).toContain(id)
+    const draft = wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!
+    expect(draft.props('modelValue')).toBe('只派一次')
+    expect(draft.props('disabled')).toBe(true)
+    api.getTask.mockResolvedValueOnce({ success: true, data: { ...task, task_id: id } })
+    await clickButton('核对原任务')
+    expect(wrapper.vm.$route.query.task).toBe(id)
+    expect(api.createTask).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    await setup({}, pinia)
+    await clickButton('新建任务')
+    expect(wrapper.text()).not.toContain(id)
+    expect(wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!.props('modelValue')).toBe('')
+  })
+
+  it('retries only the original employee and selected skill after returning to the workspace', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const pinia = createPinia()
+    await setup({}, pinia)
+    await composeTask('检查文档')
+    wrapper.findAllComponents(ElSelect).find(c => c.props('ariaLabel') === '执行技能')!.vm.$emit('update:modelValue', 'doc-check')
+    await flushPromises()
+    api.createTask.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    await submitTask()
+    const original = api.createTask.mock.calls[0][0]
+    wrapper.unmount()
+    await setup({ compose: '1', employee: 'planned' }, pinia)
+    expect(api.createTask).toHaveBeenCalledOnce()
+    expect(wrapper.findAllComponents(ElSelect).find(c => c.props('ariaLabel') === '执行技能')!.props('modelValue')).toBe('doc-check')
+    await submitTask()
+    expect(api.createTask).toHaveBeenCalledTimes(2)
+    expect(api.createTask.mock.calls[1][0]).toEqual(original)
+  })
+
+  it.each(['account', 'scope-reset', 'surface'])('does not restore another dispatch after %s', async change => {
+    const pinia = createPinia()
+    const store = await setup({}, pinia)
+    await composeTask('原账号派工')
+    api.createTask.mockRejectedValueOnce(new Error('offline'))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    wrapper.unmount()
+    if (change === 'account') setRuntimeTenantStorageScopeInput({ localUserId: 'other' })
+    if (change === 'scope-reset') store.restartForScope()
+    if (change === 'surface') vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    await setup({}, pinia)
+    await clickButton('新建任务')
+    expect(wrapper.text()).not.toContain(id)
+    expect(wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!.props('modelValue')).toBe('')
+    expect(api.createTask).toHaveBeenCalledOnce()
+  })
+
   it.each(['', '1'])('releases a stalled dispatch and checks its original ID without resending (%s)', async admin => {
     vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', admin)
     await setup()
