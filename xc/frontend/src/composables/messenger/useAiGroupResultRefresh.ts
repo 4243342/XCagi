@@ -3,6 +3,18 @@ import { onUnmounted, ref, watch } from 'vue'
 import { fetchAiGroupMessages, type AiGroupMessage } from '@/api/aiGroups'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
+export function validGroupMessage(row: AiGroupMessage, groupId: string) {
+  return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim()
+    && typeof row.body === 'string' && (row.created_at === undefined || typeof row.created_at === 'string')
+}
+
+export function checkedGroupMessages(rows: AiGroupMessage[], id: string): AiGroupMessage[] {
+  const matching = rows.filter(row => validGroupMessage(row, id))
+  // A genuinely empty group is valid. An unreadable page cannot confirm recovery.
+  if (rows.length && !matching.length) throw new Error('无法核对当前群消息，请重新读取')
+  return matching
+}
+
 /** Pull host task receipts, not new SDK sessions: an OpenIM event alone does not harvest Para work. */
 export function useAiGroupResultRefresh(group: () => string, enabled: () => boolean,
   receive: (rows: AiGroupMessage[]) => void, onDenied?: () => void) {
@@ -32,7 +44,7 @@ export function useAiGroupResultRefresh(group: () => string, enabled: () => bool
           signal => fetchAiGroupMessages(id, 'admin', signal), 15_000, '任务回执同步超时', controller,
         )
         if (!current()) return
-        receive(rows.filter(row => row?.group_id === id))
+        receive(checkedGroupMessages(rows, id))
         error.value = ''
       } catch (failure) {
         if (!current()) return

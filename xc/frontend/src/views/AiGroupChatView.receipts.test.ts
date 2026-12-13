@@ -347,3 +347,41 @@ it.each(['denied', 'interrupted', 'rate-limited', 'transport'] as const)(
     expect(mocks.send).not.toHaveBeenCalled()
   },
 )
+
+it.each(['initial', 'recovering', 'interrupted', 'denied'] as const)(
+  'keeps %s pending when the entire host page belongs elsewhere or is damaged', async mode => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    mocks.active = false
+    mocks.start.mockReset().mockResolvedValue(false)
+    mocks.send.mockReset()
+    const group = { id: 'g', name: 'team', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+    const recovery = createGroupChatRecovery()
+    const manual = mode === 'interrupted' || mode === 'denied'
+    if (manual) recovery[mode].add(group.id)
+    const result = { id: 'receipt', group_id: 'g', role: 'ai', sender_id: 'employee', sender_name: 'member', body: '本群已完成' }
+    mocks.messages.mockReset().mockResolvedValue([result])
+    if (mode === 'recovering') mocks.messages.mockRejectedValueOnce(new Error('offline'))
+    mocks.messages.mockResolvedValueOnce([{ ...result, group_id: 'other', body: '外群记录' }])
+      .mockResolvedValueOnce([null, { ...result, id: ' ', body: '损坏记录' }])
+    wrapper = mount(AiGroupChatView, { props: { group, recovery } })
+    await flushPromises()
+    if (mode === 'recovering') await vi.advanceTimersByTimeAsync(5000)
+    for (let i = 0; i < 2; i++) {
+      expect(wrapper.get('.chat-input').attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).not.toContain('外群记录')
+      expect(wrapper.text()).not.toContain('损坏记录')
+      if (manual) {
+        expect(mocks.start).not.toHaveBeenCalled()
+        expect(recovery[mode].has('g')).toBe(true)
+        await wrapper.get('.aigc-error button').trigger('click')
+        await flushPromises()
+      } else await vi.advanceTimersByTimeAsync(5000)
+    }
+    expect(wrapper.text()).toContain('本群已完成')
+    expect(mocks.start).toHaveBeenCalledOnce()
+    expect(mocks.send).not.toHaveBeenCalled()
+    if (mode !== 'interrupted') expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
+    else expect(wrapper.text()).toContain('避免重复派工')
+  },
+)

@@ -135,7 +135,7 @@ import {
 import { resolveSuperEmployeeAvatarSrc } from '@/constants/superEmployeeAvatars';
 import { apiFetch } from '@/utils/apiBase';
 import { groupSendingLabel, resolveAiGroupMessageUi } from '@/utils/aiGroupMessageUi';
-import { useAiGroupResultRefresh } from '@/composables/messenger/useAiGroupResultRefresh';
+import { checkedGroupMessages, useAiGroupResultRefresh, validGroupMessage } from '@/composables/messenger/useAiGroupResultRefresh';
 import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery';
 import { useOpenIMGroup } from '@/composables/messenger/useOpenIMGroup';
 
@@ -206,14 +206,10 @@ onBeforeUnmount(() => {
   listRead?.abort();
   listRead = undefined;
 });
-function validMessage(row: AiGroupMessage, groupId: string) {
-  return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim()
-    && typeof row.body === 'string' && (row.created_at === undefined || typeof row.created_at === 'string');
-}
 function mergeMessages(incoming: AiGroupMessage[]) {
   const id = activeGroup.value?.id;
   if (!id) return;
-  const rows = incoming.filter(row => validMessage(row, id));
+  const rows = incoming.filter(row => validGroupMessage(row, id));
   const existing = messages.value.filter(m => !m.id.startsWith('local-') || !rows.some(row => row.role === 'user' && row.body === m.body));
   messages.value = [...new Map([...existing, ...rows].map(row => [row.id, row])).values()]
     .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
@@ -355,7 +351,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
       const rows = await readWithDeadline(
         signal => fetchAiGroupMessages(g.id, 'admin', signal), 15_000, '群消息读取超时', pending,
       );
-      if (selected === selection) mergeMessages(rows);
+      if (selected === selection) mergeMessages(checkedGroupMessages(rows, g.id));
     };
     const checkHost = deniedGroups.has(g.id) || interrupted.has(g.id);
     if (checkHost) {
@@ -422,7 +418,7 @@ async function send(): Promise<void> {
       90_000, '发送结果等待超时', pending,
     );
     if (selected !== selection) return;
-    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validMessage(row, g.id))) {
+    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validGroupMessage(row, g.id))) {
       throw new Error('缺少当前群消息回执');
     }
     interrupted.delete(g.id);
