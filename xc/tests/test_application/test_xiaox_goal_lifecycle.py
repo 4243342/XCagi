@@ -428,7 +428,6 @@ def test_approval_readback_allows_settled_failed_exploration_but_never_unknown(r
         runtime_goal_digest=contract["digest"],
         xiaox_runtime={
             "version": 1,
-            "calls": {"read": {}, "write": {}},
             "goal_digest": contract["digest"],
             "coordinator_active": False,
             "revoked": True,
@@ -488,6 +487,17 @@ def test_approval_readback_allows_settled_failed_exploration_but_never_unknown(r
         "exit_status": "waiting_user",
         "business_receipts": [read, waiting],
     }
+    # Recovery reads the original child-task index before accepting new receipts.
+    parent.metadata["xiaox_runtime"]["calls"] = {
+        row["call_id"]: copy.deepcopy(row) for row in (read, waiting)
+    }
+    for call_id in ("read-call", "write-call"):
+        damaged = copy.deepcopy(parent)
+        del damaged.metadata["xiaox_runtime"]["calls"][call_id]["child_task_id"]
+        before = copy.deepcopy(damaged.to_dict())
+        assert project_receipt_state(damaged, [read, write]) is None
+        assert damaged.to_dict() == before
+
     projected = project_receipt_state(parent, [read, write])
     assert projected is not None
     result = projected.final_output["xiaox_result"]
