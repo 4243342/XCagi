@@ -83,7 +83,10 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   }
 
   // 一个 turn 的首次提交决定附件；同 turn 重连和显式 retry 均复用快照。
-  const artifactBatches = new Map<string, ReturnType<typeof captureChatArtifacts>>()
+  type TurnArtifactBatch = ReturnType<typeof captureChatArtifacts> & {
+    linkedExcel?: { json: string; parts: string[]; linked: boolean }
+  }
+  const artifactBatches = new Map<string, TurnArtifactBatch>()
   function artifactsForTurn(session: string, turn: string, options?: PlannerChatOptions, scope?: ChatRequestScope) {
     const retryOf = options?.retryOf
     const identity = scope?.identity || ''
@@ -167,8 +170,9 @@ export function useChatRequest(deps: UseChatRequestDeps) {
 
   function applyArtifactContext(
     context: Record<string, unknown>, parts: string[],
-    { ids, uploadIds }: ReturnType<typeof captureChatArtifacts>, includeLinkedExcel = true,
+    batch: TurnArtifactBatch, includeLinkedExcel = true,
   ): boolean {
+    const { ids, uploadIds } = batch
     if (ids.length) {
       context.artifact_ids = ids
       parts.push(`后端工件 ${ids.length} 个`)
@@ -178,7 +182,18 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       context.attachment_upload_ids = uploadIds
       return false
     }
-    return includeLinkedExcel && injectExcelContextPayload(context, parts)
+    // Snapshot the linked workbook on first submission, not on a retry.
+    // JSON serialization also detaches nested sheet previews from reactive draft state.
+    if (includeLinkedExcel && !batch.linkedExcel) {
+      const payload: Record<string, unknown> = {}
+      const linkedParts: string[] = []
+      const linked = injectExcelContextPayload(payload, linkedParts)
+      batch.linkedExcel = { json: JSON.stringify(payload), parts: linkedParts, linked }
+    }
+    if (!batch.linkedExcel) return false
+    Object.assign(context, JSON.parse(batch.linkedExcel.json))
+    parts.push(...batch.linkedExcel.parts)
+    return batch.linkedExcel.linked
   }
 
   function resolveChatUserId(scope?: ChatRequestScope): string {

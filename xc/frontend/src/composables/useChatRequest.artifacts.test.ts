@@ -197,3 +197,56 @@ it('checks the live module identity before taking a pending attachment', () => {
   expect(artifacts(build('old-module'))).toBeUndefined()
   expect(artifacts(build('live-module'))).toEqual(['next'])
 })
+
+it.each(['retry', 'reconnect', 'batch'])('reuses the original linked Excel snapshot on %s', async mode => {
+  const original = { upload_id: 'original-workbook', sheets: [{ sheet_name: 'Original' }] }
+  let selected = original
+  const inject = vi.fn((context: Record<string, unknown>) => {
+    context.excel_analysis = selected
+    context.attachment_upload_ids = [selected.upload_id]
+    context.preferred_sheet_name = selected.sheets[0].sheet_name
+    return true
+  })
+  const request = setup(inject)
+  const first = request.buildPlannerChatRequestPayload('first', undefined, scope('first')).body
+  expect(first.context).toMatchObject({ preferred_sheet_name: 'Original' })
+  original.sheets[0].sheet_name = 'Mutated'
+  selected = { upload_id: 'new-workbook', sheets: [{ sheet_name: 'New' }] }
+  stage('next')
+  let replay: Record<string, unknown>
+  if (mode === 'batch') {
+    send.mockResolvedValue({ success: true })
+    await request.requestChatByModeBatch(['again'], {}, scope('first'))
+    replay = send.mock.calls[0][0]
+  } else {
+    replay = request.buildPlannerChatRequestPayload('again', mode === 'retry' ? { retryOf: 'first' } : undefined,
+      scope(mode === 'retry' ? 'retry' : 'first')).body
+  }
+  expect(replay.context).toMatchObject({
+    attachment_upload_ids: ['original-workbook'],
+    excel_analysis: { upload_id: 'original-workbook', sheets: [{ sheet_name: 'Original' }] },
+    preferred_sheet_name: 'Original',
+  })
+  expect(inject).toHaveBeenCalledTimes(1)
+  expect(listChatArtifactIds()).toEqual(['next'])
+  expect(artifacts(request.buildPlannerChatRequestPayload('next', undefined, scope('next')).body)).toEqual(['next'])
+})
+
+it('does not expose an original linked workbook snapshot to a stale identity or unknown retry', () => {
+  const request = useChatRequest({
+    messages: ref([]), sessionId: ref('conversation'), lastRequestContextSummary: ref(''),
+    injectExcelContextPayload: context => {
+      context.excel_analysis = { upload_id: 'private-workbook' }
+      return true
+    },
+    consumeMultimodalIntoPlannerContext: () => {}, getAttachmentIdentity: () => 'owner',
+  })
+  const first = { ...scope('first'), identity: 'owner' }
+  request.buildPlannerChatRequestPayload('first', undefined, first)
+  const stale = request.buildPlannerChatRequestPayload('retry', { retryOf: 'first' },
+    { ...scope('stale'), identity: 'other' }).body
+  const unknown = request.buildPlannerChatRequestPayload('retry', { retryOf: 'unknown' },
+    { ...scope('unknown'), identity: 'owner' }).body
+  expect(stale.context).not.toHaveProperty('excel_analysis')
+  expect(unknown.context).not.toHaveProperty('excel_analysis')
+})
