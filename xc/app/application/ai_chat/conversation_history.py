@@ -239,7 +239,10 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
     from app.application.agent_runtime.chat_file_sources import released_chat_file_sources
     from app.application.agent_runtime.conversation_attachments import original_conversation_uploads
     from app.application.ai_chat.dialogue_memory import conversation_key
-    from app.domain.shared_services.conversation_service import queued_chat_binding
+    from app.domain.shared_services.conversation_service import (
+        queued_chat_binding,
+        read_chat_metadata,
+    )
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     revision = context.get("_conversation_revision")
@@ -255,11 +258,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
     for row in page["messages"]:
         if row["role"] not in {"user", "assistant"}:
             continue
-        try:
-            metadata = json.loads(row["metadata"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(metadata, dict):
+        metadata = read_chat_metadata(row["metadata"])
+        if metadata is None:
+            row["metadata"] = "{}"
             continue
         binding, summary, ui = (
             metadata.get(key) or {} for key in ("business_harness", "summary", "ui")

@@ -623,6 +623,7 @@ def committed_queued_chat_message_ids(run: AgentRun, turn_id: str, result_digest
     from app.domain.shared_services.conversation_service import (
         lock_conversation_session,
         queued_chat_binding,
+        read_chat_metadata,
     )
 
     scope = _delivery_scope(run)
@@ -648,11 +649,8 @@ def committed_queued_chat_message_ids(run: AgentRun, turn_id: str, result_digest
             public_messages(db),
         )
         for row in rows:
-            try:
-                metadata = json.loads(row.conversation_metadata or "{}")
-            except (TypeError, json.JSONDecodeError):
-                continue
-            if not isinstance(metadata, dict):
+            metadata = read_chat_metadata(row.conversation_metadata)
+            if metadata is None:
                 continue
             harness = _mapping(metadata.get("business_harness"))
             summary = _mapping(metadata.get("summary"))

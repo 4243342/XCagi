@@ -369,3 +369,89 @@ def test_bad_earlier_result_does_not_hide_current_turn_on_same_run(runtime_entry
         assert [row.id for row in rows] == ack["message_ids"]
         assert rows[1].content == run.final_output["xiaox_result"]["output"]
     assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
+
+
+@pytest.mark.parametrize("damage", ["status", "turn_id", "run_id", "nested"])
+def test_bad_history_row_does_not_block_other_replies(runtime_entry, monkeypatch, damage):
+    from app.application.task_conversation_store import TaskConversationStore
+    from app.db.models import AIConversation
+    from app.domain.shared_services.conversation_service import ConversationService
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    state = runtime_entry
+    context, queued, ack = queue_chat(state, monkeypatch)
+    with monkeypatch.context() as offline:
+        offline.setattr(ConversationService, "settle_queued_reply", delivery_offline)
+        run = state.drain(queued["run_id"])
+    with state.actor.factory.begin() as db:
+        original = db.get(AIConversation, ack["message_ids"][1])
+        metadata = json.loads(original.conversation_metadata)
+        metadata["idempotency_key"] = "other-ack"
+        for field in ("summary", "business_harness"):
+            metadata[field]["turn_id"] = "other-turn"
+            if damage in ("turn_id", "run_id"):
+                metadata[field][damage] = "\ud800"
+        if damage == "status":
+            metadata["summary"]["status"] = ["queued"]
+        raw = json.dumps(metadata) if damage != "nested" else "[" * 40000 + "]" * 40000
+        bad = AIConversation(
+            session_id=original.session_id,
+            user_id=original.user_id,
+            role="assistant",
+            content="原记录",
+            client_message_id="",
+            conversation_metadata=raw,
+        )
+        db.add(bad)
+        db.flush()
+        bad_id = bad.id
+    for _ in range(2):
+        with tenant_scope(state.actor.tenant_id):
+            page = TaskConversationStore().get_history(
+                session_id=context["conversation_id"],
+                user_id=state.actor.user_id,
+                mod_id=context.get("mod_id", ""),
+            )
+        assert [r["id"] for r in page["messages"]] == [*ack["message_ids"], bad_id]
+        assert page["messages"][1]["content"] == run.final_output["xiaox_result"]["output"]
+        assert page["messages"][2]["content"] == "原记录"
+        assert page["messages"][2]["metadata"] == "{}"
+        json.dumps(page, ensure_ascii=False).encode()
+    with state.actor.factory() as db:
+        assert db.get(AIConversation, bad_id).conversation_metadata == raw
+    assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
+
+
+def test_missing_ack_key_keeps_reply_pending_until_original_is_restored(runtime_entry, monkeypatch):
+    from app.application.task_conversation_store import TaskConversationStore
+    from app.db.models import AIConversation
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    state = runtime_entry
+    context, queued, ack = queue_chat(state, monkeypatch)
+    message_id = ack["message_ids"][1]
+    with state.actor.factory.begin() as db:
+        row = db.get(AIConversation, message_id)
+        original = row.conversation_metadata
+        metadata = json.loads(original)
+        del metadata["idempotency_key"]
+        damaged = row.conversation_metadata = json.dumps(metadata)
+    run = state.drain(queued["run_id"])
+
+    def read():
+        with tenant_scope(state.actor.tenant_id):
+            page = TaskConversationStore().get_history(
+                session_id=context["conversation_id"],
+                user_id=state.actor.user_id,
+                mod_id=context.get("mod_id", ""),
+            )
+        assert [r["id"] for r in page["messages"]] == ack["message_ids"]
+        return page["messages"][1]["content"]
+
+    assert read() == queued["output"]
+    with state.actor.factory.begin() as db:
+        row = db.get(AIConversation, message_id)
+        assert row.conversation_metadata == damaged
+        row.conversation_metadata = original
+    assert read() == run.final_output["xiaox_result"]["output"]
+    assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1

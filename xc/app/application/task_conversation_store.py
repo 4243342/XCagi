@@ -24,6 +24,7 @@ from app.domain.shared_services.conversation_service import (
     lock_conversation_session,
     public_session_metadata,
     queued_chat_binding,
+    read_chat_metadata,
     tombstone_locked_conversation,
 )
 
@@ -241,11 +242,8 @@ def _queued_history_rows(page, context, *, include_legacy=False):
     for row in page["messages"]:
         if row["role"] != "assistant":
             continue
-        try:
-            metadata = json.loads(row["metadata"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(metadata, dict):
+        metadata = read_chat_metadata(row["metadata"])
+        if metadata is None:
             continue
         marked = queued_chat_binding(metadata)
         binding = marked or queued_chat_binding(metadata, include_legacy=include_legacy)
