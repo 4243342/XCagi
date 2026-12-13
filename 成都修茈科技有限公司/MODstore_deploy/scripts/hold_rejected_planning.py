@@ -63,6 +63,28 @@ def denial(request):
     return json.loads(row)
 
 
+def _reservation_matches(details, rec):
+    """The life cycle holds its full cap, the gateway reserves only its bounded call."""
+    cap = details["reservation"]
+    booked = rec["reserved_tokens"]
+    if type(cap) is not int or type(booked) is not int or not 0 < booked <= cap:
+        return False
+    if "decision_budget" not in details:
+        return booked == cap  # Historical cycles recorded no separate call bounds.
+    budget = details["decision_budget"]
+    admission = rec["admission"]
+    return (
+        isinstance(budget, dict)
+        and details.get("model_receipts") == [rec]
+        and type(budget.get("prompt_bound")) is int
+        and budget["prompt_bound"] > 0
+        and type(budget.get("output_limit")) is int
+        and 0 < budget["output_limit"] == admission["max_output_tokens"] == rec["max_tokens"]
+        and budget["prompt_bound"] + budget["output_limit"] == booked
+        and cap == budget.get("total_limit") == admission["max_total_tokens"]
+    )
+
+
 def isolate(request, model, *, apply=False):
     original = denial(request)
     current = transport_identity("litellm")
@@ -151,7 +173,8 @@ def isolate(request, model, *, apply=False):
             and details["outbound_attempted"] is True
             and details["to_phase"] == "settled"
             and type(amount) is int
-            and 0 < amount == data["budget"]["reserved_tokens"] == rec["reserved_tokens"]
+            and 0 < amount == data["budget"]["reserved_tokens"]
+            and _reservation_matches(details, rec)
             and data["budget"]["exploration_reserved_tokens"] == 0
         ):
             raise ValueError("Original cycle, rejection or reservation mismatch")
