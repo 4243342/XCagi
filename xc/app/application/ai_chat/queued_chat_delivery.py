@@ -15,7 +15,7 @@ from app.application.ai_chat.chat_recovery_write import (
     queued_chat_source_guard,
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import RECOVERABLE_ERRORS, is_database_lock_error
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
@@ -595,7 +595,7 @@ def record_queued_chat_delivery(
         **({"message_ids": ids} if ids else {}),
     }
     try:
-        for _ in range(2):
+        for attempt in range(2):
             current = repository.get(observed.run_id)
             if current is None or _delivery_scope(current) != scope:
                 return
@@ -612,10 +612,27 @@ def record_queued_chat_delivery(
             updated = copy.deepcopy(current)
             updated.metadata["delivery_receipts"] = {**receipts, key: delivery}
             if sweep is not None and isinstance(repository, SQLAlchemyAgentRunRepository):
-                with repository.transaction() as db:
-                    begin_reply_write(db, sweep=sweep)
-                    if repository.save_if_unchanged_in_session(db, updated, current):
-                        return
+                acquiring = False
+                try:
+                    with repository.transaction() as db:
+                        acquiring = True
+                        begin_reply_write(db, sweep=sweep)
+                        acquiring = False
+                        if repository.save_if_unchanged_in_session(db, updated, current):
+                            return
+                except RECOVERABLE_ERRORS as exc:
+                    # Only the ledger lock failed. Re-read the original run in the
+                    # remaining sweep budget, never replay a write or a commit.
+                    if (
+                        not acquiring
+                        or attempt
+                        or not ids
+                        or sweep.sqlite_wait_seconds < 0.001
+                        or getattr(exc, "connection_invalidated", False)
+                        or not is_database_lock_error(exc)
+                    ):
+                        raise
+                    continue
             elif repository.save_if_unchanged(updated, current):
                 return
     except RECOVERABLE_ERRORS:
