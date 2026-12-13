@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import AiGroupChatView from './AiGroupChatView.vue'
-const mocks = vi.hoisted(() => ({ start: vi.fn(), messages: vi.fn(), send: vi.fn(), groups: vi.fn(), active: true }))
+const mocks = vi.hoisted(() => ({ start: vi.fn(), history: vi.fn(), messages: vi.fn(), send: vi.fn(), groups: vi.fn(), active: true }))
 vi.mock('@/components/im/MatureChat.vue', async () => ({ default: (await import('@/test-stubs/MatureChatStub.vue')).default }))
 let connected = ref(false)
 let interrupted = ref(false)
@@ -11,7 +11,7 @@ const retire = vi.fn()
 vi.mock('@/composables/messenger/useOpenIMGroup', () => ({ useOpenIMGroup: () => {
   connected = ref(mocks.active)
   interrupted = ref(false)
-  return { start: mocks.start, history: vi.fn(), active: ref(mocks.active), connected, interrupted, retire, error: ref(''), hasOlder: ref(false) }
+  return { start: mocks.start, history: mocks.history, active: ref(mocks.active), connected, interrupted, retire, error: ref(''), hasOlder: ref(true) }
 } }))
 vi.mock('@/api/aiGroups', () => ({ fetchAiGroupMessages: mocks.messages, fetchAiGroups: mocks.groups,
   postAiGroupMessage: mocks.send, createAiGroup: vi.fn(), addAiGroupMember: vi.fn(), removeAiGroupMember: vi.fn(),
@@ -252,3 +252,28 @@ it.each([null, { id: 7 }, { id: ' ' }, { created_at: [] }, { body: {} }])(
     expect(mocks.messages).toHaveBeenCalledTimes(3)
   },
 )
+
+it('retries older messages without replacing a pending dispatch warning or reconnecting', async () => {
+  mocks.active = true
+  mocks.start.mockClear().mockResolvedValue(true)
+  mocks.send.mockClear().mockRejectedValueOnce(new Error('offline'))
+  mocks.history.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined)
+  wrapper = mount(AiGroupChatView, { props: { group: {
+    id: 'g', name: 'group', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '',
+  } } })
+  await flushPromises()
+  await wrapper.get('.chat-input').setValue('任务进展')
+  await wrapper.get('.chat-send').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('避免重复派工')
+  await wrapper.get('.chat-load-older').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('历史消息加载失败')
+  expect(wrapper.text()).toContain('避免重复派工')
+  await wrapper.get('.chat-load-older').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('历史消息加载失败')
+  expect(wrapper.text()).toContain('避免重复派工')
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.send).toHaveBeenCalledOnce()
+})

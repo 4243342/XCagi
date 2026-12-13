@@ -75,7 +75,7 @@ watch(productReadAccountEpoch, () => {
 })
 
 export function decodeGroupMessage(item: MessageItem, groupId: string, session: Session): AiGroupMessage | null {
-  if (item.groupID !== session.groupID || item.customElem?.extension !== 'xcagi-group-v1') return null
+  if (item?.groupID !== session.groupID || item.customElem?.extension !== 'xcagi-group-v1') return null
   try {
     const row = JSON.parse(item.customElem.data) as AiGroupMessage
     if (!row.id || typeof row.body !== 'string' || row.group_id !== groupId) return null
@@ -104,6 +104,8 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   let localGroup = ''
   let conversationID = ''
   let oldest = ''
+  let browsingHistory = false
+  let olderRead: Promise<void> | undefined
   let generation = 0
   let unsubscribe = () => {}
   let connecting: AbortController | undefined
@@ -115,10 +117,21 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe = () => {}
     session = undefined
     localGroup = conversationID = oldest = ''
+    browsingHistory = false
+    olderRead = undefined
     connected.value = interrupted.value = hasOlder.value = false
   }
 
   async function history(older = false) {
+    if (!older) return readPage(false)
+    if (olderRead) return olderRead
+    const pending = readPage(true)
+    olderRead = pending
+    try { await pending }
+    finally { if (olderRead === pending) olderRead = undefined }
+  }
+
+  async function readPage(older: boolean) {
     if (!sdk || !session || !conversationID) return
     const captured = generation
     const client = sdk
@@ -127,10 +140,19 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     }), 15_000, '历史消息读取超时')
     if (captured !== generation) return
     if (page.data.errCode) throw new Error('历史消息加载失败')
-    hasOlder.value = !page.data.isEnd
-    oldest = page.data.messageList[0]?.clientMsgID || ''
+    const cursor = page.data.messageList.find(item =>
+      item?.groupID === session?.groupID && typeof item.clientMsgID === 'string' && item.clientMsgID.trim(),
+    )?.clientMsgID
+    if (older && !page.data.isEnd && !cursor) throw new Error('历史消息加载失败')
     receive(page.data.messageList.map(item => decodeGroupMessage(item, localGroup, session!))
       .filter((row): row is AiGroupMessage => row !== null))
+    if (captured !== generation) return
+    // Reconnects refresh the newest messages independently of older pagination.
+    if (older || (!browsingHistory && (page.data.isEnd || cursor))) {
+      if (older) browsingHistory = true
+      hasOlder.value = !page.data.isEnd
+      oldest = cursor || ''
+    }
     error.value = ''
     if (document.visibilityState === 'visible') {
       try { await readWithDeadline(() => markGroupRead(client, conversationID), 5000, '已读同步超时') }
@@ -165,6 +187,8 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe()
     session = undefined
     localGroup = conversationID = oldest = ''
+    browsingHistory = false
+    olderRead = undefined
     hasOlder.value = interrupted.value = false
     active.value = false
     connected.value = false

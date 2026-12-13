@@ -364,3 +364,89 @@ it.each(['timeout', 'account', 'unmount'])('retires a late SDK login once after 
     vi.useRealTimers()
   }
 })
+
+function historyPage(cursor: string, isEnd = false) {
+  return { data: { messageList: [{ clientMsgID: cursor, groupID: 'remote' }], isEnd } }
+}
+
+it.each(['reconnect', 'visible', 'late', 'end'])('preserves the older page after %s refresh', async mode => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    let finish!: (page: unknown) => void
+    let pending: Promise<void> | undefined
+    if (mode === 'late') {
+      fake.history.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      pending = transport.history()
+      expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: '' }))
+    }
+    fake.history.mockResolvedValueOnce(historyPage('second', mode === 'end'))
+    await transport.history(true)
+    if (pending) {
+      finish(historyPage('latest'))
+      await pending
+    } else {
+      fake.history.mockResolvedValueOnce(historyPage('latest'))
+      if (mode === 'reconnect') fake.callbacks.get('OnConnectSuccess')!(undefined)
+      else document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: '' }))
+    }
+    expect(transport.hasOlder.value).toBe(mode !== 'end')
+    if (mode !== 'end') {
+      await transport.history(true)
+      expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'second' }))
+    }
+  } finally { wrapper.unmount() }
+})
+
+it('deduplicates overlapping page reads and resets pagination for another group', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    fake.history.mockClear()
+    let finish!: (page: unknown) => void
+    fake.history.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const first = transport.history(true)
+    const second = transport.history(true)
+    finish(historyPage('second'))
+    await Promise.all([first, second])
+    expect(fake.history).toHaveBeenCalledTimes(1)
+    fake.history.mockResolvedValueOnce(historyPage('new-group'))
+    await transport.start('next')
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'new-group' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['', '  ', undefined])('keeps the last usable cursor if a nonterminal page has cursor %j', async cursor => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    fake.history.mockResolvedValueOnce(cursor === undefined
+      ? { data: { messageList: [], isEnd: false } } : historyPage(cursor))
+    await expect(transport.history(true)).rejects.toThrow('历史消息加载失败')
+    expect(transport.hasOlder.value).toBe(true)
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'first' }))
+  } finally { wrapper.unmount() }
+})
+
+it('keeps a healthy receipt available when the first history row is damaged during startup', async () => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    const row = { id: 'receipt', group_id: 'local', sender_id: 'employee', role: 'ai', body: 'result' }
+    const message = { clientMsgID: 'good', groupID: 'remote', sendID: 'worker',
+      customElem: { extension: 'xcagi-group-v1', data: JSON.stringify(row) } }
+    fake.history.mockResolvedValueOnce({ data: { messageList: [null, message], isEnd: false } })
+    await transport.start('local')
+    expect(transport.connected.value).toBe(true)
+    expect(receive).toHaveBeenCalledWith([row])
+    expect(transport.hasOlder.value).toBe(true)
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'good' }))
+  } finally { wrapper.unmount() }
+})

@@ -41,6 +41,7 @@
         <button v-if="reviewReady && sessionAvailable" class="aigc-text-btn aigc-reviewed" @click="acknowledgeReview">已核对，恢复编辑</button>
       </div>
 
+      <p v-if="olderFailed" class="aigc-error" role="status">历史消息加载失败，请再次加载更早消息。</p>
       <p v-if="receiptError" class="aigc-error" role="status">{{ receiptError }}</p>
       <div v-if="needsMemberCheck && !showMembers" class="aigc-error" role="alert">
         请先确认群成员，再发送消息。
@@ -162,6 +163,7 @@ let selection = 0;
 const showMembers = ref(false);
 const dispatchMode = ref(false);
 const chatError = ref('');
+const olderFailed = ref(false);
 const creating = ref(false);
 const createUnconfirmed = ref(false);
 const catalogBusy = ref(false);
@@ -182,6 +184,7 @@ function retireDirectory() {
 let pending: AbortController | undefined;
 function retireSelection() {
   selection++;
+  olderFailed.value = false;
   membership?.abort();
   membership = undefined;
   editing.value = false;
@@ -252,8 +255,12 @@ const chatRows = computed(() => messages.value.map(m => ({ id: m.id, body: m.bod
 })));
 async function loadOlder() {
   const selected = selection;
-  try { await transport.history(true); }
-  catch { if (selected === selection) chatError.value = '历史消息加载失败，请重试'; }
+  try {
+    await transport.history(true);
+    if (selected === selection) olderFailed.value = false;
+  } catch {
+    if (selected === selection) olderFailed.value = true;
+  }
 }
 
 const addableEmployees = computed(() => {
