@@ -9,7 +9,11 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from app.application.ai_chat.chat_delivery_validation import valid_chat_queue_metadata
-from app.application.ai_chat.chat_recovery_write import begin_reply_write, queued_chat_source_guard
+from app.application.ai_chat.chat_recovery_write import (
+    ReplySweep,
+    begin_reply_write,
+    queued_chat_source_guard,
+)
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -570,7 +574,7 @@ def record_queued_chat_delivery(
     result: dict[str, Any],
     *,
     message_ids: list[int],
-    background: bool = False,
+    sweep: ReplySweep | None = None,
 ) -> None:
     """Record only this delivery after the conversation transaction has closed."""
 
@@ -607,9 +611,9 @@ def record_queued_chat_delivery(
                 return
             updated = copy.deepcopy(current)
             updated.metadata["delivery_receipts"] = {**receipts, key: delivery}
-            if background and isinstance(repository, SQLAlchemyAgentRunRepository):
+            if sweep is not None and isinstance(repository, SQLAlchemyAgentRunRepository):
                 with repository.transaction() as db:
-                    begin_reply_write(db, background=True)
+                    begin_reply_write(db, sweep=sweep)
                     if repository.save_if_unchanged_in_session(db, updated, current):
                         return
             elif repository.save_if_unchanged(updated, current):
@@ -620,7 +624,7 @@ def record_queued_chat_delivery(
 
 
 def committed_queued_chat_message_ids(
-    run: AgentRun, turn_id: str, result_digest: str, *, background: bool = False
+    run: AgentRun, turn_id: str, result_digest: str, *, sweep: ReplySweep | None = None
 ) -> list[int]:
     """Recover a lost delivery-ledger ACK from the exact committed message digest."""
     from app.application.ai_chat.dialogue_memory import conversation_key
@@ -640,7 +644,7 @@ def committed_queued_chat_message_ids(
     context = run.metadata.get("runtime_context") or {}
     binding = (turn_id, run.run_id, conversation_key(context))
     marker = json.dumps({"turn_id": turn_id}, ensure_ascii=False)[1:-1]
-    with get_db() as db, queued_chat_source_guard(db, run, background=background) as current:
+    with get_db() as db, queued_chat_source_guard(db, run, sweep=sweep) as current:
         if not current:
             return []
         lock_conversation_session(
@@ -683,7 +687,7 @@ def reconcile_queued_chat_reply(
     *,
     run: AgentRun | None = None,
     publish: bool = True,
-    background: bool = False,
+    sweep: ReplySweep | None = None,
 ) -> bool:
     """Project the committed outcome of the original queue turn into its chat message."""
     from app.application.agent_orchestrator.run_models import RunContextScope
@@ -764,13 +768,11 @@ def reconcile_queued_chat_reply(
                     payload,
                     _settle_queued=True,
                     _repair_retry=repair_retry,
-                    _source_guard=lambda db: queued_chat_source_guard(
-                        db, run, background=background
-                    ),
+                    _source_guard=lambda db: queued_chat_source_guard(db, run, sweep=sweep),
                     _delivery_result_digest=result_digest,
                 )
                 message_ids = ack["message_ids"] or committed_queued_chat_message_ids(
-                    run, turn_id, result_digest, background=background
+                    run, turn_id, result_digest, sweep=sweep
                 )
                 return bool(ack["message_ids"])
         finally:
@@ -782,9 +784,7 @@ def reconcile_queued_chat_reply(
         return False
     finally:
         if delivery_attempt is not None:
-            record_queued_chat_delivery(
-                *delivery_attempt, message_ids=message_ids, background=background
-            )
+            record_queued_chat_delivery(*delivery_attempt, message_ids=message_ids, sweep=sweep)
 
 
 def reconcile_pending_chat_replies(
@@ -853,6 +853,7 @@ def reconcile_pending_chat_replies(
     if not candidates and cursor is not None:
         cursor.clear()
     delivered = 0
+    sweep = ReplySweep()
     scanned: set[str] = set()
     # Recent rows do not move the historical cursor; permanently unavailable
     # messages cannot starve a recoverable receipt farther back in the ledger.
@@ -895,6 +896,6 @@ def reconcile_pending_chat_replies(
             ):
                 continue
             delivered += int(
-                reconcile_queued_chat_reply(context, turn, run_id, run=run, background=True)
+                reconcile_queued_chat_reply(context, turn, run_id, run=run, sweep=sweep)
             )
     return delivered

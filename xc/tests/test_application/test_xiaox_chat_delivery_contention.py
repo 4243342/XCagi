@@ -106,3 +106,28 @@ def test_busy_receipt_after_commit_recovers_original_message(runtime_entry, monk
     assert receipt["state"] == "delivered"
     assert receipt["message_ids"] == ack["message_ids"][-1:]
     assert len(state.calls) == 1
+
+
+@pytest.mark.parametrize("timeout", [10, 5000])
+def test_reply_lock_budget_preserves_connection_settings(admission_sessions, timeout):
+    from app.application.ai_chat.chat_recovery_write import ReplySweep, begin_reply_write
+
+    with admission_sessions() as db:
+        connection = db.connection()
+        sql = connection.exec_driver_sql
+        if connection.dialect.name == "sqlite":
+            previous = sql("PRAGMA busy_timeout").scalar_one()
+            try:
+                sql(f"PRAGMA busy_timeout={timeout}")
+                begin_reply_write(db, sweep=ReplySweep())
+                assert sql("PRAGMA busy_timeout").scalar_one() == timeout
+            finally:
+                sql(f"PRAGMA busy_timeout={previous}")
+        else:
+            setting = "SELECT setting FROM pg_settings WHERE name = 'lock_timeout'"
+            previous = sql(setting).scalar_one()
+            sql(f"SET LOCAL lock_timeout = '{timeout}ms'")
+            begin_reply_write(db, sweep=ReplySweep())
+            assert int(sql(setting).scalar_one()) == min(timeout, 50)
+            db.rollback()
+            assert db.connection().exec_driver_sql(setting).scalar_one() == previous

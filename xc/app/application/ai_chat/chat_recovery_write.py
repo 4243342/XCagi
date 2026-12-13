@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -12,10 +14,17 @@ if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
 
 
-def begin_reply_write(db: Session, *, background: bool) -> None:
+@dataclass
+class ReplySweep:
+    # SQLite serializes independent conversations. Let short-lived writers
+    # finish, but do not spend a full writer timeout on every turn in the page.
+    sqlite_wait_seconds: float = 1.0
+
+
+def begin_reply_write(db: Session, *, sweep: ReplySweep | None) -> None:
     from app.domain.shared_services.conversation_service import begin_conversation_write
 
-    if not background:
+    if sweep is None:
         begin_conversation_write(db)
         return
     connection = db.connection()
@@ -28,18 +37,24 @@ def begin_reply_write(db: Session, *, background: bool) -> None:
     elif connection.dialect.name == "sqlite":
         # BEGIN IMMEDIATE reserves the writer. Never leak a short wait into the pool.
         timeout = int(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
-        if timeout > 50:
-            connection.exec_driver_sql("PRAGMA busy_timeout=50")
-            try:
-                begin_conversation_write(db)
-            finally:
+        budget = min(timeout, 500, max(0, int(sweep.sqlite_wait_seconds * 1000)))
+        if budget != timeout:
+            connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+        started = monotonic()
+        try:
+            begin_conversation_write(db)
+        finally:
+            sweep.sqlite_wait_seconds -= monotonic() - started
+            if budget != timeout:
                 connection.exec_driver_sql(f"PRAGMA busy_timeout={timeout}")
-            return
+        return
     begin_conversation_write(db)
 
 
 @contextmanager
-def queued_chat_source_guard(db: Session, run: AgentRun, *, background: bool) -> Iterator[bool]:
+def queued_chat_source_guard(
+    db: Session, run: AgentRun, *, sweep: ReplySweep | None
+) -> Iterator[bool]:
     """Hold the original SQL source fence through the conversation commit."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -57,10 +72,10 @@ def queued_chat_source_guard(db: Session, run: AgentRun, *, background: bool) ->
         source = db if shared else host_db
         # Business writers acquire Host before Mod. Keep the same order here;
         # SQLite reserves the whole database, not merely the selected run row.
-        begin_reply_write(source, background=background)
+        begin_reply_write(source, sweep=sweep)
         row = source.query(AgentRunRecord).filter_by(run_id=run.run_id).with_for_update().first()
         current = repository._record_to_run(row) if row is not None else None
         matches = current is not None and current.to_dict() == run.to_dict()
         if matches and not shared:
-            begin_reply_write(db, background=background)
+            begin_reply_write(db, sweep=sweep)
         yield matches
