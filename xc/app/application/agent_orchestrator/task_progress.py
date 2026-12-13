@@ -441,13 +441,16 @@ def task_progress_snapshot(
             reconciling = execution_result_outcome_unknown(result, include_execution=True)
             if reconciling:
                 stage = "结果待核对"
-            elif result.get("failure_stage") == "runtime_setup":
+            elif (
+                result.get("failure_stage") == "runtime_setup"
+                and result.get("run_id", run.run_id) == run.run_id
+            ):
                 stage = "运行准备受阻，请核对模型与服务配置"
 
             if (
                 not steps
                 and result.get("run_id") == run.run_id
-                and result.get("error_code") == "runtime_unavailable"
+                and result.get("error_code") in ("runtime_unavailable", "runtime_policy_blocked")
                 and not result.get("pending_approval")
                 and not result.get("needs_user_input")
             ):
