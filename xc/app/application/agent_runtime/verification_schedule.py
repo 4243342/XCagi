@@ -1,25 +1,29 @@
-"""Validate the saved review schedule before selecting or resuming a checkpoint."""
+"""Select due verification checkpoints using the stored task schedule."""
 
-import sys
 from typing import Any
 
 from sqlalchemy import JSON, Float, and_, case, cast, false, func, or_
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.application.agent_runtime.verification_budget import JOB_KEY
+from app.application.agent_runtime.verification_budget import JOB_KEY, validate_runtime_time_totals
+from app.domain.task_lifecycle.verification_schedule import malformed_goal_checkpoint
 
 
-def valid_recovery_time(value: Any) -> bool:
-    # math.isfinite converts integers to float and can overflow on stored JSON.
-    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
-
-
-def valid_schedule(job: Any) -> bool:
-    if not isinstance(job, dict):
+def readable_clock(runtime: dict[str, Any]) -> bool:
+    try:
+        validate_runtime_time_totals(runtime)
+    except (TypeError, KeyError, ValueError, OverflowError):
+        # Invalid intervals must not reach receipt refresh or the queue transaction.
         return False
-    attempts = job.get("attempts")
-    due = job.get("next_attempt_at")
-    return type(attempts) is int and 1 <= attempts <= 3 and valid_recovery_time(due)
+    return True
+
+
+def invalid_startup_checkpoint(metadata: Any, *keys: str) -> bool:
+    if malformed_goal_checkpoint(metadata, *keys):
+        return True
+    return any(metadata.get(key) for key in keys) and not readable_clock(
+        metadata.get("xiaox_runtime", {})
+    )
 
 
 def due_checkpoint(column: Any, dialect: str, now: float) -> ColumnElement[bool]:
@@ -60,48 +64,3 @@ def due_checkpoint(column: Any, dialect: str, now: float) -> ColumnElement[bool]
         and_(state.in_(("pending", "running", "needs_work")), valid, due.between(0, now)),
         and_(missing, inventory.in_(("running", "frozen"))),
     )
-
-
-def readable_review_receipts(metadata: Any) -> bool:
-    """Never treat a damaged call map as an empty history on recovery."""
-    if not isinstance(metadata, dict):
-        return False
-    if not isinstance(metadata.get("close_reason", ""), str):
-        return False
-    calls = metadata.get("calls", {})
-    requests = metadata.get("model_requests", {})
-    if not isinstance(calls, dict) or not isinstance(requests, dict):
-        return False
-    for key, call in calls.items():
-        if not key or not isinstance(call, dict):
-            return False
-        child = call.get("child_task_id")
-        if not isinstance(child, str) or not child.strip():
-            return False
-        if not isinstance(call.get("created_at", ""), str):
-            return False
-    return all(
-        key and isinstance(row, dict) and row.get("state") in ("completed", "failed", "cancelled")
-        for key, row in requests.items()
-    )
-
-
-def readable_review_source(run: Any) -> bool:
-    """Check the original request index and result before refreshing any receipts."""
-    if not isinstance(run.metadata.get("runtime_requests", {}), dict):
-        return False
-    if not isinstance(run.final_output, dict):
-        return False
-    result = run.final_output.get("xiaox_result", {})
-    if not isinstance(result, dict):
-        return False
-    receipts = result.get("business_receipts", [])
-    if not isinstance(receipts, list) or not all(isinstance(row, dict) for row in receipts):
-        return False
-    if not isinstance(run.metadata.get("_xiaox_queued_request", {}), dict):
-        return False
-    if "pending_model_checkpoint" in result:
-        checkpoint = result["pending_model_checkpoint"]
-        if not isinstance(checkpoint, str) or not checkpoint.strip():
-            return False
-    return readable_review_receipts(run.metadata.get("xiaox_runtime"))

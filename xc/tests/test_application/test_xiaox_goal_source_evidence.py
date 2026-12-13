@@ -702,6 +702,8 @@ def test_compensation_uses_current_history_evidence(monkeypatch, live, cited, ex
         status="running",
         metadata={
             task.JOB_KEY: {
+                "attempts": 1,
+                "next_attempt_at": 0,
                 "state": "needs_work",
                 "version": task.VERIFIER_VERSION,
                 "output": "Green: 23",
@@ -729,5 +731,10 @@ def test_compensation_uses_current_history_evidence(monkeypatch, live, cited, ex
     monkeypatch.setattr(contract_module, "runtime_file_evidence", lambda *_: evidence)
 
     assert task.compensable_verification(run, []) is expected
+    for field in ("attempts", "next_attempt_at"):
+        job = run.metadata[task.JOB_KEY]
+        saved = job.pop(field)
+        assert not task.compensable_verification(run, [])
+        job[field] = saved
     if not live and cited:
         assert contract_module.valid_compensation_review(report["review"], {}, {}, "Green: 23")
