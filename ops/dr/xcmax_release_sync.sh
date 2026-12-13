@@ -54,7 +54,9 @@ PRUNE_HELPER="${OPS_RELEASE_SYNC_PRUNE_HELPER:-$(dirname -- "${BASH_SOURCE[0]}")
 install -d -m 0700 "$SPOOL" "$STATE" "$(dirname "$LOG")"
 touch "$LOG"
 exec 9>"$LOCK"
-flock -n 9 || exit 0
+# Another uploader holding the component lock is not a delivery receipt.
+# Wait for it to finish, then check the requested SHA under the same lock.
+flock -w "$TRANSFER_WAIT_SECONDS" 9 || fail 75 "DR 同步仍在进行，未确认完成: component=$COMPONENT sha=$SHA"
 
 log() {
   echo "[$(date -Is)] $*" | tee -a "$LOG"
