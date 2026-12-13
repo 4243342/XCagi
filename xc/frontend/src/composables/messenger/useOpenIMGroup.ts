@@ -92,10 +92,12 @@ export function decodeGroupMessage(item: MessageItem, groupId: string, session: 
 }
 
 export async function markGroupRead(client: Pick<SDK, 'markConversationMessageAsRead'>, id: string) {
-  try { await client.markConversationMessageAsRead(id) }
-  catch (failure) {
+  try {
+    const result = await client.markConversationMessageAsRead(id)
+    if (result?.errCode && result.errCode !== 10303) throw result
+  } catch (failure) {
     // The pinned SDK reports an already-read conversation as 10303.
-    if ((failure as { errCode?: number }).errCode !== 10303) throw failure
+    if ((failure as { errCode?: number } | null)?.errCode !== 10303) throw failure
   }
 }
 
@@ -105,6 +107,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   const active = ref(false)
   const error = ref('')
   const unreadError = ref('')
+  const readError = ref('')
   const connectionError = ref('')
   const hasOlder = ref(false)
   let session: Session | undefined
@@ -132,6 +135,17 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     browsingHistory = false
     olderRead = undefined
     connected.value = interrupted.value = hasOlder.value = false
+  }
+
+  async function acknowledge(client: SDK, current: () => boolean) {
+    const marker = ++readMarker
+    const id = conversationID
+    try {
+      await readWithDeadline(() => markGroupRead(client, id), 5000, '已读同步超时')
+      if (current() && marker === readMarker) readError.value = ''
+    } catch {
+      if (current() && marker === readMarker) readError.value = '已读状态同步失败，请重新连接'
+    }
   }
 
   async function history(older = false) {
@@ -186,11 +200,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       oldest = cursor || ''
     }
     error.value = ''
-    if (document.visibilityState === 'visible') {
-      const marker = ++readMarker
-      try { await readWithDeadline(() => markGroupRead(client, conversationID), 5000, '已读同步超时') }
-      catch { if (!superseded() && marker === readMarker) error.value = '已读状态同步失败，请重新连接' }
-    }
+    if (document.visibilityState === 'visible') await acknowledge(client, () => !superseded())
   }
 
   async function start(groupId: string): Promise<boolean> {
@@ -226,7 +236,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     hasOlder.value = interrupted.value = false
     active.value = false
     connected.value = false
-    connectionError.value = unreadError.value = error.value = ''
+    connectionError.value = readError.value = unreadError.value = error.value = ''
     const epoch = productReadAccountEpoch.value
     // Retire the old platform session before the host issues its replacement token.
     await waitForSession(queueLogout(), signal)
@@ -289,10 +299,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       if (!row) return
       receive([row])
       if (!current() || !conversationID || document.visibilityState !== 'visible') return
-      const marker = ++readMarker
-      void markGroupRead(sdk!, conversationID).catch(() => {
-        if (current() && marker === readMarker) error.value = '已读状态同步失败'
-      })
+      void acknowledge(sdk!, current)
     }
     const current = () => captured === generation && epoch === productReadAccountEpoch.value
     const refresh = () => {
@@ -369,5 +376,5 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     connectionError.value = '账号已切换，请重新打开会话'
   }, { flush: 'sync' })
   onUnmounted(retire)
-  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value || unreadError.value), hasOlder }
+  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value || readError.value || unreadError.value), hasOlder }
 }

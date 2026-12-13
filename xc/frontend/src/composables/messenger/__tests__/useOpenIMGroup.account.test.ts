@@ -697,3 +697,38 @@ it('still accepts an earlier page when a newer refresh fails', async () => {
     expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'usable' }))
   } finally { wrapper.unmount() }
 })
+
+it.each(['stalled', 'rejected', 'returned-error', 'history-failure', 'superseded', 'already-read'])(
+  'recovers live read acknowledgments independently of history (%s)', async mode => {
+    const { transport, receive, wrapper } = await openConnectedGroup()
+    vi.useFakeTimers()
+    try {
+      const emit = (id: string) => {
+        const row = { id, group_id: 'local', sender_id: 'employee', role: 'ai', body: 'result' }
+        fake.callbacks.get('OnRecvNewMessage')!({ data: { groupID: 'remote', sendID: 'worker',
+          customElem: { extension: 'xcagi-group-v1', data: JSON.stringify(row) } } })
+        expect(receive).toHaveBeenLastCalledWith([row])
+      }
+      if (mode === 'history-failure') {
+        fake.history.mockRejectedValueOnce(new Error('offline'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      if (mode === 'stalled' || mode === 'superseded') fake.read.mockReturnValueOnce(new Promise(() => {}))
+      else if (mode === 'returned-error') fake.read.mockResolvedValueOnce({ errCode: 1506 })
+      else if (mode === 'already-read') fake.read.mockResolvedValueOnce({ errCode: 10303 })
+      else fake.read.mockRejectedValueOnce(new Error('offline'))
+      emit('first')
+      if (mode === 'superseded') emit('newer')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(transport.connected.value).toBe(true)
+      if (mode === 'history-failure') expect(transport.error.value).toContain('历史消息同步失败')
+      else if (mode === 'superseded' || mode === 'already-read') expect(transport.error.value).toBe('')
+      else expect(transport.error.value).toContain('已读状态同步失败')
+      emit('recovered')
+      await vi.advanceTimersByTimeAsync(0)
+      if (mode === 'history-failure') expect(transport.error.value).toContain('历史消息同步失败')
+      else expect(transport.error.value).toBe('')
+    } finally { vi.useRealTimers(); wrapper.unmount() }
+  },
+)
