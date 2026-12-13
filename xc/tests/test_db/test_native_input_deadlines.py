@@ -30,6 +30,8 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
         "race",
         "resumed_answer",
         "resumed_expiry",
+        "legacy_resumed_answer",
+        "conflicting_queue",
         "committed_answer",
         "outstanding_effect",
         "already_unknown",
@@ -111,7 +113,45 @@ def test_original_read_question_settles_once(
     early = (deadline - timedelta(microseconds=1)).isoformat()
     monkeypatch.setattr(run_sql_repository, "utc_now_iso", lambda: early)
     monkeypatch.setattr(clarification_deadlines, "utc_now_iso", lambda: deadline.isoformat())
-    if case.startswith("resumed_"):
+    if case == "conflicting_queue":
+        from app.db.models.agent import AgentTaskExecutionRecord
+
+        with factory.begin() as db:
+            db.get(AgentTaskExecutionRecord, run.run_id).state = "waiting_approval"
+        with pytest.raises(ClarificationAnswerError, match="独立核验"):
+            host.stage_clarification_answer(
+                run.run_id,
+                step_id=question["step_id"],
+                parameters={"text": "交付原文"},
+                requested_by="7",
+                queue=queue,
+            )
+        assert queue.get(run.run_id).state == "waiting_approval"
+        assert durable.get(run.run_id).to_dict() == waiting.to_dict()
+        return
+    if case == "legacy_resumed_answer":
+        from app.db.models.agent import AgentTaskExecutionRecord
+
+        assert host.pause_run(run.run_id, requested_by="7").status == "paused"
+        paused_history = queue.lifecycle(run.run_id)
+        host.resume_run(
+            run.run_id, requested_by="7", runtime_context=actor.context, execution_queue=queue
+        )
+        # Older resumes wrote the wrong queue state without a resume history entry.
+        with factory.begin() as db:
+            db.get(AgentTaskExecutionRecord, run.run_id).state = "waiting_approval"
+            SessionBook(db).put("agent", "7", run.run_id, paused_history)
+        with pytest.raises(ClarificationAnswerError, match="暂停并恢复原任务"):
+            host.stage_clarification_answer(
+                run.run_id,
+                step_id=question["step_id"],
+                parameters={"text": "交付原文"},
+                requested_by="7",
+                queue=queue,
+            )
+        assert queue.get(run.run_id).state == "waiting_approval"
+        assert queue.lifecycle(run.run_id) == paused_history
+    if case.startswith("resumed_") or case == "legacy_resumed_answer":
         assert host.pause_run(run.run_id, requested_by="7").status == "paused"
         assert queue.get(run.run_id).state == "paused"
         resumed = host.resume_run(
@@ -120,7 +160,7 @@ def test_original_read_question_settles_once(
         assert resumed.status == "waiting_user"
         assert durable.get(run.run_id).final_output["clarification"] == question
         assert queue.get(run.run_id).state == "waiting_input"
-        if case == "resumed_answer":
+        if case.endswith("resumed_answer"):
             assert answer()
         else:
             assert scan() == 1
@@ -384,3 +424,52 @@ def test_deadline_scan_preserves_unavailable_receipts_and_continues(
         settled = repo.get(original.run_id)
         assert not settled.tool_calls
         assert sum(e.event_type == "step.clarification_expired" for e in settled.events) == 1
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        "{",
+        "[]",
+        '{"history":{},"effects":[]}',
+        '{"history":[],"effects":{}}',
+        '{"history":[],"effects":["unsettled"],"effects":[]}',
+        '{"history":[{"code":"original","code":"changed"}],"effects":[]}',
+        '{"history":[{"at":1e309}],"effects":[]}',
+    ],
+)
+def test_answer_preserves_unreadable_history_and_allows_peer(
+    isolated_business_engine, monkeypatch, trusted_actor, damaged
+):
+    from app.application.agent_orchestrator.task_models import tenant_id_of_run
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    factory, repo, (first, peer) = _two_waits(isolated_business_engine, monkeypatch, trusted_actor)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    host = AgentOrchestrator(repository=repo)
+
+    def answer(run):
+        return host.stage_clarification_answer(
+            run.run_id,
+            step_id=run.final_output["clarification"]["step_id"],
+            parameters={"text": "交付原文"},
+            requested_by=run.user_id,
+            queue=queue,
+        )
+
+    key = ("agent", tenant_id_of_run(first), first.run_id)
+    with factory.begin() as db:
+        row = db.get(TaskLifecycleRecord, key)
+        original = row.body_json
+        row.body_json = damaged
+    with pytest.raises(ClarificationAnswerError, match="原任务执行回执"):
+        answer(first)
+    assert repo.get(first.run_id).to_dict() == first.to_dict()
+    assert queue.get(first.run_id).state == "waiting_input"
+    assert answer(peer).status == "queued"
+    with factory.begin() as db:
+        row = db.get(TaskLifecycleRecord, key)
+        assert row.body_json == damaged
+        row.body_json = original
+    assert answer(first).status == "queued"
+    assert not repo.get(first.run_id).tool_calls

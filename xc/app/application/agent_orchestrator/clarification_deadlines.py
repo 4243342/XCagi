@@ -109,19 +109,44 @@ def guard_answer(db, previous, candidate, *, now):
     if input_deadline_elapsed(previous, now, tenant_id_of_run(previous)) is not False:
         raise ClarificationAnswerError("原补答期限已过或凭据已变化，请重新核对任务")
     from app.db.models.agent import AgentTaskExecutionRecord
-    from app.domain.task_lifecycle.control import SessionBook
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+    from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError
 
     queue = db.get(AgentTaskExecutionRecord, previous.run_id)
-    if (
-        queue
-        and (
-            not same_execution_run(previous, queue)
-            or queue.state != "waiting_input"
-            or queue.lease_owner
-            or queue.lease_expires_at
-        )
-        or SessionBook(db).get("agent", tenant_id_of_run(previous), previous.run_id).get("effects")
+    if queue and (
+        not same_execution_run(previous, queue) or queue.lease_owner or queue.lease_expires_at
     ):
+        raise ClarificationAnswerError("原队列或未决效果需要独立核验")
+    key = ("agent", tenant_id_of_run(previous), previous.run_id)
+    row = db.get(TaskLifecycleRecord, key, with_for_update=True)
+    try:
+        body = SessionBook.decode_body(row.body_json if row is not None else None, strict=True)
+    except TaskLifecycleError as exc:
+        raise ClarificationAnswerError("原任务执行回执异常，请先核对原始记录") from exc
+    if body.get("effects"):
+        raise ClarificationAnswerError("原队列或未决效果需要独立核验")
+    if queue and queue.state != "waiting_input":
+        from app.application.agent_orchestrator.task_execution_models import resumed_execution_state
+
+        history = body.get("history") or []
+        last = history[-1] if history and isinstance(history[-1], dict) else {}
+        latest = next(
+            (e for e in reversed(previous.events) if e.event_type != "run.state_changed"), None
+        )
+        # Older SQL resumes left the last lifecycle entry parked at pause.
+        # Give the owner a recovery path without changing any approval or queue row.
+        if (
+            queue.state == "waiting_approval"
+            and last.get("from") == "waiting_input"
+            and last.get("to") == "paused"
+            and latest is not None
+            and latest.event_type == "run.resumed"
+            and latest.run_id == previous.run_id
+            and resumed_execution_state(previous) == "waiting_input"
+        ):
+            raise ClarificationAnswerError(
+                "原任务恢复后仍未回到补答队列，请暂停并恢复原任务，再于原期限内补答。"
+            )
         raise ClarificationAnswerError("原队列或未决效果需要独立核验")
     step, original = unexecuted_target(previous, question["step_id"])
     target = next((s for s in candidate.steps if s.step_id == original.step_id), None)
