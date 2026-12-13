@@ -24,6 +24,8 @@ from tests.test_application.test_subtask_contract_group_dispatch import native_g
         ("pause_uncertain", "unknown", "核对"),
         ("cancel_uncertain", "unknown", "核对"),
         ("decision", "waiting_input", "补充信息"),
+        ("step_auth", "waiting_auth", "等待授权"),
+        ("step_input", "waiting_input", "补充信息"),
         ("authorization", "waiting_auth", "等待授权"),
     ],
 )
@@ -51,9 +53,13 @@ def test_original_control_replaces_queued_group_progress(native_group, action, s
         with state.actor.factory.begin() as db:
             record = db.get(AgentRunRecord, parent.run_id)
             data = json.loads(record.payload_json)
-            record.status = data["status"] = "waiting_user" if action == "decision" else status
+            record.status = data["status"] = status if action == "authorization" else "waiting_user"
             data["steps"][0]["status"] = "waiting_user"
-            if action == "decision":
+            if action == "step_auth":
+                data["steps"][0]["output"] = {"requires_token": True}
+            elif action == "step_input":
+                data["steps"][0]["output"] = {"needs_user_input": True}
+            elif action == "decision":
                 data["steps"][0]["output"] = {
                     "requires_user_decision": True,
                     "question": "核对哪一项？",

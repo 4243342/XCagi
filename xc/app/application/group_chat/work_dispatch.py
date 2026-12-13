@@ -342,7 +342,12 @@ class WorkDispatch:
         from app.domain.task_lifecycle.agent_runtime_contract import (
             canonical_digest as canonical_hash,
         )
-        from app.domain.task_lifecycle.results import execution_result_pending_state
+        from app.domain.task_lifecycle.results import (
+            execution_result_envelopes,
+            execution_result_pending_state,
+            execution_result_states,
+            execution_result_wait_reason,
+        )
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
         unavailable = self._blocked_reports(
@@ -428,13 +433,26 @@ class WorkDispatch:
                 elif status == "waiting_user":
                     if run.status in {"waiting_input", "waiting_auth", "waiting_approval"}:
                         status = run.status
-                    elif (
-                        isinstance(step.output, dict)
-                        and step.output.get("requires_user_decision") is True
-                    ):
-                        status = "waiting_input"
                     else:
-                        status = "waiting_approval"
+                        output = step.output if isinstance(step.output, dict) else {}
+                        reason = execution_result_wait_reason(output)
+                        if reason == "authorization":
+                            status = "waiting_auth"
+                        elif reason == "approval":
+                            status = "waiting_approval"
+                        elif (
+                            output.get("requires_user_decision") is True
+                            or (step.tool_id, step.action) == ("clarify", "ask")
+                            or any(
+                                item.get("needs_user_input") is True
+                                or execution_result_states(item)
+                                & {"waiting_input", "awaiting_input"}
+                                for item in execution_result_envelopes(output)
+                            )
+                        ):
+                            status = "waiting_input"
+                        else:
+                            status = "waiting_approval"
                 elif status == "pending":
                     status = "queued"
                 message = (
