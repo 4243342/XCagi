@@ -15,7 +15,7 @@ from app.application.group_chat.protocols import (
     GroupStore,
     MessageFactory,
     MessageStore,
-    ProgressSources,
+    SyncProgress,
 )
 from app.application.group_chat.storage import (
     GroupChatRepository,
@@ -37,7 +37,7 @@ class WorkReports:
         self,
         groups: GroupStore,
         messages: MessageStore,
-        progress: ProgressSources,
+        progress: SyncProgress,
         make_row: MessageFactory,
         root: Path,
         assistant_name: str = "",
@@ -265,8 +265,7 @@ class WorkReports:
         return ChatProjection.public_message(row)
 
     def append_acceptance_followup(self, *, user_id: int, group_id: str) -> dict[str, Any] | None:
-        self.progress.relay(user_id=user_id, group_id=group_id)
-        self.progress.super_employee(user_id=user_id, group_id=group_id)
+        self.progress(user_id=user_id, group_id=group_id)
         rows = [
             row
             for row in self.messages.read()

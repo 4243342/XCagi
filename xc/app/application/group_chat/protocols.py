@@ -164,12 +164,6 @@ class DirectoryActions:
 
 
 @dataclass(frozen=True)
-class ProgressSources:
-    relay: SyncProgress
-    super_employee: SyncProgress
-
-
-@dataclass(frozen=True)
 class ConversationActions:
     history: GetMessages
     reply: AiReply

@@ -17,7 +17,7 @@ from app.application.group_chat.protocols import (
     GroupStore,
     MessageFactory,
     MessageStore,
-    ProgressSources,
+    SyncProgress,
 )
 from app.application.group_chat.storage import (
     GroupChatRepository,
@@ -32,7 +32,7 @@ class GroupConversation:
         messages: MessageStore,
         targeting: DispatchTargeting,
         actions: ConversationActions,
-        progress: ProgressSources,
+        progress: SyncProgress,
         make_row: MessageFactory,
         assistant_name: str = "",
     ) -> None:
@@ -153,8 +153,7 @@ class GroupConversation:
         self, *, user_id: int, group_id: str, limit: int = 100
     ) -> list[dict[str, Any]]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
-        self.progress.relay(user_id=user_id, group_id=group_id)
-        self.progress.super_employee(user_id=user_id, group_id=group_id)
+        self.progress(user_id=user_id, group_id=group_id)
 
         def visible_rows():
             return [
