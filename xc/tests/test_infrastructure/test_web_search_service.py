@@ -360,6 +360,8 @@ async def test_serpapi_http_failure_receipt_omits_request_details(monkeypatch, c
 
 @pytest.fixture
 def provider_text_rows(monkeypatch):
+    import json
+
     import httpx
 
     from app.infrastructure.web_search import service
@@ -370,7 +372,12 @@ def provider_text_rows(monkeypatch):
         key = "results" if name == "tavily" else "organic_results"
 
         def handler(request):
-            return httpx.Response(200, json={key: rows})
+            # Escaped JSON can carry isolated surrogates that httpx json= rejects locally.
+            return httpx.Response(
+                200,
+                content=json.dumps({key: rows}, ensure_ascii=True).encode("ascii"),
+                headers={"Content-Type": "application/json"},
+            )
 
         monkeypatch.setattr(
             httpx,
@@ -463,3 +470,68 @@ async def test_overlong_provider_url_is_not_truncated_evidence(provider_text_row
     call = provider_text_rows(name, [{key: overlong}, {key: exact}])
     hits = await call("q", "fixture", 1, **options)
     assert [hit.url for hit in hits] == [exact]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,field",
+    [
+        ("tavily", "url"),
+        ("tavily", "title"),
+        ("tavily", "content"),
+        ("tavily", "raw_content"),
+        ("serpapi", "link"),
+        ("serpapi", "title"),
+        ("serpapi", "snippet"),
+    ],
+)
+@pytest.mark.parametrize("bad", ["\ud800", "\udfff"])
+async def test_invalid_unicode_provider_member_is_not_evidence(provider_text_rows, name, field, bad):
+    key = "url" if name == "tavily" else "link"
+    row = {key: "https://example.org/a"}
+    row[field] = "https://example.org/" + bad if field == key else bad
+    call = provider_text_rows(name, [row])
+    options = {"include_domains": ("example.org",)} if name == "tavily" else {}
+    with pytest.raises(ValueError, match="未取得可核对的结果"):
+        await call("q", "fixture", 5, **options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,field", [("tavily", "content"), ("serpapi", "snippet")])
+async def test_invalid_unicode_does_not_consume_hit_limit(provider_text_rows, name, field):
+    from dataclasses import asdict
+
+    from starlette.responses import JSONResponse
+
+    key = "url" if name == "tavily" else "link"
+    call = provider_text_rows(
+        name,
+        [
+            {key: "https://example.org/bad", field: "\ud800"},
+            {key: "https://example.org/正", "title": "中文🙂", field: "有效🧪"},
+        ],
+    )
+    hits = await call("q", "fixture", 1)
+    assert [hit.url for hit in hits] == ["https://example.org/正"]
+    assert "有效🧪" in JSONResponse([asdict(hit) for hit in hits]).body.decode("utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,field", [("tavily", "content"), ("serpapi", "snippet")])
+async def test_valid_unicode_and_empty_provider_text_remain_compatible(provider_text_rows, name, field):
+    from dataclasses import asdict
+
+    from starlette.responses import JSONResponse
+
+    key = "url" if name == "tavily" else "link"
+    call = provider_text_rows(
+        name,
+        [
+            {key: "https://example.org/中文", field: "文字🙂", "title": None},
+            {key: "https://example.org/empty"},
+        ],
+    )
+    hits = await call("q", "fixture", 5)
+    assert len(hits) == 2
+    assert hits[0].snippet == "文字🙂" and hits[1].snippet == ""
+    assert JSONResponse([asdict(hit) for hit in hits]).body.decode("utf-8")
