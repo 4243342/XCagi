@@ -307,7 +307,19 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const isCurrent = () =>
       requestedScopeVersion === scopeVersion && requestedTaskId === selectedTaskId.value && requestVersion === detailRequestVersion
     try {
-      const response = await readTaskState('任务详情', signal => agentRunsApi.getTask(requestedTaskId, undefined, signal), controller)
+      const noBaseline = selectedTask.value?.task_id !== requestedTaskId
+        && !tasks.value.some(task => task.task_id === requestedTaskId)
+      const response = await readTaskState('任务详情', async signal => {
+        const first = await agentRunsApi.getTask(requestedTaskId, undefined, signal)
+        if (!noBaseline || signal.aborted || !isCurrent() || !hasRequestedDetail(first, requestedTaskId)) return first
+        // A deep link can start before the first list snapshot. If that snapshot
+        // already shows a newer attempt, re-read once within the original budget.
+        const latest = selectedTask.value
+        if (latest?.task_id !== requestedTaskId || latest.user_id !== first.data.user_id
+          || latest.tenant_id !== first.data.tenant_id || !Number.isSafeInteger(latest.attempt)
+          || latest.attempt <= first.data.attempt) return first
+        return agentRunsApi.getTask(requestedTaskId, undefined, signal)
+      }, controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
@@ -326,6 +338,13 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   function publishDetail(detail: AgentTaskSummary, select = false) {
     const requestedTaskId = detail.task_id
     const summary = tasks.value.find((task) => task.task_id === requestedTaskId)
+    for (const known of [summary, selectedTask.value]) {
+      if (known?.task_id !== requestedTaskId) continue
+      if (known.user_id !== detail.user_id || known.tenant_id !== detail.tenant_id
+        || (known.attempt === detail.attempt && controlRunId(known) && controlRunId(known) !== controlRunId(detail))) {
+        throw new Error('任务归属或当前运行不一致，请重新读取详情')
+      }
+    }
     const latest = mergeTaskSnapshot(mergeTaskSnapshot(detail, summary), selectedTask.value)
     if (latest.active_run_id !== detail.active_run_id || latest.attempt !== detail.attempt) {
       throw new Error('任务的当前运行已变更，请重新读取详情')

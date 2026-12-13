@@ -421,6 +421,36 @@ describe('agent task center store', () => {
     expect(apiMock.retryRun).not.toHaveBeenCalled()
   })
 
+  it('shares the first read deadline with a recheck after the list advances', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      let release!: (value: unknown) => void
+      let late!: (value: unknown) => void
+      apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+        .mockReturnValueOnce(new Promise(resolve => { late = resolve }))
+      const pending = store.openTask(task.task_id)
+      const next = { ...task, attempt: 2, active_run_id: 'run-2', active_run: { ...task.active_run, run_id: 'run-2' } }
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [next] })
+      await store.refresh()
+      await vi.advanceTimersByTimeAsync(11_000)
+      release({ success: true, data: task })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiMock.getTask).toHaveBeenCalledTimes(2)
+      expect(apiMock.getTask.mock.calls[1][2]).toBe(apiMock.getTask.mock.calls[0][2])
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(apiMock.getTask.mock.calls[1][2].aborted).toBe(true)
+      await pending
+      expect(store.selectedDetailRead.status).toBe('failed')
+      late({ success: true, data: next })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.selectedDetailRead.status).toBe('failed')
+      expect(apiMock.retryRun).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('releases stalled reads even if the transport ignores cancellation, then ignores late results', async () => {
     vi.useFakeTimers()
     try {

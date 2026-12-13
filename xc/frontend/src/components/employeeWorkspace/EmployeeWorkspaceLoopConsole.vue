@@ -366,8 +366,14 @@ function openConversation() {
     query: { conversation: selected.value.conversation_id || selected.value.task_id },
   })
 }
-watch(() => tasks.value.find((t) => t.task_id === selectedTaskId.value), (next, previous) => {
-  if (!workspaceActive || !next || next.task_id !== previous?.task_id) return
+// The selected task can fall outside the 200-row list. Keep its last detail
+// as the comparison point, but only a new list entry can trigger a read.
+watch(() => ({
+  summary: tasks.value.find((t) => t.task_id === selectedTaskId.value),
+  detail: selected.value,
+}), ({ summary: next }, prior) => {
+  const previous = prior.summary ?? prior.detail
+  if (!workspaceActive || !next || next === prior.summary || next.task_id !== previous?.task_id) return
   const changedRun = next.active_run_id !== previous.active_run_id || next.attempt !== previous.attempt
   // Progress alone must not hide the read error and its retry button.
   if (changedRun || (next.updated_at !== previous.updated_at && selectedDetailRead.value.status !== 'failed')) {

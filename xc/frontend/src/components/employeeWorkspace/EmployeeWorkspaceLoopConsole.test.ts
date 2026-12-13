@@ -804,3 +804,92 @@ it.each(['unmount', 'history'])('abandons a pending approval read on %s without 
   expect(pending).toBe('')
   expect(store.error).toBe('')
 })
+
+it.each(['ready', 'refreshing', 'missing-on-open'])(
+  'loads a new attempt when a selected task returns to the bounded list (%s)', async mode => {
+    if (mode === 'missing-on-open') api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    const store = await setup({ task: task.task_id })
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(api.getTask).toHaveBeenCalledOnce()
+    api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    await store.refresh()
+    await flushPromises()
+    expect(store.selectedTask?.active_run_id).toBe('run-1')
+    let finish!: (value: unknown) => void
+    if (mode === 'refreshing') api.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const previous = mode === 'refreshing' ? store.refreshDetail() : undefined
+    const next = { ...task, active_run_id: 'run-2', attempt: 2, run_count: 2, active_run: undefined }
+    const detail = { ...next, title: '第二轮巡检详情', active_run: { ...task.active_run, run_id: 'run-2' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [next] })
+    api.getTask.mockResolvedValue({ success: true, data: detail })
+    await store.refresh()
+    await flushPromises()
+    if (mode === 'refreshing') {
+      expect(api.getTask.mock.calls[1][2].aborted).toBe(true)
+      finish({ success: true, data: task })
+      await previous
+    }
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.active_run?.run_id).toBe('run-2')
+    expect(wrapper.text()).toContain('第二轮巡检详情')
+    await store.refresh()
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledTimes(mode === 'refreshing' ? 3 : 2)
+    expect(api.createTask).not.toHaveBeenCalled()
+    expect(api.continueRun).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['advance', 'unchanged', 'failed'])('tracks same-run progress across a gap in the list (%s)', async mode => {
+  const original = { ...task, updated_at: '2026-12-08T01:00:00Z' }
+  api.listTasks.mockResolvedValue({ success: true, data: [original] })
+  if (mode === 'failed') api.getTask.mockRejectedValueOnce(Object.assign(new Error('详情读取被拒绝'), { status: 403 }))
+  else api.getTask.mockResolvedValueOnce({ success: true, data: original })
+  const store = await setup({ task: task.task_id })
+  api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+  await store.refresh()
+  await flushPromises()
+  const next = { ...original, updated_at: mode === 'unchanged' ? original.updated_at : '2026-12-08T02:00:00Z' }
+  api.listTasks.mockResolvedValue({ success: true, data: [next] })
+  api.getTask.mockResolvedValue({ success: true, data: { ...next, workspace_path: '/server/new-progress' } })
+  await store.refresh()
+  await flushPromises()
+  expect(api.getTask).toHaveBeenCalledTimes(mode === 'advance' ? 2 : 1)
+  if (mode === 'advance') expect(wrapper.text()).toContain('/server/new-progress')
+  if (mode === 'failed') expect(wrapper.text()).toContain('详情读取被拒绝')
+  expect(api.createTask).not.toHaveBeenCalled()
+})
+
+it.each(['fresh', 'still-old', 'denied', 'new-selection', 'other-run', 'other-owner', 'other-tenant'])(
+  'rechecks an overtaken initial detail at most once when a new attempt first appears (%s)', async outcome => {
+    let finish!: (value: unknown) => void
+    api.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    const store = await setup({ task: task.task_id })
+    const latest = { ...task, attempt: 2, active_run_id: 'run-2', active_run: { ...task.active_run, run_id: 'run-2' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [latest] })
+    await store.refresh()
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledOnce()
+    if (outcome === 'new-selection') await wrapper.vm.$router.replace({ query: {} })
+    else if (outcome === 'denied') api.getTask.mockRejectedValueOnce(Object.assign(new Error('访问被拒绝'), { status: 403 }))
+    else if (outcome === 'other-run') api.getTask.mockResolvedValue({ success: true, data: { ...task, attempt: 2 } })
+    else if (outcome === 'other-owner') api.getTask.mockResolvedValue({ success: true, data: { ...latest, user_id: '2', active_run: undefined } })
+    else if (outcome === 'other-tenant') api.getTask.mockResolvedValue({ success: true, data: { ...latest, tenant_id: 'other' } })
+    else api.getTask.mockResolvedValue({ success: true, data: outcome === 'fresh' ? latest : task })
+    finish({ success: true, data: task })
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledTimes(outcome === 'new-selection' ? 1 : 2)
+    if (outcome === 'fresh') {
+      expect(store.selectedDetailRead.status).toBe('ready')
+      expect(store.selectedTask?.active_run_id).toBe('run-2')
+    } else if (outcome === 'new-selection') expect(store.selectedTaskId).toBe('')
+    else {
+      expect(store.selectedDetailRead.status).toBe('failed')
+      expect(wrapper.text()).toContain('重新读取详情')
+      expect(wrapper.text()).not.toContain('真实执行图')
+    }
+    expect(api.createTask).not.toHaveBeenCalled()
+    expect(api.continueRun).not.toHaveBeenCalled()
+  },
+)
