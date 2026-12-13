@@ -93,6 +93,13 @@ def test_changelog_cancels_only_earlier_runs_of_the_same_pr():
         "group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
         "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
     }
+    checkout = doc["jobs"]["changelog"]["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"] == {
+        "ref": "${{ github.event.pull_request.head.sha }}",
+        "fetch-depth": 0,
+        "persist-credentials": "false",
+    }
     step = doc["jobs"]["changelog"]["steps"][-1]
     assert step["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
     assert step["working-directory"] == "xc"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -25,3 +26,42 @@ def test_unreleased_range_stops_at_next_release():
 def test_added_line_numbers_skip_blank_and_header():
     diff = "--- a/x\n+++ b/x\n@@ -3,0 +4,2 @@\n+- 新条目\n+\n@@ -9 +11 @@\n-旧\n+- 另一条\n"
     assert pf.added_line_numbers(diff) == [4, 11]
+
+
+def test_stale_event_base_cannot_borrow_main_changelog(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "probe@example.invalid")
+    git("config", "user.name", "probe")
+    app = tmp_path / "xc/app/feature.py"
+    app.parent.mkdir(parents=True)
+    app.write_text("value = 0\n", encoding="utf-8")
+    changelog = tmp_path / "xc/CHANGELOG.md"
+    changelog.write_text("## Unreleased\n- Original\n", encoding="utf-8")
+    gate = tmp_path / "gate.yml"
+    gate.write_text('      - "xc/app/**"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    stale_base = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "candidate")
+    app.write_text("value = 1\n", encoding="utf-8")
+    git("commit", "-qam", "candidate without changelog")
+    candidate = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    changelog.write_text("## Unreleased\n- Unrelated main change\n- Original\n", encoding="utf-8")
+    git("commit", "-qam", "unrelated main update")
+    git("merge", "--no-ff", "-qm", "synthetic merge", candidate)
+    monkeypatch.setattr(pf, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(pf, "GATE_WORKFLOW", gate)
+    monkeypatch.setenv("GITHUB_HEAD_REF", "candidate")
+
+    # Reproduce the old synthetic-merge checkout with a stale event base.
+    assert pf.main(["--base", stale_base]) == 0
+    # The root workflow now checks out the exact candidate instead.
+    git("checkout", "-q", "--detach", candidate)
+    assert pf.main(["--base", stale_base]) == 1
+    changelog.write_text("## Unreleased\n- Candidate change\n- Original\n", encoding="utf-8")
+    git("commit", "-qam", "candidate changelog")
+    assert pf.main(["--base", stale_base]) == 0
