@@ -186,9 +186,6 @@ class ProgressSync:
                 except RECOVERABLE_ERRORS:
                     messages_by_employee[employee_id] = []
             employee_messages = messages_by_employee[employee_id]
-            result_msg = ProgressSync.super_employee_result_message_for_task(
-                employee_messages, task_id
-            )
             status_msg = ProgressSync.super_employee_dispatch_message_for_task(
                 employee_messages, task_id
             )
@@ -200,12 +197,18 @@ class ProgressSync:
                 in {"dispatching", "dispatch_unknown", "dispatch_pending"}
             ):
                 continue
+            parent_status = ProgressSync.super_employee_task_status(status_msg)
+            result_msg = ProgressSync.super_employee_result_message_for_task(
+                employee_messages, task_id, parent_status=parent_status
+            )
             request = (status_msg or {}).get("dispatch_request_id")
             result_request = (result_msg or {}).get("dispatch_request_id")
-            if request and result_request and request != result_request:
+            if (result_msg or {}).get("reconciliation_required") or (
+                request and result_request and request != result_request
+            ):
                 continue
             result_status = ProgressSync.super_employee_task_status(result_msg)
-            status = ProgressSync.super_employee_task_status(status_msg) or result_status
+            status = parent_status or result_status
             if status in ExecutionResultPolicy.TERMINAL:
                 # A successful dispatch summary cannot override a reported failure.
                 use_result = status == result_status or (
@@ -262,22 +265,49 @@ class ProgressSync:
 
     @staticmethod
     def super_employee_result_message_for_task(
-        messages: list[dict[str, Any]], task_id: str
+        messages: list[dict[str, Any]], task_id: str, *, parent_status: str = ""
     ) -> dict[str, Any] | None:
-        item: dict[str, Any]
-        for item in reversed(messages):
+        children = {}
+        fallback = None
+        for item in messages:
             if str(item.get("task_id") or "") != str(task_id):
                 continue
             kind = str(item.get("kind") or "")
             if kind in {"codex_result", "cursor_result", "claude_result"}:
-                return item
-            if (
-                str(item.get("role") or "") == "assistant"
+                children[str(item.get("subtask_id") or "")] = item
+            elif (
+                item.get("role") == "assistant"
                 and kind != "dispatcher"
                 and str(item.get("body") or "").strip()
             ):
-                return item
-        return None
+                fallback = item
+        if not children:
+            return fallback
+        results = list(children.values())
+        requests = {str(r["dispatch_request_id"]) for r in results if r.get("dispatch_request_id")}
+        if len(requests) > 1 or any(r.get("reconciliation_required") for r in results):
+            return {"reconciliation_required": True}
+        merged = dict(results[-1])
+        if requests:
+            merged["dispatch_request_id"] = next(iter(requests))
+        # The short chat summary can omit later lines. Show failures first.
+        priority = {"failed": 0, "blocked": 1, "merge_conflict": 1, "cancelled": 2, "canceled": 2}
+        results.sort(key=lambda r: priority.get(str(r.get("status") or "").strip().lower(), 3))
+        if len(results) > 1:
+            merged["body"] = "\n\n".join(str(r.get("body") or "") for r in results)
+        # A child may have finished before the current parent receipt arrived.
+        if (
+            parent_status in {"completed", "done"}
+            and ProgressSync.super_employee_task_status(merged)
+            not in ExecutionResultPolicy.TERMINAL
+        ):
+            merged["task_status"] = parent_status
+        # A child cannot finish its parent, but its failure prevents automatic acceptance.
+        if ProgressSync.super_employee_task_status(merged) in {"completed", "done"}:
+            state = str(results[0].get("status") or "").strip().lower()
+            if state in priority:
+                merged["task_status"] = state
+        return merged
 
     @staticmethod
     def super_employee_dispatch_message_for_task(

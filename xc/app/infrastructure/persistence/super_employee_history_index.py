@@ -377,18 +377,21 @@ class HistoryIndex:
                 "ORDER BY n DESC LIMIT 1",
                 params,
             ).fetchone()
-            result = db.execute(
-                "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND result=1 "
-                "ORDER BY n DESC LIMIT 1",
+            if dispatch:
+                offsets.append(dispatch)
+            # Only the latest version of each child belongs to this report.
+            results = db.execute(
+                "SELECT n,pos,width FROM rows WHERE n IN ("
+                "SELECT MAX(n) FROM rows WHERE owner=? AND task=? AND result=1 GROUP BY subtask)",
                 params,
-            ).fetchone()
-            if not result:
-                result = db.execute(
+            ).fetchall()
+            if not results:
+                results = db.execute(
                     "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=0 "
                     "ORDER BY n DESC LIMIT 1",
                     params,
-                ).fetchone()
-            offsets.extend(entry for entry in (dispatch, result) if entry)
+                ).fetchall()
+            offsets.extend(results)
         rows = RecoveryRows(self, db, sorted(offsets), uid, stream)
         if any(row.get("task_id") not in task_ids for row in rows):
             raise ValueError("history offset does not address its task")

@@ -153,3 +153,76 @@ def test_group_rechecks_inconsistent_child_before_accepting(tmp_path, monkeypatc
         assert "三条记录已汇总" in report["body"]
     assert observations == ["original", "original"]
     assert all("不相关结果" not in m["body"] for m in employee._read_all_message_rows())
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "both",
+        "failed_first",
+        "failed_last",
+        "failed_long",
+        "failed_early",
+        "foreign",
+        "superseded",
+        "earlier_parent",
+    ],
+)
+def test_group_checks_each_child_before_acceptance(tmp_path, monkeypatch, indexed, case):
+    service = make_service(tmp_path)
+    group = service.create_group(user_id=1, name="合并核对")
+    identity = {"user_id": 1, "group_id": group["id"]}
+    _shared_setup_acceptance_0(service, "order", group, "已接单", "汇总", "汇总", "original")
+    employee = CodexSuperEmployeeService(storage_root=tmp_path)
+    base = {
+        "user_id": 1,
+        "task_id": "original",
+        "dispatch_request_id": "request",
+        "status": "completed",
+        "task_status": "completed",
+    }
+    dispatch = dict(base, role="system", kind="dispatcher", body="收到回报")
+    first = dict(base, role="assistant", kind="codex_result", subtask_id="a", body="甲表三条")
+    second = dict(first, subtask_id="b", body="乙表五条")
+    rows = [dispatch]
+    if case == "superseded":
+        rows.append(dict(first, status="failed", body="旧回报"))
+    if case == "foreign":
+        first["dispatch_request_id"] = "other"
+    if case == "failed_early":
+        first.update(status="failed", task_status="running")
+        second["task_status"] = "running"
+    if case == "earlier_parent":
+        second["task_status"] = "running"
+    if case == "failed_first":
+        first["status"] = "failed"
+    if case == "failed_long":
+        first["body"] += "\n汇总一\n汇总二\n汇总三"
+        second["status"] = "failed"
+    if case == "failed_last":
+        second["status"] = "failed"
+    employee._append_messages([*rows, first, second])
+    if not indexed:
+
+        def unavailable(*args):
+            raise HistoryIndexUnavailable
+
+        monkeypatch.setattr(employee._messages.history_index, "read", unavailable)
+    monkeypatch.setattr(employee, "_fetch_para_task", lambda *_: pytest.fail("unexpected fetch"))
+    monkeypatch.setattr(AiGroupChatService, "_mobile_relay_service", staticmethod(SimpleNamespace))
+    monkeypatch.setattr(
+        AiGroupChatService, "_super_employee_service", staticmethod(lambda _: employee)
+    )
+    for _ in range(2):
+        page = make_service(tmp_path).get_messages(**identity)
+        if case == "foreign":
+            assert not any(m["kind"] in {"relay_work_report", "work_acceptance"} for m in page)
+            continue
+        [report] = [m for m in page if m["kind"] == "relay_work_report"]
+        [receipt] = [m for m in page if m["kind"] == "work_acceptance"]
+        failed = case.startswith("failed")
+        assert receipt["status"] == ("needs_review" if failed else "completed")
+        assert report["status"] == ("failed" if failed else "completed")
+        assert "甲表三条" in report["body"] and "乙表五条" in report["body"]
+        assert "旧回报" not in report["body"]

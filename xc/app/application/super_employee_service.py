@@ -211,11 +211,15 @@ class SuperEmployeeService:
                 direct_reply=lambda text: self._direct_reply_body(text),
                 refresh=lambda row, task: self._refresh_dispatcher_row(row, task),
                 upsert_result=lambda **kwargs: self._upsert_result_messages(**kwargs),
-                write_rows=lambda rows: None if isinstance(rows, RecoveryRows) else self._write_all_message_rows(rows),
+                write_rows=lambda rows: (
+                    None if isinstance(rows, RecoveryRows) else self._write_all_message_rows(rows)
+                ),
             ),
         )
 
-        self._messages.history_index = HistoryIndex(self._messages, profile, self._sync, self._policy)
+        self._messages.history_index = HistoryIndex(
+            self._messages, profile, self._sync, self._policy
+        )
 
         # Pure compatibility helpers; effectful operations remain explicit methods.
         self._should_reply_with_cli = self._policy.should_reply_with_cli
@@ -286,9 +290,7 @@ class SuperEmployeeService:
         """Internal progress projection, independent of the visible chat page."""
         return self._read_history(int(user_id), 0, task_ids) if task_ids else []
 
-    def _read_history(
-        self, uid: int, size: int, task_ids: set[str] | None
-    ) -> list[dict[str, Any]]:
+    def _read_history(self, uid: int, size: int, task_ids: set[str] | None) -> list[dict[str, Any]]:
         with self._messages.history_lock:
             if not self._messages_path.is_file():
                 return []
@@ -321,10 +323,18 @@ class SuperEmployeeService:
                         if row.get("kind") == DISPATCHER_MESSAGE_KIND:
                             dispatches[task] = row
                         elif row.get("kind") == self._p.result_kind:
-                            results[task] = row
+                            children = results.setdefault(task, {})
+                            child = str(row.get("subtask_id") or "")
+                            children.pop(child, None)
+                            children[child] = row
                         else:
                             others[task] = row
-                    page = [*dispatches.values(), *(others | results).values()]
+                    page = [
+                        *dispatches.values(),
+                        *(v for k, v in others.items() if k not in results),
+                    ]
+                    for children in results.values():
+                        page.extend(children.values())
             if task_ids is None:
                 return [self._public_message(row) for row in page]
             return [
