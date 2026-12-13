@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { onUnmounted, reactive, ref, watch } from 'vue'
 import type { MessageItem, ConversationItem, WSEvent, getSDK as GetSDK } from '@openim/wasm-client-sdk'
 import { apiFetch } from '@/utils/apiBase'
@@ -20,8 +21,9 @@ async function loadRuntime() {
     runtime = new Promise<void>((resolve, reject) => {
       const script = document.createElement('script')
       script.src = `${import.meta.env.BASE_URL}openim/wasm_exec.js`
-      script.onload = () => resolve()
-      script.onerror = () => { script.remove(); reject(new Error('消息组件加载失败')) }
+      const timer = setTimeout(() => { script.remove(); reject(new Error('消息组件加载超时')) }, 15_000)
+      script.onload = () => { clearTimeout(timer); resolve() }
+      script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('消息组件加载失败')) }
       document.head.append(script)
     }).then(() => import('@openim/wasm-client-sdk')).catch(error => { runtime = undefined; throw error })
   }
@@ -93,9 +95,33 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     }
   }
 
+  let connecting: AbortController | undefined
   async function start(groupId: string): Promise<boolean> {
     const captured = ++generation
+    connecting?.abort()
+    const controller = new AbortController()
+    connecting = controller
+    try {
+      return await readWithDeadline(
+        signal => connect(groupId, captured, signal), 30_000, '即时消息连接超时', controller,
+      )
+    } catch (cause) {
+      if (captured !== generation) return true
+      generation++
+      unsubscribe()
+      session = undefined
+      active.value = connected.value = false
+      throw cause
+    } finally {
+      if (connecting === controller) connecting = undefined
+    }
+  }
+
+  async function connect(groupId: string, captured: number, signal: AbortSignal): Promise<boolean> {
     unsubscribe()
+    session = undefined
+    localGroup = conversationID = oldest = ''
+    hasOlder.value = false
     active.value = false
     connected.value = false
     error.value = ''
@@ -108,7 +134,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     })
     await connection
     if (captured !== generation || epoch !== productReadAccountEpoch.value) return true
-    const response = await apiFetch(`/api/admin/ai-groups/${encodeURIComponent(groupId)}/transport`, { method: 'POST' })
+    const response = await apiFetch(`/api/admin/ai-groups/${encodeURIComponent(groupId)}/transport`, { method: 'POST', signal })
     if (!response.ok) throw new Error('消息服务连接失败，请重新连接')
     const data = await response.json() as Session
     if (captured !== generation || epoch !== productReadAccountEpoch.value) return true
@@ -122,6 +148,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     try {
       // Probe the existing CSP before the SDK swallows asynchronous WASM failures.
       await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))
+      if (captured !== generation) return true
       module = await loadRuntime()
       const { getSDK, CbEvents } = module
       if (captured !== generation) return true
@@ -195,12 +222,12 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     return true
   }
   watch(productReadAccountEpoch, () => {
-    generation++; unsubscribe()
+    generation++; connecting?.abort(); unsubscribe()
     session = undefined
     localGroup = ''; conversationID = ''; oldest = ''
     active.value = false; connected.value = false; hasOlder.value = false
     error.value = '账号已切换，请重新打开会话'
   }, { flush: 'sync' })
-  onUnmounted(() => { generation++; unsubscribe() })
+  onUnmounted(() => { generation++; connecting?.abort(); unsubscribe() })
   return { start, history, connected, active, error, hasOlder }
 }

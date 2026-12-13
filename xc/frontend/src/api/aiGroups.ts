@@ -60,8 +60,8 @@ function unwrap<T extends Record<string, unknown>>(
   return data
 }
 
-export async function fetchAiGroups(scope: AiGroupApiScope = 'admin'): Promise<AiGroup[]> {
-  const res = await apiFetch(base(scope), { headers: jsonHeaders })
+export async function fetchAiGroups(scope: AiGroupApiScope = 'admin', signal?: AbortSignal): Promise<AiGroup[]> {
+  const res = await apiFetch(base(scope), { headers: jsonHeaders, signal })
   const data = await readJson<{ groups?: AiGroup[]; data?: { groups?: AiGroup[] } }>(res)
   return unwrap(data, '加载群聊失败').groups ?? []
 }
@@ -92,7 +92,7 @@ export async function postAiGroupMessage(
   message: string,
   mentions: string[] = [],
   scope: AiGroupApiScope = 'admin',
-  options: { dispatch?: boolean } = {},
+  options: { dispatch?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ group?: AiGroup; messages: AiGroupMessage[] }> {
   const body: Record<string, unknown> = { message, mentions, sender_name: '我' }
   if (options.dispatch) body.dispatch = true
@@ -100,6 +100,7 @@ export async function postAiGroupMessage(
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify(body),
+    signal: options.signal,
   })
   const data = await readJson<{
     group?: AiGroup

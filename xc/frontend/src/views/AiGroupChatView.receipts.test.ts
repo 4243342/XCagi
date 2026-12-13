@@ -92,7 +92,7 @@ it('releases old group sending state without clearing a newer send', async () =>
   await flushPromises()
   expect(wrapper.get('.chat-title').text()).toBe('second group')
   expect(wrapper.get('.chat-input').attributes('disabled')).toBeDefined()
-  second({ messages: [] })
+  second({ messages: [{ ...group, id: 'reply', group_id: 'g2', role: 'user', body: 'second draft', created_at: '' }] })
   await flushPromises()
   expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
   expect(mocks.send).toHaveBeenCalledTimes(2)

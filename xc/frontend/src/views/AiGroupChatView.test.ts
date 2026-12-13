@@ -79,7 +79,7 @@ describe('AiGroupChatView', () => {
     await flushPromises()
     expect(wrapper.find('.aigc-list').exists()).toBe(false)
     expect(wrapper.get('.chat-title').text()).toBe('测试群')
-    expect(fetchAiGroupMessages).toHaveBeenCalledWith('g1', 'admin')
+    expect(fetchAiGroupMessages).toHaveBeenCalledWith('g1', 'admin', expect.any(AbortSignal))
     expect(fetchAiGroups).not.toHaveBeenCalled()
   })
 
@@ -108,7 +108,7 @@ describe('AiGroupChatView', () => {
     fetchAiGroupMessages.mockResolvedValue([sampleMessage])
     const wrapper = mountView()
     await flushPromises()
-    expect(fetchAiGroups).toHaveBeenCalledWith('admin')
+    expect(fetchAiGroups).toHaveBeenCalledWith('admin', expect.any(AbortSignal))
     expect(wrapper.find('.aigc-group__name').text()).toBe('测试群')
   })
 
@@ -117,7 +117,7 @@ describe('AiGroupChatView', () => {
     fetchAiGroupMessages.mockResolvedValue([sampleMessage])
     const wrapper = mountView()
     await flushPromises()
-    expect(fetchAiGroupMessages).toHaveBeenCalledWith('g1', 'admin')
+    expect(fetchAiGroupMessages).toHaveBeenCalledWith('g1', 'admin', expect.any(AbortSignal))
     expect(wrapper.find('.chat-title').text()).toBe('测试群')
   })
 
@@ -192,7 +192,7 @@ describe('AiGroupChatView', () => {
     await wrapper.find('.chat-input').setValue('你好')
     await wrapper.find('.chat-send').trigger('click')
     await flushPromises()
-    expect(postAiGroupMessage).toHaveBeenCalledWith('g1', '你好', [], 'admin', { dispatch: false })
+    expect(postAiGroupMessage).toHaveBeenCalledWith('g1', '你好', [], 'admin', { dispatch: false, signal: expect.any(AbortSignal) })
   })
 
   it('shows discussion badge for discussion messages', async () => {
@@ -247,7 +247,7 @@ describe('AiGroupChatView', () => {
     await wrapper.find('.chat-send').trigger('click')
     await flushPromises()
     expect(postAiGroupMessage).toHaveBeenCalledWith('g1', '整理客户数据', [], 'admin', {
-      dispatch: true,
+      dispatch: true, signal: expect.any(AbortSignal),
     })
     expect(wrapper.text()).toContain('执行汇报')
   })
@@ -267,7 +267,7 @@ describe('AiGroupChatView', () => {
     await wrapper.find('.chat-send').trigger('click')
     await flushPromises()
     expect(wrapper.find('.chat-busy').exists()).toBe(true)
-    resolvePost!({ messages: [], group: null })
+    resolvePost!({ messages: [sampleMessage], group: null })
     await flushPromises()
     expect(wrapper.find('.chat-busy').exists()).toBe(false)
   })
@@ -275,7 +275,7 @@ describe('AiGroupChatView', () => {
   it('clears input after sending', async () => {
     fetchAiGroups.mockResolvedValue([sampleGroup])
     fetchAiGroupMessages.mockResolvedValue([])
-    postAiGroupMessage.mockResolvedValue({ messages: [], group: null })
+    postAiGroupMessage.mockResolvedValue({ messages: [sampleMessage], group: null })
     const wrapper = mountView()
     await flushPromises()
     await wrapper.find('.chat-input').setValue('你好')
@@ -427,7 +427,9 @@ describe('AiGroupChatView', () => {
     await wrapper.find('.chat-input').setValue('你好')
     await wrapper.find('.chat-send').trigger('click')
     await flushPromises()
-    expect(wrapper.find('.chat-busy').exists()).toBe(false)
+    expect(wrapper.text()).toContain('请先重新连接并核对群消息')
+    expect(wrapper.text()).not.toContain('正在连接…')
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', '你好')
   })
 
   it('renders AI avatar with first character of sender_name', async () => {
@@ -461,7 +463,7 @@ describe('AiGroupChatView', () => {
     const groups = wrapper.findAll('.aigc-group')
     await groups[1].trigger('click')
     await flushPromises()
-    expect(fetchAiGroupMessages).toHaveBeenCalledWith('g2', 'admin')
+    expect(fetchAiGroupMessages).toHaveBeenCalledWith('g2', 'admin', expect.any(AbortSignal))
   })
 
   it('marks selected group as active', async () => {
@@ -514,7 +516,7 @@ describe('AiGroupChatView', () => {
     await wrapper.find('.chat-send').trigger('click')
     await flushPromises()
     expect(postAiGroupMessage).not.toHaveBeenCalled()
-    resolvePost!({ messages: [], group: null })
+    resolvePost!({ messages: [sampleMessage], group: null })
     await flushPromises()
   })
   it.each(['success', 'empty', 'error'])('adds a catalog employee through the membership drawer: %s', async (result) => {
@@ -551,4 +553,82 @@ describe('AiGroupChatView', () => {
     expect(wrapper.get('.chat-title').text()).toBe('测试群')
   })
 
+})
+
+describe('group chat recovery', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.clearAllMocks()
+    fetchAiGroups.mockResolvedValue([sampleGroup, { ...sampleGroup, id: 'g2' }])
+    fetchAiGroupMessages.mockResolvedValue([])
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('distinguishes an empty list from a timed-out list and allows retry', async () => {
+    fetchAiGroups.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce([])
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(wrapper.text()).toContain('群列表加载失败')
+    expect(fetchAiGroups.mock.calls[0][1].aborted).toBe(true)
+    await wrapper.get('.aigc-empty button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无群聊')
+    expect(wrapper.text()).not.toContain('加载中')
+  })
+
+  it('reconnects after initial history stalls and ignores the late history', async () => {
+    let finish!: (rows: typeof sampleMessage[]) => void
+    fetchAiGroupMessages.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(wrapper.text()).toContain('重新连接')
+    expect(fetchAiGroupMessages.mock.calls[0][2].aborted).toBe(true)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    finish([sampleMessage])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(sampleMessage.body)
+    expect(wrapper.find('.chat-busy').exists()).toBe(false)
+  })
+
+  it.each([{ messages: [] }, { messages: [{ ...sampleMessage, group_id: 'g2' }] }])('does not clear a draft for a missing or foreign receipt %#', async ({ messages }) => {
+    postAiGroupMessage.mockResolvedValueOnce({ messages })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.chat-input').setValue('原群草稿')
+    await wrapper.get('.chat-send').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('发送结果尚未确认')
+    expect(wrapper.text()).not.toContain(sampleMessage.body)
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', '原群草稿')
+  })
+
+  it('keeps an uncertain dispatch in its group and does not resubmit on reconnect', async () => {
+    let finish!: (value: unknown) => void
+    postAiGroupMessage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[aria-pressed]').trigger('click')
+    await wrapper.get('.chat-input').setValue('核对进度')
+    await wrapper.get('.chat-send').trigger('click')
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(wrapper.text()).toContain('发送结果尚未确认')
+    expect(postAiGroupMessage.mock.calls[0][4].signal.aborted).toBe(true)
+    expect(wrapper.get('.chat-send').attributes('disabled')).toBeDefined()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(fetchAiGroupMessages.mock.calls.length).toBeGreaterThan(1)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', '核对进度')
+    await wrapper.findAll('.aigc-group')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', '')
+    expect(wrapper.get('[aria-pressed]').attributes('aria-pressed')).toBe('false')
+    finish({ messages: [sampleMessage] })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(sampleMessage.body)
+    expect(postAiGroupMessage).toHaveBeenCalledTimes(1)
+  })
 })
