@@ -17,11 +17,13 @@ from app.application.workflow.workflow_types import plan_from_dict
 from app.db.models import NeuroEventLog
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox, notification_recipient_scope
+from app.db.models.task_lifecycle import TaskLifecycleRecord
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
 from app.domain.employee.cron_failure_notice import failure_receipt_key, result_receipt_key
 from app.domain.shared_services.user_preference_service import _lock_preference_write
-from app.domain.task_lifecycle.control import SessionBook
+from app.domain.task_lifecycle.adapters import canonical_execution_state
+from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 from app.utils.operational_errors import is_database_transaction_conflict
 from app.utils.time import utc_now_naive
@@ -165,13 +167,30 @@ def _project(repository, snapshot, *, result_ready=False):
             return reject()
         # Includes original identity binding and live permission for each original tool.
         cron._assert_original(run, job, context)
+        # A missing or contested lifecycle receipt is not evidence of settled effects.
+        # Keep the row locked through the single outbox and audit commit.
+        key = ("agent", str(queue.tenant_id), run.run_id)
+        row = db.get(TaskLifecycleRecord, key, with_for_update={"nowait": True})
+        if row is None:
+            return False
+        try:
+            body = SessionBook.decode_body(row.body_json, strict=True)
+        except TaskLifecycleError:
+            return False
+        history = body.get("history")
+        if (
+            not history
+            or not isinstance(history[-1], dict)
+            or canonical_execution_state(history[-1].get("to"))
+            != canonical_execution_state(queue.state)
+            or "effects" not in body
+        ):
+            return False
         facts = {
             "queue": queue,
             "run": run,
             "result_state": cron.child_result_state(run),
-            "open_effects": SessionBook(db)
-            .get("agent", str(queue.tenant_id), run.run_id)
-            .get("effects"),
+            "open_effects": body["effects"],
             "recipient_scope": scope,
         }
         receipt = (

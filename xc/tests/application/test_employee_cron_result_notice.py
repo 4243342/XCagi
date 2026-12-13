@@ -39,6 +39,7 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "busy_owner",
         "busy_session",
         "busy_queue",
+        "busy_history",
         "rollback",
         "restart",
         "tenant_changed",
@@ -47,6 +48,7 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "settlement_later",
         "large_history",
         "damaged_neighbors",
+        "history_recovery",
         "next_slot",
         "mod_revoked",
     ],
@@ -171,6 +173,10 @@ def test_only_new_opted_in_verified_original_result_notifies(
         reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         return reconcile_cron_failure_notices(repository=reopened, stopped=lambda: False, cursor={})
 
+    if scenario == "history_recovery":
+        from tests.application.test_employee_cron_failure_notice import check_notice_history
+
+        check_notice_history(case, run_id, scan, result_ready=True)
     if scenario == "settlement_later":
         assert scan() == 0
         with actor.factory() as db:
@@ -333,11 +339,13 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
         "busy_owner",
         "busy_session",
         "busy_queue",
+        "busy_history",
         "rollback",
         "restart",
         "settlement_later",
         "large_history",
         "damaged_neighbors",
+        "history_recovery",
         "next_slot",
     }
     assert sum(counts) + restarted == int(ready)
