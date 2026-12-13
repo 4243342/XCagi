@@ -101,7 +101,7 @@ it('does not turn a forbidden transport response into host fallback', async () =
   vi.mocked(apiFetch).mockResolvedValueOnce({ ok: false, status: 403 } as Response)
   let transport!: ReturnType<typeof useOpenIMGroup>
   const wrapper = mount(defineComponent({ setup() { transport = useOpenIMGroup(vi.fn()); return () => null } }))
-  try { await expect(transport.start('forbidden')).rejects.toThrow('消息服务连接失败') }
+  try { await expect(transport.start('forbidden')).rejects.toMatchObject({ status: 403, message: expect.stringContaining('消息服务连接失败') }) }
   finally { wrapper.unmount() }
 })
 
@@ -262,3 +262,26 @@ it('keeps the conversation usable when marking history as read stalls', async ()
     expect(transport.error.value).toBe('')
   } finally { vi.useRealTimers(); wrapper.unmount() }
 })
+
+it.each(['OnConnectSuccess', 'OnUserTokenInvalid', 'OnKickedOffline', 'OnUserTokenExpired', 'retire'])(
+  'separates transient interruption from %s and ignores callbacks after retirement', async event => {
+    const { transport, receive, wrapper } = await openConnectedGroup()
+    try {
+      const late = fake.callbacks.get('OnConnecting')!
+      fake.callbacks.get('OnConnectFailed')!(undefined)
+      expect(transport.interrupted.value).toBe(true)
+      expect(transport.connected.value).toBe(false)
+      if (event === 'retire') transport.retire()
+      else fake.callbacks.get(event)!(undefined)
+      await flushPromises()
+      expect(transport.interrupted.value).toBe(false)
+      expect(transport.connected.value).toBe(event === 'OnConnectSuccess')
+      if (event !== 'OnConnectSuccess') {
+        late(undefined)
+        expect(transport.interrupted.value).toBe(false)
+        expect(fake.callbacks.has('OnRecvNewMessage')).toBe(false)
+        expect(receive).not.toHaveBeenCalled()
+      }
+    } finally { wrapper.unmount() }
+  },
+)

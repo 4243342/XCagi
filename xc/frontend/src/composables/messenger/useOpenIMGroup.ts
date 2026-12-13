@@ -66,6 +66,7 @@ export async function markGroupRead(client: Pick<SDK, 'markConversationMessageAs
 
 export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   const connected = ref(false)
+  const interrupted = ref(false)
   const active = ref(false)
   const error = ref('')
   const connectionError = ref('')
@@ -76,6 +77,17 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   let oldest = ''
   let generation = 0
   let unsubscribe = () => {}
+  let connecting: AbortController | undefined
+
+  function retire() {
+    generation++
+    connecting?.abort()
+    unsubscribe()
+    unsubscribe = () => {}
+    session = undefined
+    localGroup = conversationID = oldest = ''
+    connected.value = interrupted.value = hasOlder.value = false
+  }
 
   async function history(older = false) {
     if (!sdk || !session || !conversationID) return
@@ -97,7 +109,6 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     }
   }
 
-  let connecting: AbortController | undefined
   async function start(groupId: string): Promise<boolean> {
     const captured = ++generation
     connecting?.abort()
@@ -109,10 +120,8 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       )
     } catch (cause) {
       if (captured !== generation) return true
-      generation++
-      unsubscribe()
-      session = undefined
-      active.value = connected.value = false
+      retire()
+      active.value = false
       throw cause
     } finally {
       if (connecting === controller) connecting = undefined
@@ -123,7 +132,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe()
     session = undefined
     localGroup = conversationID = oldest = ''
-    hasOlder.value = false
+    hasOlder.value = interrupted.value = false
     active.value = false
     connected.value = false
     connectionError.value = error.value = ''
@@ -137,7 +146,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     await connection
     if (captured !== generation || epoch !== productReadAccountEpoch.value) return true
     const response = await apiFetch(`/api/admin/ai-groups/${encodeURIComponent(groupId)}/transport`, { method: 'POST', signal })
-    if (!response.ok) throw new Error('消息服务连接失败，请重新连接')
+    if (!response.ok) throw Object.assign(new Error('消息服务连接失败，请重新连接'), { status: response.status })
     const data = await response.json() as Session
     if (captured !== generation || epoch !== productReadAccountEpoch.value) return true
     if (!data.enabled) return false
@@ -200,21 +209,19 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       if (!current()) return
       connectionError.value = ''
       connected.value = true
+      interrupted.value = false
       refresh()
     }
     const disconnect = () => {
       if (!current()) return
+      interrupted.value = true
       connected.value = false
       connectionError.value = '即时消息连接中断，可重新连接'
     }
     const expired = () => {
       if (!current()) return
-      generation++
-      unsubscribe()
-      connecting?.abort()
-      session = undefined
+      retire()
       owner = ownerToken = ''
-      connected.value = hasOlder.value = false
       connectionError.value = '消息连接已失效，请重新连接'
     }
     sdk.on(CbEvents.OnRecvNewMessage, onMessage)
@@ -248,12 +255,10 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     return true
   }
   watch(productReadAccountEpoch, () => {
-    generation++; connecting?.abort(); unsubscribe()
-    session = undefined
-    localGroup = ''; conversationID = ''; oldest = ''
-    active.value = false; connected.value = false; hasOlder.value = false
+    retire()
+    active.value = false
     connectionError.value = '账号已切换，请重新打开会话'
   }, { flush: 'sync' })
-  onUnmounted(() => { generation++; connecting?.abort(); unsubscribe() })
-  return { start, history, connected, active, error: computed(() => connectionError.value || error.value), hasOlder }
+  onUnmounted(retire)
+  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value), hasOlder }
 }

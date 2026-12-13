@@ -187,10 +187,17 @@ function retireSelection() {
   pending = undefined;
 }
 onBeforeUnmount(() => { retireSelection(); retireDirectory(); listRead?.abort(); listRead = undefined; });
-function mergeMessages(rows: AiGroupMessage[]) {
+function validMessage(row: AiGroupMessage, groupId: string) {
+  return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim()
+    && typeof row.body === 'string' && (row.created_at === undefined || typeof row.created_at === 'string');
+}
+function mergeMessages(incoming: AiGroupMessage[]) {
+  const id = activeGroup.value?.id;
+  if (!id) return;
+  const rows = incoming.filter(row => validMessage(row, id));
   const existing = messages.value.filter(m => !m.id.startsWith('local-') || !rows.some(row => row.role === 'user' && row.body === m.body));
   messages.value = [...new Map([...existing, ...rows].map(row => [row.id, row])).values()]
-    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
 }
 const transport = useOpenIMGroup(mergeMessages);
 const sessionAvailable = computed(() => sessionReady.value && !loading.value
@@ -204,10 +211,18 @@ function pauseGroup() {
   if (!activeGroup.value) return;
   deniedGroups.add(activeGroup.value.id);
   sessionReady.value = false;
+  transport.retire();
+  if (sending.value) {
+    retireSelection();
+    input.value = drafts.get(activeGroup.value.id)?.text ?? input.value;
+    messages.value = messages.value.filter(m => !m.id.startsWith('local-'));
+    sending.value = false;
+  }
   chatError.value = '群聊已暂停，请核对登录状态和访问权限后重新连接';
 }
 const receiptError = useAiGroupResultRefresh(() => activeGroup.value?.id || '',
-  () => sessionAvailable.value, mergeMessages, pauseGroup);
+  () => sessionReady.value && !loading.value
+    && (sessionAvailable.value || transport.interrupted.value), mergeMessages, pauseGroup);
 watch(productReadAccountEpoch, () => {
   retireSelection();
   listRead?.abort();
@@ -306,19 +321,24 @@ async function selectGroup(g: AiGroup): Promise<void> {
   messages.value = [];
   chatError.value = '';
   try {
-    const enabled = await transport.start(g.id);
-    if (selected !== selection) return;
-    if (!enabled || deniedGroups.has(g.id)) {
+    const readHost = async () => {
       pending = new AbortController();
       const rows = await readWithDeadline(
         signal => fetchAiGroupMessages(g.id, 'admin', signal), 15_000, '群消息读取超时', pending,
       );
+      if (selected === selection) mergeMessages(rows);
+    };
+    const denied = deniedGroups.has(g.id);
+    if (denied) {
+      transport.retire();
+      await readHost();
       if (selected !== selection) return;
-      const current = rows.filter(row => row.group_id === g.id);
-      if (enabled) mergeMessages(current);
-      else messages.value = current;
-      deniedGroups.delete(g.id);
     }
+    const enabled = await transport.start(g.id);
+    if (selected !== selection) return;
+    if (!enabled && !denied) await readHost();
+    if (selected !== selection) return;
+    deniedGroups.delete(g.id);
     sessionReady.value = true;
   } catch (error) {
     if (selected !== selection) return;
@@ -349,7 +369,7 @@ async function send(): Promise<void> {
       90_000, '发送结果等待超时', pending,
     );
     if (selected !== selection) return;
-    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => row.group_id !== g.id)) {
+    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validMessage(row, g.id))) {
       throw new Error('缺少当前群消息回执');
     }
     drafts.delete(g.id);

@@ -5,7 +5,7 @@ import { ref } from 'vue'
 
 vi.mock('@/composables/messenger/useOpenIMGroup', () => ({
   useOpenIMGroup: () => ({ start: vi.fn().mockResolvedValue(false), history: vi.fn(),
-    active: ref(false), connected: ref(false), error: ref(''), hasOlder: ref(false) }),
+    active: ref(false), connected: ref(false), interrupted: ref(false), retire: vi.fn(), error: ref(''), hasOlder: ref(false) }),
 }))
 
 const mocks = vi.hoisted(() => ({
@@ -593,7 +593,7 @@ describe('group chat recovery', () => {
     expect(wrapper.find('.chat-busy').exists()).toBe(false)
   })
 
-  it.each([{ messages: [] }, { messages: [{ ...sampleMessage, group_id: 'g2' }] }])('does not clear a draft for a missing or foreign receipt %#', async ({ messages }) => {
+  it.each([{ messages: [] }, { messages: [{ ...sampleMessage, group_id: 'g2' }] }, { messages: [{ ...sampleMessage, id: 7 }] }])('does not clear a draft for a missing or foreign receipt %#', async ({ messages }) => {
     postAiGroupMessage.mockResolvedValueOnce({ messages })
     const wrapper = mountView()
     await flushPromises()

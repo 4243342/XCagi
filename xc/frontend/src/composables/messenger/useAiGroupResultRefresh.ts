@@ -32,7 +32,7 @@ export function useAiGroupResultRefresh(group: () => string, enabled: () => bool
           signal => fetchAiGroupMessages(id, 'admin', signal), 15_000, '任务回执同步超时', controller,
         )
         if (!current()) return
-        receive(rows.filter(row => row.group_id === id))
+        receive(rows.filter(row => row?.group_id === id))
         error.value = ''
       } catch (failure) {
         if (!current()) return

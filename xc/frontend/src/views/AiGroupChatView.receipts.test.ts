@@ -5,9 +5,14 @@ import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import AiGroupChatView from './AiGroupChatView.vue'
 const mocks = vi.hoisted(() => ({ start: vi.fn(), messages: vi.fn(), send: vi.fn(), groups: vi.fn(), active: true }))
 vi.mock('@/components/im/MatureChat.vue', async () => ({ default: (await import('@/test-stubs/MatureChatStub.vue')).default }))
-vi.mock('@/composables/messenger/useOpenIMGroup', () => ({ useOpenIMGroup: () => ({
-  start: mocks.start, history: vi.fn(), active: ref(mocks.active), connected: ref(mocks.active), error: ref(''), hasOlder: ref(false),
-}) }))
+let connected = ref(false)
+let interrupted = ref(false)
+const retire = vi.fn()
+vi.mock('@/composables/messenger/useOpenIMGroup', () => ({ useOpenIMGroup: () => {
+  connected = ref(mocks.active)
+  interrupted = ref(false)
+  return { start: mocks.start, history: vi.fn(), active: ref(mocks.active), connected, interrupted, retire, error: ref(''), hasOlder: ref(false) }
+} }))
 vi.mock('@/api/aiGroups', () => ({ fetchAiGroupMessages: mocks.messages, fetchAiGroups: mocks.groups,
   postAiGroupMessage: mocks.send, createAiGroup: vi.fn(), addAiGroupMember: vi.fn(), removeAiGroupMember: vi.fn(),
 }))
@@ -154,3 +159,96 @@ it.each(['send', 'initial read'])('rechecks the host when SDK returns after deni
   expect(mocks.send).toHaveBeenCalledTimes(mode === 'send' ? 1 : 0)
   expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
 })
+
+it.each(['reconnect', 'expired', 'denied'])('keeps host receipts live through a temporary SDK interruption until %s', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  mocks.active = true
+  mocks.start.mockReset().mockResolvedValue(true)
+  mocks.send.mockReset()
+  retire.mockClear()
+  const result = { id: 'receipt', group_id: 'g', role: 'ai', sender_id: 'employee',
+    sender_name: 'member', body: '任务已完成', created_at: '2026-01-01T00:00:00Z' }
+  mocks.messages.mockReset().mockResolvedValue([result])
+  const group = { id: 'g', name: 'team', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+  wrapper = mount(AiGroupChatView, { props: { group } })
+  await flushPromises()
+  await wrapper.get('.chat-input').setValue('draft')
+  interrupted.value = true
+  connected.value = false
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(mocks.messages).toHaveBeenCalledOnce()
+  expect(wrapper.text()).toContain('任务已完成')
+  expect(wrapper.get('.chat-input').attributes('disabled')).toBeDefined()
+  if (mode === 'denied') {
+    mocks.messages.mockRejectedValueOnce({ status: 403 })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(retire).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('访问权限')
+  } else if (mode === 'expired') {
+    mocks.messages.mockReturnValueOnce(new Promise(() => {}))
+    await vi.advanceTimersByTimeAsync(5000)
+    interrupted.value = false
+    expect(mocks.messages.mock.calls[1][2].aborted).toBe(true)
+  } else {
+    connected.value = true
+    interrupted.value = false
+  }
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(mocks.messages).toHaveBeenCalledTimes(mode === 'reconnect' ? 4 : 2)
+  expect(wrapper.get('.chat-input').attributes('disabled') === undefined).toBe(mode === 'reconnect')
+  expect((wrapper.get('.chat-input').element as HTMLInputElement).value).toBe('draft')
+  expect(wrapper.findAll('.chat-message')).toHaveLength(1)
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+
+it('retires an outstanding send on host denial and checks access before restarting the SDK', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  mocks.active = true
+  mocks.start.mockReset().mockResolvedValue(true)
+  mocks.messages.mockReset().mockRejectedValue({ status: 403 })
+  let finish!: (result: unknown) => void
+  mocks.send.mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const group = { id: 'g', name: 'team', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+  wrapper = mount(AiGroupChatView, { props: { group } })
+  await flushPromises()
+  await wrapper.get('.chat-input').setValue('original draft')
+  await wrapper.get('.chat-send').trigger('click')
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(mocks.send.mock.calls[0][4].signal.aborted).toBe(true)
+  finish({ group, messages: [{ id: 'late', group_id: 'g', body: 'late response', created_at: '' }] })
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('late response')
+  expect(wrapper.emitted('group-updated')).toBeUndefined()
+  await wrapper.get('.aigc-error button').trigger('click')
+  await flushPromises()
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.messages).toHaveBeenCalledTimes(2)
+  expect((wrapper.get('.chat-input').element as HTMLInputElement).value).toBe('original draft')
+  expect(mocks.send).toHaveBeenCalledOnce()
+})
+
+it.each([null, { id: 7 }, { id: ' ' }, { created_at: [] }, { body: {} }])(
+  'isolates a damaged host row during initial load and subsequent receipt refresh %#', async damage => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    mocks.active = false
+    mocks.start.mockReset().mockResolvedValue(false)
+    const result = { id: 'receipt', group_id: 'g', role: 'ai', sender_id: 'employee',
+      sender_name: 'member', body: '原任务进度', created_at: '2026-01-01T00:00:00Z' }
+    const broken = damage && { ...result, id: 'broken', body: '异常记录', ...damage }
+    mocks.messages.mockReset().mockResolvedValueOnce([result, broken])
+      .mockResolvedValue([result, broken, { ...result, id: 'final', body: '原任务已完成' }])
+    const group = { id: 'g', name: 'team', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+    wrapper = mount(AiGroupChatView, { props: { group } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('原任务进度')
+    expect(wrapper.findAll('.chat-message')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(wrapper.text()).toContain('原任务已完成')
+    expect(wrapper.findAll('.chat-message')).toHaveLength(2)
+    expect(mocks.messages).toHaveBeenCalledTimes(3)
+  },
+)
