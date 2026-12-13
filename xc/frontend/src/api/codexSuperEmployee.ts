@@ -38,10 +38,15 @@ function codexEndpoint(scope: CodexSuperEmployeeApiScope = 'admin'): string {
   return scope === 'mobile' ? '/api/mobile/v1/admin/codex-super-employee/messages' : '/api/admin/codex-super-employee/messages'
 }
 
-async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
+export async function readSuperEmployeeJson<T = Record<string, unknown>>(res: Response): Promise<T> {
+  // A gateway can return an unrelated JSON body, even one resembling a
+  // successful receipt. Treat the HTTP failure before examining the payload.
+  if (res.status < 200 || res.status >= 300) {
+    throw Object.assign(new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`), { status: res.status })
+  }
   const ct = res.headers.get('content-type') || ''
   if (!ct.toLowerCase().includes('application/json')) {
-    throw new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`)
+    throw new TypeError(`请求失败（HTTP ${res.status}）`)
   }
   return (await res.json()) as T
 }
@@ -100,7 +105,7 @@ export function pendingSuperEmployeeDispatch(raw: unknown, expected: unknown): C
 
 export async function fetchCodexSuperEmployeeMessages(options: CodexSuperEmployeeApiOptions = {}): Promise<CodexSuperEmployeeMessage[]> {
   const res = await apiFetch(codexEndpoint(options.scope), { headers: jsonHeaders })
-  const data = await readJson<{
+  const data = await readSuperEmployeeJson<{
     success?: boolean
     message?: string
     messages?: CodexSuperEmployeeMessage[]
@@ -125,7 +130,7 @@ export async function sendCodexSuperEmployeeMessage(
     headers: superEmployeeWriteHeaders(context),
     body: JSON.stringify({ message, context: context ?? {} }),
   })
-  const data = await readJson<{
+  const data = await readSuperEmployeeJson<{
     success?: boolean
     message?: CodexSuperEmployeeMessage | string
     assistant_message?: CodexSuperEmployeeMessage

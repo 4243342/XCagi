@@ -1,4 +1,4 @@
-import { pendingSuperEmployeeDispatch, superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
+import { pendingSuperEmployeeDispatch, readSuperEmployeeJson, superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
 import { apiFetch } from '@/utils/apiBase'
 import type {
   CodexSuperEmployeeApiOptions as CursorApiOptions,
@@ -16,14 +16,6 @@ const jsonHeaders: HeadersInit = { 'Content-Type': 'application/json' }
 
 function cursorEndpoint(scope: CursorSuperEmployeeApiScope = 'admin'): string {
   return scope === 'mobile' ? '/api/mobile/v1/admin/cursor-super-employee/messages' : '/api/admin/cursor-super-employee/messages'
-}
-
-async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
-  const ct = res.headers.get('content-type') || ''
-  if (!ct.toLowerCase().includes('application/json')) {
-    throw new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`)
-  }
-  return (await res.json()) as T
 }
 
 function errorMessage(value: unknown, fallback: string): string {
@@ -49,7 +41,7 @@ function unwrapPayload<T extends Record<string, unknown>>(
 
 export async function fetchCursorSuperEmployeeMessages(options: CursorSuperEmployeeApiOptions = {}): Promise<CursorSuperEmployeeMessage[]> {
   const res = await apiFetch(cursorEndpoint(options.scope), { headers: jsonHeaders })
-  const data = await readJson<{
+  const data = await readSuperEmployeeJson<{
     success?: boolean
     message?: string
     messages?: CursorSuperEmployeeMessage[]
@@ -74,7 +66,7 @@ export async function sendCursorSuperEmployeeMessage(
     headers: superEmployeeWriteHeaders(context),
     body: JSON.stringify({ message, context: context ?? {} }),
   })
-  const data = await readJson<{
+  const data = await readSuperEmployeeJson<{
     success?: boolean
     message?: CursorSuperEmployeeMessage | string
     assistant_message?: CursorSuperEmployeeMessage

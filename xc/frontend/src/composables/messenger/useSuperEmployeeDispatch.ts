@@ -703,7 +703,11 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       if (version === conversationVersion) scrollCodexToBottom()
     } catch (error) {
       if (version !== conversationVersion) return
-      if (wait.signal.aborted || error instanceof TypeError || error instanceof SyntaxError) return reconcileDispatch()
+      const status = (error as { status?: number } | null)?.status
+      if (wait.signal.aborted || error instanceof TypeError || error instanceof SyntaxError
+        || status === 408 || (typeof status === 'number' && status >= 500 && status < 600)) {
+        return reconcileDispatch()
+      }
       stopCodexTypewriter(true)
       showAppToast(error instanceof Error ? error.message : 'Codex 调用失败', 'error')
     } finally {

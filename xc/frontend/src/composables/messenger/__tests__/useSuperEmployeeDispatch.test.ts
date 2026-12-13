@@ -595,3 +595,32 @@ it('keeps drafts on the selected tool and releases retired account waits without
   expect(s.codexBusy.value).toBe(false)
   expect(s.codexMessages.value.map(row => row.body)).toEqual(['result'])
 })
+
+it.each([408, 500, 502, 503, 504])('reads back the same request after HTTP %i without sending again', async status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  m.codexSend.mockRejectedValueOnce(Object.assign(new Error('invalid upstream receipt'), { status }))
+  s.codexDraft.value = '核对工作'
+  await s.onCodexSend()
+  const key = m.codexSend.mock.calls[0][1].request_id
+  expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+  expect(s.codexStreamRequestId.value).toBe(key)
+  expect(s.codexBusy.value).toBe(false)
+  const result = { dispatch_request_id: key, id: 'original', role: 'assistant', kind: 'task_result', body: 'complete' }
+  m.codexFetch.mockResolvedValueOnce([result])
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexMessages.value).toEqual([result])
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
+
+it.each([401, 403, 422])('does not poll an explicitly refused HTTP %i dispatch', async status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  m.codexSend.mockRejectedValueOnce(Object.assign(new Error('refused'), { status }))
+  s.codexDraft.value = '核对工作'
+  await s.onCodexSend()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(m.codexFetch).toHaveBeenCalledOnce()
+  expect(m.codexSend).toHaveBeenCalledOnce()
+  expect(m.toast).toHaveBeenCalledWith('refused', 'error')
+})

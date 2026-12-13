@@ -113,3 +113,15 @@ it.each([
   apiFetch.mockResolvedValueOnce(jsonRes({ ...pending, ...change }))
   await expect(sendCodexSuperEmployeeMessage('run', { request_id: 'original' })).rejects.toThrow()
 })
+
+it.each([sendCodexSuperEmployeeMessage, sendClaudeSuperEmployeeMessage, sendCursorSuperEmployeeMessage])(
+  'does not take a gateway error as a dispatch receipt for %s', async send => {
+    for (const status of [403, 408, 502, 503, 504]) {
+      apiFetch.mockResolvedValueOnce(jsonRes({ success: true, dispatch: { request_id: 'original', status: 'accepted' } }, { status }))
+      await expect(send('test', { request_id: 'original' })).rejects.toMatchObject({ status })
+    }
+    apiFetch.mockResolvedValueOnce(jsonRes(null, { status: 504, ct: 'text/html' }))
+    await expect(send('test', { request_id: 'original' })).rejects.toMatchObject({ status: 504 })
+    expect(apiFetch).toHaveBeenCalledTimes(6)
+  },
+)
