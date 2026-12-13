@@ -28,6 +28,7 @@ from tests.test_application.test_xiaox_tools import bridge_setup as bridge_setup
         {"plan_revision": {"history": [{"plan": {"metadata": "broken"}}]}},
         {"plan_revision": {"superseded_step_ids": [{}]}},
         {"xiaox_runtime": {"calls": ["bad"]}},
+        *({"ai_cost_units_total": value} for value in ("bad", {}, [1], True, -1, 1.25, None)),
     ],
 )
 def test_damaged_child_cannot_interrupt_native_receipt_snapshot(bridge_setup, damage):
@@ -67,6 +68,9 @@ def test_damaged_child_cannot_interrupt_native_receipt_snapshot(bridge_setup, da
         assert broken["run_id"] == children["lookup"]
         assert broken["verified"] is False and broken["retryable"] is False
         assert broken["reconciliation_required"] is True
+        if "ai_cost_units_total" in damage:
+            assert "费用" in broken["message"]
+            assert "ai_cost_units_total" not in broken
         assert broken["error_code"] == "child_history_unreadable"
         assert "result_manifest" not in broken
         assert reopened.get(setup.run.run_id).run.metadata["ai_cost_units_total"] == before
@@ -79,7 +83,13 @@ def test_damaged_child_cannot_interrupt_native_receipt_snapshot(bridge_setup, da
 
 
 @pytest.mark.parametrize(
-    "damage", [{"plan_revision": "broken"}, {"plan_revision": {"history": [1]}}]
+    "damage",
+    [
+        {"plan_revision": "broken"},
+        {"plan_revision": {"history": [1]}},
+        {"ai_cost_units_total": "damaged"},
+        {"ai_cost_units_total": -1},
+    ],
 )
 def test_damaged_history_cannot_supply_a_lost_binding(bridge_setup, damage):
     setup = bridge_setup
@@ -179,3 +189,18 @@ def test_same_fingerprint_still_requires_one_active_step_per_node(damage):
         nodes.clear()
         child.steps.clear()
     assert revised_receipt_matches(child, call) is False
+
+
+@pytest.mark.parametrize(
+    ("reported", "tool", "model", "expected"),
+    [("7", 1, 2, 7), (1.0, 2, 3, 5), (0, -1, 2, None), (0, 2, -1, None)],
+)
+def test_child_cost_requires_valid_amounts_before_comparing_totals(reported, tool, model, expected):
+    from app.application.agent_orchestrator.run_models import AgentRun, LLMCall, ToolCall
+    from app.infrastructure.xiaox.receipts import _child_cost_units
+
+    run = AgentRun(user_id="fixture", message="核对原调用")
+    run.metadata["ai_cost_units_total"] = reported
+    run.tool_calls.append(ToolCall("step", "node", "customers", "query", cost_units=tool))
+    run.llm_calls.append(LLMCall(cost_units=model))
+    assert _child_cost_units(run) == expected

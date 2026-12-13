@@ -28,6 +28,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_state,
     receipt_verified,
 )
+from app.domain.task_lifecycle.budget import parse_cost_units
 from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
     execution_result_error,
@@ -390,6 +391,21 @@ def _failed_step_detail(child: Any) -> str:
     return ""
 
 
+def _child_cost_units(child: AgentRun) -> int | None:
+    """A malformed amount must not settle a reservation or hide sibling receipts."""
+    reported = parse_cost_units(child.metadata.get("ai_cost_units_total", 0))
+    if reported is None:
+        return None
+    recorded = 0
+    for calls in (child.tool_calls, child.llm_calls):
+        for call in calls:
+            units = parse_cost_units(call.cost_units)
+            if units is None:
+                return None
+            recorded += units
+    return max(reported, recorded)
+
+
 def read_call_receipt(
     store: XiaoxBindingStore, binding: XiaoxBinding, call: dict[str, Any]
 ) -> dict[str, Any]:
@@ -452,11 +468,14 @@ def read_call_receipt(
         except ValueError as exc:
             raise XiaoxBindingError("evidence_mismatch", "原子任务合同与回执不一致") from exc
     outputs = [step.output for step in child.steps] + [record.output for record in child.tool_calls]
-    total_cost = max(
-        int(child.metadata.get("ai_cost_units_total") or 0),
-        sum(int(record.cost_units or 0) for record in child.tool_calls)
-        + sum(int(record.cost_units or 0) for record in child.llm_calls),
-    )
+    total_cost = _child_cost_units(child)
+    if total_cost is None:
+        return {
+            **_unknown(call),
+            "error_code": "child_history_unreadable",
+            "failure_stage": "receipt_readback",
+            "message": "子任务费用记录无法核对，请查看原任务，不可重复提交",
+        }
     from app.application.agent_orchestrator.result_verification import summarize_verification
     from app.application.agent_orchestrator.trace_payloads import project_call_receipts
 
