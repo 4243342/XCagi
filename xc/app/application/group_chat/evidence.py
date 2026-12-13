@@ -27,7 +27,20 @@ class ExecutionResultPolicy:
         payload = row.get("payload")
         nested = payload.get("status") if isinstance(payload, dict) else ""
         status = str(row.get("status") or nested or "").strip().lower()
-        return status in ExecutionResultPolicy.TERMINAL
+        if status not in ExecutionResultPolicy.TERMINAL or not isinstance(payload, dict):
+            return False
+        # A stale outer status must not suppress further reads of the original task.
+        if nested and str(nested).strip().lower() != status:
+            if {status, str(nested).strip().lower()} != {"completed", "done"}:
+                return False
+        raw = payload.get("raw")
+        if isinstance(raw, dict) and raw.get("task_id") and payload.get("task_id"):
+            if raw["task_id"] != payload["task_id"]:
+                return False
+        return all(
+            not payload.get(field) or payload[field] == row.get(outer)
+            for field, outer in (("employee_id", "sender_id"), ("work_order_id", "work_order_id"))
+        )
 
     @staticmethod
     def effective_report_status(row: dict[str, Any]) -> str:

@@ -211,3 +211,119 @@ def test_bad_old_order_keeps_other_team_receipts_readable(tmp_path, damage):
             assert all(row["id"] != old["id"] for row in history)
         assert any(row["id"] == group["id"] for row in reader.list_groups(user_id=1))
         assert reader._read_messages()[0] == old
+
+
+@pytest.mark.parametrize("damage", ["employee", "payload_employee", "status", "order", "task"])
+def test_inconsistent_result_does_not_settle_or_stop_recovery(tmp_path, monkeypatch, damage):
+    service = make_service(tmp_path)
+    group = service.create_group(user_id=1, name="协作")
+    identity = {"user_id": 1, "group_id": group["id"]}
+    _shared_setup_acceptance_0(service, "first", group, "接单", "汇总", "汇总", "t1")
+    old = _finished(service, identity, "completed")
+    if damage == "employee":
+        old["sender_id"] = "second-employee"
+    else:
+        key, value = {
+            "payload_employee": ("employee_id", "second-employee"),
+            "status": ("status", "running"),
+            "order": ("work_order_id", "different-order"),
+            "task": ("task_id", "different-task"),
+        }[damage]
+        old["payload"][key] = value
+    service._append_messages([old])
+    assert service._append_work_acceptance_if_ready(**identity, work_order_id="first") is None
+    calls = []
+
+    def get_task(*, user_id, task_id):
+        calls.append(task_id)
+        return _relay_result(group["id"], task_id, user_id)
+
+    _use_relay(monkeypatch, get_task)
+    for _ in range(2):
+        rows = make_service(tmp_path).get_messages(**identity)
+        [receipt] = [row for row in rows if row["kind"] == "work_acceptance"]
+        assert receipt["status"] == "needs_review"
+        assert receipt["payload"]["completed"] == 0
+    assert calls == ["t1"]
+    assert old in service._read_messages()
+
+
+def _relay_result(group_id, task_id, owner):
+    return {
+        "created_by_user_id": owner,
+        "task_id": task_id,
+        "status": "failed",
+        "payload": {
+            "context": {
+                "source": "mobile_ai_group",
+                "employee_id": "codex-super-employee",
+                "group_id": group_id,
+                "work_order_id": "first" if task_id == "t1" else "second",
+            }
+        },
+    }
+
+
+def _use_relay(monkeypatch, get_task):
+    monkeypatch.setattr(
+        AiGroupChatService,
+        "_mobile_relay_service",
+        staticmethod(lambda: SimpleNamespace(get_task=get_task)),
+    )
+    monkeypatch.setattr(
+        AiGroupChatService,
+        "_super_employee_service",
+        staticmethod(lambda _: SimpleNamespace(list_messages=lambda **kw: [])),
+    )
+
+
+@pytest.mark.parametrize("damage", [1.5, True, ["bad"], "invalid", "employee", "group"])
+def test_bad_relay_does_not_settle_or_block_a_peer(tmp_path, monkeypatch, damage):
+    service = make_service(tmp_path)
+    group = service.create_group(user_id=1, name="协作")
+    other = service.create_group(user_id=1, name="其他群")
+    identity = {"user_id": 1, "group_id": group["id"]}
+    for order, task in [("first", "t1"), ("second", "t2")]:
+        _shared_setup_acceptance_0(service, order, group, "接单", "汇总", "汇总", task)
+
+    def get_task(*, user_id, task_id):
+        result = _relay_result(group["id"], task_id, user_id)
+        if task_id == "t1":
+            if damage == "employee":
+                result["payload"]["context"]["employee_id"] = "second-employee"
+            elif damage == "group":
+                result["payload"]["context"]["group_id"] = other["id"]
+            else:
+                result["created_by_user_id"] = damage
+        return result
+
+    _use_relay(monkeypatch, get_task)
+    service.get_messages(**identity)
+    rows = service._read_messages()
+    assert [r["work_order_id"] for r in rows if r["kind"] == "relay_work_report"] == ["second"]
+    assert [r["work_order_id"] for r in rows if r["kind"] == "work_acceptance"] == ["second"]
+
+
+@pytest.mark.parametrize("damage", ["missing", "duplicate", "conflict"])
+def test_partial_or_repeated_assignments_do_not_inflate_completion(tmp_path, damage):
+    service = make_service(tmp_path)
+    group = service.create_group(user_id=1, name="协作")
+    identity = {"user_id": 1, "group_id": group["id"]}
+    _shared_setup_acceptance_0(service, "first", group, "接单", "汇总", "汇总", "t1")
+    peer = _finished(service, identity, "queued", "t1")
+    peer["kind"] = "work_report"
+    if damage == "missing":
+        peer["payload"] = {}
+        peer["sender_id"] = "peer"
+    if damage == "conflict":
+        peer["sender_id"] = "peer"
+        other = _finished(service, identity, "completed")
+        other["sender_id"] = "peer"
+        service._append_messages([other])
+    service._append_messages([peer, _finished(service, identity, "completed")])
+    receipt = service._append_work_acceptance_if_ready(**identity, work_order_id="first")
+    if damage == "duplicate":
+        assert receipt["payload"]["total"] == 1
+        assert receipt["payload"]["task_ids"] == ["t1"]
+    else:
+        assert receipt is None

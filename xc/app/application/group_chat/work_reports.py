@@ -58,7 +58,12 @@ class WorkReports:
             context = {}
         if str(context.get("source") or "") != "mobile_ai_group":
             return None
-        user_id = int(task.get("created_by_user_id") or 0)
+        owner = task.get("created_by_user_id")
+        if type(owner) is str and owner.isascii() and owner.isdecimal() and len(owner) <= 19:
+            owner = int(owner)
+        if type(owner) is not int:
+            return None
+        user_id = owner
         group_id = str(context.get("group_id") or "").strip()
         employee_id = str(context.get("employee_id") or "").strip()
         task_id = str(task.get("task_id") or "").strip()
@@ -79,7 +84,11 @@ class WorkReports:
             # Contract work orders are projected from SQL by WorkDispatch.
             return None
         existing = self.relay_report_message(
-            user_id=user_id, group_id=group_id, task_id=task_id, final_order=work_order_id
+            user_id=user_id,
+            group_id=group_id,
+            task_id=task_id,
+            final_order=work_order_id,
+            employee_id=employee_id,
         )
         if existing is not None:
             self.append_work_acceptance_if_ready(
@@ -114,7 +123,13 @@ class WorkReports:
         return ChatProjection.public_message(row)
 
     def relay_report_message(
-        self, *, user_id: int, group_id: str, task_id: str, final_order: str | None = None
+        self,
+        *,
+        user_id: int,
+        group_id: str,
+        task_id: str,
+        final_order: str | None = None,
+        employee_id: str | None = None,
     ) -> dict[str, Any] | None:
         for row in self.messages.read():
             if not message_owned_by(row, user_id):
@@ -122,6 +137,8 @@ class WorkReports:
             if str(row.get("group_id") or "") != str(group_id):
                 continue
             if row.get("kind") != "relay_work_report":
+                continue
+            if employee_id is not None and row.get("sender_id") != employee_id:
                 continue
             if final_order is not None and (
                 str(row.get("work_order_id") or "") != final_order
@@ -207,20 +224,27 @@ class WorkReports:
         if work_order and not _legacy_order(work_order):
             # New contract acceptance is produced only by the SQL projection.
             return None
-        initial_reports = [
-            row
-            for row in rows
-            if str(row.get("kind") or "") == "work_report"
-            and ChatFormatting.report_relay_task_id(row)
-        ]
+        initial_reports = [row for row in rows if row.get("kind") == "work_report"]
         if not work_order or not initial_reports:
             return None
-        expected_task_ids = [ChatFormatting.report_relay_task_id(row) for row in initial_reports]
-        final_reports = [row for row in rows if ExecutionResultPolicy.is_final_report(row)]
-        final_by_task = {ChatFormatting.report_relay_task_id(row): row for row in final_reports}
-        if any(task_id not in final_by_task for task_id in expected_task_ids):
+        expected = list(
+            dict.fromkeys(
+                (ChatFormatting.report_relay_task_id(row), str(row.get("sender_id") or ""))
+                for row in initial_reports
+            )
+        )
+        expected_task_ids = [task_id for task_id, _ in expected]
+        # Do not silently drop an unreadable peer or count one task for two owners.
+        if not all(expected_task_ids) or len(set(expected_task_ids)) != len(expected):
             return None
-        ordered_finals = [final_by_task[task_id] for task_id in expected_task_ids]
+        final_by_assignment = {
+            (ChatFormatting.report_relay_task_id(row), str(row.get("sender_id") or "")): row
+            for row in rows
+            if ExecutionResultPolicy.is_final_report(row)
+        }
+        if any(key not in final_by_assignment for key in expected):
+            return None
+        ordered_finals = [final_by_assignment[key] for key in expected]
         terminal = ExecutionResultPolicy.TERMINAL
         statuses = [ExecutionResultPolicy.effective_report_status(row) for row in ordered_finals]
         if any(status not in terminal for status in statuses):

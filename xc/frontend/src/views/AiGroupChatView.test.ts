@@ -210,6 +210,26 @@ describe('AiGroupChatView', () => {
     expect(wrapper.find('.chat-row').text()).toContain('讨论')
   })
 
+  it.each([
+    [undefined, undefined, '待复核'],
+    ['unknown', undefined, '待复核'],
+    ['cancelled', undefined, '待复核'],
+    ['failed', undefined, '待复核'],
+    ['completed', undefined, '待复核'],
+    ['completed', { status: 'needs_review', completed: 2, total: 2 }, '待复核'],
+    ['completed', { status: 'completed', completed: 1, total: 2 }, '待复核'],
+    ['completed', { status: 'completed', completed: 0, total: 0 }, '待复核'],
+    ['completed', { status: 'completed', completed: 2, total: 2, task_ids: ['a'] }, '待复核'],
+    ['completed', { status: 'completed', completed: 2, total: 2, task_ids: ['a', 'a'] }, '待复核'],
+    ['completed', { status: 'completed', completed: 2, total: 2, task_ids: ['a', 'b'] }, '可验收'],
+  ] as const)('checks acceptance evidence before displaying a positive badge %#', async (status, payload, badge) => {
+    fetchAiGroups.mockResolvedValue([sampleGroup])
+    fetchAiGroupMessages.mockResolvedValue([{ ...sampleMessage, kind: 'work_acceptance', status, payload }])
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('.chat-label').text()).toBe(badge)
+  })
+
   it('shows needs-review badge for false acceptance', async () => {
     const acceptanceMsg = {
       ...sampleMessage,

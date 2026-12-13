@@ -268,7 +268,7 @@ const inputPlaceholder = computed(() =>
 const sendingLabel = computed(() => groupSendingLabel(dispatchMode.value));
 
 function messageUi(m: AiGroupMessage) {
-  return resolveAiGroupMessageUi(m.kind, m.status, m.body);
+  return resolveAiGroupMessageUi(m.kind, m.status, m.body, m.payload);
 }
 
 function withBaseUrl(path: string): string {

@@ -22,10 +22,14 @@ from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
-def _report_key(row: dict[str, Any]) -> tuple[str, str]:
+def _report_key(row: dict[str, Any]) -> tuple[str, str, str]:
     payload = row.get("payload")
     fallback = payload.get("work_order_id") if isinstance(payload, dict) else ""
-    return str(row.get("work_order_id") or fallback or ""), ChatFormatting.report_relay_task_id(row)
+    return (
+        str(row.get("work_order_id") or fallback or ""),
+        ChatFormatting.report_relay_task_id(row),
+        str(row.get("sender_id") or ""),
+    )
 
 
 class ProgressSync:
@@ -90,8 +94,18 @@ class ProgressSync:
             context = payload.get("context") if isinstance(payload, dict) else None
             if task.get("task_id") and str(task["task_id"]) != task_id:
                 continue
-            if isinstance(context, dict) and context.get("work_order_id"):
-                if str(context["work_order_id"]) != _report_key(report)[0]:
+            if "created_by_user_id" in task and str(task["created_by_user_id"]) != str(user_id):
+                continue
+            if isinstance(context, dict):
+                order, _, employee = _report_key(report)
+                if any(
+                    context.get(field) and context[field] != expected
+                    for field, expected in (
+                        ("work_order_id", order),
+                        ("employee_id", employee),
+                        ("group_id", group_id),
+                    )
+                ):
                     continue
             status = str(task.get("status") or "").strip().lower()
             if status in ExecutionResultPolicy.TERMINAL:
