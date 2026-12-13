@@ -106,6 +106,8 @@ def test_sweep_skips_writer_for_exact_delivered_turn(runtime_entry, monkeypatch,
     saved = delivery_receipt(run, context["turn_id"])
     assert saved["state"] == "delivered"
     assert saved["message_ids"] == ack["message_ids"][-1:]
+    assert type(saved["message_ids"][0]) is int
+    assert type(saved["scope"]["conversation_revision"]) is int
     restored = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
     writes = []
     begin = chat_recovery_write.begin_reply_write
@@ -135,6 +137,11 @@ def test_sweep_skips_writer_for_exact_delivered_turn(runtime_entry, monkeypatch,
         ("run_id", "old-run"),
         ("turn_id", "old-turn"),
         ("scope", {}),
+        ("revision", False),
+        ("revision", 0.0),
+        ("float_id", None),
+        ("duplicate_id", None),
+        ("message_ids", [2**63]),
         ("result_digest", "old-result"),
         ("message_ids", [False]),
         ("message_ids", []),
@@ -144,7 +151,10 @@ def test_sweep_skips_writer_for_exact_delivered_turn(runtime_entry, monkeypatch,
 def test_sweep_still_repairs_incomplete_or_stale_delivery(runtime_entry, monkeypatch, field, value):
     import json
 
-    from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
+    from app.application.ai_chat.queued_chat_delivery import (
+        queued_delivery_status,
+        reconcile_pending_chat_replies,
+    )
     from app.db.models import AIConversation
     from app.db.models.agent import AgentRunRecord
     from app.domain.shared_services.conversation_service import ConversationService
@@ -160,14 +170,26 @@ def test_sweep_still_repairs_incomplete_or_stale_delivery(runtime_entry, monkeyp
         key = data["metadata"]["_xiaox_queued_request"]["request_key"]
         prior = data["metadata"]["delivery_receipts"][key]
         prior.update(state="delivered", message_ids=ack["message_ids"][-1:])
-        prior[field] = value
+        if field == "revision":
+            prior["scope"]["conversation_revision"] = value
+        elif field == "float_id":
+            prior["message_ids"] = [float(ack["message_ids"][-1])]
+        elif field == "duplicate_id":
+            prior["message_ids"] *= 2
+        else:
+            prior[field] = value
         row.payload_json = json.dumps(data)
+    damaged = state.repository.get(run.run_id)
+    assert queued_delivery_status(damaged) != "delivered"
     assert reconcile_pending_chat_replies(repository=state.repository) == 1
     assert reconcile_pending_chat_replies(repository=state.repository) == 0
     current = state.repository.get(run.run_id)
+    assert queued_delivery_status(current) == "delivered"
     saved = delivery_receipt(current, context["turn_id"])
     assert saved["state"] == "delivered"
     assert saved["message_ids"] == ack["message_ids"][-1:]
+    assert type(saved["message_ids"][0]) is int
+    assert type(saved["scope"]["conversation_revision"]) is int
     with state.actor.factory() as db:
         rows = db.query(AIConversation).order_by(AIConversation.id).all()
         assert [r.id for r in rows] == ack["message_ids"]

@@ -15,6 +15,11 @@ from app.application.ai_chat.chat_recovery_write import (
     queued_chat_source_guard,
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+from app.domain.task_lifecycle.chat_delivery_receipt import (
+    delivered_receipt,
+    valid_message_ids,
+    valid_revision,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS, is_database_lock_error
 
 if TYPE_CHECKING:
@@ -450,18 +455,9 @@ def _delivery_receipt_matches(
     return bool(
         receipt.get("run_id") == run.run_id
         and receipt.get("turn_id") == turn_id
+        and valid_revision(receipt.get("scope"))
         and receipt.get("scope") == _delivery_scope(run)
         and receipt.get("result_digest") == result_digest
-    )
-
-
-def _delivered_receipt(receipt: dict[str, Any]) -> bool:
-    ids = receipt.get("message_ids")
-    return bool(
-        receipt.get("state") == "delivered"
-        and isinstance(ids, list)
-        and ids
-        and all(type(item) is int and item > 0 for item in ids)
     )
 
 
@@ -503,7 +499,7 @@ def queued_delivery_status(run: AgentRun) -> str | None:
         receipt = _mapping(receipts.get(key))
         if not _delivery_receipt_matches(receipt, run, candidate, digest):
             continue
-        if _delivered_receipt(receipt):
+        if delivered_receipt(receipt):
             return "delivered"
         if receipt.get("state") in ("failed", "pending"):
             states.append(receipt["state"])
@@ -585,7 +581,7 @@ def record_queued_chat_delivery(
         return
     key = canonical_digest({"turn_id": turn_id, "owner": observed.user_id})
     digest = canonical_digest(result)
-    ids = [item for item in message_ids if type(item) is int and item > 0]
+    ids = message_ids if valid_message_ids(message_ids) else []
     delivery = {
         "state": "delivered" if ids else "failed",
         "turn_id": turn_id,
@@ -604,9 +600,9 @@ def record_queued_chat_delivery(
                 return
             receipts = _mapping(current.metadata.get("delivery_receipts"))
             prior = _mapping(receipts.get(key))
-            if prior == delivery or (
+            if (not ids and prior == delivery) or (
                 _delivery_receipt_matches(prior, current, turn_id, digest)
-                and _delivered_receipt(prior)
+                and delivered_receipt(prior)
             ):
                 return
             updated = copy.deepcopy(current)
@@ -775,7 +771,7 @@ def reconcile_queued_chat_reply(
         result_digest = canonical_digest(result)
         if sweep is not None:
             prior = _mapping(_mapping(run.metadata.get("delivery_receipts")).get(key))
-            if _delivered_receipt(prior) and _delivery_receipt_matches(
+            if delivered_receipt(prior) and _delivery_receipt_matches(
                 prior, run, turn_id, result_digest
             ):
                 return False
