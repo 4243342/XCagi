@@ -131,7 +131,7 @@ export function useTaskApprovalFeedback(options: {
   }
   return {
     approveTaskWithFeedback: (taskId: string) => withFeedback(() => options.approveTask(taskId)),
-    approveRunFromChat: async (runId: string, expectedStepId?: string) => {
+    approveRunFromChat: async (runId: string, expectedStepId?: string, expectedEventId?: string) => {
       if (!active || pending.has(runId)) return
       const started = revision
       const isCurrent = () => active && started === revision
@@ -140,11 +140,12 @@ export function useTaskApprovalFeedback(options: {
       try {
         await withFeedback(async () => {
           try {
-            await approveRunWithFreshGrant(runId, {
-              runtimeContext: { source: 'chat_run_trace_approval' }, expectedStepId, isCurrent,
+            const result = await approveRunWithFreshGrant(runId, {
+              runtimeContext: { source: 'chat_run_trace_approval' }, expectedStepId, expectedEventId, isCurrent,
               controller: entry.controller,
               onGrant: () => { entry.submitted = true },
             })
+            if (result === null && isCurrent()) throw new Error('原审批步骤已变化，请重新核对任务状态。')
           } finally {
             if (isCurrent()) await options.syncSessionMessages({ isCurrent })
           }

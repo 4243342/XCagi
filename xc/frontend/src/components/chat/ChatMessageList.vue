@@ -423,7 +423,7 @@ const emit = defineEmits<{
   'approval-confirm': [cardId: string]
   'approval-cancel': [cardId: string]
   'retry-save': [id: string]
-  'approve-run': [runId: string, expectedStepId?: string]
+  'approve-run': [runId: string, expectedStepId: string, expectedEventId: string]
   'recall-edit': [idx: number]
   'reconcile-turn': [idx: number]
   'open-original-task': [taskId: string]
@@ -638,7 +638,8 @@ function approveMessage(message: ChatMessage) {
     emit('approval-confirm', approvalCardId(message.approvalCard))
   } else {
     const runId = waitingRunId(message)
-    if (runId) emit('approve-run', runId, message.agentRunTrace?.pending_approval?.stepId)
+    const approval = pendingTraceApproval(message.agentRunTrace)
+    if (runId && approval) emit('approve-run', runId, approval.stepId, approval.eventId)
   }
 }
 

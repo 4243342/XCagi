@@ -339,6 +339,23 @@ describe('task approval feedback', () => {
     expect(syncSessionMessages).not.toHaveBeenCalled()
   })
 
+  it.each(['new', undefined, 'original'])('binds chat approval to the displayed event when the latest is %s', async eventId => {
+    toast.mockClear()
+    apiMock.getRun.mockResolvedValue({
+      approval: { grant: 'current', step_id: 'step' },
+      data: { run_id: 'run', events: eventId ? [{
+        event_type: 'step.waiting_user', event_id: eventId, run_id: 'run', data: { step_id: 'step' },
+      }] : [] },
+    })
+    apiMock.continueRun.mockClear().mockResolvedValue({ success: true })
+    const syncSessionMessages = vi.fn()
+    const actions = useTaskApprovalFeedback({ currentSessionId: ref('a'), approveTask: vi.fn(), syncSessionMessages })
+    await actions.approveRunFromChat('run', 'step', 'original')
+    expect(apiMock.continueRun).toHaveBeenCalledTimes(eventId === 'original' ? 1 : 0)
+    expect(toast).toHaveBeenCalledTimes(eventId === 'original' ? 0 : 1)
+    expect(syncSessionMessages).toHaveBeenCalledOnce()
+  })
+
   it('refreshes without approving when a different step is now waiting', async () => {
     apiMock.getRun.mockResolvedValue({ approval: { grant: 'other', step_id: 'step-3' } })
     apiMock.continueRun.mockClear()
