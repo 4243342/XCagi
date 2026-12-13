@@ -41,6 +41,36 @@ def pending_employee_result(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def pending_employee_message(data: dict[str, Any], state: str) -> str:
+    """Use fixed public messages. An unfinished receipt alone does not confirm admission."""
+    if state == "blocked" and any(
+        row.get("runtime") == "xiaox"
+        and row.get("handler") == "agent"
+        and row.get("ok") is False
+        and row.get("execution_state") == "blocked"
+        and row.get("failure_stage") == "runtime_setup"
+        and row.get("error_code") == "runtime_policy_blocked"
+        for row in execution_result_envelopes(data)
+    ):
+        from app.application.agent_runtime.runtime_error_surface import RUNTIME_SETUP_BLOCKED
+
+        return RUNTIME_SETUP_BLOCKED
+    return {
+        "blocked": "员工任务受阻，请查看原任务详情，勿重复提交。",
+        "unknown": "员工任务结果尚未确认，请核对原任务，勿重复提交。",
+        "waiting_approval": "员工任务等待审批，请在原任务中核对审批请求。",
+        "waiting_auth": "员工任务等待授权，请恢复授权后继续原任务。",
+        "waiting_input": "员工任务等待补充信息，请在原任务中回复。",
+        "paused": "员工任务已暂停，可在原任务中查看进度。",
+        "queued": "员工任务正在排队。",
+        "planning": "员工正在制定任务计划。",
+        "running": "员工任务执行中。",
+        "processing": "员工任务处理中。",
+        "retrying": "员工任务正在重试，勿重复提交。",
+        "accepted": "员工任务已接收，尚待原任务完成。",
+    }.get(state, "员工任务尚未完成，请查看原任务进度。")
+
+
 def verify_employee_run_result(
     employee_id: str,
     output: dict[str, Any] | None,

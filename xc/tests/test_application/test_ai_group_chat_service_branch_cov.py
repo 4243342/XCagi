@@ -1387,8 +1387,9 @@ class TestReplace:
     """_replace 的分支覆盖。"""
 
     def test_replace_swaps_matching_group(self):
-        groups = [{"id": "g1", "name": "old"}, {"id": "g2"}]
-        updated = {"id": "g1", "name": "new"}
+        identity = {"id": "g1", "tenant_id": 1, "user_id": 1}
+        groups = [{**identity, "name": "old"}, {"id": "g2"}]
+        updated = {**identity, "name": "new"}
         result = AiGroupChatService._replace(groups, updated)
         assert result[0] == updated
         assert result[1] == {"id": "g2"}

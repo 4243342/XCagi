@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from functools import wraps
 from typing import Any
 
 from app.application.group_chat.constants import _SUPER_EMPLOYEE_IDS
@@ -13,8 +14,23 @@ from app.application.group_chat.employee_registry import (
 )
 from app.application.group_chat.projections import ChatProjection
 from app.application.group_chat.protocols import DirectoryActions, GroupStore, MessageStore
-from app.application.group_chat.storage import GroupChatRepository, group_row_visible
+from app.application.group_chat.storage import (
+    GroupChatRepository,
+    group_owner,
+    message_owned_by,
+)
 from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+
+
+def _catalog_edit(method):
+    """Hold the same lock from the initial room read through the final replacement."""
+
+    @wraps(method)
+    def edit(self, *args, **kwargs):
+        with self.groups.edit():
+            return method(self, *args, **kwargs)
+
+    return edit
 
 
 class GroupCatalog:
@@ -33,6 +49,7 @@ class GroupCatalog:
         self.mode = mode
         self.assistant_name = assistant_name
 
+    @_catalog_edit
     def list_groups(self, *, user_id: int, include_hidden: bool = False) -> list[dict[str, Any]]:
         self.groups.compact()
         groups = self.groups.for_user(user_id)
@@ -63,7 +80,7 @@ class GroupCatalog:
         all_groups = self.groups.all()
         changed = False
         for g in all_groups:
-            if not isinstance(g, dict) or int(g.get("user_id") or 0) != int(user_id):
+            if group_owner(g) != int(user_id):
                 continue
             current = [m for m in g.get("members", []) if isinstance(m, dict)]
             merged = _with_required_group_members(current, self.assistant_name)
@@ -84,7 +101,7 @@ class GroupCatalog:
         all_groups = self.groups.all()
         changed = False
         for group in all_groups:
-            if not isinstance(group, dict) or int(group.get("user_id") or 0) != int(user_id):
+            if group_owner(group) != int(user_id):
                 continue
             canonical = ChatProjection.canonical_group_name(group)
             if canonical and str(group.get("name") or "") != canonical:
@@ -98,11 +115,7 @@ class GroupCatalog:
     ) -> dict[str, dict[str, Any]] | None:
         """Keep one visible Super Development room and preserve old IDs as aliases."""
         all_groups = self.groups.all()
-        user_groups = [
-            g
-            for g in all_groups
-            if isinstance(g, dict) and int(g.get("user_id") or 0) == int(user_id)
-        ]
+        user_groups = [g for g in all_groups if group_owner(g) == int(user_id)]
         super_groups = [
             g for g in user_groups if ChatProjection.canonical_group_name(g) == "超级开发部"
         ]
@@ -132,7 +145,7 @@ class GroupCatalog:
         changed_groups = False
         changed_messages = False
         for group in all_groups:
-            if not isinstance(group, dict) or int(group.get("user_id") or 0) != int(user_id):
+            if group_owner(group) != int(user_id):
                 continue
             gid = str(group.get("id") or "")
             if gid == keeper_id:
@@ -167,10 +180,7 @@ class GroupCatalog:
         # The timestamp pass already identified every group present in this user's snapshot.
         if alias_ids.intersection(latest_by_group):
             for row in messages:
-                if (
-                    int(row.get("user_id") or 0) == int(user_id)
-                    and str(row.get("group_id") or "") in alias_ids
-                ):
+                if message_owned_by(row, user_id) and str(row.get("group_id") or "") in alias_ids:
                     row["group_id"] = keeper_id
                     changed_messages = True
         if changed_groups:
@@ -200,6 +210,7 @@ class GroupCatalog:
         self.groups.append(group)
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def add_member(self, *, user_id: int, group_id: str, member: dict[str, Any]) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         employee_id = str(member.get("employee_id") or "").strip()
@@ -233,6 +244,7 @@ class GroupCatalog:
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def remove_member(self, *, user_id: int, group_id: str, employee_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         groups = self.groups.for_user(user_id)
@@ -254,6 +266,7 @@ class GroupCatalog:
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def toggle_pinned(self, *, user_id: int, group_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         groups = self.groups.for_user(user_id)
@@ -264,17 +277,19 @@ class GroupCatalog:
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def mark_unread(self, *, user_id: int, group_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         groups = self.groups.for_user(user_id)
         group = GroupChatRepository.find(groups, group_id)
         if group is None:
             raise ValueError("群不存在")
-        current = int(group.get("unread_count") or 0)
-        group["unread_count"] = max(1, current + 1 if current > 0 else 1)
+        current = ChatProjection.unread_count(group)
+        group["unread_count"] = current + 1
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def mark_read(self, *, user_id: int, group_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         groups = self.groups.for_user(user_id)
@@ -285,6 +300,7 @@ class GroupCatalog:
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def toggle_followed(self, *, user_id: int, group_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         groups = self.groups.for_user(user_id)
@@ -295,6 +311,7 @@ class GroupCatalog:
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def toggle_hidden(self, *, user_id: int, group_id: str) -> dict[str, Any]:
         group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
         groups = self.groups.for_user(user_id)
@@ -305,13 +322,14 @@ class GroupCatalog:
         self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
         return ChatProjection.public_group(group, None)
 
+    @_catalog_edit
     def delete_group(self, *, user_id: int, group_id: str) -> dict[str, Any]:
         groups = self.groups.all()
         key = int(user_id), str(group_id)
         remaining: list[dict[str, Any]] = []
         deleted = False
         for group in groups:
-            if GroupChatRepository.group_key(group) == key and group_row_visible(group):
+            if GroupChatRepository.group_key(group) == key:
                 deleted = True
                 continue
             remaining.append(group)
