@@ -1,6 +1,6 @@
 [project]
 name = "xcagi"
-version = "1.0.1.5"
+version = "1.0.1.6"
 description = "XCAGI - 企业 AI 员工平台（桌面版 + Web 版并行交付）"
 license = "Apache-2.0"
 requires-python = ">=3.11.5"
