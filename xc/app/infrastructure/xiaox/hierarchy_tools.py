@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from app.domain.task_lifecycle.plan_history import read_superseded_steps
 from app.infrastructure.xiaox.binding import XiaoxBinding, XiaoxBindingError
 
 if TYPE_CHECKING:
@@ -280,6 +281,8 @@ def _task_workspace_parent_context(
     from app.application.agent_orchestrator.unified_task import _request_fingerprint
     from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
+    if read_superseded_steps(child.metadata) is None:
+        return context
     original = child.metadata.get("runtime_context") or {}
     ancestor = parent.metadata.get("runtime_context") or {}
     plan = child.metadata.get("plan") or {}

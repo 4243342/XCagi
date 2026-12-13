@@ -27,6 +27,7 @@ from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant
 from app.application.agent_orchestrator.tool_spec import validate_tool_call
 from app.application.agent_runtime.verification_budget import budget_exceeded_payload
 from app.application.workflow.workflow_types import plan_from_dict
+from app.domain.task_lifecycle.plan_history import read_superseded_steps
 from app.infrastructure.xiaox.binding import XiaoxBindingError, canonical_digest
 
 
@@ -147,7 +148,10 @@ def preflight_revision(
         safe_read = spec.is_read_only_call(parameters)
         if not safe_read and binding.run.metadata.get("runtime_completion_mode") == "reply":
             raise XiaoxBindingError("goal_mismatch", "回复任务不能申请业务写入")
-        if not safe_read and workspace_execution_level(binding.context, business_write=True) in {1, 2}:
+        if not safe_read and workspace_execution_level(binding.context, business_write=True) in {
+            1,
+            2,
+        }:
             raise XiaoxBindingError(
                 "autonomy_level_denied", "当前自治等级不允许自动扩展业务写入计划"
             )
@@ -391,6 +395,8 @@ def submit_revision(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[str
 
 def revised_receipt_matches(child: Any, call: dict[str, Any]) -> bool:
     """Bind a revised graph to its immutable original call and every active step."""
+    if read_superseded_steps(child.metadata) is None:
+        return False
     state = child.metadata.get("plan_revision") or {}
     history = state.get("history") or []
     if not history or state.get("version") != len(history):
@@ -401,8 +407,13 @@ def revised_receipt_matches(child: Any, call: dict[str, Any]) -> bool:
     ) != call.get("fingerprint"):
         return False
     nodes = (child.metadata.get("plan") or {}).get("nodes") or []
-    steps = {step.node_id: step for step in active_plan_steps(child)}
-    if set(steps) != {node.get("node_id") for node in nodes}:
+    active = active_plan_steps(child)
+    steps = {step.node_id: step for step in active}
+    if (
+        not nodes
+        or len(active) != len(steps)
+        or set(steps) != {node.get("node_id") for node in nodes}
+    ):
         return False
     return all(
         (node.get("tool_id"), node.get("action"), node.get("params"), node.get("depends_on") or [])

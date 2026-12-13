@@ -1,6 +1,7 @@
 """Reopened native calls must preserve sibling evidence when a child is unreadable."""
 
 import json
+from copy import deepcopy
 
 import pytest
 
@@ -16,6 +17,10 @@ from tests.test_application.test_xiaox_tools import bridge_setup as bridge_setup
 @pytest.mark.parametrize(
     "damage",
     [
+        {"plan_revision": {"version": 1, "history": [{"plan": {"nodes": [None]}}]}},
+        {"plan_revision": {"version": 1, "history": [{"plan": {"nodes": {"0": {}}}}]}},
+        {"plan": {"nodes": ["broken"]}},
+        {"plan": {"nodes": [{"node_id": []}]}},
         {"plan_revision": "broken"},
         {"plan_revision": {"history": 1}},
         {"plan_revision": {"history": ["broken"]}},
@@ -106,3 +111,71 @@ def test_damaged_history_cannot_supply_a_lost_binding(bridge_setup, damage):
     assert snapshot["receipt"]["retryable"] is False
     assert reopened.repository.get(original["run_id"]).tool_calls == []
     assert len(reopened.repository.list_recent()) == 2
+
+
+def _revision_pair():
+    from app.application.agent_orchestrator.run_models import AgentRun, AgentStep
+    from app.infrastructure.xiaox.binding import canonical_digest
+
+    action = {"tool_id": "customers", "action": "query", "params": {"keyword": "lookup"}}
+    node = {"node_id": "one", **action}
+    child = AgentRun(
+        user_id="user",
+        message="lookup",
+        steps=[AgentStep(**node)],
+        metadata={
+            "plan": {"nodes": [node]},
+            "plan_revision": {"version": 1, "history": [{"plan": {"nodes": [node]}}]},
+            "task_context": {"task_id": "task"},
+        },
+    )
+    call = {
+        "child_run_id": child.run_id,
+        "child_task_id": "task",
+        "fingerprint": canonical_digest(action),
+    }
+    parent = AgentRun(
+        user_id="user", message="parent", metadata={"xiaox_runtime": {"calls": {"one": call}}}
+    )
+    return child, parent, call
+
+
+@pytest.mark.parametrize("position", ["original", "current"])
+@pytest.mark.parametrize(
+    "nodes", [[], 1, "x", {"0": {}}, [None], ["x"], [[]], [1], [{"node_id": []}]]
+)
+def test_revision_matcher_rejects_damaged_graph_without_changing_original(position, nodes):
+    from app.infrastructure.xiaox.hierarchy_tools import _task_workspace_parent_context
+    from app.infrastructure.xiaox.plan_revisions import revised_receipt_matches
+
+    child, parent, call = _revision_pair()
+    assert revised_receipt_matches(child, call)
+    assert not revised_receipt_matches(child, {**call, "fingerprint": "different"})
+    plan = child.metadata["plan"]
+    if position == "original":
+        plan = child.metadata["plan_revision"]["history"][0]["plan"]
+    plan["nodes"] = nodes
+    original = deepcopy((child.metadata, child.steps, parent.metadata))
+    context = {"workspace_id": "original"}
+    assert revised_receipt_matches(child, call) is False
+    assert _task_workspace_parent_context(child, parent, context) is context
+    assert context == {"workspace_id": "original"}
+    assert (child.metadata, child.steps, parent.metadata) == original
+
+
+@pytest.mark.parametrize("damage", ["nodes", "steps", "dependencies", "empty"])
+def test_same_fingerprint_still_requires_one_active_step_per_node(damage):
+    from app.infrastructure.xiaox.plan_revisions import revised_receipt_matches
+
+    child, _, call = _revision_pair()
+    nodes = child.metadata["plan"]["nodes"]
+    if damage == "nodes":
+        nodes.append(deepcopy(nodes[0]))
+    elif damage == "steps":
+        child.steps.append(deepcopy(child.steps[0]))
+    elif damage == "dependencies":
+        nodes[0] = {**nodes[0], "depends_on": {}}
+    else:
+        nodes.clear()
+        child.steps.clear()
+    assert revised_receipt_matches(child, call) is False

@@ -7,6 +7,7 @@ import uuid
 from itertools import chain
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
+from app.domain.task_lifecycle.plan_history import read_superseded_steps
 from app.utils.scalars import coerce_float as coerce_float
 from app.utils.scalars import coerce_int as coerce_int
 from app.utils.time import utc_now_iso as utc_now_iso
@@ -28,20 +29,8 @@ def normalize_call_status(value: Any, *, default: str = "unknown") -> CallStatus
 
 def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None:
     """A missing legacy revision excludes nothing. Damaged evidence is inconclusive."""
-    revision = run.metadata.get("plan_revision", {})
-    if not isinstance(revision, dict):
-        return None
-    history = revision.get("history", [])
-    if not isinstance(history, list):
-        return None
-    for entry in history:
-        if not isinstance(entry, dict):
-            return None
-        plan = entry.get("plan", {})
-        if not isinstance(plan, dict) or not isinstance(plan.get("metadata", {}), dict):
-            return None
-    ids = revision.get("superseded_step_ids", [])
-    if not isinstance(ids, list) or not all(isinstance(key, str) and key.strip() for key in ids):
+    ids = read_superseded_steps(run.metadata)
+    if ids is None:
         return None
 
     runtime = run.metadata.get("xiaox_runtime", {})
@@ -77,7 +66,7 @@ def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None
         sources = manifest.get("sources", [])
         if not isinstance(sources, list) or not all(isinstance(row, dict) for row in sources):
             return None
-    return set(ids), calls
+    return ids, calls
 
 
 def recorded_llm_usage(call: LLMCall) -> dict[str, Any] | None:
