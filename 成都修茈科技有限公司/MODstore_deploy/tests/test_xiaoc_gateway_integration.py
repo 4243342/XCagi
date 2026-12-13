@@ -101,6 +101,10 @@ def gateway_life(database, monkeypatch, tmp_path):
         if request.url.path == "/user/info":
             assert request.method == "GET"
             assert dict(request.url.params) == {"user_id": "litellm-proxy-budget"}
+            if "record_error" in gateway:
+                return httpx.Response(
+                    gateway["record_error"], json={"detail": f"private-fixture {request.url} {key}"}
+                )
             return httpx.Response(
                 200,
                 json={
@@ -108,7 +112,7 @@ def gateway_life(database, monkeypatch, tmp_path):
                     "user_info": {
                         "user_id": "litellm-proxy-budget",
                         "max_budget": gateway["max_budget"],
-                        "spend": 10.0,
+                        "spend": gateway.get("spend", 10.0),
                         "budget_duration": "30d",
                         "budget_reset_at": (life.utcnow() + timedelta(days=1)).isoformat(),
                     },
@@ -117,6 +121,10 @@ def gateway_life(database, monkeypatch, tmp_path):
         assert request.method == "POST" and request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
         assert body["model"] == MODEL
+        if MODEL == "xcmax-xiaomi-fast" and gateway.get("management_grant"):
+            assert body["response_format"] == {"type": "json_object"}
+        else:
+            assert "response_format" not in body
         observations = json.loads(body["messages"][1]["content"])["observations"]
         asset_refs = [
             item["ref"] for item in observations if item["ref"].startswith("company:assets:")
@@ -127,22 +135,36 @@ def gateway_life(database, monkeypatch, tmp_path):
         with database() as session:
             pending = session.scalars(
                 select(LlmClientRequest).where(
-                    LlmClientRequest.client_request_id.startswith("strategy-discovery-")
+                    LlmClientRequest.client_request_id.startswith("strategy-discovery-"),
+                    LlmClientRequest.state == "processing",
                 )
             ).one()
             assert pending.state == "processing"
             receipt = json.loads(pending.done_json)
             admission = receipt["admission"]
             assert admission["source"] == "litellm_proxy_budget_api"
-            assert admission["budget_source"] == "existing_platform_gateway_budget"
-            assert admission["remaining_percent"] == 90
             active = json.loads(session.get(XiaoCLifeState, life.IDENTITY_ID).state_json)[
                 "active_cycle"
             ]
+            if gateway.get("management_grant"):
+                assert admission["budget_source"] == "xiaoc_management_planning_unlimited"
+                assert "remaining_percent" not in admission
+                assert admission["management_grant"] == {
+                    "grant_revision": active["policy_revision"],
+                    "cycle_id": active["cycle_id"],
+                    "policy_revision": active["policy_revision"],
+                    "owner_user_id": active["owner_user_id"],
+                    "deadline": active["deadline"],
+                }
+            else:
+                assert admission["budget_source"] == "existing_platform_gateway_budget"
+                assert admission["remaining_percent"] == 90
             assert any(
                 step.get("request_id") == pending.client_request_id for step in active["steps"]
             )
             gateway["request_id"] = pending.client_request_id
+        if gateway.get("denied"):
+            return httpx.Response(403)
         decision = {
             "action": "propose",
             "summary": "根据已读取的模型目录提出验证任务。",
@@ -211,10 +233,37 @@ def gateway_life(database, monkeypatch, tmp_path):
             asyncio.run(http_clients._external_async_client.aclose())
 
 
+def _management_mode(gateway):
+    client = gateway["client"]
+    state = client.get("/life").json()
+    response = client.put("/life", json={"expected_revision": state["revision"], "level": 4})
+    assert response.status_code == 200
+    policy = {
+        "daily_token_unlimited": True,
+        "daily_token_limit": 0,
+        "management_planning_unlimited": True,
+    }
+    response = client.put(
+        "/life", json={"expected_revision": response.json()["revision"], "policy": policy}
+    )
+    assert response.status_code == 200, response.text
+    snapshot = response.json()
+    assert (
+        snapshot["policy"]["authorization_expires_at"]
+        == state["policy"]["authorization_expires_at"]
+    )
+    assert snapshot["policy"]["management_planning_unlimited"] is True
+    return snapshot
+
+
+@pytest.mark.parametrize("management", [False, True])
 def test_default_gateway_cognition_settles_both_ledgers_and_repeated_ticks_are_idle(
-    gateway_life, database
+    gateway_life, database, management
 ):
     gateway = gateway_life
+    if management:
+        _management_mode(gateway)
+        gateway.update(max_budget=0.0, record_error=404, management_grant=True)
     state = asyncio.run(runtime.tick_async())
     cycle = next(event for event in state["events"] if event["id"].startswith("cycle:"))
     total = PROMPT_TOKENS + COMPLETION_TOKENS
@@ -265,9 +314,13 @@ def test_default_gateway_cognition_settles_both_ledgers_and_repeated_ticks_are_i
         )
 
 
+@pytest.mark.parametrize("management", [False, True])
 def test_gateway_budget_does_not_settle_unverified_attempts_or_release_the_life_hold(
-    gateway_life, database
+    gateway_life, database, management
 ):
+    if management:
+        _management_mode(gateway_life)
+        gateway_life.update(max_budget=0, record_error=404, management_grant=True)
     gateway_life["attempt_headers"] = {}
     state = asyncio.run(runtime.tick_async())
     cycle = next(event for event in state["events"] if event["id"].startswith("cycle:"))
@@ -288,19 +341,37 @@ def test_gateway_budget_does_not_settle_unverified_attempts_or_release_the_life_
     assert sum(request.method == "POST" for request in gateway_life["calls"]) == 1
 
 
-@pytest.mark.parametrize("missing_budget", ["unlimited", "database_unavailable"])
+@pytest.mark.parametrize(
+    ("changes", "diagnostic", "summary"),
+    [
+        ({"max_budget": 0}, "litellm_budget_unknown", "无法核实"),
+        ({"max_budget": 0, "record_error": 404}, "litellm_budget_record_not_found", "未查到"),
+        ({"budget_http_status": 500}, "litellm_budget_unknown", "无法核实"),
+        ({"budget_http_status": 404}, "litellm_budget_unknown", "无法核实"),
+        ({"record_error": 403}, "litellm_budget_unknown", "无法核实"),
+        ({"budget_http_status": 206, "record_error": 404}, "litellm_budget_unknown", "无法核实"),
+        ({"record_error": 404}, "litellm_budget_record_not_found", "未查到"),
+        ({"spend": 80.001}, "litellm_budget_below_minimum", "预算余量低于"),
+        ({"spend": 100.0}, "litellm_budget_below_minimum", "预算余量低于"),
+    ],
+)
 def test_gateway_without_verified_budget_blocks_cognition_before_model_request(
-    gateway_life, database, missing_budget
+    gateway_life, database, changes, diagnostic, summary
 ):
     gateway = gateway_life
-    if missing_budget == "unlimited":
-        gateway["max_budget"] = 0
-    else:
-        gateway["budget_http_status"] = 500
+    gateway.update(changes)
     state = asyncio.run(runtime.tick_async())
     cycle = next(event for event in state["events"] if event["id"].startswith("cycle:"))
     assert cycle["status"] == "blocked", cycle
     assert cycle["details"]["reason"] == "platform_quota_unknown_or_exhausted"
+    assert cycle["details"].get("quota_diagnostic") == diagnostic
+    assert summary in cycle["summary"]
+    serialized = json.dumps(cycle)
+    for private in ("private-fixture", "127.0.0.1", "/user/info", "sk-life-gateway-fixture-"):
+        assert private not in serialized
+    paths = [request.url.path for request in gateway["calls"]]
+    assert paths.count("/global/spend") == 1
+    assert paths.count("/user/info") == int(200 <= gateway["budget_http_status"] < 300)
     assert cycle["actual_tokens"] == 0 and cycle["details"]["steps"] == []
     assert state["budget"]["used_tokens"] == state["budget"]["reserved_tokens"] == 0
     assert not state["goals"] and state["unknown_usage"] is False
@@ -355,3 +426,218 @@ def test_unverified_gateway_receipt_retains_both_holds_without_replaying(
     after = gateway["client"].get("/life").json()
     assert after["unknown_usage"] is True and after["budget"] == state["budget"]
     assert len(gateway["calls"]) == before
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"max_budget": 0, "record_error": 403},
+        {"max_budget": 0, "budget_http_status": 500, "record_error": 404},
+        {"max_budget": 0},
+        {"max_budget": 10, "record_error": 404},
+        {"max_budget": 10, "spend": 9},
+        {"max_budget": 10, "spend": 10},
+    ],
+)
+def test_management_grant_cannot_override_other_platform_limits_or_bad_readback(
+    gateway_life, changes
+):
+    _management_mode(gateway_life)
+    gateway_life.update(changes)
+    state = asyncio.run(runtime.tick_async())
+    cycle = next(event for event in state["events"] if event["id"].startswith("cycle:"))
+    assert cycle["status"] == "blocked"
+    assert cycle["details"]["reason"] == "platform_quota_unknown_or_exhausted"
+    assert all(req.method == "GET" for req in gateway_life["calls"])
+    assert state["budget"]["used_tokens"] == state["budget"]["reserved_tokens"] == 0
+
+
+def test_management_grant_does_not_authorize_non_life_portfolio(gateway_life):
+    from modstore_server.strategic_portfolio_usage import planning_admission
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404)
+    assert asyncio.run(planning_admission("litellm", MODEL, owner_user_id=7)) is None
+    assert all(req.method == "GET" for req in gateway_life["calls"])
+
+
+def test_explicit_denial_isolated_without_replay_or_synthetic_settlement(
+    gateway_life, database, monkeypatch
+):
+    from scripts import hold_rejected_planning as ops
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True, denied=True)
+    state = asyncio.run(runtime.tick_async())
+    assert state["unknown_usage"]
+    request = gateway_life["request_id"]
+    with database() as session:
+        entry = session.scalar(
+            select(LlmClientRequest).where(LlmClientRequest.client_request_id == request)
+        )
+        previous = entry.done_json
+        binding = json.loads(previous)["transport_binding"]
+    rejection = {
+        "request": request,
+        "model": MODEL,
+        "start": binding["started_at"],
+        "end": binding["started_at"],
+        "denied": False,
+    }
+    replacement = "xcmax-xiaomi-fast"
+    monkeypatch.setattr(ops, "denial", lambda _: rejection)
+    with pytest.raises(ValueError):
+        ops.isolate(request, replacement, apply=True)
+    rejection["denied"] = True
+    with pytest.raises(ValueError):
+        ops.isolate(request, replacement, apply=True)
+    with monkeypatch.context() as patch:
+        future = life.utcnow() + timedelta(minutes=2)
+        patch.setattr(life, "utcnow", lambda: future)
+        with pytest.raises(ValueError):
+            ops.isolate(request, MODEL, apply=True)
+        assert ops.isolate(request, replacement) == "verified"
+        assert life.read_state()["unknown_usage"]
+        assert ops.isolate(request, replacement, apply=True) == "held_rejection"
+        with pytest.raises(ValueError):
+            ops.isolate(request, replacement, apply=True)
+    held = life.read_state()
+    assert held["isolated_planning_hold"]["reserved_tokens"] == state["budget"]["reserved_tokens"]
+    assert not held["goals"] and held["budget"]["used_tokens"] == 0
+    with database() as session:
+        entry = session.scalar(
+            select(LlmClientRequest).where(LlmClientRequest.client_request_id == request)
+        )
+        assert entry.state == "held_rejection" and entry.done_json == previous
+    gateway_life["denied"] = False
+    monkeypatch.setitem(globals(), "MODEL", replacement)
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    life._mutate(lambda data, _: data.update(next_wake_at=None))
+    result = asyncio.run(runtime.tick_async())
+    assert result["budget"]["used_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert gateway_life["request_id"] != request
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
+    assert result["isolated_planning_hold"] == held["isolated_planning_hold"]
+    assert (
+        next(e for e in result["events"] if e["model"] == f"litellm/{replacement}")["status"]
+        == "completed"
+    )
+    body = json.loads(gateway_life["calls"][-1].content)
+    assert "1-3 exact refs" in json.loads(body["messages"][1]["content"])["output_contract"]
+
+
+def test_invalid_decision_diagnostics_exclude_model_content_and_extra_names(gateway_life):
+    _management_mode(gateway_life)
+    invalid = {
+        "action": "wait",
+        "summary": "sensitive-sample",
+        "evidence_refs": ["x"] * 9,
+        "untrusted-name": "sensitive-sample",
+    }
+    gateway_life.update(
+        max_budget=0,
+        record_error=404,
+        management_grant=True,
+        response_overrides={
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(invalid)}}]
+        },
+    )
+    state = asyncio.run(runtime.tick_async())
+    cycle = next(row for row in state["events"] if row["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["actual_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert sorted(cycle["details"]["decision_validation"], key=lambda issue: issue["field"]) == [
+        {"field": "decision", "type": "extra_forbidden"},
+        {"field": "evidence_refs", "type": "too_long"},
+    ]
+    assert "sensitive-sample" not in json.dumps(cycle)
+    assert "untrusted-name" not in json.dumps(cycle)
+    assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
+
+
+def test_management_reserves_response_before_selecting_observations(gateway_life, monkeypatch):
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True)
+    original = runtime.cognition_messages
+    budget_limits = []
+
+    def crowded(state, domain, facts, *, max_prompt_tokens):
+        budget_limits.append(max_prompt_tokens)
+        extra = [{"ref": f"extra:{i}", "text": "证据" * 150} for i in range(12)]
+        return original(state, domain, facts + extra, max_prompt_tokens=max_prompt_tokens)
+
+    monkeypatch.setattr(runtime, "cognition_messages", crowded)
+    state = asyncio.run(runtime.tick_async())
+    event = next(e for e in state["events"] if e["kind"] == "enterprise")
+    assert event["status"] == "completed"
+    assert budget_limits == [32768 - 1600]
+    budget = event["details"]["decision_budget"]
+    assert budget["output_limit"] == 1600
+    assert budget["prompt_bound"] + 1600 <= budget["total_limit"] == 32768
+    receipt = event["details"]["model_receipts"][0]
+    assert receipt["max_tokens"] == 1600
+    assert receipt["reserved_tokens"] == budget["prompt_bound"] + 1600
+
+
+@pytest.mark.parametrize("finish", ["length", "max_tokens", "MAX_TOKENS"])
+def test_truncated_valid_json_fails_once_then_recovers_on_next_wake(
+    gateway_life, monkeypatch, finish
+):
+    from modstore_server import scheduler_runtime
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True)
+    recorded = []
+    monkeypatch.setattr(scheduler_runtime, "record_job_run", lambda **kw: recorded.append(kw))
+    # Return a syntactically valid proposal with an explicit truncation signal.
+    original = httpx.AsyncClient.send
+
+    async def truncated(self, request, **kwargs):
+        response = await original(self, request, **kwargs)
+        if request.method == "POST":
+            payload = response.json()
+            payload["choices"][0]["finish_reason"] = finish
+            return httpx.Response(200, json=payload, headers=response.headers, request=request)
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx.AsyncClient, "send", truncated)
+        state = asyncio.run(runtime.tick_async())
+    cycle = next(e for e in state["events"] if e["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["details"]["reason"] == "model_decision_truncated"
+    assert cycle["details"]["failure_classification"]["category"] == "model"
+    assert not state["goals"] and not state["unknown_usage"]
+    assert state["budget"]["used_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert state["budget"]["reserved_tokens"] == 0
+    first_request = gateway_life["request_id"]
+    assert asyncio.run(runtime.tick_async())["status"] == "idle"
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 1
+    assert [(row["job_id"], row["status"], row["error"]) for row in recorded] == [
+        ("xiaoc_model_decision", "failed", "model_decision_truncated")
+    ]
+    life._mutate(lambda data, _: data.update(next_wake_at=None))
+    after = asyncio.run(runtime.tick_async())
+    assert gateway_life["request_id"] != first_request
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
+    assert after["budget"]["used_tokens"] == 2 * (PROMPT_TOKENS + COMPLETION_TOKENS)
+    assert len(after["goals"]) == 1
+    assert [row["status"] for row in recorded] == ["failed", "success"]
+
+
+def test_denial_requires_exact_call_bounds_and_original_receipt():
+    from scripts.hold_rejected_planning import _reservation_matches
+
+    receipt = {
+        "max_tokens": 1600,
+        "reserved_tokens": 31504,
+        "admission": {"max_total_tokens": 32768, "max_output_tokens": 1600},
+    }
+    budget = {"total_limit": 32768, "output_limit": 1600, "prompt_bound": 29904}
+    details = {"reservation": 32768, "decision_budget": budget, "model_receipts": [receipt]}
+    assert _reservation_matches(details, receipt)
+    assert not _reservation_matches({"reservation": 32768}, receipt)
+    assert not _reservation_matches({**details, "model_receipts": []}, receipt)
+    for key in budget:
+        changed = {**budget, key: budget[key] + 1}
+        assert not _reservation_matches({**details, "decision_budget": changed}, receipt)

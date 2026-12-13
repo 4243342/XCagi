@@ -535,3 +535,12 @@ async def test_valid_unicode_and_empty_provider_text_remain_compatible(provider_
     assert len(hits) == 2
     assert hits[0].snippet == "文字🙂" and hits[1].snippet == ""
     assert JSONResponse([asdict(hit) for hit in hits]).body.decode("utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,key", [("tavily", "url"), ("serpapi", "link")])
+async def test_invalid_unicode_provider_url_query_is_not_evidence(provider_text_rows, name, key):
+    call = provider_text_rows(name, [{key: "https://example.org/a?q=\ud800"}])
+    with pytest.raises(ValueError, match="未取得可核对的结果"):
+        await call("q", "fixture", 5)
+

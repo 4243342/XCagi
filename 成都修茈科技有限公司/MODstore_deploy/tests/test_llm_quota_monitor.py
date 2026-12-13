@@ -445,7 +445,7 @@ def litellm_budget_gateway(monkeypatch):
             pytest.fail(f"budget lookup attempted an unexpected route: {request.url.path}")
         return httpx.Response(
             state["statuses"].get(request.url.path, 200),
-            content=json.dumps(payload).encode(),
+            content=payload if isinstance(payload, bytes) else json.dumps(payload).encode(),
             headers={
                 "Content-Type": "application/json",
                 "Location": "https://other.test/",
@@ -504,6 +504,7 @@ async def test_litellm_current_window_budget_controls_real_planning_admission(
     row, admission = await _litellm_snapshot_and_admission()
 
     assert row["visibility"] == "exact" and row["state"] == state
+    assert "gateway_cap_unconfigured" not in row
     assert row["remaining_percent"] == percent
     assert row["source"] == "litellm_proxy_budget_api"
     resource = row["resources"][0]
@@ -598,5 +599,117 @@ async def test_litellm_budget_read_error_or_no_database_blocks_without_redirect(
     row, admission = await _litellm_snapshot_and_admission()
     assert row["visibility"] == "usage_only" and admission is None
     assert row["error"] == f"LiteLLM proxy budget http {status}"
+    assert row["state"] == "unknown" and row["remaining_percent"] is None
+    assert row["resources"] == []
+    assert row.get("budget_record_not_found", False) is (
+        endpoint == "/gateway/user/info" and status == 404
+    )
+    assert "gateway_cap_unconfigured" not in row
     assert len(gateway["calls"]) == (2 if endpoint.endswith("/spend") else 4)
     assert str(gateway["key"]) not in json.dumps(row)
+
+
+@pytest.mark.parametrize(("cap", "spend"), [(0, 0), (0.0, 314159.125)])
+async def test_litellm_unconfigured_cap_is_not_balance_or_planning_authority(
+    litellm_budget_gateway, cap, spend
+):
+    gateway = litellm_budget_gateway
+    gateway["global"] = {"max_budget": cap, "spend": spend}
+    gateway["statuses"]["/gateway/user/info"] = 404
+    row, admission = await _litellm_snapshot_and_admission()
+    assert row["budget_record_not_found"] is row["gateway_cap_unconfigured"] is True
+    assert row["state"] == "unknown" and row["visibility"] == "usage_only"
+    assert row["resources"] == [] and row["remaining_percent"] is None
+    assert admission is None and len(gateway["calls"]) == 4
+    assert str(gateway["key"]) not in json.dumps(row)
+    assert "314159.125" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        [],
+        {"max_budget": 0},
+        {"spend": 0},
+        {"max_budget": False, "spend": 0},
+        {"max_budget": "0", "spend": 0},
+        {"max_budget": None, "spend": 0},
+        {"max_budget": -1, "spend": 0},
+        {"max_budget": 1, "spend": 0},
+        {"max_budget": float("nan"), "spend": 0},
+        {"max_budget": 0, "spend": True},
+        {"max_budget": 0, "spend": "0"},
+        {"max_budget": 0, "spend": -1},
+        {"max_budget": 0, "spend": None},
+        {"max_budget": 0, "spend": float("inf")},
+        {"max_budget": 0, "spend": float("nan")},
+        {"max_budget": 0, "spend": 0, "error": "private-response"},
+        b'{"max_budget":1,"max_budget":0,"spend":0}',
+        b'{"max_budget":0,"spend":0,"spend":0}',
+        b'{"max_budget":0,"spend":0}{}',
+        b'{"max_budget":1e-400,"spend":0}',
+        b'{"max_budget":0,"spend":-1e-400}',
+        b'{"max_budget":0,"spend":1e400}',
+    ],
+)
+async def test_litellm_ambiguous_global_with_missing_record_is_not_uncapped(
+    litellm_budget_gateway, payload
+):
+    gateway = litellm_budget_gateway
+    gateway["global"] = payload
+    gateway["statuses"]["/gateway/user/info"] = 404
+    row, admission = await _litellm_snapshot_and_admission()
+    assert "gateway_cap_unconfigured" not in row
+    assert row["state"] == "unknown" and row["visibility"] == "usage_only"
+    assert "private-response" not in json.dumps(row) and admission is None
+
+
+@pytest.mark.parametrize(
+    ("summary_status", "detail_status"),
+    [(204, 404), (206, 404), (404, 404), (200, 200), (200, 401), (200, 403), (200, 500)],
+)
+async def test_litellm_uncapped_signal_requires_exact_status_pair(
+    litellm_budget_gateway, summary_status, detail_status
+):
+    gateway = litellm_budget_gateway
+    gateway["global"] = {"max_budget": 0, "spend": 1}
+    gateway["statuses"] = {
+        "/gateway/global/spend": summary_status,
+        "/gateway/user/info": detail_status,
+    }
+    row, admission = await _litellm_snapshot_and_admission()
+    assert "gateway_cap_unconfigured" not in row
+    assert row["state"] == "unknown" and admission is None
+
+
+@pytest.mark.parametrize(
+    ("result", "state"),
+    [
+        ({"ok": True}, "healthy"),
+        ({"ok": False, "status": 402, "error": "insufficient balance"}, "exhausted"),
+        ({"ok": False, "status": 429}, "warning"),
+        ({"ok": False, "status": 503}, "error"),
+    ],
+)
+async def test_litellm_uncapped_signal_preserves_live_probe_status(
+    litellm_budget_gateway, monkeypatch, result, state
+):
+    from modstore_server import llm_runtime_route
+
+    async def probe(provider, model):
+        return result
+
+    monkeypatch.setattr(llm_runtime_route, "probe_runtime_route", probe)
+    gateway = litellm_budget_gateway
+    gateway["global"] = {"max_budget": 0.0, "spend": 1.2}
+    gateway["statuses"]["/gateway/user/info"] = 404
+    provider = {"provider": "litellm", "configured": True, "runtime_models": ["xcmax-kimi-code"]}
+    snapshot = await llm_quota_monitor.platform_quota_snapshot(
+        live_probe=True, catalog={"providers": [provider]}
+    )
+    row = snapshot["providers"][0]
+    assert row["probe"]["ok"] is result["ok"] and row["gateway_cap_unconfigured"] is True
+    assert row["state"] == state and row["visibility"] == "usage_only"
+    assert row["remaining_percent"] is None and row["resources"] == []
+    assert len(gateway["calls"]) == 2

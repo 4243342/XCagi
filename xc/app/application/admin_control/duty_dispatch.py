@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.application.agent_orchestrator.tool_spec import validate_tool_call
@@ -210,3 +212,151 @@ def dispatch_management_employee(
         _task_id=task_id,
         _management_dispatch=True,
     )
+
+
+def _completed_run(record: Any, user_id: str) -> Any:
+    """The searchable SQL columns and the serialized original must agree."""
+    from app.application.agent_orchestrator.run_record_mapping import _record_to_run
+
+    if record is None or record.status != "completed" or record.user_id != user_id:
+        return None
+    run = _record_to_run(record, require_object_metadata=True)
+    if run is None or (
+        run.status != record.status
+        or run.user_id != record.user_id
+        or run.intent != record.intent
+        or run.updated_at != record.updated_at
+    ):
+        return None
+    return run
+
+
+def _verified_management_employee(
+    parent: Any, context: dict[str, Any], db: Any, now: datetime
+) -> str | None:
+    """Recheck one sealed dispatch, its actual employee effect and the original goal."""
+    from app.application.agent_orchestrator.result_verification import verified_effect_receipt
+    from app.application.agent_orchestrator.subtask_contracts import native_child_result_verified
+    from app.application.agent_orchestrator.task_models import run_outcome_uncertain
+    from app.db.models.agent import AgentRunRecord
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+
+    original = parent.metadata.get("runtime_context") or {}
+    if (
+        parent.intent != "xiaox.runtime"
+        or parent.status != "completed"
+        or parent.user_id != str(context["user_id"])
+        or original.get("_actor_authorization") != context["_actor_authorization"]
+        or original.get("tenant_id")
+        or original.get("_mod_authorization")
+        or run_outcome_uncertain(parent)
+    ):
+        return None
+    params = parent.metadata["_xiaox_input_data"]["employee_call"]
+    employee = params["employee_id"]
+    outcome = parent.final_output["xiaox_result"]
+    calls = parent.metadata["xiaox_runtime"]["calls"]
+    if (
+        not isinstance(employee, str)
+        or not management_dispatch_target(employee)
+        or canonical_digest(params) != parent.metadata["management_dispatch_sha256"]
+        or outcome.get("run_id") != parent.run_id
+        or outcome.get("ok") is not True
+        or outcome.get("exit_status") != "completed"
+        or outcome.get("error")
+        or outcome.get("reconciliation_required")
+        or outcome.get("business_completed") is not True
+        or outcome.get("verified_operations") is not True
+        or outcome.get("execution_state") != "completed"
+        or len(calls) != 1
+    ):
+        return None
+    row = next(iter(calls.values()))
+    if (
+        (row.get("tool_id"), row.get("action")) != ("employee", "execute")
+        or canonical_digest(row.get("params")) != parent.metadata["management_dispatch_sha256"]
+        or not receipt_verified(row)
+    ):
+        return None
+    child_id = row["child_run_id"]
+    if not isinstance(child_id, str) or not child_id or child_id == parent.run_id:
+        return None
+    child = _completed_run(db.get(AgentRunRecord, child_id), parent.user_id)
+    if (
+        child is None
+        or child.metadata["runtime_context"].get("tenant_id")
+        or child.metadata["runtime_context"].get("parent_run_id") != parent.run_id
+        or child.metadata["task_context"].get("task_id") != row["child_task_id"]
+        or not reserved_employee_child(child, parent)
+        or canonical_digest(child.steps[0].params) != parent.metadata["management_dispatch_sha256"]
+        or len(child.tool_calls) != 1
+        or not verified_effect_receipt(child, child.steps[0])
+        or run_outcome_uncertain(child)
+    ):
+        return None
+    finished = datetime.fromisoformat(child.tool_calls[0].finished_at)
+    if not now - timedelta(hours=24) <= finished <= now:
+        return None
+    # Both verifiers must see the same child. Do not follow a second binding or refresh state.
+    if not native_child_result_verified(parent, {child_id: child}.get):
+        return None
+    return employee
+
+
+def management_execution_coverage(context: dict[str, Any]) -> dict[str, Any]:
+    """Bounded read of the current platform operator's dispatches, separate from store metrics."""
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord
+
+    if not platform_employee_actor(context) or context.get("tenant_id"):
+        raise PermissionError("管理端派工核验需要平台管理员身份")
+    repository = get_agent_run_repository()
+    planned = all_planned_duty_employee_ids()
+    if not isinstance(repository, SQLAlchemyAgentRunRepository) or not planned:
+        return {"success": False, "error_code": "management_evidence_unavailable"}
+    now = datetime.now(UTC)
+    deadline = time.monotonic() + 8
+    verified: set[str] = set()
+    partial = False
+    user_id = str(context["user_id"])
+    # Count raw rows before decoding, so a corrupt parent cannot conceal a truncated scan.
+    with repository.transaction(read_only=True) as db:
+        recent = (
+            db.query(AgentRunRecord)
+            .filter_by(user_id=user_id, status="completed", intent="xiaox.runtime")
+            .filter(AgentRunRecord.updated_at >= (now - timedelta(hours=24)).isoformat())
+            .order_by(AgentRunRecord.updated_at.desc(), AgentRunRecord.run_id)
+            .limit(201)
+        )
+        for index, record in enumerate(recent):
+            if index == 200 or time.monotonic() >= deadline:
+                partial = True
+                break
+            try:
+                run = _completed_run(record, user_id)
+                if run is None or datetime.fromisoformat(run.updated_at) > now:
+                    partial = True
+                    continue
+                if "management_dispatch_sha256" not in run.metadata and "employee_call" not in (
+                    run.metadata.get("_xiaox_input_data") or {}
+                ):
+                    continue
+                employee = _verified_management_employee(run, context, db, now)
+                if employee and employee in planned:
+                    verified.add(employee)
+                else:
+                    partial = True
+            except (KeyError, TypeError, AttributeError, ValueError, OverflowError, RecursionError):
+                # Isolate damaged evidence without hiding a verified sibling or dispatching again.
+                partial = True
+    return {
+        "success": True,
+        "source": "management_sql",
+        "window_hours": 24,
+        "planned_employee_ids": sorted(planned),
+        "verified_employee_ids": sorted(verified),
+        "unverified_employee_ids": sorted(planned - verified),
+        "partial": partial,
+    }
