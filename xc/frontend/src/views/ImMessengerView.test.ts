@@ -68,16 +68,16 @@ vi.mock('@/api/im', () => ({
 }))
 vi.mock('@/api/codexSuperEmployee', () => ({
   fetchCodexSuperEmployeeMessages: vi.fn().mockResolvedValue([]),
-  sendCodexSuperEmployeeMessage: vi.fn().mockResolvedValue({
-    dispatch: { request_id: 'req-1', status: 'queued', queued: true },
+  sendCodexSuperEmployeeMessage: vi.fn(async (message: string, { request_id }: { request_id: string }) => ({
+    dispatch: { request_id, status: 'queued', queued: true },
     messages: [
       {
         id: 'm-user',
         role: 'user',
-        body: '修复登录问题',
+        body: message,
         created_at: '2026-06-19T00:00:00Z',
         status: 'sent',
-        dispatch_request_id: 'req-1',
+        dispatch_request_id: request_id,
       },
       {
         id: 'm-codex',
@@ -86,10 +86,10 @@ vi.mock('@/api/codexSuperEmployee', () => ({
         created_at: '2026-06-19T00:00:01Z',
         status: 'queued',
         kind: 'dispatcher',
-        dispatch_request_id: 'req-1',
+        dispatch_request_id: request_id,
       },
     ],
-  }),
+  })),
 }))
 vi.mock('@/api/claudeSuperEmployee', () => ({
   fetchClaudeSuperEmployeeMessages: vi.fn().mockResolvedValue([]),
