@@ -372,7 +372,7 @@ import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { shouldDeferMarkdownWhileStreaming } from '@/utils/chatMarkdownStreaming'
 import { CHAT_HISTORY_WINDOW, useChatHistoryWindow } from '@/composables/useChatHistoryWindow'
 import { isFailedChatReply, proactiveReplyMessageId, type ProactiveReplySuggestion } from '@/composables/useProactiveReplySuggestions'
-import { chatFailureRecoveryText, formatChatFailureMarkdown, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
+import { chatFailureRecoveryText, conflictingChatExecution, formatChatFailureMarkdown, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
 import { useChatCodeCopy, writeChatClipboard } from '@/composables/useChatCodeCopy'
 
 useI18n()
@@ -527,7 +527,8 @@ function receiptStatus(message: ChatMessage): ReceiptStatus {
   const state = String(message.workflowAction || '')
   const outcome = String(message.execution?.outcome || '')
   const businessState = String(message.businessResult?.status || '')
-  if (outcome === 'unknown' || message.execution?.effect === 'unknown'
+  if (conflictingChatExecution(message.execution, state === 'not_started')
+    || outcome === 'unknown' || message.execution?.effect === 'unknown'
     || state === 'unknown' || businessState === 'unknown') return 'unknown'
   if (state === 'blocked') {
     return outcome === 'not_executed' && !hasUnreceiptedTools(message) ? 'not_started' : 'unknown'
@@ -612,7 +613,11 @@ function confirmPreview(index: number) {
 
 function canConfirmPreview(message?: ChatMessage): boolean {
   const execution = message?.execution
-  return execution?.effect === 'preview' && execution.confirmable === true && !execution.committed
+  return !!message && execution?.effect === 'preview' && execution.confirmable === true
+    && execution.committed === false && ['', 'none', 'not_executed'].includes(execution.outcome ?? '')
+    && !['blocked', 'unknown', 'partial'].includes(message.workflowAction || '')
+    && !['unknown', 'partial'].includes(String(message.businessResult?.status || ''))
+    && !hasUnreceiptedTools(message)
 }
 
 function isBulkScopeReply(message: ChatMessage): boolean {

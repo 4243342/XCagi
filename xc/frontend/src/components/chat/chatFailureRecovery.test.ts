@@ -73,3 +73,32 @@ describe('database diagnostic projection', () => {
     expect(safeChatFailureBody('SELECT total FROM orders')).toBe('SELECT total FROM orders')
   })
 })
+
+describe('conflicting write evidence', () => {
+  it.each([
+    { execution: { effect: 'partial' } },
+    { data: { execution: { outcome: 'partial' } } },
+    { data: { data: { execution: { committed: true, effect: 'created' } } } },
+    { execution_outcome: 'partial' },
+    { execution: { effect: 'committed', committed: false } },
+  ])('never turns mixed evidence into a no-write hint %#', payload => {
+    const record = readChatExecution({ execution_started: false, ...payload })
+    expect(record?.outcome).toBe('unknown')
+    expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+
+  it.each([
+    { outcome: 'not_executed', committed: true, effect: 'committed' },
+    { outcome: 'none', committed: false, effect: 'partial' },
+    { committed: false, effect: 'created' },
+  ])('keeps contradictory stored receipts unconfirmed %#', execution => {
+    expect(chatFailureRecoveryText(execution)).toContain('结果未知')
+    expect(readChatExecution({ execution })?.outcome).toBe('unknown')
+  })
+})
+
+it('keeps a confirmed partial write distinct from a no-write receipt and an unknown result', () => {
+  const record = readChatExecution({ execution_outcome: 'partial', execution: { committed: true, effect: 'committed' } })
+  expect(chatFailureRecoveryText(record)).toContain('部分步骤已写入')
+  expect(readChatExecution({ execution_outcome: 'partial', execution: { committed: true, outcome: 'none' } })?.outcome).toBe('unknown')
+})
