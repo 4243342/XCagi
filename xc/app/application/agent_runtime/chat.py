@@ -19,8 +19,10 @@ from app.application.agent_runtime.runtime_error_surface import (
 )
 from app.application.agent_task_context import authenticated_task_owner
 from app.domain.task_lifecycle.agent_runtime_results import (
+    read_failure_message,
     receipt_verified,
     released_runtime_artifacts,
+    terminal_read_failure,
 )
 from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
@@ -218,6 +220,14 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         text = gateway_failure_message(
             result, reconciling=reconciling, not_started=explicitly_not_started, fallback=text
         )
+    read_failed = (
+        state == "failed" and result.get("error_code") == "business_read_failed"
+        and not reconciling and result.get("ok") is False
+        and not result.get("pending_approval")
+        and terminal_read_failure(result.get("business_receipts") or [])
+    )
+    if read_failed:
+        text = read_failure_message(result["business_receipts"])
     # The parent cannot approve a child action. Reuse only the original frozen
     # child's card; never manufacture an approval from the model's narrative.
     cards = [
@@ -241,6 +251,8 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     )
     return {
         "success": bool(result.get("ok")),
+        **({"execution": {"intent": "business_read", "committed": False,
+                         "effect": "none", "outcome": "not_executed"}} if read_failed else {}),
         "response": text,
         "message": text,
         "runtime": _RUNTIME_KIND,
