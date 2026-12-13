@@ -494,6 +494,27 @@ describe('agent task center store', () => {
     },
   )
 
+  it.each([
+    { runs: 'invalid' },
+    { active_run_id: 'run-2' },
+    { runs: [null] },
+    { runs: [{ ...task.active_run, user_id: 'another' }] },
+    { active_run: { ...task.active_run, steps: [null] } },
+    { active_run: { ...task.active_run, events: {} } },
+    { active_run: { ...task.active_run, user_id: 'another' } },
+  ])('keeps malformed run data out of detail and control, then recovers via GET %#', async patch => {
+    const store = useAgentTaskCenterStore()
+    const response = { success: true, data: { ...task, ...patch } }
+    apiMock.getTask.mockResolvedValueOnce(response).mockResolvedValueOnce(response)
+    await store.openTask(task.task_id)
+    expect(store.selectedDetailRead.status).toBe('failed')
+    await store.controlTask(task.task_id, 'pause')
+    expect(apiMock.pauseRun).not.toHaveBeenCalled()
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.active_run?.run_id).toBe('run-1')
+  })
+
   it('requires fresh detail after a summary advances to another run', async () => {
     const store = useAgentTaskCenterStore()
     await store.openTask(task.task_id)
@@ -1284,6 +1305,7 @@ describe('shared office stream consistency', () => {
     Stream.current.emit([done])
     expect(apiMock.getTaskRuntime).toHaveBeenCalledOnce()
     expect(store.tasks[0]).toMatchObject({ attempt: 2, active_run_id: 'run-2', status: 'running' })
+    expect(store.tasks[0].active_run).toBeUndefined()
   })
 
   it('retains explicit worker identity through old lightweight snapshots and marks disconnect stale', async () => {
@@ -1300,6 +1322,24 @@ describe('shared office stream consistency', () => {
     Stream.current.onerror?.()
     expect(store.stale).toBe(true)
     expect(store.tasks).toHaveLength(1)
+  })
+
+  it.each(['stream', 'http'])('isolates damaged run arrays without freezing valid %s progress', async transport => {
+    store.start()
+    await store.refresh()
+    const broken = { ...task, task_id: 'broken', active_run: null, runs: [null] }
+    const snapshot = [broken, { ...task, title: '进度更新', status: 'running' }]
+    if (transport === 'stream') Stream.current.emit(snapshot)
+    else {
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: snapshot })
+      await store.refresh()
+    }
+    expect(store.tasks.map(row => row.title)).toEqual(['进度更新'])
+    expect(store.stale).toBe(true)
+    expect(store.error).toContain('部分任务')
+    Stream.current.emit([task])
+    expect(store.stale).toBe(false)
+    expect(store.error).toBe('')
   })
 
   it('rejects a structurally invalid snapshot without clearing known tasks', async () => {

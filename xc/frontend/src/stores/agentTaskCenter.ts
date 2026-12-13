@@ -37,12 +37,33 @@ function controlRunId(task: AgentTaskSummary) {
   return task.active_run_id || task.active_run?.run_id
 }
 
+function validTaskSnapshot(task: AgentTaskSummary): boolean {
+  if (!task || typeof task.task_id !== 'string' || !task.task_id.trim()
+      || typeof task.status !== 'string' || !task.status.trim()) return false
+  const objects = (rows: unknown) => rows == null || (Array.isArray(rows)
+    && rows.every(row => row !== null && typeof row === 'object' && !Array.isArray(row)))
+  if (!objects(task.runs)) return false
+  const validRun = (run: NonNullable<AgentTaskSummary['active_run']>) =>
+    typeof run.run_id === 'string' && !!run.run_id.trim()
+    && (run.user_id === undefined || run.user_id === task.user_id)
+    && objects(run.steps) && objects(run.events)
+  return (task.active_run == null || (validRun(task.active_run)
+    && (!task.active_run_id || task.active_run_id === task.active_run.run_id)))
+    && (task.runs ?? []).every(validRun)
+}
+
+function validSummaries(rows: AgentTaskSummary[]): AgentTaskSummary[] {
+  // A lightweight update can advance the run ID before replacing the embedded
+  // run. Keep the new summary without attributing the old run to this attempt.
+  return rows.map(row => row?.active_run_id && row.active_run?.run_id && row.active_run.run_id !== row.active_run_id
+    ? { ...row, active_run: undefined }
+    : row).filter(validTaskSnapshot)
+}
+
 function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
   const task = response?.data
-  return response?.success === true && task?.task_id === id &&
-    !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0 &&
-    typeof task.status === 'string' && task.status.trim().length > 0 &&
-    (!task.active_run_id || !task.active_run || task.active_run_id === task.active_run.run_id)
+  return response?.success === true && task?.task_id === id && validTaskSnapshot(task) &&
+    !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
@@ -145,17 +166,15 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   )
 
   function replaceTasks(snapshot: AgentTaskSummary[], confirmed?: AgentTaskSummary): void {
-    if (
-      !Array.isArray(snapshot) ||
-      snapshot.some((task) => !task || typeof task.task_id !== 'string' || !task.task_id || typeof task.status !== 'string')
-    ) {
-      throw new Error('任务快照格式无效')
-    }
+    if (!Array.isArray(snapshot)) throw new Error('任务快照格式无效')
+    const valid = validSummaries(snapshot)
+    if (snapshot.length && !valid.length) throw new Error('任务快照格式无效')
     snapshotRevision += 1
-    stale.value = false
-    lastVerifiedAt.value = Date.now()
+    stale.value = valid.length !== snapshot.length
+    error.value = stale.value ? '部分任务记录无法核对，请刷新任务列表' : ''
+    if (!stale.value) lastVerifiedAt.value = Date.now()
     const previous = new Map(tasks.value.map((task) => [task.task_id, task]))
-    tasks.value = snapshot.map((task) => {
+    tasks.value = valid.map((task) => {
       const merged = mergeTaskSnapshot(mergeTaskSnapshot(task, previous.get(task.task_id)), selectedTask.value)
       // A list without a newer revision cannot undo the post-command read.
       if (confirmed && merged.task_id === confirmed.task_id && merged.attempt === confirmed.attempt
@@ -233,11 +252,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         // A slower HTTP response must not erase an already-applied stream update.
         if (requestedRevision === snapshotRevision) {
           replaceTasks(taskResponse.data, confirmed === selectedTask.value ? confirmed : undefined)
-          error.value = ''
         } else {
           // Older stored tasks may lack the identity projection until their next write.
           // Enrich matching runs from the detail response without losing newer tasks.
-          const details = new Map(taskResponse.data.map((task) => [task.task_id, task]))
+          const details = new Map(validSummaries(taskResponse.data).map((task) => [task.task_id, task]))
           tasks.value = tasks.value.map((task) => mergeTaskSnapshot(task, details.get(task.task_id)))
         }
       } catch (reason) {
@@ -349,7 +367,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       const response = await agentRunsApi.markTaskRead(id, observedVersion)
       if (requestedScopeVersion !== scopeVersion) return
       const updated = response.data
-      if (response.success !== true || updated?.task_id !== id || updated.result_read_version !== observedVersion ||
+      if (response.success !== true || updated?.task_id !== id || !validTaskSnapshot(updated) || updated.result_read_version !== observedVersion ||
           updated.attention_state !== '') return
       const summary = tasks.value.find((task) => task.task_id === id)
       for (const current of [summary, selectedTask.value]) {
@@ -552,7 +570,6 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         replaceTasks(JSON.parse((event as MessageEvent).data) as AgentTaskSummary[])
         reconnectFailures = 0
         connected.value = true
-        error.value = ''
         if (drawerOpen.value && selectedTaskId.value) void refreshDetail()
       } catch {
         error.value = '任务快照格式无效'
