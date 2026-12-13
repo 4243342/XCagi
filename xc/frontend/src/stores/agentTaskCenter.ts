@@ -249,7 +249,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     listController = controller
     const request = (async () => {
       try {
-        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200 }, signal), controller)
+        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200, compact: true }, signal), controller)
         if (requestedScopeVersion !== scopeVersion) return
         if (taskResponse.success === false || !Array.isArray(taskResponse.data)) {
           throw new Error('任务状态读取失败，保留上次记录，请刷新核对')

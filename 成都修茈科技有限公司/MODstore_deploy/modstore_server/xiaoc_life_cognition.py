@@ -805,6 +805,7 @@ def cognition_messages(
             "Return exactly one JSON object. Choose one action. Cite 1-3 exact refs per object. "
             "For wait, refuse or ask_human return only action, summary, evidence_refs. "
             "For propose add goal with title, description and evidence_refs. "
+            "Omit unsupported alternatives. Each needs its own 1-4 observed evidence_refs, never []. "
             "Omit unused keys. No interests or self_assessment at level 4."
         )
     for row in payload["observations"]:

@@ -555,6 +555,37 @@ def test_invalid_decision_diagnostics_exclude_model_content_and_extra_names(gate
     assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
 
 
+def test_uncited_alternative_is_not_adopted_or_retried(gateway_life):
+    _management_mode(gateway_life)
+    invalid = {
+        "action": "propose",
+        "summary": "sensitive-proposal",
+        "evidence_refs": ["a"],
+        "goal": {"title": "primary", "description": "read", "evidence_refs": ["a"]},
+        "alternatives": [{"title": "alternative", "tradeoff": "cost", "evidence_refs": []}],
+    }
+    gateway_life.update(
+        max_budget=0,
+        record_error=404,
+        management_grant=True,
+        response_overrides={
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(invalid)}}]
+        },
+    )
+    state = asyncio.run(runtime.tick_async())
+    cycle = next(row for row in state["events"] if row["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["details"]["decision_validation"] == [
+        {"field": "alternatives.evidence_refs", "type": "too_short"}
+    ]
+    posts = [r for r in gateway_life["calls"] if r.method == "POST"]
+    assert len(posts) == 1
+    assert "1-4 observed evidence_refs" in json.loads(posts[0].content)["messages"][0]["content"]
+    assert cycle["actual_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
+    assert "sensitive-proposal" not in json.dumps(cycle)
+
+
 def test_management_reserves_response_before_selecting_observations(gateway_life, monkeypatch):
     _management_mode(gateway_life)
     gateway_life.update(max_budget=0, record_error=404, management_grant=True)
