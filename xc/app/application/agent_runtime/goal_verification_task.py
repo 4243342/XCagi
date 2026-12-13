@@ -45,6 +45,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.goal_review_models import GoalReview
 from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_progress,
     readable_review_receipts,
     readable_review_source,
     valid_schedule,
@@ -298,6 +299,8 @@ def _current_rows(metadata: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _settled_response_available(job: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    if not readable_review_progress(job):
+        return False
     checkpoint = job.get("batch_checkpoint")
     batch_id = None
     if isinstance(checkpoint, dict):
@@ -462,6 +465,7 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
         or not readable_review_receipts(metadata)
         or job.get("state") != "needs_work"
         or job.get("version") != VERIFIER_VERSION
+        or not isinstance(report, dict)
         or report.get("verifier_version") != VERIFIER_VERSION
         or report.get("status") != "needs_work"
         or report.get("accepted") is not False

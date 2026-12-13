@@ -165,8 +165,9 @@ def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field
     assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 0
 
 
+@pytest.mark.parametrize("damage", ["call", "progress", "reports", "review"])
 def test_bad_call_does_not_block_another_original_review(
-    pending_business_review, review_task, monkeypatch
+    pending_business_review, review_task, monkeypatch, damage
 ):
     state = pending_business_review
     stale = review_task
@@ -177,7 +178,19 @@ def test_bad_call_does_not_block_another_original_review(
         data = json.loads(row.payload_json)
         data["status"] = row.status = "blocked"
         data["metadata"][JOB_KEY]["next_attempt_at"] = 0
-        data["metadata"]["xiaox_runtime"]["calls"] = {"original": None}
+        runtime = data["metadata"]["xiaox_runtime"]
+        job = data["metadata"][JOB_KEY]
+        if damage == "call":
+            runtime["calls"] = {"original": None}
+        elif damage == "review":
+            job["state"] = "needs_work"
+            data["metadata"]["runtime_goal_verification"] = ["unreadable"]
+        else:
+            runtime["verification_budget"] = {"model_calls": 0, "per_call_cost_units": 1}
+            if damage == "progress":
+                job["progress"] = ["unreadable"]
+            else:
+                job["batch_checkpoint"] = {"reports": 1, "batch_count": 1}
         damaged = row.payload_json = json.dumps(data)
 
     _make_due(state)
@@ -196,3 +209,27 @@ def test_bad_call_does_not_block_another_original_review(
     assert len(state.transports) == len(state.model_requests) == len(state.dispatches) == 1
     with state.actor.factory() as db:
         assert db.get(AgentRunRecord, stale.run_id).payload_json == damaged
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("progress", []),
+        ("progress", None),
+        ("state", ["pending"]),
+        ("batch_checkpoint", ["invalid"]),
+        ("batch_checkpoint", {"batch_count": 1, "reports": "x"}),
+        ("batch_checkpoint", {"batch_count": 1, "reports": [None]}),
+        ("batch_checkpoint", {"batch_count": True, "reports": []}),
+        ("batch_checkpoint", {"batch_count": 1, "reports": [{}, {}]}),
+    ],
+)
+def test_invalid_review_progress_cannot_admit_a_new_attempt(review_task, field, value):
+    state = review_task
+    _finish(state, _review(state, status="unavailable", error_code="goal_verification_timeout"))
+    run = state.repository.get(state.run_id)
+    job = run.metadata[JOB_KEY]
+    job["next_attempt_at"] = 0
+    assert checkpoint.resumable_verification(run, [])
+    job[field] = value
+    assert not checkpoint.resumable_verification(run, [], respect_backoff=False)

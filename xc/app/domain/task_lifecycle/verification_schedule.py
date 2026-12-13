@@ -9,8 +9,34 @@ def valid_recovery_time(value: Any) -> bool:
     return type(value) in (int, float) and 0 <= value <= sys.float_info.max
 
 
+def readable_review_progress(job: Any) -> bool:
+    """Check stored containers before counting batches or reading a settled response."""
+    if not isinstance(job, dict) or not isinstance(job.get("progress", {}), dict):
+        return False
+    checkpoint = job.get("batch_checkpoint")
+    if checkpoint is None:
+        return True
+    if not isinstance(checkpoint, dict):
+        return False
+    reports = checkpoint.get("reports")
+    count = checkpoint.get("batch_count")
+    return (
+        type(count) is int
+        and count > 0
+        and isinstance(reports, list)
+        and len(reports) <= count
+        and all(
+            isinstance(row, dict)
+            and row.get("batch_id") == f"batch-{index}"
+            and isinstance(row.get("report"), dict)
+            and row["report"].get("status") in ("verified", "needs_work")
+            for index, row in enumerate(reports)
+        )
+    )
+
+
 def valid_schedule(job: Any) -> bool:
-    if not isinstance(job, dict):
+    if not readable_review_progress(job) or not isinstance(job.get("state"), str):
         return False
     attempts = job.get("attempts")
     due = job.get("next_attempt_at")
