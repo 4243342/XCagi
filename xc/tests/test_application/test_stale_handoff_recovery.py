@@ -122,7 +122,9 @@ def _registered_handoff(repo, handoff_reader, *, attempt, depth=1):
 
 @pytest.mark.parametrize("attempt", [1, 2])
 @pytest.mark.parametrize("depth", [1, 2])
-def test_registered_handoff_keeps_original_child_after_restart(tmp_path, attempt, depth, handoff_reader):
+def test_registered_handoff_keeps_original_child_after_restart(
+    tmp_path, attempt, depth, handoff_reader
+):
     from app.application.agent_orchestrator.run_lifecycle import safe_continuation_error
 
     engine, factory, repo = _make_repo(tmp_path, "registered-handoff.db")
@@ -367,7 +369,16 @@ def test_handoff_recovery_fences_a_parent_cancelled_after_its_read(
     [
         ("runtime_goal_verification_task", value)
         for value in (
-            "bad", [1], 1, True, {"state": []}, {"state": {}}, False, 0, [], {"generation": 1}
+            "bad",
+            [1],
+            1,
+            True,
+            {"state": []},
+            {"state": {}},
+            False,
+            0,
+            [],
+            {"generation": 1},
         )
     ]
     + [
@@ -380,6 +391,39 @@ def test_handoff_recovery_fences_a_parent_cancelled_after_its_read(
         for expiry in ("bad", [], -1, False, 10**400, float("inf"), float("nan"))
     ]
     + [
+        (
+            "xiaox_runtime",
+            {
+                "generation": 1,
+                "coordinator_active": True,
+                "expires_at": 1,
+                "active_seconds": 0,
+                "active_reserved_seconds": 0,
+                "active_budget": {
+                    "version": 1,
+                    "initial_seconds": 0,
+                    "limit": 60,
+                    "verification_seconds": 5,
+                    "measured": [],
+                    "unconfirmed": {},
+                    **clock,
+                },
+            },
+        )
+        for clock in (
+            {"measured": [[0, 10**400]]},
+            {"measured": [[2, 1]]},
+            {"measured": [[1, 2]]},  # valid interval but disagrees with stored totals
+            {"unconfirmed": {"worker": {"start": 1}}},
+            {"unconfirmed": {"worker": None}},
+            {"legacy_reserved_seconds": "bad"},
+        )
+    ]
+    + [
+        ("xiaox_runtime", {"active_started_at": 10**400}),
+        ("xiaox_runtime", {"deadline_at": ["bad"]}),
+        ("xiaox_runtime", {"active_seconds": "bad"}),
+        ("xiaox_runtime", {"active_reserved_seconds": False}),
         ("runtime_goal_verification_task", {"state": "running", "observed_at": 10**400}),
         ("runtime_goal_verification_task", {"state": "pending", "started_at": ["bad"]}),
         ("xiaox_runtime", {"active_budget": {"version": 1}}),

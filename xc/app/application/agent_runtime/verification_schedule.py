@@ -5,7 +5,25 @@ from typing import Any
 from sqlalchemy import JSON, Float, and_, case, cast, false, func, or_
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.application.agent_runtime.verification_budget import JOB_KEY
+from app.application.agent_runtime.verification_budget import JOB_KEY, validate_runtime_time_totals
+from app.domain.task_lifecycle.verification_schedule import malformed_goal_checkpoint
+
+
+def readable_clock(runtime: dict[str, Any]) -> bool:
+    try:
+        validate_runtime_time_totals(runtime)
+    except (TypeError, KeyError, ValueError, OverflowError):
+        # Invalid intervals must not reach receipt refresh or the queue transaction.
+        return False
+    return True
+
+
+def invalid_startup_checkpoint(metadata: Any, *keys: str) -> bool:
+    if malformed_goal_checkpoint(metadata, *keys):
+        return True
+    return any(metadata.get(key) for key in keys) and not readable_clock(
+        metadata.get("xiaox_runtime", {})
+    )
 
 
 def due_checkpoint(column: Any, dialect: str, now: float) -> ColumnElement[bool]:

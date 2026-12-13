@@ -19,10 +19,9 @@ from app.application.agent_runtime.goal_admission import validate_saved_review_s
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     VERIFIER_VERSION,
-    validate_runtime_time_totals,
     verification_reserve,
 )
-from app.application.agent_runtime.verification_schedule import due_checkpoint
+from app.application.agent_runtime.verification_schedule import due_checkpoint, readable_clock
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
@@ -783,14 +782,7 @@ def interrupted_verification(
 
 
 def _readable_checkpoint(run: Any) -> bool:
-    if not readable_review_source(run):
-        return False
-    try:
-        validate_runtime_time_totals(run.metadata["xiaox_runtime"])
-    except (TypeError, KeyError, ValueError, OverflowError):
-        # Invalid intervals must not reach receipt refresh or the queue transaction.
-        return False
-    return True
+    return readable_review_source(run) and readable_clock(run.metadata["xiaox_runtime"])
 
 
 def enqueue_pending_goal_verifications(

@@ -73,6 +73,9 @@ def readable_review_budget(metadata: dict[str, Any]) -> bool:
         reserve.get("seconds", 0)
     ):
         return False
+    for key in ("active_started_at", "deadline_at", "active_seconds", "active_reserved_seconds"):
+        if metadata.get(key) is not None and not valid_recovery_time(metadata[key]):
+            return False
     active = metadata.get("active_budget")
     if active is not None and (
         not isinstance(active, dict)

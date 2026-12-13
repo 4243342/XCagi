@@ -36,7 +36,7 @@ from app.application.agent_orchestrator.stale_handoff_authority import (
     _startup_handoff_witness,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-from app.domain.task_lifecycle.verification_schedule import malformed_goal_checkpoint
+from app.application.agent_runtime.verification_schedule import invalid_startup_checkpoint
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
@@ -615,7 +615,7 @@ def reconcile_stale_running_runs(
             metadata = _load_payload(record.payload_json).get("metadata")
             if metadata is None:
                 metadata = {}
-            if malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+            if invalid_startup_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
                 continue
             if active_checkpoint(metadata) is not None:
                 direct_ids.append(record.run_id)
@@ -656,7 +656,7 @@ def reconcile_stale_running_runs(
             metadata = payload.get("metadata")
             if metadata is None:
                 metadata = {}
-            if malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+            if invalid_startup_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
                 logger.warning(
                     "startup skipped malformed goal checkpoint (run_id=%s)", record.run_id
                 )
