@@ -22,6 +22,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Generator, cast
 
+from filelock import FileLock
+
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,23 @@ _LOCAL_CHANGE = """(
         AND o.entity_id=c.entity_id AND o.operation=c.operation AND o.payload_json=c.payload_json)
     OR (c.origin_node=? AND c.origin_node NOT IN ('local','mobile','remote'))
 )"""
+
+# Check both keys: an unresolved failure may already have taken effect, and a
+# damaged outbox row must not let later writes overtake its original entity.
+_OUTBOX_HEAD = """
+    o.status='pending'
+    AND NOT EXISTS (
+        SELECT 1 FROM sync_outbox earlier
+        WHERE earlier.status IN ('pending','failed') AND earlier.id < o.id
+          AND earlier.entity_type=o.entity_type AND earlier.entity_id=o.entity_id
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM sync_changes src
+        CROSS JOIN sync_outbox prior ON prior.change_id=src.id
+        WHERE src.entity_type=o.entity_type AND src.entity_id=o.entity_id
+          AND prior.status IN ('pending','failed') AND prior.id < o.id
+    )
+"""
 
 
 def _resolve_db_path() -> Path:
@@ -217,11 +236,24 @@ class InvalidDeliveryId(ValueError):
     pass
 
 
+class InvalidDeliveryPayload(ValueError):
+    pass
+
+
 class DeliveryConflict(ValueError):
     """A peer reused a delivery ID for different content."""
 
     def __init__(self, delivery_id: str, inbox_id: int) -> None:
         super().__init__(f"投递编号 {delivery_id} 与已有收件记录 {inbox_id} 内容冲突")
+
+
+def valid_delivery_id(delivery_id: Any) -> bool:
+    if not isinstance(delivery_id, str) or len(delivery_id) != 36:
+        return False
+    try:
+        return str(uuid.UUID(delivery_id)) == delivery_id
+    except ValueError:
+        return False
 
 
 def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -230,16 +262,16 @@ def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
     if "delivery_id" not in item:
         return None
     delivery_id = item["delivery_id"]
-    if not isinstance(delivery_id, str) or len(delivery_id) != 36:
-        raise InvalidDeliveryId("invalid sync delivery_id")
-    try:
-        canonical = str(uuid.UUID(delivery_id))
-    except ValueError:
-        raise InvalidDeliveryId("invalid sync delivery_id") from None
-    if canonical != delivery_id:
+    if not valid_delivery_id(delivery_id):
         raise InvalidDeliveryId("invalid sync delivery_id")
     origin = str(item.get("origin_node") or "remote").strip() or "remote"
-    serialized = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    try:
+        if not isinstance(item.get("payload", {}), dict):
+            raise ValueError("sync object required")
+        serialized = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        decode_sync_object(serialized)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise InvalidDeliveryPayload("invalid sync change payload") from exc
     return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
@@ -649,7 +681,8 @@ class SyncDb:
             args = ()
         else:
             source = (
-                "SELECT c.id,c.entity_type,c.entity_id,c.operation,c.payload_json,c.version,c.created_at,c.origin_node FROM sync_changes c WHERE c.id>? AND "
+                "SELECT c.id,c.entity_type,c.entity_id,c.operation,c.payload_json,c.version,"
+                "c.created_at,c.origin_node,c.actor FROM sync_changes c WHERE c.id>? AND "
                 + _LOCAL_CHANGE
             )
             suffix = " ORDER BY c.id LIMIT ?"
@@ -668,10 +701,14 @@ class SyncDb:
             for row in conn.execute(sql, (*args, json.dumps(conversations), limit)):
                 yield dict(row)
 
+    @staticmethod
+    def outbox_push_lock() -> FileLock:
+        return FileLock(str(_resolve_db_path().resolve()) + ".push.lock", timeout=0, mode=0o600)
+
     def get_pending_outbox(self, limit: int = 100) -> list[dict[str, Any]]:
         with _get_conn() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT o.id, o.change_id, o.entity_type, o.entity_id, o.operation,
                        o.payload_json, o.remote_host, c.origin_node AS delivery_origin,
                        c.payload_json AS original_payload
@@ -679,20 +716,7 @@ class SyncDb:
                   AND c.entity_type=o.entity_type COLLATE BINARY
                   AND c.entity_id=o.entity_id COLLATE BINARY
                   AND c.operation=o.operation COLLATE BINARY
-                WHERE o.status='pending'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM sync_outbox earlier
-                      WHERE earlier.status='pending' AND earlier.id < o.id
-                        AND earlier.entity_type=o.entity_type AND earlier.entity_id=o.entity_id
-                  )
-                  -- A changed outbox key must not unblock later writes to the original entity.
-                  -- Start with the indexed entity, not a scan of every earlier pending row.
-                  AND NOT EXISTS (
-                      SELECT 1 FROM sync_changes src
-                      CROSS JOIN sync_outbox prior ON prior.change_id=src.id
-                      WHERE src.entity_type=o.entity_type AND src.entity_id=o.entity_id
-                        AND prior.status='pending' AND prior.id < o.id
-                  )
+                WHERE {_OUTBOX_HEAD}
                 ORDER BY o.retry_count, o.id LIMIT ?
                 """,
                 (limit,),
@@ -741,17 +765,80 @@ class SyncDb:
             ).fetchone()
         return row is not None
 
-    def mark_outbox_sent(self, outbox_id: int) -> None:
+    def delivery_still_pending(self, expected: dict[str, Any]) -> bool:
+        """Recheck the batch snapshot and close the reader before sending any bytes."""
+        with _get_conn() as conn:
+            return self._matches_pending_delivery(conn, expected["id"], expected, for_update=False)
+
+    @staticmethod
+    def _matches_pending_delivery(
+        conn: sqlite3.Connection,
+        outbox_id: int,
+        expected: dict[str, Any],
+        *,
+        for_update: bool = True,
+    ) -> bool:
+        """Bind sends and late replies to the same original outbox and change records."""
+        if expected["id"] != outbox_id:
+            return False
+        if for_update:
+            conn.execute("BEGIN IMMEDIATE")
+        # Ordering controls whether we may send. Once sent, preserve the reply
+        # for this exact delivery even if an earlier row is reopened meanwhile.
+        eligible = "o.status='pending'" if for_update else _OUTBOX_HEAD
+        row = conn.execute(
+            f"""
+            SELECT o.payload_json, c.payload_json AS original_payload, m.value AS namespace
+            FROM sync_outbox o JOIN sync_changes c ON c.id=o.change_id
+            JOIN sync_meta m ON m.key COLLATE BINARY='outbox_delivery_namespace_v1'
+            WHERE o.id=:id AND {eligible} AND o.change_id=:change_id
+              AND o.remote_host COLLATE BINARY=:remote_host
+              AND c.origin_node COLLATE BINARY=:delivery_origin
+              AND o.entity_type COLLATE BINARY=:entity_type AND c.entity_type COLLATE BINARY=:entity_type
+              AND o.entity_id COLLATE BINARY=:entity_id AND c.entity_id COLLATE BINARY=:entity_id
+              AND o.operation COLLATE BINARY=:operation AND c.operation COLLATE BINARY=:operation
+            """,
+            expected,
+        ).fetchone()
+        if row is None or not isinstance(row["namespace"], str):
+            return False
+        try:
+            namespace = uuid.UUID(row["namespace"])
+        except ValueError:
+            return False
+        return (
+            str(uuid.uuid5(namespace, str(outbox_id))) == expected["delivery_id"]
+            and _stored_payload_matches(row["payload_json"], expected["payload"])
+            and _stored_payload_matches(row["original_payload"], expected["payload"])
+        )
+
+    def mark_outbox_sent(self, outbox_id: int, *, expected: dict[str, Any] | None = None) -> bool:
         now = datetime.now().isoformat(timespec="seconds")
         with _lock, _get_conn() as conn:
-            conn.execute(
-                "UPDATE sync_outbox SET status='sent', sent_at=? WHERE id=?",
+            if expected is not None and not self._matches_pending_delivery(
+                conn, outbox_id, expected
+            ):
+                return False
+            changed = conn.execute(
+                "UPDATE sync_outbox SET status='sent', sent_at=? WHERE id=? AND status='pending'",
                 (now, outbox_id),
             )
             conn.commit()
+            return changed.rowcount == 1
 
-    def mark_outbox_failed(self, outbox_id: int, error: str, retry: bool = True) -> None:
+    def mark_outbox_failed(
+        self,
+        outbox_id: int,
+        error: str,
+        retry: bool = True,
+        *,
+        expected: dict[str, Any] | None = None,
+    ) -> None:
         with _lock, _get_conn() as conn:
+            if expected is not None and not self._matches_pending_delivery(
+                conn, outbox_id, expected
+            ):
+                return
             conn.execute(
                 """
                 UPDATE sync_outbox

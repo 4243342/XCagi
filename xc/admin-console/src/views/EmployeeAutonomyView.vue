@@ -49,6 +49,35 @@
         </article>
       </div>
 
+
+      <article class="card consistency-card local-proof" aria-label="本机派工回执">
+        <header>
+          <div>
+            <h3>本机派工回执</h3>
+            <small>当前管理会话 · 过去 24 小时。只读核对本机账本，不计入市场能力证明、生产履职或 L4 认证。</small>
+          </div>
+          <button type="button" class="btn btn-secondary" :disabled="checkingLocal" @click="checkLocal">
+            {{ checkingLocal ? '核验中…' : '核验本机派工' }}
+          </button>
+        </header>
+        <div role="status" aria-live="polite">
+          <template v-if="localProof">
+            <strong v-if="localProof.partial">部分派工记录待核实，以下仅列出本次核验结果。</strong>
+            <strong v-else>已核验 {{ localProof.verified.length }} / {{ ALL_PLANNED_YUANGON_PKG_IDS.size }} 岗</strong>
+            <div v-if="localProof.verified.length" class="employee-tags verified">
+              已核验
+              <span v-for="id in localProof.verified" :key="id" :title="id">{{ employeeLabel(id) }}</span>
+            </div>
+            <div v-if="localProof.unverified.length" class="employee-tags policy">
+              待核实
+              <span v-for="id in localProof.unverified" :key="id" :title="id">{{ employeeLabel(id) }}</span>
+            </div>
+          </template>
+          <span v-else-if="checkingLocal">正在读取本机派工回执…</span>
+          <span v-else-if="localReadFailed">未取得完整有效的本机回执，岗位状态待核实。可重新核验。</span>
+        </div>
+      </article>
+
       <div class="consistency-grid">
         <article class="card consistency-card">
           <h3>需处理运行项</h3>
@@ -181,12 +210,14 @@
 export default { name: 'EmployeeAutonomyView' }
 </script>
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { xcmaxEmployeeAutonomyApi } from '../api/xcmaxEmployeeAutonomy'
 import { appAlert, appPrompt } from '@/utils/appDialog'
 import { readWithDeadline } from '@/utils/readDeadline'
-import { YUANGON_PKG_ROLE_LABELS } from '@/domain/yuangonDutyRoster'
+import { getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadScopeKey } from '@/utils/productReadAccountScope'
+import { ALL_PLANNED_YUANGON_PKG_IDS, YUANGON_PKG_ROLE_LABELS } from '@/domain/yuangonDutyRoster'
 const employeeLabel = (id: unknown) => id === 'evolution-engine' ? '自进化服务' : YUANGON_PKG_ROLE_LABELS[String(id)] || String(id || '未记录提出方')
 const suggestionStates: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝', dispatched: '已派发', done: '已完成' }
 const route = useRoute()
@@ -374,12 +405,59 @@ function asRecord(payload: unknown): Row {
 }
 const sectionState = reactive<Record<string, string>>({})
 const reads = reactive(new Map<string, AbortController>())
+
+const localProof = ref<{ verified: string[]; unverified: string[]; partial: boolean } | null>(null)
+const localReadFailed = ref(false)
+const checkingLocal = computed(() => reads.has('本机派工'))
+
+function resetLocal() {
+  reads.get('本机派工')?.abort()
+  reads.delete('本机派工')
+  localProof.value = null
+  localReadFailed.value = false
+}
+
+function validRoster(ids: unknown): ids is string[] {
+  return Array.isArray(ids) && ids.every(id => typeof id === 'string' && ALL_PLANNED_YUANGON_PKG_IDS.has(id))
+    && new Set(ids).size === ids.length
+}
+
+async function checkLocal() {
+  if (disposed || tab.value !== 'consistency' || checkingLocal.value) return
+  resetLocal()
+  const controller = new AbortController()
+  reads.set('本机派工', controller)
+  try {
+    const data = await readWithDeadline(xcmaxEmployeeAutonomyApi.localExecutionCoverage, 12_000, '读取超时', controller)
+    if (reads.get('本机派工') !== controller) return
+    const { planned_employee_ids: planned, verified_employee_ids: verified, unverified_employee_ids: unverified, partial } = data
+    if (data.success !== true || data.source !== 'management_sql' || data.window_hours !== 24
+      || typeof partial !== 'boolean' || !validRoster(planned) || !planned.length
+      || planned.length !== ALL_PLANNED_YUANGON_PKG_IDS.size
+      || !validRoster(verified) || !validRoster(unverified)
+      || verified.length + unverified.length !== planned.length
+      || new Set([...verified, ...unverified]).size !== planned.length) {
+      localReadFailed.value = true
+      return
+    }
+    localProof.value = { verified, unverified, partial }
+  } catch {
+    if (reads.get('本机派工') === controller) localReadFailed.value = true
+  } finally {
+    if (reads.get('本机派工') === controller) reads.delete('本机派工')
+  }
+}
+
+watch([getAuthSessionEpoch, () => productReadScopeKey(''), () => route.fullPath, tab], resetLocal, { flush: 'sync' })
+onDeactivated(resetLocal)
+
 function metricPlaceholder(label: string) {
   return reads.has(label) ? '读取中…' : '待核实'
 }
 let generation = 0
 let disposed = false
 function retireReads() {
+  resetLocal()
   generation++
   for (const controller of reads.values()) controller.abort()
   reads.clear()
