@@ -500,3 +500,111 @@ def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_ru
             prior = child.run_id
         else:
             assert "十条相符" in read["assessment"]
+
+
+def _deferred_slot():
+    from app.utils.path_io.json_records import canonical_digest
+
+    contract = {
+        "mission": "检查收录情况",
+        "risk_level": "low",
+        "mode": "observe_and_propose",
+        "trigger": {"cron": "12 2 * * *"},
+        "acceptance": ["提交报告"],
+        "employee_id": "site-content-editor",
+        "management_skill_id": "seo-sitemap-curator",
+        "timezone": "Asia/Shanghai",
+    }
+    brief = (
+        "岗位任务：检查收录情况\n执行模式：observe_and_propose；风险级别：low。\n"
+        "验收回执：提交报告。\n必须使用真实输入与工具结果；缺少数据时明确标记，不得用回显或虚构数据冒充完成。"
+    )
+    source = {
+        "kind": "cron",
+        "job_run_id": 77,
+        "job_id": "employee_cron:site-content-editor:seo-sitemap-curator",
+        "scheduled_for": "2024-01-01T02:12:00+08:00",
+        "cron": "12 2 * * *",
+        "timezone": "Asia/Shanghai",
+        "contract_sha256": canonical_digest(contract),
+        "task_brief_sha256": canonical_digest(brief),
+    }
+    item = {
+        "employee_id": contract["employee_id"],
+        "management_skill_id": contract["management_skill_id"],
+        "work_contract": contract,
+        "source_record": source,
+        "code": "management_dispatch_required",
+        "ok": False,
+        "status": "awaiting_host",
+        "requires_approval": False,
+        "task_id": "cron-site-content-editor-seo-sitemap-curator-1704046320",
+    }
+    return {"tasks": [item], "source_record": source}
+
+
+def test_original_slot_rejects_incomplete_or_changed_receipts():
+    from app.application.admin_control.cron_handoff import original_cron_order
+
+    assert original_cron_order(_deferred_slot(), 77)
+    assert not original_cron_order(_deferred_slot(), 78)
+    for changed in (
+        {"requires_approval": True},
+        {"status": "completed"},
+        {"task_id": "other"},
+        {"management_skill_id": "other"},
+        {"work_contract": None},
+    ):
+        detail = _deferred_slot()
+        detail["tasks"][0].update(changed)
+        assert not original_cron_order(detail, 77)
+    for field in ("contract_sha256", "task_brief_sha256", "scheduled_for", "timezone", "job_id"):
+        detail = _deferred_slot()
+        detail["source_record"][field] = "changed"
+        assert not original_cron_order(detail, 77)
+
+
+def test_original_slot_goes_to_one_xiaox_task_with_live_source(runtime_entry, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import node_role
+    from app.application.admin_control.cron_handoff import claim_occurrence
+    from app.fastapi_routes import xcmax_admin
+
+    state = runtime_entry
+    _platform_account(state)
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+    state.client.app.include_router(xcmax_admin.router)
+    upstream = AsyncMock(return_value=_deferred_slot())
+    monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
+    path = "/api/xcmax/market-proxy/admin/duty-graph/handoffs/cron/77"
+    preview = state.client.get(path)
+    assert preview.status_code == 200, preview.text
+    order = preview.json()["original_order"]
+    assert "observe_and_propose" in order["params"]["task"]
+    url = "/api/agent/tasks"
+    assert state.client.post(url, json={**order, "task_id": "new"}).status_code == 409
+    assert state.client.post(url, json={**order, "allow_write": True}).status_code == 409
+    upstream.return_value["tasks"][0]["work_contract"]["mission"] = "changed"
+    assert state.client.post(url, json=order).status_code == 409
+    assert state.repository.list_recent() == []
+    upstream.return_value = _deferred_slot()
+    response = state.client.post(url, json=order)
+    assert response.status_code == 202, response.text
+    original_id = response.json()["data"]["run_id"]
+    assert state.queue.get(original_id).state == "queued"
+    assert not claim_occurrence(order, "another-operator")
+    retry = state.client.post(url, json=order)
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["data"]["run_id"] == original_id
+    assert retry.json()["deduplicated"] is True
+    assert len(state.repository.list_recent()) == 1
+    assert state.client.get(url + "/" + order["task_id"]).status_code == 200
+    assert upstream.await_count == 6
+    with state.actor.factory.begin() as db:
+        db.get(UserSession, state.actor.session_row_id).market_is_admin = False
+    revoked = state.client.post(url, json=order)
+    assert revoked.status_code == 503 and revoked.json()["detail"] == "desktop_host_required"
+    assert upstream.await_count == 6
