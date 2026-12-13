@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -141,6 +142,7 @@ class GroupStore:
     rewrite: Callable[[Rows], None]
     resolve: ResolveGroup
     compact: Callable[[], None]
+    edit: Callable[[], AbstractContextManager] = nullcontext
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from app.application.group_chat.constants import CONTEXT_TURNS
@@ -44,6 +45,22 @@ class GroupConversation:
         self.make_row = make_row
         self.assistant_name = assistant_name
 
+    def _prepare_room(self, user_id: int, group_id: str) -> tuple[str, dict[str, Any]]:
+        """Keep lock waits off the event loop and release before dispatch or model calls."""
+        with self.groups.edit():
+            group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
+            groups = self.groups.for_user(user_id)
+            group = GroupChatRepository.find(groups, group_id)
+            if group is None:
+                raise ValueError("群不存在")
+            members = _with_required_group_members(
+                [m for m in group.get("members", []) if isinstance(m, dict)], self.assistant_name
+            )
+            if members != group.get("members", []):
+                group["members"] = members
+                self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
+            return group_id, group
+
     async def post_message(
         self,
         *,
@@ -62,17 +79,7 @@ class GroupConversation:
         action_context = context if isinstance(context, dict) else {}
         tool_action = str(action_context.get("tool_action") or "").strip()
         branch_context = _normalize_branch_context(branch_context)
-        group_id = self.groups.resolve(user_id=user_id, group_id=group_id)
-        groups = self.groups.for_user(user_id)
-        group = GroupChatRepository.find(groups, group_id)
-        if group is None:
-            raise ValueError("群不存在")
-        members = _with_required_group_members(
-            [m for m in group.get("members", []) if isinstance(m, dict)], self.assistant_name
-        )
-        if members != group.get("members", []):
-            group["members"] = members
-            self.groups.rewrite(GroupChatRepository.replace(self.groups.all(), group))
+        group_id, group = await asyncio.to_thread(self._prepare_room, user_id, group_id)
         user_msg = self.make_row(
             user_id=user_id,
             group_id=group_id,

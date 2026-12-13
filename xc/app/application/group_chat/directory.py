@@ -52,7 +52,9 @@ class GroupDirectory:
         ]
         if not targets:
             return
-        target_keys = {GroupChatRepository.group_key(group) for group in targets}
+        target_keys = {
+            key for group in targets if (key := GroupChatRepository.group_key(group)) is not None
+        }
         members_by_dept: dict[str, list[dict[str, Any]]] = {}
         try:
             for emp in self.load_employees():

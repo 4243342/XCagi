@@ -49,6 +49,13 @@ class ChatProjection:
         return name
 
     @staticmethod
+    def unread_count(group: dict[str, Any]) -> int:
+        value = group.get("unread_count")
+        if type(value) is str and value.isascii() and value.isdecimal() and len(value) <= 19:
+            value = int(value)
+        return value if type(value) is int and value >= 0 else 0
+
+    @staticmethod
     def public_group(group: dict[str, Any], preview: dict[str, Any] | None) -> dict[str, Any]:
         members = _active_group_members(group.get("members", []))
         return {
@@ -60,7 +67,7 @@ class ChatProjection:
             "is_pinned": bool(group.get("is_pinned")),
             "is_hidden": bool(group.get("is_hidden")),
             "is_followed": bool(group.get("is_followed", True)),
-            "unread_count": int(group.get("unread_count") or 0),
+            "unread_count": ChatProjection.unread_count(group),
             "created_at": str(group.get("created_at") or ""),
             "last_message_preview": str((preview or {}).get("preview") or ""),
             "last_message_at": str((preview or {}).get("created_at") or ""),

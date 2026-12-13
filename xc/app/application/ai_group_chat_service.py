@@ -194,6 +194,7 @@ class AiGroupChatService:
             lambda rows: self._rewrite_groups(rows),
             lambda **kw: self._resolve_group_id(**kw),
             lambda: self._compact_groups_file_if_needed(),
+            edit=lambda: self._storage.catalog_lock,
         )
         messages = MessageStore(
             lambda: self._read_messages(),
