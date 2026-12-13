@@ -12,9 +12,11 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     goal_report_coverage,
 )
 from app.domain.task_lifecycle.results import (
+    execution_result_envelopes,
     execution_result_error,
     execution_result_outcome_unknown,
     execution_result_proven_not_executed,
+    execution_result_states,
     verification_supports_business_completion,
 )
 
@@ -445,6 +447,31 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
             if values else READ_FAILURE_MESSAGE)
 
 
+_READ_FAILURE_STATES = (
+    "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
+)
+
+
+def _read_receipt_conflicts(row: dict[str, Any], receipt: dict[str, Any]) -> bool:
+    # Older failed reads can lack identifiers. Never ignore an explicit mismatch.
+    for key in ("run_id", "task_id"):
+        if receipt.get(key) and receipt[key] != row.get("child_" + key):
+            return True
+    for part in execution_result_envelopes(receipt, include_execution=True):
+        if (
+            part.get("pending_approval")
+            or part.get("committed")
+            or part.get("verified")
+            or part.get("reconciliation_required")
+            or part.get("requires_reconciliation")
+            or part.get("success") is True
+            or part.get("ok") is True
+            or not execution_result_states(part).issubset(_READ_FAILURE_STATES)
+        ):
+            return True
+    return False
+
+
 def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
     """Every business call must be a verified read or a matching failed read."""
     failed = False
@@ -456,14 +483,10 @@ def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
         receipt = row.get("receipt")
         if (
             not isinstance(receipt, dict)
-            or row.get("state") not in (
-                "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
-            )
+            or row.get("state") not in _READ_FAILURE_STATES
             or receipt.get("status") != row["state"]
             or receipt.get("success") is not False
-            or receipt.get("pending_approval")
-            or receipt.get("committed")
-            or receipt.get("verified")
+            or _read_receipt_conflicts(row, receipt)
         ):
             return False
         failed = True
