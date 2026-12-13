@@ -202,14 +202,14 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
     // Include network waits in the existing polling window, allowing one last read.
     const deadline = Date.now() + CODEX_POLL_INTERVAL_MS * CODEX_POLL_MAX_ROUNDS + 30_000
     isCodexPollingActive.value = true
+    function pause(body: string) {
+      stopCodexPolling()
+      startCodexTypewriter({ body, requestId, active: false })
+      progressUnconfirmed.value = true
+    }
     function schedule() {
       if (rounds >= CODEX_POLL_MAX_ROUNDS || Date.now() >= deadline) {
-        stopCodexPolling()
-        startCodexTypewriter({
-          body: '进度读取已暂停，任务结果待核对。请重新打开对话查看原任务，勿重复派工。',
-          requestId, active: false,
-        })
-        progressUnconfirmed.value = true
+        pause('进度读取已暂停，任务结果待核对。请重新打开对话查看原任务，勿重复派工。')
         return
       }
       codexPollTimer = setTimeout(poll, Math.min(CODEX_POLL_INTERVAL_MS, deadline - Date.now()))
@@ -241,8 +241,14 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
         follow()
         if (pending) schedule()
         else stopCodexPolling()
-      } catch {
-        if (pollRead === controller) schedule()
+      } catch (error) {
+        if (pollRead !== controller) return
+        const status = (error as { status?: number } | null)?.status
+        if (status === 401 || status === 403) {
+          pause('进度读取已暂停，请核对登录状态和访问权限后重新打开对话，勿重复派工。')
+          return
+        }
+        schedule()
       }
     }
     schedule()

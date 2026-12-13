@@ -721,8 +721,18 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       await nextTick()
       if (version === conversationVersion) scrollCodexToBottom()
     } catch (error) {
-      if (version !== conversationVersion) return
       const status = (error as { status?: number } | null)?.status
+      if (version !== conversationVersion) {
+        // Only a definite refusal retires a pending ID after navigation.
+        if (submitting.get(tool) !== wait || unresolved.get(tool) !== localRequestId
+          || typeof status !== 'number' || status < 400 || status >= 500 || status === 408) return
+        unresolved.delete(tool)
+        if (activeSuperTool(activeSystemEntry.value) !== tool || codexStreamRequestId.value !== localRequestId) return
+        stopStreamPolling()
+        stopCodexTypewriter(true)
+        showAppToast('派工请求被拒绝，请核对权限和任务内容。', 'error')
+        return
+      }
       if (wait.signal.aborted || error instanceof TypeError || error instanceof SyntaxError
         || status === 408 || (typeof status === 'number' && status >= 500 && status < 600)) {
         return reconcileDispatch(localRequestId)

@@ -694,3 +694,49 @@ it.each([undefined, ' ', 42, 'running'])('does not settle on a single device wit
   expect(s.codexStreamMessageId.value).toBe('two')
   expect(m.codexSend).toHaveBeenCalledOnce()
 })
+
+it.each([401, 403])('pauses on HTTP %i reading progress and resumes by ID on reopen', async status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  s.codexDraft.value = 'check once'
+  m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+  await s.onCodexSend()
+  const id = m.codexSend.mock.calls[0][1].request_id
+  m.codexFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { status }))
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS * 4)
+  expect(m.codexFetch).toHaveBeenCalledTimes(2)
+  expect(s.codexStreamBody.value).toContain('读取已暂停')
+  expect(s.codexLastStatus.value).toBe('待核对')
+  m.codexFetch.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    { id: 'done', role: 'assistant', kind: 'task_result', body: 'confirmed', dispatch_request_id: id },
+  ])
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  expect(s.codexStreamRequestId.value).toBe(id)
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexLastStatus.value).toBe('已回复')
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
+
+it.each([true, false])('retires a refused send after leaving the tool, already reopened %s', async reopened => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  s.codexDraft.value = 'check once'
+  let refuse!: () => void
+  m.codexSend.mockReturnValueOnce(new Promise((_, reject) => {
+    refuse = () => reject(Object.assign(new Error('denied'), { status: 403 }))
+  }))
+  const sending = s.onCodexSend()
+  await s.activatePinnedEntry(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)
+  if (reopened) await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  refuse()
+  await sending
+  if (!reopened) {
+    expect(m.toast).not.toHaveBeenCalledWith('denied', 'error')
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  }
+  m.codexFetch.mockClear()
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS * 2)
+  expect(m.codexFetch).not.toHaveBeenCalled()
+  expect(s.codexStreamRequestId.value).toBe('')
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
