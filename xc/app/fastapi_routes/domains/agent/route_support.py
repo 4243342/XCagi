@@ -21,6 +21,7 @@ from app.application.agent_orchestrator.run_repository import get_agent_run_repo
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.task_execution_models import (
     AgentTaskExecution,
+    ExecutionControlConflict,
     same_execution_run,
 )
 from app.application.agent_orchestrator.task_execution_repository import (
@@ -702,9 +703,22 @@ def control_xiaox_run(
                 and float(binding.metadata.get("expires_at", 0)) > time.time()
             ):
                 raise XiaoxBindingError("binding_conflict", "原任务仍有活动执行者")
-            command = store.repository.request_task_control(
-                run.run_id, "resume", requested_by=principal.user_id
-            )
+            try:
+                command = store.repository.request_task_control(
+                    run.run_id, "resume", requested_by=principal.user_id
+                )
+            except ExecutionControlConflict:
+                from app.application.agent_runtime.public_result import _failure
+
+                message = "原任务已在排队，请查看当前进度，勿重复提交。"
+                response = run_response(run, principal=principal)
+                response.update(
+                    success=False,
+                    message=message,
+                    error_code="binding_conflict",
+                    runtime_result=_failure("binding_conflict", message, run_id=run.run_id),
+                )
+                return JSONResponse(response, status_code=409)
             generation = binding.metadata.get("generation")
             if not isinstance(generation, int) or isinstance(generation, bool):
                 raise XiaoxBindingError("binding_missing", "原运行授权版本无效")

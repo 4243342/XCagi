@@ -101,21 +101,23 @@ class TestInjectExcelVectorContextDeep:
         service = _make_service()
         mock_svc = Mock()
         mock_svc.query.return_value = {"success": True, "hits": []}
+        context = {"excel_index_id": "idx1", "excel_top_k": 10, "tenant_id": "tenant-test"}
         with patch("app.application.get_excel_vector_search_app_service", return_value=mock_svc):
-            result = service._inject_excel_vector_context(
-                "hello", {"excel_index_id": "idx1", "excel_top_k": 10}
-            )
-        mock_svc.query.assert_called_once_with(index_id="idx1", query_text="hello", top_k=10)
+            service._inject_excel_vector_context("hello", context)
+        mock_svc.query.assert_called_once_with(
+            index_id="idx1", query_text="hello", top_k=10, runtime_context=context
+        )
 
     def test_invalid_top_k_defaults_to_5(self):
         service = _make_service()
         mock_svc = Mock()
         mock_svc.query.return_value = {"success": True, "hits": []}
+        context = {"excel_index_id": "idx1", "excel_top_k": "abc", "tenant_id": "tenant-test"}
         with patch("app.application.get_excel_vector_search_app_service", return_value=mock_svc):
-            result = service._inject_excel_vector_context(
-                "hello", {"excel_index_id": "idx1", "excel_top_k": "abc"}
-            )
-        mock_svc.query.assert_called_once_with(index_id="idx1", query_text="hello", top_k=5)
+            service._inject_excel_vector_context("hello", context)
+        mock_svc.query.assert_called_once_with(
+            index_id="idx1", query_text="hello", top_k=5, runtime_context=context
+        )
 
     def test_vector_index_id_alias(self):
         service = _make_service()

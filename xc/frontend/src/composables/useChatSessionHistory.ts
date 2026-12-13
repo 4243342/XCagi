@@ -18,6 +18,13 @@ import { captureAuthSession } from '@/utils/authSessionCache'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
 import type { ChatConversationStatus } from './useChatSessionActivity'
 
+function requireHistoryChange(receipt: unknown, action: string) {
+  const result = asRecord(receipt)
+  if (result.success === true) return
+  if (result.success === false) throw new Error(asString(result.message, `${action}失败`))
+  throw new Error(`${action}结果未确认，请先刷新会话并核对原记录。`)
+}
+
 export interface UseChatSessionHistoryDeps {
   sessionId: Ref<string>
   taskList: Ref<TaskItem[]>
@@ -308,7 +315,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     try {
       const data = await chatApi.clearConversations({ user_id: 'default' })
       if (!request.isCurrent()) return
-      if (!data?.success) throw new Error(asString((data as { message?: unknown }).message, '清空历史失败'))
+      requireHistoryChange(data, '清空历史')
       remoteCleared = true
       clearLocalHistoryCache()
       serverHistory = []
@@ -323,7 +330,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
         : e instanceof Error ? e.message : '清空历史失败，本机记录已保留，请稍后重试'
       console.error('清空历史失败:', e)
     } finally {
-      clearingHistory = false
+      if (request.epoch === requestEpoch) clearingHistory = false
       finishRequest(request.epoch)
     }
   }
@@ -337,7 +344,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     try {
       const data = await chatApi.renameConversation(sid, next)
       if (!request.isCurrent()) return false
-      if (!data?.success) throw new Error(asString((data as { message?: unknown }).message, '重命名失败'))
+      requireHistoryChange(data, '重命名')
       historySessions.value = historySessions.value.map((s) =>
         s.session_id === sid ? { ...s, title: next } : s,
       )
@@ -358,7 +365,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     try {
       const data = await chatApi.deleteConversation(sid)
       if (!request.isCurrent()) return false
-      if (!data?.success) throw new Error(asString((data as { message?: unknown }).message, '删除会话失败'))
+      requireHistoryChange(data, '删除会话')
       removeLocalSessionCache(sid)
       const beforeCount = serverHistory.length
       serverHistory = serverHistory.filter((row) => asString(asRecord(row).session_id) !== sid)
@@ -423,6 +430,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
         selectionEpoch += 1
         requestEpoch += 1
         cancelHistoryReads()
+        clearingHistory = false
         deps.onIdentityChange?.()
         historyLoading.value = false
         historyLoadingMore.value = false

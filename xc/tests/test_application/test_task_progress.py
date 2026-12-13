@@ -605,3 +605,37 @@ def test_original_startup_failure_matches_chat_after_sql_readback(setup_gateway,
     assert "本轮未开始执行" in progress["detail"]
     assert "private diagnostic" not in str(progress)
     assert setup_gateway.calls == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"run_id": "other"},
+        {"failure_stage": "runtime_admission"},
+        {"execution_state": "unknown"},
+        {"execution_started": True},
+        {"pending_approval": True},
+        {"needs_user_input": True},
+        {"business_receipts": [{"id": "original"}]},
+        {"reconciliation_required": True},
+        {"ok": True},
+    ],
+)
+def test_setup_hint_requires_matching_blocked_run_without_other_outcomes(changes):
+    run = AgentRun(user_id="owner", message="你好", status="blocked")
+    run.final_output["xiaox_result"] = {
+        "run_id": run.run_id,
+        "ok": False,
+        "error_code": "runtime_policy_blocked",
+        "execution_state": "blocked",
+        "failure_stage": "runtime_setup",
+        "error": "private diagnostic",
+        **changes,
+    }
+    snapshot = task_progress_snapshot(run)
+    assert not snapshot["detail"]
+    assert "private diagnostic" not in str(snapshot)
+    if "run_id" in changes:
+        assert snapshot["stage"] == "任务已阻塞，请核对原因"
+    if "reconciliation_required" in changes:
+        assert snapshot["stage"] == "结果待核对"
