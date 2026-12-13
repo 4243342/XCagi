@@ -13,6 +13,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.application.ai_chat.queued_chat_delivery import (
+    chat_result_consistent,
     prepare_chat_delivery,
     reconcile_queued_chat_reply,
     record_persisted_chat_delivery,
@@ -358,7 +359,6 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
                 ui = {**ui, "intermediateArtifacts": files}
             elif (
                 original_queued_turn
-                and run.status in ("paused", "cancelled")
                 and run.run_id == run_id
                 and run.metadata.get("runtime_current_request_key") == key
                 and pending.get("state") == request["state"]
@@ -369,8 +369,18 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
                     requires_retry_reconciliation,
                 )
 
-                status = "unknown" if requires_retry_reconciliation(run) else run.status
-                row["content"] = QUEUE_CONTROL_MESSAGES[status]
+                if run.status in ("paused", "cancelled"):
+                    status = "unknown" if requires_retry_reconciliation(run) else run.status
+                    row["content"] = QUEUE_CONTROL_MESSAGES[status]
+                elif (
+                    run.status == "completed"
+                    and request["state"] == "returned"
+                    and not chat_result_consistent(run, key, request["result"])
+                ):
+                    status = "unknown"
+                    row["content"] = "原任务的回复与执行回执无法核对，请勿重复提交。"
+                else:
+                    continue
             else:
                 continue
             if status == "unknown":
@@ -400,6 +410,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             and request.get("turn_id") == turn_id
             and isinstance(result, dict)
             and result.get("run_id") == run_id
+            and chat_result_consistent(run, key, result)
         ):
             projected: dict[str, Any] = {}
             if not ui.get("outputArtifacts") and (files := runtime_chat_files(result)):

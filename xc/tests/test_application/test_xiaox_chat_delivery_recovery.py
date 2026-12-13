@@ -13,10 +13,36 @@ from tests.test_application.test_xiaox_chat_delivery import (
     queue_chat,
 )
 
+BAD_RESULTS = {
+    "business_receipts": 1,
+    "tool_calls": 2,
+    "ok": "false",
+    "execution_state": ["completed"],
+    "output": {"text": "unverified"},
+    "mismatch": "另一个版本的回报",
+}
+DAMAGE_CASES = [
+    "runtime_context",
+    "runtime_requests",
+    "receipt",
+    "_xiaox_queued_request",
+    *BAD_RESULTS,
+]
 
-@pytest.mark.parametrize(
-    "damage", ["runtime_context", "runtime_requests", "receipt", "_xiaox_queued_request"]
-)
+
+def damage_result(payload, damage):
+    metadata = payload["metadata"]
+    key = metadata["_xiaox_queued_request"]["request_key"]
+    result = metadata["runtime_requests"][key]["result"]
+    final = payload["final_output"]["xiaox_result"]
+    result["run_id"] = final["run_id"] = payload["run_id"]
+    if damage == "mismatch":
+        result["output"] = BAD_RESULTS[damage]
+    else:
+        result[damage] = final[damage] = BAD_RESULTS[damage]
+
+
+@pytest.mark.parametrize("damage", DAMAGE_CASES)
 def test_recent_damaged_turn_does_not_block_original_reply(runtime_entry, monkeypatch, damage):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
@@ -34,7 +60,9 @@ def test_recent_damaged_turn_does_not_block_original_reply(runtime_entry, monkey
         payload = json.loads(original.payload_json)
         payload["run_id"] = "damaged-run"
         metadata = payload["metadata"]
-        if damage == "receipt":
+        if damage in BAD_RESULTS:
+            damage_result(payload, damage)
+        elif damage == "receipt":
             metadata["runtime_requests"] = {"broken": ["bad"]}
         else:
             metadata[damage] = ["bad"]
@@ -72,9 +100,7 @@ def test_recent_damaged_turn_does_not_block_original_reply(runtime_entry, monkey
     assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
 
 
-@pytest.mark.parametrize(
-    "damage", ["runtime_context", "runtime_requests", "receipt", "_xiaox_queued_request"]
-)
+@pytest.mark.parametrize("damage", DAMAGE_CASES)
 def test_history_keeps_damaged_original_until_repaired(runtime_entry, monkeypatch, damage):
     from app.application.task_conversation_store import TaskConversationStore
     from app.db.models.agent import AgentRunRecord
@@ -91,7 +117,9 @@ def test_history_keeps_damaged_original_until_repaired(runtime_entry, monkeypatc
         original = row.payload_json
         payload = json.loads(original)
         metadata = payload["metadata"]
-        if damage == "receipt":
+        if damage in BAD_RESULTS:
+            damage_result(payload, damage)
+        elif damage == "receipt":
             metadata["runtime_requests"][metadata["_xiaox_queued_request"]["request_key"]] = ["bad"]
         else:
             metadata[damage] = ["bad"]
@@ -106,14 +134,25 @@ def test_history_keeps_damaged_original_until_repaired(runtime_entry, monkeypatc
                 turn_id=context["turn_id"],
             )
         assert [r["id"] for r in page["messages"]] == ack["message_ids"]
-        return page["messages"][1]["content"]
+        return page
 
-    assert read() == queued["output"]
+    page = read()
+    if damage in BAD_RESULTS:
+        receipt = page["turn_receipt"]
+        assert receipt["status"] == "unknown"
+        assert receipt["requires_reconciliation"] and not receipt["retryable"]
+        assert "请勿重复提交" in page["messages"][1]["content"] == receipt["message"]
+        with state.actor.factory() as db:
+            from app.db.models import AIConversation
+
+            assert db.get(AIConversation, ack["message_ids"][1]).content == queued["output"]
+    else:
+        assert page["messages"][1]["content"] == queued["output"]
     with state.actor.factory.begin() as db:
         row = db.get(AgentRunRecord, run.run_id)
         assert row.payload_json == damaged
         row.payload_json = original
-    assert read() == run.final_output["xiaox_result"]["output"]
+    assert read()["messages"][1]["content"] == run.final_output["xiaox_result"]["output"]
     assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
 
 
@@ -234,3 +273,42 @@ def test_paused_queue_history_allows_delivery_after_resume(runtime_entry, monkey
     assert state.drain(run_id).status == "completed"
     assert read() == "completed"
     assert len(state.calls) == 1
+
+
+@pytest.mark.parametrize("damage", ["business_receipts", "delivery_state"])
+def test_damaged_evidence_after_delivery_preserves_original_chat(
+    runtime_entry, monkeypatch, damage
+):
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_status
+    from app.application.task_conversation_store import TaskConversationStore
+    from app.db.models.agent import AgentRunRecord
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    state = runtime_entry
+    context, queued, ack = queue_chat(state, monkeypatch)
+    run = state.drain(queued["run_id"])
+    assert queued_delivery_status(run) == "delivered"
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, run.run_id)
+        payload = json.loads(row.payload_json)
+        metadata = payload["metadata"]
+        key = metadata["_xiaox_queued_request"]["request_key"]
+        if damage == "business_receipts":
+            damage_result(payload, damage)
+        else:
+            metadata["delivery_receipts"][key]["state"] = ["delivered"]
+        damaged = row.payload_json = json.dumps(payload)
+    assert queued_delivery_status(state.repository.get(run.run_id)) == "pending"
+    if damage == "business_receipts":
+        with tenant_scope(state.actor.tenant_id):
+            page = TaskConversationStore().get_history(
+                session_id=context["conversation_id"],
+                user_id=state.actor.user_id,
+                mod_id=context.get("mod_id", ""),
+                turn_id=context["turn_id"],
+            )
+        assert [r["id"] for r in page["messages"]] == ack["message_ids"]
+        assert page["messages"][1]["content"] == run.final_output["xiaox_result"]["output"]
+    with state.actor.factory() as db:
+        assert db.get(AgentRunRecord, run.run_id).payload_json == damaged
+    assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1

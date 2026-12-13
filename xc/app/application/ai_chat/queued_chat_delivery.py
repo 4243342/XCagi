@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
@@ -31,7 +32,6 @@ def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[d
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.application.agent_runtime.goal_verification_task import verify_artifact_bytes
     from app.domain.task_lifecycle.agent_runtime_contract import (
-        canonical_digest,
         goal_answers,
         goal_report_coverage,
     )
@@ -171,7 +171,6 @@ def decide_delivery(
     from app.application.aiopen.service import api_key_execution_publication_scope
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
     from app.db.models.user import Session as UserSession
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 
@@ -339,9 +338,23 @@ def _delivery_outcome_matches(run: AgentRun, result: dict[str, Any]) -> bool:
     }
 
 
+def chat_result_consistent(run: AgentRun, key: str, result: dict[str, Any]) -> bool:
+    """Compare current success with final output. Interrupted notices can omit outcome flags."""
+    from app.application.agent_runtime.public_result import valid_chat_result
+
+    return valid_chat_result(result) and (
+        run.metadata.get("runtime_current_request_key") != key
+        or (
+            run.status != "completed"
+            and not result["ok"]
+            and result["execution_state"] != "completed"
+        )
+        or _delivery_outcome_matches(run, result)
+    )
+
+
 def _current_delivery_request_key(run: AgentRun) -> str:
     """Use the admitted identity; legacy rows need an unambiguous current outcome."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     if "runtime_current_request_key" in run.metadata:
         key = run.metadata["runtime_current_request_key"]
@@ -378,7 +391,6 @@ def valid_chat_queue_metadata(run: AgentRun) -> bool:
 
 def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] | None, bool]:
     """Read the original returned result or its proven same-input repair."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     if not valid_chat_queue_metadata(run):
         return None, False
@@ -460,7 +472,6 @@ def _delivered_receipt(receipt: dict[str, Any]) -> bool:
 
 def queued_delivery_status(run: AgentRun) -> str | None:
     """Project only an exact result's persisted chat delivery, never user read/acceptance."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     if run.metadata.get("runtime_type") != "xiaox" or _delivery_scope(run) is None:
         return None
@@ -494,7 +505,7 @@ def queued_delivery_status(run: AgentRun) -> str | None:
             continue
         if _delivered_receipt(receipt):
             return "delivered"
-        if receipt.get("state") in {"failed", "pending"}:
+        if receipt.get("state") in ("failed", "pending"):
             states.append(receipt["state"])
     return "failed" if "failed" in states else "pending"
 
@@ -546,7 +557,6 @@ def record_persisted_chat_delivery(
     attempt: tuple[AgentRunRepository, AgentRun, str, dict[str, Any]], message_ids: list[int]
 ) -> None:
     """Confirm the committed digest even when save_turn returns an idempotent old ID."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     _, run, turn, result = attempt
     try:
@@ -566,7 +576,6 @@ def record_queued_chat_delivery(
     message_ids: list[int],
 ) -> None:
     """Record only this delivery after the conversation transaction has closed."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     scope = _delivery_scope(observed)
     if scope is None:
@@ -709,7 +718,6 @@ def reconcile_queued_chat_reply(
     from app.application.ai_chat.conversation_history import persist_chat_turn
     from app.application.task_conversation_store import durable_user_id
     from app.domain.shared_services.conversation_service import ConversationRevisionError
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.infrastructure.tenant_scope import tenant_scope
     from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
 
@@ -766,7 +774,7 @@ def reconcile_queued_chat_reply(
                 if receipt.get("state") != "returned" or receipt.get("result") != result:
                     return False
         result, repair_retry = queued_delivery_result(run, turn_id)
-        if not publish or not isinstance(result, dict) or result.get("run_id") != run_id:
+        if not publish or result is None or not chat_result_consistent(run, key, result):
             return False
         payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         result_digest = canonical_digest(result)
@@ -819,7 +827,6 @@ def reconcile_pending_chat_replies(
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
     from app.db.models.agent import AgentRunRecord
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     if stopped() or not isinstance(repository, SQLAlchemyAgentRunRepository):
         return 0
