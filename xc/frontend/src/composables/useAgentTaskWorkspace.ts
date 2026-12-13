@@ -80,7 +80,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
     if (damaged) {
       markStale()
-      taskSyncState.value.error = '部分任务记录异常，已更新可核对的进度。请重新核对完整列表后操作。'
+      taskSyncState.value.error = '部分任务记录异常，已更新可核对的进度。可打开单个任务核对详情，或刷新完整列表后再操作。'
       return
     }
     dismissObsoleteReads()
