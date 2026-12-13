@@ -324,8 +324,8 @@ class MarketGateway:
             from app.fastapi_routes.domains.agent.cron_handoff import preview_authorized
 
             order = original_cron_order(payload, int(match[1]))
-            allowed = order is not None and await asyncio.to_thread(
+            can_accept = order is not None and await asyncio.to_thread(
                 preview_authorized, request, order
             )
-            return {**payload, "original_order": order, "can_accept": allowed}
+            return {**payload, "original_order": order, "can_accept": can_accept}
         return payload
