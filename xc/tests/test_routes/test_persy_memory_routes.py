@@ -157,7 +157,6 @@ def test_persy_memory_routes_cover_review_query_graph_and_delete(tmp_path, trust
     assert deleted.json()["memory"]["status"] == "deleted"
 
 
-
 def test_persy_memory_confirm_null_confidence_preserves_original(trusted_actor) -> None:
     client = _client(
         trusted_actor(user_id=7, tenant_id=2, permissions=["dataset.read", "dataset.write"])
