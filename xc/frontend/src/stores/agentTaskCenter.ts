@@ -6,7 +6,7 @@ import agentRunsApi from '@/api/agentRuns'
 import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
-import { AGENT_TERMINAL_STATES, isQueuedControlConflict, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, isQueuedControlConflict, pendingTaskAction, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
@@ -507,9 +507,18 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       }
       if (taskHasUncertainReceipt(detail)) throw new Error('当前任务结果待核对，勿重复提交')
       pendingRetries.delete(id)
+      // A worker may still be applying this exact request even when the run
+      // status permits a new command. Keep other actions available.
+      const latestTask = () => selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
+      if (pendingTaskAction(latestTask()) === action) return
+      if (pendingTaskAction(detail) === action) {
+        if (selected) publishDetail(detail)
+        else void refresh(true)
+        return
+      }
       const sameTarget = () => {
         if (!currentSelection() || approval?.dismissed) return false
-        const latest = selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
+        const latest = latestTask()
         if (latest && taskHasUncertainReceipt(latest)) return false
         // A button can be withdrawn while the pre-command GET is pending.
         if (detail.capabilities?.[action] === false || latest?.capabilities?.[action] === false) return false

@@ -998,3 +998,27 @@ it.each(['paused', 'completed', 'waiting_user', 'running'])(
     expect(api.continueRun).not.toHaveBeenCalled()
   },
 )
+
+it.each([['pause', '暂停'], ['resume', '恢复'], ['cancel', '取消']] as const)(
+  'disables only the matching %s in the workspace and runtime panel until settlement', async (action, label) => {
+    const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested', action }
+    const current = { ...task, status: action === 'resume' ? 'paused' : 'running',
+      capabilities: { pause: true, resume: true, cancel: true }, control_command: command }
+    api.getTask.mockResolvedValue({ success: true, data: current })
+    api.listTasks.mockResolvedValue({ success: true, data: [current] })
+    const store = await setup({ task: task.task_id })
+    const button = (name: string) => wrapper.findAll('.workspace-controls button').find(b => b.text() === name)!
+    expect(button(label).attributes('disabled')).toBeDefined()
+    expect(button(action === 'cancel' ? '暂停' : '取消').attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain(label + '请求已提交')
+    expect(wrapper.findComponent(RuntimePanel).props('task').payload.capabilities[action]).toBe(false)
+    const settled = { ...current, control_command: { ...command, status: 'rejected' } }
+    api.getTask.mockResolvedValue({ success: true, data: settled })
+    api.listTasks.mockResolvedValue({ success: true, data: [settled] })
+    await store.refresh()
+    await flushPromises()
+    expect(button(label).attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain(label + '请求已提交')
+    expect(wrapper.findComponent(RuntimePanel).props('task').payload.capabilities[action]).toBe(true)
+  },
+)

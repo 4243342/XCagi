@@ -703,6 +703,44 @@ describe('agent task center store', () => {
     },
   )
 
+  it.each(['pause', 'cancel', 'resume'] as const)(
+    'checks a pending %s from the command read or a concurrent list update without repeating it', async action => {
+      const store = useAgentTaskCenterStore()
+      const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested' as const, action }
+      const pending = { ...task, control_command: command }
+      await store.refresh()
+      await store.openTask(task.task_id)
+      for (const source of ['detail', 'list']) {
+        apiMock.getTask.mockImplementationOnce(async () => {
+          if (source === 'list') store.selectedTask = pending
+          return { success: true, data: source === 'detail' ? pending : task }
+        })
+        await store.control(action)
+        expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+        expect(store.selectedTask?.control_command).toEqual(command)
+        expect(store.actionPending).toBe('')
+        expect(store.stale).toBe(false)
+        expect(store.error).toBe('')
+        await store.refreshDetail()
+      }
+      await store.control(action)
+      expect(apiMock[`${action}Run`]).toHaveBeenCalledExactlyOnceWith(task.active_run_id)
+    },
+  )
+
+  it.each(['other task', 'other run', 'rejected', 'other action'])(
+    'does not block cancellation for a command with %s', async mode => {
+      const store = useAgentTaskCenterStore()
+      const command = { command_id: 'cmd', task_id: mode === 'other task' ? 'other' : task.task_id,
+        run_id: mode === 'other run' ? 'old' : task.active_run_id, status: mode === 'rejected' ? 'rejected' : 'requested',
+        action: mode === 'other action' ? 'pause' : 'cancel' }
+      apiMock.getTask.mockResolvedValue({ success: true, data: { ...task, control_command: command } })
+      await store.openTask(task.task_id)
+      await store.control('cancel')
+      expect(apiMock.cancelRun).toHaveBeenCalledExactlyOnceWith(task.active_run_id)
+    },
+  )
+
   it.each(['detail', 'grant'] as const)('drops a pending %s read when the drawer closes and reopens', async stage => {
     const store = useAgentTaskCenterStore()
     await store.openTask(task.task_id)

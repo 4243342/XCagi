@@ -20,7 +20,8 @@ import {
 import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
 import { getApiBase } from '@/utils/apiBase'
-import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, pendingTaskAction } from '@/utils/agentRunExecution'
+import { asRecord } from '@/utils/typeGuards'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
@@ -164,7 +165,15 @@ const assignedEmployee = computed(() => {
   const id = selected.value ? employeeIdOfTask(selected.value) : ''
   return employees.value.find((employee) => employee.pack_id === id)?.label || id
 })
-const taskItem = computed(() => (selected.value ? taskSummariesToTaskItems([selected.value])[0] : null))
+const pendingAction = computed(() => pendingTaskAction(selected.value))
+const taskItem = computed(() => {
+  const item = selected.value ? taskSummariesToTaskItems([selected.value])[0] : null
+  const action = pendingAction.value
+  if (item?.payload && action) {
+    item.payload.capabilities = { ...asRecord(item.payload.capabilities), [action]: false }
+  }
+  return item
+})
 const visibleTasks = computed(() =>
   tasks.value.filter((task) => {
     if (employeeFilter.value && !taskEmployeeIds(task).includes(employeeFilter.value)) return false
@@ -206,6 +215,7 @@ const actions = [
   { key: 'cancel', label: '取消' },
   { key: 'retry', label: '重试' },
 ] as const
+const pendingLabel = computed(() => actions.find(action => action.key === pendingAction.value)?.label)
 function statusType(status: string): 'success' | 'danger' | 'warning' | 'info' | 'primary' {
   if (status === 'completed') return 'success'
   if (status === 'failed') return 'danger'
@@ -561,11 +571,12 @@ onActivated(() => {
               >
             </div>
             <div v-if="!historical" class="workspace-controls">
+              <small v-if="pendingLabel" role="status">{{ pendingLabel }}请求已提交，等待执行</small>
               <template v-for="action in actions" :key="action.key"
                 ><el-button
                   v-if="selected.capabilities?.[action.key] && (!archiveOnly || action.key === 'cancel')"
                   :loading="actionPending === action.key"
-                  :disabled="!!actionPending || !!error || stale || selectedUncertain"
+                  :disabled="!!actionPending || pendingAction === action.key || !!error || stale || selectedUncertain"
                   size="small"
                   @click="action.key === 'approve' ? approveSelected() : store.controlTask(selected.task_id, action.key)"
                   >{{ action.label }}</el-button
