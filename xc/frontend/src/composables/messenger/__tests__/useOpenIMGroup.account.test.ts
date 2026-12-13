@@ -6,7 +6,7 @@ import { apiFetch } from '@/utils/apiBase'
 import { useOpenIMGroup, openimGroupUnread } from '../useOpenIMGroup'
 const compileWasm = vi.spyOn(WebAssembly, 'compile').mockResolvedValue({} as WebAssembly.Module)
 afterAll(() => compileWasm.mockRestore())
-const fake = vi.hoisted(() => ({ callbacks: new Map<string, (event: unknown) => void>(), logout: vi.fn().mockResolvedValue(undefined), initFailure: false, history: vi.fn().mockResolvedValue({ data: { messageList: [], isEnd: true } }), read: vi.fn().mockResolvedValue(undefined), conversation: vi.fn(), conversations: vi.fn().mockResolvedValue({ data: [] }) }))
+const fake = vi.hoisted(() => ({ callbacks: new Map<string, (event: unknown) => void>(), login: vi.fn().mockResolvedValue(undefined), logout: vi.fn().mockResolvedValue(undefined), initFailure: false, history: vi.fn().mockResolvedValue({ data: { messageList: [], isEnd: true } }), read: vi.fn().mockResolvedValue(undefined), conversation: vi.fn(), conversations: vi.fn().mockResolvedValue({ data: [] }) }))
 vi.mock('@/utils/apiBase', () => ({ apiFetch: vi.fn().mockResolvedValue({ ok: true, json: async () => ({
   enabled: true, userID: 'owner', token: 'synthetic', platformID: 5, apiAddr: '', wsAddr: '', groupID: 'remote', senders: { worker: 'employee' },
 }) }) }))
@@ -15,7 +15,7 @@ vi.mock('@openim/wasm-client-sdk', () => ({
   getSDK: () => { if (fake.initFailure) throw new Error('synthetic WebAssembly unavailable'); return ({
     on: (event: string, cb: (event: unknown) => void) => fake.callbacks.set(event, cb),
     off: (event: string) => fake.callbacks.delete(event),
-    login: vi.fn().mockResolvedValue(undefined), logout: fake.logout,
+    login: fake.login, logout: fake.logout,
     getOneConversation: fake.conversation,
     getAllConversationList: fake.conversations,
     getAdvancedHistoryMessageList: fake.history,
@@ -285,3 +285,82 @@ it.each(['OnConnectSuccess', 'OnUserTokenInvalid', 'OnKickedOffline', 'OnUserTok
     } finally { wrapper.unmount() }
   },
 )
+
+it.each(['login', 'logout'] as const)('uses host messages while SDK %s stalls without overlapping sessions', async step => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  vi.useFakeTimers()
+  let release!: () => void
+  try {
+    fake.login.mockClear()
+    fake.logout.mockClear()
+    fake.conversation.mockClear()
+    vi.mocked(apiFetch).mockClear()
+    fake[step].mockReturnValueOnce(new Promise<void>(resolve => { release = resolve }))
+    for (const group of ['first', 'second']) {
+      const connecting = transport.start(group).catch(() => 'error')
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(await Promise.race([connecting, Promise.resolve('stalled')])).toBe(false)
+      expect(transport.active.value).toBe(false)
+      expect(transport.connected.value).toBe(false)
+      expect(transport.error.value).toContain('主机消息同步')
+      expect(fake.callbacks.has('OnRecvNewMessage')).toBe(false)
+    }
+    expect(apiFetch).toHaveBeenCalledTimes(step === 'login' ? 1 : 0)
+    expect(fake.login).toHaveBeenCalledTimes(step === 'login' ? 1 : 0)
+    expect(fake.logout).toHaveBeenCalledOnce()
+    fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount: 88 }] })
+    expect(openimGroupUnread.first).not.toBe(88)
+    release()
+    await flushPromises()
+    expect(fake.conversation).not.toHaveBeenCalled()
+    expect(receive).not.toHaveBeenCalled()
+    expect(transport.connected.value).toBe(false)
+    expect(await transport.start('third')).toBe(true)
+    expect(transport.connected.value).toBe(true)
+    expect(fake.conversation).toHaveBeenCalledOnce()
+  } finally {
+    wrapper.unmount()
+    release?.()
+    await flushPromises()
+    vi.useRealTimers()
+  }
+})
+
+it('does not switch to host mode for a rejected SDK login', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.login.mockRejectedValueOnce({ status: 403 })
+    await expect(transport.start('denied')).rejects.toMatchObject({ status: 403 })
+    expect(transport.error.value).not.toContain('主机消息同步')
+  } finally { wrapper.unmount() }
+})
+
+it.each(['timeout', 'account', 'unmount'])('retires a late SDK login once after %s without another group selection', async reason => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  vi.useFakeTimers()
+  let release!: () => void
+  try {
+    fake.login.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve }))
+    fake.logout.mockClear()
+    fake.conversation.mockClear()
+    const pending = transport.start('interrupted')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fake.logout).toHaveBeenCalledOnce()
+    if (reason === 'account') productReadAccountEpoch.value++
+    else if (reason === 'unmount') wrapper.unmount()
+    else await vi.advanceTimersByTimeAsync(8000)
+    expect(await pending).toBe(reason !== 'timeout')
+    expect(fake.logout).toHaveBeenCalledOnce()
+    release()
+    await flushPromises()
+    expect(fake.logout).toHaveBeenCalledTimes(2)
+    expect(fake.conversation).not.toHaveBeenCalled()
+    expect(receive).not.toHaveBeenCalled()
+    expect(transport.connected.value).toBe(false)
+  } finally {
+    if (reason !== 'unmount') wrapper.unmount()
+    release?.()
+    await flushPromises()
+    vi.useRealTimers()
+  }
+})

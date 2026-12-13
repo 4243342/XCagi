@@ -15,6 +15,34 @@ let owner = ''
 let ownerToken = ''
 let connection: Promise<void> = Promise.resolve()
 const groupIDs = new Map<string, string>()
+let leaving: Promise<void> | undefined
+
+// One SDK instance serves every group. Keep its operations serialized even
+// after a page stops waiting, and share a pending logout across reconnects.
+function queueLogout() {
+  if (leaving) return leaving
+  owner = ownerToken = ''
+  leaving = connection = connection.catch(() => undefined).then(async () => {
+    if (sdk) await sdk.logout().catch(() => undefined)
+  }).finally(() => { leaving = undefined })
+  return leaving
+}
+
+class SessionWaitTimeout extends Error {}
+
+async function waitForSession(operation: Promise<void>, signal: AbortSignal) {
+  const deadline = new AbortController()
+  const cancel = () => deadline.abort(signal.reason)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    await readWithDeadline(() => operation, 8000, '即时消息会话等待超时', deadline)
+  } catch (cause) {
+    if (deadline.signal.aborted && !signal.aborted) throw new SessionWaitTimeout()
+    throw cause
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
 
 async function loadRuntime() {
   if (!runtime) {
@@ -31,6 +59,7 @@ async function loadRuntime() {
 }
 
 function unread(items: ConversationItem[]) {
+  if (!owner) return
   for (const item of items) {
     const id = groupIDs.get(item.groupID)
     if (id) openimGroupUnread[id] = item.unreadCount
@@ -42,7 +71,7 @@ watch(productReadAccountEpoch, () => {
   ownerToken = ''
   groupIDs.clear()
   for (const key of Object.keys(openimGroupUnread)) delete openimGroupUnread[key]
-  connection = connection.catch(() => undefined).then(async () => { if (sdk) await sdk.logout() })
+  void queueLogout()
 })
 
 export function decodeGroupMessage(item: MessageItem, groupId: string, session: Session): AiGroupMessage | null {
@@ -122,6 +151,10 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       if (captured !== generation) return true
       retire()
       active.value = false
+      if (cause instanceof SessionWaitTimeout) {
+        error.value = '即时消息会话等待超时，已切换为主机消息同步'
+        return false
+      }
       throw cause
     } finally {
       if (connecting === controller) connecting = undefined
@@ -138,12 +171,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     connectionError.value = error.value = ''
     const epoch = productReadAccountEpoch.value
     // Retire the old platform session before the host issues its replacement token.
-    connection = connection.catch(() => undefined).then(async () => {
-      if (sdk) await sdk.logout().catch(() => undefined)
-      owner = ''
-      ownerToken = ''
-    })
-    await connection
+    await waitForSession(queueLogout(), signal)
     if (captured !== generation || epoch !== productReadAccountEpoch.value) return true
     const response = await apiFetch(`/api/admin/ai-groups/${encodeURIComponent(groupId)}/transport`, { method: 'POST', signal })
     if (!response.ok) throw Object.assign(new Error('消息服务连接失败，请重新连接'), { status: response.status })
@@ -153,8 +181,6 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     active.value = true
     session = data
     localGroup = groupId
-    groupIDs.set(data.groupID, groupId)
-    for (const [remote, local] of Object.entries(data.groups || {})) groupIDs.set(remote, local)
     let module: Awaited<ReturnType<typeof loadRuntime>>
     try {
       // Probe the existing CSP before the SDK swallows asynchronous WASM failures.
@@ -179,18 +205,26 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       return false
     }
     const { CbEvents } = module
-    connection = connection.catch(() => undefined).then(async () => {
+    const login: Promise<void> = connection.catch(() => undefined).then(async () => {
       if (epoch !== productReadAccountEpoch.value || captured !== generation) return
       if (owner === data.userID && ownerToken === data.token) return
       owner = ''
       ownerToken = ''
       await sdk!.login({ userID: data.userID, token: data.token, platformID: data.platformID,
         apiAddr: data.apiAddr, wsAddr: data.wsAddr, isLogStandardOutput: false, logLevel: 0 })
+      if (epoch !== productReadAccountEpoch.value || captured !== generation) {
+        // A newer selection already serialized its own logout after this login.
+        if (connection === login) void queueLogout()
+        return
+      }
       owner = data.userID
       ownerToken = data.token
     })
-    await connection
+    connection = login
+    await waitForSession(login, signal)
     if (captured !== generation || epoch !== productReadAccountEpoch.value) return true
+    groupIDs.set(data.groupID, groupId)
+    for (const [remote, local] of Object.entries(data.groups || {})) groupIDs.set(remote, local)
     const onMessage = (event: WSEvent<MessageItem>) => {
       if (captured !== generation || epoch !== productReadAccountEpoch.value) return
       const row = decodeGroupMessage(event.data, groupId, data)
