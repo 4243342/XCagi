@@ -67,9 +67,14 @@ function hasRequestedDetail(response: AgentTaskResponse, id: string): response i
 }
 
 function detailStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null): boolean {
-  return latest?.task_id === detail.task_id && latest.user_id === detail.user_id && latest.tenant_id === detail.tenant_id
-    && latest.attempt === detail.attempt && !!controlRunId(detail) && controlRunId(latest) === controlRunId(detail)
-    && latest.status !== detail.status && Date.parse(latest.updated_at || '') > Date.parse(detail.updated_at || '')
+  if (!latest || latest.task_id !== detail.task_id || latest.user_id !== detail.user_id || latest.tenant_id !== detail.tenant_id
+    || latest.attempt !== detail.attempt || !controlRunId(detail) || controlRunId(latest) !== controlRunId(detail)
+    || latest.status === detail.status) return false
+  const summaryAt = Date.parse(latest.updated_at || '')
+  const detailAt = Date.parse(detail.updated_at || '')
+  // A terminal update can share the last progress tick's timestamp.
+  return summaryAt > detailAt || (summaryAt === detailAt && AGENT_TERMINAL_STATES.has(latest.status)
+    && !AGENT_TERMINAL_STATES.has(detail.status))
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
@@ -505,8 +510,9 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       const sameTarget = () => {
         if (!currentSelection() || approval?.dismissed) return false
         const latest = selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
-        if (action === 'approve' && (detail.capabilities?.approve === false || latest?.capabilities?.approve === false
-          || (latest && taskHasUncertainReceipt(latest)))) return false
+        if (latest && taskHasUncertainReceipt(latest)) return false
+        // A button can be withdrawn while the pre-command GET is pending.
+        if (detail.capabilities?.[action] === false || latest?.capabilities?.[action] === false) return false
         return !latest || (latest.task_id === id && controlRunId(latest) === controlRunId(detail)
           && latest.attempt === detail.attempt)
       }

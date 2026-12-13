@@ -44,8 +44,8 @@ const task = {
     approve: true,
     pause: true,
     cancel: true,
-    retry: false,
-    resume: false,
+    retry: true,
+    resume: true,
     evidence: true,
   },
   active_run: { run_id: 'run-1', user_id: 'owner', message: '核对库存', status: 'waiting_user' },
@@ -666,6 +666,40 @@ describe('agent task center store', () => {
       expect(store.selectedTask).toMatchObject(updated)
       expect(store.selectedDetailRead.status).toBe('ready')
       expect(apiMock.getTask).toHaveBeenCalledTimes(3)
+    },
+  )
+
+  it.each(['pause', 'cancel', 'resume', 'retry'] as const)(
+    'rechecks %s before sending when the same run changes during the read', async action => {
+      const store = useAgentTaskCenterStore()
+      const initial = { ...task, capabilities: { ...task.capabilities, [action]: true } }
+      const withdrawn = { ...initial, capabilities: { ...initial.capabilities, [action]: false } }
+      for (const change of ['detail', 'summary', 'uncertain']) {
+        apiMock.getTask.mockResolvedValueOnce({ success: true, data: initial })
+        await store.openTask(task.task_id)
+        apiMock.getTask.mockImplementationOnce(async () => {
+          if (change === 'summary') store.selectedTask = withdrawn
+          if (change === 'uncertain') store.selectedTask = { ...initial, status: 'unknown' }
+          return { success: true, data: change === 'detail' ? withdrawn : initial }
+        })
+        await store.control(action)
+        expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+        expect(store.actionPending).toBe('')
+        expect(store.error).toContain('核对')
+      }
+    },
+  )
+
+  it.each(['pause', 'cancel', 'resume', 'retry'] as const)(
+    'honors a disabled %s even when the task is outside the current list', async action => {
+      const store = useAgentTaskCenterStore()
+      apiMock.getTask.mockResolvedValueOnce({ success: true, data: {
+        ...task, capabilities: { ...task.capabilities, [action]: false },
+      } })
+      await store.controlTask(task.task_id, action)
+      expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+      expect(store.error).toContain('核对')
+      expect(store.actionPending).toBe('')
     },
   )
 

@@ -936,13 +936,13 @@ it.each(['running', 'waiting_input', 'queued', 'paused', 'failed', 'completed', 
   },
 )
 
-it.each(['fresh', 'stale', 'denied', 'timeout', 'switched'])(
+it.each(['fresh', 'stale', 'denied', 'timeout', 'switched', 'same-time', 'same-time-stale'])(
   'checks the original result when a same-run completion overtakes its detail (%s)', async outcome => {
     vi.useFakeTimers()
     try {
       const running = { ...task, status: 'running', updated_at: '2026-12-08T01:00:00Z',
         active_run: { ...task.active_run, status: 'running', message: '旧进度' } }
-      const done = { ...running, status: 'completed', updated_at: '2026-12-08T01:00:02Z',
+      const done = { ...running, status: 'completed', updated_at: outcome.startsWith('same-time') ? running.updated_at : '2026-12-08T01:00:02Z',
         active_run: { ...running.active_run, status: 'completed', message: '实际完成结果' } }
       api.listTasks.mockResolvedValue({ success: true, data: [running] })
       let finish!: () => void
@@ -958,12 +958,12 @@ it.each(['fresh', 'stale', 'denied', 'timeout', 'switched'])(
       if (outcome === 'switched') await wrapper.vm.$router.replace({ query: {} })
       else if (outcome === 'denied') api.getTask.mockRejectedValue(Object.assign(new Error('读取被拒绝'), { status: 403 }))
       else if (outcome === 'timeout') api.getTask.mockReturnValue(new Promise(() => {}))
-      else api.getTask.mockResolvedValue({ success: true, data: outcome === 'fresh' ? done : running })
+      else api.getTask.mockResolvedValue({ success: true, data: ['fresh', 'same-time'].includes(outcome) ? done : running })
       finish()
       await flushPromises()
       await vi.advanceTimersByTimeAsync(1000)
       expect(api.getTask).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 2)
-      if (outcome === 'fresh') {
+      if (['fresh', 'same-time'].includes(outcome)) {
         expect(store.selectedDetailRead.status).toBe('ready')
         expect(store.selectedTask?.active_run?.message).toBe('实际完成结果')
       } else if (outcome === 'switched') expect(store.selectedTask).toBeNull()
@@ -974,5 +974,27 @@ it.each(['fresh', 'stale', 'denied', 'timeout', 'switched'])(
       expect(api.createTask).not.toHaveBeenCalled()
       expect(api.continueRun).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
+  },
+)
+
+it.each(['paused', 'completed', 'waiting_user', 'running'])(
+  'reads the current run when the status reaches %s without a new timestamp', async status => {
+    const before = status === 'running' ? 'paused' : 'running'
+    const original = { ...task, status: before, updated_at: '2026-12-08T01:00:00Z',
+      active_run: { ...task.active_run, status: before } }
+    const latest = { ...original, status, active_run: { ...original.active_run, status, message: '已同步当前运行' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [original] })
+    api.getTask.mockResolvedValue({ success: true, data: original })
+    const store = await setup({ task: task.task_id })
+    api.listTasks.mockResolvedValue({ success: true, data: [{ ...latest, active_run: undefined }] })
+    api.getTask.mockResolvedValue({ success: true, data: latest })
+    for (let i = 0; i < 3; i++) {
+      await store.refresh()
+      await flushPromises()
+    }
+    expect(api.getTask).toHaveBeenCalledTimes(2)
+    expect(store.selectedTask?.active_run?.message).toBe('已同步当前运行')
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(api.continueRun).not.toHaveBeenCalled()
   },
 )

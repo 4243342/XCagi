@@ -391,7 +391,8 @@ watch(() => ({
   if (!workspaceActive || !next || next === prior.summary || next.task_id !== previous?.task_id) return
   const changedRun = next.active_run_id !== previous.active_run_id || next.attempt !== previous.attempt
   // Progress alone must not hide the read error and its retry button.
-  if (changedRun || (next.updated_at !== previous.updated_at && selectedDetailRead.value.status !== 'failed')) {
+  const changedState = next.status !== previous.status || next.updated_at !== previous.updated_at
+  if (changedRun || (changedState && selectedDetailRead.value.status !== 'failed')) {
     void store.refreshDetail()
   }
 })
