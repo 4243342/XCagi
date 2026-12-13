@@ -176,7 +176,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         // One wall-clock budget covers URL resolution, both reads and JSON decoding.
         const result = await readWithDeadline(async signal => {
           try {
-            const response = await agentRunsApi.listTasks({ limit: 200 }, signal)
+            const response = await agentRunsApi.listTasks({ limit: 200, compact: true }, signal)
             if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
             return { tasks: response.data }
           } catch (error) {

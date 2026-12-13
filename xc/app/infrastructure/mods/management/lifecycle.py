@@ -260,7 +260,11 @@ class ModLifecycle:
         recover_before_discovery(self._state.mods_root)
         self._state._recent_load_failures = []
         self._state._blueprint_failures = []
+        from .discovery import catalog_only_ids
+
         mods = self._ports.scan()
+        catalog = catalog_only_ids(self._state.mods_root, lambda: mods)
+        mods = [mod for mod in mods if mod.id not in catalog]
         self._ports.logger.info("[ModManager] load_all_mods: scanned %s mods", len(mods))
         loaded: list[str] = []
         for metadata in _dependency_order(mods):
