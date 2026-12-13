@@ -197,6 +197,7 @@ export interface AgentVerificationReport {
 
 export interface AgentRunResponse extends ApiResponse<AgentRun> {
   feedback_receipt?: { request_id: string; event_id: string; artifact_version?: FeedbackArtifactVersion }
+  feedback_reconciliation_required?: boolean
   feedback_target?: { turn_id: string; session_id: string }
   approval?: AgentApprovalGrant
   capabilities?: AgentTaskCapabilities

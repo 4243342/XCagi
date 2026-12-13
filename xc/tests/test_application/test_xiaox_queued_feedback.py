@@ -440,7 +440,7 @@ def test_status_read_does_not_offer_damaged_feedback_target(runtime_entry, monke
     assert state.calls == [] and state.queue.get(run_id).execution_count == 0
 
 
-@pytest.mark.parametrize("damage", ["none", "owner", "source", "digest", "event"])
+@pytest.mark.parametrize("damage", ["none", "owner", "source", "digest", "event", "orphan"])
 def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
     runtime_entry, monkeypatch, damage
 ):
@@ -457,7 +457,10 @@ def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
         "runtime_context": {"queued_feedback_for_turn": context["turn_id"]},
         "message": "按客户分类",
     }
-    assert "feedback_receipt" not in state.client.get(url, params=params).json()
+    missing = state.client.get(url, params=params).json()
+    assert "feedback_receipt" not in missing
+    assert "feedback_reconciliation_required" not in missing
+    assert missing["feedback_target"]["turn_id"] == context["turn_id"]
     receipt = state.client.post(url + "/resume", json=body).json()["feedback_receipt"]
     assert "feedback_receipt" not in state.client.get(url).json()
     assert (
@@ -478,7 +481,7 @@ def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
         entry["digest"] = "0" * 64
     elif damage == "event":
         entry["feedback_event_id"] = "missing"
-    if damage == "owner":
+    if damage in {"owner", "orphan"}:
         import json
 
         from app.db.models.agent import AgentRunRecord
@@ -486,8 +489,12 @@ def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
         with state.actor.factory.begin() as db:
             row = db.get(AgentRunRecord, run_id)
             payload = json.loads(row.payload_json)
-            [record] = [e for e in payload["events"] if e["event_id"] == event.event_id]
-            record["data"] = event.data
+            if damage == "owner":
+                [record] = [e for e in payload["events"] if e["event_id"] == event.event_id]
+                record["data"] = event.data
+            else:
+                saved = payload["metadata"]["runtime_requests"]
+                del saved[next(k for k, v in saved.items() if v.get("turn_id") == request_id)]
             row.payload_json = json.dumps(payload)
     elif damage != "none":
         assert state.repository.save_if_unchanged(run, state.repository.get(run_id))
@@ -497,5 +504,11 @@ def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
         result = state.client.get(url, params=params)
         assert result.status_code == 200
         assert result.json().get("feedback_receipt") == (receipt if damage == "none" else None)
+        if damage == "none":
+            assert "feedback_reconciliation_required" not in result.json()
+        else:
+            assert result.json().get("feedback_reconciliation_required") is True
+            assert "feedback_target" not in result.json()
+    assert state.client.get(url).json()["feedback_target"] == missing["feedback_target"]
     assert state.repository.get(run_id).to_dict() == before
     assert state.calls == [] and state.queue.get(run_id).execution_count == 0

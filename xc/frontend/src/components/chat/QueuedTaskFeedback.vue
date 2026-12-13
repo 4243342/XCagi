@@ -36,7 +36,7 @@ const available = ref(true)
 type StatusCheck = {
   current: () => boolean
   notice: string
-  outcome: 'restored' | 'acknowledged' | 'conflict' | 'denied' | 'uncertain'
+  outcome: 'pending' | 'acknowledged' | 'conflict' | 'denied' | 'uncertain'
 }
 // A running snapshot cannot undo these explicit refusals.
 const refusalNotices = new Map([
@@ -65,7 +65,7 @@ let active = true
 if (restoredId) {
   notice.value = restoredNotice
   const currentAccount = captureAuthSession()
-  recheckSession.value = { current: () => active && currentAccount(), outcome: 'restored', notice: restoredNotice }
+  recheckSession.value = { current: () => active && currentAccount(), outcome: 'pending', notice: restoredNotice }
 }
 let feedbackRequest: AbortController | undefined
 let statusRead: AbortController | undefined
@@ -104,10 +104,13 @@ async function submit() {
   const currentAccount = captureAuthSession()
   const current = () => active && currentAccount()
   const id = requestId.value || 'feedback_' + createTraceId()
-  // The stored ID survives navigation even if the original turn no longer accepts feedback.
-  if (id === restoredId) {
+  // A late receipt or a change of turn can arrive while the form stays open.
+  if (requestId.value) {
     busy.value = true
-    await readStatus({ current, outcome: 'restored', notice: restoredNotice })
+    await readStatus({
+      current, outcome: 'pending',
+      notice: id === restoredId ? restoredNotice : '尚未确认上次补充，先核对原任务。',
+    })
     if (!current() || !available.value || requestId.value !== id) return
   }
   remember(id)
@@ -175,7 +178,7 @@ async function readStatus(check: StatusCheck) {
   notice.value = check.notice
   try {
     statusRead = new AbortController()
-    const lookup = check.outcome === 'restored' || check.outcome === 'uncertain' ? requestId.value : ''
+    const lookup = check.outcome === 'pending' || check.outcome === 'uncertain' ? requestId.value : ''
     const latest = await readWithDeadline(
       signal => lookup ? agentRunsApi.getRun(props.runId, signal, lookup) : agentRunsApi.getRun(props.runId, signal),
       12_000,
@@ -192,7 +195,19 @@ async function readStatus(check: StatusCheck) {
       const activeRun = status === 'queued' || status === 'running'
       const target = latest.feedback_target
       available.value = activeRun && target?.turn_id === props.turnId && target.session_id === props.sessionId
-      if (available.value && lookup && matchesReceipt(latest.feedback_receipt, lookup)) {
+      if (lookup && latest.feedback_reconciliation_required) {
+        available.value = false
+        recheckSession.value = check
+        notice.value = '原补充记录与回执不一致，请重新核对原任务，暂不重发。'
+        return
+      }
+      if (available.value && lookup && latest.feedback_receipt !== undefined) {
+        if (!matchesReceipt(latest.feedback_receipt, lookup)) {
+          available.value = false
+          recheckSession.value = check
+          notice.value = '回执与原补充不一致，请重新核对原任务，暂不重发。'
+          return
+        }
         remember('')
         open.value = false
         submittedText.value = ''

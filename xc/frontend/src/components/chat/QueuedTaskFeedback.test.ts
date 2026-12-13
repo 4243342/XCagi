@@ -676,3 +676,51 @@ it.each(['match', 'sha256', 'artifact_id', 'run_id', 'missing'])('only recovers 
   expect(wrapper.text().includes('原编号的补充已收到')).toBe(mode === 'match')
   expect(sessionStorage.length).toBe(mode === 'match' ? 0 : 1)
 })
+
+it.each(['received', 'paused', 'completed', 'turn', 'session', 'offline', 'denied', 'event', 'version', 'id', 'damaged', 'contradictory'])(
+  'checks an in-page retry against the latest original receipt and target (%s)', async mode => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('offline'))
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValueOnce(activeRun()).mockResolvedValue(activeRun())
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    const id = send.mock.calls[0][3]
+    if (mode === 'offline' || mode === 'denied') read.mockRejectedValueOnce({ status: mode === 'offline' ? 503 : 403 })
+    else read.mockResolvedValueOnce({
+      ...activeRun(['paused', 'completed'].includes(mode) ? mode : 'running'),
+      feedback_target: mode === 'damaged' ? undefined : {
+        turn_id: mode === 'turn' ? 'other' : props.turnId,
+        session_id: mode === 'session' ? 'other' : props.sessionId,
+      },
+      feedback_reconciliation_required: ['damaged', 'contradictory'].includes(mode),
+      feedback_receipt: ['received', 'event', 'version', 'id', 'contradictory'].includes(mode) ? {
+        request_id: mode === 'id' ? 'other' : id,
+        event_id: mode === 'event' ? '  ' : 'evt',
+        artifact_version: mode === 'version' ? { run_id: 'child', artifact_id: 'report', sha256: 'b'.repeat(64) } : undefined,
+      } : undefined,
+    })
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(send).toHaveBeenCalledOnce()
+    expect(read).toHaveBeenLastCalledWith(props.runId, expect.any(AbortSignal), id)
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.text().includes('原编号的补充已收到')).toBe(mode === 'received')
+    if (mode === 'received') {
+      expect(sessionStorage.length).toBe(0)
+      await wrapper.get('button').trigger('click')
+      expect(wrapper.get('textarea').element.value).toBe('')
+      return
+    }
+    expect(Object.values(sessionStorage)).toEqual([id])
+    if (['denied', 'completed'].includes(mode)) {
+      expect(wrapper.find('button').exists()).toBe(false)
+      return
+    }
+    expect(wrapper.get('button').text()).toBe('重新核对原任务')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledOnce()
+    expect(wrapper.get('textarea').element.value).toBe('改用中文')
+    expect(wrapper.get('textarea').element.readOnly).toBe(true)
+  },
+)

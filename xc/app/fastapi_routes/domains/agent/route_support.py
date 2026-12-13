@@ -443,10 +443,16 @@ def run_response(
         if target := _feedback_target(run):
             extra["feedback_target"] = target
             if feedback_request_id:
-                from app.infrastructure.xiaox.queue_feedback import read_queue_feedback_receipt
+                from app.infrastructure.xiaox.queue_feedback import (
+                    has_queue_feedback_evidence,
+                    read_queue_feedback_receipt,
+                )
 
                 if receipt := read_queue_feedback_receipt(run, feedback_request_id):
                     extra["feedback_receipt"] = receipt
+                elif has_queue_feedback_evidence(run, feedback_request_id):
+                    extra.pop("feedback_target")
+                    extra["feedback_reconciliation_required"] = True
         command = repository.latest_task_control(run.run_id)
         if command is not None:
             extra["control_command"] = command.to_dict()

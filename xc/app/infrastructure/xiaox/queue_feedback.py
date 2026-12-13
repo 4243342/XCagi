@@ -405,3 +405,17 @@ def read_queue_feedback_receipt(run: AgentRun, request_id: str) -> dict[str, Any
         return result
     except (TypeError, ValueError):
         return None
+
+
+def has_queue_feedback_evidence(run: AgentRun, request_id: str) -> bool:
+    """Distinguish an occupied request ID or orphaned answer from an unused ID."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", request_id):
+        return False
+    requests = run.metadata.get("runtime_requests")
+    key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
+    return (isinstance(requests, dict) and key in requests) or any(
+        event.event_type == "runtime.input_answered"
+        and isinstance(event.data, dict)
+        and event.data.get("request_key") == key
+        for event in run.events
+    )
