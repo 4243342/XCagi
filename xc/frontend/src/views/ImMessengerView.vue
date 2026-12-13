@@ -38,7 +38,7 @@
         <KellaiCustomerInbox />
       </main>
       <main v-else-if="activeGroupChat" class="im-chat im-chat--group-chat">
-        <AiGroupChatView v-if="activeAiGroup" :key="activeAiGroup.id" :group="activeAiGroup" @group-updated="updateGroupConversation" />
+        <AiGroupChatView v-if="activeAiGroup" :key="activeAiGroup.id" :group="activeAiGroup" :recovery="groupRecovery" @group-updated="updateGroupConversation" />
       </main>
       <SystemEmployeeChat
         v-else-if="activeSystemEntry"
@@ -165,6 +165,7 @@ import ConversationChat from '@/views/im/ConversationChat.vue'
 
 import { fetchAiGroups, createAiGroup, type AiGroup } from '@/api/aiGroups'
 
+import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery'
 import AiGroupChatView from '@/views/AiGroupChatView.vue'
 
 type CurrentUserPayload = {
@@ -184,10 +185,15 @@ const groups = ref<AiGroup[]>([])
 const activeAiGroupId = ref<string | null>(null)
 const groupLoadError = ref('')
 const activeAiGroup = computed(() => groups.value.find(group => group.id === activeAiGroupId.value))
+const groupRecovery = createGroupChatRecovery()
+let chatRevision = 0
+watch([activeConversationId, activeSystemEntry, activeExternalEntry, activeAiGroupId, activeGroupChat, mobileShowList],
+  () => { chatRevision++ }, { flush: 'sync' })
 const groupBusy = ref(false)
 let groupRequest: AbortController | undefined
 let creationUnconfirmed = false
 function retireGroups() {
+  groupRecovery.clear()
   groupRequest?.abort()
   groupRequest = undefined
   groupBusy.value = false
@@ -231,6 +237,7 @@ async function createGroupConversation() {
   if (groupBusy.value || groupLoadError.value) return
   const name = window.prompt('群名称')?.trim()
   if (!name) return
+  const started = chatRevision
   const request = new AbortController()
   groupRequest = request
   groupBusy.value = true
@@ -239,6 +246,7 @@ async function createGroupConversation() {
     if (groupRequest !== request) return
     if (!group || !validGroup(group)) throw new Error('创建群聊未确认成功')
     groups.value = [group, ...groups.value.filter(row => row.id !== group.id)]
+    if (started !== chatRevision) return
     mobileShowList.value = false
     await activatePinnedEntry({ id: `ai-group-${group.id}`, username: group.id, display_name: group.name,
       subtitle: `${group.member_count} 个 AI 成员`, group_id: group.id, is_ai_group_chat_entry: true })

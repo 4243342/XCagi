@@ -617,8 +617,10 @@ describe('group chat recovery', () => {
     expect(wrapper.text()).toContain('发送结果尚未确认')
     expect(postAiGroupMessage.mock.calls[0][4].signal.aborted).toBe(true)
     expect(wrapper.get('.chat-send').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.aigc-reviewed').exists()).toBe(false)
+    const reads = fetchAiGroupMessages.mock.calls.length
     await vi.advanceTimersByTimeAsync(5000)
-    expect(fetchAiGroupMessages.mock.calls.length).toBeGreaterThan(1)
+    expect(fetchAiGroupMessages.mock.calls.length).toBeGreaterThan(reads)
     await wrapper.get('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(wrapper.get('.chat-input').element).toHaveProperty('value', '核对进度')

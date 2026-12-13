@@ -38,6 +38,7 @@
       <div v-if="chatError || transport.error.value" class="aigc-error" role="alert">
         {{ chatError || transport.error.value }}
         <button class="aigc-text-btn" :disabled="sending" @click="selectGroup(activeGroup)">重新连接</button>
+        <button v-if="reviewReady && sessionAvailable" class="aigc-text-btn aigc-reviewed" @click="acknowledgeReview">已核对，恢复编辑</button>
       </div>
 
       <p v-if="receiptError" class="aigc-error" role="status">{{ receiptError }}</p>
@@ -48,7 +49,7 @@
       <MatureChat :room-id="activeGroup.id" :title="activeGroup.name"
         :subtitle="`${activeGroup.member_count} 个 AI 成员${transport.active.value ? (transport.connected.value ? ' · 已连接' : ' · 连接中') : ''}`"
         :rows="chatRows" v-model:draft="input" :disabled="membersLocked || needsReview || !sessionAvailable"
-        :busy-label="sending ? sendingLabel : editing ? '正在更新群成员…' : needsMemberCheck ? '请先核对群成员' : needsReview ? '请先重新连接并核对群消息' : '正在连接…'" :has-more="transport.hasOlder.value" :placeholder="inputPlaceholder"
+        :busy-label="sending ? sendingLabel : editing ? '正在更新群成员…' : needsMemberCheck ? '请先核对群成员' : reviewReady ? '请先核对群消息' : needsReview ? '请先重新连接并核对群消息' : '正在连接…'" :has-more="transport.hasOlder.value" :placeholder="inputPlaceholder"
         @send="send" @load-older="loadOlder">
         <template #avatar><GroupAvatar :name="activeGroup.name" :members="activeGroup.members" /></template>
         <template #actions>
@@ -134,11 +135,14 @@ import { resolveSuperEmployeeAvatarSrc } from '@/constants/superEmployeeAvatars'
 import { apiFetch } from '@/utils/apiBase';
 import { groupSendingLabel, resolveAiGroupMessageUi } from '@/utils/aiGroupMessageUi';
 import { useAiGroupResultRefresh } from '@/composables/messenger/useAiGroupResultRefresh';
+import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery';
 import { useOpenIMGroup } from '@/composables/messenger/useOpenIMGroup';
 
 type PickEmployee = AiGroupMember;
 
-const props = defineProps<{ group?: AiGroup }>();
+const props = defineProps<{ group?: AiGroup; recovery?: ReturnType<typeof createGroupChatRecovery> }>();
+const recovery = props.recovery ?? createGroupChatRecovery();
+const { drafts, denied: deniedGroups, membership: uncertainGroups, interrupted } = recovery;
 const emit = defineEmits<{ (event: 'group-updated', group: AiGroup): void }>();
 const groups = ref<AiGroup[]>([]);
 const loadingGroups = ref(true);
@@ -149,7 +153,9 @@ const messages = ref<AiGroupMessage[]>([]);
 const employees = ref<PickEmployee[]>([]);
 const input = ref('');
 const sending = ref(false);
-const needsReview = ref(false);
+const review = ref<'none' | 'reconnect' | 'check'>('none');
+const needsReview = computed(() => review.value !== 'none');
+const reviewReady = computed(() => review.value === 'check');
 const loading = ref(false);
 const sessionReady = ref(false);
 let selection = 0;
@@ -162,8 +168,7 @@ const catalogBusy = ref(false);
 const catalogFailed = ref(false);
 const editing = ref(false);
 const memberNotice = ref('');
-const uncertainGroups = ref(new Set<string>());
-const needsMemberCheck = computed(() => uncertainGroups.value.has(activeGroup.value?.id || ''));
+const needsMemberCheck = computed(() => uncertainGroups.has(activeGroup.value?.id || ''));
 const membersLocked = computed(() => editing.value || sending.value || needsMemberCheck.value);
 let creation: AbortController | undefined;
 let membership: AbortController | undefined;
@@ -173,9 +178,7 @@ function retireDirectory() {
   catalog?.abort();
   creation = catalog = undefined;
   creating.value = createUnconfirmed.value = catalogBusy.value = catalogFailed.value = false;
-  uncertainGroups.value.clear();
 }
-const drafts = new Map<string, { text: string; dispatch: boolean }>();
 let pending: AbortController | undefined;
 function retireSelection() {
   selection++;
@@ -186,7 +189,18 @@ function retireSelection() {
   pending?.abort();
   pending = undefined;
 }
-onBeforeUnmount(() => { retireSelection(); retireDirectory(); listRead?.abort(); listRead = undefined; });
+function saveDraft(id: string) {
+  if (sending.value) return;
+  if (input.value || dispatchMode.value) drafts.set(id, { text: input.value, dispatch: dispatchMode.value });
+  else drafts.delete(id);
+}
+onBeforeUnmount(() => {
+  if (activeGroup.value) saveDraft(activeGroup.value.id);
+  retireSelection();
+  retireDirectory();
+  listRead?.abort();
+  listRead = undefined;
+});
 function validMessage(row: AiGroupMessage, groupId: string) {
   return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim()
     && typeof row.body === 'string' && (row.created_at === undefined || typeof row.created_at === 'string');
@@ -202,7 +216,6 @@ function mergeMessages(incoming: AiGroupMessage[]) {
 const transport = useOpenIMGroup(mergeMessages);
 const sessionAvailable = computed(() => sessionReady.value && !loading.value
   && (!transport.active.value || transport.connected.value));
-const deniedGroups = new Set<string>();
 function accessDenied(error: unknown) {
   const status = (error as { status?: number } | null)?.status;
   return status === 401 || status === 403;
@@ -228,8 +241,7 @@ watch(productReadAccountEpoch, () => {
   listRead?.abort();
   loadingGroups.value = listFailed.value = false;
   retireDirectory();
-  drafts.clear();
-  deniedGroups.clear();
+  recovery.clear();
   dispatchMode.value = false;
   activeGroup.value = null; groups.value = []; messages.value = []; input.value = ''; employees.value = [];
   loading.value = false; sending.value = false; sessionReady.value = false;
@@ -305,8 +317,8 @@ async function loadGroups(): Promise<void> {
 
 async function selectGroup(g: AiGroup): Promise<void> {
   const previous = activeGroup.value?.id;
-  if (previous && (previous !== g.id || sending.value)) {
-    if (!sending.value) drafts.set(previous, { text: input.value, dispatch: dispatchMode.value });
+  if (previous !== g.id || sending.value) {
+    if (previous) saveDraft(previous);
     const draft = drafts.get(g.id);
     input.value = draft?.text ?? '';
     dispatchMode.value = draft?.dispatch ?? false;
@@ -314,7 +326,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
   retireSelection();
   const selected = selection;
   sessionReady.value = false;
-  needsReview.value = false;
+  review.value = 'none';
   loading.value = true;
   sending.value = false;
   activeGroup.value = g;
@@ -328,17 +340,21 @@ async function selectGroup(g: AiGroup): Promise<void> {
       );
       if (selected === selection) mergeMessages(rows);
     };
-    const denied = deniedGroups.has(g.id);
-    if (denied) {
+    const checkHost = deniedGroups.has(g.id) || interrupted.has(g.id);
+    if (checkHost) {
       transport.retire();
       await readHost();
       if (selected !== selection) return;
     }
     const enabled = await transport.start(g.id);
     if (selected !== selection) return;
-    if (!enabled && !denied) await readHost();
+    if (!enabled && !checkHost) await readHost();
     if (selected !== selection) return;
     deniedGroups.delete(g.id);
+    if (interrupted.has(g.id)) {
+      review.value = 'check';
+      chatError.value = '发送结果尚未确认，请核对群消息，避免重复派工';
+    }
     sessionReady.value = true;
   } catch (error) {
     if (selected !== selection) return;
@@ -349,12 +365,20 @@ async function selectGroup(g: AiGroup): Promise<void> {
   }
 }
 
+function acknowledgeReview() {
+  if (!activeGroup.value || !sessionAvailable.value || !reviewReady.value) return;
+  interrupted.delete(activeGroup.value.id);
+  review.value = 'none';
+  chatError.value = '';
+}
+
 async function send(): Promise<void> {
   const text = input.value.trim();
   const g = activeGroup.value;
   if (!text || !g || membersLocked.value || needsReview.value || !sessionAvailable.value) return;
   const selected = selection;
   drafts.set(g.id, { text, dispatch: dispatchMode.value });
+  interrupted.add(g.id);
   input.value = '';
   messages.value = [
     ...messages.value,
@@ -372,6 +396,7 @@ async function send(): Promise<void> {
     if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validMessage(row, g.id))) {
       throw new Error('缺少当前群消息回执');
     }
+    interrupted.delete(g.id);
     drafts.delete(g.id);
     messages.value = messages.value.filter((m) => !m.id.startsWith('local-'));
     mergeMessages(res.messages);
@@ -384,8 +409,11 @@ async function send(): Promise<void> {
     if (selected !== selection) return;
     messages.value = messages.value.filter((m) => !m.id.startsWith('local-'));
     input.value = text;
-    if (accessDenied(error)) return pauseGroup();
-    needsReview.value = true;
+    if (accessDenied(error)) {
+      interrupted.delete(g.id);
+      return pauseGroup();
+    }
+    review.value = 'reconnect';
     chatError.value = '发送结果尚未确认，请重新连接核对消息，避免重复派工';
   } finally {
     if (selected === selection) sending.value = false;
@@ -419,7 +447,7 @@ async function updateMembers(change?: PickEmployee | string): Promise<void> {
   membership = controller;
   editing.value = true;
   memberNotice.value = '';
-  if (change) uncertainGroups.value.add(g.id);
+  if (change) uncertainGroups.add(g.id);
   const action = typeof change === 'string' ? '移出' : change ? '添加' : '核对';
   try {
     const updated = await readWithDeadline(async signal => {
@@ -431,7 +459,7 @@ async function updateMembers(change?: PickEmployee | string): Promise<void> {
     if (membership !== controller) return;
     if (!updated || updated.id !== g.id || !Array.isArray(updated.members)
       || updated.members.some(row => !row?.employee_id)) throw new Error('成员回执不完整');
-    uncertainGroups.value.delete(g.id);
+    uncertainGroups.delete(g.id);
     if (change) {
       const employee = typeof change === 'string' ? change : change.employee_id;
       const present = updated.members.some(row => row.employee_id === employee);

@@ -3,8 +3,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ref } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
-import { fetchAiGroups, createAiGroup, type AiGroup } from '@/api/aiGroups'
-vi.mock('@/api/aiGroups', () => ({ fetchAiGroups: vi.fn().mockResolvedValue([]), createAiGroup: vi.fn() }))
+import { fetchAiGroups, createAiGroup, postAiGroupMessage, removeAiGroupMember, fetchAiGroupMessages, type AiGroup } from '@/api/aiGroups'
+vi.mock('@/api/aiGroups', () => ({ fetchAiGroups: vi.fn().mockResolvedValue([]), createAiGroup: vi.fn(),
+  fetchAiGroupMessages: vi.fn().mockResolvedValue([]), postAiGroupMessage: vi.fn(), removeAiGroupMember: vi.fn(), addAiGroupMember: vi.fn(),
+}))
+vi.mock('@/composables/messenger/useOpenIMGroup', () => ({
+  openimGroupUnread: {},
+  useOpenIMGroup: () => ({ start: vi.fn().mockResolvedValue(true), history: vi.fn(), active: ref(true),
+    connected: ref(true), interrupted: ref(false), retire: vi.fn(), error: ref(''), hasOlder: ref(false) }),
+}))
 import ImMessengerView from './ImMessengerView.vue'
 import SharedIssueAcceptancePanel from '@/components/SharedIssueAcceptancePanel.vue'
 
@@ -367,6 +374,84 @@ describe('ImMessengerView.vue', () => {
       },
       { scope: 'mobile' },
     )
+  })
+
+  it.each(['draft', 'send', 'members', 'new group', 'return', 'account'])('retains the selected group across %s changes', async mode => {
+    const { authApi } = await import('@/api/auth')
+    vi.mocked(authApi.getCurrentUser).mockResolvedValueOnce({
+      data: { user: { id: 1 }, account_kind: 'admin', market_is_admin: true },
+    } as Awaited<ReturnType<typeof authApi.getCurrentUser>>)
+    const group: AiGroup = { id: 'one', name: '原群', member_count: 1, members: [
+      { employee_id: 'e1', mod_id: 'm1', name: '成员', avatar: '', summary: '' },
+    ], last_message_at: '', last_message_preview: '', department_key: '' }
+    vi.mocked(fetchAiGroups).mockResolvedValueOnce([group, { ...group, id: 'two', name: '第二群' }])
+    const wrapper = mount(ImMessengerView, { global: { stubs: { RouterLink: true } } })
+    const select = async (name: string) => {
+      await wrapper.findAll('.im-conv-item--pinned').find(row => row.text().includes(name))!.trigger('click')
+      await flushPromises()
+    }
+    try {
+      await flushPromises()
+      await select('原群')
+      let created!: () => void
+      if (mode === 'new group' || mode === 'return') {
+        vi.stubGlobal('prompt', vi.fn(() => '新建的群'))
+        vi.mocked(createAiGroup).mockReturnValueOnce(new Promise(resolve => {
+          created = () => resolve({ ...group, id: 'new', name: '新建的群' })
+        }))
+        await wrapper.get('button[title="创建群聊"]').trigger('click')
+      }
+      await wrapper.get('.aigc [aria-pressed]').trigger('click')
+      await wrapper.get('.aigc .chat-input').setValue('保留任务')
+      if (mode === 'send') {
+        vi.mocked(postAiGroupMessage).mockReturnValueOnce(new Promise(() => {}))
+        await wrapper.get('.aigc .chat-send').trigger('click')
+      }
+      if (mode === 'members') {
+        vi.mocked(removeAiGroupMember).mockReturnValueOnce(new Promise(() => {}))
+        await wrapper.get('.aigc [aria-expanded]').trigger('click')
+        await wrapper.get('.aigc-text-btn--danger').trigger('click')
+      }
+      await select('第二群')
+      expect(wrapper.get('.aigc .chat-input').element).toHaveProperty('value', '')
+      if (mode === 'account') {
+        productReadAccountEpoch.value++
+        await flushPromises()
+        vi.stubGlobal('prompt', vi.fn(() => group.name))
+        vi.mocked(createAiGroup).mockResolvedValueOnce(group)
+        await wrapper.get('button[title="创建群聊"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('.aigc .chat-input').element).toHaveProperty('value', '')
+        expect(wrapper.get('.aigc [aria-pressed]').attributes('aria-pressed')).toBe('false')
+        return
+      }
+      if (mode !== 'new group') await select('原群')
+      if (created) {
+        created()
+        await flushPromises()
+        expect(wrapper.text()).toContain('新建的群')
+        expect(wrapper.get('.aigc .chat-title').text()).toBe(mode === 'return' ? '原群' : '第二群')
+        return
+      }
+      if (mode === 'members') {
+        expect(wrapper.get('.aigc .chat-input').attributes('disabled')).toBeDefined()
+        vi.mocked(fetchAiGroups).mockResolvedValueOnce([group])
+        await wrapper.get('.aigc-member-check').trigger('click')
+        await flushPromises()
+        expect(removeAiGroupMember).toHaveBeenCalledOnce()
+      }
+      if (mode === 'send') {
+        expect(fetchAiGroupMessages).toHaveBeenCalledOnce()
+        expect(postAiGroupMessage).toHaveBeenCalledOnce()
+        expect(wrapper.text()).toContain('发送结果尚未确认')
+        expect(wrapper.get('.aigc .chat-send').attributes('disabled')).toBeDefined()
+        await wrapper.get('.aigc-reviewed').trigger('click')
+        expect(wrapper.get('.aigc .chat-send').attributes('disabled')).toBeUndefined()
+        expect(postAiGroupMessage).toHaveBeenCalledOnce()
+      }
+      expect(wrapper.get('.aigc .chat-input').element).toHaveProperty('value', '保留任务')
+      expect(wrapper.get('.aigc [aria-pressed]').attributes('aria-pressed')).toBe('true')
+    } finally { wrapper.unmount() }
   })
 
   it.each(['list', 'create', 'account', 'unmount', 'confirmed', 'partial'])('recovers messenger group requests after %s interruption', async mode => {
