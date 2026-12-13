@@ -20,6 +20,7 @@ from app.application.agent_orchestrator.runtime_context import merge_runtime_con
 from app.application.agent_orchestrator.session_renewal import renew_approval_session
 from app.application.agent_orchestrator.task_execution_models import (
     require_execution_identity,
+    resumed_execution_state,
     xiaox_queue_outcome,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -567,7 +568,8 @@ def resume_and_enqueue(
         )
         context = merge_runtime_context(run, runtime_context)
         next_status = resumed_run_status(run)
-        queue_state = "waiting_approval" if next_status == "waiting_user" else next_status
+        run.status = next_status
+        queue_state = resumed_execution_state(run)
         if execution is not None and not execution_transition_allowed(
             str(execution.state), queue_state
         ):
@@ -625,7 +627,6 @@ def resume_and_enqueue(
             "requested_by": principal_id,
             "command_id": command.command_id,
         }
-        run.status = next_status
         if next_status == "queued":
             run.metadata["dispatch"] = {
                 "state": "queued",

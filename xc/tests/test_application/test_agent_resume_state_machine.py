@@ -307,6 +307,38 @@ def paired_queue(repository):
     return InMemoryTaskExecutionRepository(run_repository=repository)
 
 
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        ("clarification", "waiting_input"),
+        ("native_input", "waiting_input"),
+        ("token", "waiting_auth"),
+        ("approval", "waiting_approval"),
+    ],
+)
+def test_resume_keeps_original_wait_without_execution(repository, paired_queue, kind, expected):
+    service = Lifecycle(repository)
+    step = AgentStep("gate", "customers", "query", status="waiting_user")
+    run = AgentRun("owner", "retain original wait", status="waiting_user", steps=[step])
+    if kind == "clarification":
+        step.tool_id, step.action = "clarify", "ask"
+    elif kind == "native_input":
+        run.metadata["xiaox_runtime"] = {"waiting_input": {"question": "Which customer?"}}
+    elif kind == "token":
+        step.output = {"requires_token": True}
+    else:
+        step.risk = "high"
+    repository.save(run)
+    paired_queue.enqueue(run, requested_by="owner")
+    assert paired_queue.transition(run.run_id, expected).state == expected
+    assert service.pause_run(run.run_id, requested_by="owner").status == "paused"
+    result = service.resume_run(run.run_id, requested_by="owner", execution_queue=paired_queue)
+    assert result.status == "waiting_user"
+    assert paired_queue.get(run.run_id).state == expected
+    assert paired_queue.claim("worker", run_id=run.run_id, lease_seconds=60) is None
+    assert not service.executed
+
+
 def test_direct_pause_parks_original_queue_without_a_worker(repository, paired_queue):
     queue = paired_queue
     service = Lifecycle(repository)

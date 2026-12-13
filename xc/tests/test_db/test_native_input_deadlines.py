@@ -26,7 +26,16 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 @pytest.mark.parametrize(
     "case",
-    ["race", "committed_answer", "outstanding_effect", "already_unknown", "history", "revoked"],
+    [
+        "race",
+        "resumed_answer",
+        "resumed_expiry",
+        "committed_answer",
+        "outstanding_effect",
+        "already_unknown",
+        "history",
+        "revoked",
+    ],
 )
 def test_original_read_question_settles_once(
     isolated_business_engine, monkeypatch, trusted_actor, case
@@ -102,7 +111,20 @@ def test_original_read_question_settles_once(
     early = (deadline - timedelta(microseconds=1)).isoformat()
     monkeypatch.setattr(run_sql_repository, "utc_now_iso", lambda: early)
     monkeypatch.setattr(clarification_deadlines, "utc_now_iso", lambda: deadline.isoformat())
-    if case == "revoked":
+    if case.startswith("resumed_"):
+        assert host.pause_run(run.run_id, requested_by="7").status == "paused"
+        assert queue.get(run.run_id).state == "paused"
+        resumed = host.resume_run(
+            run.run_id, requested_by="7", runtime_context=actor.context, execution_queue=queue
+        )
+        assert resumed.status == "waiting_user"
+        assert durable.get(run.run_id).final_output["clarification"] == question
+        assert queue.get(run.run_id).state == "waiting_input"
+        if case == "resumed_answer":
+            assert answer()
+        else:
+            assert scan() == 1
+    elif case == "revoked":
         with actor.factory.begin() as db:
             state = db.query(UserSession).filter_by(session_id=actor.session_id).one()
             db.delete(state)
