@@ -68,7 +68,7 @@ describe('AiGroupChatView', () => {
     fetchAiGroups.mockResolvedValue([])
     fetchAiGroupMessages.mockResolvedValue([])
     apiFetchMock.mockResolvedValue({
-      json: async () => ({ data: { items: [] } }),
+      json: async () => ({ data: { candidates: [] } }),
     } as Response)
   })
 
@@ -314,7 +314,7 @@ describe('AiGroupChatView', () => {
     const removeBtn = wrapper.find('.aigc-text-btn--danger')
     await removeBtn.trigger('click')
     await flushPromises()
-    expect(removeAiGroupMember).toHaveBeenCalledWith('g1', 'e1', 'admin')
+    expect(removeAiGroupMember).toHaveBeenCalledWith('g1', 'e1', 'admin', expect.any(AbortSignal))
   })
 
   it('creates new group when create button is clicked and prompt is filled', async () => {
@@ -325,7 +325,7 @@ describe('AiGroupChatView', () => {
     await flushPromises()
     await wrapper.find('.aigc-icon-btn').trigger('click')
     await flushPromises()
-    expect(createAiGroup).toHaveBeenCalledWith('新群', 'admin')
+    expect(createAiGroup).toHaveBeenCalledWith('新群', 'admin', expect.any(AbortSignal))
     promptSpy.mockRestore()
   })
 
@@ -356,9 +356,9 @@ describe('AiGroupChatView', () => {
     apiFetchMock.mockResolvedValue({
       json: async () => ({
         data: {
-          items: [
-            { id: 'e1', display_name: '员工1' },
-            { id: 'e2', display_name: '员工2' },
+          candidates: [
+            { employee_id: 'e1', name: '员工1' },
+            { employee_id: 'e2', name: '员工2' },
           ],
         },
       }),
@@ -366,7 +366,7 @@ describe('AiGroupChatView', () => {
     mountView()
     await flushPromises()
     expect(apiFetchMock).toHaveBeenCalledWith(
-      '/api/mobile/v1/admin/employees',
+      '/api/admin/ai-groups/candidates',
       expect.objectContaining({ headers: { 'Content-Type': 'application/json' } }),
     )
   })
@@ -523,8 +523,8 @@ describe('AiGroupChatView', () => {
     const employee = { employee_id: 'e2', mod_id: 'mod-2', name: '新增员工', avatar: '/avatars/e2.png', summary: '待加入' }
     const other = { ...sampleGroup, id: 'g2', name: '另一个群' }
     fetchAiGroups.mockResolvedValue([{ ...sampleGroup, members: [{ ...sampleGroup.members[0], avatar: 'https://example.com/e1.png' }] }, other])
-    apiFetchMock.mockResolvedValue({ json: async () => ({ employees: [
-      { id: 'e1', display_name: '已加入' }, employee, { employee_id: 'e3', name: '无头像' }, {},
+    apiFetchMock.mockResolvedValue({ json: async () => ({ candidates: [
+      { employee_id: 'e1', name: '已加入' }, employee, { employee_id: 'e3', name: '无头像' }, {},
     ] }) })
     mocks.addAiGroupMember.mockResolvedValue(result === 'success' ? { ...sampleGroup, members: [...sampleGroup.members, employee], member_count: 3 } : null)
     if (result === 'error') mocks.addAiGroupMember.mockRejectedValueOnce(new Error('member service offline'))
@@ -537,7 +537,7 @@ describe('AiGroupChatView', () => {
     expect(candidate.get('img').attributes('src')).toBe('/avatars/e2.png')
     await candidate.trigger('click')
     await flushPromises()
-    expect(mocks.addAiGroupMember).toHaveBeenCalledWith('g1', employee, 'admin')
+    expect(mocks.addAiGroupMember).toHaveBeenCalledWith('g1', employee, 'admin', expect.any(AbortSignal))
     expect(wrapper.findAll('.aigc-member--add')).toHaveLength(result === 'success' ? 1 : 2)
     expect(wrapper.findAll('.aigc-group')[1].text()).toContain('另一个群')
     expect(wrapper.get('.aigc-members__head').text()).toContain(result === 'success' ? '3' : '2')
@@ -549,7 +549,7 @@ describe('AiGroupChatView', () => {
     const wrapper = mountView()
     await flushPromises()
     await wrapper.get('.aigc-text-btn:not([aria-pressed])').trigger('click')
-    expect(wrapper.text()).toContain('没有可添加的 AI 员工')
+    expect(wrapper.text()).toContain('员工列表加载失败')
     expect(wrapper.get('.chat-title').text()).toBe('测试群')
   })
 
@@ -631,4 +631,105 @@ describe('group chat recovery', () => {
     expect(wrapper.text()).not.toContain(sampleMessage.body)
     expect(postAiGroupMessage).toHaveBeenCalledTimes(1)
   })
+})
+
+describe('recovering group management receipts', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    fetchAiGroups.mockResolvedValue([sampleGroup, { ...sampleGroup, id: 'g2', name: '第二群' }])
+    fetchAiGroupMessages.mockResolvedValue([])
+    apiFetchMock.mockResolvedValue({ json: async () => ({ candidates: [] }) })
+  })
+  afterEach(() => vi.useRealTimers())
+
+  async function drawer() {
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[aria-expanded]').trigger('click')
+    return wrapper
+  }
+
+  it('does not repeat an unconfirmed removal and checks the current group without another write', async () => {
+    let finish!: (group: unknown) => void
+    removeAiGroupMember.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = await drawer()
+    const remove = wrapper.get('.aigc-text-btn--danger')
+    await remove.trigger('click')
+    await remove.trigger('click')
+    expect(removeAiGroupMember).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(wrapper.text()).toContain('核对群成员')
+    fetchAiGroups.mockResolvedValueOnce([{ ...sampleGroup, members: [], member_count: 0 }])
+    await wrapper.get('.aigc-member-check').trigger('click')
+    await flushPromises()
+    expect(removeAiGroupMember).toHaveBeenCalledOnce()
+    expect(wrapper.find('.aigc-text-btn--danger').exists()).toBe(false)
+    finish(sampleGroup)
+    await flushPromises()
+    expect(wrapper.emitted('group-updated')).toHaveLength(1)
+  })
+
+  it.each([null, { ...sampleGroup, id: 'g2', members: [] }, sampleGroup])('does not accept an unrelated or unchanged removal %#', async result => {
+    removeAiGroupMember.mockResolvedValueOnce(result)
+    const wrapper = await drawer()
+    await wrapper.get('.aigc-text-btn--danger').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.chat-title').text()).toBe('测试群')
+    expect(wrapper.emitted('group-updated')).toBeUndefined()
+    expect(wrapper.get('.aigc-members [role="alert"]').text()).toContain('移出')
+  })
+
+  it('allows checking the list after a lost create receipt without creating twice', async () => {
+    vi.spyOn(window, 'prompt').mockReturnValue('新群')
+    createAiGroup.mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.aigc-icon-btn').trigger('click')
+    await wrapper.get('.aigc-icon-btn').trigger('click')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(createAiGroup).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('核对群列表')
+    await wrapper.get('.aigc-list [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(fetchAiGroups).toHaveBeenCalledTimes(2)
+    expect(createAiGroup).toHaveBeenCalledOnce()
+  })
+
+  it('retries stalled discovery against the group directory and skips malformed entries', async () => {
+    apiFetchMock.mockReturnValueOnce(new Promise(() => {}))
+    const wrapper = await drawer()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(wrapper.text()).toContain('员工列表加载失败')
+    apiFetchMock.mockResolvedValueOnce({ json: async () => ({ candidates: [null, { employee_id: 'e3', name: '新员工' }] }) })
+    await wrapper.get('.aigc-members [role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.aigc-member--add').text()).toContain('新员工')
+    expect(apiFetchMock).toHaveBeenLastCalledWith('/api/admin/ai-groups/candidates', expect.anything())
+  })
+  it('ignores late changes across groups and requires a current roster before sending', async () => {
+    let finish!: (group: unknown) => void
+    removeAiGroupMember.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = await drawer()
+    await wrapper.get('.chat-input').setValue('待发消息')
+    await wrapper.get('.aigc-text-btn--danger').trigger('click')
+    await wrapper.findAll('.aigc-group')[1].trigger('click')
+    await flushPromises()
+    expect(removeAiGroupMember.mock.calls[0][3].aborted).toBe(true)
+    finish({ ...sampleGroup, members: [] })
+    await flushPromises()
+    expect(wrapper.get('.chat-title').text()).toBe('第二群')
+    expect(wrapper.emitted('group-updated')).toBeUndefined()
+    await wrapper.findAll('.aigc-group')[0].trigger('click')
+    await flushPromises()
+    await wrapper.get('[aria-expanded]').trigger('click')
+    expect(wrapper.get('.chat-send').attributes('disabled')).toBeDefined()
+    await wrapper.get('.aigc-member-check').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.chat-send').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', '待发消息')
+    expect(postAiGroupMessage).not.toHaveBeenCalled()
+    expect(removeAiGroupMember).toHaveBeenCalledOnce()
+  })
+
 })

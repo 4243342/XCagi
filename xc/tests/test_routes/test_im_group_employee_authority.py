@@ -111,3 +111,24 @@ async def test_im_group_dependency_user_cannot_replace_session(trusted_actor, mo
     )
     assert result.status_code == 403
     factory.assert_not_called()
+
+
+def test_group_candidate_directory_can_retry_without_reporting_a_false_empty_list(
+    tmp_path, monkeypatch
+):
+    from app.application.ai_group_chat_service import AiGroupChatService
+    from app.fastapi_routes import im_ai_group_routes, im_routes
+
+    load = MagicMock(
+        side_effect=[OSError("internal directory detail"), [], [{"employee_id": "e1"}]]
+    )
+    service = AiGroupChatService(storage_root=tmp_path, employee_loader=load, mode="admin")
+    monkeypatch.setattr(im_routes, "_ai_group_guard", lambda request: None)
+    monkeypatch.setattr(im_routes, "AiGroupChatService", lambda: service)
+    read = im_ai_group_routes.admin_ai_group_candidates
+    failed = read(request=MagicMock(), user=MagicMock())
+    assert failed.status_code == 500
+    assert b"internal directory detail" not in failed.body
+    assert read(request=MagicMock(), user=MagicMock()) == {"success": True, "candidates": []}
+    result = read(request=MagicMock(), user=MagicMock())
+    assert [item["employee_id"] for item in result["candidates"]] == ["e1"]

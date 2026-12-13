@@ -4,7 +4,11 @@
     <aside v-if="!group" class="aigc-list">
       <div class="aigc-list__head">
         <span>群聊</span>
-        <button class="aigc-icon-btn" title="创建群聊" @click="onCreateGroup">＋</button>
+        <button class="aigc-icon-btn" title="创建群聊" :disabled="creating || createUnconfirmed || loadingGroups" @click="onCreateGroup">＋</button>
+      </div>
+      <div v-if="createUnconfirmed" class="aigc-error" role="alert">
+        建群结果未确认，请先核对群列表。
+        <button class="aigc-text-btn" :disabled="loadingGroups" @click="loadGroups()">核对群列表</button>
       </div>
       <div class="aigc-list__body">
         <button
@@ -37,10 +41,14 @@
       </div>
 
       <p v-if="receiptError" class="aigc-error" role="status">{{ receiptError }}</p>
+      <div v-if="needsMemberCheck && !showMembers" class="aigc-error" role="alert">
+        请先确认群成员，再发送消息。
+        <button class="aigc-text-btn aigc-member-check" :disabled="editing" @click="updateMembers()">核对群成员</button>
+      </div>
       <MatureChat :room-id="activeGroup.id" :title="activeGroup.name"
         :subtitle="`${activeGroup.member_count} 个 AI 成员${transport.active.value ? (transport.connected.value ? ' · 已连接' : ' · 连接中') : ''}`"
-        :rows="chatRows" v-model:draft="input" :disabled="sending || needsReview || !sessionAvailable"
-        :busy-label="sending ? sendingLabel : needsReview ? '请先重新连接并核对群消息' : '正在连接…'" :has-more="transport.hasOlder.value" :placeholder="inputPlaceholder"
+        :rows="chatRows" v-model:draft="input" :disabled="membersLocked || needsReview || !sessionAvailable"
+        :busy-label="sending ? sendingLabel : editing ? '正在更新群成员…' : needsMemberCheck ? '请先核对群成员' : needsReview ? '请先重新连接并核对群消息' : '正在连接…'" :has-more="transport.hasOlder.value" :placeholder="inputPlaceholder"
         @send="send" @load-older="loadOlder">
         <template #avatar><GroupAvatar :name="activeGroup.name" :members="activeGroup.members" /></template>
         <template #actions>
@@ -56,6 +64,10 @@
     <!-- 群成员抽屉 -->
     <aside class="aigc-members" v-if="showMembers && activeGroup">
       <div class="aigc-members__head">群成员（{{ activeGroup.member_count }}）<button class="aigc-text-btn" @click="showMembers = false">关闭</button></div>
+      <div v-if="memberNotice || needsMemberCheck" class="aigc-error" role="alert">
+        {{ memberNotice || '成员变更结果未确认。' }}
+        <button v-if="needsMemberCheck" class="aigc-text-btn aigc-member-check" :disabled="editing" @click="updateMembers()">核对群成员</button>
+      </div>
       <div v-for="mem in activeGroup.members" :key="mem.employee_id" class="aigc-member">
         <div class="aigc-member__main">
           <div class="aigc-member__avatar">
@@ -71,11 +83,15 @@
           </div>
           <span class="aigc-member__name">{{ mem.name }}</span>
         </div>
-        <button class="aigc-text-btn aigc-text-btn--danger" @click="removeMember(mem.employee_id)">移出</button>
+        <button class="aigc-text-btn aigc-text-btn--danger" :disabled="membersLocked" @click="updateMembers(mem.employee_id)">移出</button>
       </div>
       <div class="aigc-members__head">添加 AI 成员</div>
-      <div v-if="!addableEmployees.length" class="aigc-empty aigc-empty--sm">没有可添加的 AI 员工</div>
-      <button v-for="e in addableEmployees" :key="e.employee_id" class="aigc-member aigc-member--add" @click="addMember(e)">
+      <div v-if="catalogFailed" class="aigc-error" role="alert">
+        员工列表加载失败 <button class="aigc-text-btn" @click="loadEmployees()">重试</button>
+      </div>
+      <div v-else-if="catalogBusy" class="aigc-empty">正在读取员工列表…</div>
+      <div v-else-if="!addableEmployees.length" class="aigc-empty aigc-empty--sm">没有可添加的 AI 员工</div>
+      <button v-for="e in addableEmployees" :key="e.employee_id" class="aigc-member aigc-member--add" :disabled="membersLocked" @click="updateMembers(e)">
         <div class="aigc-member__main">
           <div class="aigc-member__avatar">
             <img
@@ -120,7 +136,7 @@ import { groupSendingLabel, resolveAiGroupMessageUi } from '@/utils/aiGroupMessa
 import { useAiGroupResultRefresh } from '@/composables/messenger/useAiGroupResultRefresh';
 import { useOpenIMGroup } from '@/composables/messenger/useOpenIMGroup';
 
-type PickEmployee = { employee_id: string; mod_id: string; name: string; avatar: string; summary: string };
+type PickEmployee = AiGroupMember;
 
 const props = defineProps<{ group?: AiGroup }>();
 const emit = defineEmits<{ (event: 'group-updated', group: AiGroup): void }>();
@@ -140,14 +156,37 @@ let selection = 0;
 const showMembers = ref(false);
 const dispatchMode = ref(false);
 const chatError = ref('');
+const creating = ref(false);
+const createUnconfirmed = ref(false);
+const catalogBusy = ref(false);
+const catalogFailed = ref(false);
+const editing = ref(false);
+const memberNotice = ref('');
+const uncertainGroups = ref(new Set<string>());
+const needsMemberCheck = computed(() => uncertainGroups.value.has(activeGroup.value?.id || ''));
+const membersLocked = computed(() => editing.value || sending.value || needsMemberCheck.value);
+let creation: AbortController | undefined;
+let membership: AbortController | undefined;
+let catalog: AbortController | undefined;
+function retireDirectory() {
+  creation?.abort();
+  catalog?.abort();
+  creation = catalog = undefined;
+  creating.value = createUnconfirmed.value = catalogBusy.value = catalogFailed.value = false;
+  uncertainGroups.value.clear();
+}
 const drafts = new Map<string, { text: string; dispatch: boolean }>();
 let pending: AbortController | undefined;
 function retireSelection() {
   selection++;
+  membership?.abort();
+  membership = undefined;
+  editing.value = false;
+  memberNotice.value = '';
   pending?.abort();
   pending = undefined;
 }
-onBeforeUnmount(() => { retireSelection(); listRead?.abort(); listRead = undefined; });
+onBeforeUnmount(() => { retireSelection(); retireDirectory(); listRead?.abort(); listRead = undefined; });
 function mergeMessages(rows: AiGroupMessage[]) {
   const existing = messages.value.filter(m => !m.id.startsWith('local-') || !rows.some(row => row.role === 'user' && row.body === m.body));
   messages.value = [...new Map([...existing, ...rows].map(row => [row.id, row])).values()]
@@ -173,6 +212,7 @@ watch(productReadAccountEpoch, () => {
   retireSelection();
   listRead?.abort();
   loadingGroups.value = listFailed.value = false;
+  retireDirectory();
   drafts.clear();
   deniedGroups.clear();
   dispatchMode.value = false;
@@ -239,6 +279,7 @@ async function loadGroups(): Promise<void> {
     const rows = await readWithDeadline(signal => fetchAiGroups('admin', signal), 15_000, '群列表加载超时', controller);
     if (!current()) return;
     groups.value = rows;
+    createUnconfirmed.value = false;
     if (!activeGroup.value && rows.length) void selectGroup(rows[0]);
   } catch {
     if (current()) listFailed.value = true;
@@ -291,7 +332,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
 async function send(): Promise<void> {
   const text = input.value.trim();
   const g = activeGroup.value;
-  if (!text || !g || sending.value || needsReview.value || !sessionAvailable.value) return;
+  if (!text || !g || membersLocked.value || needsReview.value || !sessionAvailable.value) return;
   const selected = selection;
   drafts.set(g.id, { text, dispatch: dispatchMode.value });
   input.value = '';
@@ -332,68 +373,91 @@ async function send(): Promise<void> {
 }
 
 async function onCreateGroup(): Promise<void> {
-  const epoch = productReadAccountEpoch.value;
-  const name = window.prompt('群名称');
-  if (!name || !name.trim()) return;
+  if (creating.value || createUnconfirmed.value || loadingGroups.value) return;
+  const name = window.prompt('群名称')?.trim();
+  if (!name) return;
+  const controller = new AbortController();
+  creation = controller;
+  creating.value = true;
   try {
-    await createAiGroup(name.trim(), 'admin');
-    if (epoch === productReadAccountEpoch.value) await loadGroups();
+    const group = await readWithDeadline(signal => createAiGroup(name, 'admin', signal), 15_000, '建群超时', controller);
+    if (creation !== controller) return;
+    if (!group?.id) throw new Error('缺少建群回执');
+    await loadGroups();
   } catch {
-    /* ignore */
+    if (creation === controller) createUnconfirmed.value = true;
+  } finally {
+    if (creation === controller) creating.value = false;
   }
 }
 
-async function addMember(e: PickEmployee): Promise<void> {
+// A missing receipt must never turn a membership check into a second write.
+async function updateMembers(change?: PickEmployee | string): Promise<void> {
   const g = activeGroup.value;
-  if (!g) return;
-  const selected = selection;
+  if (!g || editing.value || sending.value || (change && needsMemberCheck.value)) return;
+  const controller = new AbortController();
+  membership = controller;
+  editing.value = true;
+  memberNotice.value = '';
+  if (change) uncertainGroups.value.add(g.id);
+  const action = typeof change === 'string' ? '移出' : change ? '添加' : '核对';
   try {
-    const updated = await addAiGroupMember(g.id, e, 'admin');
-    if (updated && selected === selection) {
-      emit('group-updated', updated);
-      activeGroup.value = updated;
-      groups.value = groups.value.map((x) => (x.id === updated.id ? updated : x));
+    const updated = await readWithDeadline(async signal => {
+      if (!change) return (await fetchAiGroups('admin', signal)).find(row => row.id === g.id);
+      return typeof change === 'string'
+        ? removeAiGroupMember(g.id, change, 'admin', signal)
+        : addAiGroupMember(g.id, change, 'admin', signal);
+    }, 15_000, '成员操作超时', controller);
+    if (membership !== controller) return;
+    if (!updated || updated.id !== g.id || !Array.isArray(updated.members)
+      || updated.members.some(row => !row?.employee_id)) throw new Error('成员回执不完整');
+    uncertainGroups.value.delete(g.id);
+    if (change) {
+      const employee = typeof change === 'string' ? change : change.employee_id;
+      const present = updated.members.some(row => row.employee_id === employee);
+      if (present !== (typeof change !== 'string')) {
+        memberNotice.value = '未能' + action + '该成员，请核对群成员名单。';
+        return;
+      }
     }
+    activeGroup.value = updated;
+    groups.value = groups.value.map(row => row.id === g.id ? updated : row);
+    emit('group-updated', updated);
   } catch {
-    /* ignore */
-  }
-}
-
-async function removeMember(employeeId: string): Promise<void> {
-  const g = activeGroup.value;
-  if (!g) return;
-  const selected = selection;
-  try {
-    const updated = await removeAiGroupMember(g.id, employeeId, 'admin');
-    if (updated && selected === selection) {
-      emit('group-updated', updated);
-      activeGroup.value = updated;
-      groups.value = groups.value.map((x) => (x.id === updated.id ? updated : x));
-    }
-  } catch {
-    /* ignore */
+    if (membership === controller) memberNotice.value = action + '成员结果未确认，请先核对群成员。';
+  } finally {
+    if (membership === controller) editing.value = false;
   }
 }
 
 async function loadEmployees(): Promise<void> {
-  const epoch = productReadAccountEpoch.value;
+  if (catalogBusy.value) return;
+  const controller = new AbortController();
+  catalog = controller;
+  catalogBusy.value = true;
+  catalogFailed.value = false;
   try {
-    const res = await apiFetch('/api/mobile/v1/admin/employees', { headers: { 'Content-Type': 'application/json' } });
-    const json = (await res.json()) as { data?: { items?: unknown[]; employees?: unknown[] }; items?: unknown[]; employees?: unknown[] };
-    if (epoch !== productReadAccountEpoch.value) return;
-    const payload = json.data || json;
-    const rows = (payload.items || payload.employees || []) as Array<Record<string, unknown>>;
-    employees.value = rows
-      .map((r) => ({
-        employee_id: String(r.id || r.employee_id || '').trim(),
+    const rows = await readWithDeadline(async signal => {
+      const res = await apiFetch('/api/admin/ai-groups/candidates', { headers: { 'Content-Type': 'application/json' }, signal });
+      if (res.ok === false || res.status >= 400) throw new Error('员工列表请求失败');
+      const json = await res.json();
+      const entries = json.data?.candidates ?? json.candidates;
+      if (json.success === false || json.data?.success === false || !Array.isArray(entries)) throw new Error('员工列表不可用');
+      return entries;
+    }, 15_000, '员工列表读取超时', controller);
+    if (catalog !== controller) return;
+    employees.value = rows.filter(r => typeof r?.employee_id === 'string' && r.employee_id.trim())
+      .map(r => ({
+        employee_id: r.employee_id.trim(),
         mod_id: String(r.mod_id || '').trim(),
-        name: String(r.display_name || r.name || r.id || '').trim(),
-        avatar: String(r.avatar || r.avatar_url || '').trim(),
-        summary: String(r.description || r.summary || '').trim(),
-      }))
-      .filter((e) => e.employee_id);
+        name: String(r.name || r.employee_id).trim(),
+        avatar: String(r.avatar || '').trim(),
+        summary: String(r.summary || '').trim(),
+      }));
   } catch {
-    if (epoch === productReadAccountEpoch.value) employees.value = [];
+    if (catalog === controller) catalogFailed.value = true;
+  } finally {
+    if (catalog === controller) catalogBusy.value = false;
   }
 }
 
