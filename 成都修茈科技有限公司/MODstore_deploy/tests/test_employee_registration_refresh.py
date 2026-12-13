@@ -3,8 +3,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from modstore_server import workflow_scheduler_merged as scheduler_module
 from modstore_server import employee_cron_registration_ledger as ledger
+from modstore_server import workflow_scheduler_merged as scheduler_module
 
 
 class RegistrationRefreshTests(TestCase):
