@@ -553,3 +553,91 @@ def test_invalid_decision_diagnostics_exclude_model_content_and_extra_names(gate
     assert "sensitive-sample" not in json.dumps(cycle)
     assert "untrusted-name" not in json.dumps(cycle)
     assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
+
+
+def test_management_reserves_response_before_selecting_observations(gateway_life, monkeypatch):
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True)
+    original = runtime.cognition_messages
+    budget_limits = []
+
+    def crowded(state, domain, facts, *, max_prompt_tokens):
+        budget_limits.append(max_prompt_tokens)
+        extra = [{"ref": f"extra:{i}", "text": "证据" * 150} for i in range(12)]
+        return original(state, domain, facts + extra, max_prompt_tokens=max_prompt_tokens)
+
+    monkeypatch.setattr(runtime, "cognition_messages", crowded)
+    state = asyncio.run(runtime.tick_async())
+    event = next(e for e in state["events"] if e["kind"] == "enterprise")
+    assert event["status"] == "completed"
+    assert budget_limits == [32768 - 1600]
+    budget = event["details"]["decision_budget"]
+    assert budget["output_limit"] == 1600
+    assert budget["prompt_bound"] + 1600 <= budget["total_limit"] == 32768
+    receipt = event["details"]["model_receipts"][0]
+    assert receipt["max_tokens"] == 1600
+    assert receipt["reserved_tokens"] == budget["prompt_bound"] + 1600
+
+
+@pytest.mark.parametrize("finish", ["length", "max_tokens", "MAX_TOKENS"])
+def test_truncated_valid_json_fails_once_then_recovers_on_next_wake(
+    gateway_life, monkeypatch, finish
+):
+    from modstore_server import scheduler_runtime
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True)
+    recorded = []
+    monkeypatch.setattr(scheduler_runtime, "record_job_run", lambda **kw: recorded.append(kw))
+    # Return a syntactically valid proposal with an explicit truncation signal.
+    original = httpx.AsyncClient.send
+
+    async def truncated(self, request, **kwargs):
+        response = await original(self, request, **kwargs)
+        if request.method == "POST":
+            payload = response.json()
+            payload["choices"][0]["finish_reason"] = finish
+            return httpx.Response(200, json=payload, headers=response.headers, request=request)
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx.AsyncClient, "send", truncated)
+        state = asyncio.run(runtime.tick_async())
+    cycle = next(e for e in state["events"] if e["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["details"]["reason"] == "model_decision_truncated"
+    assert cycle["details"]["failure_classification"]["category"] == "model"
+    assert not state["goals"] and not state["unknown_usage"]
+    assert state["budget"]["used_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert state["budget"]["reserved_tokens"] == 0
+    first_request = gateway_life["request_id"]
+    assert asyncio.run(runtime.tick_async())["status"] == "idle"
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 1
+    assert [(row["job_id"], row["status"], row["error"]) for row in recorded] == [
+        ("xiaoc_model_decision", "failed", "model_decision_truncated")
+    ]
+    life._mutate(lambda data, _: data.update(next_wake_at=None))
+    after = asyncio.run(runtime.tick_async())
+    assert gateway_life["request_id"] != first_request
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
+    assert after["budget"]["used_tokens"] == 2 * (PROMPT_TOKENS + COMPLETION_TOKENS)
+    assert len(after["goals"]) == 1
+    assert [row["status"] for row in recorded] == ["failed", "success"]
+
+
+def test_denial_requires_exact_call_bounds_and_original_receipt():
+    from scripts.hold_rejected_planning import _reservation_matches
+
+    receipt = {
+        "max_tokens": 1600,
+        "reserved_tokens": 31504,
+        "admission": {"max_total_tokens": 32768, "max_output_tokens": 1600},
+    }
+    budget = {"total_limit": 32768, "output_limit": 1600, "prompt_bound": 29904}
+    details = {"reservation": 32768, "decision_budget": budget, "model_receipts": [receipt]}
+    assert _reservation_matches(details, receipt)
+    assert not _reservation_matches({"reservation": 32768}, receipt)
+    assert not _reservation_matches({**details, "model_receipts": []}, receipt)
+    for key in budget:
+        changed = {**budget, key: budget[key] + 1}
+        assert not _reservation_matches({**details, "decision_budget": changed}, receipt)
