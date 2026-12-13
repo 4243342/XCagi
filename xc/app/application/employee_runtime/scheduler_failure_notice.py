@@ -126,11 +126,22 @@ def _project(repository, snapshot, *, result_ready=False):
         # predating this grant can never become eligible by a later enrollment.
         _begin_notice_write(db, cron._REGISTRATION_PREFIX + cron.task_id(job, original))
         registration = cron._registration_record(db, job, original, lock=True)
-        saved = cron._registration_payload(registration)
+        try:
+            saved = cron._registration_payload(registration)
+        except RecursionError:
+            return False
+        if registration is not None and type(saved.get("enabled")) is not bool:
+            return False
         grant_field = "result_notice_grant" if result_ready else "failure_notice_grant"
         if saved.get(grant_field) != grant["grant"] or not saved.get("enabled"):
             return reject()
-        context = cron.renew_registered_context(saved["context"])
+        registered = saved.get("context")
+        if not isinstance(registered, dict) or not isinstance(
+            registered.get("_actor_authorization"), dict
+        ):
+            # An unreadable enrollment is not a confirmed withdrawal.
+            return False
+        context = cron.renew_registered_context(registered)
         cron._assert_registration_matches(
             registration,
             context,
