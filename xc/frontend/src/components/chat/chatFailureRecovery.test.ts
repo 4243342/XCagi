@@ -74,6 +74,12 @@ describe('database diagnostic projection', () => {
   })
 })
 
+it('distinguishes a failed business read from an uncertain write', () => {
+  const execution = { intent: 'business_read', committed: false, effect: 'none', outcome: 'not_executed' }
+  expect(chatFailureRecoveryText(readChatExecution({ execution }))).toContain('只读查询')
+  expect(chatFailureRecoveryText(readChatExecution({ execution, reconciliation_required: true }))).toContain('不要重复提交')
+})
+
 describe('conflicting write evidence', () => {
   it.each([
     { execution: { effect: 'partial' } },

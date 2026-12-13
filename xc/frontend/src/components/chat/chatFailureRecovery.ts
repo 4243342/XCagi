@@ -58,7 +58,7 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
 
 export type ChatExecutionOutcome = 'not_executed' | 'partial' | 'unknown' | 'succeeded'
 
-type ChatExecutionLike = { committed?: boolean; effect?: string; outcome?: string } | null | undefined
+type ChatExecutionLike = { intent?: string; committed?: boolean; effect?: string; outcome?: string } | null | undefined
 
 /**
  * 失败语义三档：未执行 / 已执行结果未知 / 部分成功。
@@ -79,6 +79,9 @@ export function chatExecutionOutcome(execution: ChatExecutionLike): ChatExecutio
 export function chatFailureRecoveryText(execution?: ChatExecutionLike): string {
   switch (chatExecutionOutcome(execution)) {
     case 'not_executed':
+      if (execution?.intent === 'business_read' && execution.committed === false && execution.effect === 'none') {
+        return '本轮只读查询未完成，请重新查询缺失的数据。'
+      }
       return '本轮未提交写入，重试只会重新请求模型。'
     case 'partial':
       return '部分步骤已写入、部分未完成。请先核对下方结果，勿整轮重复提交。'
