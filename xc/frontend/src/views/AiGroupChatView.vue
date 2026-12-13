@@ -136,6 +136,7 @@ import { resolveSuperEmployeeAvatarSrc } from '@/constants/superEmployeeAvatars'
 import { apiFetch } from '@/utils/apiBase';
 import { groupSendingLabel, resolveAiGroupMessageUi } from '@/utils/aiGroupMessageUi';
 import { checkedGroupMessages, useAiGroupResultRefresh, validGroupMessage } from '@/composables/messenger/useAiGroupResultRefresh';
+import { readableGroups, validGroup } from '@/composables/messenger/groupDirectory';
 import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery';
 import { useOpenIMGroup } from '@/composables/messenger/useOpenIMGroup';
 
@@ -307,16 +308,6 @@ function messageAvatarSrc(message: AiGroupMessage): string | null {
   return resolved ? withBaseUrl(resolved) : null;
 }
 
-function readableGroups(rows: AiGroup[]): AiGroup[] {
-  const counts = new Map<string, number>();
-  for (const row of rows) {
-    if (typeof row?.id === 'string') counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
-  }
-  return rows.filter(row => typeof row?.id === 'string' && row.id.trim() && counts.get(row.id) === 1
-    && typeof row.name === 'string' && Array.isArray(row.members)
-    && row.members.every(member => typeof member?.employee_id === 'string' && member.employee_id.trim()));
-}
-
 async function loadGroups(): Promise<void> {
   const epoch = productReadAccountEpoch.value;
   listRead?.abort();
@@ -437,7 +428,8 @@ async function send(): Promise<void> {
     drafts.delete(g.id);
     messages.value = messages.value.filter((m) => !m.id.startsWith('local-'));
     mergeMessages(res.messages);
-    if (res.group) {
+    // A confirmed message remains valid even if its optional directory snapshot is broken.
+    if (res.group && validGroup(res.group)) {
       emit('group-updated', res.group);
       activeGroup.value = res.group;
       groups.value = groups.value.map((x) => (x.id === res.group!.id ? res.group! : x));
@@ -494,8 +486,7 @@ async function updateMembers(change?: PickEmployee | string): Promise<void> {
         : addAiGroupMember(g.id, change, 'admin', signal);
     }, 15_000, '成员操作超时', controller);
     if (membership !== controller) return;
-    if (!updated || updated.id !== g.id || !Array.isArray(updated.members)
-      || updated.members.some(row => !row?.employee_id)) throw new Error('成员回执不完整');
+    if (!updated || updated.id !== g.id || !validGroup(updated)) throw new Error('成员回执不完整');
     uncertainGroups.delete(g.id);
     if (change) {
       const employee = typeof change === 'string' ? change : change.employee_id;

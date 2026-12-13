@@ -180,6 +180,24 @@ describe('AiGroupChatView', () => {
     expect(wrapper.find('.chat-send').attributes('disabled')).toBeUndefined()
   })
 
+  it.each([{ members: [null] }, { name: ' ' }, { members: 'broken' }])(
+    'keeps the confirmed message without replacing the group with a damaged snapshot %#', async damage => {
+      fetchAiGroups.mockResolvedValue([sampleGroup])
+      const reply = { ...sampleMessage, body: '收到本轮任务' }
+      postAiGroupMessage.mockResolvedValueOnce({ messages: [reply], group: { ...sampleGroup, ...damage } })
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.get('.chat-input').setValue('已提交的任务')
+      await wrapper.get('.chat-send').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.chat-title').text()).toBe(sampleGroup.name)
+      expect(wrapper.text()).toContain(reply.body)
+      expect(wrapper.emitted('group-updated')).toBeUndefined()
+      expect(wrapper.get('.chat-input').element).toHaveProperty('value', '')
+      expect(postAiGroupMessage).toHaveBeenCalledOnce()
+    },
+  )
+
   it('sends message when send button is clicked', async () => {
     fetchAiGroups.mockResolvedValue([sampleGroup])
     fetchAiGroupMessages.mockResolvedValue([])
