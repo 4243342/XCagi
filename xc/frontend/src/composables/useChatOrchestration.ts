@@ -435,6 +435,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       observation.events = events
       observation.seenEvents = new Set(events.map(event => event.event_id))
       observation.lastEventId = events.at(-1)?.event_id
+      // A reconnect may resume after the worker receipt. A later real
+      // requeue supersedes the old lease, even on the same turn.
+      for (const event of [...events].reverse()) {
+        if (asRecord(event.data?.harness).turn_id !== turn.turnId) continue
+        if (event.event_type === 'runtime.queued' ||
+          (event.event_type === 'run.state_changed' && event.data?.to_status === 'queued')) break
+        if (event.event_type === 'runtime.worker.claimed') {
+          checkRunStatus('running')
+          break
+        }
+      }
       message.agentRunTrace = buildAgentRunTraceFromEvents(events, turn.runId)
       message.thinkingSteps = runtimeRunThinkingSteps(events, turn.turnId)
       renderObservedFeedback(observation)
@@ -531,7 +542,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         if (projectedEvents.length) renderObservedFeedback(observation)
         const eventTurn = asRecord(event.data?.harness).turn_id
         if (eventTurn && eventTurn !== turn.turnId) return
-        if (event.event_type === 'runtime.xiaox.started') checkRunStatus('running')
+        if (event.event_type === 'runtime.xiaox.started' ||
+          (event.event_type === 'runtime.worker.claimed' && eventTurn === turn.turnId)) checkRunStatus('running')
         if (event.event_type === 'run.state_changed') {
           const next = asString(event.data?.to_status)
           // A replay of the initial admission has no prior state. Only an
@@ -551,7 +563,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         if (milestone || ['runtime.xiaox.finished', 'runtime.model.failure', 'runtime.model.reconciled'].includes(event.event_type))
           void agentTaskRuntime.refreshTasks().catch(() => undefined)
       }
-      for (const name of ['runtime.queued', 'runtime.goal.bound', 'runtime.planning_policy.bound', 'runtime.xiaox.started', 'runtime.admission.failed', 'runtime.execution.uncertain',
+      for (const name of ['runtime.queued', 'runtime.worker.claimed', 'runtime.goal.bound', 'runtime.planning_policy.bound', 'runtime.xiaox.started', 'runtime.admission.failed', 'runtime.execution.uncertain',
         'tool.started', 'tool.completed', 'tool.failed', 'run.completed', 'run.failed',
         'runtime.xiaox.turn.started', 'runtime.xiaox.turn.completed',
         'runtime.xiaox.item.started', 'runtime.xiaox.item.completed', 'runtime.model.started',
