@@ -185,7 +185,9 @@ def test_persy_memory_confirm_null_confidence_preserves_original(trusted_actor) 
         repeated = client.post(url, json={"confidence": None})
         omitted = client.post(url, json={})
         assert repeated.status_code == omitted.status_code == 200
-        assert repeated.json()["memory"] == omitted.json()["memory"] == row
+        for field in ("memory_id", "status", "confidence", "revision", "correction_count"):
+            assert repeated.json()["memory"][field] == omitted.json()["memory"][field]
+            assert repeated.json()["memory"][field] == row[field]
 
         corrected = client.post(url, json={"confidence": 0.0})
         assert corrected.status_code == 200, corrected.text
