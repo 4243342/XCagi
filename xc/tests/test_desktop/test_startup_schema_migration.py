@@ -226,3 +226,44 @@ def test_upgrade_checks_every_requested_head_after_alembic_returns(tmp_path, mon
 
     cli.assert_called_once_with("upgrade", target)
     assert migrate._read_stamped_revisions(database) == ("head_a",)
+
+
+@pytest.mark.parametrize("stamp", [None, b"old", "", " ", "\t\r\n", 42, 1.5])
+def test_invalid_sqlite_revision_blocks_automatic_restamp(monkeypatch, tmp_path, stamp):
+    database = tmp_path / "data" / "xcagi.db"
+    database.parent.mkdir()
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE alembic_version (version_num)")
+        conn.execute("INSERT INTO alembic_version VALUES (?)", (stamp,))
+        conn.execute("CREATE TABLE business (id INTEGER)")
+        conn.execute("INSERT INTO business VALUES (7)")
+    conn.close()
+    _patch_migrate_env(monkeypatch, database)
+    monkeypatch.setattr(migrate, "_known_alembic_revisions", lambda: {"2026_07_05_head"})
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["2026_07_05_head"])
+    before = database.read_bytes()
+
+    with pytest.raises(RuntimeError, match="invalid database revision stamp"):
+        migrate.repair_unknown_stamped_revision(tmp_path)
+    with pytest.raises(RuntimeError, match="invalid database revision stamp"):
+        migrate.ensure_startup_migration(tmp_path)
+
+    migrate.backup_database.assert_not_called()
+    migrate.run_alembic_upgrade.assert_not_called()
+    assert database.read_bytes() == before
+
+
+def test_valid_head_does_not_hide_malformed_sqlite_stamp(monkeypatch, tmp_path):
+    database = tmp_path / "data" / "xcagi.db"
+    _make_stamped_db(database, "head")
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO alembic_version VALUES (' ')")
+    conn.close()
+    _patch_migrate_env(monkeypatch, database)
+    monkeypatch.setattr(migrate, "_known_alembic_heads", lambda: ["head"])
+    before = database.read_bytes()
+
+    with pytest.raises(RuntimeError, match="invalid database revision stamp"):
+        migrate.is_schema_current(tmp_path)
+
+    assert database.read_bytes() == before
