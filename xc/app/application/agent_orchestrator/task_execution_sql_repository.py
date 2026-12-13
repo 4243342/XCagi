@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
+from app.application.agent_orchestrator.queue_claim_filters import (
+    claimable_fields,
+    unleased_queue_row,
+)
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_models import (
@@ -639,12 +643,15 @@ class SQLAlchemyTaskExecutionRepository:
 
             has_runs = inspect(db.connection()).has_table(AgentRunRecord.__tablename__)
 
-            eligible = or_(
-                AgentTaskExecutionRecord.state == "queued",
-                and_(
-                    AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
-                    AgentTaskExecutionRecord.lease_expires_at.is_not(None),
-                    AgentTaskExecutionRecord.lease_expires_at <= current,
+            eligible = and_(
+                claimable_fields(db),
+                or_(
+                    unleased_queue_row(),
+                    and_(
+                        AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
+                        AgentTaskExecutionRecord.lease_expires_at.is_not(None),
+                        AgentTaskExecutionRecord.lease_expires_at <= current,
+                    ),
                 ),
             )
             candidate_filter = [AgentTaskExecutionRecord.available_at <= current, eligible]
