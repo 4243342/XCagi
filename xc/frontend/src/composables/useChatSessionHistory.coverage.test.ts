@@ -1011,6 +1011,24 @@ describe('useChatSessionHistory — coverage ramp', () => {
       expect(history.historyLoading.value).toBe(false)
     })
 
+    it.each(['clear', 'delete', 'rename'] as const)('keeps the local session on an ambiguous %s receipt', async (action) => {
+      const { deps, refs } = makeDeps({ sessionId: 'one' })
+      const history = makeHistory(deps)
+      const original = [{ session_id: 'one', title: 'Before' }]
+      history.historySessions.value = original
+      localStorage.setItem('xcagi_chat_messages_one', 'kept')
+      const method = { clear: chatApiMock.clearConversations, delete: chatApiMock.deleteConversation, rename: chatApiMock.renameConversation }[action]
+      method.mockResolvedValueOnce({ success: 'false' })
+      if (action === 'clear') await history.clearHistorySessions()
+      else if (action === 'delete') expect(await history.deleteSession('one')).toBe(false)
+      else expect(await history.renameSession('one', 'After')).toBe(false)
+      expect(history.historyError.value).toContain('核对')
+      expect(history.historySessions.value).toEqual(original)
+      expect(localStorage.getItem('xcagi_chat_messages_one')).toBe('kept')
+      expect(refs.sessionId.value).toBe('one')
+      expect(method).toHaveBeenCalledTimes(1)
+    })
+
     it('renames only the requested session using trimmed input', async () => {
       chatApiMock.renameConversation.mockResolvedValue({ success: true })
       const { deps } = makeDeps()
@@ -1109,6 +1127,52 @@ describe('useChatSessionHistory — coverage ramp', () => {
     expect(deps.clearMessages).toHaveBeenCalledTimes(cleared + 1)
     expect(onIdentityChange).toHaveBeenCalledTimes(identityChanges + 1)
     expect(deps.taskList.value).toEqual([])
+  })
+
+  it('allows new chats and history reads immediately after switching away from a pending clear', async () => {
+    const { deps, refs, mocks } = makeDeps()
+    const history = makeHistory(deps)
+    history.registerHistoryModWatch(async () => {})
+    let finish!: (result: unknown) => void
+    chatApiMock.clearConversations.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = history.clearHistorySessions()
+    setRuntimeTenantStorageScopeInput({ tenantId: 9, localUserId: 2 })
+    mocks.generateSessionId.mockReturnValueOnce('new-owner-chat')
+    history.newConversation()
+    expect(refs.sessionId.value).toBe('new-owner-chat')
+    chatApiMock.getConversation.mockResolvedValueOnce({ success: true, messages: [] })
+    await history.loadSession('owner-b')
+    expect(refs.sessionId.value).toBe('owner-b')
+    localStorage.setItem('xcagi_chat_messages_owner-b', 'kept')
+    finish({ success: true })
+    await pending
+    expect(localStorage.getItem('xcagi_chat_messages_owner-b')).toBe('kept')
+    expect(refs.sessionId.value).toBe('owner-b')
+  })
+
+  it('does not let an old clear unlock the current Mod while its own clear is pending', async () => {
+    const { deps, refs } = makeDeps()
+    const history = makeHistory(deps)
+    history.registerHistoryModWatch(async () => {})
+    let finishA!: (value: unknown) => void
+    let finishB!: (value: unknown) => void
+    chatApiMock.clearConversations
+      .mockReturnValueOnce(new Promise(resolve => { finishA = resolve }))
+      .mockReturnValueOnce(new Promise(resolve => { finishB = resolve }))
+    const first = history.clearHistorySessions()
+    activeModIdRef.value = 'other-mod'
+    const second = history.clearHistorySessions()
+    finishA({ success: true })
+    await first
+    expect(history.historyLoading.value).toBe(true)
+    await history.loadSession('stale')
+    expect(chatApiMock.getConversation).not.toHaveBeenCalled()
+    finishB({ success: false, message: 'kept' })
+    await second
+    expect(history.historyLoading.value).toBe(false)
+    expect(refs.sessionId.value).not.toBe('stale')
+    expect(history.historyError.value).toBe('kept')
+    expect(chatApiMock.clearConversations).toHaveBeenCalledTimes(2)
   })
 
   it('loads the twenty-first to twenty-fifth server conversations on an empty device', async () => {
