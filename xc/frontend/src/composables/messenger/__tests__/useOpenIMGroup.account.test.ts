@@ -120,6 +120,7 @@ it('syncs history, unread receipts and connection recovery without hiding errors
     expect(receive).toHaveBeenCalledWith([row])
     expect(transport.hasOlder.value).toBe(true)
     expect(openimGroupUnread.local).toBe(3)
+    fake.history.mockResolvedValueOnce(historyPage('earlier'))
     await transport.history(true)
     expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'oldest' }))
     fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount: 1 }] })
@@ -557,4 +558,37 @@ it.each(['during', 'after', 'timeout'])('keeps the first older cursor across a r
     expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'second' }))
     expect(transport.hasOlder.value).toBe(false)
   } finally { vi.useRealTimers(); wrapper.unmount() }
+})
+
+it.each(['repeat', 'invalid-end'])('keeps the last group history position on %s', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('start'))
+    await transport.history()
+    receive.mockClear()
+    fake.history.mockResolvedValueOnce(mode === 'repeat' ? historyPage('start') :
+      { data: { ...historyPage('next').data, isEnd: 'false' } })
+    await expect(transport.history(true)).rejects.toThrow('历史消息加载失败')
+    expect(receive).not.toHaveBeenCalled()
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('next', true))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'start' }))
+    expect(transport.hasOlder.value).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('keeps a retry available when the first page has more history but no cursor', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage(' '))
+    await transport.start('local')
+    expect(transport.connected.value).toBe(true)
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('next'))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: '' }))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'next' }))
+  } finally { wrapper.unmount() }
 })

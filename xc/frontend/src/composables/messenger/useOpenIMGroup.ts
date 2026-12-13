@@ -149,16 +149,18 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       conversationID, startClientMsgID: older ? oldest : '', count: 100, viewType: 0,
     }), 15_000, '历史消息读取超时')
     if (captured !== generation) return
-    if (page.data.errCode) throw new Error('历史消息加载失败')
+    if (page.data.errCode || typeof page.data.isEnd !== 'boolean') throw new Error('历史消息加载失败')
     const cursor = page.data.messageList.find(item =>
       item?.groupID === session?.groupID && typeof item.clientMsgID === 'string' && item.clientMsgID.trim(),
     )?.clientMsgID
-    if (older && !page.data.isEnd && !cursor) throw new Error('历史消息加载失败')
+    if (older && !page.data.isEnd && (!cursor || cursor === oldest)) throw new Error('历史消息加载失败')
     receive(page.data.messageList.map(item => decodeGroupMessage(item, localGroup, session!))
       .filter((row): row is AiGroupMessage => row !== null))
     if (captured !== generation) return
     // Reconnects refresh the newest messages independently of older pagination.
-    if (older || (!browsingHistory && (page.data.isEnd || cursor))) {
+    // With no usable first cursor, let the user retry from the newest page.
+    // Never discard an existing position when a refresh lacks a cursor.
+    if (older || (!browsingHistory && (!oldest || page.data.isEnd || cursor))) {
       if (older) browsingHistory = true
       hasOlder.value = !page.data.isEnd
       oldest = cursor || ''
