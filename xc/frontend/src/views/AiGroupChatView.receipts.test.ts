@@ -412,3 +412,64 @@ it.each([false, true])('compares a send receipt against an earlier host refresh 
   expect(wrapper.text().includes('发送结果尚未确认')).toBe(conflict)
   expect(mocks.send).toHaveBeenCalledOnce()
 })
+
+it.each(['conflict', 'broken-copy', 'local', 'foreign', 'damaged'])(
+  'does not unlock an interrupted dispatch from a partial host page (%s)', async mode => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    mocks.active = false
+    mocks.start.mockReset().mockResolvedValue(false)
+    mocks.send.mockReset()
+    const group = { id: 'g', name: 'team', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+    const recovery = createGroupChatRecovery()
+    recovery.interrupted.add('g')
+    recovery.drafts.set('g', { text: '核对原派工', dispatch: true })
+    const row = { id: 'known', group_id: 'g', role: 'ai', sender_id: 'worker', sender_name: 'member', body: '原始回执' }
+    const bad = {
+      conflict: { ...row, body: '另一个结果' },
+      'broken-copy': { ...row, body: null },
+      local: { ...row, id: 'local-1' },
+      foreign: { ...row, id: 'external', group_id: 'other' },
+      damaged: null,
+    }[mode]
+    mocks.messages.mockReset().mockResolvedValueOnce([row, bad]).mockResolvedValue([row])
+    wrapper = mount(AiGroupChatView, { props: { group, recovery } })
+    await flushPromises()
+    expect(wrapper.find('.aigc-reviewed').exists()).toBe(false)
+    expect(wrapper.text()).toContain('原派工结果无法核对')
+    expect(wrapper.get('.chat-input').attributes('disabled')).toBeDefined()
+    expect(recovery.interrupted.has('g')).toBe(true)
+    expect(mocks.start).not.toHaveBeenCalled()
+    await wrapper.get('.aigc-error button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain(row.body)
+    await wrapper.get('.aigc-reviewed').trigger('click')
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', '核对原派工')
+    expect(recovery.interrupted.has('g')).toBe(false)
+    expect(mocks.send).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['conflict', 'broken-copy', 'local'])('keeps healthy host progress alongside %s', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  mocks.active = false
+  mocks.start.mockReset().mockResolvedValue(false)
+  const group = { id: 'g', name: 'team', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+  const row = { id: 'known', group_id: 'g', role: 'ai', sender_id: 'worker', sender_name: 'member', body: '原始记录' }
+  const progress = { ...row, id: 'progress', body: '正常进度' }
+  const bad = { ...row, id: mode === 'local' ? 'local-1' : row.id, body: '冲突记录' }
+  const other = { ...row, body: mode === 'broken-copy' ? null : '重复记录' }
+  mocks.messages.mockReset().mockResolvedValueOnce([row]).mockResolvedValueOnce(
+    mode === 'local' ? [bad, progress] : [bad, other, progress],
+  ).mockResolvedValue([row, progress])
+  wrapper = mount(AiGroupChatView, { props: { group } })
+  await flushPromises()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(wrapper.text()).toContain(row.body)
+  expect(wrapper.text()).toContain(progress.body)
+  expect(wrapper.findAll('.chat-message')).toHaveLength(2)
+  expect(wrapper.text()).not.toContain('冲突记录')
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(wrapper.findAll('.chat-message')).toHaveLength(2)
+})

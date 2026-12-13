@@ -4,12 +4,21 @@ import { fetchAiGroupMessages, type AiGroupMessage } from '@/api/aiGroups'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 export function validGroupMessage(row: AiGroupMessage, groupId: string) {
-  return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim()
+  return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim() && !row.id.startsWith('local-')
     && typeof row.body === 'string' && (row.created_at === undefined || typeof row.created_at === 'string')
 }
 
-export function checkedGroupMessages(rows: AiGroupMessage[], id: string): AiGroupMessage[] {
-  const matching = rows.filter(row => validGroupMessage(row, id))
+export function checkedGroupMessages(rows: AiGroupMessage[], id: string, requireComplete = false): AiGroupMessage[] {
+  // Count even malformed copies before filtering. A duplicate must never
+  // replace an earlier verified message just because it was listed last.
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (row?.group_id === id && typeof row.id === 'string') counts.set(row.id, (counts.get(row.id) ?? 0) + 1)
+  }
+  const matching = rows.filter(row => validGroupMessage(row, id) && counts.get(row.id) === 1)
+  if (requireComplete && matching.length !== rows.length) {
+    throw new Error('群消息不完整，无法核对原派工')
+  }
   // A genuinely empty group is valid. An unreadable page cannot confirm recovery.
   if (rows.length && !matching.length) throw new Error('无法核对当前群消息，请重新读取')
   return matching

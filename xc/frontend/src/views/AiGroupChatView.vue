@@ -354,7 +354,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
       const rows = await readWithDeadline(
         signal => fetchAiGroupMessages(g.id, 'admin', signal), 15_000, '群消息读取超时', pending,
       );
-      if (selected === selection) mergeMessages(checkedGroupMessages(rows, g.id));
+      if (selected === selection) mergeMessages(checkedGroupMessages(rows, g.id, interrupted.has(g.id)));
     };
     const checkHost = deniedGroups.has(g.id) || interrupted.has(g.id);
     if (checkHost) {
@@ -387,6 +387,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
   } catch (error) {
     if (selected !== selection) return;
     if (accessDenied(error)) pauseGroup();
+    else if (interrupted.has(g.id)) chatError.value = '原派工结果无法核对，草稿已保留。请重新连接，避免重复派工';
     else chatError.value = '消息加载失败，请重新连接';
   } finally {
     if (selected === selection) loading.value = false;
