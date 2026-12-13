@@ -24,12 +24,25 @@ def claimable_fields(db: Session) -> Any:
     return and_(*checks)
 
 
-def unleased_queue_row() -> Any:
+def _without_lease() -> Any:
     from app.db.models.agent import AgentTaskExecutionRecord as Row
 
     return and_(
-        Row.state == "queued",
         func.coalesce(Row.lease_owner, "") == "",
         func.coalesce(Row.lease_expires_at, "") == "",
         func.coalesce(Row.heartbeat_at, "") == "",
     )
+
+
+def unleased_queue_row() -> Any:
+    from app.db.models.agent import AgentTaskExecutionRecord as Row
+
+    return and_(Row.state == "queued", _without_lease())
+
+
+def intact_approval(db: Session) -> Any:
+    """A decision must not clear an old lease or publish an unclaimable task."""
+    from app.db.models.agent import AgentTaskExecutionRecord as Row
+    from app.domain.task_lifecycle.adapters import APPROVAL_STATES
+
+    return and_(Row.state.in_(tuple(APPROVAL_STATES)), claimable_fields(db), _without_lease())
