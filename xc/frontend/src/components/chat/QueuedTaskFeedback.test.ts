@@ -6,8 +6,10 @@ import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
 import QueuedTaskFeedback from './QueuedTaskFeedback.vue'
 
 enableAutoUnmount(afterEach)
-const props = { runId: 'parent', turnId: 'original-turn', scopeKey: 'account-a:room' }
+const props = { sessionId: 'room', runId: 'parent', turnId: 'original-turn', scopeKey: 'account-a:room' }
 const run = (status: string) => ({ run_id: props.runId, status }) as AgentRun
+const originalTarget = { session_id: props.sessionId, turn_id: props.turnId }
+const activeRun = (status = 'running') => ({ success: true, data: run(status), feedback_target: originalTarget })
 function receipt(requestId: string) {
   return { success: true, data: run('queued'), feedback_receipt: { request_id: requestId, event_id: 'evt1' } }
 }
@@ -25,7 +27,7 @@ afterEach(() => {
 describe('explicit feedback for the original queued turn', () => {
   it('requires a matching receipt and rereads the original run after a 202', async () => {
     const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _message, id) => receipt(id))
-    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
     const wrapper = await form()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -38,7 +40,7 @@ describe('explicit feedback for the original queued turn', () => {
 
   it('uses the host code-point limit without truncating pasted feedback', async () => {
     const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _message, id) => receipt(id))
-    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
     const wrapper = await form()
     const input = wrapper.get('textarea')
     const boundary = '𠮷'.repeat(15_999) + '好'
@@ -76,7 +78,7 @@ describe('explicit feedback for the original queued turn', () => {
       .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
     const read = vi.spyOn(agentRunsApi, 'getRun').mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ success: true, data: { ...run('running'), run_id: 'other' } })
-      .mockResolvedValue({ success: true, data: run('running') })
+      .mockResolvedValue(activeRun())
     const wrapper = await form()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -140,7 +142,7 @@ describe('explicit feedback for the original queued turn', () => {
       dispatch()
       throw new Error('offline')
     })
-    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
     try {
       const wrapper = await form()
       await wrapper.get('form').trigger('submit')
@@ -168,7 +170,7 @@ describe('explicit feedback for the original queued turn', () => {
       const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback')
         .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
         .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
-      vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+      vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
       const wrapper = await form()
       await wrapper.get('form').trigger('submit')
       await vi.advanceTimersByTimeAsync(15_000)
@@ -196,7 +198,7 @@ describe('explicit feedback for the original queued turn', () => {
     const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _text, id) => ({
       ...receipt(id), feedback_receipt: { request_id: id, event_id: '   ' },
     }))
-    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
     const wrapper = await form()
     await wrapper.get('form').trigger('submit')
     await flushPromises()
@@ -208,7 +210,7 @@ describe('explicit feedback for the original queued turn', () => {
     const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback')
       .mockRejectedValueOnce(new TypeError('connection lost'))
       .mockImplementation(async (_run, _turn, _message, id) => receipt(id))
-    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('queued') })
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun('queued'))
     const first = await form()
     await first.get('form').trigger('submit')
     await flushPromises()
@@ -244,7 +246,7 @@ it('retries the same version and accepts only a receipt for that exact file', as
     .mockImplementationOnce(async (_run, _turn, _text, id) => ({
       ...receipt(id), feedback_receipt: { ...receipt(id).feedback_receipt, artifact_version: version },
     }))
-  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
   for (let attempt = 0; attempt < 2; attempt++) {
     const wrapper = mount(QueuedTaskFeedback, { props: { ...props, artifactVersion: version } })
     await wrapper.get('button').trigger('click')
@@ -285,7 +287,7 @@ it('allows correcting retyped feedback after an explicit content conflict withou
     .mockRejectedValueOnce(new Error('offline'))
     .mockRejectedValueOnce({ status: 409, data: { error_code: 'feedback_content_conflict' } })
     .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
-  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
   const first = await form()
   await first.get('form').trigger('submit')
   await flushPromises()
@@ -332,7 +334,7 @@ it.each(['offline', 'unknown', 'wrong-run'])('keeps a confirmed receipt while re
 
 it('does not unlock the submitted text for a transient conflict on a running task', async () => {
   const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue({ status: 409, data: { error_code: 'binding_conflict' } })
-  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
   const wrapper = await form()
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -347,7 +349,7 @@ it('preserves the acknowledgement after a timeout and ignores late status after 
     let finish!: (response: { success: boolean; data: AgentRun }) => void
     const read = vi.spyOn(agentRunsApi, 'getRun')
       .mockReturnValueOnce(new Promise<{ success: boolean; data: AgentRun }>(resolve => { finish = resolve }))
-      .mockResolvedValueOnce({ success: true, data: run('running') })
+      .mockResolvedValueOnce(activeRun())
     const wrapper = await form()
     await wrapper.get('form').trigger('submit')
     await vi.advanceTimersByTimeAsync(12_000)
@@ -371,7 +373,7 @@ it('checks a lost feedback receipt without replay or mistaking an active run for
   const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce(new Error('offline'))
     .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
   const read = vi.spyOn(agentRunsApi, 'getRun').mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValue({ success: true, data: run('running') })
+    .mockResolvedValue(activeRun())
   const wrapper = await form()
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -408,7 +410,7 @@ it('does not acknowledge a version-specific receipt for plain feedback', async (
       artifact_version: { run_id: 'other', artifact_id: 'file', sha256: 'a'.repeat(64) },
     },
   }))
-  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
   const wrapper = await form()
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -448,7 +450,7 @@ it('waits for an active run before unlocking a retry after a paused or unavailab
   vi.spyOn(agentRunsApi, 'getRun')
     .mockResolvedValueOnce({ success: true, data: run('paused') })
     .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce({ success: true, data: run('running') })
+    .mockResolvedValueOnce(activeRun())
   const wrapper = await form()
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -472,7 +474,7 @@ it.each([
   const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue({
     status: 409, data: { error_code, message: 'private server detail' },
   })
-  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+  vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
   const wrapper = await form()
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -482,4 +484,34 @@ it.each([
   expect(wrapper.find('button').exists()).toBe(false)
   expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
   expect(send).toHaveBeenCalledOnce()
+})
+
+
+it.each([
+  { ...originalTarget, turn_id: 'next-turn' },
+  { ...originalTarget, session_id: 'other' },
+  undefined,
+])('keeps retries read-only until the original target returns after %j', async feedback_target => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce({ status: 409 })
+    .mockImplementation(async (_run, _turn, _message, id) => receipt(id))
+  vi.spyOn(agentRunsApi, 'getRun')
+    .mockResolvedValueOnce({ ...activeRun(), feedback_target })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ success: true, data: run('queued') })
+    .mockResolvedValue(activeRun())
+  const wrapper = await form()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  for (let i = 0; i < 3; i++) {
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.get('button').text()).toBe('重新核对原任务')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+  }
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(wrapper.get('textarea').element.value).toBe('改用中文')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(send.mock.calls[1].slice(0, 4)).toEqual(send.mock.calls[0].slice(0, 4))
+  expect(wrapper.text()).toContain('原任务已收到补充')
 })

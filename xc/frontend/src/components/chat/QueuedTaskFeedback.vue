@@ -28,7 +28,7 @@ import { readWithDeadline } from '@/utils/readDeadline'
 import { createTraceId } from '@/utils/networkStability'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 
-const props = defineProps<{ runId: string; turnId: string; scopeKey: string; artifactVersion?: FeedbackArtifactVersion }>()
+const props = defineProps<{ runId: string; turnId: string; sessionId: string; scopeKey: string; artifactVersion?: FeedbackArtifactVersion }>()
 const open = ref(false)
 const busy = ref(false)
 const checking = ref(false)
@@ -172,9 +172,12 @@ async function readStatus(check: StatusCheck) {
       throw new Error('missing_run_status')
     }
     recheckSession.value = undefined
-    const status = latest.data.status
+    const status = latest.data.status.trim()
     if (check.outcome !== 'denied') {
-      available.value = status === 'queued' || status === 'running'
+      const activeRun = status === 'queued' || status === 'running'
+      const target = latest.feedback_target
+      available.value = activeRun && target?.turn_id === props.turnId && target.session_id === props.sessionId
+      if (activeRun && !available.value) notice.value += ' 暂时无法确认原会话和轮次，请重新核对原任务。'
       if (!available.value && !['completed', 'succeeded', 'failed', 'cancelled', 'rejected', 'timed_out', 'skipped'].includes(status)) {
         recheckSession.value = check
       }
