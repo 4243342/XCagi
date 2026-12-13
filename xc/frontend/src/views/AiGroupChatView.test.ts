@@ -429,7 +429,7 @@ describe('AiGroupChatView', () => {
   it('renders user message with is-user class', async () => {
     fetchAiGroups.mockResolvedValue([sampleGroup])
     fetchAiGroupMessages.mockResolvedValue([])
-    const userMsg = { ...sampleMessage, id: 'm2', role: 'user', body: '用户消息' }
+    const userMsg = { ...sampleMessage, id: 'm2', role: 'user', sender_id: 'user', body: '用户消息' }
     postAiGroupMessage.mockResolvedValue({ messages: [userMsg], group: null })
     const wrapper = mountView()
     await flushPromises()
@@ -828,5 +828,38 @@ describe('group directory recovery', () => {
     await flushPromises()
     expect(wrapper.findAll('.aigc-group')).toHaveLength(1)
     expect(wrapper.find('.aigc-list__body [role="alert"]').exists()).toBe(false)
+  })
+})
+
+describe('group send receipt identity', () => {
+  const original = { ...sampleMessage, id: 'sent', role: 'user', sender_id: 'user', body: '整理客户数据' }
+  const reply = { ...sampleMessage, id: 'new-reply', role: 'ai', body: '本轮工作报告' }
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fetchAiGroups.mockResolvedValue([sampleGroup])
+    fetchAiGroupMessages.mockResolvedValue([sampleMessage])
+    apiFetchMock.mockResolvedValue({ json: async () => ({ data: { candidates: [] } }) } as Response)
+  })
+
+  it.each([
+    [sampleMessage],
+    [{ ...original, body: '另一项工作' }, reply],
+    [original, { ...reply, id: original.id }],
+    [original, { ...original, id: 'another' }],
+    [{ ...original, id: 'local-1' }],
+    [{ ...original, sender_id: 'employee' }],
+  ].map(messages => ({ messages })))('keeps an uncertain dispatch for a stale or conflicting same-group reply %#', async ({ messages }) => {
+    postAiGroupMessage.mockResolvedValueOnce({ messages, group: sampleGroup })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.aigc-text-btn[aria-pressed]').trigger('click')
+    await wrapper.get('.chat-input').setValue(original.body)
+    await wrapper.get('.chat-send').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('发送结果尚未确认')
+    expect(wrapper.text()).not.toContain(reply.body)
+    expect(wrapper.get('.chat-input').element).toHaveProperty('value', original.body)
+    expect(wrapper.emitted('group-updated')).toBeUndefined()
+    expect(postAiGroupMessage).toHaveBeenCalledOnce()
   })
 })

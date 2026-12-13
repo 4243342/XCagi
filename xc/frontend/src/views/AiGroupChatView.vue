@@ -137,7 +137,7 @@ import { apiFetch } from '@/utils/apiBase';
 import { groupSendingLabel, resolveAiGroupMessageUi } from '@/utils/aiGroupMessageUi';
 import { checkedGroupMessages, useAiGroupResultRefresh, validGroupMessage } from '@/composables/messenger/useAiGroupResultRefresh';
 import { readableGroups, validGroup } from '@/composables/messenger/groupDirectory';
-import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery';
+import { createGroupChatRecovery, matchesGroupSend } from '@/composables/messenger/groupChatRecovery';
 import { useOpenIMGroup } from '@/composables/messenger/useOpenIMGroup';
 
 type PickEmployee = AiGroupMember;
@@ -405,6 +405,7 @@ async function send(): Promise<void> {
   const g = activeGroup.value;
   if (!text || !g || membersLocked.value || needsReview.value || !sessionAvailable.value) return;
   const selected = selection;
+  const previous = new Set(messages.value.map(row => row.id));
   drafts.set(g.id, { text, dispatch: dispatchMode.value });
   interrupted.add(g.id);
   input.value = '';
@@ -421,7 +422,8 @@ async function send(): Promise<void> {
       90_000, '发送结果等待超时', pending,
     );
     if (selected !== selection) return;
-    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validGroupMessage(row, g.id))) {
+    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validGroupMessage(row, g.id))
+      || !matchesGroupSend(res.messages, text, previous, messages.value)) {
       throw new Error('缺少当前群消息回执');
     }
     interrupted.delete(g.id);

@@ -385,3 +385,30 @@ it.each(['initial', 'recovering', 'interrupted', 'denied'] as const)(
     else expect(wrapper.text()).toContain('避免重复派工')
   },
 )
+
+it.each([false, true])('compares a send receipt against an earlier host refresh (conflict=%s)', async conflict => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  mocks.active = true
+  mocks.start.mockResolvedValue(true)
+  const group = { id: 'g', name: 'group', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+  const sent = { id: 'sent', group_id: 'g', role: 'user', sender_id: 'user', body: '整理客户数据', created_at: '' }
+  const reply = { ...sent, id: 'reply', role: 'ai', sender_id: 'employee', body: '已收到派工' }
+  mocks.messages.mockReset().mockResolvedValue([sent, reply])
+  let finish!: (data: unknown) => void
+  mocks.send.mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  wrapper = mount(AiGroupChatView, { props: { group } })
+  await flushPromises()
+  await wrapper.get('.chat-input').setValue(sent.body)
+  await wrapper.get('.chat-send').trigger('click')
+  await vi.advanceTimersByTimeAsync(5000)
+  await flushPromises()
+  expect(wrapper.text()).toContain(reply.body)
+  finish({ group, messages: [sent, conflict ? { ...reply, body: '其他回复' } : reply] })
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('其他回复')
+  expect(wrapper.findAll('.chat-message')).toHaveLength(2)
+  expect(wrapper.get('.chat-input').element).toHaveProperty('value', conflict ? sent.body : '')
+  expect(wrapper.text().includes('发送结果尚未确认')).toBe(conflict)
+  expect(mocks.send).toHaveBeenCalledOnce()
+})
