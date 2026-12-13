@@ -198,13 +198,14 @@ describe('agent task center store', () => {
       { ...task, task_id: 'approval', approval_status: 'pending' },
       { ...task, task_id: 'input', attention_state: 'input_required', approval_status: 'not_required' },
       { ...task, task_id: 'legacy', approval_status: undefined },
+      { ...task, task_id: 'auth', status: 'waiting_auth' },
       { ...task, task_id: 'verification', status: 'blocked', execution_status: 'completed', verification_status: 'pending' },
       { ...task, task_id: 'delivery', status: 'completed', execution_status: 'completed', verification_status: 'passed', delivery_status: 'failed' },
     ] })
     const store = useAgentTaskCenterStore()
     await store.refresh()
     expect(store.approvalCount).toBe(1)
-    expect(store.attentionCount).toBe(5)
+    expect(store.attentionCount).toBe(6)
     expect(store.tasks.find(item => item.task_id === 'delivery')?.execution_status).toBe('completed')
   })
 

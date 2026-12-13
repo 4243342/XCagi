@@ -2,7 +2,7 @@ import type { AgentArtifact, AgentRun, AgentRunEvent, AgentRunStep, AgentTaskCap
 import type { TaskItem, TaskStatus } from '@/composables/useChatPersistence'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { activeRunOfSummary, runHasUncertainReceipt, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
-import { taskStateDimensions } from '@/utils/taskWorkspacePresentation'
+import { taskStateDimensions, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
 export type TaskWorkspaceRun = AgentRun & { capabilities?: AgentTaskCapabilities }
 
@@ -66,8 +66,8 @@ function stageOf(raw: string): string {
     planning: '正在生成执行计划',
     running: '执行中',
     retrying: '正在重试',
-    waiting_user: '等待审批或用户确认',
-    waiting_approval: '等待审批或用户确认',
+    waiting_user: '等待处理',
+    waiting_approval: '等待审批',
     waiting_input: '等待补充信息',
     waiting_auth: '等待授权',
     accepted: '已受理，等待执行',
@@ -167,7 +167,7 @@ export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[], activeRunId?: 
         title,
         status,
         progress: exactProgress(steps, rawStatus),
-        stage: stageOf(rawStatus),
+        stage: stageOf(rawStatus === 'waiting_user' && current.approval_status === 'pending' ? 'waiting_approval' : rawStatus),
         summary:
           status === 'success'
             ? `任务已完成 · ${ordered.length} 次运行 · ${toolCalls.length} 次工具调用`
@@ -285,7 +285,9 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           ? '正在请求暂停'
           : pendingControl === 'cancel'
             ? '正在请求取消'
-            : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
+            : rawStatus === 'waiting_user'
+              ? stageOf(taskStatusOf(summary))
+              : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
       const updatedAt = timestamp(summary.updated_at || activeRun?.updated_at) || Date.now()
       const canonicalProgress = summary.progress?.percent
       const hasCanonicalProgress = Number.isFinite(canonicalProgress)

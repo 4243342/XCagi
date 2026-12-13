@@ -245,6 +245,7 @@ export interface AgentTaskRuntime {
 }
 
 export interface AgentTaskProgress {
+  wait_reason?: 'authorization' | 'approval' | 'input'
   percent: number
   completed_units: number
   settled_units: number

@@ -133,6 +133,7 @@ def test_repository_keeps_execution_after_verification_failure(tmp_path, storage
         ("clarification", "input_required"),
         ("native_input", "input_required"),
         ("authorization", ""),
+        ("native_auth", ""),
         ("generic", ""),
     ],
 )
@@ -150,8 +151,19 @@ def test_only_explicit_input_and_approval_evidence_require_attention(waiting, at
         run.metadata["xiaox_runtime"] = {"waiting_input": {"question": "which customer?"}}
     elif waiting == "authorization":
         step.output = {"requires_token": True, "execution_state": "waiting_auth"}
+    elif waiting == "native_auth":
+        run.final_output = {"xiaox_result": {"requires_token": True}}
     task = task_from_run(run).to_dict()
     assert task["approval_required"] is (waiting == "approval")
+    progress = task["progress"]
+    if waiting in {"authorization", "native_auth"}:
+        assert progress["wait_reason"] == "authorization"
+        assert progress["stage"] == "等待授权"
+    elif attention == "input_required":
+        assert progress["wait_reason"] == "input"
+        assert progress["stage"] == "等待补充信息"
+    elif waiting == "generic":
+        assert progress["stage"] == "等待处理"
     assert task["attention_state"] == attention
     assert task_capabilities(run)["approve"] is (waiting == "approval")
 

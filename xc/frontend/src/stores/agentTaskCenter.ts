@@ -156,7 +156,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   let detailInFlight: Promise<void> | null = null
 
   const attentionCount = computed(() => tasks.value.filter((task) => [
-    'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_verification', 'verification_failed',
+    'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_auth', 'waiting_verification', 'verification_failed',
     'waiting_delivery', 'delivery_failed', 'blocked', 'failed', 'unknown',
   ].includes(taskStatusOf(task))).length)
   const unreadCount = computed(() =>
