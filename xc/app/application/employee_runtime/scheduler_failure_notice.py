@@ -126,10 +126,7 @@ def _project(repository, snapshot, *, result_ready=False):
         # predating this grant can never become eligible by a later enrollment.
         _begin_notice_write(db, cron._REGISTRATION_PREFIX + cron.task_id(job, original))
         registration = cron._registration_record(db, job, original, lock=True)
-        try:
-            saved = cron._registration_payload(registration)
-        except RecursionError:
-            return False
+        saved = cron._registration_payload(registration)
         if registration is not None and type(saved.get("enabled")) is not bool:
             return False
         grant_field = "result_notice_grant" if result_ready else "failure_notice_grant"
