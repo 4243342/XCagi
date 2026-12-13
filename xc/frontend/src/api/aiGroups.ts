@@ -55,6 +55,7 @@ function unwrap<T extends Record<string, unknown>>(
 ): T {
   if (data.success === false) throw new Error(typeof data.message === 'string' && data.message ? data.message : fallback)
   if (data.data && typeof data.data === 'object' && !Array.isArray(data.data)) {
+    if ('success' in data.data && data.data.success === false) throw new Error(fallback)
     return data.data as T
   }
   return data
@@ -63,7 +64,11 @@ function unwrap<T extends Record<string, unknown>>(
 export async function fetchAiGroups(scope: AiGroupApiScope = 'admin', signal?: AbortSignal): Promise<AiGroup[]> {
   const res = await apiFetch(base(scope), { headers: jsonHeaders, signal })
   const data = await readJson<{ groups?: AiGroup[]; data?: { groups?: AiGroup[] } }>(res)
-  return unwrap(data, '加载群聊失败').groups ?? []
+  const payload = unwrap(data, '加载群聊失败')
+  if (scope === 'admin' && !Array.isArray(payload.groups)) {
+    throw new Error('群聊列表未确认，请重新读取')
+  }
+  return payload.groups ?? []
 }
 
 export async function createAiGroup(name: string, scope: AiGroupApiScope = 'admin', signal?: AbortSignal): Promise<AiGroup | null> {
@@ -84,7 +89,11 @@ export async function fetchAiGroupMessages(groupId: string, scope: AiGroupApiSco
     messages?: AiGroupMessage[]
     data?: { messages?: AiGroupMessage[] }
   }>(res)
-  return unwrap(data, '加载群消息失败').messages ?? []
+  const payload = unwrap(data, '加载群消息失败')
+  if (scope === 'admin' && !Array.isArray(payload.messages)) {
+    throw new Error('群消息列表未确认，请重新读取')
+  }
+  return payload.messages ?? []
 }
 
 export async function postAiGroupMessage(

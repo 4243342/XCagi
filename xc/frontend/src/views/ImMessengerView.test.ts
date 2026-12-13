@@ -2,6 +2,9 @@ vi.mock('@/components/im/MatureChat.vue', async () => ({ default: (await import(
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { ref } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { fetchAiGroups, createAiGroup, type AiGroup } from '@/api/aiGroups'
+vi.mock('@/api/aiGroups', () => ({ fetchAiGroups: vi.fn().mockResolvedValue([]), createAiGroup: vi.fn() }))
 import ImMessengerView from './ImMessengerView.vue'
 import SharedIssueAcceptancePanel from '@/components/SharedIssueAcceptancePanel.vue'
 
@@ -364,6 +367,70 @@ describe('ImMessengerView.vue', () => {
       },
       { scope: 'mobile' },
     )
+  })
+
+  it.each(['list', 'create', 'account', 'unmount', 'confirmed', 'partial'])('recovers messenger group requests after %s interruption', async mode => {
+    const { authApi } = await import('@/api/auth')
+    vi.mocked(authApi.getCurrentUser).mockResolvedValueOnce({
+      data: { user: { id: 1 }, account_kind: 'admin', market_is_admin: true },
+    } as Awaited<ReturnType<typeof authApi.getCurrentUser>>)
+    vi.useFakeTimers()
+    vi.stubGlobal('prompt', vi.fn(() => '测试群'))
+    const group: AiGroup = { id: 'g1', name: '已核对群聊', member_count: 0, members: [],
+      last_message_at: '', last_message_preview: '', department_key: '' }
+    let release!: () => void
+    const late = { ...group, name: '过期响应' }
+    if (mode === 'confirmed') vi.mocked(createAiGroup).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(group) }))
+    else if (mode === 'list') vi.mocked(fetchAiGroups).mockReturnValueOnce(new Promise(resolve => { release = () => resolve([late]) }))
+    else vi.mocked(createAiGroup).mockReturnValueOnce(new Promise(resolve => { release = () => resolve(late) }))
+    const wrapper = mount(ImMessengerView, { global: { stubs: { RouterLink: true, AiGroupChatView: true } } })
+    try {
+      await flushPromises()
+      const create = wrapper.get('button[title="创建群聊"]')
+      if (mode !== 'list') {
+        await create.trigger('click')
+        expect(create.attributes('disabled')).toBeDefined()
+        await create.trigger('click')
+        expect(createAiGroup).toHaveBeenCalledOnce()
+      }
+      if (mode === 'confirmed') {
+        release()
+        await flushPromises()
+        expect(wrapper.text()).toContain(group.name)
+        expect(wrapper.find('ai-group-chat-view-stub').exists()).toBe(true)
+        expect(create.attributes('disabled')).toBeUndefined()
+        return
+      }
+      if (mode === 'account' || mode === 'unmount') {
+        if (mode === 'account') productReadAccountEpoch.value++
+        else wrapper.unmount()
+        expect(vi.mocked(createAiGroup).mock.calls[0][2]?.aborted).toBe(true)
+      } else {
+        await vi.advanceTimersByTimeAsync(15_001)
+        expect(wrapper.text()).toContain(mode === 'list' ? '群聊读取失败' : '建群结果未确认')
+        expect(create.attributes('disabled')).toBeDefined()
+        if (mode === 'partial') {
+          vi.mocked(fetchAiGroups).mockResolvedValueOnce([group, { ...group, id: '' }])
+          await wrapper.get('[role="alert"] button').trigger('click')
+          await flushPromises()
+          expect(wrapper.text()).toContain(group.name)
+          expect(wrapper.text()).toContain('建群结果未确认')
+          expect(create.attributes('disabled')).toBeDefined()
+        }
+        vi.mocked(fetchAiGroups).mockResolvedValueOnce([group])
+        await wrapper.get('[role="alert"] button').trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).toContain(group.name)
+        expect(create.attributes('disabled')).toBeUndefined()
+      }
+      release()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain(late.name)
+      expect(createAiGroup).toHaveBeenCalledTimes(mode === 'list' ? 0 : 1)
+    } finally {
+      if (wrapper.exists()) wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('shows super development CLI switch card and My Groups entry in admin console', async () => {

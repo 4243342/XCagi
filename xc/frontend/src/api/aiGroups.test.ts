@@ -44,9 +44,14 @@ describe('aiGroups API', () => {
       expect(result).toEqual([{ id: 'nested' }])
     })
 
-    it('returns empty array when no groups field', async () => {
+    it.each([{}, { groups: null }, { groups: {} }, { data: { success: false, groups: [] } }])('rejects an unconfirmed admin group list %#', async body => {
+      apiFetchMock.mockResolvedValue(jsonResponse(body))
+      await expect(fetchAiGroups()).rejects.toThrow()
+    })
+
+    it('returns empty array for mobile when no groups field', async () => {
       apiFetchMock.mockResolvedValue(jsonResponse({}))
-      const result = await fetchAiGroups()
+      const result = await fetchAiGroups('mobile')
       expect(result).toEqual([])
     })
 
@@ -95,6 +100,11 @@ describe('aiGroups API', () => {
       expect(result).toEqual({ id: 'new' })
     })
 
+    it('does not treat a rejected nested group receipt as creation', async () => {
+      apiFetchMock.mockResolvedValue(jsonResponse({ data: { success: false, group: { id: 'g' } } }))
+      await expect(createAiGroup('sample')).rejects.toThrow('建群失败')
+    })
+
     it('returns null when no group field', async () => {
       apiFetchMock.mockResolvedValue(jsonResponse({}))
       const result = await createAiGroup('test')
@@ -138,9 +148,14 @@ describe('aiGroups API', () => {
       expect(apiFetchMock).toHaveBeenCalledWith('/api/admin/ai-groups/group%20with%20spaces/messages', expect.any(Object))
     })
 
-    it('returns empty array when no messages field', async () => {
+    it.each([{}, { messages: null }, { messages: 0 }, { data: { success: false, messages: [] } }])('rejects an unconfirmed admin message list %#', async body => {
+      apiFetchMock.mockResolvedValue(jsonResponse(body))
+      await expect(fetchAiGroupMessages('g1')).rejects.toThrow()
+    })
+
+    it('returns empty array for mobile when no messages field', async () => {
       apiFetchMock.mockResolvedValue(jsonResponse({}))
-      const result = await fetchAiGroupMessages('g1')
+      const result = await fetchAiGroupMessages('g1', 'mobile')
       expect(result).toEqual([])
     })
 
