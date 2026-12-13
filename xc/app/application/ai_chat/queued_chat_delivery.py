@@ -5,17 +5,15 @@ from __future__ import annotations
 import copy
 import json
 import logging
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from app.application.ai_chat.chat_delivery_validation import valid_chat_queue_metadata
+from app.application.ai_chat.chat_recovery_write import begin_reply_write, queued_chat_source_guard
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
-
     from app.application.agent_orchestrator.run_models import AgentRun
     from app.application.agent_orchestrator.run_repository import AgentRunRepository
 
@@ -572,8 +570,11 @@ def record_queued_chat_delivery(
     result: dict[str, Any],
     *,
     message_ids: list[int],
+    background: bool = False,
 ) -> None:
     """Record only this delivery after the conversation transaction has closed."""
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 
     scope = _delivery_scope(observed)
     if scope is None:
@@ -606,14 +607,21 @@ def record_queued_chat_delivery(
                 return
             updated = copy.deepcopy(current)
             updated.metadata["delivery_receipts"] = {**receipts, key: delivery}
-            if repository.save_if_unchanged(updated, current):
+            if background and isinstance(repository, SQLAlchemyAgentRunRepository):
+                with repository.transaction() as db:
+                    begin_reply_write(db, background=True)
+                    if repository.save_if_unchanged_in_session(db, updated, current):
+                        return
+            elif repository.save_if_unchanged(updated, current):
                 return
     except RECOVERABLE_ERRORS:
         # The original conversation receipt remains independently recoverable.
         logger.warning("queued chat delivery receipt could not be recorded", exc_info=True)
 
 
-def committed_queued_chat_message_ids(run: AgentRun, turn_id: str, result_digest: str) -> list[int]:
+def committed_queued_chat_message_ids(
+    run: AgentRun, turn_id: str, result_digest: str, *, background: bool = False
+) -> list[int]:
     """Recover a lost delivery-ledger ACK from the exact committed message digest."""
     from app.application.ai_chat.dialogue_memory import conversation_key
     from app.application.task_conversation_store import durable_user_id
@@ -632,7 +640,7 @@ def committed_queued_chat_message_ids(run: AgentRun, turn_id: str, result_digest
     context = run.metadata.get("runtime_context") or {}
     binding = (turn_id, run.run_id, conversation_key(context))
     marker = json.dumps({"turn_id": turn_id}, ensure_ascii=False)[1:-1]
-    with get_db() as db, _queued_chat_source_guard(db, run) as current:
+    with get_db() as db, queued_chat_source_guard(db, run, background=background) as current:
         if not current:
             return []
         lock_conversation_session(
@@ -668,35 +676,6 @@ def committed_queued_chat_message_ids(run: AgentRun, turn_id: str, result_digest
     return []
 
 
-@contextmanager
-def _queued_chat_source_guard(db: Session, run: AgentRun) -> Iterator[bool]:
-    """Hold the original SQL source fence through the conversation commit."""
-    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.db.models.agent import AgentRunRecord
-    from app.domain.shared_services.conversation_service import begin_conversation_write
-
-    repository = get_agent_run_repository()
-    if not isinstance(repository, SQLAlchemyAgentRunRepository):
-        yield False
-        return
-    with repository.transaction(read_only=True) as host_db:
-        host, target = host_db.get_bind().engine, db.get_bind().engine
-        shared = host is target or (
-            host.url.database not in (None, "", ":memory:") and host.url == target.url
-        )
-        source = db if shared else host_db
-        # Business writers acquire Host before Mod. Keep the same order here;
-        # SQLite reserves the whole database, not merely the selected run row.
-        begin_conversation_write(source)
-        row = source.query(AgentRunRecord).filter_by(run_id=run.run_id).with_for_update().first()
-        current = repository._record_to_run(row) if row is not None else None
-        matches = current is not None and current.to_dict() == run.to_dict()
-        if matches and not shared:
-            begin_conversation_write(db)
-        yield matches
-
-
 def reconcile_queued_chat_reply(
     context: dict[str, Any],
     turn_id: str,
@@ -704,6 +683,7 @@ def reconcile_queued_chat_reply(
     *,
     run: AgentRun | None = None,
     publish: bool = True,
+    background: bool = False,
 ) -> bool:
     """Project the committed outcome of the original queue turn into its chat message."""
     from app.application.agent_orchestrator.run_models import RunContextScope
@@ -784,11 +764,13 @@ def reconcile_queued_chat_reply(
                     payload,
                     _settle_queued=True,
                     _repair_retry=repair_retry,
-                    _source_guard=lambda db: _queued_chat_source_guard(db, run),
+                    _source_guard=lambda db: queued_chat_source_guard(
+                        db, run, background=background
+                    ),
                     _delivery_result_digest=result_digest,
                 )
                 message_ids = ack["message_ids"] or committed_queued_chat_message_ids(
-                    run, turn_id, result_digest
+                    run, turn_id, result_digest, background=background
                 )
                 return bool(ack["message_ids"])
         finally:
@@ -800,7 +782,9 @@ def reconcile_queued_chat_reply(
         return False
     finally:
         if delivery_attempt is not None:
-            record_queued_chat_delivery(*delivery_attempt, message_ids=message_ids)
+            record_queued_chat_delivery(
+                *delivery_attempt, message_ids=message_ids, background=background
+            )
 
 
 def reconcile_pending_chat_replies(
@@ -910,5 +894,7 @@ def reconcile_pending_chat_replies(
                 and result.get("execution_state") != "cancelled"
             ):
                 continue
-            delivered += int(reconcile_queued_chat_reply(context, turn, run_id, run=run))
+            delivered += int(
+                reconcile_queued_chat_reply(context, turn, run_id, run=run, background=True)
+            )
     return delivered
