@@ -1,5 +1,7 @@
 """Crash after the first terminal SQL commit, before any memory projection."""
 
+import json
+
 import pytest
 
 from app.application.agent_orchestrator import AgentOrchestrator
@@ -8,6 +10,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_task_context import scoped_personal_memory_id
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 from app.db.models import AIConversation
+from app.db.models.agent import AgentRunRecord
 from app.db.models.user import Session
 from tests.fixtures.backend_ci_isolation import trusted_actors_on_engine
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
@@ -186,3 +189,98 @@ def test_first_failed_delivery_requires_the_frozen_intent(actors, monkeypatch, t
     assert len(service.list_memories(scoped_personal_memory_id(context))) == int(delivered)
     with actor.factory() as db:
         assert db.query(AIConversation).count() == 2 * int(delivered)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unchanged",
+        "message",
+        "module",
+        "revision",
+        "missing_intent",
+        "lost_digest",
+        "damaged_context",
+        "lost_both_digests",
+        "different_event",
+    ],
+)
+def test_recorded_intent_survives_a_failed_recovery(actors, monkeypatch, tmp_path, change):
+    from app.application.agent_orchestrator.run_knowledge import RunKnowledge
+    from app.application.agent_orchestrator.run_models import AgentRun
+
+    actor = actors()
+    context = _context(actor, "interrupted-retry")
+    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", "1")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+    service = _open_memory_stores(monkeypatch, tmp_path)
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    run = AgentRun(user_id=str(actor.user_id), message="原始任务", status="failed")
+    run.metadata.update(
+        runtime_context=context,
+        task_context={"task_id": run.run_id, "root_run_id": run.run_id},
+    )
+    RunKnowledge(repo).stage_terminal_feedback(run)
+    digest = run.metadata["memory_feedback"]["intent_sha256"]
+    repo.save(run)
+
+    def scan():
+        return reconcile_unavailable_terminal_memory(
+            repository=SQLAlchemyAgentRunRepository(session_factory=actor.factory),
+            cursor={},
+            stopped=lambda: False,
+        )
+
+    def offline(**kwargs):
+        raise TimeoutError("delivery interrupted")
+
+    with monkeypatch.context() as outage:
+        outage.setattr("app.application.agent_runtime.pipeline.record_run_outcome", offline)
+        assert scan() == 1
+        assert scan() == 0
+    deferred = repo.get(run.run_id)
+    receipt = deferred.metadata["memory_feedback"]
+    assert receipt["memory_status"] == "unavailable"
+    if change == "message":
+        deferred.message = "修改后的任务"
+    elif change == "module":
+        deferred.metadata["runtime_context"]["active_mod_id"] = "another"
+    elif change == "revision":
+        deferred.metadata["plan_revision"] = {"history": []}
+    repo.save(deferred)
+    # Normal repository saves preserve prior events. Inject damage into the
+    # isolated SQL snapshot so a fresh reader really sees the missing evidence.
+    if change in {
+        "missing_intent",
+        "lost_digest",
+        "damaged_context",
+        "lost_both_digests",
+        "different_event",
+    }:
+        with actor.factory.begin() as db:
+            row = db.get(AgentRunRecord, run.run_id)
+            payload = json.loads(row.payload_json)
+            events = payload["events"]
+            intent = next(e for e in events if e["event_type"] == "runtime.memory_writeback.intent")
+            if change == "missing_intent":
+                events.remove(intent)
+            elif change == "damaged_context":
+                payload["metadata"]["runtime_context"] = 42
+            elif change == "different_event":
+                intent["data"]["intent_sha256"] = "altered"
+            else:
+                payload["metadata"]["memory_feedback"].pop("intent_sha256", None)
+                if change == "lost_both_digests":
+                    events[-1]["data"].pop("intent_sha256", None)
+            row.payload_json = json.dumps(payload)
+    delivered = change == "unchanged"
+    assert scan() == int(delivered)
+    assert scan() == 0
+    assert len(service.list_memories(scoped_personal_memory_id(context))) == int(delivered)
+    with actor.factory() as db:
+        assert db.query(AIConversation).count() == 2 * int(delivered)
+    if delivered:
+        assert receipt.get("intent_sha256") == digest
+        assert repo.get(run.run_id).metadata["memory_feedback"]["intent_sha256"] == digest

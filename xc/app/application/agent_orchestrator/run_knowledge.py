@@ -107,7 +107,7 @@ def reconcile_unavailable_terminal_memory(
             or not isinstance(event.data, dict)
             or read_result_history(original) is None
             or event.event_type != (_INTENT_EVENT if staged else "runtime.memory_writeback")
-            or (staged and event.data.get("intent_sha256") != receipt.get("intent_sha256"))
+            or event.data.get("intent_sha256") != receipt.get("intent_sha256")
             or any(
                 event.data.get(key) != receipt.get(key)
                 for key in (
@@ -419,7 +419,10 @@ class RunKnowledge:
                     propose_selection_learning(self.repository, run)
                 except _DELIVERY_ERRORS:
                     logger.warning("selection learning observation deferred", exc_info=True)
-            ctx = dict(committed.metadata.get("runtime_context") or {})
+            runtime_context = committed.metadata.get("runtime_context")
+            if runtime_context is not None and not isinstance(runtime_context, dict):
+                return
+            ctx = dict(runtime_context or {})
             previous = committed.metadata.get("memory_feedback") or {}
             staged = isinstance(previous, dict) and previous.get("memory_status") == _STAGED
             enabled = agent_runtime_hooks_enabled()
@@ -485,8 +488,21 @@ class RunKnowledge:
                 else str(committed.error or committed.status)[:600]
             )
             metadata = delivery_identity(committed, committed_report, summary)
-            if staged and previous.get("intent_sha256") != intent_digest(committed, metadata):
-                return
+            # A failed attempt changes the delivery status, never the original
+            # task binding. Only pre-intent deliveries can use the legacy path.
+            intents = [event for event in committed.events if event.event_type == _INTENT_EVENT]
+            if staged or intents or (isinstance(previous, dict) and "intent_sha256" in previous):
+                digest = intent_digest(committed, metadata)
+                if (
+                    len(intents) != 1
+                    or intents[0].run_id != committed.run_id
+                    or not isinstance(intents[0].data, dict)
+                    or intents[0].data.get("intent_sha256") != digest
+                    or not isinstance(previous, dict)
+                    or previous.get("intent_sha256") != digest
+                ):
+                    return
+                metadata["intent_sha256"] = digest
             if retry and (
                 previous != run.metadata.get("memory_feedback")
                 or any(
