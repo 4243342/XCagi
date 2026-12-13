@@ -45,7 +45,9 @@ def test_busy_reply_is_deferred_without_replaying(runtime_entry, monkeypatch, ta
         if target == "run":
             db.query(AgentRunRecord).filter_by(run_id=turns[-1][0]).with_for_update().one()
         else:
-            db.query(AIConversationSession).filter_by(session_id="busy").with_for_update().one()
+            db.query(AIConversationSession).filter_by(
+                public_session_id="busy"
+            ).with_for_update().one()
         assert pool.submit(scan).result(timeout=2) == int(postgres)
         assert (
             delivery_receipt(state.repository.get(turns[-1][0]), turns[-1][1])["state"] == "failed"
