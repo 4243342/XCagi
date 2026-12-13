@@ -582,6 +582,7 @@ def test_original_slot_goes_to_one_xiaox_task_with_live_source(runtime_entry, mo
     path = "/api/xcmax/market-proxy/admin/duty-graph/handoffs/cron/77"
     preview = state.client.get(path)
     assert preview.status_code == 200, preview.text
+    assert preview.json()["can_accept"] is True
     order = preview.json()["original_order"]
     assert "observe_and_propose" in order["params"]["task"]
     url = "/api/agent/tasks"
@@ -608,3 +609,30 @@ def test_original_slot_goes_to_one_xiaox_task_with_live_source(runtime_entry, mo
     revoked = state.client.post(url, json=order)
     assert revoked.status_code == 503 and revoked.json()["detail"] == "desktop_host_required"
     assert upstream.await_count == 6
+
+
+def test_tenant_admin_can_inspect_but_not_claim_platform_slot(runtime_entry, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app import node_role
+    from app.db.models.task_lifecycle import TaskLifecycleIdempotency
+    from app.fastapi_routes import xcmax_admin
+
+    state = runtime_entry
+    _platform_account(state)
+    with state.actor.factory.begin() as db:
+        db.get(UserSession, state.actor.session_row_id).user.tenant_id = 7
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+    state.client.app.include_router(xcmax_admin.router)
+    upstream = AsyncMock(return_value=_deferred_slot())
+    monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
+    detail = state.client.get("/api/xcmax/market-proxy/admin/duty-graph/handoffs/cron/77").json()
+    assert detail["original_order"]["task_id"] and detail["can_accept"] is False
+    denied = state.client.post("/api/agent/tasks", json=detail["original_order"])
+    assert denied.status_code == 403
+    assert upstream.await_count == 1
+    assert state.repository.list_recent() == []
+    with state.actor.factory.begin() as db:
+        assert not db.query(TaskLifecycleIdempotency).filter_by(module="management_cron").first()

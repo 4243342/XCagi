@@ -321,6 +321,11 @@ class MarketGateway:
         match = re.fullmatch(r"/api/admin/duty-graph/handoffs/cron/([0-9]{1,19})", api_path)
         if method == "GET" and match and isinstance(payload, dict):
             from app.application.admin_control.cron_handoff import original_cron_order
+            from app.fastapi_routes.domains.agent.cron_handoff import preview_authorized
 
-            return {**payload, "original_order": original_cron_order(payload, int(match[1]))}
+            order = original_cron_order(payload, int(match[1]))
+            allowed = order is not None and await asyncio.to_thread(
+                preview_authorized, request, order
+            )
+            return {**payload, "original_order": order, "can_accept": allowed}
         return payload

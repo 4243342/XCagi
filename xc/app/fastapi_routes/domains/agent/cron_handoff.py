@@ -14,6 +14,22 @@ from app.mod_sdk.product_plane import company_duty_session
 from app.utils.path_io.json_records import canonical_digest
 
 
+def cron_authorized(owner: str, principal: AgentPrincipal) -> bool:
+    if not principal.is_admin:
+        return False
+    context = authenticated_runtime_context({"source": "admin_employee_workspace"}, principal)
+    return company_duty_session(owner, context)
+
+
+def preview_authorized(request: Request, order: dict[str, Any]) -> bool:
+    """Preview is informational. A POST must independently check the current operator."""
+    try:
+        principal = require_agent_principal(request, x_user_id=None)
+        return cron_authorized(order["params"]["employee_id"], principal)
+    except HTTPException:
+        return False
+
+
 async def admitted_task_body(
     request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
@@ -38,8 +54,7 @@ async def admitted_task_body(
     owner = params.get("employee_id")
     if type(record_id) is not int or not 0 < record_id < 2**63 or not isinstance(owner, str):
         raise HTTPException(422, "无效的定时回执")
-    context = authenticated_runtime_context({"source": "admin_employee_workspace"}, principal)
-    if not await asyncio.to_thread(company_duty_session, owner, context):
+    if not await asyncio.to_thread(cron_authorized, owner, principal):
         raise HTTPException(403, "需要管理主机上的有效平台管理员")
     detail = await _market_admin_proxy(
         request, "GET", f"/api/admin/duty-graph/handoffs/cron/{record_id}"
