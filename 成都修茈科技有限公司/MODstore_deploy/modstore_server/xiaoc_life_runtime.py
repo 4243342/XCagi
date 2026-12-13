@@ -298,9 +298,10 @@ class CyclePorts:
                 )
             ):
                 continue
-            if status["status"] in {"approved", "executing"} and not portfolio_goal_closed(
-                status, now=datetime.now(UTC)
-            ):
+            if status["status"] in {
+                "approved",
+                "executing",
+            } and not portfolio_goal_closed(status, now=datetime.now(UTC)):
                 return {"goal": goal, "snapshot": status}
         return None
 
@@ -325,6 +326,25 @@ class CyclePorts:
         pending = evolution.pending_budget(self.state, self.domain)
         if pending is not None:
             return {"evolution": pending, "facts": []}
+        observations = {}
+        if self.domain == "enterprise":
+            from modstore_server import xiaoc_operations as operations
+
+            observations = await asyncio.to_thread(operations.observe)
+            self.active()
+            diagnostics = operations.discover(self.state, observations)
+            if diagnostics:
+                facts = [
+                    {
+                        "ref": goal["evidence_refs"][0],
+                        "text": json.dumps(goal["observation"], ensure_ascii=False),
+                    }
+                    for goal in diagnostics
+                ]
+                self.evidence = [fact["ref"] for fact in facts]
+                self.details["sources"] = facts
+                return {"facts": facts, "discovered_goals": diagnostics}
+
         from modstore_server.strategy_planner import collect_context
 
         context = await self.write_in_thread(collect_context)
@@ -367,6 +387,8 @@ class CyclePorts:
             for metric, item in projection.items():
                 forecast = {"metric_id": metric, **item}
                 facts.append(_fact("world-review", forecast, world_forecast=forecast))
+        if observations:
+            facts.append(_fact("company:operations", observations))
         for key in ("customer_value", "assets", "repo", "domains"):
             value = context.get(key)
             if isinstance(value, dict):
@@ -471,7 +493,10 @@ class CyclePorts:
         if not facts:
             raise LifeBlocked("no_observed_context")
         from modstore_server.xiaoc_self_metrics import with_cycle_receipts
-        from modstore_server.xiaoc_self_model import cognition_projection, employee_preflight
+        from modstore_server.xiaoc_self_model import (
+            cognition_projection,
+            employee_preflight,
+        )
 
         self_snapshot = await asyncio.to_thread(with_cycle_receipts, self.state)
         self.active()
@@ -570,7 +595,11 @@ class CyclePorts:
                 raise LifeBlocked("planning_hold_requires_review")
             key, base = platform_credentials(provider)
             catalog = await get_models_for_credentials(
-                hold["owner_user_id"], provider, api_key=key, base_url=base, force_refresh=False
+                hold["owner_user_id"],
+                provider,
+                api_key=key,
+                base_url=base,
+                force_refresh=False,
             )
             model = hold["replacement"]
             if (
@@ -580,7 +609,10 @@ class CyclePorts:
                 raise LifeBlocked("planning_hold_requires_review")
         diagnostics: dict[str, str] = {}
         admission = await planning_admission(
-            provider, model, owner_user_id=self.claim["owner_user_id"], diagnostics=diagnostics
+            provider,
+            model,
+            owner_user_id=self.claim["owner_user_id"],
+            diagnostics=diagnostics,
         )
         if admission is None:
             diagnostic = diagnostics.get("quota_diagnostic")
@@ -728,7 +760,30 @@ class CyclePorts:
                 "summary": "已将原改进批准接入公司工程预算提案，等待原审批。",
             }
         if state.get("discovered_goals"):
+            from modstore_server import xiaoc_operations as operations
+
             goal = dict(state["discovered_goals"][0])
+            if goal.get("candidate_origin") == operations.ORIGIN:
+                current = await asyncio.to_thread(operations.observe)
+                self.active()
+                verified = [
+                    item
+                    for item in state["discovered_goals"]
+                    if operations.still_current(item, current, self.claim["owner_user_id"])
+                ]
+                self.details["operations_readback"] = [item["id"] for item in verified]
+                if not verified:
+                    return {
+                        "status": "blocked",
+                        "summary": "复核时原故障证据已变化，未生成调查任务。",
+                    }
+                return {
+                    "goals": verified,
+                    "status": "completed",
+                    "summary": "已复核并登记待审批调查目标，未重派原任务："
+                    + "、".join(item["title"] for item in verified),
+                }
+
             policy = self.state.get("policy", {})
             limits = policy.get("portfolio_limits")
             employee = policy.get("employee_id")
@@ -1276,7 +1331,10 @@ class CyclePorts:
             and state.get("decision")
             and self.details.get("model_note_status") == "unverified_suggestion"
         ):
-            receipt = {"status": "model_suggestion_only", "evidence_refs": list(self.evidence)}
+            receipt = {
+                "status": "model_suggestion_only",
+                "evidence_refs": list(self.evidence),
+            }
         self.details["reflection_receipt"] = receipt
         return state
 
@@ -1381,7 +1439,9 @@ async def _continue_at_act(
 
             with life_operation("reconcile"):
                 usage = await asyncio.to_thread(
-                    _verified_usage, ports.claim.get("steps", []), ports.claim["owner_user_id"]
+                    _verified_usage,
+                    ports.claim.get("steps", []),
+                    ports.claim["owner_user_id"],
                 )
         else:
             # The original platform scope completed inside THIS live process.
@@ -1523,7 +1583,10 @@ async def _closeout_at_act(
 
     source_config = {
         **config,
-        "configurable": {**config["configurable"], "checkpoint_id": marker["source_checkpoint_id"]},
+        "configurable": {
+            **config["configurable"],
+            "checkpoint_id": marker["source_checkpoint_id"],
+        },
     }
     source = await graph.aget_state(source_config)
     source_step = source.metadata.get("step") if source.metadata else None

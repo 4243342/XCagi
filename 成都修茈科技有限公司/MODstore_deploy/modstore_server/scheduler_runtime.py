@@ -88,7 +88,8 @@ _SELF_MAINTENANCE_FAILURE_STATUSES = frozenset(
     {"failed", "blocked", "kb_schema_failed", "waiting_reconciliation", "invalid_status"}
 )
 _SELF_MAINTENANCE_CAUSES = frozenset(
-    {"unclassified"} | {f"scheduler_exception:{name}" for name in _SAFE_EXCEPTION_TYPES}
+    {"unclassified", "management_dispatch_required", "pending_execution_task_unavailable"}
+    | {f"scheduler_exception:{name}" for name in _SAFE_EXCEPTION_TYPES}
 )
 _SAFE_SELF_MAINTENANCE_FAILURE = re.compile(
     r"RuntimeError\('(self_maintenance_loop_daily_failed:("

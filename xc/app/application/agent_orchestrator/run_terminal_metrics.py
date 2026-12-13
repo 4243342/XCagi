@@ -100,7 +100,9 @@ def record_state_transition(
             event
             for event in reversed(run.events)
             if event.event_id not in prior_ids
-            and event.event_type not in {_STATE_EVENT, "run.observed"}
+            # A memory delivery intent observes the result, never causes it.
+            and event.event_type
+            not in {_STATE_EVENT, "run.observed", "runtime.memory_writeback.queued"}
         ),
         None,
     )
