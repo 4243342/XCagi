@@ -329,6 +329,7 @@ class WorkDispatch:
             pending_execution_receipt,
             verify_step_result,
         )
+        from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.run_sql_repository import (
             SQLAlchemyAgentRunRepository,
@@ -379,6 +380,9 @@ class WorkDispatch:
             projected = _project_collaboration_result("xcagi-assistant", plan, run)
             results = {row["node_id"]: row for row in projected["node_results"]}
             reports = []
+            control_status = ""
+            if run.status in {"paused", "cancelled"}:
+                control_status = "unknown" if requires_retry_reconciliation(run) else run.status
             nodes = plan.metadata.get("assignment_task_ids")
             for index, assignment in enumerate(order["payload"]["assignments"]):
                 node_id = nodes.get(f"work_{index}") if isinstance(nodes, dict) else None
@@ -413,18 +417,38 @@ class WorkDispatch:
                     and pending_execution_receipt(receipt.output)
                 ):
                     status = execution_result_pending_state(receipt.output) or status
-                if status == "waiting_user":
-                    status = "waiting_approval"
-                if status == "pending":
-                    status = "queued"
                 if not verified and verification.get("code") == "external_receipt_only":
                     status = "needs_review"
+                if (
+                    not verified
+                    and control_status
+                    and status not in {"failed", "blocked", "unknown", "needs_review"}
+                ):
+                    status = control_status
+                elif status == "waiting_user":
+                    if run.status in {"waiting_input", "waiting_auth", "waiting_approval"}:
+                        status = run.status
+                    elif (
+                        isinstance(step.output, dict)
+                        and step.output.get("requires_user_decision") is True
+                    ):
+                        status = "waiting_input"
+                    else:
+                        status = "waiting_approval"
+                elif status == "pending":
+                    status = "queued"
                 message = (
                     "原任务交付回执已独立核验"
                     if verified
                     else str(
                         {
                             "waiting_approval": "原任务等待审批，业务尚未完成",
+                            "waiting_auth": "原任务等待授权，业务尚未完成",
+                            "waiting_input": "原任务等待补充信息",
+                            "paused": "原任务已暂停",
+                            "unknown": "原任务执行结果待核对，请勿重复派工",
+                            "cancelled": "原任务已取消，已有操作请核对原回执",
+                            "retrying": "原任务等待重试",
                             "queued": "原任务已登记，等待执行",
                             "running": "原任务正在执行，等待独立验收",
                             "needs_review": "外部执行回执已确认，业务目标仍待独立验收",
@@ -476,6 +500,8 @@ class WorkDispatch:
             "queued": "排队中",
             "waiting_approval": "等待审批",
             "waiting_input": "等待补充信息",
+            "waiting_auth": "等待授权",
+            "paused": "已暂停",
             "retrying": "等待重试",
             "needs_review": "待核验",
             "blocked": "受阻",
@@ -536,9 +562,15 @@ class WorkDispatch:
         ready = counts["verified"] == len(members) and parent_status == "completed"
         if counts["unknown"]:
             status, next_step = "needs_review", "核对原任务回执，不重新派工。"
-        elif counts["waiting_approval"]:
+        elif parent_status == "cancelled":
+            status, next_step = "cancelled", "原任务已取消，请核对已执行的操作。"
+        elif parent_status == "paused" or counts["paused"]:
+            status, next_step = "paused", "请核对原任务的暂停原因，确认后再继续。"
+        elif counts["waiting_auth"] or parent_status == "waiting_auth":
+            status, next_step = "waiting_auth", "请在原任务中恢复授权，勿重复派工。"
+        elif counts["waiting_approval"] or parent_status == "waiting_approval":
             status, next_step = "waiting_approval", "处理原任务待审批事项，其他分工按原状态处理。"
-        elif counts["waiting_input"]:
+        elif counts["waiting_input"] or parent_status == "waiting_input":
             status, next_step = "waiting_input", "补充原任务所需信息，不重新派工。"
         elif counts["blocked"] or counts["failed"] or counts["cancelled"]:
             status, next_step = "blocked", "处理失败、取消或阻塞原因，再核对原任务。"
