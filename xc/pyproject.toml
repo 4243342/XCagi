@@ -311,9 +311,9 @@ ignore_missing_imports = true
 module = "apprise"
 ignore_missing_imports = true
 
-# APScheduler 3.x has no py.typed marker. The support worker has runtime tests.
+# APScheduler 3.x has no py.typed marker. The worker and cron handoff have runtime tests.
 [[tool.mypy.overrides]]
-module = "apscheduler.schedulers.asyncio"
+module = ["apscheduler.schedulers.asyncio", "apscheduler.triggers.cron"]
 ignore_missing_imports = true
 
 # Playwright is installed only by the computer-use extra, not core server CI.
