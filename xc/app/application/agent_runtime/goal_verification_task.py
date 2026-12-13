@@ -21,12 +21,7 @@ from app.application.agent_runtime.verification_budget import (
     VERIFIER_VERSION,
     verification_reserve,
 )
-from app.application.agent_runtime.verification_schedule import (
-    due_checkpoint,
-    readable_review_receipts,
-    readable_review_source,
-    valid_schedule,
-)
+from app.application.agent_runtime.verification_schedule import due_checkpoint
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
@@ -49,6 +44,11 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     verified_receipt_artifacts,
 )
 from app.domain.task_lifecycle.goal_review_models import GoalReview
+from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_receipts,
+    readable_review_source,
+    valid_schedule,
+)
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 
 _RECOVERABLE = frozenset(
