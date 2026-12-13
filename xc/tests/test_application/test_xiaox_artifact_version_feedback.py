@@ -139,6 +139,14 @@ def test_original_worker_receives_only_the_selected_verified_workbook(
         renewed = SQLAlchemyAgentRunRepository(
             session_factory=state.actor.factory, auto_create=False
         ).get(run_id)
+        from app.infrastructure.xiaox.queue_feedback import read_queue_feedback_receipt
+
+        assert read_queue_feedback_receipt(renewed, "correct-first") == receipt
+        detail = f"/api/agent/runs/{run_id}"
+        params = {"feedback_request_id": "correct-first"}
+        forbidden = client.get(detail, params=params, headers=other.headers)
+        assert forbidden.status_code in {403, 404}
+        assert "feedback_receipt" not in forbidden.json()
         [answer] = goal_answers(renewed)
         selected = answer["input_data"]["artifact_version"]
         assert {k: selected[k] for k in first} == first

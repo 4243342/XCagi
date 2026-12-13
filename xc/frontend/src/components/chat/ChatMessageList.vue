@@ -411,7 +411,7 @@ function feedbackTarget(msg: ChatMessage) {
   if (props.sessionKey && props.sessionId && msg.role === 'ai' && !msg.streamingShell && msg.turnId
     && run?.sessionId === props.sessionId && ['queued', 'running'].includes(run.status)
     && run.runId && (!msg.workflowAction || ['queued', 'running'].includes(msg.workflowAction))) {
-    return { runId: run.runId, turnId: msg.turnId, scopeKey: props.sessionKey }
+    return { runId: run.runId, turnId: msg.turnId, sessionId: run.sessionId, scopeKey: props.sessionKey }
   }
 }
 

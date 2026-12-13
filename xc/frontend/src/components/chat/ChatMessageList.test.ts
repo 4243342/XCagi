@@ -955,6 +955,7 @@ it('offers explicit feedback only on an identified queued receipt in the current
   } })
   const controls = wrapper.findAll('button').filter(button => button.text() === '补充原任务')
   expect(controls).toHaveLength(2)
+  expect(wrapper.findComponent({ name: 'QueuedTaskFeedback' }).props('sessionId')).toBe('room')
   expect(controls[1].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('3')
   expect(controls[0].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('0')
 })
