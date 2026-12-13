@@ -302,3 +302,15 @@ it('marks an unconfirmed reservation and clears it on explicit successful refetc
   expect(task.value?.customOrderNumber).toBe('SO-NEW')
   expect(task.value?.orderNumberUnconfirmed).toBeFalsy()
 })
+
+it.each(['删除 9803', '再加 1桶9803规格28', '把9803改成2桶规格28'])('待核对时不把 %s 当作新任务或改写旧预览', async command => {
+  const messages = makeMessages()
+  const product = { model_number: '9803', quantity_tins: 1, tin_spec: 28 }
+  const task = ref({ ...shipmentTask([{ ...product }]), agentReceiptPending: true })
+  const api = useShipmentTask(messages, task)
+  expect(await api.handleModifyCommand(command)).toBe(true)
+  expect(task.value.payload?.params?.products).toEqual([product])
+  expect(messages.addAndSaveMessage).toHaveBeenCalledWith(expect.stringContaining('核对原任务'), 'ai')
+  expect(globalThis.fetch).not.toHaveBeenCalled()
+  expect(await api.handleModifyCommand('现在几点')).toBe(false)
+})

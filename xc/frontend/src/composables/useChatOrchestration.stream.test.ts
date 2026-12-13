@@ -1420,18 +1420,52 @@ describe('useChatOrchestration stream', () => {
     } finally { test.wrapper.unmount() }
   })
 
-  it('does not continue after switching conversation while fetching an approval grant', async () => {
+  it.each(['session', 'stop', 'withdrawn', 'routed', 'step', 'restored'])('releases an obsolete card before a stalled grant returns (%s)', async change => {
     let resolve!: (value: unknown) => void
-    getRun.mockReturnValue(new Promise(r => { resolve = r }))
+    getRun.mockReturnValueOnce(new Promise(r => { resolve = r }))
     const test = approvalHost()
     try {
       const operation = test.api.confirmWorkflowFromCard('card-A')
-      test.sessionId.value = 'other'
+      expect(getRun).toHaveBeenCalledWith('run-A')
+      if (change === 'session') {
+        test.sessionId.value = 'other'
+        test.sessionId.value = 's'
+      } else if (change === 'stop') test.api.stopReply()
+      else if (change === 'withdrawn') test.first.status = 'cancelled'
+      else if (change === 'routed') test.first.approval_request_ids = ['external']
+      else {
+        test.first.run_id = 'run-B'
+        if (change === 'restored') test.first.run_id = 'run-A'
+      }
+      await flushPromises()
+      const busy = test.api.isLoading.value || test.first.submitting
       resolve({ success: true, approval: { grant: 'old-grant' } })
       await operation
       expect(continueRun).not.toHaveBeenCalled()
-      expect(test.first.status).toBe('pending')
+      expect(busy).toBe(false)
+      expect(test.first.status).toBe(change === 'withdrawn' ? 'cancelled' : 'pending')
+      expect(test.first.error).toBeFalsy()
+      expect(test.second.status).toBe('pending')
+    } finally { test.wrapper.unmount() }
+  })
+
+  it('does not release an already submitted approval when navigating away', async () => {
+    getRun.mockResolvedValueOnce({ success: true, approval: { grant: 'grant-A' } })
+    let finish!: (value: unknown) => void
+    continueRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const test = approvalHost()
+    try {
+      const operation = test.api.confirmWorkflowFromCard('card-A')
+      await flushPromises()
+      expect(continueRun).toHaveBeenCalledOnce()
+      test.sessionId.value = 'other'
+      await flushPromises()
+      expect(test.first.submitting).toBe(true)
+      expect(test.api.isLoading.value).toBe(false)
+      finish({ success: true, data: { run_id: 'run-A', status: 'queued' } })
+      await operation
       expect(test.first.submitting).toBe(false)
+      expect(test.second.status).toBe('pending')
     } finally { test.wrapper.unmount() }
   })
 
