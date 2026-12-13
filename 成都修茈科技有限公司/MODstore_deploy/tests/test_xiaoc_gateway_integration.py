@@ -131,7 +131,8 @@ def gateway_life(database, monkeypatch, tmp_path):
         with database() as session:
             pending = session.scalars(
                 select(LlmClientRequest).where(
-                    LlmClientRequest.client_request_id.startswith("strategy-discovery-")
+                    LlmClientRequest.client_request_id.startswith("strategy-discovery-"),
+                    LlmClientRequest.state == "processing",
                 )
             ).one()
             assert pending.state == "processing"
@@ -158,6 +159,8 @@ def gateway_life(database, monkeypatch, tmp_path):
                 step.get("request_id") == pending.client_request_id for step in active["steps"]
             )
             gateway["request_id"] = pending.client_request_id
+        if gateway.get("denied"):
+            return httpx.Response(403)
         decision = {
             "action": "propose",
             "summary": "根据已读取的模型目录提出验证任务。",
@@ -452,3 +455,62 @@ def test_management_grant_does_not_authorize_non_life_portfolio(gateway_life):
     gateway_life.update(max_budget=0, record_error=404)
     assert asyncio.run(planning_admission("litellm", MODEL, owner_user_id=7)) is None
     assert all(req.method == "GET" for req in gateway_life["calls"])
+
+
+def test_explicit_denial_isolated_without_replay_or_synthetic_settlement(
+    gateway_life, database, monkeypatch
+):
+    from scripts import hold_rejected_planning as ops
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True, denied=True)
+    state = asyncio.run(runtime.tick_async())
+    assert state["unknown_usage"]
+    request = gateway_life["request_id"]
+    with database() as session:
+        entry = session.scalar(
+            select(LlmClientRequest).where(LlmClientRequest.client_request_id == request)
+        )
+        previous = entry.done_json
+        binding = json.loads(previous)["transport_binding"]
+    rejection = {
+        "request": request,
+        "model": MODEL,
+        "start": binding["started_at"],
+        "end": binding["started_at"],
+        "denied": False,
+    }
+    replacement = "xcmax-xiaomi-fast"
+    monkeypatch.setattr(ops, "denial", lambda _: rejection)
+    with pytest.raises(ValueError):
+        ops.isolate(request, replacement, apply=True)
+    rejection["denied"] = True
+    with pytest.raises(ValueError):
+        ops.isolate(request, replacement, apply=True)
+    with monkeypatch.context() as patch:
+        future = life.utcnow() + timedelta(minutes=2)
+        patch.setattr(life, "utcnow", lambda: future)
+        with pytest.raises(ValueError):
+            ops.isolate(request, MODEL, apply=True)
+        assert ops.isolate(request, replacement) == "verified"
+        assert life.read_state()["unknown_usage"]
+        assert ops.isolate(request, replacement, apply=True) == "held_rejection"
+        with pytest.raises(ValueError):
+            ops.isolate(request, replacement, apply=True)
+    held = life.read_state()
+    assert held["isolated_planning_hold"]["reserved_tokens"] == state["budget"]["reserved_tokens"]
+    assert not held["goals"] and held["budget"]["used_tokens"] == 0
+    with database() as session:
+        entry = session.scalar(
+            select(LlmClientRequest).where(LlmClientRequest.client_request_id == request)
+        )
+        assert entry.state == "held_rejection" and entry.done_json == previous
+    gateway_life["denied"] = False
+    monkeypatch.setitem(globals(), "MODEL", replacement)
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    life._mutate(lambda data, _: data.update(next_wake_at=None))
+    result = asyncio.run(runtime.tick_async())
+    assert result["budget"]["used_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert gateway_life["request_id"] != request
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
+    assert result["isolated_planning_hold"] == held["isolated_planning_hold"]

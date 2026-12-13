@@ -93,6 +93,7 @@ export interface XiaoCLifeState {
   paused: boolean
   stopped?: boolean
   unknown_usage?: boolean
+  isolated_planning_hold?: { reserved_tokens: number; replacement: string }
   state_version?: number
   status: string
   mission: string
