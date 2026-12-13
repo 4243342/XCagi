@@ -229,7 +229,7 @@ def _enabled_host():
     return resolve_product_sku() == "enterprise" and not passive_node_enabled()
 
 
-def consider_inventory_source(tenant, mod_id, receipt_id, transaction_id):
+def consider_inventory_source(tenant, mod_id, receipt_id, transaction_id, *, stopped=None):
     """Recheck the committed source and named appointment before publishing a review-only task."""
     from app.application.agent_orchestrator import AgentOrchestrator, SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import create_unified_task
@@ -256,7 +256,11 @@ def consider_inventory_source(tenant, mod_id, receipt_id, transaction_id):
         session = db.get(LoginSession, duty["session_row_id"])
         if session is None:
             return None
-        identity = dict(session_id=session.session_id, user_id=str(duty["owner_id"]), mod_id=mod_id)
+        identity = {
+            "session_id": session.session_id,
+            "user_id": str(duty["owner_id"]),
+            "mod_id": mod_id,
+        }
     context = {
         "tenant_id": str(tenant),
         "user_id": identity["user_id"],
@@ -301,6 +305,9 @@ def consider_inventory_source(tenant, mod_id, receipt_id, transaction_id):
         orchestrator = AgentOrchestrator()
         if not isinstance(orchestrator._repo, SQLAlchemyAgentRunRepository):
             raise PermissionError("inventory_duty_requires_shared_sql")
+        # A slow stock read may have exhausted the recovery window.
+        if stopped and stopped():
+            return None
         return create_unified_task(
             orchestrator=orchestrator,
             user_id=context["user_id"],
@@ -387,12 +394,14 @@ def _review_source_page(duty, *, after, high, stopped):
                 return after, high
             if tasks[receipt] not in existing:
                 try:
-                    consider_inventory_source(tenant, mod, receipt, transaction)
+                    consider_inventory_source(tenant, mod, receipt, transaction, stopped=stopped)
                 except BOUNDARY_ERRORS:
                     # Isolate this committed source. A later scan retries it against live authority.
                     logger.warning(
                         "Inventory review unavailable for source %s", receipt, exc_info=True
                     )
+                if stopped and stopped():
+                    return after, high
             after = receipt
         return (after, high) if len(page) == _SOURCES_PER_DUTY and after < high else (0, 0)
 
@@ -440,6 +449,8 @@ def replay_inventory_reviews(*, repository=None, cursor=None, stopped=None):
                 cursor.pop(key, None)
         except BOUNDARY_ERRORS:
             logger.warning("Inventory review unavailable for appointment %s", row_id, exc_info=True)
+        if stopped and stopped():
+            return
         cursor["appointment"] = str(row_id)
     if len(registrations) < _DUTIES_PER_SCAN:
         cursor.pop("appointment", None)
