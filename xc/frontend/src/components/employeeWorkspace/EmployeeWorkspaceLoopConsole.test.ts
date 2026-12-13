@@ -548,10 +548,16 @@ describe('workspace submission and navigation boundaries', () => {
   it('renders directory failures without allowing a new task', async () => {
     await setup()
     vi.mocked(fetchEmployeeDirectory).mockRejectedValueOnce(new Error('offline'))
-    await clickButton('新建任务')
+    await composeTask('保留这份核对要求')
     expect(wrapper.text()).toContain('员工目录读取失败')
     await submitTask()
     expect(api.createTask).not.toHaveBeenCalled()
+    await clickButton('重试读取员工目录')
+    expect(wrapper.text()).not.toContain('员工目录读取失败')
+    expect(api.createTask).not.toHaveBeenCalled()
+    await submitTask()
+    expect(api.createTask).toHaveBeenCalledOnce()
+    expect(api.createTask.mock.calls[0][0].params.task).toBe('保留这份核对要求')
   })
   it('filters actual task states and searches case-insensitively', async () => {
     api.listTasks.mockResolvedValue({ success: true, data: [

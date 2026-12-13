@@ -655,7 +655,10 @@ onActivated(() => {
       append-to-body
     >
       <form class="workspace-compose" @submit.prevent="submit">
-        <el-alert v-if="employeeError" :title="employeeError" type="error" :closable="false" />
+        <template v-if="employeeError">
+          <el-alert :title="employeeError" type="error" :closable="false" />
+          <el-button native-type="button" @click="loadEmployees">重试读取员工目录</el-button>
+        </template>
         <label
           >执行员工<el-select
             v-model="employeeId"
