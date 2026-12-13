@@ -52,6 +52,9 @@ BLOCKED_SUMMARIES = {
     "life_cycle_prompt_budget_exhausted": "本轮预算不足以容纳观察上下文，尚未调用模型；请核对每日额度与本轮可用预算。",
     "platform_model_not_configured": "尚未配置可用的平台模型，本轮未调用模型。",
     "platform_quota_unknown_or_exhausted": "平台模型额度未知或已耗尽，本轮未调用模型。",
+    "litellm_budget_record_not_found": "未查到 LiteLLM 网关当前周期的预算记录，余额未知，本轮未调用模型。",
+    "litellm_budget_below_minimum": "LiteLLM 网关当前周期的预算余量低于准入下限，本轮未调用模型。",
+    "litellm_budget_unknown": "暂时无法核实 LiteLLM 网关当前周期的预算余量，本轮未调用模型。",
     "research_not_configured": "尚未配置自托管 SearXNG，兴趣探索等待研究来源配置。",
     "model_usage_unknown": "模型调用用量尚未核实，已保留预算等待原回执，本轮不采纳模型建议。",
     "portfolio_task_exceeds_life_cycle_budget": "原批准任务所需令牌超过本轮可用预算，尚未执行该任务。",
@@ -550,10 +553,14 @@ class CyclePorts:
         except HTTPException as exc:
             raise LifeBlocked("platform_model_not_configured") from exc
         provider, model = route["provider"], route["model"]
+        diagnostics: dict[str, str] = {}
         admission = await planning_admission(
-            provider, model, owner_user_id=self.claim["owner_user_id"]
+            provider, model, owner_user_id=self.claim["owner_user_id"], diagnostics=diagnostics
         )
         if admission is None:
+            diagnostic = diagnostics.get("quota_diagnostic")
+            if diagnostic in BLOCKED_SUMMARIES:
+                self.details["quota_diagnostic"] = diagnostic
             raise LifeBlocked("platform_quota_unknown_or_exhausted")
         admission = dict(admission)
         admission["max_total_tokens"] = min(
@@ -1622,10 +1629,13 @@ async def _run_locked_cycle(claim: dict[str, Any]) -> dict[str, Any]:
         raise
     except BOUNDARY_ERRORS as exc:
         ports.details["reason"] = str(exc) if isinstance(exc, LifeBlocked) else type(exc).__name__
+        summary_key = ports.details["reason"]
+        if summary_key == "platform_quota_unknown_or_exhausted":
+            summary_key = ports.details.get("quota_diagnostic", summary_key)
         result = {
             "status": "blocked" if isinstance(exc, LifeBlocked) else "failed",
             "summary": BLOCKED_SUMMARIES.get(
-                ports.details["reason"], "本轮条件尚未满足，已保留观察和调用记录。"
+                summary_key, "本轮条件尚未满足，已保留观察和调用记录。"
             ),
         }
     finally:

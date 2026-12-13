@@ -138,8 +138,9 @@ def ports(monkeypatch):
 
     monkeypatch.setattr(llm_api, "resolve_default_llm_route", route)
 
-    async def admission(_provider, _model, *, owner_user_id):
+    async def admission(_provider, _model, *, owner_user_id, diagnostics):
         assert owner_user_id == 17
+        assert diagnostics == {}
         return {
             "provider": "test",
             "model": "test-model",

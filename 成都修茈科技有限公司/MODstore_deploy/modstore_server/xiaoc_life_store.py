@@ -166,6 +166,40 @@ def _policy_blockers(data: dict[str, Any]) -> list[str]:
     return ["自主活动策略状态无效，请管理员核对原授权与预算"]
 
 
+def _verified_management_grant(data: dict[str, Any], session: Session) -> bool:
+    """Check the owner's policy receipt, including its original expiry and cadence."""
+    owner = data.get("owner_user_id")
+    policy = data["policy"]
+    revision = data.get("management_planning_grant_revision")
+    if type(revision) is not int or not 0 < revision <= data["revision"]:
+        return False
+    event = session.get(XiaoCLifeEvent, f"policy:{revision}")
+    if (
+        not event
+        or event.identity_id != IDENTITY_ID
+        or event.kind != "policy"
+        or event.status != "applied"
+        or data.get("identity_id") != IDENTITY_ID
+        or data.get("scope") != "enterprise"
+        or data.get("level") != 4
+    ):
+        return False
+    details = _cycle_details(event) or {}
+    grant = details.get("budget_authorization")
+    return (
+        type(owner) is int
+        and event.evidence_json == _json([f"admin:{owner}", event.id])
+        and details.get("owner_user_id") == owner
+        and isinstance(grant, dict)
+        and grant.get("management_planning_unlimited") is True
+        and grant.get("daily_token_unlimited") is True
+        and grant.get("authorization_indefinite") is False
+        and grant.get("daily_cycle_limit") == policy.get("daily_cycle_limit")
+        and grant.get("authorization_expires_at") == policy.get("authorization_expires_at")
+        and grant.get("wake_interval_seconds") == policy.get("wake_interval_seconds")
+    )
+
+
 def _blockers(data: dict[str, Any], session: Session) -> list[str]:
     from modstore_server.strategic_remote_life import waiting_deadline
 
@@ -177,6 +211,10 @@ def _blockers(data: dict[str, Any], session: Session) -> list[str]:
     if not _active_principal(session, data.get("owner_user_id")):
         blocked.append("自主活动尚未绑定有效的管理员授权")
     policy = data["policy"]
+    if policy.get("management_planning_unlimited") and not _verified_management_grant(
+        data, session
+    ):
+        blocked.append("管理端规划授权与原管理员回执不一致")
     if not policy.get("daily_token_unlimited") and policy["daily_token_limit"] <= 0:
         blocked.append("自主活动每日模型预算为零")
     expiry = policy.get("authorization_expires_at")
@@ -200,7 +238,10 @@ def _admission_blockers(data: dict[str, Any]) -> list[str]:
     if budget["date"] != _day():
         return []
     blocked = []
-    if budget["cycles"] >= policy["daily_cycle_limit"]:
+    if (
+        not policy.get("management_planning_unlimited")
+        and budget["cycles"] >= policy["daily_cycle_limit"]
+    ):
         blocked.append("今日自主活动次数已耗尽")
     if not policy.get("daily_token_unlimited") and (
         budget["used_tokens"] + budget["reserved_tokens"] >= policy["daily_token_limit"]
@@ -542,10 +583,58 @@ def update_settings(
         if intelligence_only:
             _intelligence_snapshot(data)
         previous_owner = data.get("owner_user_id")
+        was_unlimited = data["policy"].get("management_planning_unlimited") is True
         if body.policy is not None:
             policy = LifePolicy.model_validate({**data["policy"], **body.policy})
             expiry = policy.authorization_expires_at
-            if expiry and not utcnow() < parse_time(expiry) <= utcnow() + timedelta(days=31):
+            disabling = (
+                was_unlimited
+                and body.policy == {"management_planning_unlimited": False}
+                and previous_owner == actor_user_id
+            )
+            if policy.management_planning_unlimited:
+                if body.policy.get("management_planning_unlimited") is not True and (
+                    policy.wake_interval_seconds != data["policy"].get("wake_interval_seconds")
+                    or policy.authorization_expires_at
+                    != data["policy"].get("authorization_expires_at")
+                ):
+                    raise LifePolicyError("修改管理端规划的授权期限或唤醒间隔需显式确认")
+                if policy.daily_cycle_limit != data["policy"].get("daily_cycle_limit"):
+                    raise LifePolicyError("请保留关闭管理端规划不限额后要恢复的原轮次上限")
+                if (
+                    previous_owner != actor_user_id
+                    or data["level"] != 4
+                    or body.level not in (None, 4)
+                ):
+                    raise LifePolicyError("管理端规划不限额仅限原授权管理员在 L4 开启")
+                if (
+                    data.get("active_cycle")
+                    or data.get("unknown_usage")
+                    or data["paused"]
+                    or data.get("stopped")
+                ):
+                    raise LifePolicyError("请先核对原周期、暂停状态和未结用量")
+                old_expiry = data["policy"].get("authorization_expires_at")
+                try:
+                    until = parse_time(old_expiry) if isinstance(old_expiry, str) else None
+                except ValueError:
+                    until = None
+                ceiling = until if until and until > utcnow() else utcnow() + timedelta(days=1)
+                if (
+                    was_unlimited
+                    and (not until or until <= utcnow())
+                    and body.policy.get("management_planning_unlimited") is not True
+                ):
+                    raise LifePolicyError("管理端规划授权过期后需要重新明确授权")
+                if not expiry or parse_time(expiry) > ceiling:
+                    raise LifePolicyError(
+                        "开启管理端规划不限额不能延长现有期限，未授权时最多 24 小时"
+                    )
+            if (
+                not disabling
+                and expiry
+                and not utcnow() < parse_time(expiry) <= utcnow() + timedelta(days=31)
+            ):
                 raise LifePolicyError("预算授权到期时间须在未来 31 天内")
             if previous_owner not in (None, actor_user_id):
                 settled = _settled_owner_goals(data, session)
@@ -587,9 +676,18 @@ def update_settings(
                 data[name] = value.strip() if isinstance(value, str) else value
         if data.get("stopped"):
             data["paused"] = True
+        if was_unlimited and (previous_owner != actor_user_id or data["level"] != 4):
+            # Switching owners or levels never carries an uncapped mandate forward.
+            data["policy"]["management_planning_unlimited"] = False
         if not data["mission"]:
             raise LifePolicyError("企业使命不能为空")
         data["revision"] += 1
+        # Goal/experience reviews also advance revision, without issuing a new
+        # policy. Keep the policy receipt separate from the live cycle CAS.
+        if (body.policy or {}).get("management_planning_unlimited") is True:
+            data["management_planning_grant_revision"] = data["revision"]
+        elif not data["policy"].get("management_planning_unlimited"):
+            data.pop("management_planning_grant_revision", None)
         data["next_wake_at"] = utcnow().isoformat()
         data["last_status"] = "idle"
         _event(
@@ -618,6 +716,15 @@ def update_settings(
                         "daily_token_unlimited",
                         "authorization_expires_at",
                         "authorization_indefinite",
+                        *(
+                            (
+                                "management_planning_unlimited",
+                                "daily_cycle_limit",
+                                "wake_interval_seconds",
+                            )
+                            if was_unlimited or data["policy"].get("management_planning_unlimited")
+                            else ()
+                        ),
                     )
                 },
             },
@@ -922,6 +1029,45 @@ def cycle_active(claim: dict[str, Any]) -> bool:
     with get_session_factory()() as session:
         row = session.get(XiaoCLifeState, IDENTITY_ID)
         return row is not None and _claim_active(json.loads(row.state_json), session, claim)
+
+
+def management_planning_grant(
+    owner_user_id: int | None, *, request_id: str | None = None
+) -> dict[str, Any] | None:
+    """Authority comes from the active SQL cycle, never from a model or policy payload."""
+    claim = _CLAIM.get()
+    if not claim or type(owner_user_id) is not int or claim.get("owner_user_id") != owner_user_id:
+        return None
+    with get_session_factory()() as session:
+        row = session.get(XiaoCLifeState, IDENTITY_ID)
+        if row is None:
+            return None
+        data = json.loads(row.state_json)
+        active = data.get("active_cycle") or {}
+        if (
+            data.get("owner_user_id") != owner_user_id
+            or data.get("stopped")
+            or data["policy"].get("management_planning_unlimited") is not True
+            or active.get("domain") != "enterprise"
+            or active.get("phase") != "decide"
+            or (request_id is not None and active.get("outbound_attempted") is not True)
+            or not _claim_active(data, session, claim)
+        ):
+            return None
+        requests = [
+            step.get("request_id")
+            for step in active.get("steps", [])
+            if step.get("kind") == "model"
+        ]
+        if requests != ([] if request_id is None else [request_id]):
+            return None
+        return {
+            "grant_revision": data["management_planning_grant_revision"],
+            "cycle_id": active["cycle_id"],
+            "policy_revision": active["policy_revision"],
+            "owner_user_id": active["owner_user_id"],
+            "deadline": active["deadline"],
+        }
 
 
 def _merge(
@@ -1468,6 +1614,13 @@ def record_cycle_step(claim: dict[str, Any], *, kind: str, details: dict[str, An
             raise LifePolicyError("运行身份或授权已改变，不能登记新的外部动作")
         steps = active.setdefault("steps", [])
         step = {"kind": kind, **details}
+        if (
+            kind == "model"
+            and data["policy"].get("management_planning_unlimited")
+            and active.get("phase") == "decide"
+            and any(item.get("kind") == "model" and item != step for item in steps)
+        ):
+            raise LifePolicyError("本轮规划已登记原模型请求")
         if step not in steps:
             if len(steps) >= 64:
                 raise LifePolicyError("本轮外部动作数量达到上限")
