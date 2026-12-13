@@ -547,6 +547,7 @@ const startVoiceCallFromHost = () => {
  */
 const registerVoiceChatBridge = () => {
   voiceChatBridge.value = {
+    conversationKey: messageSessionKey,
     messages,
     sendMessage: chatSendMessage,
     isLoading,

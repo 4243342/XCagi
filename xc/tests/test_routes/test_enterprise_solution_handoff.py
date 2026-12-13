@@ -195,7 +195,10 @@ def test_apply_deduplicates_checks_entitlement_and_recovers_receipt(
     base = "/api/workspace/enterprise-solutions/WO-test"
     with TestClient(workspace_prefs_app) as client:
         def call(method, verb):
-            response = client.request(method, base + "/" + verb, headers={"X-Session-ID": SID})
+            response = client.request(
+                method, base + "/" + verb,
+                headers={"X-Session-ID": SID, "If-Match": f'"{plan["approval_digest"]}"'},
+            )
             assert response.status_code == 200, response.text
             return response.json()
 
@@ -205,10 +208,22 @@ def test_apply_deduplicates_checks_entitlement_and_recovers_receipt(
         first = call("POST", "apply")
         assert [x["status"] for x in first["items"]] == ["verified", "pending_custom", "verified"]
         assert first["reported"] is False
+        checked = call("GET", "verification")
+        assert checked["reported"] is True and checked["items"] == first["items"]
+        assert len(receipt_writes) == 1 and attempts == ["inventory"]
+        saved = plan["configuration_receipt"]
+        for changes in [
+            {"approval_digest": "b" * 64}, {"workspace_life_id": str(uuid4())},
+            {"receipt_id": ""}, {"items": [{**saved["items"][0], "step_index": False}, *saved["items"][1:]]},
+        ]:
+            plan["configuration_receipt"] = {**saved, **changes}
+            assert call("GET", "verification")["reported"] is False
+        plan["configuration_receipt"] = saved
         assert call("POST", "apply")["reported"] is True
         assert attempts == ["inventory"]
         plan["package_access"]["inventory"] = False
         revoked = call("GET", "verification")
+        assert revoked["reported"] is False
         assert [x["status"] for x in revoked["items"]] == ["failed", "pending_custom", "failed"]
         assert len(receipt_writes) == 1
         call("POST", "apply")
@@ -448,3 +463,61 @@ def test_apply_registers_required_http_api_and_verify_is_read_only(host, workspa
         ready = True
         assert client.get(base + "/verification").json()["items"][0]["status"] == "verified"
         assert calls == [("inventory", SID)]
+
+
+@pytest.mark.parametrize("method,action", [("POST", "apply"), ("GET", "verification")])
+def test_changed_approval_stops_before_desktop_configuration(
+    host, workspace_prefs_app, monkeypatch, method, action
+):
+    from app.application import enterprise_solution_configuration as config
+
+    plan = configured_plan()
+
+    async def market(verb, path, **kwargs):
+        assert verb == "GET"
+        return {"ok": True, "plans": [plan]}
+
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    touched = []
+
+    async def check(self, item, apply):
+        touched.append("configure")
+        return "verified", "original"
+
+    async def report(self, items):
+        touched.append("report")
+        return True
+
+    monkeypatch.setattr(config._DesktopPlan, "check_item", check)
+    monkeypatch.setattr(config._DesktopPlan, "report", report)
+    with TestClient(workspace_prefs_app) as client:
+        response = client.request(
+            method,
+            "/api/workspace/enterprise-solutions/WO-test/" + action,
+            headers={"X-Session-ID": SID, "If-Match": '"' + "b" * 64 + '"'},
+        )
+    assert not touched
+    assert response.status_code == 412
+
+
+def test_apply_does_not_confirm_another_receipt_id(host, workspace_prefs_app, monkeypatch):
+    from app.application import enterprise_solution_configuration as config
+
+    plan = configured_plan()
+    writes = []
+
+    async def market(method, path, **kw):
+        if method == "GET":
+            return {"ok": True, "plans": [plan]}
+        writes.append(kw["json_body"])
+        return {"ok": True, "receipt": {**writes[-1], "receipt_id": str(uuid4())}}
+
+    monkeypatch.setattr(market_account, "_proxy_json", market)
+    monkeypatch.setattr(config, "_proof", lambda *args: ("verified", "已核验"))
+    with TestClient(workspace_prefs_app) as client:
+        response = client.post(
+            "/api/workspace/enterprise-solutions/WO-test/apply", headers={"X-Session-ID": SID}
+        )
+        assert response.status_code == 200
+        assert response.json()["reported"] is False
+        assert len(writes) == 1
