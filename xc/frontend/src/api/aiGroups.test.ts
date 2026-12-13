@@ -303,3 +303,9 @@ describe('aiGroups API', () => {
     })
   })
 })
+
+it.each([401, 403, 503])('rejects misleading group receipts on HTTP %i', async status => {
+  apiFetchMock.mockResolvedValue(jsonResponse({ success: true, messages: [{ id: 'incorrect' }] }, status))
+  await expect(fetchAiGroupMessages('g')).rejects.toMatchObject({ status })
+  await expect(postAiGroupMessage('g', 'dispatch')).rejects.toMatchObject({ status })
+})

@@ -97,3 +97,60 @@ it('releases old group sending state without clearing a newer send', async () =>
   expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
   expect(mocks.send).toHaveBeenCalledTimes(2)
 })
+
+it.each([401, 403])('pauses on host HTTP %i until the host confirms access again', async status => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  mocks.active = true
+  mocks.start.mockResolvedValue(true)
+  mocks.send.mockReset()
+  mocks.messages.mockReset().mockRejectedValueOnce({ status }).mockRejectedValueOnce({ status }).mockResolvedValue([])
+  const group = { id: 'g', name: 'group', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+  wrapper = mount(AiGroupChatView, { props: { group } })
+  await flushPromises()
+  await wrapper.get('.chat-input').setValue('draft')
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(mocks.messages).toHaveBeenCalledTimes(1)
+  expect(wrapper.get('.chat-input').attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('访问权限')
+  await wrapper.get('.aigc-error button').trigger('click')
+  await flushPromises()
+  expect(mocks.messages).toHaveBeenCalledTimes(2)
+  expect(wrapper.get('.chat-input').attributes('disabled')).toBeDefined()
+  await wrapper.get('.aigc-error button').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
+  expect((wrapper.get('.chat-input').element as HTMLInputElement).value).toBe('draft')
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(mocks.messages).toHaveBeenCalledTimes(4)
+  expect(mocks.send).not.toHaveBeenCalled()
+})
+
+it.each(['send', 'initial read'])('rechecks the host when SDK returns after denied %s', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  mocks.active = true
+  mocks.start.mockReset().mockResolvedValue(true)
+  mocks.messages.mockReset().mockResolvedValue([])
+  mocks.send.mockReset().mockRejectedValue({ status: 403 })
+  if (mode === 'initial read') {
+    mocks.start.mockResolvedValueOnce(false)
+    mocks.messages.mockRejectedValueOnce({ status: 403 })
+  }
+  const group = { id: 'g', name: 'group', member_count: 0, members: [], department_key: '', last_message_at: '', last_message_preview: '' }
+  wrapper = mount(AiGroupChatView, { props: { group } })
+  await flushPromises()
+  if (mode === 'send') {
+    await wrapper.get('.chat-input').setValue('draft')
+    await wrapper.get('.chat-send').trigger('click')
+    await flushPromises()
+  }
+  mocks.messages.mockClear()
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(mocks.messages).not.toHaveBeenCalled()
+  await wrapper.get('.aigc-error button').trigger('click')
+  await flushPromises()
+  expect(mocks.messages).toHaveBeenCalledOnce()
+  expect(mocks.send).toHaveBeenCalledTimes(mode === 'send' ? 1 : 0)
+  expect(wrapper.get('.chat-input').attributes('disabled')).toBeUndefined()
+})

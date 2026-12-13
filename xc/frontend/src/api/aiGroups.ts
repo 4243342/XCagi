@@ -43,8 +43,8 @@ function base(scope: AiGroupApiScope): string {
 
 async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
   const ct = res.headers.get('content-type') || ''
-  if (!ct.toLowerCase().includes('application/json')) {
-    throw new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`)
+  if (res.status < 200 || res.status >= 300 || !ct.toLowerCase().includes('application/json')) {
+    throw Object.assign(new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`), { status: res.status })
   }
   return (await res.json()) as T
 }

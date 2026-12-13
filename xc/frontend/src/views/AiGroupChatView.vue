@@ -156,13 +156,25 @@ function mergeMessages(rows: AiGroupMessage[]) {
 const transport = useOpenIMGroup(mergeMessages);
 const sessionAvailable = computed(() => sessionReady.value && !loading.value
   && (!transport.active.value || transport.connected.value));
+const deniedGroups = new Set<string>();
+function accessDenied(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === 401 || status === 403;
+}
+function pauseGroup() {
+  if (!activeGroup.value) return;
+  deniedGroups.add(activeGroup.value.id);
+  sessionReady.value = false;
+  chatError.value = '群聊已暂停，请核对登录状态和访问权限后重新连接';
+}
 const receiptError = useAiGroupResultRefresh(() => activeGroup.value?.id || '',
-  () => sessionAvailable.value, mergeMessages);
+  () => sessionAvailable.value, mergeMessages, pauseGroup);
 watch(productReadAccountEpoch, () => {
   retireSelection();
   listRead?.abort();
   loadingGroups.value = listFailed.value = false;
   drafts.clear();
+  deniedGroups.clear();
   dispatchMode.value = false;
   activeGroup.value = null; groups.value = []; messages.value = []; input.value = ''; employees.value = [];
   loading.value = false; sending.value = false; sessionReady.value = false;
@@ -255,17 +267,22 @@ async function selectGroup(g: AiGroup): Promise<void> {
   try {
     const enabled = await transport.start(g.id);
     if (selected !== selection) return;
-    if (!enabled) {
+    if (!enabled || deniedGroups.has(g.id)) {
       pending = new AbortController();
       const rows = await readWithDeadline(
         signal => fetchAiGroupMessages(g.id, 'admin', signal), 15_000, '群消息读取超时', pending,
       );
       if (selected !== selection) return;
-      messages.value = rows.filter(row => row.group_id === g.id);
+      const current = rows.filter(row => row.group_id === g.id);
+      if (enabled) mergeMessages(current);
+      else messages.value = current;
+      deniedGroups.delete(g.id);
     }
     sessionReady.value = true;
-  } catch {
-    if (selected === selection) chatError.value = '消息加载失败，请重新连接';
+  } catch (error) {
+    if (selected !== selection) return;
+    if (accessDenied(error)) pauseGroup();
+    else chatError.value = '消息加载失败，请重新连接';
   } finally {
     if (selected === selection) loading.value = false;
   }
@@ -302,10 +319,11 @@ async function send(): Promise<void> {
       activeGroup.value = res.group;
       groups.value = groups.value.map((x) => (x.id === res.group!.id ? res.group! : x));
     }
-  } catch {
+  } catch (error) {
     if (selected !== selection) return;
     messages.value = messages.value.filter((m) => !m.id.startsWith('local-'));
     input.value = text;
+    if (accessDenied(error)) return pauseGroup();
     needsReview.value = true;
     chatError.value = '发送结果尚未确认，请重新连接核对消息，避免重复派工';
   } finally {
