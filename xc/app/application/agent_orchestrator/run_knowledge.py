@@ -9,12 +9,16 @@ from typing import Any
 
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
+from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_repository import AgentRunRepository
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, SUCCEEDED_STATES
+from app.domain.task_lifecycle.terminal_memory import delivery_identity, intent_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+_STAGED = "awaiting_delivery"
+_INTENT_EVENT = "runtime.memory_writeback.intent"
 _DELIVERY_ERRORS = (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS)
 
 
@@ -25,7 +29,7 @@ def reconcile_unavailable_terminal_memory(
     stopped: Callable[[], bool],
     limit: int = 30,
 ) -> int:
-    """Retry an explicitly recorded delivery failure, never backfill past tasks."""
+    """Recover only recorded intents and delivery failures, never backfill past tasks."""
     from sqlalchemy import case, cast, func, or_
     from sqlalchemy.dialects.postgresql import JSONB
 
@@ -60,6 +64,7 @@ def reconcile_unavailable_terminal_memory(
                 AgentRunRecord.status.in_(AGENT_TERMINAL_STATES),
                 AgentRunRecord.run_id > cursor.get("after", ""),
                 or_(
+                    fields[0] == _STAGED,
                     *(field == "unavailable" for field in fields),
                     # Legacy non-strict JSON (e.g. NaN) is accepted by the run mapper.
                     ~valid
@@ -83,17 +88,26 @@ def reconcile_unavailable_terminal_memory(
         receipt = original.metadata.get("memory_feedback")
         if not isinstance(receipt, dict) or not receipt.get("delivery_scope_sha256"):
             continue
-        if not any(
+        staged = receipt.get("memory_status") == _STAGED
+        if not staged and not any(
             receipt.get(key) == "unavailable" for key in ("memory_status", "conversation_status")
         ):
             continue
         event = next(
-            (e for e in reversed(original.events) if e.event_type == "runtime.memory_writeback"),
+            (
+                e
+                for e in reversed(original.events)
+                if e.event_type in (_INTENT_EVENT, "runtime.memory_writeback")
+            ),
             None,
         )
         if (
             event is None
             or event.run_id != run_id
+            or not isinstance(event.data, dict)
+            or read_result_history(original) is None
+            or event.event_type != (_INTENT_EVENT if staged else "runtime.memory_writeback")
+            or (staged and event.data.get("intent_sha256") != receipt.get("intent_sha256"))
             or any(
                 event.data.get(key) != receipt.get(key)
                 for key in (
@@ -248,6 +262,71 @@ class RunKnowledge:
     def __init__(self, repository: AgentRunRepository) -> None:
         self.repository = repository
 
+    def stage_terminal_feedback(self, run: AgentRun) -> None:
+        """Freeze the new delivery in the terminal save, without writing either store."""
+        from app.application.agent_orchestrator.plan_selection_feedback import (
+            stage_selection_learning,
+        )
+
+        stage_selection_learning(run)
+        if run.status not in ("completed", "failed") or "memory_feedback" in run.metadata:
+            return
+        try:
+            from app.application.agent_orchestrator.result_verification import (
+                summarize_verification,
+            )
+            from app.application.agent_runtime.pipeline import (
+                agent_runtime_hooks_enabled,
+                memory_capture_enabled,
+            )
+            from app.domain.task_lifecycle.results import (
+                execution_result_error,
+                verification_supports_business_completion,
+            )
+
+            ctx = run.metadata.get("runtime_context")
+            task = run.metadata.get("task_context")
+            if (
+                not isinstance(ctx, dict)
+                or not isinstance(ctx.get("_actor_authorization"), dict)
+                or not ctx["_actor_authorization"]
+                or read_result_history(run) is None
+                or not isinstance(task, dict)
+                or not all(
+                    isinstance(task.get(k), str) and task[k].strip()
+                    for k in ("task_id", "root_run_id")
+                )
+                or not agent_runtime_hooks_enabled()
+                or not memory_capture_enabled(ctx)
+            ):
+                return
+            report = summarize_verification(run)
+            if run.status == "completed" and (
+                not verification_supports_business_completion(report)
+                or execution_result_error(run.final_output)
+            ):
+                return
+            summary = (
+                self.run_outcome_summary(run)
+                if run.status == "completed"
+                else str(run.error or run.status)[:600]
+            )
+            identity = delivery_identity(run, report, summary)
+            intent = {
+                **identity,
+                "intent_sha256": intent_digest(run, identity),
+                "memory_status": _STAGED,
+                "conversation_status": _STAGED
+                if ctx.get("session_id") or ctx.get("conversation_id")
+                else "skipped",
+                "remembered": False,
+            }
+            run.add_event(_INTENT_EVENT, "已登记终态记忆投递，写入前须重新核对授权", intent)
+            run.metadata["memory_feedback"] = intent
+        except (TypeError, KeyError, OverflowError, *_DELIVERY_ERRORS):
+            # Optional projection must never prevent the original result from committing.
+            logger.warning("terminal memory intent unavailable", exc_info=True)
+
     def remember_run_outcome_for(self, run: AgentRun) -> None:
         """Write accepted results back through the existing memory namespace."""
         # Learning has its own durable acknowledgement. It remains active when
@@ -342,13 +421,14 @@ class RunKnowledge:
                     logger.warning("selection learning observation deferred", exc_info=True)
             ctx = dict(committed.metadata.get("runtime_context") or {})
             previous = committed.metadata.get("memory_feedback") or {}
+            staged = isinstance(previous, dict) and previous.get("memory_status") == _STAGED
             enabled = agent_runtime_hooks_enabled()
             capture = memory_capture_enabled(ctx)
-            if retry and not (enabled and capture):
+            if (retry or staged) and not (enabled and capture):
                 reason = "memory_capture_disabled" if enabled else "memory_hooks_disabled"
                 feedback = {**previous, "reason": reason}
                 for key in ("memory_status", "conversation_status"):
-                    if feedback.get(key) == "unavailable":
+                    if feedback.get(key) in ("unavailable", _STAGED):
                         feedback[key] = "skipped"
                 run.metadata["memory_feedback"] = feedback
                 run.add_event("runtime.memory_writeback", "终态记忆重试已停用", feedback)
@@ -404,44 +484,9 @@ class RunKnowledge:
                 if completed
                 else str(committed.error or committed.status)[:600]
             )
-            evidence = canonical_hash(
-                [
-                    {
-                        key: row.get(key)
-                        for key in (
-                            "call_id",
-                            "status",
-                            "contract_sha256",
-                            "output_sha256",
-                            "evidence_sha256",
-                        )
-                    }
-                    for row in committed_report["steps"]
-                ]
-            )
-            feedback_id = canonical_hash([run.run_id, run.status, summary, evidence])
-            metadata = {
-                "run_id": run.run_id,
-                "task_id": str(task["task_id"]),
-                "root_run_id": str(task["root_run_id"]),
-                "turn_id": str(task.get("turn_id") or ctx.get("turn_id") or ""),
-                "tenant_id": str(ctx.get("tenant_id") or ""),
-                "intent": committed.intent,
-                "status": str(run.status),
-                "verification_status": committed_report["status"],
-                "evidence_sha256": evidence,
-                "feedback_id": feedback_id,
-                "delivery_scope_sha256": canonical_hash(
-                    [
-                        committed.user_id,
-                        ctx.get("_actor_authorization"),
-                        ctx.get("_mod_authorization"),
-                        ctx.get("session_id"),
-                        ctx.get("conversation_id"),
-                        ctx.get("_conversation_revision"),
-                    ]
-                ),
-            }
+            metadata = delivery_identity(committed, committed_report, summary)
+            if staged and previous.get("intent_sha256") != intent_digest(committed, metadata):
+                return
             if retry and (
                 previous != run.metadata.get("memory_feedback")
                 or any(
