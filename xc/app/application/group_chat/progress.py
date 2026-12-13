@@ -17,6 +17,7 @@ from app.application.group_chat.protocols import (
     MessageFactory,
     MessageStore,
 )
+from app.application.group_chat.storage import message_owned_by
 from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -51,8 +52,7 @@ class ProgressSync:
         rows = [
             row
             for row in self.messages.read()
-            if int(row.get("user_id") or 0) == int(user_id)
-            and str(row.get("group_id") or "") == str(group_id)
+            if message_owned_by(row, user_id) and str(row.get("group_id") or "") == str(group_id)
         ]
         if not rows:
             return
@@ -63,7 +63,8 @@ class ProgressSync:
             row
             for row in rows
             if str(row.get("kind") or "") == "work_report"
-            and (row.get("payload") or {}).get("protocol") != GROUP_CONTRACT_PROTOCOL
+            and isinstance(row.get("payload"), dict)
+            and row["payload"].get("protocol") != GROUP_CONTRACT_PROTOCOL
             and ChatFormatting.report_relay_task_id(row)
             and _report_key(row) not in final_reports
         ]
@@ -142,8 +143,7 @@ class ProgressSync:
         rows = [
             row
             for row in self.messages.read()
-            if int(row.get("user_id") or 0) == int(user_id)
-            and str(row.get("group_id") or "") == str(group_id)
+            if message_owned_by(row, user_id) and str(row.get("group_id") or "") == str(group_id)
         ]
         if not rows:
             return
@@ -154,7 +154,8 @@ class ProgressSync:
             row
             for row in rows
             if str(row.get("kind") or "") == "work_report"
-            and (row.get("payload") or {}).get("protocol") != GROUP_CONTRACT_PROTOCOL
+            and isinstance(row.get("payload"), dict)
+            and row["payload"].get("protocol") != GROUP_CONTRACT_PROTOCOL
             and str(row.get("sender_id") or "") in _SUPER_EMPLOYEE_IDS
             and ChatFormatting.report_relay_task_id(row)
             and _report_key(row) not in final_reports

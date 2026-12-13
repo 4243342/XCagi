@@ -17,9 +17,19 @@ from app.application.group_chat.protocols import (
     MessageStore,
     ProgressSources,
 )
-from app.application.group_chat.storage import GroupChatRepository, group_row_visible
+from app.application.group_chat.storage import (
+    GroupChatRepository,
+    message_owned_by,
+)
 from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
+
+
+def _legacy_order(row: dict[str, Any]) -> bool:
+    payload = row.get("payload")
+    return payload is None or (
+        isinstance(payload, dict) and payload.get("protocol") != GROUP_CONTRACT_PROTOCOL
+    )
 
 
 class WorkReports:
@@ -61,9 +71,9 @@ class WorkReports:
         if any(
             row.get("kind") == "work_order"
             and row.get("work_order_id") == work_order_id
-            and str(row.get("user_id")) == str(user_id)
+            and message_owned_by(row, user_id)
             and row.get("group_id") == group_id
-            and (row.get("payload") or {}).get("protocol") == GROUP_CONTRACT_PROTOCOL
+            and not _legacy_order(row)
             for row in self.messages.read()
         ):
             # Contract work orders are projected from SQL by WorkDispatch.
@@ -107,7 +117,7 @@ class WorkReports:
         self, *, user_id: int, group_id: str, task_id: str, final_order: str | None = None
     ) -> dict[str, Any] | None:
         for row in self.messages.read():
-            if int(row.get("user_id") or 0) != int(user_id):
+            if not message_owned_by(row, user_id):
                 continue
             if str(row.get("group_id") or "") != str(group_id):
                 continue
@@ -142,10 +152,7 @@ class WorkReports:
             if kind == "work_acceptance":
                 accepted.add(order)
             elif kind == "work_order":
-                payload = row.get("payload")
-                if payload is None or (
-                    isinstance(payload, dict) and payload.get("protocol") != GROUP_CONTRACT_PROTOCOL
-                ):
+                if _legacy_order(row):
                     orders[order] = None
             elif kind == "work_report" or ExecutionResultPolicy.is_final_report(row):
                 task = ChatFormatting.report_relay_task_id(row)
@@ -185,10 +192,9 @@ class WorkReports:
         rows = [
             row
             for row in self.messages.read()
-            if int(row.get("user_id") or 0) == int(user_id)
+            if message_owned_by(row, user_id)
             and str(row.get("group_id") or "") == str(group_id)
             and (str(row.get("work_order_id") or "") == str(work_order_id))
-            and group_row_visible(row)
         ]
         if not rows:
             return None
@@ -198,10 +204,7 @@ class WorkReports:
         if existing is not None:
             return ChatProjection.public_message(existing)
         work_order = next((row for row in rows if str(row.get("kind") or "") == "work_order"), None)
-        if (
-            work_order
-            and (work_order.get("payload") or {}).get("protocol") == GROUP_CONTRACT_PROTOCOL
-        ):
+        if work_order and not _legacy_order(work_order):
             # New contract acceptance is produced only by the SQL projection.
             return None
         initial_reports = [
@@ -267,8 +270,7 @@ class WorkReports:
         rows = [
             row
             for row in self.messages.read()
-            if int(row.get("user_id") or 0) == int(user_id)
-            and str(row.get("group_id") or "") == str(group_id)
+            if message_owned_by(row, user_id) and str(row.get("group_id") or "") == str(group_id)
         ]
         work_orders = [row for row in rows if str(row.get("kind") or "") == "work_order"]
         if not work_orders:
@@ -300,7 +302,7 @@ class WorkReports:
                 (
                     row
                     for row in self.messages.read()
-                    if int(row.get("user_id") or 0) == int(user_id)
+                    if message_owned_by(row, user_id)
                     and str(row.get("group_id") or "") == str(group_id)
                     and str(row.get("id") or "") == str(acceptance.get("id") or "")
                 ),
@@ -311,7 +313,7 @@ class WorkReports:
             rows=[
                 row
                 for row in self.messages.read()
-                if int(row.get("user_id") or 0) == int(user_id)
+                if message_owned_by(row, user_id)
                 and str(row.get("group_id") or "") == str(group_id)
                 and str(row.get("work_order_id") or "") == work_order_id
             ],

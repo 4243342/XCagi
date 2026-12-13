@@ -45,12 +45,13 @@ def group_row_visible(row: dict[str, Any]) -> bool:
     if tid is None:
         return True
     raw = row.get("tenant_id") if isinstance(row, dict) else None
-    if raw is None:
-        return False
-    try:
-        return int(raw) == int(tid)
-    except (TypeError, ValueError):
-        return False
+    return type(raw) in (int, str) and str(raw) == str(tid)
+
+
+def message_owned_by(row: dict[str, Any], user_id: int) -> bool:
+    """Keep unidentifiable rows in storage, outside history and progress calculations."""
+    owner = row.get("user_id")
+    return type(owner) in (int, str) and str(owner) == str(user_id) and group_row_visible(row)
 
 
 def stamp_group_chat_tenant(row: dict[str, Any]) -> dict[str, Any]:

@@ -10,10 +10,35 @@ from typing import Any
 from app.application.group_chat.dispatch_targeting import DispatchTargeting
 from app.application.group_chat.message_formatting import ChatFormatting
 from app.application.group_chat.protocols import MessageFactory, MessageStore
+from app.application.group_chat.storage import message_owned_by
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 GROUP_CONTRACT_PROTOCOL = "group.work_order.contract.v1"
+
+
+def _readable_order(order: dict[str, Any]) -> bool:
+    payload = order.get("payload")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("protocol") != GROUP_CONTRACT_PROTOCOL
+        or not isinstance(order.get("work_order_id"), str)
+        or not order["work_order_id"]
+        or not all(
+            isinstance(payload.get(key), str) for key in ("task_id", "task", "branch_context")
+        )
+    ):
+        return False
+    assignments = payload.get("assignments")
+    return isinstance(assignments, list) and all(
+        isinstance(item, dict)
+        and all(
+            isinstance(item.get(key), str)
+            for key in ("employee_id", "employee_name", "task", "focus")
+        )
+        and item["employee_id"]
+        for item in assignments
+    )
 
 
 class WorkDispatch:
@@ -47,26 +72,33 @@ class WorkDispatch:
         from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
         turn = _GROUP_TURN.get() or {}
+        expected_id = (
+            canonical_digest([GROUP_CONTRACT_PROTOCOL, str(user_id), group_id, str(turn["id"])])[
+                :32
+            ]
+            if turn.get("id")
+            else None
+        )
         original = next(
             (
                 row
                 for row in self.messages.read()
                 if turn.get("id")
                 and row.get("kind") == "work_order"
-                and str(row.get("user_id")) == str(user_id)
+                and message_owned_by(row, user_id)
                 and row.get("group_id") == group_id
-                and (row.get("payload") or {}).get("group_message_id") == turn["id"]
+                and (
+                    row.get("work_order_id") == expected_id
+                    or isinstance(row.get("payload"), dict)
+                    and row["payload"].get("group_message_id") == turn["id"]
+                )
             ),
             None,
         )
+        if original is not None and not _readable_order(original):
+            raise ValueError("原工单分工信息不完整，请先核对原任务")
         work_order_id = (
-            str(original["work_order_id"])
-            if original
-            else canonical_digest(
-                [GROUP_CONTRACT_PROTOCOL, str(user_id), group_id, str(turn["id"])]
-            )[:32]
-            if turn.get("id")
-            else uuid.uuid4().hex
+            str(original["work_order_id"]) if original else expected_id or uuid.uuid4().hex
         )
         target_names = [str(a.get("name") or a.get("employee_id") or "") for a in assignments]
         work_order_row = self.make_row(
@@ -142,7 +174,9 @@ class WorkDispatch:
                 (
                     item
                     for item in prior
-                    if item.get("kind") == "work_report"
+                    if message_owned_by(item, user_id)
+                    and item.get("group_id") == group_id
+                    and item.get("kind") == "work_report"
                     and item.get("work_order_id") == work_order_id
                     and item.get("sender_id") == row["sender_id"]
                     and item.get("payload") == report
@@ -345,9 +379,15 @@ class WorkDispatch:
             projected = _project_collaboration_result("xcagi-assistant", plan, run)
             results = {row["node_id"]: row for row in projected["node_results"]}
             reports = []
+            nodes = plan.metadata.get("assignment_task_ids")
             for index, assignment in enumerate(order["payload"]["assignments"]):
-                node_id = plan.metadata["assignment_task_ids"][f"work_{index}"]
-                step = next(row for row in run.steps if row.node_id == node_id)
+                node_id = nodes.get(f"work_{index}") if isinstance(nodes, dict) else None
+                if not isinstance(node_id, str) or node_id not in results:
+                    return unavailable
+                matches = [row for row in run.steps if row.node_id == node_id]
+                if len(matches) != 1:
+                    return unavailable
+                step = matches[0]
                 receipt = latest_step_call(run, step)
                 observed = {
                     **current_context,
@@ -565,14 +605,13 @@ class WorkDispatch:
         rows.append(row)
 
     def sync_contract_progress_for_group(self, *, user_id: int, group_id: str) -> None:
-        rows = self.messages.read()
+        rows = [
+            row
+            for row in self.messages.read()
+            if message_owned_by(row, user_id) and row.get("group_id") == group_id
+        ]
         for order in rows:
-            if (
-                order.get("kind") != "work_order"
-                or str(order.get("user_id")) != str(user_id)
-                or order.get("group_id") != group_id
-                or (order.get("payload") or {}).get("protocol") != GROUP_CONTRACT_PROTOCOL
-            ):
+            if order.get("kind") != "work_order" or not _readable_order(order):
                 continue
             reports = self._read_contract_reports(order)
             for report in reports:

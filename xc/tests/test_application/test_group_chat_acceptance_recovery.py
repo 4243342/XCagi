@@ -178,3 +178,36 @@ def test_foreign_order_receipt_does_not_end_polling_for_same_task_id(tmp_path, m
     [receipt] = [m for m in history if m["kind"] == "work_acceptance"]
     assert receipt["status"] == "needs_review"
     assert receipt["work_order_id"] == "first"
+
+
+@pytest.mark.parametrize(
+    "damage", ["order", "report", "assignments", "employee", "owner", "fraction"]
+)
+def test_bad_old_order_keeps_other_team_receipts_readable(tmp_path, damage):
+    from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
+
+    service = make_service(tmp_path)
+    group = service.create_group(user_id=1, name="协作")
+    identity = {"user_id": 1, "group_id": group["id"]}
+    old = _finished(service, identity, "completed", "old-task")
+    old.update(kind="work_order", work_order_id="old")
+    if damage in ("order", "report"):
+        old.update(kind="work_" + damage, payload=["broken"])
+    elif damage in ("assignments", "employee"):
+        old["payload"] = {"protocol": GROUP_CONTRACT_PROTOCOL}
+        if damage == "employee":
+            old["payload"]["assignments"] = [{}]
+    else:
+        old.update(user_id=["unknown"] if damage == "owner" else 1.5)
+    service._append_messages([old])
+    _shared_setup_acceptance_0(service, "first", group, "接单", "汇总", "汇总", "t1")
+    service._append_messages([_finished(service, identity, "completed")])
+    for _ in range(2):
+        reader = make_service(tmp_path)
+        history = reader.get_messages(**identity)
+        receipts = [row for row in history if row.get("kind") == "work_acceptance"]
+        assert [r["work_order_id"] for r in receipts] == ["first"]
+        if damage in ("owner", "fraction"):
+            assert all(row["id"] != old["id"] for row in history)
+        assert any(row["id"] == group["id"] for row in reader.list_groups(user_id=1))
+        assert reader._read_messages()[0] == old

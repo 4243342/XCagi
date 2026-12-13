@@ -19,7 +19,10 @@ from app.application.group_chat.protocols import (
     MessageStore,
     ProgressSources,
 )
-from app.application.group_chat.storage import GroupChatRepository, group_row_visible
+from app.application.group_chat.storage import (
+    GroupChatRepository,
+    message_owned_by,
+)
 
 
 class GroupConversation:
@@ -157,9 +160,7 @@ class GroupConversation:
             return [
                 r
                 for r in self.messages.read()
-                if int(r.get("user_id") or 0) == int(user_id)
-                and str(r.get("group_id")) == str(group_id)
-                and group_row_visible(r)
+                if message_owned_by(r, user_id) and str(r.get("group_id")) == str(group_id)
             ]
 
         rows = visible_rows()
@@ -177,9 +178,8 @@ class GroupConversation:
             (
                 r
                 for r in rows
-                if int(r.get("user_id") or 0) == int(user_id)
+                if message_owned_by(r, user_id)
                 and str(r.get("group_id")) == str(group_id)
-                and group_row_visible(r)
                 and (str(r.get("id")) == msg_id)
             ),
             None,
@@ -193,9 +193,8 @@ class GroupConversation:
                 r
                 for r in rows
                 if not (
-                    int(r.get("user_id") or 0) == int(user_id)
+                    message_owned_by(r, user_id)
                     and str(r.get("group_id")) == str(group_id)
-                    and group_row_visible(r)
                     and str(r.get("id")) == msg_id
                 )
             ]

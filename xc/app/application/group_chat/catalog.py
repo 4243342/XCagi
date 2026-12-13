@@ -13,7 +13,11 @@ from app.application.group_chat.employee_registry import (
 )
 from app.application.group_chat.projections import ChatProjection
 from app.application.group_chat.protocols import DirectoryActions, GroupStore, MessageStore
-from app.application.group_chat.storage import GroupChatRepository, group_row_visible
+from app.application.group_chat.storage import (
+    GroupChatRepository,
+    group_row_visible,
+    message_owned_by,
+)
 from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
 
@@ -167,10 +171,7 @@ class GroupCatalog:
         # The timestamp pass already identified every group present in this user's snapshot.
         if alias_ids.intersection(latest_by_group):
             for row in messages:
-                if (
-                    int(row.get("user_id") or 0) == int(user_id)
-                    and str(row.get("group_id") or "") in alias_ids
-                ):
+                if message_owned_by(row, user_id) and str(row.get("group_id") or "") in alias_ids:
                     row["group_id"] = keeper_id
                     changed_messages = True
         if changed_groups:

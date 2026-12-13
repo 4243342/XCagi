@@ -22,7 +22,7 @@ from app.application.group_chat.employee_registry import (
     _utc_now,
 )
 from app.application.group_chat.message_formatting import ChatFormatting
-from app.application.group_chat.storage import group_row_visible
+from app.application.group_chat.storage import message_owned_by
 
 
 class ChatProjection:
@@ -197,7 +197,7 @@ class ChatProjection:
     ) -> dict[str, dict[str, Any]]:
         visible_rows: dict[str, dict[str, Any]] = {}
         for row in rows:
-            if int(row.get("user_id") or 0) != int(user_id):
+            if not message_owned_by(row, user_id):
                 continue
             group_id = row.get("group_id")
             if latest_by_group is not None:
@@ -205,8 +205,7 @@ class ChatProjection:
                 created = str(row.get("created_at") or "")
                 if created >= latest_by_group.get(gid, ""):
                     latest_by_group[gid] = created
-            if group_row_visible(row):
-                visible_rows[str(group_id)] = row
+            visible_rows[str(group_id)] = row
 
         previews: dict[str, dict[str, Any]] = {}
         for gid, row in visible_rows.items():
