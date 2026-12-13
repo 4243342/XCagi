@@ -185,6 +185,9 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     return fetchCodexSuperEmployeeMessages({ scope: codexApiScope.value })
   }
 
+  // A history page may not include the dispatch whose receipt was lost.
+  // Keep the last unresolved identity for each tool, never the request body.
+  const unresolved = new Map<ActiveSuperTool, string>()
   const {
     codexStreamBody,
     codexStreamMessageId,
@@ -204,6 +207,12 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     codexScrollEl,
     activeSystemEntry,
     fetchActiveSuperMessages,
+    onProgress(requestId, pending) {
+      const tool = activeSuperTool(activeSystemEntry.value)
+      if (!tool || !requestId) return
+      if (pending) unresolved.set(tool, requestId)
+      else if (unresolved.get(tool) === requestId) unresolved.delete(tool)
+    },
   })
 
   let historyRead: AbortController | undefined
@@ -395,6 +404,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     dutyEmployees.value = []
     for (const wait of submitting.values()) wait.abort()
     submitting.clear()
+    unresolved.clear()
     codexBusy.value = false
     toolDrafts.value.clear()
     stopDutyReceiptPolling()
@@ -522,7 +532,13 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       if (controller !== historyRead) return
       codexMessages.value = next
       if (options.syncStream !== false) {
-        const shouldContinue = syncCodexStreamFromMessages(next, codexStreamRequestId.value)
+        const tool = activeSuperTool(activeSystemEntry.value)
+        const original = tool && unresolved.get(tool)
+        if (original && !latestCodexDispatcherMessage(next, original) && !latestCodexResultMessage(next, original)) {
+          if (!isCodexPollingActive.value) reconcileDispatch(original)
+          return
+        }
+        const shouldContinue = syncCodexStreamFromMessages(next, original || codexStreamRequestId.value)
         if (shouldContinue && !isCodexPollingActive.value) {
           const dispatcher = latestCodexDispatcherMessage(next, codexStreamRequestId.value)
           startCodexPolling(String(dispatcher?.dispatch_request_id || codexStreamRequestId.value || ''))
@@ -618,6 +634,15 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     }
   }
 
+  function reconcileDispatch(requestId: string) {
+    startCodexTypewriter({
+      body: `派工回执待核对，正在查询原请求 ${requestId}，请勿重复派工。`,
+      requestId, active: false,
+    })
+    progressUnconfirmed.value = true
+    startCodexPolling(requestId)
+  }
+
   async function onCodexSend(): Promise<void> {
     const tool = activeSuperTool(activeSystemEntry.value)
     if (!tool || codexBusy.value || submitting.has(tool)) return
@@ -631,6 +656,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     stopCodexPolling()
     codexDispatch.value = null
     const localRequestId = createTraceId()
+    unresolved.set(tool, localRequestId)
     const now = new Date().toISOString()
     codexDraft.value = ''
     codexMessages.value = [
@@ -653,14 +679,6 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     })
     // Dispatch to the selected tool before yielding to a navigation event.
     void nextTick(() => { if (version === conversationVersion) scrollCodexToBottom() })
-    function reconcileDispatch() {
-      startCodexTypewriter({
-        body: `派工回执待核对，正在查询原请求 ${localRequestId}，请勿重复派工。`,
-        requestId: localRequestId, active: false,
-      })
-      progressUnconfirmed.value = true
-      startCodexPolling(localRequestId)
-    }
     try {
       const receipt = sendActiveSuperMessage(text, {
         request_id: localRequestId,
@@ -672,10 +690,11 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       const result = await readWithDeadline(() => receipt, 30_000, '派工回执超时', wait)
       if (version !== conversationVersion) return
       const ids = [result.message?.dispatch_request_id, result.assistant_message?.dispatch_request_id, result.dispatch?.request_id]
-      if (ids.some(id => id !== undefined && id !== localRequestId)) return reconcileDispatch()
+      if (ids.some(id => id !== undefined && id !== localRequestId)) return reconcileDispatch(localRequestId)
       const dispatch = result.dispatch
       const task = dispatch?.agent_task_id
       if (task && dispatch.request_id === localRequestId && dispatch.status === 'waiting_approval') {
+        unresolved.delete(tool)
         codexDispatch.value = dispatch
         startCodexTypewriter({
           body: `任务 ${task} 等待审批，尚未执行。请在任务中心核对原任务。`,
@@ -686,7 +705,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       const rows = result.messages
       if (!latestCodexDispatcherMessage(rows, localRequestId) && !latestCodexResultMessage(rows, localRequestId)) {
         if (dispatch?.request_id !== localRequestId || !['accepted', 'queued', 'running'].includes(dispatch.status)) {
-          return reconcileDispatch()
+          return reconcileDispatch(localRequestId)
         }
         codexDispatch.value = dispatch
         startCodexTypewriter({
@@ -706,8 +725,9 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       const status = (error as { status?: number } | null)?.status
       if (wait.signal.aborted || error instanceof TypeError || error instanceof SyntaxError
         || status === 408 || (typeof status === 'number' && status >= 500 && status < 600)) {
-        return reconcileDispatch()
+        return reconcileDispatch(localRequestId)
       }
+      unresolved.delete(tool)
       stopCodexTypewriter(true)
       showAppToast(error instanceof Error ? error.message : 'Codex 调用失败', 'error')
     } finally {

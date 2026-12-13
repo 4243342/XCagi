@@ -624,3 +624,73 @@ it.each([401, 403, 422])('does not poll an explicitly refused HTTP %i dispatch',
   expect(m.codexSend).toHaveBeenCalledOnce()
   expect(m.toast).toHaveBeenCalledWith('refused', 'error')
 })
+
+describe('resuming the original dispatch after reopening a tool', () => {
+  const codex = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  const interval = entries.CODEX_POLL_INTERVAL_MS
+  const other = { id: 'other', role: 'system', kind: 'dispatcher', status: 'running', dispatch_request_id: 'other', body: 'other task' }
+  const result = (key: string) => ({ id: 'done', role: 'assistant', kind: 'task_result', body: 'confirmed', dispatch_request_id: key })
+
+  it.each(['limit', 'switch', 'inflight'])('keeps the original ID across %s and a partial page', async mode => {
+    const { s } = setup()
+    await s.activatePinnedEntry(codex)
+    s.codexDraft.value = 'check once'
+    if (mode === 'inflight') m.codexSend.mockReturnValueOnce(new Promise(() => {}))
+    else m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+    const sending = s.onCodexSend()
+    const id = m.codexSend.mock.calls[0][1].request_id
+    if (mode === 'limit') {
+      await vi.advanceTimersByTimeAsync(interval * entries.CODEX_POLL_MAX_ROUNDS + 30_000)
+      expect(s.codexStreamBody.value).toContain('进度读取已暂停')
+    }
+    await s.activatePinnedEntry(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await sending
+    expect(s.codexStreamRequestId.value).toBe('')
+    m.codexFetch.mockResolvedValueOnce([other]).mockResolvedValueOnce([result(id)])
+    await s.activatePinnedEntry(codex)
+    expect(s.codexStreamRequestId.value).toBe(id)
+    expect(s.codexLastStatus.value).toBe('待核对')
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(s.codexMessages.value).toEqual([result(id)])
+    expect(s.codexLastStatus.value).toBe('已回复')
+    m.codexFetch.mockResolvedValueOnce([other])
+    await s.activatePinnedEntry(codex)
+    expect(s.codexStreamRequestId.value).toBe('other')
+    expect(m.codexSend).toHaveBeenCalledOnce()
+    expect(m.claudeSend).not.toHaveBeenCalled()
+  })
+
+  it('forgets the pending ID on an account switch', async () => {
+    const { p, s } = setup()
+    await s.activatePinnedEntry(codex)
+    s.codexDraft.value = 'old account'
+    m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+    await s.onCodexSend()
+    p.localUserId.value = 42
+    await s.activatePinnedEntry(codex)
+    expect(s.codexStreamRequestId.value).toBe('')
+    m.codexFetch.mockClear()
+    await vi.advanceTimersByTimeAsync(interval * 2)
+    expect(m.codexFetch).not.toHaveBeenCalled()
+  })
+})
+
+it.each([undefined, ' ', 42, 'running'])('does not settle on a single device with parent state %j after reopening', async task_status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+  s.codexDraft.value = 'multi-device work'
+  await s.onCodexSend()
+  const key = m.codexSend.mock.calls[0][1].request_id
+  const partial = { id: 'one', role: 'assistant', kind: 'task_result', subtask_id: 'one',
+    dispatch_request_id: key, status: 'completed', task_status, body: 'first device only' }
+  m.codexFetch.mockResolvedValueOnce([partial]).mockResolvedValueOnce([{ ...partial, id: 'two', task_status: 'completed' }])
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  expect(s.codexLastStatus.value).not.toBe('已完成')
+  expect(s.codexStreamMessageId.value).not.toBe('one')
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexLastStatus.value).toBe('已完成')
+  expect(s.codexStreamMessageId.value).toBe('two')
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
