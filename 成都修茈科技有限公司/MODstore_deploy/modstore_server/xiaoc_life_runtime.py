@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, TypeVar
 
+from pydantic import ValidationError
+
 from modstore_server.operational_errors import BOUNDARY_ERRORS
 from modstore_server.xiaoc_goal_management import (
     candidate_gate,
@@ -637,12 +639,27 @@ class CyclePorts:
         if not result.get("ok"):
             raise LifeBlocked("model_returned_no_usable_result")
         self.active()
-        decision = parse_decision(
-            str(result.get("content") or ""),
-            refs=refs,
-            level=self.state["level"],
-            domain=self.domain,
-        )
+        try:
+            decision = parse_decision(
+                str(result.get("content") or ""),
+                refs=refs,
+                level=self.state["level"],
+                domain=self.domain,
+            )
+        except ValidationError as exc:
+            # No model text or arbitrary extra field names in persistent diagnostics.
+            from modstore_server.xiaoc_life_cognition import LifeDecision
+
+            issues = exc.errors(include_url=False, include_context=False, include_input=False)
+            self.details["decision_validation"] = [
+                {
+                    "field": field if field in LifeDecision.model_fields else "decision",
+                    "type": issue["type"],
+                }
+                for issue in issues[:5]
+                for field in [next(iter(issue["loc"]), None)]
+            ]
+            raise
         # Reusing a human-confirmed case is a scoped citation in a NEW proposal,
         # not a task approval, a causal result or an executable strategy.
         if decision.goal is not None:

@@ -121,6 +121,10 @@ def gateway_life(database, monkeypatch, tmp_path):
         assert request.method == "POST" and request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
         assert body["model"] == MODEL
+        if MODEL == "xcmax-xiaomi-fast" and gateway.get("management_grant"):
+            assert body["response_format"] == {"type": "json_object"}
+        else:
+            assert "response_format" not in body
         observations = json.loads(body["messages"][1]["content"])["observations"]
         asset_refs = [
             item["ref"] for item in observations if item["ref"].startswith("company:assets:")
@@ -514,3 +518,38 @@ def test_explicit_denial_isolated_without_replay_or_synthetic_settlement(
     assert gateway_life["request_id"] != request
     assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
     assert result["isolated_planning_hold"] == held["isolated_planning_hold"]
+    assert (
+        next(e for e in result["events"] if e["model"] == f"litellm/{replacement}")["status"]
+        == "completed"
+    )
+    body = json.loads(gateway_life["calls"][-1].content)
+    assert "1-3 exact refs" in json.loads(body["messages"][1]["content"])["output_contract"]
+
+
+def test_invalid_decision_diagnostics_exclude_model_content_and_extra_names(gateway_life):
+    _management_mode(gateway_life)
+    invalid = {
+        "action": "wait",
+        "summary": "sensitive-sample",
+        "evidence_refs": ["x"] * 9,
+        "untrusted-name": "sensitive-sample",
+    }
+    gateway_life.update(
+        max_budget=0,
+        record_error=404,
+        management_grant=True,
+        response_overrides={
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(invalid)}}]
+        },
+    )
+    state = asyncio.run(runtime.tick_async())
+    cycle = next(row for row in state["events"] if row["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["actual_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert sorted(cycle["details"]["decision_validation"], key=lambda issue: issue["field"]) == [
+        {"field": "decision", "type": "extra_forbidden"},
+        {"field": "evidence_refs", "type": "too_long"},
+    ]
+    assert "sensitive-sample" not in json.dumps(cycle)
+    assert "untrusted-name" not in json.dumps(cycle)
+    assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
