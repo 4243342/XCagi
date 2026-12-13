@@ -36,7 +36,7 @@ done
 TARGET="${OPS_BACKUP_SSH_TARGET:-}"
 KEY="${OPS_BACKUP_SSH_KEY:-/root/.ssh/xcmax_dr_ed25519}"
 REMOTE_ROOT="${OPS_BACKUP_SSH_DEST:-.}"
-SOURCE_ROOT="${OPS_XCMAX_ROOT:-/root/XCMAX}"
+SOURCE_ROOT="${XCMAX_DR_SOURCE_ROOT:-${OPS_XCMAX_ROOT:-/root/XCMAX}}"
 FHD_ARTIFACT_DIR="${OPS_FHD_ARTIFACT_DIR:-/var/www/update/releases/stable/server}"
 MODSTORE_CURRENT="${OPS_MODSTORE_CURRENT:-/opt/xcmax/current}"
 SPOOL="${OPS_RELEASE_SPOOL:-/var/backups/xcmax/releases}"
