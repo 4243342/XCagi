@@ -539,6 +539,66 @@ describe('useAgentTaskWorkspace', () => {
     },
   )
 
+  it.each(['duplicate', 'attempt', 'run', 'history', 'active', 'missing'])('keeps other tasks visible during a damaged %s snapshot', async mode => {
+    vi.useFakeTimers()
+    const streams: EventTarget[] = []
+    globalThis.EventSource = class extends EventTarget {
+      constructor() { super(); streams.push(this) }
+      close() {}
+    } as unknown as typeof EventSource
+    const original = serverTask()
+    const other = anotherTask()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [original, other] })
+    const { workspace, taskList } = setup()
+    workspace.start()
+    await vi.advanceTimersByTimeAsync(0)
+    const id = 'agent_task_conversation-monthly'
+    const bad = serverTask('cancelled')
+    const rows = mode === 'duplicate' ? [bad, original]
+      : mode === 'attempt' ? [{ ...bad, attempt: 1.5 }]
+        : mode === 'run' ? [{ ...bad, active_run_id: 'wrong' }]
+          : mode === 'history' ? [{ ...bad, runs: [null] }]
+            : mode === 'active' ? [{ ...bad, active_run_id: undefined, active_run: {} }] : [null]
+    const status = (key: string) => taskList.value.find(item => item.id === key)?.status
+    const recent = { ...other, status: 'completed', updated_at: '2026-08-10T09:01:00Z' }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [...rows, recent] })
+    await workspace.refreshTasks()
+    expect(status('agent_task_second')).toBe('success')
+    expect(status(id)).toBe('running')
+    expect(workspace.taskSyncState.value.stale).toBe(true)
+    await workspace.controlTask(id, 'cancel')
+    expect(apiMock.cancelRun).not.toHaveBeenCalled()
+    const latest = { ...other, status: 'paused', updated_at: '2026-08-10T09:02:00Z' }
+    streams[0].dispatchEvent(new MessageEvent('task.snapshot', { data: JSON.stringify([latest, ...rows]) }))
+    expect(taskList.value.find(item => item.id === 'agent_task_second')?.payload?.rawRunStatus).toBe('paused')
+    expect(status(id)).toBe('running')
+    expect(workspace.taskSyncState.value.stale).toBe(true)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [bad, latest] })
+    await workspace.refreshTasks()
+    expect(status(id)).toBe('cancelled')
+    expect(workspace.taskSyncState.value.stale).toBe(false)
+    workspace.stop()
+  })
+
+  it('never confirms a lost command from a damaged batch, even when its row is readable', async () => {
+    const { workspace, taskList } = setup()
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    apiMock.cancelRun.mockRejectedValueOnce(new Error('lost'))
+    await workspace.controlTask(id, 'cancel')
+    const done = serverTask('cancelled')
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [done, null] })
+    await workspace.refreshTasks()
+    expect(taskList.value[0].status).toBe('cancelled')
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    expect(await workspace.archiveCompletedTasks()).toBe(false)
+    expect(apiMock.archiveTask).not.toHaveBeenCalled()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [done] })
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+    expect(apiMock.cancelRun).toHaveBeenCalledOnce()
+  })
+
   it.each(['stream', 'poll', 'stream-before-short-poll'])('updates other tasks in a mixed-age %s without confirming the old row', async source => {
     vi.useFakeTimers()
     const streams: EventTarget[] = []

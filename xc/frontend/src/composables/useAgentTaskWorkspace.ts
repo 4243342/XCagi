@@ -54,7 +54,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let readSequence = 0
   const verification = new Map<string, { runId: string; attempt: number; after: number }>()
 
-  function applyTaskItems(serverTasks: TaskItem[], readId?: number, partial = false): void {
+  function applyTaskItems(serverTasks: TaskItem[], readId?: number, partial = false, damaged = false): void {
     if (!partial) snapshotRevision += 1
     // A mixed snapshot can refresh individual tasks, but cannot prove that
     // another task disappeared or supersede an outstanding full read.
@@ -76,6 +76,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         error: '任务列表暂时不可用，当前显示运行历史和上次核实的任务。请重新核对状态后操作。',
       }
       dismissObsoleteReads()
+      return
+    }
+    if (damaged) {
+      markStale()
+      taskSyncState.value.error = '部分任务记录异常，已更新可核对的进度。请重新核对完整列表后操作。'
       return
     }
     dismissObsoleteReads()
@@ -105,19 +110,29 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let verifiedTasks = new Map<string, TaskVersion>()
 
   function applyServerTasks(tasks: AgentTaskSummary[], readId: number): boolean {
-    // Validate the full snapshot before using any of its rows for completion
-    // or for unlocking a previously unconfirmed command.
+    // Reject both copies of a duplicate before projecting either one.
     const seen = new Set<string>()
+    const duplicates = new Set<string>()
+    for (const task of tasks) {
+      if (seen.has(task?.task_id)) duplicates.add(task.task_id)
+      else if (task?.task_id) seen.add(task.task_id)
+    }
+    const validRunId = (id: unknown) => typeof id === 'string' && !!id.trim()
     const next = new Map<string, TaskVersion>()
     const fresh: AgentTaskSummary[] = []
+    const items: TaskItem[] = []
+    let damaged = false
     for (const task of tasks) {
-      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || seen.has(task.task_id)
+      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || duplicates.has(task.task_id)
         || (task.attempt !== undefined && (!Number.isSafeInteger(task.attempt) || task.attempt < 1))
         || typeof task.status !== 'string' || !task.status.trim()
-        || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)) {
-        throw new Error('任务列表与运行编号无法核对')
+        || (task.active_run_id != null && !validRunId(task.active_run_id))
+        || (task.active_run != null && !validRunId(task.active_run.run_id))
+        || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)
+        || (task.runs != null && (!Array.isArray(task.runs) || task.runs.some(run => !validRunId(run?.run_id))))) {
+        damaged = true
+        continue
       }
-      seen.add(task.task_id)
       const previous = verifiedTasks.get(task.task_id)
       const runId = task.active_run_id || task.active_run?.run_id || ''
       const updated = Date.parse(task.updated_at || task.active_run?.updated_at || '')
@@ -132,11 +147,18 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
             // Only the new run explicitly named in its receipt can replace it.
             const expected = verification.get(`agent_task_${task.task_id}`)
             if (!runId || expected?.runId !== runId || expected.attempt !== attempt + 1) {
-              throw new Error('同一轮次的运行编号不一致')
+              damaged = true
+              continue
             }
           }
           if (Number.isFinite(previous.updated) && !(updated >= previous.updated)) continue
         }
+      }
+      try {
+        items.push(...taskSummariesToTaskItems([task]))
+      } catch {
+        damaged = true
+        continue
       }
       next.set(task.task_id, { attempt, runId, updated, readId, approvalDenied: task.capabilities?.approve === false })
       fresh.push(task)
@@ -146,15 +168,18 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const partial = fresh.length !== tasks.length || [...verifiedTasks].some(
       ([id, previous]) => previous.readId > readId && !seen.has(id),
     )
-    if (partial && !fresh.length) return false
-    const items = taskSummariesToTaskItems(fresh)
-    fresh.forEach((task) => {
+    if (partial && !fresh.length) {
+      if (damaged) markStale()
+      return false
+    }
+    items.sort((left, right) => right.updatedAt - left.updatedAt)
+    if (!damaged) fresh.forEach((task) => {
       const runs = [...(Array.isArray(task.runs) ? task.runs : []), ...(task.active_run ? [task.active_run] : [])]
       runs.forEach((run) => completeFirstAiTaskFromRun(run))
     })
     if (partial) next.forEach((version, id) => verifiedTasks.set(id, version))
     else verifiedTasks = next
-    applyTaskItems(items, readId, partial)
+    applyTaskItems(items, readId, partial, damaged)
     return !partial
   }
 
