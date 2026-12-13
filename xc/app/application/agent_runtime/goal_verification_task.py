@@ -21,7 +21,12 @@ from app.application.agent_runtime.verification_budget import (
     VERIFIER_VERSION,
     verification_reserve,
 )
-from app.application.agent_runtime.verification_schedule import due_checkpoint, valid_schedule
+from app.application.agent_runtime.verification_schedule import (
+    due_checkpoint,
+    readable_review_receipts,
+    readable_review_source,
+    valid_schedule,
+)
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
@@ -424,6 +429,7 @@ def resumable_verification(
     current_time = time.time() if now is None else now
     if (
         not valid_schedule(job)
+        or not readable_review_receipts(metadata)
         or job.get("state") not in {"pending", "running"}
         or job.get("version") != VERIFIER_VERSION
         or int(job.get("attempts") or 0) >= 3
@@ -453,6 +459,7 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
     report = run.metadata.get("runtime_goal_verification") or {}
     if (
         not valid_schedule(job)
+        or not readable_review_receipts(metadata)
         or job.get("state") != "needs_work"
         or job.get("version") != VERIFIER_VERSION
         or report.get("verifier_version") != VERIFIER_VERSION
@@ -822,11 +829,13 @@ def enqueue_pending_goal_verifications(
             break
         if cursor is not None:
             cursor.update(updated_at=updated_at, run_id=candidate_id)
-        if candidate is None:
+        if candidate is None or not readable_review_source(candidate):
             continue
         try:
             rows = store.receipt_snapshot(candidate.run_id)
             binding = store.get(candidate.run_id)
+            if not readable_review_source(binding.run):
+                continue
             inventory = inventory_recovery_ready(binding.run)
             review = binding.run.metadata.get(JOB_KEY)
             if not inventory and not valid_schedule(review):

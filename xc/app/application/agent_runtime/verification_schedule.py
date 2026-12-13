@@ -60,3 +60,41 @@ def due_checkpoint(column: Any, dialect: str, now: float) -> ColumnElement[bool]
         and_(state.in_(("pending", "running", "needs_work")), valid, due.between(0, now)),
         and_(missing, inventory.in_(("running", "frozen"))),
     )
+
+
+def readable_review_receipts(metadata: Any) -> bool:
+    """Never treat a damaged call map as an empty history on recovery."""
+    if not isinstance(metadata, dict):
+        return False
+    calls = metadata.get("calls", {})
+    requests = metadata.get("model_requests", {})
+    if not isinstance(calls, dict) or not isinstance(requests, dict):
+        return False
+    for key, call in calls.items():
+        if not key or not isinstance(call, dict):
+            return False
+        child = call.get("child_task_id")
+        if not isinstance(child, str) or not child.strip():
+            return False
+        if not isinstance(call.get("created_at", ""), str):
+            return False
+    return all(
+        key and isinstance(row, dict) and row.get("state") in ("completed", "failed", "cancelled")
+        for key, row in requests.items()
+    )
+
+
+def readable_review_source(run: Any) -> bool:
+    """Check the original request index and result before refreshing any receipts."""
+    if not isinstance(run.metadata.get("runtime_requests", {}), dict):
+        return False
+    if not isinstance(run.final_output, dict):
+        return False
+    result = run.final_output.get("xiaox_result", {})
+    if not isinstance(result, dict):
+        return False
+    if "pending_model_checkpoint" in result:
+        checkpoint = result["pending_model_checkpoint"]
+        if not isinstance(checkpoint, str) or not checkpoint.strip():
+            return False
+    return readable_review_receipts(run.metadata.get("xiaox_runtime"))

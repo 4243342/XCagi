@@ -103,3 +103,96 @@ def test_repaired_schedule_recovers_original_review_once(pending_business_review
     assert saved.final_output["xiaox_result"]["business_completed"] is True
     assert len(state.transports) == len(state.model_requests) == len(state.dispatches) == 1
     assert store.receipt_snapshot(state.parent_id) == state.original_rows
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("runtime_requests", []),
+        ("runtime_requests", 7),
+        ("xiaox_result", ["invalid"]),
+        ("xiaox_result", {"pending_model_checkpoint": []}),
+        ("calls", []),
+        ("calls", {"old": {"child_task_id": "child", "created_at": 42}}),
+        ("calls", {"old": {"child_task_id": " "}}),
+        ("calls", {"old": None}),
+        ("calls", {"old": {}}),
+        ("calls", {"old": {"child_task_id": []}}),
+        ("model_requests", []),
+        ("model_requests", {"original": None}),
+        ("model_requests", {"original": {"state": []}}),
+        ("model_requests", {"original": {"state": "invalid"}}),
+        ("model_requests", {"original": {}}),
+    ],
+)
+def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field, value):
+    state = review_task
+    _finish(state, _review(state, status="unavailable", error_code="goal_verification_timeout"))
+
+    def block(run, _metadata):
+        run.final_output["xiaox_result"] = {"ok": False, "retryable": True}
+        run.status = "blocked"
+        run.metadata[JOB_KEY]["next_attempt_at"] = 0
+
+    state.store.update(state.run_id, block)
+    state.store.close(state.run_id, "goal_verification_timeout", generation=state.generation)
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, state.run_id)
+        original = row.payload_json
+        data = json.loads(original)
+        if field == "runtime_requests":
+            data["metadata"][field] = value
+        elif field == "xiaox_result":
+            data["final_output"][field] = value
+        else:
+            data["metadata"]["xiaox_runtime"][field] = value
+        damaged = row.payload_json = json.dumps(data)
+
+    damaged_run = state.repository.get(state.run_id)
+    if field in ("model_requests", "calls"):
+        assert not checkpoint.resumable_verification(damaged_run, [])
+    cursor = {}
+    assert (
+        checkpoint.enqueue_pending_goal_verifications(repository=state.repository, cursor=cursor)
+        == 0
+    )
+    assert cursor["run_id"] == state.run_id
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, state.run_id)
+        assert row.payload_json == damaged
+        row.payload_json = original
+    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 1
+    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 0
+
+
+def test_bad_call_does_not_block_another_original_review(
+    pending_business_review, review_task, monkeypatch
+):
+    state = pending_business_review
+    stale = review_task
+    _finish(stale, _review(stale, status="unavailable", error_code="goal_verification_timeout"))
+    stale.store.close(stale.run_id, "goal_verification_timeout", generation=stale.generation)
+    with stale.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, stale.run_id)
+        data = json.loads(row.payload_json)
+        data["status"] = row.status = "blocked"
+        data["metadata"][JOB_KEY]["next_attempt_at"] = 0
+        data["metadata"]["xiaox_runtime"]["calls"] = {"original": None}
+        damaged = row.payload_json = json.dumps(data)
+
+    _make_due(state)
+    _forbid_execution(monkeypatch)
+    cursor = {}
+    assert (
+        checkpoint.enqueue_pending_goal_verifications(
+            repository=state.repository, cursor=cursor, limit=2
+        )
+        == 1
+    )
+    assert cursor["run_id"] == state.parent_id
+    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 0
+    saved = state.drain(state.parent_id)
+    assert saved.final_output["xiaox_result"]["business_completed"] is True
+    assert len(state.transports) == len(state.model_requests) == len(state.dispatches) == 1
+    with state.actor.factory() as db:
+        assert db.get(AgentRunRecord, stale.run_id).payload_json == damaged
