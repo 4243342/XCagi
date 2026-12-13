@@ -811,6 +811,11 @@ def attach_context_evidence(run: Any, contract: dict[str, Any]) -> None:
                 "tenant_id": contract["scope"].get("tenant_id"),
                 "mod_id": contract["scope"].get("mod_id"),
                 "authority": "context_only",
+                **(
+                    {"omitted_count": evidence["omitted_count"]}
+                    if evidence.get("source") == "user_memory_rag" and "omitted_count" in evidence
+                    else {}
+                ),
             },
         }
         if evidence.get("source") in {"dataset_rag", "dataset_catalog"}:
@@ -900,15 +905,22 @@ def _context_evidence(
                     {"source": "user_memory_rag", "owner_id": owner, "status": "unavailable"}
                 )
             elif hits:
+                admitted_references: list[dict[str, Any]] = []
+                summary = rag.format_for_prompt(
+                    user_id=owner,
+                    query_text=run.message,
+                    hits=hits,
+                    max_hits=3,
+                    admitted_references=admitted_references,
+                )
                 evidence.append(
                     {
                         "source": "user_memory_rag",
                         "owner_id": owner,
-                        "hits": hits,
-                        "summary": rag.format_for_prompt(
-                            user_id=owner, query_text=run.message, hits=hits, max_hits=3
-                        ),
-                        "status": "completed",
+                        "hits": admitted_references,
+                        "summary": summary if admitted_references else "",
+                        "status": "completed" if admitted_references else "unavailable",
+                        "omitted_count": len(hits) - len(admitted_references),
                     }
                 )
         except RECOVERABLE_ERRORS:

@@ -313,7 +313,10 @@ class UserMemoryRagApplicationService:
         hits: list[dict[str, Any]],
         max_hits: int = 6,
         max_chars: int | None = None,
+        *,
+        admitted_references: list[dict[str, Any]] | None = None,
     ) -> str:
+        """Render current facts and optionally append only the displayed source identities."""
         budget = (
             int(_env_float("XCAGI_MEMORY_RAG_PROMPT_CHARS", 1800))
             if max_chars is None
@@ -357,6 +360,15 @@ class UserMemoryRagApplicationService:
             if len("\n".join([*lines, line, footer])) > budget:
                 break
             lines.append(line)
+            if admitted_references is not None:
+                admitted_references.append(
+                    {
+                        "metadata": {
+                            "source_memory_id": md.get("source_memory_id"),
+                            "source_revision": md.get("source_revision"),
+                        }
+                    }
+                )
         if len("\n".join([*lines, footer])) > budget:
             return ""
         lines.append(footer)
