@@ -245,6 +245,7 @@ describe('useAgentTaskWorkspace', () => {
     apiMock.listTasks.mockResolvedValue({ success: true, data: [serverTask(), anotherTask()] })
     const state = setup()
     await state.workspace.refreshTasks()
+    expect(apiMock.listTasks).toHaveBeenCalledWith({ limit: 200, compact: true }, expect.any(AbortSignal))
     const [first, second] = state.taskList.value
     let release!: () => void
     state.onOpenConversation.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve }))
