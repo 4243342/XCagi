@@ -6,7 +6,7 @@ import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
-import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
+import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskControlSnapshot, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
 import { AGENT_TERMINAL_STATES, isQueuedControlConflict } from '@/utils/agentRunExecution'
 import { completeFirstAiTaskFromRun } from '@/constants/productFlow'
 
@@ -106,7 +106,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   // Compare only server snapshots. Display timestamps can include Date.now()
   // placeholders or partial history and must not outrank a confirmed task.
-  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number; approvalDenied: boolean }
+  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number; capabilities: Partial<Record<TaskControlAction, boolean>> }
   let verifiedTasks = new Map<string, TaskVersion>()
 
   function applyServerTasks(tasks: AgentTaskSummary[], readId: number): boolean {
@@ -160,7 +160,10 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         damaged = true
         continue
       }
-      next.set(task.task_id, { attempt, runId, updated, readId, approvalDenied: task.capabilities?.approve === false })
+      const snapshot = taskControlSnapshot(task)
+      const capabilities = { ...snapshot.capabilities }
+      if (snapshot.pendingControl) capabilities[snapshot.pendingControl] = false
+      next.set(task.task_id, { attempt, runId, updated, readId, capabilities })
       fresh.push(task)
     }
     // A poll that started before a mixed stream update cannot remove a task
@@ -386,7 +389,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const labels: Record<TaskControlAction, string> = { pause: '暂停', resume: '恢复', cancel: '取消', retry: '重试', approve: '审批' }
     taskControlStates.value[taskId] = { pending: action }
     const state = taskControlStates.value[taskId]
-    const check = { runId, attempt: Number(task.payload?.attempt) }
+    const check = { runId, attempt: Number(task.payload?.attempt ?? 1) }
     const navigation = navigationVersion
     const selected = options.activeTaskId.value
     const status = task.payload?.rawRunStatus
@@ -397,9 +400,10 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       if (requestedVersion !== lifecycleVersion || navigation !== navigationVersion || hiddenByLeave
           || selected !== options.activeTaskId.value || taskSyncState.value.stale) return false
       const latest = options.taskList.value.find(row => row.id === taskId && row.type === 'agent_task')
-      return !!latest && activeRunIdOfTask(latest) === runId && Number(latest.payload?.attempt) === check.attempt
+      const verified = verifiedTasks.get(serverId)
+      return !!latest && activeRunIdOfTask(latest) === runId && Number(latest.payload?.attempt ?? 1) === check.attempt
         && status !== 'unknown' && latest.payload?.rawRunStatus === status
-        && !verifiedTasks.get(serverId)?.approvalDenied
+        && verified?.runId === runId && verified.attempt === check.attempt && verified.capabilities[action] !== false
     }
     const dismissIfObsolete = () => {
       if (!controller || controller.signal.aborted || current()) return
@@ -408,10 +412,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
     let accepted = false
     try {
-      if (controller) {
-        if (!current()) return
-        approvalReads.add(dismissIfObsolete)
-      }
+      if (!current()) return
+      if (controller) approvalReads.add(dismissIfObsolete)
       const result = action === 'approve'
         ? await approveTaskRun(runId, current, {
             controller,

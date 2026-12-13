@@ -316,6 +316,102 @@ describe('useAgentTaskWorkspace', () => {
     },
   )
 
+  it.each(['pause', 'resume', 'cancel', 'retry'] as const)(
+    'honors a withdrawn %s even when a stale control still emits the action', async action => {
+      const { workspace, taskList } = setup()
+      const task = serverTask(action === 'resume' ? 'paused' : action === 'retry' ? 'failed' : 'running')
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [task] })
+      await workspace.refreshTasks()
+      const id = taskList.value[0].id
+      const post = apiMock[`${action}Run`]
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...task, capabilities: { [action]: false } }] })
+      await workspace.refreshTasks()
+      await workspace.controlTask(id, action)
+      expect(post).not.toHaveBeenCalled()
+      expect(workspace.taskControlStates.value[id]?.pending).toBeUndefined()
+      expect(workspace.taskSyncState.value.stale).toBe(false)
+      apiMock.listTasks.mockResolvedValue({ success: true, data: [{ ...task, capabilities: { [action]: true, approve: false } }] })
+      await workspace.refreshTasks()
+      expect(post).not.toHaveBeenCalled()
+      await workspace.controlTask(id, action)
+      expect(post).toHaveBeenCalledExactlyOnceWith('run-1')
+    },
+  )
+
+  it.each(['pause', 'resume', 'cancel', 'retry'] as const)(
+    'does not send %s while the original receipt is uncertain', async action => {
+      const { workspace, taskList } = setup()
+      const task = { ...serverTask(), metadata: { reconciliation_required: true }, capabilities: { [action]: true } }
+      apiMock.listTasks.mockResolvedValue({ success: true, data: [task] })
+      await workspace.refreshTasks()
+      await workspace.controlTask(taskList.value[0].id, action)
+      expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['pause', 'resume', 'cancel'] as const)(
+    'waits for the worker to settle a matching %s without resubmission', async action => {
+      const { workspace, taskList } = setup()
+      const task = serverTask(action === 'resume' ? 'paused' : 'running')
+      const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested', action }
+      const post = apiMock[`${action}Run`]
+      apiMock.listTasks.mockResolvedValue({ success: true, data: [{ ...task, control_command: command }] })
+      await workspace.refreshTasks()
+      const id = taskList.value[0].id
+      await workspace.controlTask(id, action)
+      expect(post).not.toHaveBeenCalled()
+      expect(taskList.value[0].payload?.capabilities).toMatchObject({ [action]: false })
+      expect(taskList.value[0].stage).toContain('正在请求')
+      apiMock.listTasks.mockResolvedValue({ success: true, data: [
+        { ...task, control_command: { ...command, status: 'rejected' } },
+      ] })
+      await workspace.refreshTasks()
+      expect(post).not.toHaveBeenCalled()
+      await workspace.controlTask(id, action)
+      expect(post).toHaveBeenCalledExactlyOnceWith('run-1')
+    },
+  )
+
+  it.each(['task_id', 'run_id'])('ignores a pending command for a different %s', async field => {
+    const { workspace, taskList } = setup()
+    const task = serverTask()
+    const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id,
+      status: 'requested', action: 'pause', [field]: 'previous' }
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [{ ...task, control_command: command }] })
+    await workspace.refreshTasks()
+    expect(taskList.value[0].stage).not.toContain('正在请求')
+    await workspace.controlTask(taskList.value[0].id, 'pause')
+    expect(apiMock.pauseRun).toHaveBeenCalledExactlyOnceWith('run-1')
+  })
+
+  it.each(['run', 'attempt', 'uncertain', 'explicit'] as const)(
+    'requires the original server snapshot after a local %s update', async change => {
+      const { workspace, taskList } = setup()
+      const task = serverTask()
+      if (change === 'uncertain') Object.assign(task, { metadata: { reconciliation_required: true } })
+      if (change === 'explicit') Object.assign(task.active_run, { capabilities: { pause: false } })
+      apiMock.listTasks.mockResolvedValue({ success: true, data: [task] })
+      await workspace.refreshTasks()
+      const item = taskList.value[0]
+      Object.assign(item.payload!, { rawRunStatus: 'running', capabilities: { pause: true } })
+      if (change === 'run') item.payload!.activeRunId = 'other-run'
+      if (change === 'attempt') item.payload!.attempt = 2
+      await workspace.controlTask(item.id, 'pause')
+      expect(apiMock.pauseRun).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps cancellation available while a pause on the same run is pending', async () => {
+    const { workspace, taskList } = setup()
+    const task = serverTask()
+    const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested', action: 'pause' }
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [{ ...task, control_command: command }] })
+    await workspace.refreshTasks()
+    await workspace.controlTask(taskList.value[0].id, 'cancel')
+    expect(apiMock.cancelRun).toHaveBeenCalledExactlyOnceWith('run-1')
+    expect(apiMock.pauseRun).not.toHaveBeenCalled()
+  })
+
   it('keeps a submitted approval pending through navigation until readback', async () => {
     const state = setup()
     await state.workspace.refreshTasks()
