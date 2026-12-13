@@ -141,7 +141,7 @@ def _verified_feedback_file(
     raise invalid
 
 
-def _matches_source(requests: dict[str, Any], source_key: str, run: AgentRun) -> bool:
+def matches_feedback_source(requests: dict[str, Any], source_key: str, run: AgentRun) -> bool:
     source = requests.get(source_key)
     if not isinstance(source, dict) or "feedback_event_id" in source:
         return False
@@ -219,7 +219,7 @@ def _checked_feedback_receipt(
         or receipt.get("turn_id") != request_id
         or receipt.get("state") != "returned"
         or not isinstance(receipt.get("feedback_source_key"), str)
-        or not _matches_source(requests, receipt["feedback_source_key"], run)
+        or not matches_feedback_source(requests, receipt["feedback_source_key"], run)
         or event.data.get("question") is not None
         or not _matches_observation(run, event)
     ):
@@ -321,7 +321,9 @@ def accept_queue_feedback(
             ):
                 raise XiaoxBindingError("feedback_content_conflict", "原补充内容或文件版本不一致")
             raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
-        if isinstance(source_key, str) and not _matches_source(requests, source_key, current):
+        if isinstance(source_key, str) and not matches_feedback_source(
+            requests, source_key, current
+        ):
             raise XiaoxBindingError("reconciliation_required", "原轮次记录与请求编号不一致")
         store._validate_control(current)
         if requires_retry_reconciliation(current):

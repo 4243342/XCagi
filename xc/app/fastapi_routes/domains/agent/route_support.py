@@ -346,28 +346,39 @@ def internal_error_response(operation: str) -> JSONResponse:
 
 def _feedback_target(run: Any) -> dict[str, str] | None:
     """Advertise only the original root conversation eligible for scoped feedback."""
-    context = run.metadata.get("runtime_context") or {}
-    pending = run.metadata.get("_xiaox_queued_request") or {}
-    key = pending.get("request_key")
+    context = run.metadata.get("runtime_context")
+    pending = run.metadata.get("_xiaox_queued_request")
+    requests = run.metadata.get("runtime_requests")
     if (
         run.metadata.get("runtime_type") != "xiaox"
         or run.status not in {"queued", "running"}
+        or not isinstance(context, dict)
         or context.get("parent_run_id")
         or run.metadata.get("subtask_contract")
+        or not isinstance(pending, dict)
         or pending.get("state") != "queued"
-        or not key
-        or key != run.metadata.get("runtime_current_request_key")
+        or not isinstance(requests, dict)
     ):
         return None
-    source = (run.metadata.get("runtime_requests") or {}).get(key) or {}
-    turn = source.get("turn_id")
+    from app.infrastructure.xiaox.queue_feedback import matches_feedback_source
+
+    key = pending.get("request_key")
+    if (
+        not isinstance(key, str)
+        or key != run.metadata.get("runtime_current_request_key")
+        or not matches_feedback_source(requests, key, run)
+    ):
+        return None
+    source = requests[key]
     session = context.get("session_id") or context.get("conversation_id")
     if (
         source.get("state") == "queued"
-        and isinstance(turn, str) and turn
-        and isinstance(session, str) and session
+        and len(source["turn_id"]) <= 160
+        and isinstance(session, str)
+        and session.strip()
+        and context.get("conversation_id") in (None, "", session)
     ):
-        return {"turn_id": turn, "session_id": session}
+        return {"turn_id": source["turn_id"], "session_id": session}
     return None
 
 

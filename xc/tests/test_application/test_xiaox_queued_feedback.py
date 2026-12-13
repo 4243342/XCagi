@@ -389,3 +389,52 @@ def test_new_feedback_requires_a_consistent_original_turn(runtime_entry):
     assert state.repository.get(run_id).to_dict() == before
     assert state.repository.latest_task_control(run_id) is None
     assert state.queue.get(run_id).execution_count == 0
+
+
+@pytest.mark.parametrize("damage", ["pending", "requests", "source", "turn", "key", "feedback"])
+def test_status_read_does_not_offer_damaged_feedback_target(runtime_entry, monkeypatch, damage):
+    import json
+
+    from app.db.models.agent import AgentRunRecord
+    from tests.test_application.test_xiaox_chat_delivery import queue_chat
+
+    state = runtime_entry
+    context, queued, _ = queue_chat(state, monkeypatch)
+    run_id = queued["run_id"]
+    url = f"/api/agent/runs/{run_id}"
+    valid = state.client.get(url)
+    assert valid.status_code == 200, valid.text
+    target = valid.json()["feedback_target"]
+    assert target["turn_id"] == context["turn_id"]
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, run_id)
+        original = row.payload_json
+        payload = json.loads(original)
+        meta = payload["metadata"]
+        key = meta["runtime_current_request_key"]
+        if damage == "pending":
+            meta["_xiaox_queued_request"] = ["damaged"]
+        elif damage == "requests":
+            meta["runtime_requests"] = ["damaged"]
+        elif damage == "source":
+            meta["runtime_requests"][key] = ["damaged"]
+        elif damage == "key":
+            meta["runtime_current_request_key"] = meta["_xiaox_queued_request"]["request_key"] = [
+                key
+            ]
+        elif damage == "feedback":
+            meta["runtime_requests"][key]["feedback_event_id"] = "other"
+        else:
+            meta["runtime_requests"][key]["turn_id"] = "other"
+        damaged = row.payload_json = json.dumps(payload)
+    for _ in range(2):
+        page = state.client.get(url)
+        assert page.status_code == 200, page.text
+        assert page.json()["data"]["run_id"] == run_id
+        assert "feedback_target" not in page.json()
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, run_id)
+        assert row.payload_json == damaged
+        row.payload_json = original
+    assert state.client.get(url).json()["feedback_target"] == target
+    assert state.calls == [] and state.queue.get(run_id).execution_count == 0
