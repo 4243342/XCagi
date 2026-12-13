@@ -13,9 +13,11 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.application.ai_chat.queued_chat_delivery import (
+    chat_result_consistent,
     prepare_chat_delivery,
     reconcile_queued_chat_reply,
     record_persisted_chat_delivery,
+    valid_chat_queue_metadata,
 )
 from app.infrastructure.modstore_transport import safe_route_metadata
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -24,6 +26,12 @@ if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
 
 logger = logging.getLogger(__name__)
+
+QUEUE_CONTROL_MESSAGES = {
+    "paused": "原任务已暂停。",
+    "cancelled": "原任务已取消。",
+    "unknown": "原任务已停止，执行结果仍待核对，请勿重复提交。",
+}
 
 _SECRET_TEXT = re.compile(
     r"(?i)(\b(?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password|passwd|secret|密码|口令)\b\s*[:=]\s*)([^\s,;]+)|"
@@ -143,7 +151,8 @@ def _stopped_workbook_files(
     worker = requests.get(canonical_digest({"turn_id": worker_turn, "owner": run.user_id})) or {}
     generation = pending.get("generation")
     if (
-        type(generation) is not int
+        not isinstance(worker, dict)
+        or type(generation) is not int
         or pending.get("state") != "queued"
         or pending.get("request_key") != request_key
         or pending.get("worker_turn_id") != worker_turn
@@ -230,7 +239,10 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
     from app.application.agent_runtime.chat_file_sources import released_chat_file_sources
     from app.application.agent_runtime.conversation_attachments import original_conversation_uploads
     from app.application.ai_chat.dialogue_memory import conversation_key
-    from app.domain.shared_services.conversation_service import queued_chat_binding
+    from app.domain.shared_services.conversation_service import (
+        queued_chat_binding,
+        read_chat_metadata,
+    )
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     revision = context.get("_conversation_revision")
@@ -246,11 +258,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
     for row in page["messages"]:
         if row["role"] not in {"user", "assistant"}:
             continue
-        try:
-            metadata = json.loads(row["metadata"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(metadata, dict):
+        metadata = read_chat_metadata(row["metadata"])
+        if metadata is None:
+            row["metadata"] = "{}"
             continue
         binding, summary, ui = (
             metadata.get(key) or {} for key in ("business_harness", "summary", "ui")
@@ -258,7 +268,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         if not all(isinstance(value, dict) for value in (binding, summary, ui)):
             continue
         # A persisted or client-supplied projection is never historical evidence.
-        projected_fields = {"fileSources", "intermediateArtifacts", "draftArtifacts"}.intersection(ui)
+        projected_fields = {"fileSources", "intermediateArtifacts", "draftArtifacts"}.intersection(
+            ui
+        )
         if projected_fields:
             for field in projected_fields:
                 del ui[field]
@@ -282,6 +294,7 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             run is None
             or run.user_id != owner
             or run.metadata.get("runtime_type") != "xiaox"
+            or not valid_chat_queue_metadata(run)
             or not scope.matches(run)
         ):
             continue
@@ -305,6 +318,9 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
             ui = {**ui, "thinkingSteps": "\n".join(notes)}
             row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
         key = canonical_digest({"turn_id": turn_id, "owner": owner})
+        request = (run.metadata.get("runtime_requests") or {}).get(key, {})
+        if not isinstance(request, dict):
+            continue
         if queued_chat_binding(metadata) == (
             turn_id,
             run_id,
@@ -318,57 +334,84 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         # Only the original queued request may replay current child artifacts.
         # A later turn can reuse the run; never attach its files to an old reply.
         pending = run.metadata.get("_xiaox_queued_request") or {}
-        request = (run.metadata.get("runtime_requests") or {}).get(key) or {}
-        if (
+        original_queued_turn = (
             summary.get("status") == "queued"
             and queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context))
             and pending.get("request_key") == key
             and request.get("turn_id") == turn_id
-            and request.get("state") in {"queued", "returned"}
-        ):
+            and request.get("state") in ("queued", "returned")
+        )
+        if original_queued_turn:
             from app.infrastructure.xiaox.receipts import intermediate_artifacts
 
             if files := intermediate_artifacts(run, repository.get):
                 ui = {**ui, "intermediateArtifacts": files}
                 row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
-        if (
-            (summary.get("status") == "queued" and ui.get("outputArtifacts"))
-            or summary.get("status") not in {"completed", "queued"}
-        ):
+        if (summary.get("status") == "queued" and ui.get("outputArtifacts")) or summary.get(
+            "status"
+        ) not in {"completed", "queued"}:
             continue
         if summary.get("status") == "queued":
-            if queued_chat_binding(metadata) == (turn_id, run_id, conversation_key(context)) and (
-                files := _stopped_workbook_files(repository, run, key, turn_id)
-            ):
+            if queued_chat_binding(metadata) != (turn_id, run_id, conversation_key(context)):
+                continue
+            if files := _stopped_workbook_files(repository, run, key, turn_id):
+                status = "unknown"
                 row["content"] = "本轮已结束，原任务结果仍待核对。"
-                row["metadata"] = json.dumps(
-                    {
-                        **metadata,
-                        "summary": {**summary, "status": "unknown", "success": False},
-                        "ui": {
-                            **ui,
-                            "workflowAction": "unknown",
-                            "execution": {"effect": "unknown", "outcome": "unknown"},
-                            "runtimeContinuation": {
-                                "runId": None,
-                                "status": "unknown",
-                                "sessionId": scope.session_id,
-                            },
-                            "intermediateArtifacts": files,
+                ui = {**ui, "intermediateArtifacts": files}
+            elif (
+                original_queued_turn
+                and run.run_id == run_id
+                and run.metadata.get("runtime_current_request_key") == key
+                and pending.get("state") == request["state"]
+                and isinstance(request.get("result"), dict)
+                and request["result"].get("run_id") == run_id
+            ):
+                from app.application.agent_orchestrator.run_lifecycle import (
+                    requires_retry_reconciliation,
+                )
+
+                if run.status in ("paused", "cancelled"):
+                    status = "unknown" if requires_retry_reconciliation(run) else run.status
+                    row["content"] = QUEUE_CONTROL_MESSAGES[status]
+                elif (
+                    run.status == "completed"
+                    and request["state"] == "returned"
+                    and not chat_result_consistent(run, key, request["result"])
+                ):
+                    status = "unknown"
+                    row["content"] = "原任务的回复与执行回执无法核对，请勿重复提交。"
+                else:
+                    continue
+            else:
+                continue
+            if status == "unknown":
+                ui = {**ui, "execution": {"effect": "unknown", "outcome": "unknown"}}
+            row["metadata"] = json.dumps(
+                {
+                    **metadata,
+                    "summary": {**summary, "status": status, "success": False},
+                    "ui": {
+                        **ui,
+                        "workflowAction": status,
+                        "runtimeContinuation": {
+                            "runId": None,
+                            "status": status,
+                            "sessionId": scope.session_id,
                         },
                     },
-                    ensure_ascii=False,
-                )
+                },
+                ensure_ascii=False,
+            )
             continue
         if run.status != "completed":
             continue
-        request = (run.metadata.get("runtime_requests") or {}).get(key) or {}
         result = request.get("result")
         if (
             request.get("state") == "returned"
             and request.get("turn_id") == turn_id
             and isinstance(result, dict)
             and result.get("run_id") == run_id
+            and chat_result_consistent(run, key, result)
         ):
             projected: dict[str, Any] = {}
             if not ui.get("outputArtifacts") and (files := runtime_chat_files(result)):

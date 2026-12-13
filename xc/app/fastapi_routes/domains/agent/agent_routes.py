@@ -386,13 +386,19 @@ def record_observed_tool_run(
 def get_agent_run(
     run_id: str,
     principal: AgentPrincipal = Depends(require_agent_principal),
+    feedback_request_id: str | None = None,
 ) -> dict[str, Any] | JSONResponse:
     try:
         orchestrator = AgentOrchestrator()
         run, error = _owned_run(orchestrator, run_id, principal)
         if error is not None:
             return error
-        return _run_response(run, principal=principal, read_run=orchestrator.get_run)
+        return _run_response(
+            run,
+            principal=principal,
+            read_run=orchestrator.get_run,
+            feedback_request_id=feedback_request_id,
+        )
     except RECOVERABLE_ERRORS:
         return _internal_error_response("get agent run")
 

@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.application.admin_control.employee_run import EmployeeRunner
-from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository
+from app.application.agent_orchestrator import SQLAlchemyAgentRunRepository, run_repository
 from app.application.employee_runtime import run_ledger
 from app.db.models.agent import AgentRunRecord, AgentTaskRecord
 from app.db.models.employee_run_log import EmployeeRunLog
@@ -45,14 +45,9 @@ def admin_employee(monkeypatch, trusted_actor):
             yield db
 
     monkeypatch.setattr(run_ledger, "get_db", database)
-    monkeypatch.setattr(
-        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-        lambda: SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False),
-    )
-    monkeypatch.setattr(
-        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
-        lambda: SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False),
-    )
+    # Lazy imports retain the getter itself. Replace only its backing store so
+    # later workspaces cannot keep querying this fixture's deleted SQLite file.
+    monkeypatch.setattr(run_repository, "_agent_run_repository", repository)
     state = SimpleNamespace(output={"success": True, "summary": "stored effect"}, error=None)
 
     def execute(employee_id, task, payload, **kwargs):

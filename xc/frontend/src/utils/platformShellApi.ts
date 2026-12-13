@@ -140,9 +140,10 @@ export async function fetchEmployeePlannerStatus(_force = false): Promise<Employ
   return (body?.data || body) as EmployeePlannerStatus
 }
 
-export async function fetchEmployeeSsot(_force = false): Promise<Record<string, unknown>> {
+export async function fetchEmployeeSsot(_force = false, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const scope = productReadScopeKey('')
   const r = await apiFetch('/api/platform-shell/employee-ssot', {
+    signal,
     timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS,
     cache: 'no-store',
   })

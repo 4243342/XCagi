@@ -839,3 +839,66 @@ def test_multi_employee_progress_summary_changes_only_and_reads_original_reports
         row.get("kind") == "work_progress_summary"
         for row in service.get_messages(user_id=state.actor.user_id + 1, group_id=state.group["id"])
     )
+
+
+def test_missing_original_step_does_not_break_group_history(native_group):
+    from app.db.models.agent import AgentRunRecord
+
+    state = native_group
+    identity = {"user_id": state.actor.user_id, "group_id": state.group["id"]}
+    result = asyncio.run(
+        state.service.post_message(**identity, text="查询群聊原客户的原始客户编号", dispatch=True)
+    )
+    order, parent = _root(state.repository, state.service, result)
+    with state.actor.factory.begin() as db:
+        record = db.get(AgentRunRecord, parent.run_id)
+        original = record.payload_json
+        payload = json.loads(original)
+        assert payload["steps"]
+        payload["steps"] = []
+        damaged = record.payload_json = json.dumps(payload)
+    for _ in range(2):
+        history = state.service.get_messages(**identity)
+        assert not any(r.get("kind") == "work_acceptance" for r in history)
+        assert history[-1]["payload"]["raw"]["error_code"] == "group_receipt_unavailable"
+    with state.actor.factory.begin() as db:
+        record = db.get(AgentRunRecord, parent.run_id)
+        assert record.payload_json == damaged
+        record.payload_json = original
+    assert state.service.get_messages(**identity)[-1]["status"] == "queued"
+    assert [run.run_id for run in state.repository.list_recent()] == [parent.run_id]
+    assert not state.transports
+
+
+def test_original_turn_with_unreadable_order_cannot_be_dispatched_again(native_group, monkeypatch):
+    state = native_group
+    identity = {"user_id": state.actor.user_id, "group_id": state.group["id"]}
+    result = asyncio.run(
+        state.service.post_message(**identity, text="查询群聊原客户的原始客户编号", dispatch=True)
+    )
+    order, parent = _root(state.repository, state.service, result)
+    rows = state.service._read_messages()
+    user_message = next(row for row in rows if row["id"] == order["payload"]["group_message_id"])
+    for row in rows:
+        if row["id"] == order["id"]:
+            row["payload"] = ["unreadable"]
+    state.service._rewrite_messages(rows)
+    monkeypatch.setattr(
+        state.service._work_dispatch,
+        "_submit_contract_plan",
+        lambda *_a, **_kw: pytest.fail("must not submit an ambiguous order"),
+    )
+    with group_runtime_turn(user_message), pytest.raises(ValueError, match="原工单"):
+        asyncio.run(
+            state.service._dispatch_work(
+                group=state.group,
+                members=[{"employee_id": "group-reporter", "name": "报告员工"}],
+                task=order["payload"]["task"],
+                user_id=state.actor.user_id,
+                sender_name="我",
+                persist=True,
+            )
+        )
+    assert state.service._read_messages() == rows
+    assert [run.run_id for run in state.repository.list_recent()] == [parent.run_id]
+    assert not state.transports

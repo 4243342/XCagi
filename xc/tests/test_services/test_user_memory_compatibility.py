@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from multiprocessing.synchronize import Barrier
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import pytest
 
@@ -127,9 +127,12 @@ def test_legacy_permission_failure_propagates_and_preserves_file(shared_path: Pa
     compatible = legacy.UserMemoryService()
     compatible.add_preference("alice", "value", "original")
     before = shared_path.read_bytes()
-    with patch.object(legacy.json, "dump", side_effect=PermissionError("synthetic permission")):
+    with patch.object(
+        os, "replace", side_effect=PermissionError("synthetic permission")
+    ) as replace:
         with pytest.raises(PermissionError, match="synthetic permission"):
             compatible.add_preference("alice", "value", "failed write")
+    replace.assert_called_once_with(ANY, shared_path)
     assert legacy.UserMemoryStore()._cache_dirty["alice"] is True
     assert shared_path.read_bytes() == before
     assert list(shared_path.parent.glob(".*.tmp")) == []
@@ -151,9 +154,16 @@ def test_preference_application_does_not_report_a_failed_write_as_success(
     monkeypatch.setattr(canonical, "get_user_memory_service", lambda: current)
     service = UserPreferenceApplicationService()
     before = shared_path.read_bytes()
-    with patch.object(legacy.json, "dump", side_effect=PermissionError("synthetic permission")):
+    with patch.object(
+        os, "replace", side_effect=PermissionError("synthetic permission")
+    ) as replace:
         assert service.set_preference("alice", "value", "failed write") is False
+    replace.assert_called_once_with(ANY, shared_path)
     assert shared_path.read_bytes() == before
+    assert list(shared_path.parent.glob(".*.tmp")) == []
+    assert service.get_preference("alice", "value") == "original"
+    assert service.set_preference("alice", "value", "retried") is True
+    assert compatible.get_preference("alice", "value") == "retried"
 
 
 def test_value_constructors_and_old_json_round_trip(shared_path: Path) -> None:

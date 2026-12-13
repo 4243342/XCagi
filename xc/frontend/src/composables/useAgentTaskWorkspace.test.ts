@@ -63,6 +63,16 @@ function serverTask(status = 'running') {
   }
 }
 
+const queuedConflict = {
+  status: 409,
+  data: {
+    success: false, error_code: 'binding_conflict',
+    data: { run_id: 'run-1', status: 'queued' },
+    execution: { run_id: 'run-1', state: 'queued', task_id: 'conversation-monthly' },
+    runtime_result: { ok: false, run_id: 'run-1', error_code: 'binding_conflict' },
+  },
+}
+
 describe('useAgentTaskWorkspace', () => {
   const originalEventSource = globalThis.EventSource
 
@@ -176,6 +186,54 @@ describe('useAgentTaskWorkspace', () => {
     expect(apiMock.markTaskRead).not.toHaveBeenCalled()
   })
 
+  it.each(['missing', 'old'])('opens the authoritative conversation when the run context is %s', async mode => {
+    const state = setup()
+    const run = { ...serverRun(), metadata: { task_context: {
+      task_id: 'conversation-monthly', conversation_id: mode === 'old' ? 'old-chat' : '',
+    } } }
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [{
+      ...serverTask(), conversation_id: 'original-chat', workspace_id: 'original-workspace', active_run: run, runs: [run],
+    }] })
+    await state.workspace.refreshTasks()
+    const task = state.taskList.value[0]
+    await state.workspace.selectTask(task)
+    expect(state.onOpenConversation).toHaveBeenCalledExactlyOnceWith('original-chat')
+    expect(task.payload?.workspaceId).toBe('original-workspace')
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+  })
+
+  it.each(['empty', 'duplicate', 'bad-attempt', 'broken-step'])('recovers a separate task from %s history without unlocking controls', async mode => {
+    const state = setup()
+    const old = historyRun('run-1', 1, 'completed')
+    const bad = mode === 'empty' ? [null] : mode === 'duplicate' ? [old, old]
+      : mode === 'bad-attempt' ? [old, historyRun('bad', 2.5, 'failed')]
+        : [{ ...old, steps: [null] }]
+    apiMock.listTasks.mockRejectedValue(new Error('offline'))
+    apiMock.listRuns.mockResolvedValue({ success: true, data: [...bad, anotherTask().active_run] })
+    await state.workspace.refreshTasks()
+    expect(state.taskList.value.map(row => row.id)).toEqual(['agent_task_second'])
+    expect(state.workspace.taskSyncState.value.stale).toBe(true)
+    await state.workspace.controlTask('agent_task_second', 'cancel')
+    expect(apiMock.cancelRun).not.toHaveBeenCalled()
+    await state.workspace.selectTask(state.taskList.value[0])
+    expect(state.onOpenConversation).toHaveBeenCalledExactlyOnceWith('second')
+  })
+
+  it.each([true, false])('keeps the known row on cross-task run ID collisions, reverse=%s', async reverse => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const first = historyRun('conflict', 2, 'completed')
+    const second = { ...anotherTask().active_run, run_id: 'conflict' }
+    const independent = { ...serverRun(), run_id: 'run-3', metadata: { task_context: { task_id: 'third' } } }
+    apiMock.listTasks.mockRejectedValueOnce(new Error('offline'))
+    const data = [first, second, independent]
+    apiMock.listRuns.mockResolvedValueOnce({ success: true, data: reverse ? data.reverse() : data })
+    await state.workspace.refreshTasks()
+    expect(state.taskList.value.map(row => row.id).sort()).toEqual(['agent_task_conversation-monthly', 'agent_task_third'])
+    expect(state.taskList.value.find(row => row.id === 'agent_task_conversation-monthly')?.payload?.activeRunId).toBe('run-1')
+    expect(state.workspace.taskSyncState.value.stale).toBe(true)
+  })
+
   function anotherTask() {
     const run = { ...serverRun(), run_id: 'run-2', metadata: {
       task_context: { task_id: 'second', conversation_id: 'second' },
@@ -224,7 +282,7 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.expandedTaskIds.value).toEqual([])
   })
 
-  it.each(['selection', 'run', 'attempt', 'missing', 'uncertain'])(
+  it.each(['selection', 'conversation', 'run', 'attempt', 'missing', 'uncertain', 'revoked', 'completed'])(
     'does not approve against an obsolete %s while awaiting the grant', async change => {
       const state = setup()
       apiMock.listTasks.mockResolvedValue({ success: true, data: [serverTask('waiting_user'), anotherTask()] })
@@ -234,19 +292,47 @@ describe('useAgentTaskWorkspace', () => {
       apiMock.getRun.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
       const pending = state.workspace.controlTask(first.id, 'approve')
       if (change === 'selection') await state.workspace.selectTask(second)
+      else if (change === 'conversation') state.workspace.invalidateSelection()
       else {
-        const updated = serverTask(change === 'uncertain' ? 'unknown' : 'waiting_user')
+        const updated = serverTask(change === 'uncertain' ? 'unknown' : change === 'completed' ? 'completed' : 'waiting_user')
+        if (change === 'revoked') Object.assign(updated, { capabilities: { approve: false } })
         if (change === 'run') updated.active_run_id = updated.active_run.run_id = 'replacement'
         if (change === 'attempt') updated.attempt++
         apiMock.listTasks.mockResolvedValueOnce({ success: true, data: change === 'missing' ? [] : [updated] })
         await state.workspace.refreshTasks()
       }
+      await flushPromises()
+      const beforeRelease = state.workspace.taskControlStates.value[first.id].pending
       release({ success: true, data: serverRun('waiting_user'), approval: { grant: 'old' } })
       await pending
       expect(apiMock.continueRun).not.toHaveBeenCalled()
-      expect(state.workspace.taskControlStates.value[first.id].pending).toBeUndefined()
+      expect(beforeRelease).toBeUndefined()
+      expect(state.workspace.taskControlStates.value[first.id].needsVerification).toBeFalsy()
+      if (change === 'selection') {
+        expect(state.workspace.taskSyncState.value.stale).toBe(false)
+        await state.workspace.controlTask(second.id, 'pause')
+        expect(apiMock.pauseRun).toHaveBeenCalledOnce()
+      }
     },
   )
+
+  it('keeps a submitted approval pending through navigation until readback', async () => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    let release!: (value: unknown) => void
+    apiMock.continueRun.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const pending = state.workspace.controlTask(id, 'approve')
+    await flushPromises()
+    expect(apiMock.continueRun).toHaveBeenCalledOnce()
+    state.workspace.invalidateSelection()
+    await flushPromises()
+    expect(state.workspace.taskControlStates.value[id].pending).toBe('approve')
+    release({ success: true, data: serverRun() })
+    await pending
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(state.workspace.taskControlStates.value[id].message).toContain('已重新核对')
+  })
 
   it('does not verify a lost request using a contradictory task snapshot', async () => {
     const state = setup()
@@ -261,6 +347,33 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.workspace.taskSyncState.value.stale).toBe(true)
     expect(state.taskList.value[0].status).toBe('running')
     expect(apiMock.listRuns).not.toHaveBeenCalled()
+  })
+
+  it.each(['resume', 'retry'] as const)('rechecks the original queue without repeating %s', async action => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    const post = action === 'retry' ? apiMock.retryRun : apiMock.resumeRun
+    post.mockRejectedValueOnce(queuedConflict)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [serverTask('queued')] })
+    await state.workspace.controlTask(id, action)
+    expect(post).toHaveBeenCalledOnce()
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(state.workspace.taskSyncState.value.stale).toBe(false)
+    expect(state.workspace.taskControlStates.value[id].message).toContain('未重复提交')
+    expect(state.taskList.value[0].payload?.rawRunStatus).toBe('queued')
+  })
+
+  it('keeps missing queue readback unverified', async () => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    apiMock.retryRun.mockRejectedValueOnce(queuedConflict)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    await state.workspace.controlTask(id, 'retry')
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(state.workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    expect(state.workspace.taskSyncState.value.stale).toBe(true)
   })
 
   it('keeps conflicting retry task identity unconfirmed', async () => {

@@ -25,16 +25,17 @@ from app.domain.shared_services.conversation_service import (
     lock_conversation_session,
     public_session_metadata,
     queued_chat_binding,
+    read_chat_metadata,
     tombstone_locked_conversation,
 )
 
 
 def durable_user_id(value: Any) -> int | None:
     text = str(value or "").strip()
-    if not text.isdigit():
+    if not text.isdecimal() or len(text) > 19:
         return None
     parsed = int(text)
-    return parsed if parsed > 0 else None
+    return parsed if 0 < parsed <= 2**63 - 1 else None
 
 
 class _PlainTextParser(HTMLParser):
@@ -242,11 +243,8 @@ def _queued_history_rows(page, context, *, include_legacy=False):
     for row in page["messages"]:
         if row["role"] != "assistant":
             continue
-        try:
-            metadata = json.loads(row["metadata"] or "{}")
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(metadata, dict):
+        metadata = read_chat_metadata(row["metadata"])
+        if metadata is None:
             continue
         marked = queued_chat_binding(metadata)
         binding = marked or queued_chat_binding(metadata, include_legacy=include_legacy)
@@ -259,11 +257,14 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.ai_chat.conversation_history import QUEUE_CONTROL_MESSAGES
+    from app.application.ai_chat.queued_chat_delivery import valid_chat_queue_metadata
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     run = get_agent_run_repository().get(view["run_id"])
     if (
         run is None
+        or not valid_chat_queue_metadata(run)
         or run.run_id != view["run_id"]
         or run.user_id != str(context["local_user_id"])
         or run.metadata.get("runtime_type") != "xiaox"
@@ -308,12 +309,10 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
             requires_reconciliation=status == "unknown",
             retryable=False,
             message={
-                "paused": "原任务已暂停。",
-                "cancelled": "原任务已取消。",
+                **QUEUE_CONTROL_MESSAGES,
                 "rejected": "原任务已被拒绝。",
                 "failed": "原任务执行失败，请查看任务回执。",
                 "blocked": "原任务已阻断，请核对任务状态。",
-                "unknown": "原任务已停止，已有调用的结果仍待核对，请勿重复提交。",
             }.get(status, "原任务尚未完成，请继续查看回执。"),
         )
         if status in {"running", "planning", "retrying"}:
@@ -596,6 +595,7 @@ class TaskConversationStore:
                             "message_id": row["id"],
                             "message": row["content"],
                             "requires_reconciliation": status == "unknown",
+                            **({"retryable": False} if status in {"cancelled", "unknown"} else {}),
                         },
                     )
                     break

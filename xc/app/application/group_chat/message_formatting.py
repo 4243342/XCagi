@@ -13,6 +13,38 @@ from app.application.group_chat.constants import (
 )
 from app.application.group_chat.evidence import ExecutionResultPolicy
 
+_REPORT_LABELS = {
+    "queued": "已接单",
+    "accepted": "已接单",
+    "assigned": "已接单",
+    "running": "执行中",
+    "processing": "执行中",
+    "in_progress": "执行中",
+    "retrying": "等待重试",
+    "waiting_approval": "等待审批",
+    "waiting_input": "等待补充信息",
+    "waiting_auth": "等待授权",
+    "paused": "已暂停",
+    "needs_review": "待独立验收",
+    "cancelled": "已取消",
+    "completed": "完成",
+    "done": "完成",
+    "failed": "失败",
+    "blocked": "阻塞",
+}
+
+_REPORT_ACTIONS = {
+    "waiting_approval": "请在原任务中核对审批请求。",
+    "waiting_input": "请在原任务中补充所需信息。",
+    "waiting_auth": "请在原任务中恢复授权。",
+    "paused": "请查看原任务的暂停原因，确认后再继续。",
+    "cancelled": "任务已取消。如有已执行的操作，请核对原任务回执。",
+    "blocked": "请核对原任务的阻塞原因，勿重复派工。",
+    "unknown": "先核对原始业务结果，禁止直接重复执行。",
+    "needs_review": "原任务等待独立业务或制品证据，勿重复执行。",
+    "retrying": "请等待原任务重试，勿重复派工。",
+}
+
 
 class ChatFormatting:
     @staticmethod
@@ -122,14 +154,7 @@ class ChatFormatting:
 
     @staticmethod
     def public_status_label(status: str) -> str:
-        return {
-            "completed": "完成",
-            "done": "完成",
-            "failed": "失败",
-            "blocked": "阻塞",
-            "cancelled": "已取消",
-            "needs_review": "待独立验收",
-        }.get(str(status or "").strip().lower(), str(status or "已回报"))
+        return _REPORT_LABELS.get(str(status or "").strip().lower(), str(status or "已回报"))
 
     @staticmethod
     def strip_label_from_body(body: str, label: str) -> str:
@@ -166,33 +191,25 @@ class ChatFormatting:
         name = str(member.get("name") or member.get("employee_id") or "员工")
         ok = bool(report.get("success"))
         raw_status = str(report.get("status") or "").strip().lower()
-        status = {
-            "queued": "已接单",
-            "accepted": "已接单",
-            "assigned": "已接单",
-            "running": "执行中",
-            "in_progress": "执行中",
-            "waiting_approval": "等待审批",
-            "waiting_input": "等待补充信息",
-            "unknown": "等待原始业务对账",
-            "needs_review": "待独立验收",
-            "cancelled": "已取消",
-            "completed": "完成",
-            "done": "完成",
-            "failed": "失败",
-            "blocked": "阻塞",
-        }.get(raw_status, "完成" if ok else "失败")
+        status = (
+            "等待原始业务对账"
+            if raw_status == "unknown"
+            else _REPORT_LABELS.get(raw_status, "完成" if ok else "失败")
+        )
         focus = str(report.get("assignment_focus") or "").strip()
         branch = str(report.get("branch_context") or report.get("branch") or "").strip()
         summary = str(report.get("summary") or "").strip() or "无结果摘要"
         risk = str(report.get("risk") or "").strip() or ("未发现阻塞。" if ok else "存在执行阻塞。")
-        if raw_status in {"waiting_approval", "waiting_input"}:
-            next_step = "请处理原任务中的待办；完成后会自动读取同一任务的验收结果。"
-        elif raw_status == "unknown":
-            next_step = "先核对原始业务结果，禁止直接重复执行。"
-        elif raw_status == "needs_review":
-            next_step = "原任务等待独立业务或制品证据，勿重复执行。"
-        elif raw_status == "queued":
+        if raw_status in _REPORT_ACTIONS:
+            next_step = _REPORT_ACTIONS[raw_status]
+        elif raw_status in {
+            "queued",
+            "assigned",
+            "accepted",
+            "running",
+            "processing",
+            "in_progress",
+        }:
             next_step = "我完成后会自动回到群里汇报。"
         elif ok:
             next_step = "等其他负责人回报后，小C会给出总体验收。"

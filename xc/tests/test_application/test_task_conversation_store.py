@@ -279,6 +279,10 @@ def test_durable_user_id_only_accepts_positive_numeric_actors() -> None:
     assert durable_user_id(42) == 42
     assert durable_user_id("default") is None
     assert durable_user_id("0") is None
+    assert durable_user_id("²") is None
+    assert durable_user_id("9" * 5000) is None
+    assert durable_user_id(str(2**63 - 1)) == 2**63 - 1
+    assert durable_user_id(str(2**63)) is None
 
 
 def test_task_conversation_survives_store_recreation_and_lists_metadata(

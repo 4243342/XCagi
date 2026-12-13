@@ -137,4 +137,52 @@ describe('voice lifecycle regressions', () => {
     await test.wrapper.trigger('mouseup')
     permission.resolve(stream); await flush()
   })
+  it.each(['headers', 'body'])('releases stalled transcription %s and ignores late text', async stage => {
+    const wait = deferred<string>()
+    const response = { ok: true, text: () => wait.promise } as Response
+    vi.mocked(apiFetch).mockReturnValueOnce(stage === 'headers' ? wait.promise.then(() => response) : Promise.resolve(response))
+    const test = host()
+    await test.api.startVoiceRecording()
+    await vi.advanceTimersByTimeAsync(600)
+    test.api.stopVoiceRecording(false)
+    await vi.advanceTimersByTimeAsync(90_001)
+    expect(test.api.voiceButtonDisabled.value).toBe(false)
+    expect(test.api.voiceFeedbackText.value).toContain('超时')
+    await test.api.startVoiceRecording()
+    await vi.advanceTimersByTimeAsync(600)
+    test.api.stopVoiceRecording(false)
+    await flush()
+    wait.resolve(JSON.stringify({ success: true, data: { text: 'old' } }))
+    await flush()
+    expect(test.messageInput.value).toBe('hello')
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+  })
+  it('releases the microphone if the recorder never emits stop', async () => {
+    const stop = vi.spyOn(MockMediaRecorder.prototype, 'stop').mockImplementationOnce(function (this: MockMediaRecorder) {
+      this.state = 'inactive'
+    })
+    try {
+      const test = host()
+      await test.api.startVoiceRecording()
+      await vi.advanceTimersByTimeAsync(600)
+      test.api.stopVoiceRecording(false)
+      await vi.advanceTimersByTimeAsync(5_001)
+      expect(trackStop).toHaveBeenCalled()
+      expect(test.api.voiceButtonDisabled.value).toBe(false)
+      expect(apiFetch).not.toHaveBeenCalled()
+    } finally { stop.mockRestore() }
+  })
+  it('allows a second warm request when decoding the first never finishes', async () => {
+    const wait = deferred<unknown>()
+    vi.mocked(apiFetch).mockResolvedValueOnce({ ok: true, json: () => wait.promise } as Response)
+      .mockResolvedValueOnce(Response.json({ success: true, data: { model_loaded: true } }))
+    const test = host()
+    const initial = test.api.warmVoiceModel()
+    await vi.advanceTimersByTimeAsync(120_001)
+    await test.api.warmVoiceModel()
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    wait.resolve({ success: false })
+    await initial
+    expect(test.api.voiceModelWarm.value).toBe(true)
+  })
 })

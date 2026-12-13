@@ -256,3 +256,16 @@ it.each(['message', 'turn'])('bounds the entire %s save even if the adapter igno
     vi.useRealTimers()
   }
 })
+
+it('releases active conversation restoration when the response ignores cancellation', async () => {
+  vi.useFakeTimers()
+  try {
+    apiMock.get.mockReturnValueOnce(new Promise(() => {}))
+    const failure = vi.fn()
+    void chatApi.getActiveConversation().catch(failure)
+    await vi.advanceTimersByTimeAsync(20_001)
+    expect(failure).toHaveBeenCalledOnce()
+    expect(apiMock.get.mock.calls[0][2].signal.aborted).toBe(true)
+    expect(apiMock.get).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})

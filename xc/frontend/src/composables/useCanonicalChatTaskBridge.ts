@@ -53,7 +53,9 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
   }
 
   function hasCanonicalTarget(task: ShipmentTask): boolean {
-    return Boolean(String((task as DynamicShipmentTask).agentRunId || '').trim() || canonicalTaskRequest(task))
+    const card = task as DynamicShipmentTask
+    return Boolean(String(card.agentRunId || '').trim() || canonicalTaskRequest(task)
+      || (card.agentReceiptPending && typeof card.agentTaskId === 'string' && card.agentTaskId.trim()))
   }
 
   function submitTask(task: ShipmentTask, taskId: string, request: NonNullable<ReturnType<typeof canonicalTaskRequest>>) {
@@ -186,7 +188,6 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     if (!created?.data) throw new Error('任务持久化失败')
     let run: AgentRun = created.data
     let confirmationMessage = ''
-    if (readOnly && !runHasUncertainReceipt(run)) delete mutableTask.agentReceiptPending
     if (!readOnly && request && run.status === 'waiting_user' && !runHasUncertainReceipt(run) && !mutableTask.agentCancelRequested && created.approval?.grant) {
       const taskId = String(asRecord(run.metadata?.task_context).task_id || mutableTask.agentTaskId || '').trim()
       let checked: AgentRunResponse | null = null
@@ -235,6 +236,11 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     const status = runHasUncertainReceipt(run) ? 'unknown' : run.status
     const completed = status === 'completed' && taskOutput.success !== false
     const terminal = ['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].includes(status)
+    // A progress check cannot double as confirmation if a grant arrives during the read.
+    const canConfirm = status === 'waiting_user' && request && !mutableTask.agentCancelRequested
+      && readOnly && created.approval?.grant
+    if (terminal || canConfirm) delete mutableTask.agentReceiptPending
+    else mutableTask.agentReceiptPending = true
     const responseBody = {
       ...taskOutput,
       success: completed,

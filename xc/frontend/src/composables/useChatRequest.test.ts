@@ -146,6 +146,15 @@ describe('useChatRequest', () => {
     }
   })
 
+  it('does not bind a model retry to a newer waiting run', () => {
+    const current = { sessionId: 'session-1', messages: [{ role: 'ai', time: '12:00', content: '等待回复',
+      runtimeContinuation: { sessionId: 'session-1', runId: 'newer', status: 'waiting_user' } }] }
+    expect(request.buildPlannerChatRequestPayload('重试', { retryOf: 'old' }, current).body.context)
+      .not.toHaveProperty('agent_runtime_run_id')
+    expect(request.buildPlannerChatRequestPayload('正常回复', undefined, current).body.context)
+      .toHaveProperty('agent_runtime_run_id', 'newer')
+  })
+
   it('sends a model retry and a confirmed delete as separate decisions', () => {
     const retry = request.buildPlannerChatRequestPayload('清理全部客户和产品', {
       retryOf: 'turn-a',

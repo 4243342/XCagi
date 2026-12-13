@@ -6,7 +6,7 @@ import agentRunsApi from '@/api/agentRuns'
 import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
-import { AGENT_TERMINAL_STATES, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, isQueuedControlConflict, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
@@ -37,12 +37,33 @@ function controlRunId(task: AgentTaskSummary) {
   return task.active_run_id || task.active_run?.run_id
 }
 
+function validTaskSnapshot(task: AgentTaskSummary): boolean {
+  if (!task || typeof task.task_id !== 'string' || !task.task_id.trim()
+      || typeof task.status !== 'string' || !task.status.trim()) return false
+  const objects = (rows: unknown) => rows == null || (Array.isArray(rows)
+    && rows.every(row => row !== null && typeof row === 'object' && !Array.isArray(row)))
+  if (!objects(task.runs)) return false
+  const validRun = (run: NonNullable<AgentTaskSummary['active_run']>) =>
+    typeof run.run_id === 'string' && !!run.run_id.trim()
+    && (run.user_id === undefined || run.user_id === task.user_id)
+    && objects(run.steps) && objects(run.events)
+  return (task.active_run == null || (validRun(task.active_run)
+    && (!task.active_run_id || task.active_run_id === task.active_run.run_id)))
+    && (task.runs ?? []).every(validRun)
+}
+
+function validSummaries(rows: AgentTaskSummary[]): AgentTaskSummary[] {
+  // A lightweight update can advance the run ID before replacing the embedded
+  // run. Keep the new summary without attributing the old run to this attempt.
+  return rows.map(row => row?.active_run_id && row.active_run?.run_id && row.active_run.run_id !== row.active_run_id
+    ? { ...row, active_run: undefined }
+    : row).filter(validTaskSnapshot)
+}
+
 function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
   const task = response?.data
-  return response?.success === true && task?.task_id === id &&
-    !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0 &&
-    typeof task.status === 'string' && task.status.trim().length > 0 &&
-    (!task.active_run_id || !task.active_run || task.active_run_id === task.active_run.run_id)
+  return response?.success === true && task?.task_id === id && validTaskSnapshot(task) &&
+    !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
@@ -106,6 +127,19 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   let runtimeController: AbortController | null = null
   let listController: AbortController | null = null
   let controlRead: AbortController | null = null
+  type PendingApproval = { owner?: AbortSignal; controller: AbortController; submitted: boolean; dismissed: boolean }
+  let pendingApproval: PendingApproval | null = null
+  function dismissApproval() {
+    if (!pendingApproval) return
+    pendingApproval.dismissed = true
+    // A command already sent must keep its readback, even after the drawer closes.
+    if (!pendingApproval.submitted) pendingApproval.controller.abort()
+  }
+  // Keep an uncertain admission across route changes in this app only. The
+  // draft is never written to browser storage or sent by a navigation event.
+  const pendingEmployeeSubmission = ref<{
+    taskId: string; scope: string; employeeId: string; task: string; skill: string
+  } | null>(null)
   const pendingRetries = new Map<string, { runId: string; attempt: number }>()
   let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
@@ -122,7 +156,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   let detailInFlight: Promise<void> | null = null
 
   const attentionCount = computed(() => tasks.value.filter((task) => [
-    'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_verification', 'verification_failed',
+    'waiting_user', 'waiting_approval', 'waiting_input', 'waiting_auth', 'waiting_verification', 'verification_failed',
     'waiting_delivery', 'delivery_failed', 'blocked', 'failed', 'unknown',
   ].includes(taskStatusOf(task))).length)
   const unreadCount = computed(() =>
@@ -137,17 +171,15 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   )
 
   function replaceTasks(snapshot: AgentTaskSummary[], confirmed?: AgentTaskSummary): void {
-    if (
-      !Array.isArray(snapshot) ||
-      snapshot.some((task) => !task || typeof task.task_id !== 'string' || !task.task_id || typeof task.status !== 'string')
-    ) {
-      throw new Error('任务快照格式无效')
-    }
+    if (!Array.isArray(snapshot)) throw new Error('任务快照格式无效')
+    const valid = validSummaries(snapshot)
+    if (snapshot.length && !valid.length) throw new Error('任务快照格式无效')
     snapshotRevision += 1
-    stale.value = false
-    lastVerifiedAt.value = Date.now()
+    stale.value = valid.length !== snapshot.length
+    error.value = stale.value ? '部分任务记录无法核对，请刷新任务列表' : ''
+    if (!stale.value) lastVerifiedAt.value = Date.now()
     const previous = new Map(tasks.value.map((task) => [task.task_id, task]))
-    tasks.value = snapshot.map((task) => {
+    tasks.value = valid.map((task) => {
       const merged = mergeTaskSnapshot(mergeTaskSnapshot(task, previous.get(task.task_id)), selectedTask.value)
       // A list without a newer revision cannot undo the post-command read.
       if (confirmed && merged.task_id === confirmed.task_id && merged.attempt === confirmed.attempt
@@ -225,11 +257,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         // A slower HTTP response must not erase an already-applied stream update.
         if (requestedRevision === snapshotRevision) {
           replaceTasks(taskResponse.data, confirmed === selectedTask.value ? confirmed : undefined)
-          error.value = ''
         } else {
           // Older stored tasks may lack the identity projection until their next write.
           // Enrich matching runs from the detail response without losing newer tasks.
-          const details = new Map(taskResponse.data.map((task) => [task.task_id, task]))
+          const details = new Map(validSummaries(taskResponse.data).map((task) => [task.task_id, task]))
           tasks.value = tasks.value.map((task) => mergeTaskSnapshot(task, details.get(task.task_id)))
         }
       } catch (reason) {
@@ -276,7 +307,19 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const isCurrent = () =>
       requestedScopeVersion === scopeVersion && requestedTaskId === selectedTaskId.value && requestVersion === detailRequestVersion
     try {
-      const response = await readTaskState('任务详情', signal => agentRunsApi.getTask(requestedTaskId, undefined, signal), controller)
+      const noBaseline = selectedTask.value?.task_id !== requestedTaskId
+        && !tasks.value.some(task => task.task_id === requestedTaskId)
+      const response = await readTaskState('任务详情', async signal => {
+        const first = await agentRunsApi.getTask(requestedTaskId, undefined, signal)
+        if (!noBaseline || signal.aborted || !isCurrent() || !hasRequestedDetail(first, requestedTaskId)) return first
+        // A deep link can start before the first list snapshot. If that snapshot
+        // already shows a newer attempt, re-read once within the original budget.
+        const latest = selectedTask.value
+        if (latest?.task_id !== requestedTaskId || latest.user_id !== first.data.user_id
+          || latest.tenant_id !== first.data.tenant_id || !Number.isSafeInteger(latest.attempt)
+          || latest.attempt <= first.data.attempt) return first
+        return agentRunsApi.getTask(requestedTaskId, undefined, signal)
+      }, controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
@@ -295,6 +338,13 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   function publishDetail(detail: AgentTaskSummary, select = false) {
     const requestedTaskId = detail.task_id
     const summary = tasks.value.find((task) => task.task_id === requestedTaskId)
+    for (const known of [summary, selectedTask.value]) {
+      if (known?.task_id !== requestedTaskId) continue
+      if (known.user_id !== detail.user_id || known.tenant_id !== detail.tenant_id
+        || (known.attempt === detail.attempt && controlRunId(known) && controlRunId(known) !== controlRunId(detail))) {
+        throw new Error('任务归属或当前运行不一致，请重新读取详情')
+      }
+    }
     const latest = mergeTaskSnapshot(mergeTaskSnapshot(detail, summary), selectedTask.value)
     if (latest.active_run_id !== detail.active_run_id || latest.attempt !== detail.attempt) {
       throw new Error('任务的当前运行已变更，请重新读取详情')
@@ -323,7 +373,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   async function openTask(taskId: string): Promise<void> {
-    if (selectedTaskId.value !== taskId) selectionVersion++
+    if (selectedTaskId.value !== taskId) {
+      dismissApproval()
+      selectionVersion++
+    }
     selectedTaskId.value = taskId
     drawerOpen.value = true
     selectedTask.value = tasks.value.find((task) => task.task_id === taskId) || null
@@ -338,7 +391,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       const response = await agentRunsApi.markTaskRead(id, observedVersion)
       if (requestedScopeVersion !== scopeVersion) return
       const updated = response.data
-      if (response.success !== true || updated?.task_id !== id || updated.result_read_version !== observedVersion ||
+      if (response.success !== true || updated?.task_id !== id || !validTaskSnapshot(updated) || updated.result_read_version !== observedVersion ||
           updated.attention_state !== '') return
       const summary = tasks.value.find((task) => task.task_id === id)
       for (const current of [summary, selectedTask.value]) {
@@ -359,10 +412,12 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function closeDrawer(): void {
+    if (!pendingApproval?.owner) dismissApproval()
     drawerOpen.value = false
   }
 
   function showTaskList(): void {
+    dismissApproval()
     selectionVersion++
     detailRequestVersion += 1
     detailController?.abort()
@@ -371,19 +426,30 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     selectedTaskId.value = ''
   }
 
-  async function applyControl(task: AgentTaskSummary, action: TaskControlAction, current: () => boolean): Promise<string | undefined> {
-    if (!current()) throw new Error('任务的当前运行已变更，请重新读取详情')
+  async function applyControl(
+    task: AgentTaskSummary, action: TaskControlAction, current: () => boolean, approval: PendingApproval | null,
+  ): Promise<{ runId: string; alreadyQueued: boolean }> {
+    if (!current()) throw new Error('任务的当前运行或可用操作已变更，请重新读取详情核对')
     const runId = controlRunId(task)
     if (!runId) throw new Error('工作区当前没有可控制的运行')
-    const result =
-      action === 'approve'
-        ? await approveTaskRun(runId, current)
-        : await {
-            pause: agentRunsApi.pauseRun,
-            cancel: agentRunsApi.cancelRun,
-            resume: agentRunsApi.resumeRun,
-            retry: agentRunsApi.retryRun,
-          }[action](runId)
+    let result
+    try {
+      result =
+        action === 'approve'
+          ? await approveTaskRun(runId, current, approval ? {
+              controller: approval.controller,
+              onGrant: () => { approval.submitted = true },
+            } : undefined)
+          : await {
+              pause: agentRunsApi.pauseRun,
+              cancel: agentRunsApi.cancelRun,
+              resume: agentRunsApi.resumeRun,
+              retry: agentRunsApi.retryRun,
+            }[action](runId)
+    } catch (reason) {
+      if (isQueuedControlConflict(reason, action, runId, task.task_id)) return { runId, alreadyQueued: true }
+      throw reason
+    }
     if (result?.success === false) throw new Error(result.message || '任务操作未被服务端接受')
     const receipt = result?.data
     if (result?.success !== true || typeof receipt?.run_id !== 'string' || !receipt.run_id.trim()
@@ -391,12 +457,12 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         || ('task_id' in receipt && receipt.task_id !== task.task_id)) {
       throw new Error('任务操作回执不符，请核对原任务，勿重复提交')
     }
-    return receipt.run_id
+    return { runId: receipt.run_id, alreadyQueued: false }
   }
 
-  async function controlTask(taskId: string, action: TaskControlAction): Promise<void> {
+  async function controlTask(taskId: string, action: TaskControlAction, owner?: AbortSignal): Promise<void> {
     const id = String(taskId || '').trim()
-    if (!id || actionPending.value) return
+    if (!id || actionPending.value || owner?.aborted) return
     const observed = selectedTask.value?.task_id === id ? selectedTask.value : tasks.value.find(task => task.task_id === id)
     const requestedScopeVersion = scopeVersion
     const selected = selectedTaskId.value === id
@@ -405,11 +471,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       (!selected || (selectedTaskId.value === id && selectionVersion === selection))
     actionPending.value = action
     error.value = ''
+    const controller = new AbortController()
+    const approval: PendingApproval | null = action === 'approve' && selected
+      ? { controller, owner, submitted: false, dismissed: false } : null
+    pendingApproval = approval
+    const dismiss = () => { if (pendingApproval === approval) dismissApproval() }
+    owner?.addEventListener('abort', dismiss, { once: true })
     try {
-      const controller = new AbortController()
       controlRead = controller
       const response = await readTaskState('操作前任务详情', signal => agentRunsApi.getTask(id, undefined, signal), controller)
-      if (!currentSelection()) return
+      if (!currentSelection() || approval?.dismissed) return
       if (!hasRequestedDetail(response, id)) throw new Error('工作区任务不存在或状态读取失败')
       if (observed && (controlRunId(observed) !== controlRunId(response.data) || observed.attempt !== response.data.attempt)) {
         throw new Error('任务的当前运行已变更，请重新读取详情')
@@ -422,17 +493,21 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       if (taskHasUncertainReceipt(detail)) throw new Error('当前任务结果待核对，勿重复提交')
       pendingRetries.delete(id)
       const sameTarget = () => {
-        if (!currentSelection()) return false
+        if (!currentSelection() || approval?.dismissed) return false
         const latest = selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
+        if (action === 'approve' && (detail.capabilities?.approve === false || latest?.capabilities?.approve === false
+          || (latest && taskHasUncertainReceipt(latest)))) return false
         return !latest || (latest.task_id === id && controlRunId(latest) === controlRunId(detail)
           && latest.attempt === detail.attempt)
       }
-      const expectedRunId = await applyControl(detail, action, sameTarget)
+      const { runId: expectedRunId, alreadyQueued } = await applyControl(detail, action, sameTarget, approval)
       if (requestedScopeVersion !== scopeVersion) return
       if (action === 'retry' && expectedRunId && expectedRunId !== controlRunId(detail)) {
         pendingRetries.set(id, { runId: expectedRunId, attempt: detail.attempt + 1 })
       }
-      const unconfirmed = '操作已提交，但当前状态无法核实，请刷新核对，勿重复提交'
+      const unconfirmed = alreadyQueued
+        ? '未重复提交，原任务当前状态无法核实，请刷新核对'
+        : '操作已提交，但当前状态无法核实，请刷新核对，勿重复提交'
       if (!currentSelection()) return
       if (selected) {
         // Do not join a detail read started before this command. The canonical
@@ -443,7 +518,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         const version = detailRequestVersion
         const after = await readWithDeadline(
           signal => agentRunsApi.getTask(id, undefined, signal), 12_000,
-          '操作已提交，读取原任务超时，请刷新核对，勿重复提交', controller,
+          alreadyQueued ? unconfirmed : '操作已提交，读取原任务超时，请刷新核对，勿重复提交', controller,
         )
         if (!currentSelection()) return
         if (!hasRequestedDetail(after, id) || controlRunId(after.data) !== expectedRunId
@@ -465,14 +540,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       }
       pendingRetries.delete(id)
     } catch (reason) {
-      if (!currentSelection()) return
+      if (!currentSelection() || (approval?.dismissed && !approval.submitted)) return
       if (selected && selectedDetailRead.value.status === 'refreshing') {
         detailRead.value = { taskId: id, status: 'failed', message: errorMessage(reason) }
       }
       error.value = errorMessage(reason)
       stale.value = true
     } finally {
+      owner?.removeEventListener('abort', dismiss)
       if (requestedScopeVersion === scopeVersion) {
+        pendingApproval = null
         controlRead = null
         actionPending.value = ''
       }
@@ -517,7 +594,6 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         replaceTasks(JSON.parse((event as MessageEvent).data) as AgentTaskSummary[])
         reconnectFailures = 0
         connected.value = true
-        error.value = ''
         if (drawerOpen.value && selectedTaskId.value) void refreshDetail()
       } catch {
         error.value = '任务快照格式无效'
@@ -547,7 +623,9 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function resetScopedReads(): void {
+    pendingApproval = null
     pendingRetries.clear()
+    pendingEmployeeSubmission.value = null
     controlRead?.abort()
     controlRead = null
     runtimeController?.abort()
@@ -689,6 +767,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     markTaskRead,
     openTask,
     recoverSubmittedTask,
+    pendingEmployeeSubmission,
     refresh,
     refreshDetail,
     restartForScope,

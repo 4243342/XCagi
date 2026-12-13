@@ -202,6 +202,27 @@ def public_session_metadata(db, session: AIConversationSession, *, has_private: 
     return title, summary, count, updated
 
 
+def read_chat_metadata(raw: str | None) -> dict | None:
+    """Skip damaged projections without changing the stored message or its identity."""
+    try:
+        metadata = json.loads(raw or "{}")
+        if not isinstance(metadata, dict):
+            return None
+        summary = metadata.get("summary")
+        if (
+            isinstance(summary, dict)
+            and "status" in summary
+            and not isinstance(summary["status"], str)
+        ):
+            return None
+        # Escaped lone surrogates survive json.loads but break SQL, digests and UI responses.
+        if raw and "\\u" in raw:
+            json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+        return metadata
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def queued_chat_binding(
     metadata: dict, *, include_legacy: bool = False
 ) -> tuple[str, str, str] | None:
@@ -463,11 +484,8 @@ class ConversationService(NeuroEventPublisherMixin):
                     AIConversation.role == "assistant",
                     AIConversation.conversation_metadata.contains(marker, autoescape=True),
                 ):
-                    try:
-                        prior = json.loads(row.conversation_metadata or "{}")
-                    except (TypeError, ValueError):
-                        continue
-                    if not isinstance(prior, dict) or queued_chat_binding(prior) != binding:
+                    prior = read_chat_metadata(row.conversation_metadata)
+                    if prior is None or queued_chat_binding(prior) != binding:
                         continue
                     prior_status = prior["summary"].get("status")
                     if prior_status == "queued" or (
@@ -486,7 +504,10 @@ class ConversationService(NeuroEventPublisherMixin):
                         )
                         and replacement["summary"].get("status") == "completed"
                     ):
-                        replacement["idempotency_key"] = prior["idempotency_key"]
+                        key = prior.get("idempotency_key")
+                        if not isinstance(key, str) or not key.strip():
+                            continue
+                        replacement["idempotency_key"] = key
                         replacement["queued_ack_intent"] = row.intent or ""
                         row.content = assistant["content"]
                         row.intent = assistant["intent"]
