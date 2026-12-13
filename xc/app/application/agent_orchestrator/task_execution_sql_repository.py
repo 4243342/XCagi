@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING, Any, cast
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
+from app.application.agent_orchestrator.queue_claim_filters import (
+    claimable_fields,
+    intact_approval,
+    unleased_queue_row,
+)
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_models import (
@@ -152,7 +157,7 @@ def _elapsed_approval_rows(
                 Lifecycle.task_id == Queue.run_id,
             ),
         )
-        .filter(Queue.state.in_(tuple(APPROVAL_STATES)))
+        .filter(intact_approval(db))
     )
     due_ids = []
     for run_id, updated_at, payload in waiting.yield_per(256):
@@ -173,7 +178,7 @@ def _elapsed_approval_rows(
             db.query(Queue)
             .filter(
                 Queue.run_id.in_(due_ids[start : start + 256]),
-                Queue.state.in_(tuple(APPROVAL_STATES)),
+                intact_approval(db),
             )
             .all()
         )
@@ -215,6 +220,19 @@ def _try_lock_expiry_rows(
     return True, saved
 
 
+def _readable_approval_run(parent: AgentRun | None, record: AgentTaskExecutionRecord) -> bool:
+    if parent is None or not same_execution_run(parent, record):
+        return False
+    for key in ("task_context", "runtime_context"):
+        context = parent.metadata.get(key)
+        if context is not None and not isinstance(context, dict):
+            return False
+    decision = parent.metadata.get("approval_decision")
+    return decision is None or (
+        isinstance(decision, dict) and isinstance(decision.get("decision"), str)
+    )
+
+
 def expire_sql_approvals(
     db: Session,
     book: Any,
@@ -239,6 +257,12 @@ def expire_sql_approvals(
         if not rows:
             return False
     else:
+        if not (
+            db.query(AgentTaskExecutionRecord.run_id)
+            .filter(AgentTaskExecutionRecord.run_id == candidate.run_id, intact_approval(db))
+            .first()
+        ):
+            raise TaskLifecycleError("审批队列记录异常，请核对原任务后再审批")
         rows = [candidate]
     if candidate is None:
         _begin_poll_write(db)
@@ -261,11 +285,11 @@ def expire_sql_approvals(
                 raise
             continue
         started = approval_request_time(body, record.updated_at)
-        if not approval_deadline_elapsed(
+        due = approval_deadline_elapsed(
             started, current, timeout_seconds, expiry_scan=candidate is None
-        ):
+        )
+        if not due and candidate is None:
             continue
-        elapsed = True
         # Xiaox parents park on delegated receipts, clarification or a
         # paused turn. Their child approval owns the human deadline. Read
         # the original run so rows persisted before this fix are safe too.
@@ -276,12 +300,17 @@ def expire_sql_approvals(
                 .with_for_update()
                 .one_or_none()
             )
-        parent = _record_to_run(saved) if saved is not None else None
-        if (
-            same_execution_run(parent, record)
-            and parent is not None
-            and parent.metadata.get("runtime_type") == "xiaox"
-        ):
+        # Standalone queues can lack run storage. A damaged existing record
+        # cannot establish who owns this deadline or whether a child owns it.
+        parent = _record_to_run(saved, require_object_metadata=True) if saved is not None else None
+        if saved is not None and not _readable_approval_run(parent, record):
+            if candidate is not None:
+                raise TaskLifecycleError("审批关联的原任务无法核实，请核对原件")
+            continue
+        if not due:
+            continue
+        elapsed = True
+        if parent is not None and parent.metadata.get("runtime_type") == "xiaox":
             continue
         updated = _approval_timeout_run(parent, record, current=current, requested_at=started)
         previous = str(record.state)
@@ -296,6 +325,7 @@ def expire_sql_approvals(
                     AgentTaskExecutionRecord.user_id == record.user_id,
                     AgentTaskExecutionRecord.tenant_id == record.tenant_id,
                     AgentTaskExecutionRecord.state == previous,
+                    intact_approval(db),
                     AgentTaskExecutionRecord.execution_count == record.execution_count,
                     AgentTaskExecutionRecord.updated_at == record.updated_at,
                     AgentTaskExecutionRecord.lease_owner == record.lease_owner,
@@ -639,12 +669,15 @@ class SQLAlchemyTaskExecutionRepository:
 
             has_runs = inspect(db.connection()).has_table(AgentRunRecord.__tablename__)
 
-            eligible = or_(
-                AgentTaskExecutionRecord.state == "queued",
-                and_(
-                    AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
-                    AgentTaskExecutionRecord.lease_expires_at.is_not(None),
-                    AgentTaskExecutionRecord.lease_expires_at <= current,
+            eligible = and_(
+                claimable_fields(db),
+                or_(
+                    unleased_queue_row(),
+                    and_(
+                        AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
+                        AgentTaskExecutionRecord.lease_expires_at.is_not(None),
+                        AgentTaskExecutionRecord.lease_expires_at <= current,
+                    ),
                 ),
             )
             candidate_filter = [AgentTaskExecutionRecord.available_at <= current, eligible]
@@ -693,14 +726,7 @@ class SQLAlchemyTaskExecutionRepository:
                 # possible side effect. Re-read the authoritative receipt after
                 # fencing, as before. This snapshot only disqualifies candidates.
                 try:
-                    receipt = SessionBook.decode_body(payload, strict=True)
-                    # Recovery compares effect IDs as strings. Never coerce or
-                    # discard an unreadable entry to make a write replayable.
-                    pending = receipt.get("effects", [])
-                    if not isinstance(pending, list) or any(
-                        not isinstance(effect, str) or not effect.strip() for effect in pending
-                    ):
-                        raise TaskLifecycleError("原执行回执格式异常")
+                    SessionBook.decode_body(payload, strict=True)
                 except TaskLifecycleError:
                     defer_queue_candidate(
                         db, candidate, current=str(now or utc_now_iso()), reason="invalid_receipt"
@@ -909,18 +935,13 @@ class SQLAlchemyTaskExecutionRepository:
 
             # Connection checkout and writer contention count against the lease.
             current = str(now or utc_now_iso())
-            updated = (
-                owned.filter(AgentTaskExecutionRecord.lease_expires_at > current)
-                .update(
-                    {
-                        AgentTaskExecutionRecord.heartbeat_at: current,
-                        AgentTaskExecutionRecord.lease_expires_at: _deadline(
-                            current, lease_seconds
-                        ),
-                        AgentTaskExecutionRecord.updated_at: current,
-                    },
-                    synchronize_session=False,
-                )
+            updated = owned.filter(AgentTaskExecutionRecord.lease_expires_at > current).update(
+                {
+                    AgentTaskExecutionRecord.heartbeat_at: current,
+                    AgentTaskExecutionRecord.lease_expires_at: _deadline(current, lease_seconds),
+                    AgentTaskExecutionRecord.updated_at: current,
+                },
+                synchronize_session=False,
             )
             return updated == 1
 
@@ -1125,6 +1146,8 @@ class SQLAlchemyTaskExecutionRepository:
                 AgentTaskExecutionRecord.execution_count == existing.execution_count,
                 AgentTaskExecutionRecord.updated_at == existing.updated_at,
             )
+            if approval_actor is not None:
+                query = query.filter(intact_approval(db))
             if require_claim:
                 query = query.filter(
                     AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),

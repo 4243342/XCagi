@@ -431,6 +431,7 @@ def test_quota_exhaustion_without_an_authorized_backup_never_spends_retry_calls(
         {"bad-key": []},
         {"bad-key": {"state": []}},
         {"old-key1": {"state": "unknown", "reconciliation_after": "bad"}},
+        {"old-key1": {"state": "unknown", "reconciliation_after": 10**400}},
         {"old-key1": {"state": "unknown", "reconciliation_after": float("nan")}},
     ],
 )

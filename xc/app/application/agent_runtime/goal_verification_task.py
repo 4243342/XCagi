@@ -21,6 +21,12 @@ from app.application.agent_runtime.verification_budget import (
     VERIFIER_VERSION,
     verification_reserve,
 )
+from app.application.agent_runtime.verification_schedule import (
+    due_checkpoint,
+    readable_review_receipts,
+    readable_review_source,
+    valid_schedule,
+)
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
@@ -422,7 +428,9 @@ def resumable_verification(
     metadata = run.metadata.get("xiaox_runtime") or {}
     current_time = time.time() if now is None else now
     if (
-        job.get("state") not in {"pending", "running"}
+        not valid_schedule(job)
+        or not readable_review_receipts(metadata)
+        or job.get("state") not in {"pending", "running"}
         or job.get("version") != VERIFIER_VERSION
         or int(job.get("attempts") or 0) >= 3
         or (
@@ -450,7 +458,9 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
     metadata = run.metadata.get("xiaox_runtime") or {}
     report = run.metadata.get("runtime_goal_verification") or {}
     if (
-        job.get("state") != "needs_work"
+        not valid_schedule(job)
+        or not readable_review_receipts(metadata)
+        or job.get("state") != "needs_work"
         or job.get("version") != VERIFIER_VERSION
         or report.get("verifier_version") != VERIFIER_VERSION
         or report.get("status") != "needs_work"
@@ -772,8 +782,7 @@ def enqueue_pending_goal_verifications(
     cursor: dict[str, str] | None = None,
 ) -> int:
     """Use the existing durable queue; this scan never calls a model or tool."""
-    from sqlalchemy import JSON, and_, case, cast, func, or_
-    from sqlalchemy.sql.elements import ColumnElement
+    from sqlalchemy import and_, or_
 
     from app.application.agent_orchestrator.run_models import utc_now_iso
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -787,36 +796,10 @@ def enqueue_pending_goal_verifications(
         return 0
     now = time.time()
     with repository.transaction(read_only=True) as db:
-        column = AgentRunRecord.payload_json
-        payload: ColumnElement[Any]
-        due: ColumnElement[Any]
-        if db.get_bind().dialect.name == "sqlite":
-            payload = case((func.json_valid(column) == 1, column), else_="{}")
-            state = func.json_extract(payload, f"$.metadata.{JOB_KEY}.state")
-            due = func.json_extract(payload, f"$.metadata.{JOB_KEY}.next_attempt_at")
-            inventory_state = func.json_extract(payload, f"$.metadata.{INVENTORY_KEY}.state")
-        elif db.get_bind().dialect.name == "postgresql":
-            payload = cast(
-                case((func.pg_input_is_valid(column, "jsonb"), column), else_="{}"), JSON
-            )
-            state = func.json_extract_path_text(payload, "metadata", JOB_KEY, "state")
-            inventory_state = func.json_extract_path_text(
-                payload, "metadata", INVENTORY_KEY, "state"
-            )
-            from sqlalchemy import Float
-
-            due = cast(
-                func.json_extract_path_text(payload, "metadata", JOB_KEY, "next_attempt_at"), Float
-            )
-        else:
-            return 0
         query = db.query(AgentRunRecord).filter(
             AgentRunRecord.intent == "xiaox.runtime",
             AgentRunRecord.status == "blocked",
-            or_(
-                and_(state.in_(("pending", "running", "needs_work")), func.coalesce(due, 0) <= now),
-                inventory_state.in_(("running", "frozen")),
-            ),
+            due_checkpoint(AgentRunRecord.payload_json, db.get_bind().dialect.name, now),
         )
         if cursor:
             query = query.filter(
@@ -846,13 +829,18 @@ def enqueue_pending_goal_verifications(
             break
         if cursor is not None:
             cursor.update(updated_at=updated_at, run_id=candidate_id)
-        if candidate is None:
+        if candidate is None or not readable_review_source(candidate):
             continue
         try:
             rows = store.receipt_snapshot(candidate.run_id)
             binding = store.get(candidate.run_id)
+            if not readable_review_source(binding.run):
+                continue
             inventory = inventory_recovery_ready(binding.run)
-            compensating = (binding.run.metadata.get(JOB_KEY) or {}).get("state") == "needs_work"
+            review = binding.run.metadata.get(JOB_KEY)
+            if not inventory and not valid_schedule(review):
+                continue
+            compensating = not inventory and review.get("state") == "needs_work"
             eligible = (
                 (lambda run, _rows: inventory_recovery_ready(run))
                 if inventory

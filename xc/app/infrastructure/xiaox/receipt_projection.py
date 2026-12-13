@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import math
 import re
 import time
 from collections.abc import Callable
@@ -23,6 +22,10 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
 from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+from app.application.agent_runtime.verification_schedule import (
+    readable_review_source,
+    valid_recovery_time,
+)
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import (
@@ -98,7 +101,7 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         if not isinstance(observed, dict) or not isinstance(key, str):
             continue
         lease = observed.get("reconciliation_after", 0)
-        if type(lease) not in (int, float) or not math.isfinite(lease):
+        if not valid_recovery_time(lease):
             continue
         repair_inventory = missing_reconciled_inventory_response(observed)
         if (
@@ -271,6 +274,7 @@ def projection_allowed(run: AgentRun) -> bool:
         run.metadata.get("runtime_type") == "xiaox"
         and run.status in {"waiting_user", "running", "blocked", "unknown"}
         and run.metadata.get("runtime_goal_contract")
+        and readable_review_source(run)
         and metadata.get("calls")
         and not metadata.get("coordinator_active")
         and metadata.get("revoked") is True
@@ -800,17 +804,13 @@ def _synchronous_continuation_calls(run: AgentRun) -> dict[str, Any]:
     config = metadata.get("runtime_config") or {}
     spent = metadata.get("active_seconds", 0)
     reserved = metadata.get("active_reserved_seconds", 0)
-    if type(reserved) not in (int, float) or not math.isfinite(reserved) or reserved < 0:
+    if not valid_recovery_time(reserved):
         raise XiaoxBindingError("runtime_budget_exhausted", "原任务未知活动占额无效")
     limit = config.get("max_active_seconds") if isinstance(config, dict) else None
     maximum_calls = config.get("max_model_calls") if isinstance(config, dict) else None
     if (
-        type(spent) not in {int, float}
-        or not math.isfinite(spent)
-        or spent < 0
-        or not isinstance(limit, (int, float))
-        or isinstance(limit, bool)
-        or not math.isfinite(limit)
+        not valid_recovery_time(spent)
+        or not valid_recovery_time(limit)
         or not 0 < limit <= 3570
         or spent + reserved >= limit
         or type(maximum_calls) is not int
