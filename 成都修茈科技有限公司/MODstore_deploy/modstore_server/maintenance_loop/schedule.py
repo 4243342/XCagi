@@ -297,14 +297,9 @@ def raise_if_self_maintenance_scheduler_failed(result: Dict[str, Any]) -> Dict[s
     status = str((result or {}).get("status") or "").strip()
     if status.startswith(_DAILY_SUCCESS_STATUS_PREFIXES):
         return result
-    from modstore_server.scheduler_runtime import public_error_code
+    from modstore_server.scheduler_runtime import self_maintenance_failure_code
 
-    code = (
-        public_error_code("self_maintenance_loop_daily", (result or {}).get("error"))
-        or "unclassified"
-    )
-    token = status if status.isidentifier() and status.islower() else "invalid_status"
-    raise RuntimeError(f"self_maintenance_loop_daily_failed:{token}:{code}")
+    raise RuntimeError(self_maintenance_failure_code(status, (result or {}).get("error")))
 
 
 def should_run_self_maintenance_loop(

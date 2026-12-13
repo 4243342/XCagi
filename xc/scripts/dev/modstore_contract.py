@@ -45,7 +45,8 @@ PINNED_STORE_TREES = {
     # Desktop duty report analysis uses the existing Butler without tools (#1661).
     # #1662: accept only object payloads reproducible on inbox readback.
     # #1662: validate original pull pages with the replay decoder.
-    "modstore_server": "ee8fd6271b5451b79b78b263ecebc8810626d069",
+    # #1663 / #2848: preserve bounded daily maintenance failures through ledger rebuilds.
+    "modstore_server": "41eed405760db636a608cefb0736ccc7a0bd6b73",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
