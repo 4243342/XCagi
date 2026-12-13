@@ -20,6 +20,8 @@ BAD_RESULTS = {
     "execution_state": ["completed"],
     "output": {"text": "unverified"},
     "mismatch": "另一个版本的回报",
+    "invalid_text": "\ud800",
+    "invalid_number": float("inf"),
 }
 DAMAGE_CASES = [
     "runtime_context",
@@ -36,13 +38,20 @@ def damage_result(payload, damage):
     result = metadata["runtime_requests"][key]["result"]
     final = payload["final_output"]["xiaox_result"]
     result["run_id"] = final["run_id"] = payload["run_id"]
-    if damage == "mismatch":
+    if damage == "invalid_text":
+        result["output"] = final["output"] = BAD_RESULTS[damage]
+    elif damage == "invalid_number":
+        result["active_seconds"] = final["active_seconds"] = BAD_RESULTS[damage]
+    elif damage == "mismatch":
         result["output"] = BAD_RESULTS[damage]
     else:
         result[damage] = final[damage] = BAD_RESULTS[damage]
 
 
-@pytest.mark.parametrize("damage", DAMAGE_CASES)
+@pytest.mark.parametrize(
+    "damage",
+    [*DAMAGE_CASES, "turn_encoding", "owner_digits", "tenant_digits", "approval_decision"],
+)
 def test_recent_damaged_turn_does_not_block_original_reply(runtime_entry, monkeypatch, damage):
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
@@ -62,6 +71,16 @@ def test_recent_damaged_turn_does_not_block_original_reply(runtime_entry, monkey
         metadata = payload["metadata"]
         if damage in BAD_RESULTS:
             damage_result(payload, damage)
+        elif damage == "turn_encoding":
+            metadata["runtime_requests"] = {
+                "original": {"turn_id": "\ud800", "state": "returned", "result": {}}
+            }
+        elif damage == "owner_digits":
+            metadata["runtime_context"]["local_user_id"] = "²"
+        elif damage == "tenant_digits":
+            metadata["runtime_context"]["tenant_id"] = "9" * 5000
+        elif damage == "approval_decision":
+            metadata["approval_decision"] = {"decision": []}
         elif damage == "receipt":
             metadata["runtime_requests"] = {"broken": ["bad"]}
         else:
@@ -311,4 +330,42 @@ def test_damaged_evidence_after_delivery_preserves_original_chat(
         assert page["messages"][1]["content"] == run.final_output["xiaox_result"]["output"]
     with state.actor.factory() as db:
         assert db.get(AgentRunRecord, run.run_id).payload_json == damaged
+    assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1
+
+
+def test_bad_earlier_result_does_not_hide_current_turn_on_same_run(runtime_entry, monkeypatch):
+    from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
+    from app.db.models import AIConversation
+    from app.db.models.agent import AgentRunRecord
+    from app.domain.shared_services.conversation_service import ConversationService
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    state = runtime_entry
+    context, queued, ack = queue_chat(state, monkeypatch)
+    with monkeypatch.context() as offline:
+        offline.setattr(ConversationService, "settle_queued_reply", delivery_offline)
+        run = state.drain(queued["run_id"])
+    turn = "earlier"
+    key = canonical_digest({"turn_id": turn, "owner": run.user_id})
+    earlier = {
+        "turn_id": turn,
+        "state": "returned",
+        "result": {"run_id": run.run_id, "ok": True, "execution_state": "completed", "output": []},
+    }
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, run.run_id)
+        payload = json.loads(row.payload_json)
+        metadata = payload["metadata"]
+        metadata["runtime_requests"] = {key: earlier, **metadata["runtime_requests"]}
+        row.payload_json = json.dumps(payload)
+    assert reconcile_pending_chat_replies(repository=state.repository) == 1
+    assert reconcile_pending_chat_replies(repository=state.repository) == 0
+    current = state.repository.get(run.run_id)
+    assert current.metadata["runtime_requests"][key] == earlier
+    assert key not in current.metadata["delivery_receipts"]
+    assert delivery_receipt(current, context["turn_id"])["state"] == "delivered"
+    with state.actor.factory() as db:
+        rows = db.query(AIConversation).order_by(AIConversation.id).all()
+        assert [row.id for row in rows] == ack["message_ids"]
+        assert rows[1].content == run.final_output["xiaox_result"]["output"]
     assert state.queue.get(run.run_id).execution_count == len(state.calls) == 1

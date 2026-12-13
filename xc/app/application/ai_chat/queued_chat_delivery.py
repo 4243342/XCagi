@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from app.application.ai_chat.chat_delivery_validation import valid_chat_queue_metadata
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -381,14 +382,6 @@ def _current_delivery_request_key(run: AgentRun) -> str:
     return key if _delivery_outcome_matches(run, result) else ""
 
 
-def valid_chat_queue_metadata(run: AgentRun) -> bool:
-    """Absent legacy fields are allowed. Never infer worker identity from damaged data."""
-    return all(
-        run.metadata.get(field) is None or isinstance(run.metadata[field], dict)
-        for field in ("runtime_context", "runtime_requests", "_xiaox_queued_request")
-    )
-
-
 def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] | None, bool]:
     """Read the original returned result or its proven same-input repair."""
 
@@ -477,6 +470,8 @@ def queued_delivery_status(run: AgentRun) -> str | None:
         return None
     context = _mapping(run.metadata.get("runtime_context"))
     turn = str(context.get("turn_id") or "")
+    if not valid_chat_queue_metadata(run):
+        return None
     original_result, repaired = queued_delivery_result(run, turn)
     current_key = _current_delivery_request_key(run)
     current = _mapping(_mapping(run.metadata.get("runtime_requests")).get(current_key))
@@ -488,7 +483,10 @@ def queued_delivery_status(run: AgentRun) -> str | None:
         return None
     if not _delivery_outcome_matches(run, result):
         return "pending"
-    digest = canonical_digest(result)
+    try:
+        digest = canonical_digest(result)
+    except (ValueError, RecursionError):
+        return None
     receipts = _mapping(run.metadata.get("delivery_receipts"))
     states = []
     for candidate, candidate_result in ((turn, original_result), (current_turn, result)):
@@ -739,14 +737,13 @@ def reconcile_queued_chat_reply(
             return False
         observed = run
         run = repository.get(run_id)
-        if observed is not None and (run is None or run.to_dict() != observed.to_dict()):
-            return False
         if (
             run is None
             or run.run_id != run_id
             or run.user_id != str(owner)
             or not valid_chat_queue_metadata(run)
             or run.metadata.get("runtime_type") != "xiaox"
+            or (observed is not None and run.to_dict() != observed.to_dict())
         ):
             return False
         saved_tenant = (run.metadata.get("runtime_context") or {}).get("tenant_id")

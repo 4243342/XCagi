@@ -30,10 +30,10 @@ from app.domain.shared_services.conversation_service import (
 
 def durable_user_id(value: Any) -> int | None:
     text = str(value or "").strip()
-    if not text.isdigit():
+    if not text.isdecimal() or len(text) > 19:
         return None
     parsed = int(text)
-    return parsed if parsed > 0 else None
+    return parsed if 0 < parsed <= 2**63 - 1 else None
 
 
 class _PlainTextParser(HTMLParser):

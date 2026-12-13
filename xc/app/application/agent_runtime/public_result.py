@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from app.application.agent_orchestrator.tool_permission import redact
@@ -12,6 +13,10 @@ from app.domain.task_lifecycle.agent_runtime_results import base_runtime_result
 
 def valid_chat_result(result: dict[str, Any]) -> bool:
     """Reject malformed stored results before converting them into user-facing replies."""
+    try:
+        json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError):
+        return False
     return (
         type(result.get("ok")) is bool
         and isinstance(result.get("execution_state"), str)
