@@ -21,6 +21,16 @@ describe('resolveAiGroupMessageUi', () => {
     expect(resolveAiGroupMessageUi('relay_work_report').badge).toBe('汇报')
   })
 
+  it.each([
+    ['waiting_auth', '等待授权'], ['waiting_input', '等待补充信息'], ['waiting_approval', '等待审批'],
+    ['paused', '已暂停'], ['cancelled', '已取消'], ['failed', '失败'], ['blocked', '受阻'],
+    ['unknown', '待核对'], ['needs_review', '待复核'], ['running', '执行中'],
+  ])('distinguishes group progress %s', (status, label) => {
+    for (const kind of ['work_report', 'relay_work_report', 'work_progress', 'work_progress_summary']) {
+      expect(resolveAiGroupMessageUi(kind, status).badge).toBe(label)
+    }
+  })
+
   it('flags false acceptance as needs review', () => {
     const byStatus = resolveAiGroupMessageUi('work_acceptance', 'needs_review')
     expect(byStatus.badge).toBe('待复核')

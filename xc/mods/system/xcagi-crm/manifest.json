@@ -1,7 +1,7 @@
 {
   "id": "xcagi-crm",
   "name": "CRM 客户工作台",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "跨行业客户管理系统。管理线索、客户、联系人、商机和跟进，按商机创建 ERP 报价。",
   "scope": "global",

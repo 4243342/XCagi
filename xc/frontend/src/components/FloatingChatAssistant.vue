@@ -227,6 +227,7 @@
       <div v-if="!callOpen && activeIsRecalling" role="status">正在撤回消息，完成后可发送草稿。</div>
       <form v-if="!callOpen" class="floating-chat-input-row" @submit.prevent="submitMessage">
         <textarea
+          :key="composerRevision"
           v-model="draft"
           class="floating-chat-input"
           rows="2"
@@ -260,7 +261,9 @@ import { executionActivityLabel, executionProgressDisplayText, isToolActivityLab
 import EnterpriseSolutionHandoff from '@/components/EnterpriseSolutionHandoff.vue'
 import ToolStatusIcon from '@/components/chat/ToolStatusIcon.vue'
 import MessageBody from '@/components/chat/MessageBody.vue'
-import { readAiSessionIdFromStorage, writeAiSessionIdToStorage } from '@/utils/chatStorageKeys'
+import { getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
+import { readActiveModIdFromStorage, readAiSessionIdFromStorage, writeAiSessionIdToStorage } from '@/utils/chatStorageKeys'
 
 const props = defineProps({
   desktopWindow: Boolean,
@@ -303,7 +306,9 @@ const desktop = props.desktopWindow ? window.xcagiDesktopAssistant : undefined
 const isOpen = ref(false)
 const externallyHidden = ref(false)
 const draft = ref('')
-const composerIme = createChatComposerImeGuard()
+let composerIme = createChatComposerImeGuard()
+const composerRevision = ref(0)
+const drafts = new Map<string, string>()
 const messageListRef = ref<HTMLElement | null>(null)
 const followingLatest = ref(true)
 const rootRef = ref<HTMLElement | null>(null)
@@ -374,6 +379,21 @@ const {
   messages: activeMessages,
   title: assistantName,
 })
+
+// Keep unsent text in this panel only. A linked ChatView can change sessions
+// without replacing its send function or its messages ref.
+const conversationKey = computed(() => voiceChatBridge.value?.conversationKey?.value
+  ?? JSON.stringify([currentSessionId.value, readActiveModIdFromStorage(), productReadAccountEpoch.value]))
+watch([conversationKey, getAuthSessionEpoch, productReadAccountEpoch], ([key, login, owner], [previous, oldLogin, oldOwner]) => {
+  if (login !== oldLogin || owner !== oldOwner) drafts.clear()
+  else if (draft.value) drafts.set(previous, draft.value)
+  else drafts.delete(previous)
+  draft.value = drafts.get(key) ?? ''
+  drafts.delete(key)
+  composerIme = createChatComposerImeGuard()
+  composerRevision.value++
+  if (callOpen.value) hangUpVoiceCall()
+}, { flush: 'sync' })
 
 function toolBadge(state: ToolStatus, toolId: string, action: string, title: string) {
   const tool = [toolId, action].find(isToolActivityLabel)
@@ -675,7 +695,6 @@ const syncDesktopSession = () => {
   desktopSessionSyncPending.value = false
   const nextSessionId = readAiSessionIdFromStorage()
   if (nextSessionId && nextSessionId !== currentSessionId.value) {
-    draft.value = ''
     currentSessionId.value = nextSessionId
     if (isOpen.value) void localChat.syncSessionMessages().catch(() => undefined)
   }

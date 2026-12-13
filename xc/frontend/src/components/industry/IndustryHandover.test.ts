@@ -193,3 +193,74 @@ it('releases the busy state on module change and ignores the previous list', asy
     expect(w.get('button').attributes('disabled')).toBeUndefined()
   } finally { w.unmount(); fetch.mockReset() }
 })
+
+it.each([
+  [packaging, '件'], [packaging, '箱'], ['coating-industry', '桶'],
+])('identifies each fractional receipt even when the total is whole for %s %s', async (modId, unit) => {
+  const row = {code: 'P1', unit, expected: '4', accepted: '1', rejected: '1', outstanding: '2',
+    status: 'partial', revision: 3}
+  const receipts = ['R1', 'R2'].map(code => ({code, evidence: '凭证' + code, accepted: '0.5',
+    rejected: '0.5', reason: '原单差异', recorded_at: '2026-01-02', resolution: null}))
+  const other = {...row, code: 'P2', expected: '4.000'}
+  const fetch = vi.mocked(apiFetch).mockReset()
+    .mockResolvedValueOnce(Response.json({...packPage, records: [row, other]}))
+    .mockResolvedValueOnce(Response.json({...row, receipts}))
+    .mockResolvedValueOnce(Response.json({...other, receipts: [{...receipts[0], accepted: '1.000', rejected: '1'}]}))
+  const w = mount(IndustryHandover, {props: {modId}})
+  try {
+    await flushPromises()
+    await w.get('li button').trigger('click')
+    await flushPromises()
+    const article = w.get('article')
+    expect(article.get('[role=alert]').text()).toContain('2 笔')
+    expect(article.text()).not.toContain('确认回执')
+    for (const [i, entry] of article.findAll('li').entries()) {
+      expect(entry.text()).toContain(receipts[i].evidence)
+      expect(entry.text()).toContain('验收 0.5，差异 0.5')
+      expect(entry.text()).toContain('数量待核对')
+      expect(entry.get('button').text()).toBe('登记差异处置')
+    }
+    await w.findAll('section > ul > li button')[1].trigger('click')
+    await flushPromises()
+    expect(w.get('article').text()).toContain('确认回执')
+    expect(w.get('article').text()).not.toContain('数量待核对')
+    expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true)
+  } finally { w.unmount() }
+})
+
+it.each(['件', '箱'])('flags a historical fractional dispatch without receipts for %s', async unit => {
+  const row = {code: 'P3', unit, expected: '1.5', outstanding: '1.5', status: 'open', revision: 1}
+  vi.mocked(apiFetch).mockReset()
+    .mockResolvedValueOnce(Response.json({...packPage, records: [row]}))
+    .mockResolvedValueOnce(Response.json({...row, receipts: []}))
+  const w = mount(IndustryHandover, {props: {modId: packaging}})
+  try {
+    await flushPromises()
+    await w.get('li button').trigger('click')
+    await flushPromises()
+    expect(w.get('article [role=alert]').text()).toContain('应交量')
+    expect(w.get('article').text()).toContain('应交 1.5')
+    expect(w.find('article form').exists()).toBe(false)
+  } finally { w.unmount() }
+})
+
+it.each([
+  [packaging, '箱', '0.5', '0', true],
+  [packaging, '件', '0', '0.5', true],
+  ['coating-industry', '千克', '0.125', '0.5', false],
+  ['wholesale-distribution-industry', '件', '0.5', '0', false],
+] as const)('checks individual quantities only for counted packaging in %s %s', async (modId, unit, accepted, rejected, review) => {
+  const row = {code: 'P4', unit, expected: '4', outstanding: String(4 - Number(accepted) - Number(rejected)),
+    accepted, rejected, status: 'partial', revision: 2}
+  vi.mocked(apiFetch).mockReset()
+    .mockResolvedValueOnce(Response.json({workflow: {title: '数量交接', units: [unit]}, records: [row]}))
+    .mockResolvedValueOnce(Response.json({...row, receipts: [{code: 'R4', accepted, rejected}]}))
+  const w = mount(IndustryHandover, {props: {modId}})
+  try {
+    await flushPromises()
+    await w.get('li button').trigger('click')
+    await flushPromises()
+    expect(w.find('article [role=alert]').exists()).toBe(review)
+    expect(w.get('article').text().includes('确认回执')).toBe(!review)
+  } finally { w.unmount() }
+})

@@ -209,6 +209,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   let analyser: AnalyserNode | null = null
   let audioGeneration = 0
   let monitorTimer: number | undefined
+  let captureTimer: number | undefined
   let tickTimer: number | undefined
   let chunks: Blob[] = []
   const recognition = createVoiceRecognition(blobToWav16k)
@@ -422,6 +423,9 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   async function ensureBargeDetector(): Promise<BargeInVad | null> {
     if (bargeVad) return bargeVad
     if (!bargeLoading) {
+      const generation = audioGeneration
+      const current = () => generation === audioGeneration && open.value && !muted.value && stage.value !== 'ended'
+      const onSpeechStart = () => { if (current()) triggerBargeIn() }
       bargeDebug.state = 'loading'
       publishBargeDebug()
       bargeLoading = (async () => {
@@ -436,33 +440,40 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
             onnxWASMBasePath: `${base}ort/`,
             model: 'v5',
             startOnLoad: false,
-            getStream: () => ensureMicrophone(),
+            getStream: () => current() ? ensureMicrophone() : Promise.reject(new Error('通话已结束')),
             pauseStream: async () => {},
             resumeStream: async (media: MediaStream) => media,
             // 用 speechStart 更快响应；250ms 起播保护避免把扬声器起播当成插话。
-            onSpeechStart: () => triggerBargeIn(),
-            onSpeechRealStart: () => triggerBargeIn(),
+            onSpeechStart,
+            onSpeechRealStart: onSpeechStart,
             onSpeechEnd: (audio: Float32Array) => {
-              if (bargeUtteranceActive) void handleBargeUtterance(audio)
+              if (current() && bargeUtteranceActive) void handleBargeUtterance(audio)
             },
             onVADMisfire: () => {},
             onFrameProcessed: (probabilities: { isSpeech?: number }) => {
+              if (!current()) return
               bargeDebug.frames += 1
               if (bargeDebug.frames % 25 === 0) publishBargeDebug()
               void probabilities
             },
           }) as BargeInVad
+          if (!current()) {
+            void vad.destroy().catch(() => {})
+            return null
+          }
+          bargeVad = vad
           bargeDebug.state = 'ready'
           publishBargeDebug()
           return vad
         } catch (error) {
+          if (!current()) return null
           bargeDebug.state = 'error'
           bargeDebug.error = error instanceof Error ? error.message : String(error)
           publishBargeDebug()
           // 打断能力不可用时退化为原有半双工通话
           return null
         } finally {
-          bargeLoading = null
+          if (generation === audioGeneration) bargeLoading = null
         }
       })()
     }
@@ -472,10 +483,11 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   /** 通话开始即预热 VAD，避免首句朗读时还在下载模型。 */
   async function prepareBargeIn() {
     if (!open.value) return
-    if (!bargeVad) bargeVad = await ensureBargeDetector()
-    if (!bargeVad) return
-    if (!bargeVad.listening) {
-      try { await bargeVad.start() } catch (error) {
+    const vad = bargeVad || await ensureBargeDetector()
+    if (!vad || vad !== bargeVad) return
+    if (!vad.listening) {
+      try { await vad.start() } catch (error) {
+        if (vad !== bargeVad) return
         bargeDebug.state = 'error'
         bargeDebug.error = error instanceof Error ? error.message : String(error)
         publishBargeDebug()
@@ -488,11 +500,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     bargeArmed = true
     bargeArmedAt = Date.now()
     publishBargeDebug()
-    if (!bargeVad) bargeVad = await ensureBargeDetector()
-    if (!bargeVad) return
-    if (!bargeVad.listening) {
-      try { await bargeVad.start() } catch { /* 保持原通话逻辑 */ }
-    }
+    await prepareBargeIn()
   }
 
   function disarmBargeIn() {
@@ -512,6 +520,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     bargeDebug.state = 'idle'
     publishBargeDebug()
     const vad = bargeVad
+    bargeLoading = null
     bargeVad = null
     if (vad) void vad.destroy().catch(() => {})
   }
@@ -544,6 +553,8 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
 
   function releaseAudio() {
     audioGeneration++
+    window.clearTimeout(captureTimer)
+    chunks = []
     window.clearInterval(monitorTimer)
     monitorTimer = undefined
     if (recorder && recorder.state !== 'inactive') {
@@ -733,7 +744,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   async function ensureMicrophone(): Promise<MediaStream> {
     const generation = audioGeneration
     const captureEnded = () => new Error('麦克风采集已结束')
-    if (!open.value || muted.value) throw captureEnded()
+    if (!open.value || muted.value || stage.value === 'ended') throw captureEnded()
     if (stream && stream.getAudioTracks().some(track => track.readyState === 'live')) {
       const currentStream = stream
       await applyVoiceConstraints(currentStream)
@@ -800,12 +811,24 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     }
   }
 
+  function failCapture(token: number, message: string) {
+    if (token !== cycleToken) return
+    cycleToken++
+    stage.value = 'ended'
+    setError(message)
+    window.clearInterval(tickTimer)
+    teardownBargeIn()
+    releaseAudio()
+  }
+
   function stopCycle() {
     stopping = true
+    const token = cycleToken
+    captureTimer = window.setTimeout(() => failCapture(token, '录音停止超时，请挂断后重试'), 5_000)
     window.clearInterval(monitorTimer)
     monitorTimer = undefined
     if (recorder && recorder.state !== 'inactive') {
-      try { recorder.stop() } catch { /* ignore */ }
+      try { recorder.stop() } catch { failCapture(token, '录音停止失败，请挂断后重试') }
     }
   }
 
@@ -829,8 +852,10 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     stopping = false
     void (async () => {
       try {
+        captureTimer = window.setTimeout(() => failCapture(token, '麦克风连接超时，请检查设备权限后重新拨打'), 30_000)
         const media = await ensureMicrophone()
         if (token !== cycleToken || !open.value || muted.value) return
+        window.clearTimeout(captureTimer)
         const mime = preferredMime()
         const active = mime ? new MediaRecorder(media, { mimeType: mime }) : new MediaRecorder(media)
         recorder = active
@@ -838,7 +863,12 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
           if (token === cycleToken && event.data.size) chunks.push(event.data)
         })
         active.addEventListener('stop', () => {
-          if (token === cycleToken) void finishUtterance(token, active)
+          if (token !== cycleToken || recorder !== active) return
+          window.clearTimeout(captureTimer)
+          void finishUtterance(token, active)
+        })
+        active.addEventListener('error', () => {
+          if (recorder === active) failCapture(token, '录音设备异常，请挂断后重试')
         })
         active.start(200)
         const startedAt = Date.now()
@@ -879,11 +909,9 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
         }, 100)
       } catch (error) {
         if (token !== cycleToken) return
-        setError(error instanceof Error && error.name === 'NotAllowedError'
+        failCapture(token, error instanceof Error && error.name === 'NotAllowedError'
           ? '麦克风权限被拒绝，请在系统设置中允许后重试'
           : error instanceof Error ? error.message : '麦克风不可用')
-        // 保留通话界面显示具体原因，用户可点「挂断」退出后重试。
-        stage.value = 'ended'
       }
     })()
   }
@@ -1129,9 +1157,10 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   }
 
   function toggleMute() {
-    if (!open.value) return
+    if (!open.value || stage.value === 'ended') return
     if (muted.value) {
       muted.value = false
+      void prepareBargeIn()
       beginListening()
       return
     }
@@ -1140,7 +1169,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     cycleToken += 1
     recognition.cancel()
     bargeUtteranceActive = false
-    disarmBargeIn()
+    teardownBargeIn()
     releaseAudio()
     playback.stop()
     speechPaused.value = false

@@ -149,15 +149,15 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   }
   const currentTask = ref<ShipmentTask | null>(null)
   const orderNumberFetching = ref(false)
-  let localViewRevision = 0
-  watch(sessionId, () => { localViewRevision++ }, { flush: 'sync' })
+  const localViewRevision = ref(0)
+  watch(sessionId, () => { localViewRevision.value++ }, { flush: 'sync' })
   function captureLocalScope(): ChatLocalScope {
     const targetSessionId = String(sessionId.value || '').trim() || 'default'
     const identity = resolveChatIdentity(String(modsStore.activeModId || ''))
-    const accountEpoch = productReadAccountEpoch.value, revision = localViewRevision
+    const accountEpoch = productReadAccountEpoch.value, revision = localViewRevision.value
     const isGenerationCurrent = chatSessionActivity.captureGeneration(targetSessionId)
     const isOwnerCurrent = () => accountEpoch === productReadAccountEpoch.value && identity === resolveChatIdentity(String(modsStore.activeModId || ''))
-    return { sessionId: targetSessionId, isOwnerCurrent, isCurrent: () => isOwnerCurrent() && revision === localViewRevision && targetSessionId === (String(sessionId.value || '').trim() || 'default') && isGenerationCurrent() }
+    return { sessionId: targetSessionId, isOwnerCurrent, isCurrent: () => isOwnerCurrent() && revision === localViewRevision.value && targetSessionId === (String(sessionId.value || '').trim() || 'default') && isGenerationCurrent() }
   }
   const isExecuting = ref(false)
   // 工作流「步骤进度」：消费后方 state.update 事件，维护正在执行/已完成的节点列表
@@ -260,6 +260,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     sessionId,
     lastRequestContextSummary,
     captureArtifacts: excelCtx.captureChatArtifacts,
+    getAttachmentIdentity: () => resolveChatIdentity(String(modsStore.activeModId || '')),
     readDesktopNavigation: useDesktopNavigationContext(),
     injectExcelContextPayload,
     consumeMultimodalIntoPlannerContext,
@@ -828,7 +829,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   }
   watch([taskList, () => agentTaskRuntime.taskSyncState.value.checking], () => reconcileObservedTurn(), { flush: 'post' })
   watch([sessionId, chatIdentity], stopTurnObservation, { flush: 'sync' })
-  onDeactivated(() => { localViewRevision++; stopTurnObservation() })
+  onDeactivated(() => { localViewRevision.value++; stopTurnObservation() })
   onBeforeUnmount(stopTurnObservation)
   let cardRevision = 0
   watch(currentTask, () => { cardRevision++ }, { flush: 'sync' })
@@ -999,9 +1000,9 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   type ApprovalAttempt = { started?: boolean; confirmed?: boolean }
   const stepAttempts = new Map<string, Map<string, ApprovalAttempt>>()
   const approvalReadback = ref(0)
-  let approvalRevision = 0
+  const approvalRevision = ref(0)
   watch([automaticMode, sessionId, chatIdentity], () => {
-    approvalRevision++
+    approvalRevision.value++
     attemptedCards.clear()
     stepAttempts.clear()
   }, { flush: 'sync' })
@@ -1020,8 +1021,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
 
   watch([messages, isLoading, automaticMode, approvalReadback], ([list, loading, mode]) => {
     if (loading || isRecalling.value || mode === 'manual') return
-    const revision = approvalRevision
-    const active = () => revision === approvalRevision && !isRecalling.value
+    const revision = approvalRevision.value
+    const active = () => revision === approvalRevision.value && !isRecalling.value
     const cardRuns = new Set<string>()
     const cardSteps = new Set<string>()
     for (const msg of list) {
@@ -1113,7 +1114,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
    */
   function stopReply(options?: { supersede?: boolean }) {
     stopTurnObservation()
-    localViewRevision++
+    localViewRevision.value++
     const stopped = chatSessionActivity.cancelSession(sessionId.value, { showStopNotice: !options?.supersede })
     chatRequest.cancelPendingChatBatch(sessionId.value)
     chatRequest.stopLoadingProgress()
@@ -1134,7 +1135,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     turn?: { retryOf?: string; idempotencyKey?: string; destructiveConfirmed?: boolean },
     onStarted?: (turn: ChatTurnOrigin) => void,
   ) {
-    if (isRecalling.value) return
+    if (isRecalling.value || (turn?.retryOf !== undefined && (!turn.retryOf.trim() || isLoading.value))) return
     const taskSessionId = String(sessionId.value || '').trim() || 'default'
     if (isLoading.value) stopReply({ supersede: true })
     const turnId = createBusinessHarnessId('turn')
@@ -1166,17 +1167,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       turnId,
       taskId: createBusinessHarnessId('task'),
     }
-    const continuingRuntime = Boolean(pendingRuntimeRunId(requestScope.messages, taskSessionId))
+    const allowLocalCommands = !turn?.retryOf && !pendingRuntimeRunId(requestScope.messages, taskSessionId)
     let queued = false
     try {
       onStarted?.({ turnId, sessionId: taskSessionId, isCurrent: localScope.isCurrent })
-      if (!continuingRuntime && await onboardingFirstOrderRun.tryStart(message, localScope)) {
+      if (allowLocalCommands && await onboardingFirstOrderRun.tryStart(message, localScope)) {
         await refreshHistorySessions()
         return
       }
       const isCurrent = localScope.isCurrent
       if (!isCurrent()) { rollbackUnsentUser(); return }
-      const previewModified = !continuingRuntime && await handleShipmentModify(message, localScope.isCurrent)
+      const previewModified = allowLocalCommands && await handleShipmentModify(message, localScope.isCurrent)
       if (!isCurrent()) { rollbackUnsentUser(); return }
       if (previewModified) {
         await saveMessage('user', message, taskSessionId)
@@ -1184,7 +1185,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
 
-      const printHandled = !continuingRuntime && await handleStartPrintCommand(message, localScope)
+      const printHandled = allowLocalCommands && await handleStartPrintCommand(message, localScope)
       if (!isCurrent()) { rollbackUnsentUser(); return }
       if (printHandled) {
         await saveMessage('user', message, taskSessionId)
@@ -1192,8 +1193,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
 
-      // A spoken turn is already complete and its caller is waiting for this exact response.
-      const debounceMs = onStarted ? 0 : getChatBatchDebounceMs()
+      // Voice and model retries must keep their own turn and never enter the batch endpoint.
+      const debounceMs = onStarted || turn?.retryOf ? 0 : getChatBatchDebounceMs()
       if (debounceMs <= 0 || multimodalPendingCount.value > 0 || resolveExcelAnalysisContextForRequest()) {
         try {
           await executeRemoteChatRound([message], turn, requestScope)
@@ -1267,7 +1268,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const round = chatSessionActivity.beginRound()
     const scope = captureLocalScope()
     const isCurrent = () => scope.isCurrent() && messages.value.some(msg => msg.approvalCard === card)
-    const modeRevision = approvalRevision
+    const modeRevision = approvalRevision.value
     const canSubmit = () => isCurrent() && (!automatic || automatic())
     round.setLoading(true)
     card.submitting = true
@@ -1284,17 +1285,27 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         const node = card.approval_nodes?.[0]
         const expectedStepId = node?.step_id || pending?.stepId
         const cardStepId = node?.step_id, cardNodeId = node?.node_id
-        const sameCardTarget = () => (card.run_id || card.agent_run_id) === runId
+        const sameCardTarget = () => card.status === 'pending' && !card.approval_path && !card.approval_request_ids?.length
+          && card.approval_target !== 'plan' && (card.run_id || card.agent_run_id) === runId
           && card.approval_nodes?.[0]?.step_id === cardStepId && card.approval_nodes?.[0]?.node_id === cardNodeId
         const stepStillCurrent = () => canSubmit() && sameCardTarget() && (!pending || (
           approvalMessage?.agentRunTrace?.run_id === runId && pendingTraceApproval(approvalMessage.agentRunTrace)?.eventId === pending.eventId))
         let attempt: ApprovalAttempt | undefined, submittedStepId = expectedStepId, submittedEventId = pending?.eventId
+        // Stop only the grant lookup. Once submitted, the original command owns its receipt.
+        const lookup = action === 'confirm' ? new AbortController() : undefined
+        let dismissed = false
+        const stopWatching = lookup && watch(stepStillCurrent, current => {
+          if (current || lookup.signal.aborted) return
+          dismissed = true
+          lookup.abort()
+        }, { flush: 'sync' })
         try {
           const receipt = action === 'confirm'
             ? await approveRunWithFreshGrant(runId, {
-                isCurrent: stepStillCurrent, expectedStepId, expectedNode: node,
+                controller: lookup, isCurrent: stepStillCurrent, expectedStepId, expectedNode: node,
                 expectedEventId: pending?.stepId === expectedStepId ? pending?.eventId : undefined,
                 onGrant: (stepId, eventId) => {
+                  stopWatching?.()
                   submittedStepId = stepId
                   submittedEventId = eventId || pending?.eventId
                   attempt = attemptFor(runId, stepId, submittedEventId)
@@ -1318,12 +1329,15 @@ export function useChatOrchestration(options: UseChatViewOptions) {
           if (isCurrent()) await syncAgentRunFromPayload({ run_id: runId }, control, isCurrent).catch(() => undefined)
           runHandled = true
         } catch (error) {
+          if (dismissed) return
           // 计划级审批的 run 没有可续跑的等待步骤，后端不会签发 approval_grant；
           // 这类卡片按 plan_id 走原计划确认，而不是停在「没有可用的审批凭证」。
           if (!(error instanceof Error) || error.message !== APPROVAL_GRANT_MISSING_MESSAGE) throw error
           if (parent?.runId || expectedStepId || node?.node_id || card.kind === 'approval_pending' || !card.plan_id) {
             throw new Error('原任务当前没有可直接确认的步骤，请在任务详情查看审批或待办事项。')
           }
+        } finally {
+          stopWatching?.()
         }
       }
       if (!runHandled) {
@@ -1351,7 +1365,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         if (payload.task) showTaskConfirm(payload.task)
         if (payload.autoAction) handleAutoAction(payload.autoAction, control)
         await syncAgentRunFromPayload(payload, control, isCurrent).catch(() => undefined)
-        if (action === 'confirm') await approveChatRequestIfAutomatic(payload, () => modeRevision === approvalRevision && isCurrent())
+        if (action === 'confirm') await approveChatRequestIfAutomatic(payload, () => modeRevision === approvalRevision.value && isCurrent())
       }
       if (isCurrent()) void agentTaskRuntime.refreshTasks().catch(() => undefined)
     } catch (error) {
@@ -1506,7 +1520,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   })
 
   onBeforeUnmount(() => {
-    localViewRevision++
+    localViewRevision.value++
     workflowPanel.unmountWorkflowPanel()
     agentTaskRuntime.stop()
     chatSessionActivity.cancelAll()

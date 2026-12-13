@@ -21,10 +21,13 @@ def scoped_app(host_app, monkeypatch):  # noqa: F811 - imported pytest fixture
         InMemoryTaskExecutionRepository,
     )
     from app.db.models.user import Session, User
-    from app.fastapi_routes.domains.agent import route_support
+    from app.fastapi_routes.domains.agent import agent_routes, route_support
 
     client, engine, repo = host_app
     queue = InMemoryTaskExecutionRepository()
+    # Clarification takes the repository directly from the route module.
+    # It must see the same run as the detail and task control handlers.
+    monkeypatch.setattr(agent_routes, "get_agent_run_repository", lambda: repo)
     monkeypatch.setattr(route_support, "get_agent_run_repository", lambda: repo)
     monkeypatch.setattr(route_support, "get_task_execution_repository", lambda: queue)
     with DbSession(engine) as db, db.begin():
@@ -76,6 +79,7 @@ def test_registered_app_denies_other_owner_before_read_or_mutation(scoped_app, s
     before = repo.get(run.run_id).to_dict()
     operations = [
         ("GET", ""),
+        ("GET", "?feedback_request_id=feedback_read_1"),
         ("GET", "/events"),
         ("GET", "/events/stream"),
         ("GET", f"/artifacts/{run.artifacts[0].artifact_id}"),

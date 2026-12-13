@@ -43,8 +43,8 @@ function base(scope: AiGroupApiScope): string {
 
 async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
   const ct = res.headers.get('content-type') || ''
-  if (!ct.toLowerCase().includes('application/json')) {
-    throw new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`)
+  if (res.status < 200 || res.status >= 300 || !ct.toLowerCase().includes('application/json')) {
+    throw Object.assign(new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`), { status: res.status })
   }
   return (await res.json()) as T
 }
@@ -55,21 +55,26 @@ function unwrap<T extends Record<string, unknown>>(
 ): T {
   if (data.success === false) throw new Error(typeof data.message === 'string' && data.message ? data.message : fallback)
   if (data.data && typeof data.data === 'object' && !Array.isArray(data.data)) {
+    if ('success' in data.data && data.data.success === false) throw new Error(fallback)
     return data.data as T
   }
   return data
 }
 
-export async function fetchAiGroups(scope: AiGroupApiScope = 'admin'): Promise<AiGroup[]> {
-  const res = await apiFetch(base(scope), { headers: jsonHeaders })
+export async function fetchAiGroups(scope: AiGroupApiScope = 'admin', signal?: AbortSignal): Promise<AiGroup[]> {
+  const res = await apiFetch(base(scope), { headers: jsonHeaders, signal })
   const data = await readJson<{ groups?: AiGroup[]; data?: { groups?: AiGroup[] } }>(res)
-  return unwrap(data, '加载群聊失败').groups ?? []
+  const payload = unwrap(data, '加载群聊失败')
+  if (scope === 'admin' && !Array.isArray(payload.groups)) {
+    throw new Error('群聊列表未确认，请重新读取')
+  }
+  return payload.groups ?? []
 }
 
-export async function createAiGroup(name: string, scope: AiGroupApiScope = 'admin'): Promise<AiGroup | null> {
+export async function createAiGroup(name: string, scope: AiGroupApiScope = 'admin', signal?: AbortSignal): Promise<AiGroup | null> {
   const res = await apiFetch(base(scope), {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: jsonHeaders, signal,
     body: JSON.stringify({ name }),
   })
   const data = await readJson<{ group?: AiGroup; data?: { group?: AiGroup } }>(res)
@@ -84,7 +89,11 @@ export async function fetchAiGroupMessages(groupId: string, scope: AiGroupApiSco
     messages?: AiGroupMessage[]
     data?: { messages?: AiGroupMessage[] }
   }>(res)
-  return unwrap(data, '加载群消息失败').messages ?? []
+  const payload = unwrap(data, '加载群消息失败')
+  if (scope === 'admin' && !Array.isArray(payload.messages)) {
+    throw new Error('群消息列表未确认，请重新读取')
+  }
+  return payload.messages ?? []
 }
 
 export async function postAiGroupMessage(
@@ -92,7 +101,7 @@ export async function postAiGroupMessage(
   message: string,
   mentions: string[] = [],
   scope: AiGroupApiScope = 'admin',
-  options: { dispatch?: boolean } = {},
+  options: { dispatch?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ group?: AiGroup; messages: AiGroupMessage[] }> {
   const body: Record<string, unknown> = { message, mentions, sender_name: '我' }
   if (options.dispatch) body.dispatch = true
@@ -100,6 +109,7 @@ export async function postAiGroupMessage(
     method: 'POST',
     headers: jsonHeaders,
     body: JSON.stringify(body),
+    signal: options.signal,
   })
   const data = await readJson<{
     group?: AiGroup
@@ -114,20 +124,21 @@ export async function addAiGroupMember(
   groupId: string,
   member: Partial<AiGroupMember> & { employee_id: string },
   scope: AiGroupApiScope = 'admin',
+  signal?: AbortSignal,
 ): Promise<AiGroup | null> {
   const res = await apiFetch(`${base(scope)}/${encodeURIComponent(groupId)}/members`, {
     method: 'POST',
-    headers: jsonHeaders,
+    headers: jsonHeaders, signal,
     body: JSON.stringify(member),
   })
   const data = await readJson<{ group?: AiGroup; data?: { group?: AiGroup } }>(res)
   return unwrap(data, '添加成员失败').group ?? null
 }
 
-export async function removeAiGroupMember(groupId: string, employeeId: string, scope: AiGroupApiScope = 'admin'): Promise<AiGroup | null> {
+export async function removeAiGroupMember(groupId: string, employeeId: string, scope: AiGroupApiScope = 'admin', signal?: AbortSignal): Promise<AiGroup | null> {
   const res = await apiFetch(`${base(scope)}/${encodeURIComponent(groupId)}/members/${encodeURIComponent(employeeId)}`, {
     method: 'DELETE',
-    headers: jsonHeaders,
+    headers: jsonHeaders, signal,
   })
   const data = await readJson<{ group?: AiGroup; data?: { group?: AiGroup } }>(res)
   return unwrap(data, '移除成员失败').group ?? null
