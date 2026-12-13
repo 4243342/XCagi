@@ -27,8 +27,8 @@ unverified reservation requests, never predicted costs or spending authority.
 The hypothesis is a test target, not a forecast. Supported report metrics: slo_availability, slo_error_rate, intent_accuracy,
 legacy_ratio, domain_rated_ratio. Customer revenue/acceptance requires the separate
 original customer-goal binding and is not available in this proposal form.
-Alternatives are for propose only; the runtime adds a no-action baseline. Never
-supply numeric probabilities, scores, costs or estimated returns as actual facts.
+Only propose can include alternatives. Each needs its own 1-4 observed evidence_refs.
+Omit unsupported options. The runtime adds no-action. Never present estimates as facts.
 Evidence status describes observations, not certainty about their contents.
 Historical measured outcomes do not establish success or subjective consciousness.
 A functional self projection describes identity and narrow independent checks only.

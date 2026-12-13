@@ -12,6 +12,8 @@ export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): Pla
   const type = asString(event.event_type)
   if (type === 'runtime.queued')
     return [{ type: 'thinking', delta: '任务已入队，等待执行。' }]
+  if (type === 'runtime.worker.claimed')
+    return [{ type: 'thinking', delta: '后台已接单，正在检查运行条件。' }]
   if (type === 'runtime.goal.bound')
     return [{ type: 'thinking', delta: '已读取任务目标，正在准备执行。' }]
   if (type === 'runtime.planning_policy.bound')

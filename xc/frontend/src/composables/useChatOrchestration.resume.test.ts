@@ -238,6 +238,26 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
   })
 
+  it('shows a leased turn before qualification without inventing model output', async () => {
+    const { reply, turnId } = await beginQueuedTurn('stream')
+    const type = 'runtime.worker.claimed'
+    const emit = (id: string, turn: string) => runStreams.at(-1)!.emit({
+      event_id: id, run_id: 'original-run', event_type: type, data: { harness: { turn_id: turn } },
+    }, type, id)
+    emit('foreign', 'other-turn')
+    await flushPromises()
+    expect(reply.workflowAction).toBe('queued')
+    emit('receipt', turnId)
+    emit('receipt', turnId)
+    await flushPromises()
+    await api.refreshTasks()
+    await flushPromises()
+    expect(reply.workflowAction).toBe('running')
+    expect(reply.content.match(/后台已接单/g)).toHaveLength(1)
+    expect(reply.content).not.toContain('模型正在分析')
+    expect(reply.toolProgressLabel).not.toContain('排队')
+  })
+
   it('keeps the bound worker stage when a slower task list still reports queued', async () => {
     const { reply, turnId, publishReceipt } = await beginQueuedTurn('stream')
     const emit = (type: string, data: Record<string, unknown>, id: string) =>
