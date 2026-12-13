@@ -450,3 +450,82 @@ it('keeps a healthy receipt available when the first history row is damaged duri
     expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'good' }))
   } finally { wrapper.unmount() }
 })
+
+it.each(['stalled', 'offline', 'malformed'])('opens the current group when unread counts are %s', async mode => {
+  const { transport, wrapper, receive } = await openConnectedGroup()
+  vi.useFakeTimers()
+  try {
+    let finish: ((value: unknown) => void) | undefined
+    if (mode === 'stalled') fake.conversations.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    if (mode === 'offline') fake.conversations.mockRejectedValueOnce(new Error('offline'))
+    if (mode === 'malformed') fake.conversations.mockResolvedValueOnce({ data: null })
+    const opening = transport.start('local').catch(() => 'error')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await Promise.race([opening, Promise.resolve('stalled')])).toBe(true)
+    expect(transport.connected.value).toBe(true)
+    expect(receive).toHaveBeenCalledTimes(1)
+    expect(transport.error.value).toContain('未读')
+    finish?.({ data: [{ groupID: 'remote', unreadCount: 900 }] })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(openimGroupUnread.local).not.toBe(900)
+    await transport.start('local')
+    expect(transport.error.value).toBe('')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('keeps live unread updates when a stale summary arrives after them', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    let finish!: (value: unknown) => void
+    fake.conversations.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const opening = transport.start('local')
+    await flushPromises()
+    fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount: 7 }] })
+    finish({ data: [{ groupID: 'remote', unreadCount: 2 }] })
+    await opening
+    expect(openimGroupUnread.local).toBe(7)
+  } finally { wrapper.unmount() }
+})
+
+it('ignores damaged unread records without losing healthy groups or replacing known counts', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.conversations.mockResolvedValueOnce({ data: [null, { groupID: 'remote', unreadCount: 6 }] })
+    await transport.start('local')
+    for (const unreadCount of [-1, 0.2, '4', null]) {
+      fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount }] })
+    }
+    expect(openimGroupUnread.local).toBe(6)
+  } finally { wrapper.unmount() }
+})
+
+it.each([401, 403])('keeps access denial %s blocking group startup', async status => {
+  const { transport, wrapper, receive } = await openConnectedGroup()
+  try {
+    fake.conversations.mockRejectedValueOnce(Object.assign(new Error('denied'), { status }))
+    await expect(transport.start('local')).rejects.toMatchObject({ status })
+    expect(transport.connected.value).toBe(false)
+    expect(receive).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+it.each(['', '   ', undefined])('does not show connected without a usable conversation ID %j', async conversationID => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.conversation.mockResolvedValueOnce({ data: { conversationID } })
+    fake.history.mockClear()
+    await expect(transport.start('local')).rejects.toThrow('会话')
+    expect(transport.connected.value).toBe(false)
+    expect(fake.history).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+it('does not treat SDK errors as missing unread counts', async () => {
+  const { transport, wrapper, receive } = await openConnectedGroup()
+  try {
+    fake.conversations.mockResolvedValueOnce({ errCode: 1001, data: [] })
+    await expect(transport.start('local')).rejects.toMatchObject({ errCode: 1001 })
+    expect(receive).not.toHaveBeenCalled()
+    expect(transport.connected.value).toBe(false)
+  } finally { wrapper.unmount() }
+})

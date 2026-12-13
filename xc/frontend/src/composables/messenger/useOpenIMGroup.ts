@@ -58,11 +58,16 @@ async function loadRuntime() {
   return runtime
 }
 
-function unread(items: ConversationItem[]) {
-  if (!owner) return
+const unreadVersions = new Map<string, number>()
+
+function unread(items: ConversationItem[], before?: Map<string, number>) {
+  if (!owner || !Array.isArray(items)) return
   for (const item of items) {
-    const id = groupIDs.get(item.groupID)
-    if (id) openimGroupUnread[id] = item.unreadCount
+    const id = groupIDs.get(item?.groupID)
+    if (!id || !Number.isSafeInteger(item.unreadCount) || item.unreadCount < 0) continue
+    if (before && before.get(id) !== unreadVersions.get(id)) continue
+    unreadVersions.set(id, (unreadVersions.get(id) ?? 0) + 1)
+    openimGroupUnread[id] = item.unreadCount
   }
 }
 
@@ -70,6 +75,7 @@ watch(productReadAccountEpoch, () => {
   owner = ''
   ownerToken = ''
   groupIDs.clear()
+  unreadVersions.clear()
   for (const key of Object.keys(openimGroupUnread)) delete openimGroupUnread[key]
   void queueLogout()
 })
@@ -98,6 +104,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   const interrupted = ref(false)
   const active = ref(false)
   const error = ref('')
+  const unreadError = ref('')
   const connectionError = ref('')
   const hasOlder = ref(false)
   let session: Session | undefined
@@ -192,7 +199,7 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     hasOlder.value = interrupted.value = false
     active.value = false
     connected.value = false
-    connectionError.value = error.value = ''
+    connectionError.value = unreadError.value = error.value = ''
     const epoch = productReadAccountEpoch.value
     // Retire the old platform session before the host issues its replacement token.
     await waitForSession(queueLogout(), signal)
@@ -303,10 +310,23 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     }
     const conversation = await sdk.getOneConversation({ sourceID: data.groupID, sessionType: 3 })
     if (!current()) return true
-    conversationID = conversation.data.conversationID
-    const conversations = await sdk.getAllConversationList()
-    if (!current()) return true
-    unread(conversations.data)
+    const id = conversation.data?.conversationID
+    if (conversation.errCode || typeof id !== 'string' || !id.trim()) throw new Error('群会话读取失败，请重新连接')
+    conversationID = id
+    const before = new Map(unreadVersions)
+    const client = sdk
+    try {
+      const conversations = await readWithDeadline(() => client.getAllConversationList(), 5000, '未读数量同步超时')
+      if (!current()) return true
+      if (conversations?.errCode) throw Object.assign(new Error('未读数量读取失败'), { errCode: conversations.errCode })
+      if (!Array.isArray(conversations?.data)) throw new Error('未读数量不可用')
+      unread(conversations.data, before)
+    } catch (cause) {
+      if (!current()) return true
+      const failure = cause as { status?: number; errCode?: number } | null
+      if (failure?.status === 401 || failure?.status === 403 || failure?.errCode) throw cause
+      unreadError.value = '未读数量暂未同步，可重新连接'
+    }
     await history()
     if (!current()) return true
     connected.value = !connectionError.value
@@ -318,5 +338,5 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     connectionError.value = '账号已切换，请重新打开会话'
   }, { flush: 'sync' })
   onUnmounted(retire)
-  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value), hasOlder }
+  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value || unreadError.value), hasOlder }
 }
