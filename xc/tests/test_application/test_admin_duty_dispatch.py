@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC
 
+import pytest
+
 from app.db.models.user import Session as UserSession
 from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -97,8 +99,105 @@ def test_local_platform_employee_reads_the_same_scoped_original_task(runtime_ent
     assert changed.status_code == 409
 
 
+def test_company_duties_require_live_admin_and_stay_out_of_enterprise_discovery(
+    runtime_entry, monkeypatch
+):
+    from app import node_role
+    from app.application.employee_runtime.loader import (
+        company_duty_pack,
+        verify_direct_python_pack_trust,
+    )
+    from app.application.employee_runtime.management_skills import (
+        load_management_skill,
+        management_dispatch_input,
+    )
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids, load_duty_roster_document
+    from app.mod_sdk.employee_pack_locations import admin_employee_pack_root
+    from app.mod_sdk.product_plane import (
+        automatic_employee_runtime_enabled,
+        company_duty_session,
+        employee_execution_block_reason,
+        employee_pack_allowed_in_runtime,
+    )
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    state = runtime_entry
+    context = _platform_account(state)
+    owner = "site-content-editor"
+    api = "/api/agent/tasks"
+
+    def unavailable(*, passive=False):
+        assert employee_execution_block_reason(owner, context=context)
+        assert company_duty_pack(owner, context) is None
+        refused = state.client.post(api, json=_request())
+        if passive:
+            assert refused.status_code == 503, refused.text
+            assert refused.json()["detail"] == "desktop_host_required"
+            return
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["error_code"] == "employee_product_plane_blocked"
+
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: False)
+    unavailable()
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+    monkeypatch.setenv("XCAGI_PASSIVE_NODE", "true")
+    unavailable(passive=True)
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE")
+    assert admin_employee_pack_root() is None
+    assert not automatic_employee_runtime_enabled()
+    assert not employee_pack_allowed_in_runtime(owner)
+    assert not company_duty_session(owner, {"role": "admin", "host_role": "company_platform"})
+    assert not company_duty_session(owner, {**context, "tenant_id": "123"})
+    assert not company_duty_session(owner, {**context, "_mod_authorization": {"id": "test"}})
+    assert not company_duty_session("unlisted", context)
+    with pytest.raises(ValueError, match="当前任务派工"):
+        management_dispatch_input(owner, "读取项目文档", {}, context, None)
+    roles = all_planned_duty_employee_ids()
+    packs = {role: company_duty_pack(role, context) for role in roles}
+    assert len(packs) == 12 and all(packs.values())
+    owners = load_duty_roster_document()["management_skill_owners"]
+    assert len(owners) == 43
+    for skill, role in owners.items():
+        contract, _ = load_management_skill(
+            role, packs[role], skill, {**context, "run_id": "contract-inspection"}
+        )
+        assert contract["id"] == role
+    directory = packs[owner]["pack_dir"]
+    assert not verify_direct_python_pack_trust(directory)[0]
+    assert verify_direct_python_pack_trust(directory, context=context)[0]
+    with state.actor.factory.begin() as db:
+        db.get(UserSession, state.actor.session_row_id).market_is_admin = False
+    assert not company_duty_session(owner, context)
+    assert not verify_direct_python_pack_trust(directory, context=context)[0]
+    assert company_duty_pack(owner, context) is None
+
+
+def _company_worker(*args):
+    """Spawn reloads modules, so provide the same baked release role in the tool worker."""
+    from unittest.mock import patch
+
+    from app.application.agent_orchestrator import tool_process
+
+    with patch("app.node_role._company_platform_release", return_value=True):
+        tool_process._worker(*args)
+
+
+def _set_host(monkeypatch, sku):
+    from app import node_role
+
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", sku)
+    if sku == "enterprise":
+        from app.application.agent_orchestrator import tool_process
+
+        monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+        monkeypatch.setattr(tool_process, "_worker", _company_worker)
+        monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+
+
+@pytest.mark.parametrize("sku", ["personal", "enterprise"])
 def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
-    dynamic_chat_runtime, monkeypatch, tmp_path
+    dynamic_chat_runtime, monkeypatch, tmp_path, sku
 ):
     from copy import deepcopy
 
@@ -109,7 +208,7 @@ def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
     from app.mod_sdk import employee_specialized_tools
 
     state = dynamic_chat_runtime
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    _set_host(monkeypatch, sku)
     context = _platform_account(state)
     body = _request()
     params = body["params"]
@@ -202,8 +301,6 @@ def test_registered_platform_cron_transfers_one_original_occurrence_to_xiaox(
 ):
     from datetime import datetime, timedelta, timezone
 
-    import pytest
-
     from app.application.agent_orchestrator.approval_grant import issue_approval_grant
     from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
@@ -229,16 +326,16 @@ def test_registered_platform_cron_transfers_one_original_occurrence_to_xiaox(
     set_registration(job, context, enabled=True, repository=state.repository)
     (saved,) = registered_contexts(job, state.repository)
     generation = saved.pop("_cron_registration_generation")
-    options = dict(
-        task=job.task,
-        payload=params["input"],
-        context=saved,
-        scheduled_for=job.next_run_at,
-        repository=state.repository,
-        queue=state.queue,
-        automatic=True,
-        registration_generation=generation,
-    )
+    options = {
+        "task": job.task,
+        "payload": params["input"],
+        "context": saved,
+        "scheduled_for": job.next_run_at,
+        "repository": state.repository,
+        "queue": state.queue,
+        "automatic": True,
+        "registration_generation": generation,
+    }
     accepted = submit_occurrence(job, **options)
     original = state.repository.get(accepted["run_id"])
     approved = issue_approval_grant(original, principal_id=context["user_id"])
@@ -353,11 +450,12 @@ def test_new_service_receipt_binds_business_answers_and_keeps_old_task_identity(
     assert checked_output(task, output) is None
 
 
-def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_runtime, monkeypatch):
+@pytest.mark.parametrize("sku", ["personal", "enterprise"])
+def test_solution_reception_reads_scoped_original_employee_calls(dynamic_chat_runtime, monkeypatch, sku):
     from app.application.admin_control.solution_reception import dispatch_or_read, selected_task
 
     state = dynamic_chat_runtime
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "personal")
+    _set_host(monkeypatch, sku)
     context = _platform_account(state)
     original = {"landing_contact_id": 8, "work_order_id": "WO-123456abcdef",
                 "requirements_sha256": "a" * 64, "requirements": "试点库存核对"}

@@ -10,7 +10,7 @@ from typing import Any
 from app.application.employee_runtime.loader import verify_direct_python_pack_trust
 from app.infrastructure.auth.agent_mod_scope import _bound_actor
 from app.mod_sdk.duty_roster import load_duty_roster_document
-from app.mod_sdk.product_plane import is_enterprise_client_plane
+from app.mod_sdk.product_plane import company_duty_session, is_enterprise_client_plane
 
 
 def load_management_skill(
@@ -21,7 +21,7 @@ def load_management_skill(
         not isinstance(skill, str)
         or owners.get(skill) != employee_id
         or pack["pack_id"] != employee_id
-        or is_enterprise_client_plane()
+        or (is_enterprise_client_plane() and not company_duty_session(employee_id, context))
         or not context.get("run_id")
         or not context.get("_actor_authorization")
     ):
@@ -30,7 +30,7 @@ def load_management_skill(
     if actor.role != "admin" or actor.tier != "admin" or actor.tenant_id is not None:
         raise ValueError("管理技能需要平台管理端任务授权")
     owner_root = Path(pack["pack_dir"]).resolve()
-    if not verify_direct_python_pack_trust(owner_root)[0]:
+    if not verify_direct_python_pack_trust(owner_root, context=context)[0]:
         raise ValueError("管理技能所属员工包未通过信任校验")
     directory = owner_root / "management_skills" / skill
     contract_file = directory / "contract.json"
@@ -198,7 +198,7 @@ def management_role_context(
         return None
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
-    if not verify_direct_python_pack_trust(owner_root)[0]:
+    if not verify_direct_python_pack_trust(owner_root, context=context)[0]:
         return {"success": False, "error_code": "management_context_untrusted"}
     return {
         "success": True,
@@ -227,8 +227,15 @@ def management_dispatch_input(
     """Return the original business fields of the authenticated management work order."""
     from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
 
-    if employee_id not in all_planned_duty_employee_ids() or is_enterprise_client_plane():
+    if employee_id not in all_planned_duty_employee_ids():
         return {}
+    if is_enterprise_client_plane():
+        from app.node_role import company_platform_host
+
+        if not company_platform_host():
+            return {}
+        if not company_duty_session(employee_id, context):
+            raise ValueError("管理岗位需要当前公司主机的平台管理员授权")
     if pack_entry:
         raise ValueError("管理端员工由小X选择合同执行入口")
     business_input = verify_management_call(employee_id, task, payload, context)

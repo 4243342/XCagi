@@ -186,7 +186,7 @@ def dispatch_management_employee(
             "error": "管理端派工需要有效的平台管理员身份",
             "execution_state": "blocked",
         }
-    if blocked := employee_execution_block_reason(employee_id):
+    if blocked := employee_execution_block_reason(employee_id, context=context):
         return {
             "ok": False,
             "error_code": "employee_product_plane_blocked",
