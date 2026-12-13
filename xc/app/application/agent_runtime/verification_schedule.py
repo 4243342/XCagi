@@ -9,17 +9,17 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.application.agent_runtime.verification_budget import JOB_KEY
 
 
+def valid_recovery_time(value: Any) -> bool:
+    # math.isfinite converts integers to float and can overflow on stored JSON.
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
 def valid_schedule(job: Any) -> bool:
     if not isinstance(job, dict):
         return False
     attempts = job.get("attempts")
     due = job.get("next_attempt_at")
-    return (
-        type(attempts) is int
-        and 1 <= attempts <= 3
-        and type(due) in (int, float)
-        and 0 <= due <= sys.float_info.max
-    )
+    return type(attempts) is int and 1 <= attempts <= 3 and valid_recovery_time(due)
 
 
 def due_checkpoint(column: Any, dialect: str, now: float) -> ColumnElement[bool]:
@@ -66,6 +66,8 @@ def readable_review_receipts(metadata: Any) -> bool:
     """Never treat a damaged call map as an empty history on recovery."""
     if not isinstance(metadata, dict):
         return False
+    if not isinstance(metadata.get("close_reason", ""), str):
+        return False
     calls = metadata.get("calls", {})
     requests = metadata.get("model_requests", {})
     if not isinstance(calls, dict) or not isinstance(requests, dict):
@@ -92,6 +94,11 @@ def readable_review_source(run: Any) -> bool:
         return False
     result = run.final_output.get("xiaox_result", {})
     if not isinstance(result, dict):
+        return False
+    receipts = result.get("business_receipts", [])
+    if not isinstance(receipts, list) or not all(isinstance(row, dict) for row in receipts):
+        return False
+    if not isinstance(run.metadata.get("_xiaox_queued_request", {}), dict):
         return False
     if "pending_model_checkpoint" in result:
         checkpoint = result["pending_model_checkpoint"]
