@@ -260,6 +260,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     sessionId,
     lastRequestContextSummary,
     captureArtifacts: excelCtx.captureChatArtifacts,
+    getAttachmentIdentity: () => resolveChatIdentity(String(modsStore.activeModId || '')),
     readDesktopNavigation: useDesktopNavigationContext(),
     injectExcelContextPayload,
     consumeMultimodalIntoPlannerContext,
@@ -1134,7 +1135,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     turn?: { retryOf?: string; idempotencyKey?: string; destructiveConfirmed?: boolean },
     onStarted?: (turn: ChatTurnOrigin) => void,
   ) {
-    if (isRecalling.value) return
+    if (isRecalling.value || (turn?.retryOf !== undefined && (!turn.retryOf.trim() || isLoading.value))) return
     const taskSessionId = String(sessionId.value || '').trim() || 'default'
     if (isLoading.value) stopReply({ supersede: true })
     const turnId = createBusinessHarnessId('turn')
@@ -1166,17 +1167,17 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       turnId,
       taskId: createBusinessHarnessId('task'),
     }
-    const continuingRuntime = Boolean(pendingRuntimeRunId(requestScope.messages, taskSessionId))
+    const allowLocalCommands = !turn?.retryOf && !pendingRuntimeRunId(requestScope.messages, taskSessionId)
     let queued = false
     try {
       onStarted?.({ turnId, sessionId: taskSessionId, isCurrent: localScope.isCurrent })
-      if (!continuingRuntime && await onboardingFirstOrderRun.tryStart(message, localScope)) {
+      if (allowLocalCommands && await onboardingFirstOrderRun.tryStart(message, localScope)) {
         await refreshHistorySessions()
         return
       }
       const isCurrent = localScope.isCurrent
       if (!isCurrent()) { rollbackUnsentUser(); return }
-      const previewModified = !continuingRuntime && await handleShipmentModify(message, localScope.isCurrent)
+      const previewModified = allowLocalCommands && await handleShipmentModify(message, localScope.isCurrent)
       if (!isCurrent()) { rollbackUnsentUser(); return }
       if (previewModified) {
         await saveMessage('user', message, taskSessionId)
@@ -1184,7 +1185,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
 
-      const printHandled = !continuingRuntime && await handleStartPrintCommand(message, localScope)
+      const printHandled = allowLocalCommands && await handleStartPrintCommand(message, localScope)
       if (!isCurrent()) { rollbackUnsentUser(); return }
       if (printHandled) {
         await saveMessage('user', message, taskSessionId)
@@ -1192,8 +1193,8 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
 
-      // A spoken turn is already complete and its caller is waiting for this exact response.
-      const debounceMs = onStarted ? 0 : getChatBatchDebounceMs()
+      // Voice and model retries must keep their own turn and never enter the batch endpoint.
+      const debounceMs = onStarted || turn?.retryOf ? 0 : getChatBatchDebounceMs()
       if (debounceMs <= 0 || multimodalPendingCount.value > 0 || resolveExcelAnalysisContextForRequest()) {
         try {
           await executeRemoteChatRound([message], turn, requestScope)

@@ -159,11 +159,12 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     const workbooks = list.filter(file => !isChatWordAttachment(file.name))
     const words = list.filter(file => isChatWordAttachment(file.name))
     const remaining = new Set(list)
+    const receipts: Parameters<typeof artifacts.addChatArtifacts>[0] = []
     const chips: Array<{ filename: string; artifact_id: string }> = []
     try {
       await withUploadDeadline(async signal => {
         const current = () => !signal.aborted && isCurrent()
-        const uploaded = await uploadChatArtifactsDetailed(workbooks, current, artifacts.addChatArtifacts, signal)
+        const uploaded = await uploadChatArtifactsDetailed(workbooks, current, rows => receipts.push(...rows), signal)
         if (!current()) return
         for (const row of uploaded) {
           const source = workbooks.find(file => remaining.has(file) && file.name === row.name)
@@ -175,7 +176,7 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
           try {
             const receipt = await uploadChatWordAttachment(file, signal)
             if (!current()) return
-            artifacts.addChatArtifacts([receipt])
+            receipts.push(receipt)
             remaining.delete(file)
             chips.push({ filename: receipt.name, artifact_id: receipt.uploadId })
           } catch {
@@ -188,22 +189,31 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     }
     if (!isCurrent()) return 0
     noteUnsupportedFiles([...remaining].map(file => file.name))
+    if (receipts.length) artifacts.addChatArtifacts(receipts)
     artifactStaging.value = [...artifactStaging.value, ...chips].slice(-50)
+    retainVisibleReceipts()
     return chips.length
   }
 
   function removeArtifactFile(artifactId: string) {
-    artifacts.removeChatArtifactId(artifactId)
     artifactStaging.value = artifactStaging.value.filter((row) => row.artifact_id !== artifactId)
+    retainVisibleReceipts()
   }
 
   const registered = new WeakMap<MultimodalAttachmentRow, string>()
+  function retainVisibleReceipts() {
+    const visible = new Set(artifactStaging.value.map(row => row.artifact_id))
+    for (const row of multimodalStaging.value) {
+      const id = registered.get(toRaw(row))
+      if (id) visible.add(id)
+    }
+    artifacts.retainChatArtifacts(visible)
+  }
   function removeMultimodalFile(row: MultimodalAttachmentRow) {
     const index = multimodalStaging.value.indexOf(row)
     if (index < 0) return
     multimodalStaging.value.splice(index, 1)
-    const id = registered.get(toRaw(row))
-    if (id) artifacts.removeChatArtifactId(id)
+    retainVisibleReceipts()
   }
 
   function noteUnsupportedFiles(names: string[]) {
@@ -232,6 +242,7 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
           return
         }
         multimodalStaging.value = [...multimodalStaging.value, ...res.rows].slice(-50)
+        retainVisibleReceipts()
         staged = true
         // Register only accepted files, and never carry a late receipt into the next turn.
         const accepted = new Set(res.rows.map(row => row.filename))
