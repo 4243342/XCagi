@@ -374,7 +374,20 @@ def test_handoff_recovery_fences_a_parent_cancelled_after_its_read(
         ("runtime_goal_inventory_task", "bad"),
         ("runtime_goal_inventory_task", {"state": []}),
     ]
-    + [(None, value) for value in (False, 0, [], "", True, 1, ["bad"], "bad")],
+    + [(None, value) for value in (False, 0, [], "", True, 1, ["bad"], "bad")]
+    + [
+        ("xiaox_runtime", {"generation": 1, "coordinator_active": True, "expires_at": expiry})
+        for expiry in ("bad", [], -1, False, 10**400, float("inf"), float("nan"))
+    ]
+    + [
+        ("runtime_goal_verification_task", {"state": "running", "observed_at": 10**400}),
+        ("runtime_goal_verification_task", {"state": "pending", "started_at": ["bad"]}),
+        ("xiaox_runtime", {"active_budget": {"version": 1}}),
+        ("xiaox_runtime", ["bad"]),
+        ("runtime_requests", {"turn": None}),
+        ("_xiaox_queued_request", ["bad"]),
+        ("runtime_context", ["bad"]),
+    ],
 )
 def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, bad):
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
@@ -412,6 +425,21 @@ def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, 
                     payload["metadata"] = metadata
                 else:
                     payload["metadata"].update(metadata)
+                record.payload_json = json.dumps(payload)
+            if key in (
+                "xiaox_runtime",
+                "runtime_requests",
+                "_xiaox_queued_request",
+                "runtime_context",
+            ):
+                record = db.get(AgentRunRecord, corrupt.run_id)
+                payload = json.loads(record.payload_json)
+                meta = payload["metadata"]
+                meta["runtime_goal_verification_task"] = {"state": "running", "generation": 1}
+                meta["runtime_type"] = "xiaox"
+                meta.setdefault(
+                    "xiaox_runtime", {"generation": 1, "coordinator_active": True, "expires_at": 1}
+                )
                 record.payload_json = json.dumps(payload)
             original = db.get(AgentRunRecord, corrupt.run_id).payload_json
 

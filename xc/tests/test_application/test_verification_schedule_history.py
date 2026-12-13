@@ -108,6 +108,27 @@ def test_repaired_schedule_recovers_original_review_once(pending_business_review
 @pytest.mark.parametrize(
     ("field", "value"),
     [
+        ("runtime_context", ["bad"]),
+        ("_xiaox_input_data", ["bad"]),
+        ("_xiaox_history", {"bad": "history"}),
+        ("_xiaox_history", [None]),
+        ("verification_budget", []),
+        ("active_budget", ["bad"]),
+        ("active_budget", {"version": 1}),
+        (
+            "active_budget",
+            {
+                "version": 1,
+                "initial_seconds": 0,
+                "limit": 60,
+                "verification_seconds": 10,
+                "measured": [[0, 10**400]],
+                "unconfirmed": {},
+            },
+        ),
+        ("runtime_config", ["bad"]),
+        ("runtime_config", {"max_active_seconds": 10**400}),
+        ("_xiaox_history", [{"role": [], "content": "bad"}]),
         ("runtime_requests", []),
         ("runtime_requests", 7),
         ("xiaox_result", ["invalid"]),
@@ -140,7 +161,7 @@ def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field
         row = db.get(AgentRunRecord, state.run_id)
         original = row.payload_json
         data = json.loads(original)
-        if field == "runtime_requests":
+        if field in ("runtime_requests", "runtime_context", "_xiaox_input_data", "_xiaox_history"):
             data["metadata"][field] = value
         elif field == "xiaox_result":
             data["final_output"][field] = value
@@ -149,7 +170,14 @@ def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field
         damaged = row.payload_json = json.dumps(data)
 
     damaged_run = state.repository.get(state.run_id)
-    if field in ("model_requests", "calls"):
+    if field in (
+        "model_requests",
+        "calls",
+        "runtime_context",
+        "_xiaox_history",
+        "verification_budget",
+        "runtime_config",
+    ):
         assert not checkpoint.resumable_verification(damaged_run, [])
     cursor = {}
     assert (
@@ -165,7 +193,9 @@ def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field
     assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 0
 
 
-@pytest.mark.parametrize("damage", ["call", "progress", "reports", "review"])
+@pytest.mark.parametrize(
+    "damage", ["call", "progress", "reports", "review", "context", "budget", "history"]
+)
 def test_bad_call_does_not_block_another_original_review(
     pending_business_review, review_task, monkeypatch, damage
 ):
@@ -182,6 +212,12 @@ def test_bad_call_does_not_block_another_original_review(
         job = data["metadata"][JOB_KEY]
         if damage == "call":
             runtime["calls"] = {"original": None}
+        elif damage == "context":
+            data["metadata"]["runtime_context"] = ["bad"]
+        elif damage == "budget":
+            runtime["active_budget"] = {"version": 1, "measured": [[0, 10**400]]}
+        elif damage == "history":
+            data["metadata"]["_xiaox_history"] = [{"role": [], "content": "bad"}]
         elif damage == "review":
             job["state"] = "needs_work"
             data["metadata"]["runtime_goal_verification"] = ["unreadable"]

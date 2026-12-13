@@ -19,6 +19,7 @@ from app.application.agent_runtime.goal_admission import validate_saved_review_s
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     VERIFIER_VERSION,
+    validate_runtime_time_totals,
     verification_reserve,
 )
 from app.application.agent_runtime.verification_schedule import due_checkpoint
@@ -45,6 +46,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.goal_review_models import GoalReview
 from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_inputs,
     readable_review_progress,
     readable_review_receipts,
     readable_review_source,
@@ -432,6 +434,7 @@ def resumable_verification(
     current_time = time.time() if now is None else now
     if (
         not valid_schedule(job)
+        or not readable_review_inputs(run.metadata)
         or not readable_review_receipts(metadata)
         or job.get("state") not in {"pending", "running"}
         or job.get("version") != VERIFIER_VERSION
@@ -462,6 +465,7 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
     report = run.metadata.get("runtime_goal_verification") or {}
     if (
         not valid_schedule(job)
+        or not readable_review_inputs(run.metadata)
         or not readable_review_receipts(metadata)
         or job.get("state") != "needs_work"
         or job.get("version") != VERIFIER_VERSION
@@ -778,6 +782,17 @@ def interrupted_verification(
     metadata["active_phase"] = "execution"
 
 
+def _readable_checkpoint(run: Any) -> bool:
+    if not readable_review_source(run):
+        return False
+    try:
+        validate_runtime_time_totals(run.metadata["xiaox_runtime"])
+    except (TypeError, KeyError, ValueError, OverflowError):
+        # Invalid intervals must not reach receipt refresh or the queue transaction.
+        return False
+    return True
+
+
 def enqueue_pending_goal_verifications(
     *,
     repository: Any,
@@ -833,12 +848,12 @@ def enqueue_pending_goal_verifications(
             break
         if cursor is not None:
             cursor.update(updated_at=updated_at, run_id=candidate_id)
-        if candidate is None or not readable_review_source(candidate):
+        if candidate is None or not _readable_checkpoint(candidate):
             continue
         try:
             rows = store.receipt_snapshot(candidate.run_id)
             binding = store.get(candidate.run_id)
-            if not readable_review_source(binding.run):
+            if not _readable_checkpoint(binding.run):
                 continue
             inventory = inventory_recovery_ready(binding.run)
             review = binding.run.metadata.get(JOB_KEY)
