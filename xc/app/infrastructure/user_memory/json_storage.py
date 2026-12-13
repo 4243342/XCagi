@@ -96,6 +96,9 @@ class JsonMemoryStorage:
                     stream.write(chunk)
                 stream.flush()
                 os.fsync(stream.fileno())
+            # Validate the actual serialized snapshot before publishing it.
+            with temporary.open("r", encoding="utf-8") as pending:
+                self.parse_snapshot(pending.read(), deserialize=self.deserialize)
             os.replace(temporary, self.path)
             if os.name == "posix":
                 directory = os.open(self.path.parent, os.O_RDONLY)

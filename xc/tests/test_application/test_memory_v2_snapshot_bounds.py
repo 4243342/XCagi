@@ -110,3 +110,54 @@ def test_memory_snapshot_rejects_deserializer_owner_mismatch():
         JsonMemoryStorage.parse_snapshot(
             '{"A":{"user_id":"A"}}', deserialize=lambda _: UserMemory("B")
         )
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"A": UserMemory("B")},
+        {1: UserMemory(1)},
+        {1: UserMemory("1"), "1": UserMemory("1")},
+        {"A": UserMemory("A", preferences={1: "x", "1": "y"})},
+    ],
+)
+def test_memory_writer_rejects_unreadable_snapshot_before_replacing(tmp_path, invalid):
+    path = tmp_path / "memory.json"
+    storage = _snapshot_storage(path)
+    healthy = {"A": UserMemory("A"), "B": UserMemory("B")}
+    storage.write(healthy)
+    original = path.read_bytes()
+    with pytest.raises(MemorySnapshotIntegrityError):
+        storage.write(invalid)
+    assert path.read_bytes() == original
+    assert storage.read() == healthy
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize(
+    "valid",
+    [
+        {},
+        {"A": UserMemory("A", preferences={"note": "中文"})},
+        {"A": UserMemory("A"), "B": UserMemory("B")},
+    ],
+)
+def test_memory_writer_valid_snapshots_round_trip(tmp_path, valid):
+    path = tmp_path / "memory.json"
+    storage = _snapshot_storage(path)
+    storage.write(valid)
+    assert storage.read() == valid
+    assert _memory_snapshot(JsonMemoryStorage, path) == valid
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_memory_writer_capacity_failure_keeps_original(tmp_path, monkeypatch):
+    path = tmp_path / "memory.json"
+    storage = _snapshot_storage(path)
+    storage.write({"A": UserMemory("A")})
+    original = path.read_bytes()
+    monkeypatch.setattr(JsonMemoryStorage, "MAX_SNAPSHOT_BYTES", 5)
+    with pytest.raises(MemorySnapshotCapacityError):
+        storage.write({"B": UserMemory("B")})
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("*.tmp"))
