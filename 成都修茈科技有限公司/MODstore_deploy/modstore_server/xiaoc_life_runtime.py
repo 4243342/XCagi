@@ -702,7 +702,11 @@ class CyclePorts:
             issues = exc.errors(include_url=False, include_context=False, include_input=False)
             self.details["decision_validation"] = [
                 {
-                    "field": field if field in LifeDecision.model_fields else "decision",
+                    "field": (
+                        "alternatives.evidence_refs"
+                        if field == "alternatives" and issue["loc"][-1:] == ("evidence_refs",)
+                        else field if field in LifeDecision.model_fields else "decision"
+                    ),
                     "type": issue["type"],
                 }
                 for issue in issues[:5]
