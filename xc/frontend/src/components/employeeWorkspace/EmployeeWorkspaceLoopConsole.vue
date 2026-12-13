@@ -20,6 +20,7 @@ import {
 import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
 import { getApiBase } from '@/utils/apiBase'
+import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
@@ -366,8 +367,22 @@ function openConversation() {
     query: { conversation: selected.value.conversation_id || selected.value.task_id },
   })
 }
-// The selected task can fall outside the 200-row list. Keep its last detail
-// as the comparison point, but only a new list entry can trigger a read.
+// An active task may never return to the latest 200 entries. Use the existing
+// list heartbeat, rate-limited across SSE bursts, without another polling timer.
+let detailVerifiedAt = 0
+watch(selectedDetailRead, read => {
+  if (read.status === 'ready') detailVerifiedAt = Date.now()
+}, { immediate: true, flush: 'sync' })
+watch(() => store.lastVerifiedAt, now => {
+  const detail = selected.value
+  if (!workspaceActive || document.visibilityState === 'hidden' || historical.value || loadingHistory.value
+    || actionPending.value || selectedDetailRead.value.status !== 'ready' || !detail
+    || AGENT_TERMINAL_STATES.has(detail.status) || now - detailVerifiedAt < 15_000
+    || tasks.value.some(row => row.task_id === detail.task_id)) return
+  void store.refreshDetail()
+})
+
+// If the task does reappear, compare against its last detail immediately.
 watch(() => ({
   summary: tasks.value.find((t) => t.task_id === selectedTaskId.value),
   detail: selected.value,
