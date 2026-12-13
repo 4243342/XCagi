@@ -21,12 +21,7 @@ from app.application.agent_runtime.verification_budget import (
     VERIFIER_VERSION,
     verification_reserve,
 )
-from app.application.agent_runtime.verification_schedule import (
-    due_checkpoint,
-    readable_review_receipts,
-    readable_review_source,
-    valid_schedule,
-)
+from app.application.agent_runtime.verification_schedule import due_checkpoint, readable_clock
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
@@ -49,6 +44,13 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     verified_receipt_artifacts,
 )
 from app.domain.task_lifecycle.goal_review_models import GoalReview
+from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_inputs,
+    readable_review_progress,
+    readable_review_receipts,
+    readable_review_source,
+    valid_schedule,
+)
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 
 _RECOVERABLE = frozenset(
@@ -298,6 +300,8 @@ def _current_rows(metadata: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _settled_response_available(job: dict[str, Any], metadata: dict[str, Any]) -> bool:
+    if not readable_review_progress(job):
+        return False
     checkpoint = job.get("batch_checkpoint")
     batch_id = None
     if isinstance(checkpoint, dict):
@@ -429,6 +433,7 @@ def resumable_verification(
     current_time = time.time() if now is None else now
     if (
         not valid_schedule(job)
+        or not readable_review_inputs(run.metadata)
         or not readable_review_receipts(metadata)
         or job.get("state") not in {"pending", "running"}
         or job.get("version") != VERIFIER_VERSION
@@ -459,9 +464,11 @@ def compensable_verification(run: Any, rows: list[dict]) -> bool:
     report = run.metadata.get("runtime_goal_verification") or {}
     if (
         not valid_schedule(job)
+        or not readable_review_inputs(run.metadata)
         or not readable_review_receipts(metadata)
         or job.get("state") != "needs_work"
         or job.get("version") != VERIFIER_VERSION
+        or not isinstance(report, dict)
         or report.get("verifier_version") != VERIFIER_VERSION
         or report.get("status") != "needs_work"
         or report.get("accepted") is not False
@@ -774,6 +781,10 @@ def interrupted_verification(
     metadata["active_phase"] = "execution"
 
 
+def _readable_checkpoint(run: Any) -> bool:
+    return readable_review_source(run) and readable_clock(run.metadata["xiaox_runtime"])
+
+
 def enqueue_pending_goal_verifications(
     *,
     repository: Any,
@@ -829,12 +840,12 @@ def enqueue_pending_goal_verifications(
             break
         if cursor is not None:
             cursor.update(updated_at=updated_at, run_id=candidate_id)
-        if candidate is None or not readable_review_source(candidate):
+        if candidate is None or not _readable_checkpoint(candidate):
             continue
         try:
             rows = store.receipt_snapshot(candidate.run_id)
             binding = store.get(candidate.run_id)
-            if not readable_review_source(binding.run):
+            if not _readable_checkpoint(binding.run):
                 continue
             inventory = inventory_recovery_ready(binding.run)
             review = binding.run.metadata.get(JOB_KEY)

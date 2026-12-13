@@ -22,10 +22,6 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
 from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
-from app.application.agent_runtime.verification_schedule import (
-    readable_review_source,
-    valid_recovery_time,
-)
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import (
@@ -39,6 +35,10 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_state,
     receipt_verified,
     runtime_failure_diagnostics,
+)
+from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_source,
+    valid_recovery_time,
 )
 from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.xiaox.binding import (
@@ -229,7 +229,9 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                         expected_request=copy.deepcopy(call),
                     )
                 continue
-            terminal = original_model_response(call, payload.get("response"), expected.response_model)
+            terminal = original_model_response(
+                call, payload.get("response"), expected.response_model
+            )
             if terminal is None:
                 continue
             raw_headers = payload.get("headers")
