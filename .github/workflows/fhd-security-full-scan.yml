@@ -1,0 +1,33 @@
+name: MODstore full-scan evidence verification
+run-name: Verify full-scan clearance ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: security-evidence-main
+    steps:
+      - run: test "$GITHUB_REPOSITORY" = xcagi/XCagi && test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - name: Verify signed release clearance from the private evidence authority
+        env:
+          EVIDENCE_PUBLIC_KEY: ${{ vars.MODSTORE_EVIDENCE_PUBLIC_KEY }}
+          SIGNED_REPORTS: ${{ secrets.MODSTORE_SIGNED_RELEASE_REPORTS }}
+        run: python xc/scripts/ci/import_release_clearance.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: xcagi-security-release-reports
+          path: ${{ runner.temp }}/clearance/*.json
+          if-no-files-found: error
+          retention-days: 2
