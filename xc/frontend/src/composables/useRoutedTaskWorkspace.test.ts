@@ -1,4 +1,5 @@
-import { effectScope, nextTick, reactive, ref } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, h, KeepAlive, effectScope, nextTick, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTaskSummary } from '@/api/agentRuns'
 import { resolveWorkspaceSessionId, useRoutedTaskWorkspace, useTaskApprovalFeedback } from './useRoutedTaskWorkspace'
@@ -229,6 +230,99 @@ describe('task approval feedback', () => {
     const actions = useTaskApprovalFeedback({ currentSessionId: ref('original'), approveTask, syncSessionMessages })
     await actions.approveTaskWithFeedback('task')
     expect(toast).toHaveBeenCalledWith('permission denied', 'error', { duration: 8000 })
+  })
+
+  it.each(['session', 'page', 'dispose'])('retires pending reads immediately on %s changes', async change => {
+    toast.mockClear()
+    apiMock.continueRun.mockClear()
+    const currentSessionId = ref('original')
+    const page = ref('task-a')
+    const syncSessionMessages = vi.fn()
+    const scope = effectScope()
+    const actions = scope.run(() => useTaskApprovalFeedback({
+      currentSessionId, pageScopeKey: () => page.value, approveTask: vi.fn(), syncSessionMessages,
+    }))!
+    let release!: (value: unknown) => void
+    apiMock.getRun.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const settled = vi.fn()
+    const pending = actions.approveRunFromChat('run', 'step').then(settled)
+    if (change === 'dispose') scope.stop()
+    else {
+      const key = change === 'session' ? currentSessionId : page
+      const original = key.value
+      key.value = 'away'
+      key.value = original
+    }
+    await flushPromises()
+    const retired = settled.mock.calls.length
+    release({ approval: { grant: 'old', step_id: 'step' } })
+    await pending
+    await flushPromises()
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(syncSessionMessages).not.toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalled()
+    expect(retired).toBe(1)
+    scope.stop()
+  })
+
+  it('retires a cached page on deactivation and allows a new approval after activation', async () => {
+    const visible = ref(true)
+    const syncSessionMessages = vi.fn()
+    let actions!: ReturnType<typeof useTaskApprovalFeedback>
+    const page = defineComponent({
+      setup() {
+        actions = useTaskApprovalFeedback({ currentSessionId: ref('a'), approveTask: vi.fn(), syncSessionMessages })
+        return () => h('div')
+      },
+    })
+    const wrapper = mount({ render: () => h(KeepAlive, null, () => visible.value ? h(page) : null) })
+    let release!: (value: unknown) => void
+    apiMock.getRun.mockClear().mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      .mockResolvedValueOnce({ approval: { grant: 'fresh', step_id: 'step' } })
+    apiMock.continueRun.mockClear().mockResolvedValue({ success: true })
+    const old = actions.approveRunFromChat('run', 'step')
+    visible.value = false
+    await nextTick()
+    await actions.approveRunFromChat('run', 'step')
+    visible.value = true
+    await nextTick()
+    await actions.approveRunFromChat('run', 'step')
+    release({ approval: { grant: 'old', step_id: 'step' } })
+    await old
+    await flushPromises()
+    expect(apiMock.getRun).toHaveBeenCalledTimes(2)
+    expect(apiMock.continueRun).toHaveBeenCalledOnce()
+    expect(syncSessionMessages).toHaveBeenCalledOnce()
+    const guard = syncSessionMessages.mock.calls[0][0].isCurrent
+    expect(guard()).toBe(true)
+    wrapper.unmount()
+    expect(guard()).toBe(false)
+  })
+
+  it('holds a submitted run until it settles and ignores a late rejection after returning', async () => {
+    toast.mockClear()
+    const currentSessionId = ref('a')
+    const syncSessionMessages = vi.fn()
+    const actions = useTaskApprovalFeedback({ currentSessionId, approveTask: vi.fn(), syncSessionMessages })
+    apiMock.getRun.mockClear().mockResolvedValue({ approval: { grant: 'fresh', step_id: 'step' } })
+    let reject!: (reason: unknown) => void
+    apiMock.continueRun.mockClear().mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+    const first = actions.approveRunFromChat('run', 'step')
+    const duplicate = actions.approveRunFromChat('run', 'step')
+    await flushPromises()
+    currentSessionId.value = 'b'
+    currentSessionId.value = 'a'
+    const returned = actions.approveRunFromChat('run', 'step')
+    reject({ status: 403 })
+    await Promise.all([first, duplicate, returned])
+    expect(apiMock.getRun).toHaveBeenCalledOnce()
+    expect(apiMock.continueRun).toHaveBeenCalledOnce()
+    expect(syncSessionMessages).not.toHaveBeenCalled()
+    expect(toast).not.toHaveBeenCalled()
+    apiMock.continueRun.mockResolvedValueOnce({ success: true })
+    await actions.approveRunFromChat('run', 'step')
+    expect(apiMock.continueRun).toHaveBeenCalledTimes(2)
+    expect(syncSessionMessages).toHaveBeenCalledOnce()
   })
 
   it('does not continue an approval after switching conversation during grant retrieval', async () => {

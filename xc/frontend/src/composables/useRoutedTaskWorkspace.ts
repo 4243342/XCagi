@@ -1,5 +1,4 @@
-import { computed, watch, type Ref } from 'vue'
-import agentRunsApi from '@/api/agentRuns'
+import { computed, getCurrentInstance, getCurrentScope, onActivated, onDeactivated, onScopeDispose, watch, type Ref } from 'vue'
 import { APPROVAL_GRANT_REJECTED_MESSAGE, approveRunWithFreshGrant } from '@/api/agentRunApproval'
 import { showAppToast } from './useAppToast'
 import type { AgentStateDimensions, AgentTaskSummary } from '@/api/agentRuns'
@@ -96,25 +95,63 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
 export function useTaskApprovalFeedback(options: {
   currentSessionId: Ref<string>
   approveTask: (taskId: string) => Promise<unknown>
-  syncSessionMessages: () => Promise<unknown>
+  pageScopeKey?: () => string
+  syncSessionMessages: (options?: { isCurrent: () => boolean }) => Promise<unknown>
 }) {
+  const pending = new Map<string, { controller: AbortController; submitted: boolean }>()
+  let revision = 0
+  let active = true
+  function retire() {
+    revision++
+    for (const [id, entry] of pending) {
+      // Already issued commands keep their lock until the original request settles.
+      if (entry.submitted) continue
+      pending.delete(id)
+      entry.controller.abort()
+    }
+  }
+  function leave() {
+    active = false
+    retire()
+  }
+  watch([options.currentSessionId, () => options.pageScopeKey?.()], retire, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(leave)
+  if (getCurrentInstance()) {
+    onDeactivated(leave)
+    onActivated(() => { active = true })
+  }
+
   async function withFeedback(action: () => Promise<unknown>): Promise<void> {
+    const started = revision
+    if (!active) return
     try { await action() } catch (reason) {
+      if (started !== revision) return
       showAppToast(reason instanceof Error && reason.message ? reason.message : APPROVAL_GRANT_REJECTED_MESSAGE, 'error', { duration: 8000 })
     }
   }
   return {
     approveTaskWithFeedback: (taskId: string) => withFeedback(() => options.approveTask(taskId)),
-    approveRunFromChat: (runId: string, expectedStepId?: string) => {
-      const session = options.currentSessionId.value
-      const isCurrent = () => session === options.currentSessionId.value
-      return withFeedback(async () => {
-        try {
-          await approveRunWithFreshGrant(runId, { runtimeContext: { source: 'chat_run_trace_approval' }, expectedStepId, isCurrent })
-        } finally {
-          if (isCurrent()) await options.syncSessionMessages()
-        }
-      })
+    approveRunFromChat: async (runId: string, expectedStepId?: string) => {
+      if (!active || pending.has(runId)) return
+      const started = revision
+      const isCurrent = () => active && started === revision
+      const entry = { controller: new AbortController(), submitted: false }
+      pending.set(runId, entry)
+      try {
+        await withFeedback(async () => {
+          try {
+            await approveRunWithFreshGrant(runId, {
+              runtimeContext: { source: 'chat_run_trace_approval' }, expectedStepId, isCurrent,
+              controller: entry.controller,
+              onGrant: () => { entry.submitted = true },
+            })
+          } finally {
+            if (isCurrent()) await options.syncSessionMessages({ isCurrent })
+          }
+        })
+      } finally {
+        if (pending.get(runId) === entry) pending.delete(runId)
+      }
     },
   }
 }
