@@ -19,10 +19,10 @@ from app.application.agent_runtime.runtime_error_surface import (
 )
 from app.application.agent_task_context import authenticated_task_owner
 from app.domain.task_lifecycle.agent_runtime_results import (
-    READ_FAILURE_MESSAGE,
-    terminal_read_failure,
+    read_failure_message,
     receipt_verified,
     released_runtime_artifacts,
+    terminal_read_failure,
 )
 from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
@@ -227,7 +227,7 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         and terminal_read_failure(result.get("business_receipts") or [])
     )
     if read_failed:
-        text = READ_FAILURE_MESSAGE
+        text = read_failure_message(result["business_receipts"])
     # The parent cannot approve a child action. Reuse only the original frozen
     # child's card; never manufacture an approval from the model's narrative.
     cards = [

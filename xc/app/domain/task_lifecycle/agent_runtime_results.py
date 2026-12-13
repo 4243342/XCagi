@@ -399,6 +399,52 @@ def failure_diagnostics(run: Any, result: dict[str, Any]) -> dict[str, str]:
     return {"failure_stage": stage, "failure_kind": kind, "failure_reason": reason}
 
 
+def read_failure_message(rows: list[dict[str, Any]]) -> str:
+    """Show only allowlisted counts from verified, single-operation overview reads."""
+    facts: dict[str, set[int]] = {}
+
+    def count(label: str, value: Any) -> None:
+        if type(value) is int and value >= 0:
+            facts.setdefault(label, set()).add(value)
+
+    for row in rows:
+        tool = row.get("tool_id")
+        if (
+            tool not in ("market", "delivery") or row.get("action") != "overview"
+            or row.get("read_only") is not True or not receipt_verified(row)
+        ):
+            continue
+        calls = row["receipt"].get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            continue
+        call = calls[0]
+        if call.get("tool_id") != tool or call.get("action") != "overview":
+            continue
+        output = call.get("output")
+        if not isinstance(output, dict) or output.get("success") is not True:
+            continue
+        data = output.get("data")
+        if not isinstance(data, dict):
+            continue
+        if tool == "market":
+            counts = data.get("counts")
+            if data.get("source") == "market_admin_catalog" and isinstance(counts, dict):
+                count("市场商品", counts.get("total"))
+                count("在架", counts.get("listed"))
+        else:
+            standard = data.get("standard")
+            if isinstance(standard, dict) and standard.get("source") == "standard_delivery_accounts":
+                summary = standard.get("summary")
+                if isinstance(summary, dict):
+                    count("买断交付", summary.get("purchased_accounts"))
+                    count("完成", summary.get("completed"))
+                    count("待安装", summary.get("pending_install"))
+            count("企业客户", data.get("enterprise_customers"))
+    values = [f"{label} {next(iter(nums))}" for label, nums in facts.items() if len(nums) == 1]
+    return ("已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
+            if values else READ_FAILURE_MESSAGE)
+
+
 def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
     """Every business call must be a verified read or a matching failed read."""
     failed = False
@@ -471,7 +517,7 @@ def classify_runtime_result(
     ):
         result.update(
             exit_status="failed", execution_state="failed", error_code="business_read_failed",
-            error=READ_FAILURE_MESSAGE, output=READ_FAILURE_MESSAGE, reconciliation_required=False,
+            error=READ_FAILURE_MESSAGE, output=read_failure_message(rows), reconciliation_required=False,
         )
         return "failed"
     if "unknown" in states or unbound_write or model_unsettled(metadata):

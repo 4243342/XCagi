@@ -22,7 +22,13 @@ class ReadFailureClassification(unittest.TestCase):
             "child_run_id": "r", "child_task_id": "t", "fingerprint": canonical_digest(request),
             "receipt": {
                 "run_id": "r", "task_id": "t", "status": "completed",
-                "success": True, "verified": True, "counts": {"total": 198, "listed": 140},
+                "success": True, "verified": True, "tool_calls": [{
+                    "tool_id": "market", "action": "overview",
+                    "output": {"success": True, "data": {
+                        "source": "market_admin_catalog", "counts": {"total": 198, "listed": 140},
+                        "private": "never-show",
+                    }},
+                }],
                 "verification": {
                     "status": "not_required", "code": "read_only_output_contract_checked",
                     "checks": [{"check_id": "output_schema", "status": "passed",
@@ -35,6 +41,26 @@ class ReadFailureClassification(unittest.TestCase):
         self.assertEqual(status, "failed")
         self.assertEqual(result["business_receipts"][0], first)
         self.assertNotIn("重复提交", result["output"])
+        self.assertIn("市场商品 198，在架 140", result["output"])
+        self.assertNotIn("never-show", result["output"])
+        first["receipt"]["tool_calls"][0]["action"] = "catalog_query"
+        self.assertNotIn("198", self.classify([first, read("unknown")])[1]["output"])
+
+        request["tool_id"] = "delivery"
+        first.update(request, fingerprint=canonical_digest(request))
+        first["receipt"]["tool_calls"] = [{
+            "tool_id": "delivery", "action": "overview",
+            "output": {"success": True, "data": {
+                "standard": {"source": "standard_delivery_accounts", "summary": {
+                    "purchased_accounts": 3, "completed": 2, "pending_install": 1,
+                }},
+                "enterprise_customers": 42,
+            }},
+        }]
+        result = self.classify([first, read("failed")])[1]
+        self.assertIn("买断交付 3，完成 2，待安装 1，企业客户 42", result["output"])
+        first["receipt"]["tool_calls"][0]["output"]["data"]["enterprise_customers"] = False
+        self.assertNotIn("企业客户", self.classify([first, read("failed")])[1]["output"])
 
     def test_terminal_reads(self):
         for state in ("failed", "timed_out", "unknown"):
