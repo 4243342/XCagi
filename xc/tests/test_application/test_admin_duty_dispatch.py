@@ -636,3 +636,95 @@ def test_tenant_admin_can_inspect_but_not_claim_platform_slot(runtime_entry, mon
     assert state.repository.list_recent() == []
     with state.actor.factory.begin() as db:
         assert not db.query(TaskLifecycleIdempotency).filter_by(module="management_cron").first()
+
+
+def test_one_designated_tenant_operator_can_claim_only_verified_cron(
+    dynamic_chat_runtime, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app import node_role
+    from app.fastapi_routes import xcmax_admin
+    from app.mod_sdk.product_plane import company_duty_session
+
+    state = dynamic_chat_runtime
+    _set_host(monkeypatch, "enterprise")
+    _platform_account(state)
+    with state.actor.factory.begin() as db:
+        actor = db.get(UserSession, state.actor.session_row_id).user
+        actor.tenant_id = 7
+        uid = str(actor.id)
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+    state.client.app.include_router(xcmax_admin.router)
+    upstream = AsyncMock(return_value=_deferred_slot())
+    monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
+    path = "/api/xcmax/market-proxy/admin/duty-graph/handoffs/cron/77"
+    url = "/api/agent/tasks"
+    monkeypatch.setenv("XCAGI_COMPANY_CRON_OPERATOR", f"9:{uid}")
+    assert state.client.get(path).json()["can_accept"] is False
+    monkeypatch.setenv("XCAGI_COMPANY_CRON_OPERATOR", f"7:{uid}")
+    detail = state.client.get(path).json()
+    assert detail["can_accept"] is True
+    order = detail["original_order"]
+    assert state.client.post(url, json={**order, "allow_write": True}).status_code == 409
+    state.actions = [
+        {
+            "tool_id": "employee",
+            "action": "execute",
+            "call_id": "site-cron",
+            "params": order["params"],
+        }
+    ]
+    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+    response = state.client.post(url, json=order)
+    assert response.status_code == 202, response.text
+    run_id = response.json()["data"]["run_id"]
+    run = state.repository.get(run_id)
+    assert run.metadata["runtime_context"]["tenant_id"] == "7"
+    assert state.queue.get(run_id).state == "queued"
+    assert not company_duty_session(
+        "site-content-editor", request_runtime_context(state.actor.request)
+    )
+    assert state.client.post(url, json=_request()).status_code == 403
+    assert state.client.post(url, json=order).json()["data"]["run_id"] == run_id
+    state.drain(run_id)
+    assert state.receipts, state.repository.get(run_id).final_output
+    assert state.receipts[0].get("pending_approval"), state.receipts[0]
+    child = state.repository.get(state.receipts[0]["run_id"])
+    assert child.metadata["runtime_context"]["tenant_id"] == "7"
+    from app.application.admin_control.cron_authority import scoped_occurrence
+    from app.application.agent_orchestrator.approval_grant import issue_approval_grant
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+
+    context = request_runtime_context(state.actor.request)
+    child_context = {**child.metadata["runtime_context"], "run_id": child.run_id}
+    assert scoped_occurrence("site-content-editor", child_context, params=order["params"]), list(
+        child_context
+    )
+    assert not scoped_occurrence(
+        "site-content-editor", child_context, payload={"handler": "specialized"}
+    )
+    assert not scoped_occurrence("top-architect", child_context)
+    assert not scoped_occurrence("site-content-editor", {**child_context, "task_id": "unrelated"})
+    token = issue_approval_grant(child, principal_id=uid)["grant"]
+    approve_and_enqueue(
+        state.repository,
+        state.queue,
+        run_id=child.run_id,
+        token=token,
+        principal_id=uid,
+        runtime_context=context,
+        authenticated_actor_binding=context["_actor_authorization"],
+    )
+    observed = state.drain(child.run_id)
+    assert observed.tool_calls, observed.final_output
+    output = observed.tool_calls[0].output
+    assert "employee_host_admin_required" not in str(output), output
+    assert "seo-sitemap-curator" in str(output), output
+    assert observed.tool_calls[0].metadata.get("verification"), output
+    monkeypatch.delenv("XCAGI_COMPANY_CRON_OPERATOR")
+    assert not scoped_occurrence("site-content-editor", child_context)
+    assert state.client.post(url, json=order).status_code == 403
+    assert len(state.repository.list_recent()) == 2

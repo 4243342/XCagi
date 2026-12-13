@@ -18,7 +18,9 @@ def cron_authorized(owner: str, principal: AgentPrincipal) -> bool:
     if not principal.is_admin:
         return False
     context = authenticated_runtime_context({"source": "admin_employee_workspace"}, principal)
-    return company_duty_session(owner, context)
+    from app.application.admin_control.cron_authority import designated_operator
+
+    return company_duty_session(owner, context) or designated_operator(context)
 
 
 def preview_authorized(request: Request, order: dict[str, Any]) -> bool:
@@ -66,6 +68,8 @@ async def admitted_task_body(
     order = original_cron_order(detail, record_id)
     if not order or canonical_digest(order) != canonical_digest(body):
         raise HTTPException(409, "定时任务已变更或需要人工核对")
-    if not await asyncio.to_thread(claim_occurrence, order, principal.user_id):
+    if not await asyncio.to_thread(claim_occurrence, order, principal.user_id, principal.tenant_id):
         raise HTTPException(409, "该时段已有接单记录，请核对原任务")
-    return order
+    from app.application.admin_control.cron_authority import VerifiedOccurrence
+
+    return VerifiedOccurrence(order)

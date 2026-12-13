@@ -179,7 +179,9 @@ def dispatch_management_employee(
     validation = validate_tool_call("employee", "execute", params)
     if not validation.ok:
         raise UnifiedTaskError(validation.message or "员工派工参数无效")
-    if not platform_employee_actor(context):
+    from app.application.admin_control.cron_authority import scoped_occurrence
+
+    if not platform_employee_actor(context) and not scoped_occurrence(employee_id, context, params=params):
         return {
             "ok": False,
             "error_code": "employee_host_admin_required",
