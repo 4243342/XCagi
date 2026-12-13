@@ -46,7 +46,9 @@ PINNED_STORE_TREES = {
     # #1662: accept only object payloads reproducible on inbox readback.
     # #1662: validate original pull pages with the replay decoder.
     # #1663 / #2848: preserve bounded daily maintenance failures through ledger rebuilds.
-    "modstore_server": "41eed405760db636a608cefb0736ccc7a0bd6b73",
+    # #2898: refresh only live employee cron registrations without issuing duty receipts.
+    # #1663: bind the management-only planning grant to the original L4 lease.
+    "modstore_server": "a0f00fa2b1864590363ff83e07969eaa04ba0d37",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
