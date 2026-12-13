@@ -515,3 +515,93 @@ it.each([
   expect(send.mock.calls[1].slice(0, 4)).toEqual(send.mock.calls[0].slice(0, 4))
   expect(wrapper.text()).toContain('原任务已收到补充')
 })
+
+it.each(['offline', 'paused', 'other-turn', 'other-room', 'missing', 'other-run', 'completed', 'denied'])(
+  'checks the original task before resubmitting a restored ID after %s', async mode => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce(new Error('lost'))
+      .mockImplementation(async (_run, _turn, _message, id) => receipt(id))
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
+    const first = await form()
+    await first.get('form').trigger('submit')
+    await flushPromises()
+    first.unmount()
+    if (mode === 'offline' || mode === 'denied') read.mockRejectedValueOnce({ status: mode === 'denied' ? 403 : 503 })
+    else read.mockResolvedValueOnce({
+      success: true,
+      data: { ...run(['paused', 'completed'].includes(mode) ? mode : 'running'), run_id: mode === 'other-run' ? 'another' : props.runId },
+      feedback_target: mode === 'missing' ? undefined : {
+        turn_id: mode === 'other-turn' ? 'changed' : props.turnId,
+        session_id: mode === 'other-room' ? 'changed' : props.sessionId,
+      },
+    })
+    const restored = await form()
+    await restored.get('form').trigger('submit')
+    await flushPromises()
+    expect(send).toHaveBeenCalledOnce()
+    expect(Object.values(sessionStorage)).toEqual([send.mock.calls[0][3]])
+    expect(restored.find('form').exists()).toBe(false)
+    if (['completed', 'denied'].includes(mode)) {
+      expect(restored.find('button').exists()).toBe(false)
+      return
+    }
+    await restored.get('button').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledOnce()
+    expect(restored.get('textarea').element.value).toBe('改用中文')
+    await restored.get('form').trigger('submit')
+    await flushPromises()
+    expect(send.mock.calls[1].slice(0, 5)).toEqual(send.mock.calls[0].slice(0, 5))
+    expect(restored.text()).toContain('原任务已收到补充')
+  },
+)
+
+it.each(['unmount', 'account', 'timeout'])('never posts after a restored target read is retired by %s', async mode => {
+  vi.useFakeTimers()
+  try {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('lost'))
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
+    const first = await form()
+    await first.get('form').trigger('submit')
+    await flushPromises()
+    first.unmount()
+    let finish!: (value: ReturnType<typeof activeRun>) => void
+    read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const restored = await form()
+    await restored.get('form').trigger('submit')
+    await restored.get('form').trigger('submit')
+    if (mode === 'account') invalidateEnterpriseSessionCache()
+    else if (mode === 'unmount') restored.unmount()
+    else await vi.advanceTimersByTimeAsync(12_000)
+    expect(read.mock.calls[1][1]?.aborted).toBe(true)
+    finish(activeRun())
+    await flushPromises()
+    expect(send).toHaveBeenCalledOnce()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(Object.values(sessionStorage)).toEqual([send.mock.calls[0][3]])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('lets a returning user check status before retyping and checks again if the turn changes', async () => {
+  const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValue(new Error('lost'))
+  const read = vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue(activeRun())
+  const first = await form()
+  await first.get('form').trigger('submit')
+  await flushPromises()
+  first.unmount()
+  const restored = mount(QueuedTaskFeedback, { props })
+  expect(read).toHaveBeenCalledOnce()
+  await restored.findAll('button').find(b => b.text() === '重新核对原任务')!.trigger('click')
+  await flushPromises()
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(restored.text()).not.toContain('已收到补充')
+  expect(restored.find('textarea').exists()).toBe(false)
+  await restored.get('button').trigger('click')
+  await restored.get('textarea').setValue('改用中文')
+  read.mockResolvedValueOnce({ ...activeRun(), feedback_target: { ...originalTarget, turn_id: 'later' } })
+  await restored.get('form').trigger('submit')
+  await flushPromises()
+  expect(send).toHaveBeenCalledOnce()
+  expect(restored.text()).toContain('暂时无法确认原会话和轮次')
+})

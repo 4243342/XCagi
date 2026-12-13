@@ -36,7 +36,7 @@ const available = ref(true)
 type StatusCheck = {
   current: () => boolean
   notice: string
-  outcome: 'acknowledged' | 'conflict' | 'denied' | 'uncertain'
+  outcome: 'restored' | 'acknowledged' | 'conflict' | 'denied' | 'uncertain'
 }
 // A running snapshot cannot undo these explicit refusals.
 const refusalNotices = new Map([
@@ -59,8 +59,14 @@ if (props.artifactVersion) target.push(props.artifactVersion.run_id, props.artif
 const storageKey = 'xcagi_queued_feedback_' + JSON.stringify(target)
 const requestId = ref('')
 try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In-memory retry remains available. */ }
-if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
+const restoredId = requestId.value
+const restoredNotice = '上次补充尚未读到回执，重填原文后将先核对原任务。'
 let active = true
+if (restoredId) {
+  notice.value = restoredNotice
+  const currentAccount = captureAuthSession()
+  recheckSession.value = { current: () => active && currentAccount(), outcome: 'restored', notice: restoredNotice }
+}
 let feedbackRequest: AbortController | undefined
 let statusRead: AbortController | undefined
 watch(captureAuthSession(), () => {
@@ -90,6 +96,12 @@ async function submit() {
   const currentAccount = captureAuthSession()
   const current = () => active && currentAccount()
   const id = requestId.value || 'feedback_' + createTraceId()
+  // The stored ID survives navigation even if the original turn no longer accepts feedback.
+  if (id === restoredId) {
+    busy.value = true
+    await readStatus({ current, outcome: 'restored', notice: restoredNotice })
+    if (!current() || !available.value) return
+  }
   remember(id)
   recheckSession.value = undefined
   submittedText.value = text
