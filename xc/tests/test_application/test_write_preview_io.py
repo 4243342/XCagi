@@ -239,3 +239,56 @@ def test_deep_snapshot_json_preserves_originals(tmp_path, monkeypatch, shape):
     assert metadata.read_text(encoding="utf-8") == nested
     assert backup.read_bytes() == b"original"
     assert target.read_bytes() == b"changed"
+
+
+@pytest.mark.parametrize("phase", ["normal", "identity", "link", "existing", "missing_preflight"])
+def test_new_file_identity_failure_retains_pending_receipt(tmp_path, monkeypatch, phase):
+    from app.mod_sdk.employee_tools import workspace
+
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path.resolve() / "new.txt"
+    ctx = {"workspace_root": str(target.parent), "tenant_id": "a"}
+    if phase == "existing":
+        target.write_bytes(b"original")
+    single_link_stat = preview.single_link_stat
+    write_snapshot_bytes = workspace.write_snapshot_bytes
+
+    def fail_after_create(path):
+        if phase in ("identity", "link") and path == target and path.exists():
+            reason = "snapshot_target_changed" if phase == "identity" else "unsupported_link_target"
+            raise preview.SnapshotTargetBlocked(reason)
+        return single_link_stat(path)
+
+    def fail_preflight(path, content, **kwargs):
+        if phase in ("existing", "missing_preflight"):
+            raise preview.SnapshotTargetBlocked("snapshot_target_changed")
+        return write_snapshot_bytes(path, content, **kwargs)
+
+    monkeypatch.setattr(preview, "single_link_stat", fail_after_create)
+    monkeypatch.setattr(workspace, "write_snapshot_bytes", fail_preflight)
+    result = run(
+        write_file(None, {"confirm": True, "path": target.name, "content": "changed"}, ctx)
+    )
+    if phase == "normal":
+        assert result["ok"] and target.read_bytes() == b"changed"
+    elif phase == "existing":
+        assert not result["ok"] and not result.get("outcome_unknown")
+        assert target.read_bytes() == b"original"
+    else:
+        if phase == "missing_preflight":
+            assert not target.exists()
+        else:
+            # The real O_CREAT helper already published an empty target.
+            assert target.read_bytes() == b""
+        assert not result["ok"]
+        assert result["snapshot_status"] == "blocked"
+        assert result["snapshot_reason"] == "target_write_io_failed"
+        assert result["retryable"] is False
+        assert result["outcome_unknown"] is True
+        assert result["reconciliation_required"] is True
+        assert result["execution"] == {"outcome": "unknown", "committed": None}
+        snapshot_id = result["snapshot_id"]
+        root = preview.snapshot_root(target, ctx)
+        assert (root / f"{snapshot_id}.bak").read_bytes() == b""
+        saved = preview.read_snapshot(snapshot_id, target=target, context=ctx)
+        assert saved["pending"] and not saved["existed"]

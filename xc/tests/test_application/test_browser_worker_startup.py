@@ -186,3 +186,42 @@ def test_partial_pipe_allocation_closes_handles_and_accounts_for_folder(
     else:
         assert result["error_code"] == "tool_worker_not_started"
         assert ("browser", "new") not in startup.entries
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_scope_retirement_fences_all_ready_workers_before_cleanup(monkeypatch, clean):
+    entered, release = threading.Event(), threading.Event()
+
+    class Worker:
+        def __init__(self, *, slow=False, clean=True):
+            self.lost = False
+            self.slow = slow
+            self.clean = clean
+
+        def close(self):
+            self.lost = True
+            if self.slow:
+                entered.set()
+                assert release.wait(5)
+            return self.clean
+
+    first = Worker(slow=True)
+    second = Worker(clean=clean)
+    other = Worker()
+    entries = {("a", "run"): first, ("b", "run"): second, ("b", "other"): other}
+    monkeypatch.setattr(workers, "_WORKERS", entries)
+
+    with ThreadPoolExecutor(1) as pool:
+        retiring = pool.submit(workers.close_browser_worker_scope, "run")
+        try:
+            assert entered.wait(2)
+            assert first.lost and second.lost
+            assert not other.lost
+        finally:
+            release.set()
+        assert retiring.result(timeout=5) == 1 + int(clean)
+
+    expected = {("b", "other"): other}
+    if not clean:
+        expected[("b", "run")] = second
+    assert entries == expected
