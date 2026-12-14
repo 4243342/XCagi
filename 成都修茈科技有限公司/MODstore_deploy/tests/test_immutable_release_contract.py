@@ -917,6 +917,8 @@ def test_public_transport_retries_keep_identity_verification(tmp_path):
     assert "--retry 2" in public and "--retry-max-time 35" in public
     assert "--retry" not in local and mismatch == public
     rollback = runtime.read_text().split("rollback() {", 1)[1]
-    assert rollback.index('verify_health_identity "$PUBLIC_HEALTH_URL"') < rollback.index(
-        "CATALOG_SERVICES_STOPPED=0"
-    ) < rollback.index("return 0")
+    assert (
+        rollback.index('verify_health_identity "$PUBLIC_HEALTH_URL"')
+        < rollback.index("CATALOG_SERVICES_STOPPED=0")
+        < rollback.index("return 0")
+    )
