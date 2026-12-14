@@ -195,9 +195,9 @@ def _set_host(monkeypatch, sku):
         monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
 
 
-@pytest.mark.parametrize("sku", ["personal", "enterprise"])
+@pytest.mark.parametrize("sku,use_original", [("personal", False), ("enterprise", False), ("enterprise", True)])
 def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
-    dynamic_chat_runtime, monkeypatch, tmp_path, sku
+    dynamic_chat_runtime, monkeypatch, tmp_path, sku, use_original
 ):
     from copy import deepcopy
 
@@ -212,8 +212,25 @@ def test_workspace_skill_tracks_original_dispatch_and_actual_employee_output(
     context = _platform_account(state)
     body = _request()
     params = body["params"]
+    if use_original:
+        def inspect_contract(binding):
+            if binding.run.metadata.get("management_dispatch_sha256"):
+                tools = state.bridge.list_tool_definitions(state.token)
+                execute = next(tool for tool in tools if tool.name == "execute_action")
+                assert "employee_call" in execute.description
+                assert "employee.list" not in execute.description
+                from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+                with pytest.raises(XiaoxBindingError) as err:
+                    state.bridge.invoke(state.token, "execute_action", {
+                        "tool_id": "employee", "action": "execute",
+                        "params": {"employee_call": "original", "employee_id": "top-architect"},
+                    })
+                assert err.value.code == "management_dispatch_changed" and err.value.before_dispatch
+        state.on_turn = inspect_contract
     state.actions = [
-        {"tool_id": "employee", "action": "execute", "call_id": "site-docs", "params": params}
+        {"tool_id": "employee", "action": "execute", "call_id": "site-docs",
+         "params": {"employee_call": "original"} if use_original else params}
     ]
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
     api = "/api/agent/tasks"
@@ -638,8 +655,9 @@ def test_tenant_admin_can_inspect_but_not_claim_platform_slot(runtime_entry, mon
         assert not db.query(TaskLifecycleIdempotency).filter_by(module="management_cron").first()
 
 
+@pytest.mark.parametrize("original_reference", [False, True])
 def test_one_designated_tenant_operator_can_claim_only_verified_cron(
-    dynamic_chat_runtime, monkeypatch
+    dynamic_chat_runtime, monkeypatch, original_reference
 ):
     from unittest.mock import AsyncMock
 
@@ -674,7 +692,7 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
             "tool_id": "employee",
             "action": "execute",
             "call_id": "site-cron",
-            "params": order["params"],
+            "params": {"employee_call": "original"} if original_reference else order["params"],
         }
     ]
     state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
@@ -694,6 +712,7 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
     assert state.receipts[0].get("pending_approval"), state.receipts[0]
     child = state.repository.get(state.receipts[0]["run_id"])
     assert child.metadata["runtime_context"]["tenant_id"] == "7"
+    assert child.steps[0].params == order["params"]
     from app.application.admin_control.cron_authority import scoped_occurrence
     from app.application.agent_orchestrator.approval_grant import issue_approval_grant
     from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue

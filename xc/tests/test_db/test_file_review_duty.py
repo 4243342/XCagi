@@ -188,7 +188,7 @@ def test_file_review_generation_and_exact_content_only(desktop):
     first = d.assign().json()["duty"]
     d.doc.write_text("initial")
     d.sync()
-    second = d.assign(previous_generation=first["generation"]).json()["duty"]
+    second = d.assign(previous_generation=first["generation"], review_limit=1).json()["duty"]
     assert first["generation"] != second["generation"]
     os.utime(d.doc, ns=(d.doc.stat().st_atime_ns, d.doc.stat().st_mtime_ns + 1_000_000_000))
     d.sync()
@@ -343,3 +343,80 @@ def test_file_review_stop_during_source_check_preserves_pending_receipt(desktop,
     with d.factory() as db:
         assert db.query(AgentTaskRecord).count() == 1
     assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("enabled", "false"),
+        ("reviews_admitted", -1),
+        ("reviews_admitted", False),
+        ("reviews_admitted", 0.5),
+        ("review_limit", True),
+        ("review_limit", 1.5),
+        ("review_limit", 2147483648),
+    ],
+)
+def test_review_waits_for_original_budget_recovery(desktop, field, value):
+    from app.application.employee_runtime import file_review
+
+    d = desktop
+    assert d.assign().status_code == 200
+    d.doc.write_text("first revision")
+    d.sync()
+    storage = file_review._storage(7, 17, d.grant)
+    with d.factory.begin() as db:
+        row = file_review._record(db, storage)
+        original = row.preference_value
+        damaged = json.dumps({**json.loads(original), field: value})
+        row.preference_value = damaged
+    indexer.reconcile_file_observations()
+    file_review.replay_file_reviews()
+    with d.factory.begin() as db:
+        assert db.query(AgentTaskRecord).count() == 0
+        row = file_review._record(db, storage)
+        assert row.preference_value == damaged
+        row.preference_value = original
+    file_review.replay_file_reviews()
+    file_review.replay_file_reviews()
+    with d.factory() as db:
+        assert db.query(AgentTaskRecord).count() == 1
+    assert d.api.get(d.url).json()["duty"]["reviews_admitted"] == 1
+
+
+def test_invalid_budget_keeps_observation_only_and_rechecks_admitted_review(desktop):
+    from app.application.employee_runtime import file_review
+
+    d = desktop
+    assert d.assign(review_limit=1).status_code == 200
+    storage = file_review._storage(7, 17, d.grant)
+
+    def set_count(count):
+        with d.factory.begin() as db:
+            row = file_review._record(db, storage)
+            duty = json.loads(row.preference_value)
+            row.preference_value = json.dumps({**duty, "reviews_admitted": count})
+
+    set_count(-1)
+    d.doc.write_text("observed without a usable budget")
+    d.sync()
+    set_count(0)
+    file_review.replay_file_reviews()
+    with d.factory() as db:
+        assert db.query(NeuroEventLog).filter_by(event_type=indexer.FILE_EVENT).count() == 1
+        assert db.query(AgentTaskRecord).count() == 0
+
+    d.doc.write_text("next revision")
+    d.sync()
+    file_review.replay_file_reviews()
+    with d.factory() as db:
+        run = json.loads(db.query(AgentRunRecord).one().payload_json)
+        context = run["metadata"]["runtime_context"]
+        params = run["steps"][0]["params"]
+    set_count(2)
+    assert not file_review.review_local_file(context, params)["success"]
+    set_count(1)
+    assert file_review.review_local_file(context, params)["success"]
+    file_review.replay_file_reviews()
+    with d.factory() as db:
+        assert db.query(AgentTaskRecord).count() == 1

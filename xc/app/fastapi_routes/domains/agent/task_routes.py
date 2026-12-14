@@ -298,6 +298,7 @@ def _task_envelope(
     viewer: AgentPrincipal | None = None,
     cron_page: list[Any] | None = None,
     snapshot_only: bool = False,
+    compact: bool = False,
 ) -> dict[str, Any]:
     if include_runs:
         runs = (
@@ -353,7 +354,7 @@ def _task_envelope(
         for run in runs
     ]
     payload["active_run"] = (
-        public_run_dict(active, read_run=orchestrator.get_run, principal=viewer)
+        public_run_dict(active, read_run=orchestrator.get_run, principal=viewer, compact=compact)
         if active is not None
         else None
     )
@@ -594,6 +595,7 @@ def list_agent_tasks(
     limit: int = Query(default=50, ge=1, le=200),
     include_archived: bool = Query(default=False),
     principal: AgentPrincipal = Depends(require_agent_principal),
+    compact: bool = False,
 ) -> dict[str, Any] | JSONResponse:
     try:
         repository = get_agent_run_repository()
@@ -622,6 +624,7 @@ def list_agent_tasks(
                         active_runs=active_runs,
                         controls=controls,
                         viewer=principal,
+                        compact=compact,
                     )
                     for task in tasks
                 ],
@@ -772,7 +775,7 @@ def create_agent_task(
         return _create_admitted_task(body, principal)
 
 
-def _create_admitted_task(body, principal):
+def _create_admitted_task(body: dict[str, Any], principal: AgentPrincipal) -> JSONResponse:
     data = body or {}
     params = data.get("params") or {}
     runtime_context_raw = data.get("runtime_context") or {}
