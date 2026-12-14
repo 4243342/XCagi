@@ -262,6 +262,20 @@ export function recoverTaskHistory(runs: AgentRun[], known: TaskItem[]) {
   return { items: [...items.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)), recovered }
 }
 
+// Use server controls for commands. Status-based display defaults are not a server decision.
+export function taskControlSnapshot(task: AgentTaskSummary) {
+  const command = task.control_command
+  const runId = task.active_run_id || task.active_run?.run_id
+  const controlCommand = command && runId && command.task_id === task.task_id && command.run_id === runId ? command : undefined
+  const pendingControl = controlCommand?.status === 'requested' ? controlCommand.action : undefined
+  const uncertain = taskHasUncertainReceipt(task)
+  const active: TaskWorkspaceRun | undefined = activeRunOfSummary(task)
+  const capabilities = uncertain
+    ? { approve: false, pause: false, resume: false, cancel: false, retry: false, evidence: true }
+    : task.capabilities ?? active?.capabilities
+  return { controlCommand, pendingControl, uncertain, capabilities }
+}
+
 export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] {
   return asArray<AgentTaskSummary>(tasks)
     .map((summary) => {
@@ -274,20 +288,21 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
       const activeId = summary.active_run_id || activeRun?.run_id
       const groups = groupAgentRunsIntoTasks(history, activeId)
       const base = activeId ? groups.find(item => activeRunIdOfTask(item) === activeId) : groups[0]
-      const uncertain = taskHasUncertainReceipt(summary)
+      const { controlCommand, pendingControl, uncertain, capabilities } = taskControlSnapshot(summary)
       const rawStatus = uncertain ? 'unknown' : asString(summary.status || activeRun?.status || 'unknown')
-      const capabilities = uncertain ? { approve: false, pause: false, resume: false, cancel: false, retry: false, evidence: true } : summary.capabilities
-      const controlCommand = summary.control_command
-      const pendingControl = controlCommand?.status === 'requested' ? controlCommand.action : ''
+      const controls = capabilities || asRecord(base?.payload).capabilities || {}
+      const available = pendingControl ? { ...controls, [pendingControl]: false } : controls
       const taskStage = uncertain
         ? stageOf('unknown')
         : pendingControl === 'pause'
           ? '正在请求暂停'
           : pendingControl === 'cancel'
             ? '正在请求取消'
-            : rawStatus === 'waiting_user'
-              ? stageOf(taskStatusOf(summary))
-              : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
+            : pendingControl === 'resume'
+              ? '正在请求恢复'
+              : rawStatus === 'waiting_user'
+                ? stageOf(taskStatusOf(summary))
+                : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
       const updatedAt = timestamp(summary.updated_at || activeRun?.updated_at) || Date.now()
       const canonicalProgress = summary.progress?.percent
       const hasCanonicalProgress = Number.isFinite(canonicalProgress)
@@ -320,7 +335,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
             attentionState: summary.attention_state || '',
             controlCommand,
             execution: summary.execution,
-            capabilities: capabilities || {},
+            capabilities: available,
             rawRunStatus: rawStatus,
             stateDimensions: taskStateDimensions(summary),
             artifacts: summaryArtifacts,
@@ -352,7 +367,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           attentionState: summary.attention_state || '',
           controlCommand,
           execution: summary.execution,
-          capabilities: capabilities || asRecord(base.payload).capabilities || {},
+          capabilities: available,
           rawRunStatus: rawStatus,
           stateDimensions: taskStateDimensions(summary),
           artifacts: asRecord(base.payload).artifacts && asArray(asRecord(base.payload).artifacts).length
