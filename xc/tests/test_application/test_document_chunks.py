@@ -450,3 +450,55 @@ def test_ingest_chunk_source_and_embedding_authority(tmp_path, generated) -> Non
     else:
         assert "_embedding" not in chunk.metadata
         assert "_embedding_fingerprint" not in chunk.metadata
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("metadata.source", "policy", None),
+        ("metadata.source", "notes", "result_document_chunks_changed"),
+        ("metadata.source", "", "result_document_chunks_changed"),
+        ("metadata.source", None, "result_document_chunks_changed"),
+        ("metadata.source", ["policy"], "result_document_chunks_changed"),
+        ("metadata.source", {}, "result_document_chunks_changed"),
+        ("metadata.source", "MISSING", "result_document_chunks_changed"),
+        ("source", "notes", "result_document_chunks_changed"),
+        ("source_url", "notes", "result_document_chunks_changed"),
+        ("metadata.tenant_id", "other", "result_document_chunks_changed"),
+        ("metadata.dataset_id", "other", "result_document_chunks_changed"),
+        ("metadata.document_version", 0, "result_document_chunks_changed"),
+        ("text", "changed", "result_document_chunks_changed"),
+    ],
+)
+def test_document_readback_requires_authoritative_chunk_source(
+    tmp_path, field, value, expected
+) -> None:
+    from copy import deepcopy
+
+    from app.application.dataset_rag.document_readback import document_content_mismatch
+
+    service = _service(tmp_path)
+    text = "policy"
+    doc_id = _ingest(service, source="policy", text=text)
+    snapshot = service._repository.read_committed_dataset("kb")
+    assert snapshot is not None
+    document = snapshot["documents"][doc_id]
+    chunks = [
+        chunk for chunk in snapshot["chunks"] if chunk["metadata"]["document_id"] == doc_id
+    ]
+    assert len(chunks) == 1
+    assert document_content_mismatch(
+        document, chunks, text=text, access=_ctx(), dataset_id="kb"
+    ) is None
+    chunks = deepcopy(chunks)
+    target = chunks[0]["metadata"] if field.startswith("metadata.") else chunks[0]
+    key = field.split(".")[-1]
+    if value == "MISSING":
+        target.pop(key)
+    else:
+        target[key] = value
+    before = deepcopy((document, chunks))
+    assert document_content_mismatch(
+        document, chunks, text=text, access=_ctx(), dataset_id="kb"
+    ) == expected
+    assert (document, chunks) == before
