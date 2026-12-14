@@ -23,9 +23,17 @@ logger = logging.getLogger(__name__)
 class PersonaLlmClient:
     """同步 OpenAI 兼容客户端 → 异步 ``chat_completion`` 适配器。"""
 
-    def __init__(self, temperature: float = 0.0, max_tokens: int = 300):
+    def __init__(
+        self,
+        temperature: float = 0.0,
+        max_tokens: int = 300,
+        profile: str = "persona",
+        response_format: dict | None = None,
+    ):
         self._temperature = temperature
         self._max_tokens = max_tokens
+        self._profile = profile
+        self._response_format = response_format
 
     async def chat_completion(self, messages: list[dict]) -> dict[str, Any]:
         """调用主对话的 LLM 做一次风格校准补全。
@@ -48,14 +56,19 @@ class PersonaLlmClient:
         create = client.chat.completions.create
         from app.infrastructure.llm.model_admission import admit_model_call, model_call_slot
 
-        with model_call_slot(None, profile="persona"):
-            admit_model_call(None, profile="persona")
+        with model_call_slot(None, profile=self._profile):
+            admit_model_call(None, profile=self._profile)
             try:
                 resp = create(
                     model=model,
                     messages=messages,
                     temperature=self._temperature,
                     max_tokens=self._max_tokens,
+                    **(
+                        {"response_format": self._response_format}
+                        if self._response_format is not None
+                        else {}
+                    ),
                 )
             except APITimeoutError as exc:
                 raise TimeoutError("Persona LLM API timed out") from exc
