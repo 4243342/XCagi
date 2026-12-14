@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from modstore_server import customer_ticket_github as bridge
 from modstore_server import para_delegate_handler as para
 from modstore_server.customer_issue_delivery_contract import (
     execution_pending,
@@ -466,3 +467,78 @@ def test_missing_second_post_receipt_requires_device_bound_readback():
     assert not para_task_succeeded(task, "original", ["child-1"], ["device-1", "device-2"])
     task["subTasks"][1]["device_id"] = "device-2"
     assert para_task_succeeded(task, "original", ["child-1"], ["device-1", "device-2"])
+
+
+DRAFT = {
+    "title": "员工图谱显示故障",
+    "body": "复现步骤：打开员工图谱。预期：员工节点正常展示。实际：节点空白。验收：重新打开有节点。",
+    "confirm_public": True,
+}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"continuation_pending": True},
+        {
+            "failure_handled_attempts": ["a"],
+            "follow_up_intents": {"a": {"state": "dispatching"}},
+        },
+    ],
+)
+def test_failed_attempt_does_not_finish_before_recovery(extra):
+    claim = {"team": [{"status": "failed", "attempt_id": "a"}], **extra}
+    assert not bridge._settled(claim, [])
+
+
+def test_finished_requires_recovery_and_outstanding_receipts_settled():
+    claim = {
+        "team": [{"status": "failed", "attempt_id": "a"}],
+        "failure_handled_attempts": ["a"],
+        "follow_up_intents": {"a": {"state": "completed"}},
+    }
+    assert bridge._settled(claim, [])
+    assert not bridge._settled(claim, [{"state": "pending"}])
+    assert not bridge._settled(claim, [{"state": "completed", "requires_reconciliation": True}])
+    assert not bridge._settled({**claim, "team": [{"status": "dispatching"}]}, [])
+
+
+def test_retry_prompt_keeps_public_boundary(monkeypatch):
+    from modstore_server import incident_team_orchestrator as orchestrator
+
+    class Captured(Exception):
+        pass
+
+    def capture(**kwargs):
+        assert kwargs["payload"] == {
+            "scope": "fhd",
+            "issue_domain": None,
+            "intent": None,
+            "source": None,
+            "title": DRAFT["title"],
+            "summary": DRAFT["body"],
+        }
+        raise Captured
+
+    monkeypatch.setattr(orchestrator, "_task_for_role", capture)
+    with pytest.raises(Captured):
+        orchestrator._retry_member(
+            event_id=1,
+            member={"role": "fix", "employee_id": "test"},
+            team_plan={},
+            payload={
+                "scope": "fhd",
+                "summary": "PRIVATE",
+                "user_id": 999,
+                "ticket_no": "PRIVATE",
+                "github_workspace": {
+                    "public_title": DRAFT["title"],
+                    "public_summary": DRAFT["body"],
+                },
+            },
+            event_type="test",
+            source="test",
+            uid=0,
+            prev_results={},
+        )

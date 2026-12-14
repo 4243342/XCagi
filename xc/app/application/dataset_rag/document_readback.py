@@ -28,6 +28,20 @@ from app.application.dataset_rag.repository import DatasetRepository
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
+def agent_ingest_read_repository() -> DatasetRepository:
+    """Resolve the existing store without starting its writer or recovery workers."""
+    from app.application import dataset_rag_app_service as service_module
+
+    service = service_module._dataset_rag_app_service
+    return (
+        service._repository
+        if service is not None
+        else DatasetRepository(
+            service_module._default_storage_path(), prepare_loaded_state=lambda state: None
+        )
+    )
+
+
 def elt_deletion_digest(
     dataset: str,
     document: str,

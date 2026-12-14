@@ -58,18 +58,20 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     classification_metadata,
+    hierarchy_goal_feedback,
     hierarchy_review_state,
     released_runtime_artifacts,
+    runtime_budget_stop_reason,
     withhold_runtime_output,
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     classify_runtime_result as _classify,
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
-    model_unsettled as _model_unsettled,
+    has_blocking_receipt as _has_blocking_receipt,
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
-    receipt_settled_failure as _receipt_settled_failure,
+    model_unsettled as _model_unsettled,
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_state as _receipt_state,
@@ -79,6 +81,9 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     runtime_failure_diagnostics as _failure_diagnostics,
+)
+from app.domain.task_lifecycle.agent_runtime_results import (
+    write_goal_unmet as _write_goal_unmet,
 )
 from app.domain.task_lifecycle.react_progress import (
     CONTROL_KEY,
@@ -151,23 +156,6 @@ async def _recall_decomposition_context(
     )
 
 
-def _budget_stop_reason(binding: Any) -> str:
-    """Keep durable planning stops distinct from business verification failures."""
-    for key in ("tool_call_limit", "model_call_limit"):
-        reason = ((binding.metadata or {}).get(key) or {}).get("reason")
-        if reason in {
-            "model_call_budget_exhausted",
-            "tool_call_budget_exhausted",
-            "tool_loop_detected",
-        }:
-            return str(reason)
-    return ""
-
-
-def _classification_metadata(binding: Any) -> dict[str, Any]:
-    return classification_metadata(binding.run)
-
-
 def _hierarchy_feedback(binding: Any, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return host tree facts, not a synthesized independent review judgment."""
     hierarchy = hierarchy_review_state(binding.run.metadata, rows)
@@ -175,70 +163,7 @@ def _hierarchy_feedback(binding: Any, rows: list[dict[str, Any]]) -> dict[str, A
         return None
     if hierarchy.get("error_code"):
         raise XiaoxBindingError("hierarchy_invalid", "原任务层级证据无法核对")
-    from app.domain.task_lifecycle.hierarchy import hierarchy_view
-
-    page = hierarchy_view(hierarchy, limit=8)
-    pending = [
-        key
-        for key, node in hierarchy["nodes"].items()
-        if not node["child_node_ids"]
-        and node["state"] != "verified"
-        and not node.get("replacement_node_id")
-    ]
-    return {
-        "feedback": "原任务层级尚未完成。调用 task_plan_read 和 task_plan_revise 按需细化或修订未执行目标，"
-        "已证实没有业务效果的失败可保留原节点并用 replacements 关联替代节点；"
-        "用 pending_goal_node_ids 按节点读取完整目标，按 next_offset 翻页；"
-        "通过原工具入口执行就绪原子目标，仅在全部回执核验后提交完整结果。",
-        "hierarchy_digest": hierarchy["hierarchy_digest"],
-        "hierarchy_version": hierarchy["version"],
-        "pending_goal_node_ids": pending,
-        "pending_goal_count": len(pending),
-        "hierarchy_page": {
-            **{key: page[key] for key in ("total_nodes", "offset", "next_offset", "truncated")},
-            "nodes": {
-                key: {field: node[field] for field in ("parent_node_id", "kind", "state")}
-                for key, node in page["nodes"].items()
-            },
-        },
-        "completed_goal_node_ids": [
-            key for key, node in hierarchy["nodes"].items() if node["state"] == "verified"
-        ],
-        "constraints": "保留已执行任务及原回执；不重做已完成或未知写入。"
-        "原始目标、权限、审批、全局预算及递归限制继续生效，达到限制保持未完成。",
-        "required_channel": "host_tools",
-    }
-
-
-def _write_goal_unmet(review: dict[str, Any]) -> bool:
-    goals = ((review.get("review") or {}).get("goals")) or []
-    return any(
-        isinstance(goal, dict)
-        and goal.get("kind") == "write"
-        and goal.get("status") not in {"satisfied", "not_applicable"}
-        for goal in goals
-    )
-
-
-def _has_blocking_receipt(
-    rows: list[dict[str, Any]],
-    *,
-    allow_verified_writes: bool = False,
-) -> bool:
-    # Settled no-effect failures and verified reads leave room for correction.
-    # Verified writes require a distinct missing goal bound to the current review.
-    return any(
-        _receipt_state(row) not in {"missing", "skipped"}
-        and not _receipt_settled_failure(row)
-        and not (
-            (
-                row.get("read_only") is True
-                or (allow_verified_writes and row.get("read_only") is False)
-            )
-            and _receipt_verified(row)
-        )
-        for row in rows
-    )
+    return hierarchy_goal_feedback(hierarchy)
 
 
 def _compensation_feedback(binding: Any, rows: list[dict[str, Any]]) -> str | None:
@@ -627,7 +552,7 @@ async def run_xiaox_agent(
             status: RunStatus = _classify(
                 result,
                 rows,
-                _classification_metadata(binding),
+                classification_metadata(binding.run),
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
@@ -638,10 +563,12 @@ async def run_xiaox_agent(
             )
 
             native_items_unsettled = native_item_completion_missing(binding.metadata)
-            native_end_missing = bool(binding.metadata.get("runtime_attempt")) and not native_terminal_observed(
-                binding.metadata
+            native_end_missing = bool(
+                binding.metadata.get("runtime_attempt")
+            ) and not native_terminal_observed(binding.metadata)
+            native_items_missing = native_items_unsettled or bool(
+                result.get("native_item_completion_missing")
             )
-            native_items_missing = native_items_unsettled or bool(result.get("native_item_completion_missing"))
             if native_items_missing:
                 withhold_runtime_output(
                     result,
@@ -764,7 +691,7 @@ async def run_xiaox_agent(
                     error="等待原模型请求的终态与计量回执。",
                     output="等待原模型请求的终态与计量回执。",
                 )
-            budget_stop = _budget_stop_reason(binding)
+            budget_stop = runtime_budget_stop_reason(binding.metadata)
             if budget_stop:
                 result["planning_stop_reason"] = budget_stop
             if (
@@ -1138,11 +1065,7 @@ async def run_xiaox_agent(
             checkpoint_source = queued_checkpoint_source(
                 previous.run, verification_only=verification_only
             )
-            if (
-                verification_only
-                and answer_to_waiting_input
-                and task != previous.run.message
-            ):
+            if verification_only and answer_to_waiting_input and task != previous.run.message:
                 raise XiaoxBindingError(
                     "goal_verification_not_resumable",
                     "原任务核验检查点尚未结算，不能修改其冻结输入",
@@ -1162,7 +1085,7 @@ async def run_xiaox_agent(
                 _classify(
                     result,
                     rows,
-                    _classification_metadata(previous),
+                    classification_metadata(previous.run),
                     completion_mode,
                     "completed",
                 )
@@ -1172,7 +1095,7 @@ async def run_xiaox_agent(
                 _classify(
                     result,
                     rows,
-                    _classification_metadata(previous),
+                    classification_metadata(previous.run),
                     completion_mode,
                     "completed",
                 )
@@ -1649,7 +1572,8 @@ async def run_xiaox_agent(
                                     # The dispatch intent is already durable. A lost
                                     # transport cannot establish a failed business effect.
                                     raise XiaoxTransportError(
-                                        "xiaox_timeout" if isinstance(exc, TimeoutError)
+                                        "xiaox_timeout"
+                                        if isinstance(exc, TimeoutError)
                                         else "xiaox_connection_lost",
                                         "原生事件传输中断，原业务效果待核对",
                                         outcome_unknown=True,
@@ -1689,7 +1613,8 @@ async def run_xiaox_agent(
                                         or not native_snapshot_item_terminal(item)
                                     ):
                                         raise XiaoxBindingError(
-                                            "runtime_event_conflict", "终态后仅允许原生已观察条目回读"
+                                            "runtime_event_conflict",
+                                            "终态后仅允许原生已观察条目回读",
                                         )
                                 if method in {
                                     "turn/started",
@@ -1720,7 +1645,13 @@ async def run_xiaox_agent(
                                         "task_id": fact["task_id"],
                                         **{
                                             key: fact[key]
-                                            for key in ("thread_id", "turn_id", "item_id", "item_type", "status")
+                                            for key in (
+                                                "thread_id",
+                                                "turn_id",
+                                                "item_id",
+                                                "item_type",
+                                                "status",
+                                            )
                                         },
                                     }
                                     if "native_error_kind" in fact:
@@ -1884,7 +1815,7 @@ async def run_xiaox_agent(
                             texts.clear()  # Never publish the superseded answer.
                         if (
                             _model_unsettled(binding.metadata)
-                            or _budget_stop_reason(binding)
+                            or runtime_budget_stop_reason(binding.metadata)
                             or binding.metadata.get("waiting_input")
                             or any(
                                 _receipt_state(row) in (_WAITING | _ACTIVE | {"unknown"})
