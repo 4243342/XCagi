@@ -568,6 +568,7 @@ def test_manual_final_guard_preserves_authority_and_recovers_sqlite_projection(
     ]
     assert _projection_rows(tmp_path) == original_rows
 
+
 @pytest.mark.parametrize("error_kind", ["allowed", "revoked", "value_error", "runtime_error"])
 def test_refresh_actor_adapter_preserves_exact_denial_boundary(error_kind):
     from app.application import dataset_rag_app_service as adapter
