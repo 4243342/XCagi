@@ -4,16 +4,41 @@ import { asRecord } from '@/utils/typeGuards'
 
 export type ChatExecutionRecord = NonNullable<UiChatMessage['execution']>
 
+type ExecutionEvidence = { committed?: unknown; effect?: unknown; outcome?: unknown }
+
+export function conflictingChatExecution(execution?: ExecutionEvidence | null, notStarted = false): boolean {
+  if (!execution) return false
+  const effect = String(execution.effect || '').trim().toLowerCase()
+  const outcome = String(execution.outcome || '').trim().toLowerCase()
+  const write = ['created', 'committed', 'partial'].includes(effect)
+  const noWrite = notStarted || outcome === 'not_executed' || outcome === 'none'
+  if (noWrite && (write || execution.committed === true || outcome === 'partial')) return true
+  return (write && execution.committed !== true)
+    || (outcome === 'partial' && typeof execution.committed !== 'boolean')
+}
+
 export function readChatExecution(payload: unknown): ChatExecutionRecord | undefined {
   const row = asRecord(payload)
   const data = asRecord(row.data)
   const nested = asRecord(data.data)
-  const raw = asRecord(row.execution || data.execution || nested.execution)
+  const layers = [row, data, nested]
+  const records = layers.filter(item => item.execution).map(item => asRecord(item.execution))
+  const raw = records[0] ?? {}
+  const notStarted = layers.some(item => item.execution_started === false)
+  const noWrite = notStarted || layers.some(item => ['none', 'not_executed'].includes(String(item.execution_outcome)))
+  const partial = layers.some(item => item.execution_outcome === 'partial')
+  // 网关与业务响应可能各自携带回执。外层旧预览不能盖过内层已写入的证据。
+  const mixed = records.slice(1).some(other =>
+    (typeof other.committed === 'boolean' && other.committed !== raw.committed)
+    || (other.outcome === 'partial' && raw.outcome !== 'partial')
+    || (other.effect === 'partial' && raw.effect !== 'partial')
+    || (raw.committed === true && ['none', 'not_executed'].includes(String(other.outcome))))
   const uncertain = requiresTurnReconciliation(row) || requiresTurnReconciliation(raw) || raw.effect === 'unknown'
+    || mixed || records.some(record => conflictingChatExecution(record, noWrite))
+    || (partial && (noWrite || raw.committed !== true))
   if (!uncertain && typeof raw.committed !== 'boolean') {
     // 模型/规划阶段就失败时，后端会明确标记尚未开始执行：本回合没有任何业务写入。
-    const started = row.execution_started ?? data.execution_started ?? nested.execution_started
-    if (started === false) {
+    if (notStarted) {
       return { idempotencyKey: '', intent: '', committed: false, effect: 'none', outcome: 'not_executed' }
     }
     return undefined
@@ -24,7 +49,7 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
     committed: raw.committed === true,
     ...(typeof raw.confirmable === 'boolean' ? { confirmable: raw.confirmable } : {}),
     effect: uncertain ? 'unknown' : String(raw.effect || 'none'),
-    outcome: uncertain ? 'unknown' : String(raw.outcome || ''),
+    outcome: uncertain ? 'unknown' : partial ? 'partial' : String(raw.outcome || ''),
     tenantId: String(raw.tenant_id || raw.tenantId || ''),
     customerCount: typeof raw.customer_count === 'number' ? raw.customer_count : typeof raw.customerCount === 'number' ? raw.customerCount : null,
     productCount: typeof raw.product_count === 'number' ? raw.product_count : typeof raw.productCount === 'number' ? raw.productCount : null,
@@ -41,7 +66,7 @@ type ChatExecutionLike = { intent?: string; committed?: boolean; effect?: string
  */
 export function chatExecutionOutcome(execution: ChatExecutionLike): ChatExecutionOutcome {
   const raw = String(execution?.outcome || '').toLowerCase()
-  if (raw === 'unknown' || execution?.effect === 'unknown') return 'unknown'
+  if (conflictingChatExecution(execution) || raw === 'unknown' || execution?.effect === 'unknown') return 'unknown'
   if (raw === 'not_executed' || raw === 'none') return 'not_executed'
   if (raw === 'partial') return 'partial'
   if (execution?.effect === 'partial') return 'partial'
