@@ -55,6 +55,17 @@ def test_missing_bound_actor_never_inherits_ambient_dataset_authority(captured):
     assert captured == []
 
 
+def test_revoked_dataset_access_refresh_returns_none(monkeypatch):
+    from app.application import dataset_rag_app_service as service_module
+
+    def revoked(_context):
+        raise AgentModAuthorizationError("authorization revoked")
+
+    monkeypatch.setattr(service_module, "get_agent_dataset_access_context", revoked)
+
+    assert service_module.refresh_agent_dataset_access({}) is None
+
+
 @pytest.mark.parametrize("requested_tenant", [None, ""])
 def test_dataset_admin_import_defaults_to_bound_tenant(
     trusted_actor, monkeypatch, tmp_path, requested_tenant
