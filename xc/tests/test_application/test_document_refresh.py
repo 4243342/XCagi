@@ -12,6 +12,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -374,3 +375,71 @@ def test_refresh_route_dispatches_and_ingest_records_source_coordinates() -> Non
     assert refreshed.status_code == 200
     assert calls[1]["action"] == "refresh_document"
     assert calls[1]["params"] == {"dataset_id": "kb", "document_id": "doc_1"}
+
+
+@pytest.mark.parametrize("text", [_ORIGINAL, _UPDATED])
+@pytest.mark.parametrize("phase", ["before_fetch", "after_fetch", "locked", "allowed"])
+def test_manual_refresh_rechecks_current_actor(tmp_path, text, phase) -> None:
+    service = _service(tmp_path)
+    document_id = _seed(service)
+    storage = tmp_path / "datasets.json"
+    before = storage.read_bytes()
+    calls = 0
+
+    def resolve():
+        nonlocal calls
+        calls += 1
+        deny_at = {"before_fetch": 1, "after_fetch": 2, "locked": 3}.get(phase)
+        return None if deny_at is not None and calls >= deny_at else _ctx()
+
+    with patch(
+        "app.infrastructure.document_parsing.web_fetch.fetch_url_text",
+        return_value=_page(text),
+    ) as fetch:
+        result = service.refresh_document(
+            "kb", document_id, tenant_id="t1", access_context=_ctx(), refresh_access=resolve
+        )
+
+    if phase == "allowed":
+        assert result["success"] is True
+        assert result["changed"] is (text == _UPDATED)
+    else:
+        assert result["success"] is False
+        assert result["error_code"] == "dataset_source_authority_unavailable"
+        assert storage.read_bytes() == before
+        if phase == "before_fetch":
+            fetch.assert_not_called()
+        assert _service(tmp_path).status("kb", tenant_id="t1", access_context=_ctx())[
+            "document_count"
+        ] == 1
+
+
+def test_manual_batch_stops_on_revocation(tmp_path) -> None:
+    service = _service(tmp_path)
+    _seed(service)
+    _seed(service, source="second.md", allow_duplicate=True)
+    storage = tmp_path / "datasets.json"
+    before = storage.read_bytes()
+    enabled = True
+
+    def fetch(_url):
+        nonlocal enabled
+        enabled = False
+        return _page(_ORIGINAL)
+
+    with patch(
+        "app.infrastructure.document_parsing.web_fetch.fetch_url_text", side_effect=fetch
+    ) as external:
+        result = service.refresh_documents(
+            "kb",
+            tenant_id="t1",
+            access_context=_ctx(),
+            refresh_access=lambda: _ctx() if enabled else None,
+        )
+
+    assert result["success"] is False
+    assert result["error_code"] == "dataset_source_authority_unavailable"
+    assert result["processed"] == result["failed"] == 1
+    assert result["truncated"] is True
+    assert external.call_count == 1
+    assert storage.read_bytes() == before

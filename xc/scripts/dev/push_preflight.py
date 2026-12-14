@@ -22,10 +22,12 @@ BASELINE = "xc/metrics/line_baseline.json"
 
 
 def _git(*args: str) -> str:
-    proc = subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True)
+    proc = subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True)
     if proc.returncode != 0:
-        raise SystemExit(f"[preflight] git {' '.join(args)} 失败：{proc.stderr.strip()}")
-    return proc.stdout
+        raise SystemExit(
+            f"[preflight] git {' '.join(args)} 失败：{proc.stderr.decode('utf-8', errors='replace').strip()}"
+        )
+    return proc.stdout.decode("utf-8")
 
 
 def product_patterns(workflow_text: str) -> list[str]:
@@ -35,7 +37,8 @@ def product_patterns(workflow_text: str) -> list[str]:
 
 def unreleased_range(changelog_text: str) -> tuple[int, int] | None:
     """「## Unreleased」节的 1 起始行号区间（含首尾）；没有该节返回 None。"""
-    lines = changelog_text.splitlines()
+    # Git counts LF only, including when a line contains Unicode separators or bare CR.
+    lines = changelog_text.removesuffix("\n").split("\n")
     start = next((i for i, ln in enumerate(lines, 1) if ln.startswith("## Unreleased")), None)
     if start is None:
         return None
@@ -48,15 +51,20 @@ def unreleased_range(changelog_text: str) -> tuple[int, int] | None:
 def added_line_numbers(diff_u0: str) -> list[int]:
     """从 `git diff -U0` 输出取新增的非空行在新文件中的行号。"""
     numbers: list[int] = []
-    current = 0
-    for ln in diff_u0.splitlines():
-        hunk = re.match(r"^@@ -\S+ \+(\d+)(?:,\d+)? @@", ln)
+    current: int | None = None
+    remaining = 0
+    for ln in diff_u0.split("\n"):
+        hunk = re.match(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", ln)
         if hunk:
             current = int(hunk.group(1))
-        elif ln.startswith("+") and not ln.startswith("+++"):
-            if ln[1:].strip():
+            remaining = int(hunk.group(2)) if hunk.group(2) is not None else 1
+        elif ln.startswith("diff --git "):
+            current, remaining = None, 0
+        elif current is not None and remaining > 0 and ln.startswith(("+", " ")):
+            if ln.startswith("+") and ln[1:].strip():
                 numbers.append(current)
             current += 1
+            remaining -= 1
     return numbers
 
 
@@ -68,7 +76,7 @@ def check_changelog(base: str, branch: str) -> tuple[bool, str]:
     product = [p for p in changed if any(fnmatch(p, pat) for pat in patterns)]
     if not product:
         return True, "未改产品代码路径，不要求 CHANGELOG"
-    span = unreleased_range((REPO_ROOT / CHANGELOG).read_text(encoding="utf-8"))
+    span = unreleased_range((REPO_ROOT / CHANGELOG).read_bytes().decode("utf-8"))
     added = added_line_numbers(_git("diff", "-U0", base, "--", CHANGELOG))
     if span and any(span[0] < n <= span[1] for n in added):
         return True, "CHANGELOG.md「## Unreleased」已有新增说明"

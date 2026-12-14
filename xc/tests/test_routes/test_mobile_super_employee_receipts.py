@@ -677,3 +677,32 @@ async def test_host_only_upgrade_reads_original_mobile_turn_without_dispatch(
         if live:
             with tenant_scope(actor.tenant_id):
                 settle_chat_turn("execute once", original, receipt, "completed")
+
+
+@pytest.mark.asyncio
+async def test_same_enterprise_members_recover_only_their_own_builtin_turn(
+    bound_super, trusted_actor
+):
+    from dataclasses import replace
+
+    component, first, service = bound_super
+    second = trusted_actor(user_id=72, tenant_id=first.tenant_id, role="admin")
+    component.ports = replace(component.ports, mobile_request_user_id=lambda request, user: user.id)
+    service.invoke.side_effect = lambda **kwargs: {
+        "dispatch": {
+            "request_id": f"dispatch-{kwargs['user_id']}",
+            "task_id": f"task-{kwargs['user_id']}",
+            "status": "completed",
+        },
+        "assistant_message": {"body": f"reply-{kwargs['user_id']}"},
+    }
+    for member in (first, second, first, second):
+        response = await component._invoke(
+            member.request,
+            "codex",
+            CodexSuperEmployeeMobileMessageBody(**_body()),
+            SimpleNamespace(id=member.user_id),
+        )
+        assert response["data"]["task_id"] == f"task-{member.user_id}"
+        assert response["data"]["execution_state"] == "completed"
+    assert service.invoke.call_count == 2

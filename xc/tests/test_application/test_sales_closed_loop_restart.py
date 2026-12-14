@@ -325,7 +325,14 @@ def invalidate_phase(db_path: Path, marker: Path, action: str) -> None:
             assert task_conversation_store.delete_messages_from(**identity, message_id=message_id)
         with factory() as db:
             session = (
-                db.query(AIConversationSession).filter_by(session_id=identity["session_id"]).one()
+                db.query(AIConversationSession)
+                .filter_by(
+                    user_id=identity["user_id"],
+                    scope_tenant_id="1",
+                    scope_mod_id="",
+                    public_session_id=identity["session_id"],
+                )
+                .one()
             )
             assert session.revision == payload["conversation_revision"] + 1
             assert (session.deleted_at is not None) == (action == "delete")

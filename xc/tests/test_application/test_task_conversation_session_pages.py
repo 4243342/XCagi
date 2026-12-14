@@ -21,7 +21,14 @@ def test_titled_session_pages_use_one_select_per_reader(store, limit):
     with get_db() as db:
         engine = db.get_bind()
         db.add_all(
-            AIConversationSession(session_id=f"titled-{i}", user_id=41, title=f"title-{i}")
+            AIConversationSession(
+                session_id=f"titled-{i}",
+                public_session_id=f"titled-{i}",
+                scope_tenant_id="12",
+                scope_mod_id="",
+                user_id=41,
+                title=f"title-{i}",
+            )
             for i in range(501)
         )
         db.commit()
@@ -64,7 +71,14 @@ def test_session_page_matches_single_reader_for_legacy_mixed_owners(store):
         for sid, owner, title, private_owner in samples:
             db.add(
                 AIConversationSession(
-                    session_id=sid, user_id=owner, title=title, summary="legacy", message_count=3
+                    session_id=sid,
+                    public_session_id=sid if owner else None,
+                    scope_tenant_id="12" if owner else None,
+                    scope_mod_id="" if owner else None,
+                    user_id=owner,
+                    title=title,
+                    summary="legacy",
+                    message_count=3,
                 )
             )
             db.flush()
@@ -90,10 +104,11 @@ def test_session_page_matches_single_reader_for_legacy_mixed_owners(store):
         }
     reader = ConversationService()
     legacy = {row[1]: row[3:7] for row in reader.get_sessions(user_id="41")}
-    assert legacy == {sid: expected[sid] for sid in ["mixed", "renamed", "blank", "unowned"]}
+    assert legacy == {sid: expected[sid] for sid in ["mixed", "renamed", "blank"]}
     assert legacy["mixed"][:3] == ("public", "public", 1)
     assert legacy["renamed"][:3] == ("manual", "public", 1)
-    assert legacy["unowned"][:3] == ("public", "public", 1)
+    assert "unowned" not in legacy
+    assert expected["unowned"][:3] == ("public", "public", 1)
     assert legacy["blank"][:3] == ("public", "legacy", 3)
     page = store.list_sessions(user_id=41, limit=10)
     assert {row["session_id"] for row in page} == {"mixed", "renamed", "blank"}

@@ -326,8 +326,8 @@ def test_generated_task_workspace_does_not_replace_real_conversation_authority(
     trusted_actor, fault
 ):
     from app.application.task_conversation_store import TaskConversationStore
-    from app.db.models.ai import AIConversationSession
     from app.infrastructure.tenant_scope import tenant_scope
+    from tests.fixtures.conversation_scope import host_session
 
     actor = trusted_actor()
     conversation = "original-authorized-conversation"
@@ -350,7 +350,7 @@ def test_generated_task_workspace_does_not_replace_real_conversation_authority(
         incoming["_conversation_revision"] = 1
     elif fault == "stored_revision":
         with actor.factory.begin() as db:
-            db.query(AIConversationSession).filter_by(session_id=conversation).one().revision = 1
+            host_session(db, actor, conversation).revision = 1
     if fault:
         with pytest.raises(XiaoxBindingError) as denied:
             narrow_hierarchy_actions(incoming, None, None, repository=state.store.repository)

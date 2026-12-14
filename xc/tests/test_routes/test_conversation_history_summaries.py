@@ -58,7 +58,16 @@ def test_authorized_pages_preserve_bound_runs_turns_and_event_order(trusted_acto
     repo.save(run)
     repo.save(foreign)
     with owner.factory.begin() as db:
-        db.add(AIConversationSession(session_id=sid, user_id=owner.user_id, revision=1))
+        db.add(
+            AIConversationSession(
+                session_id=sid,
+                public_session_id=sid,
+                scope_tenant_id=str(owner.tenant_id),
+                scope_mod_id="",
+                user_id=owner.user_id,
+                revision=1,
+            )
+        )
         db.flush()
         for ledger, turn in [(run, "a"), (run, "b"), (run, "a"), (run, "missing"), (foreign, "a")]:
             binding = {"run_id": ledger.run_id, "turn_id": turn}

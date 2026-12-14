@@ -25,8 +25,8 @@ def _manager(tenant=1, *, shared=False, employee="same-worker", **kwargs):
 @pytest.fixture
 def vectors(tmp_path, monkeypatch):
     from app.application import user_memory_vector_app_service as service
-    from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
     from app.domain.shared_services import user_memory_service as authority
+    from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
 
     # Use real durable MemoryV2 storage isolated from other suites and owners.
     monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "authority.json"))
@@ -387,6 +387,9 @@ def test_employee_memory_does_not_become_public_history(tmp_path, monkeypatch):
         db.add(
             AIConversationSession(
                 session_id=sid,
+                public_session_id=sid,
+                scope_mod_id="",
+                scope_tenant_id="1",
                 user_id=41,
                 title="Legacy private task",
                 summary="Legacy private result",

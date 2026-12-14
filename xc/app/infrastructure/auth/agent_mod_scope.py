@@ -309,10 +309,14 @@ def agent_mod_execution_scope(binding: dict[str, Any] | None):
             "account_role"
         ) != str(row.user.role or ""):
             raise AgentModAuthorizationError("任务绑定的账号范围已变化，请重新授权")
+    from app.domain.conversation.storage_scope import worker_mod
+
     token = set_request_active_mod_id(mod_id)
+    scope_token = worker_mod.set((user_id, binding["account_tenant_id"], mod_id))
     try:
         yield
     finally:
+        worker_mod.reset(scope_token)
         reset_request_active_mod_id(token)
 
 

@@ -213,7 +213,8 @@ def test_next_document_recovers_after_pickup_directory_cleanup(tmp_path, monkeyp
     token = store_document_pickup(b"one", "one.txt", "text/plain")
     assert pop_document_pickup(token) == (b"one", "one.txt", "text/plain")
     base = _pickup_base_dir()
-    base.rmdir()
+    # Fixed lock-slot files may remain after a successful consume.
+    shutil.rmtree(base)
     current = tmp_path / ("second" if moved else "first")
     monkeypatch.setenv("WORKSPACE_ROOT", str(current))
     second = store_document_pickup(b"two", "two.txt", "text/plain")
@@ -284,7 +285,7 @@ def test_parallel_pickups_never_publish_or_prune_an_incomplete_document(
     assert visible == [second]
     assert pop_document_pickup(token) == (b"one", "one.txt", "text/plain")
     assert pop_document_pickup(token) is None
-    assert not list(tmp_path.iterdir())
+    assert all(p.is_file() and p.name.startswith(".consume-lock.") for p in tmp_path.iterdir())
 
 
 def test_failed_data_write_cleans_only_its_unpublished_directory(tmp_path, monkeypatch):

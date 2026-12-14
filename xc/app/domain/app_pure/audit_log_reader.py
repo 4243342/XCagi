@@ -101,12 +101,22 @@ def _read_indexed_page(
     return records
 
 
+def _unique_audit_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate member in audit receipt source")
+        result[key] = value
+    return result
+
+
 def _scan_source(
     visit: Callable[[dict[str, Any]], None] | None = None,
     *,
     index: BinaryIO | None = None,
     offset: int = 0,
     limit: int | None = None,
+    reject_duplicate_keys: bool = False,
 ) -> tuple[str, list[dict[str, Any]], int]:
     path = audit_log_path()
     if not path:
@@ -144,7 +154,8 @@ def _scan_source(
                     # The sink emits UTF-8 JSON objects. Keep the standard byte
                     # decoder for BOMs, alternate encodings and non-object lines.
                     obj = json.loads(
-                        line.decode("utf-8", "surrogatepass") if line[:2] == b'{"' else line
+                        line.decode("utf-8", "surrogatepass") if line[:2] == b'{"' else line,
+                        object_pairs_hook=_unique_audit_object if reject_duplicate_keys else None,
                     )
                     if not isinstance(obj, dict):
                         incomplete = True
@@ -198,7 +209,7 @@ def _scan_source(
 
 
 def _scan_records(visit: Callable[[dict[str, Any]], None]) -> str:
-    source_status, _, _ = _scan_source(visit)
+    source_status, _, _ = _scan_source(visit, reject_duplicate_keys=True)
     return source_status
 
 
