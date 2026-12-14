@@ -641,6 +641,7 @@
   "/api/xcmax/local/duty-graph/health",
   "/api/xcmax/local/employee-cron/jobs",
   "/api/xcmax/local/employee-cron/jobs/{job_id}/run",
+  "/api/xcmax/local/employees/execution-coverage",
   "/api/xcmax/local/employees/{employee_id}/execute",
   "/api/xcmax/local/employees/{employee_id}/manifest",
   "/api/xcmax/local/employees/{employee_id}/runs",
