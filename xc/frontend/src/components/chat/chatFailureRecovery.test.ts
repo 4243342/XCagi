@@ -128,3 +128,46 @@ describe('mixed receipt envelopes', () => {
     expect(readChatExecution({ execution: preview, data: { execution: { ...preview } } })).toMatchObject(preview)
   })
 })
+
+describe('conflicting preview identity and confirmation evidence (#2975)', () => {
+  const preview = {
+    committed: false, effect: 'preview', confirmable: true, idempotency_key: 'turn-a',
+    tenant_id: 'demo', intent: 'bulk_destructive', customer_count: 2, product_count: 3,
+  }
+
+  it.each([
+    { confirmable: false },
+    { idempotencyKey: 'turn-b' },
+    { tenantId: 'other' },
+    { intent: 'business_read' },
+    { customerCount: 0 },
+    { product_count: 4 },
+    { effect: 'none' },
+  ])('requires reconciliation for contradictory inner evidence %j', other => {
+    const record = readChatExecution({ execution: preview, data: { execution: other } })
+    expect(record).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+    expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+
+  it.each([
+    { execution: preview, data: { data: { execution: { tenant_id: 'other' } } } },
+    { execution: { committed: false, effect: 'preview', confirmable: true },
+      data: { execution: { tenant_id: 'a' }, data: { execution: { tenantId: 'b' } } } },
+    { execution: { ...preview, tenantId: 'other' }, data: { execution: { effect: 'preview' } } },
+  ])('does not ignore deeper or alias conflicts %j', payload => {
+    expect(readChatExecution(payload)).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+  })
+
+  it.each([
+    { execution: preview },
+    { execution: preview, data: { execution: { ...preview } } },
+    { execution: preview, data: { execution: {
+      idempotencyKey: 'turn-a', tenantId: 'demo', customerCount: 2, productCount: 3, intent: 'bulk_destructive',
+    } } },
+    { execution: preview, data: { execution: { effect: 'preview', tenantId: null, customerCount: null } } },
+    { execution: preview, data: { execution: { effect: 'preview' }, data: { execution: { tenantId: 'demo' } } } },
+    { execution: { ...preview, customer_count: 0 }, data: { execution: { customerCount: 0 } } },
+  ])('keeps compatible or missing evidence confirmable %j', payload => {
+    expect(readChatExecution(payload)).toMatchObject({ effect: 'preview', confirmable: true })
+  })
+})
