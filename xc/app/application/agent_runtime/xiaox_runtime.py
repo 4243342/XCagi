@@ -830,55 +830,16 @@ async def run_xiaox_agent(
                         runtime_failure_kind=result["error_code"],
                         runtime_failure_reason=result["error"],
                     )
-                terminal = next(
-                    (
-                        event
-                        for event in reversed(result.get("trajectory") or [])
-                        if event.get("event") == "turn/completed"
-                        and event.get("turn_id") == result.get("turn_id")
-                        and event.get("native_error_code") == "model_capability_unverified"
-                    ),
-                    None,
+                from app.application.agent_runtime.runtime_error_surface import (
+                    apply_native_capability_rejection,
                 )
-                if (
-                    terminal is not None
-                    and result.get("execution_state") == "failed"
-                    and not result.get("reconciliation_required")
-                    and not pending_model
-                ):
-                    # Keep the host capability gate distinct from transport failure.
-                    # Uncertain charges and business outcomes were excluded above;
-                    # this same frozen request is never blindly requeued.
-                    message = "当前模型尚未完成本次请求所需能力的独立验收，原任务与回执已保留。"
+
+                if apply_native_capability_rejection(result, pending_model=bool(pending_model)):
                     status = "blocked"
-                    result.update(
-                        ok=False,
-                        business_completed=False,
-                        reply_completed=False,
-                        runtime_completed=False,
-                        execution_state="blocked",
-                        exit_status="runtime_qualification_required",
-                        error_code="runtime_qualification_required",
-                        error=message,
-                        output=message,
-                        failure_stage="runtime_setup",
-                        failure_kind="runtime_qualification_required",
-                        failure_reason=message,
-                        # A fresh qualification certificate/host generation is
-                        # required; blindly requeueing this same frozen request
-                        # would only repeat the local 422 without resolving it.
-                        retryable=False,
-                        resume_required=False,
-                        **(
-                            {"required_capabilities": terminal["native_required_capabilities"]}
-                            if terminal.get("native_required_capabilities")
-                            else {}
-                        ),
-                    )
                     run.metadata.update(
-                        runtime_failure_stage="runtime_setup",
-                        runtime_failure_kind="runtime_qualification_required",
-                        runtime_failure_reason=message,
+                        runtime_failure_stage=result["failure_stage"],
+                        runtime_failure_kind=result["failure_kind"],
+                        runtime_failure_reason=result["failure_reason"],
                     )
                 result.update(_failure_diagnostics(run, result))
                 # Only refine a generic failed turn. An uncertain charge, business
