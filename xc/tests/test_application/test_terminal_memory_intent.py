@@ -15,8 +15,9 @@ from app.application.agent_orchestrator.run_knowledge import (
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_task_context import scoped_personal_memory_id
-from app.db.models import AIConversation
+from app.db.models import AIConversation, AIConversationSession
 from app.db.models.user import Session
+from app.domain.conversation.storage_scope import storage_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
 from tests.test_application.test_terminal_memory_recall import (
@@ -98,6 +99,35 @@ def _isolated_memory(monkeypatch, tmp_path):
     monkeypatch.setenv("XCAGI_MEMORY_RAG_MIN_SCORE", "0")
 
 
+def _assert_scoped_feedback_turn(actor, context, feedback):
+    with actor.factory() as db:
+        scope = storage_scope(db, actor.user_id)
+        assert (scope.owner, scope.tenant, scope.mod) == (
+            actor.user_id,
+            str(actor.tenant_id),
+            str(context.get("mod_id") or context.get("active_mod_id") or ""),
+        )
+        session = (
+            db.query(AIConversationSession).filter(scope.session(context["conversation_id"])).one()
+        )
+        messages = (
+            db.query(AIConversation)
+            .filter_by(session_id=session.session_id, user_id=str(actor.user_id))
+            .order_by(AIConversation.id)
+            .all()
+        )
+        assert session.message_count == 2
+        assert len(messages) == db.query(AIConversation).count() == 2
+        assert [message.role for message in messages] == ["user", "assistant"]
+        for message, suffix in zip(messages, ("task", "result"), strict=True):
+            metadata = json.loads(message.conversation_metadata)
+            assert metadata["run_id"] == feedback["run_id"]
+            assert metadata["feedback_id"] == feedback["feedback_id"]
+            assert (
+                metadata["idempotency_key"] == f"agent-feedback:{feedback['feedback_id']}:{suffix}"
+            )
+
+
 @pytest.mark.parametrize("crash_at", ["completed", "failed", "after_write"])
 def test_first_delivery_restarts_only_the_original_memory_observer(
     monkeypatch, tmp_path, trusted_actor, crash_at
@@ -150,8 +180,7 @@ def test_first_delivery_restarts_only_the_original_memory_observer(
     (memory,) = service.list_memories(scoped_personal_memory_id(context))
     assert memory["memory_id"] == feedback["memory_id"]
     assert memory["value"]["status"] == final.status
-    with actor.factory() as db:
-        assert db.query(AIConversation).filter_by(session_id="terminal-crash").count() == 2
+    _assert_scoped_feedback_turn(actor, context, feedback)
     if crash_at == "completed":
         next_actor = trusted_actor(user_id=actor.user_id, tenant_id=actor.tenant_id, role="admin")
         assert next_actor.session_id != actor.session_id
@@ -159,11 +188,22 @@ def test_first_delivery_restarts_only_the_original_memory_observer(
             _goal(next_actor, "before-review", "business_db.read")["request"]["context_evidence"]
             == []
         )
-        assert _confirm(next_actor, memory["memory_id"])["success"]
+        confirmation = _confirm(next_actor, memory["memory_id"])
+        assert confirmation["success"]
         _open_memory_stores(monkeypatch, tmp_path)
         evidence = _goal(next_actor, "new-chat", "business_db.read")["request"]["context_evidence"]
         rag = next(item for item in evidence if item["source"] == "user_memory_rag")
-        assert [hit["metadata"]["source_memory_id"] for hit in rag["hits"]] == [memory["memory_id"]]
+        assert rag["owner_id"] == scoped_personal_memory_id(context)
+        assert rag["hits"] == [
+            {
+                "metadata": {
+                    "source_memory_id": memory["memory_id"],
+                    "source_revision": confirmation["memory"]["revision"],
+                }
+            }
+        ]
+        assert "business_db.read" in rag["summary"]
+        assert rag["omitted_count"] == 0
 
 
 def _failure(actor):
@@ -204,8 +244,7 @@ def test_staged_memory_survives_repeated_recovery_and_cas_loss(
     assert feedback["memory_id"] == candidate["memory_id"]
     assert feedback["feedback_id"] == run.metadata["memory_feedback"]["feedback_id"]
     assert len(service.list_memories(owner)) == 1
-    with actor.factory() as db:
-        assert db.query(AIConversation).filter_by(session_id="original").count() == 2
+    _assert_scoped_feedback_turn(actor, run.metadata["runtime_context"], feedback)
 
 
 @pytest.mark.parametrize(

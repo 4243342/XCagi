@@ -1013,14 +1013,19 @@ def published_drafts(
         return []
     return [
         item
-        for item, _, _ in intermediate_artifact_records(
-            run, read_run, drafts=True, source_key=key
-        )
+        for item, _, _ in intermediate_artifact_records(run, read_run, drafts=True, source_key=key)
     ]
 
 
 def intermediate_artifact_records(
-    run: AgentRun, read_run: Any, *, version: dict[str, str] | None = None, drafts: bool = False, source_key: str | None = None, locked_db: Any = None, credential_current: bool | None = None
+    run: AgentRun,
+    read_run: Any,
+    *,
+    version: dict[str, str] | None = None,
+    drafts: bool = False,
+    source_key: str | None = None,
+    locked_db: Any = None,
+    credential_current: bool | None = None,
 ) -> Iterator[tuple[dict[str, Any], AgentRun, AgentArtifact]]:
     """Resolve the current released projection and its owned SQL file record together."""
     from app.domain.task_lifecycle.agent_runtime_results import verified_receipt_artifacts
@@ -1030,7 +1035,7 @@ def intermediate_artifact_records(
     if not isinstance(calls, dict):
         return
     children: dict[str, AgentRun | None] = {}
-    for item in verified_receipt_artifacts(list(calls.values()),drafts=drafts):
+    for item in verified_receipt_artifacts(list(calls.values()), drafts=drafts):
         child_id = item["run_id"]
         if version is not None and (
             child_id != version["run_id"]
@@ -1048,8 +1053,7 @@ def intermediate_artifact_records(
             or child.user_id != run.user_id
             or tenant_id_of_run(child) != tenant_id_of_run(run)
             or mod_id_of_run(child) != mod_id_of_run(run)
-            or (child.metadata.get("runtime_context") or {}).get("parent_run_id")
-            != run.run_id
+            or (child.metadata.get("runtime_context") or {}).get("parent_run_id") != run.run_id
         ):
             continue
         for artifact in child.artifacts:

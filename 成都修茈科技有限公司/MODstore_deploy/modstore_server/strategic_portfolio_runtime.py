@@ -487,10 +487,7 @@ def _execute(task: dict[str, Any]) -> dict[str, Any]:
             try:
                 require_store_execution_id(task["employee_id"])
             except ManagementDispatchRequired as refusal:
-                if (
-                    refusal.detail == exc.detail
-                    and refusal.status_code == exc.status_code
-                ):
+                if refusal.detail == exc.detail and refusal.status_code == exc.status_code:
                     return {
                         "status": "rejected",
                         "accepted": False,

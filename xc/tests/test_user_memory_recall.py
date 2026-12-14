@@ -141,9 +141,7 @@ def test_legacy_and_memory_v2_share_configured_snapshot_and_lock(authority, monk
     assert not (path.parent / "old-default.json").exists()
 
 
-def test_memory_directory_override_is_shared_when_explicit_path_is_absent(
-    tmp_path, monkeypatch
-):
+def test_memory_directory_override_is_shared_when_explicit_path_is_absent(tmp_path, monkeypatch):
     from app.domain.shared_services import user_memory_service as canonical
     from app.utils import user_memory as legacy
 

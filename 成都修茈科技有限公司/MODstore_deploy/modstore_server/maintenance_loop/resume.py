@@ -108,7 +108,8 @@ def _pending_execution_candidate(memory: Dict[str, Any], user_id: int) -> Option
             or not pending.get("final_run_id")
             or final.get("run_id") != pending.get("final_run_id")
             or final.get("phase") != "complete"
-            or final.get("status") not in (
+            or final.get("status")
+            not in (
                 "completed",
                 "completed_merged",
                 "completed_merge_requested",

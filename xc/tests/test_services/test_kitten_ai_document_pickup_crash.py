@@ -64,8 +64,14 @@ else:
 """
     return subprocess.Popen(
         [
-            sys.executable, "-c", script, token, mode, nonce,
-            str(tmp_path / "ready"), str(tmp_path / "release"),
+            sys.executable,
+            "-c",
+            script,
+            token,
+            mode,
+            nonce,
+            str(tmp_path / "ready"),
+            str(tmp_path / "release"),
         ],
         cwd=Path(pickup.__file__).resolve().parents[4],
         env={**os.environ, "KITTEN_PICKUP_DIR": str(tmp_path / "pickup")},
@@ -85,7 +91,9 @@ def pickup_crash_base(tmp_path, monkeypatch):
     return base
 
 
-def test_consumed_hard_exit_expires_without_restoring_token(tmp_path, monkeypatch, pickup_crash_base):
+def test_consumed_hard_exit_expires_without_restoring_token(
+    tmp_path, monkeypatch, pickup_crash_base
+):
     from app.domain.shared_services.kitten_ai_document import pickup
 
     base = pickup_crash_base
@@ -121,7 +129,9 @@ def test_capacity_reclaims_consumed_crash_before_unclaimed_token(
     assert pop_document_pickup(second) == (b"second", "second.txt", "text/plain")
 
 
-def test_active_consumer_survives_expiry_and_capacity_prune(tmp_path, monkeypatch, pickup_crash_base):
+def test_active_consumer_survives_expiry_and_capacity_prune(
+    tmp_path, monkeypatch, pickup_crash_base
+):
     from app.domain.shared_services.kitten_ai_document import pickup
 
     base = pickup_crash_base
@@ -179,9 +189,10 @@ def test_prune_preserves_legacy_and_unknown_consumed_directories(pickup_crash_ba
 
 def test_parallel_processes_claim_exactly_once(tmp_path, pickup_crash_base):
     token = store_document_pickup(b"payload", "f.txt", "text/plain")
-    with _pickup_child(tmp_path, token, "normal") as first, _pickup_child(
-        tmp_path, token, "normal"
-    ) as second:
+    with (
+        _pickup_child(tmp_path, token, "normal") as first,
+        _pickup_child(tmp_path, token, "normal") as second,
+    ):
         outputs = [p.communicate(timeout=20) for p in (first, second)]
         assert first.returncode == second.returncode == 0, outputs
     assert sorted(out.strip() for out, _ in outputs) == ["claimed", "missing"]

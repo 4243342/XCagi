@@ -956,7 +956,9 @@ def _context_evidence(
     except SkillSelectionError as exc:
         raise AgentRuntimeContractError("goal_skill_unavailable", str(exc)) from exc
     if rules:
-        evidence.append({"source": "host_skill", "rules": rules, "selection": selection, "status": "completed"})
+        evidence.append(
+            {"source": "host_skill", "rules": rules, "selection": selection, "status": "completed"}
+        )
     return evidence
 
 
