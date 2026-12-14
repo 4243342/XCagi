@@ -543,16 +543,19 @@ def validate_goal_review(
             if goal.status != "satisfied" or selected != {"response"} or not output.strip():
                 errors.append(f"回复目标 {goal.goal_id} 没有完整正文")
         elif goal.kind in {"read", "write"}:
-            if not selected or not selected <= verified.keys():
+            # The advertised evidence enum admits "response" beside a receipt; the
+            # reply citation is not itself a business receipt to verify.
+            receipts = selected - {"response"}
+            if not receipts or not receipts <= verified.keys():
                 errors.append(f"业务目标 {goal.goal_id} 缺少独立核验的原任务回执")
             if goal.status == "not_applicable":
-                if not selected or any(
-                    not verified.get(key, {}).get("read_only") for key in selected
+                if not receipts or any(
+                    not verified.get(key, {}).get("read_only") for key in receipts
                 ):
                     errors.append(f"条件目标 {goal.goal_id} 未提供只读前提证据")
             elif goal.kind == "write":
                 writes = {
-                    key for key in selected if not verified.get(key, {}).get("read_only", True)
+                    key for key in receipts if not verified.get(key, {}).get("read_only", True)
                 }
                 if not writes:
                     errors.append(f"写入目标 {goal.goal_id} 不能用只读结果冒充完成")

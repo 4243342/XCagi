@@ -1,6 +1,7 @@
 """Goal writes and child admission are verified against original SQL records."""
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event
@@ -380,3 +381,47 @@ def test_admission_normalization_never_accepts_unproven_or_uncertain_execution(
     else:
         normalized = normalize_tool_execution_result(case.step, output, context)
     assert normalized["success"] is False
+
+
+def test_authorized_empty_query_is_an_execution_receipt_not_a_tool_failure(monkeypatch):
+    """An empty scoped read reports unknown knowledge; it is not an execution failure."""
+    from app.application.tools import enterprise_cognition as adapter
+
+    class _EmptyProjection:
+        def invoke(self, action, params, *, context):
+            assert action == "query"
+            return {
+                "snapshots": [],
+                "current_state_verified": False,
+                "reason_code": "no_visible_source_records",
+                "reference_status": "fresh",
+                "business_data_written": False,
+            }
+
+    monkeypatch.setattr(adapter, "get_cognition_service", lambda: _EmptyProjection())
+    result = adapter.execute_enterprise_cognition(
+        "query", {"entity_type": "order", "limit": 20}, {"tenant_id": "1", "user_id": "1"}
+    )
+    assert result["success"] is True
+    assert result["verified"] is False
+    assert result["data"]["reason_code"] == "no_visible_source_records"
+
+
+def test_unbound_query_reports_the_missing_authority_verifier():
+    """No goal binding means no independent enterprise authority to re-read here."""
+    from app.application.agent_orchestrator.verification_cognition import (
+        verify_cognition_result,
+    )
+
+    report = verify_cognition_result(
+        run=SimpleNamespace(run_id="run_read_query"),
+        step=SimpleNamespace(
+            tool_id="enterprise_cognition",
+            action="query",
+            params={"entity_type": "order", "limit": 20},
+        ),
+        output={"success": True, "verified": False, "data": {"snapshots": []}},
+        context={"tenant_id": "1", "user_id": "1", "mod_id": ""},
+    )
+    assert report["status"] == "inconclusive"
+    assert report["code"] == "result_verifier_unavailable"
