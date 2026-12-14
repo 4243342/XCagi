@@ -165,6 +165,7 @@ import ConversationChat from '@/views/im/ConversationChat.vue'
 
 import { fetchAiGroups, createAiGroup, type AiGroup } from '@/api/aiGroups'
 
+import { readableGroups, validGroup } from '@/composables/messenger/groupDirectory'
 import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery'
 import AiGroupChatView from '@/views/AiGroupChatView.vue'
 
@@ -206,11 +207,6 @@ function retireGroups() {
 watch(productReadAccountEpoch, retireGroups, { flush: 'sync' })
 onUnmounted(retireGroups)
 
-function validGroup(group: AiGroup) {
-  return typeof group?.id === 'string' && !!group.id.trim() && typeof group.name === 'string'
-    && !!group.name.trim() && Array.isArray(group.members)
-    && group.members.every(member => typeof member?.employee_id === 'string' && member.employee_id.trim())
-}
 async function loadGroupConversations() {
   if (groupBusy.value) return
   const request = new AbortController()
@@ -219,7 +215,7 @@ async function loadGroupConversations() {
   try {
     const rows = await readWithDeadline(signal => fetchAiGroups('admin', signal), 15_000, '群聊读取超时', request)
     if (groupRequest !== request) return
-    groups.value = rows.filter(validGroup)
+    groups.value = readableGroups(rows)
     if (groups.value.length !== rows.length) throw new Error('群聊记录不完整')
     creationUnconfirmed = false
     groupLoadError.value = ''
