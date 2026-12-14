@@ -431,6 +431,7 @@ class TestFailureInjection:
 # 凭证与分配跨会话可见性受调用方事务控制。
 # ---------------------------------------------------------------------------
 
+
 def _owner_order(db, total: Decimal = Decimal("1000.00")) -> SalesOrder:
     with tenant_scope(1):
         for spec in asvc.DEFAULT_CHART_OF_ACCOUNTS:

@@ -54,7 +54,13 @@ def _refund_journal(db, tenant, order, receipt, reversal):
         ):
             return None
         entry = _journal(
-            db, tenant, reversal.journal_entry_id, order.id, "refund", amount, reference_id=receipt.id
+            db,
+            tenant,
+            reversal.journal_entry_id,
+            order.id,
+            "refund",
+            amount,
+            reference_id=receipt.id,
         )
     except (InvalidOperation, TypeError, ValueError):
         return None
