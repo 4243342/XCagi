@@ -57,3 +57,17 @@ def build_cognition_failed_result(
         },
         "executed_at": datetime.now(UTC).isoformat(),
     }
+
+
+def summarize_employee_result(result: dict[str, Any]) -> str:
+    outputs = result.get("outputs") if isinstance(result, dict) else None
+    if not isinstance(outputs, list):
+        return str(result.get("summary") or "") if isinstance(result, dict) else ""
+    parts: list[str] = []
+    for out in outputs:
+        if not isinstance(out, dict):
+            continue
+        text = out.get("output") or out.get("summary") or out.get("error") or ""
+        if text:
+            parts.append(f"[{out.get('handler', '?')}] {str(text)[:300]}")
+    return " | ".join(parts)[:1200]

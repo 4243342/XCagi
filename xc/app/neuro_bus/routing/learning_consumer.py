@@ -361,8 +361,14 @@ def _refresh_state_sources(
             )
         ]
         if invalid:
+            # Revocation invalidates evidence, not an unresolved Retort attempt.
+            # Keep its recovery fence until the original attempt is reconciled.
+            unresolved_replanning = (
+                artifact is state.get("replanning_evolution")
+                and artifact.get("stage") in ("running", "interrupted_unknown")
+            )
             artifact.update(
-                stage="invalidated",
+                stage=artifact["stage"] if unresolved_replanning else "invalidated",
                 acceptance="BLOCKED",
                 lineage_status="INVALID",
                 acceptance_reason="source_evidence_revoked_or_changed",

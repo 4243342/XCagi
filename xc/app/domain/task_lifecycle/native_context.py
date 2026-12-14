@@ -74,8 +74,10 @@ def request_context_capacity(request_id: str, request: dict[str, Any]) -> dict[s
     )
     current = _count(receipt.get("count"))
     observed_at = receipt.get("observed_at")
+    attempt = _count(request.get("attempt")) or None
     measured = (
         route is not None
+        and attempt is not None
         and request.get("state") == "completed"
         and request.get("model_identity_verified") is True
         and (
@@ -105,7 +107,7 @@ def request_context_capacity(request_id: str, request: dict[str, Any]) -> dict[s
         "scope": "last_execution_request",
         "unit": "tokens",
         "request_id": request_id,
-        "attempt": _count(request.get("attempt")),
+        "attempt": attempt,
         "route_identity": route,
         "window_capacity": window,
         "auto_compact_at": compact if compact and window and compact < window else None,

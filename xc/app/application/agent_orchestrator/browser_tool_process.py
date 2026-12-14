@@ -600,8 +600,8 @@ def close_browser_worker_scope(scope: str) -> int:
     with _LOCK:
         entries = [(key, worker) for key, worker in _WORKERS.items() if key[1] == scope]
         for _, worker in entries:
-            if isinstance(worker, _StartingWorker):
-                worker.lost = True
+            # Fence every existing generation before any potentially slow cleanup.
+            worker.lost = True
     closed = [(key, worker) for key, worker in entries if worker.close()]
     with _LOCK:
         for key, worker in closed:
