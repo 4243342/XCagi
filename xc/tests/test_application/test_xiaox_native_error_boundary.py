@@ -94,6 +94,7 @@ def test_unverified_http_status_cannot_establish_qualification(status):
         "native_error_kind": "xiaox_connection_failed",
     }
 
+
 @pytest.mark.parametrize(
     "code",
     ["model_call_budget_exhausted", "tool_call_budget_exhausted", "tool_loop_detected"],
