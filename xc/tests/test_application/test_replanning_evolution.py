@@ -190,6 +190,7 @@ def test_source_revoked_during_measurement_cannot_enter_review(configured, monke
     assert len(calls) == 1 and result["stage"] == "interrupted_unknown"
     assert "result" not in result and not calls[0].with_name("candidate.json").exists()
 
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -239,3 +240,53 @@ def test_valid_operator_protocol_preserves_identity(tmp_path, monkeypatch, surfa
     monkeypatch.setenv("MODSTORE_RETORT_RSI_PROTOCOL", str(path))
     expected = (digest(payload), payload) if surface == "replanning_strategy" else None
     assert evolution._configured_protocol() == expected
+
+@pytest.mark.parametrize("change", ["append", "replace"])
+def test_operator_protocol_growth_after_stat_is_rejected(tmp_path, monkeypatch, change):
+    path = tmp_path / "protocol.json"
+    raw = b'{"surface":"replanning_strategy"}'
+    path.write_bytes(raw)
+    monkeypatch.setenv("MODSTORE_RETORT_RSI_PROTOCOL", str(path))
+    original_stat = Path.stat
+    changed = False
+
+    def stat_then_change(self, *args, **kwargs):
+        nonlocal changed
+        result = original_stat(self, *args, **kwargs)
+        if self == path and not changed:
+            changed = True
+            padding = b" " * (2_000_001 - len(raw))
+            if change == "append":
+                with path.open("ab") as stream:
+                    stream.write(padding)
+            else:
+                replacement = path.with_name("replacement.json")
+                replacement.write_bytes(raw + padding)
+                replacement.replace(path)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_then_change)
+    with pytest.raises(ValueError, match="bounded input size"):
+        evolution._configured_protocol()
+    assert changed and original_stat(path).st_size == 2_000_001
+
+    path.write_bytes(raw)
+    changed = False
+    result = evolution.run_replanning_candidate_tick(store=object())
+    assert changed and result["status"] == "BLOCKED"
+    assert result["reason"] == "replanning_protocol_or_original_source_unavailable"
+    assert not result["automatically_applied"]
+
+
+@pytest.mark.parametrize("size", [1_999_999, 2_000_000, 2_000_001])
+def test_operator_protocol_size_boundary(tmp_path, monkeypatch, size):
+    path = tmp_path / "protocol.json"
+    raw = b'{"surface":"replanning_strategy"}'
+    path.write_bytes(raw + b" " * (size - len(raw)))
+    monkeypatch.setenv("MODSTORE_RETORT_RSI_PROTOCOL", str(path))
+    if size > 2_000_000:
+        with pytest.raises(ValueError, match="bounded input size"):
+            evolution._configured_protocol()
+    else:
+        payload = {"surface": "replanning_strategy"}
+        assert evolution._configured_protocol() == (digest(payload), payload)

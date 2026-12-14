@@ -24,7 +24,11 @@ def _configured_protocol():
     if path.stat().st_size > 2_000_000:
         raise ValueError("Retort protocol exceeds the bounded input size")
     try:
-        protocol = strict_json_loads(path.read_bytes())
+        with path.open("rb") as stream:
+            raw = stream.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("Retort protocol exceeds the bounded input size")
+        protocol = strict_json_loads(raw)
         if not isinstance(protocol, dict):
             raise ValueError("Retort protocol must be an object")
         if protocol.get("surface") != "replanning_strategy":
