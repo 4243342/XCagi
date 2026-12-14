@@ -430,8 +430,11 @@ def _execution_status(run: Any, children: list[dict[str, Any]]) -> str:
         if all(state == "completed" for state in states):
             return "completed"
         return "partial" if "completed" in states else "not_started"
-    if result.get("execution_state") == "blocked":
-        # A host admission/setup gate is the final execution receipt. Native
+    if (
+        result.get("execution_state") == "blocked"
+        and result.get("error_code") == "runtime_qualification_required"
+    ):
+        # This host qualification gate is the final execution receipt. Native
         # process failure is not a different business execution dimension.
         return "blocked"
     # Starting review proves that the executor produced this candidate. A later
