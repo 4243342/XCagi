@@ -129,12 +129,7 @@ async def direct_reply(
     from app.infrastructure.tenant_scope import tenant_scope
 
     tenant_id = context.get("tenant_id")
-    client = PersonaLlmClient(
-        temperature=0.3,
-        max_tokens=600,
-        profile="chat_direct",
-        response_format={"type": "json_object"},
-    )
+    client = PersonaLlmClient(temperature=0.3, max_tokens=600)
     try:
         with (
             tenant_scope(int(tenant_id) if tenant_id is not None else None),
