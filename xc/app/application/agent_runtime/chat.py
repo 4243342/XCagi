@@ -448,6 +448,7 @@ def _run_runtime_chat(
             # Resumes keep their original binding and existing blocked-parent
             # queueing rules.
             start_queued=not run_id,
+            _interactive_chat=True,
         )
         if run_id and str(result.get("error_code") or result.get("exit_status")) in {
             "runtime_not_selected",
