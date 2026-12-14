@@ -81,7 +81,7 @@ class ExcelVectorIngestApplicationService:
         target_index_id = index_id or uuid.uuid4().hex
         name = (index_name or path.stem or target_index_id).strip()
 
-        sheets = pd.read_excel(file_path, sheet_name=None)
+        sheets = pd.read_excel(file_path, sheet_name=None, dtype=object, keep_default_na=False)
         chunks = self._build_chunks(sheets, source_file=path.name)
         if not chunks:
             return {"success": False, "message": "Excel 中没有可索引的有效数据"}
@@ -145,15 +145,16 @@ class ExcelVectorIngestApplicationService:
             if df is None or df.empty:
                 continue
 
-            normalized = df.fillna("")
-            columns = [str(col).strip() for col in normalized.columns]
+            columns = [str(col).strip() for col in df.columns]
 
-            row_records = list(normalized.itertuples(index=False, name=None))
+            row_records = list(df.itertuples(index=False, name=None))
 
             # 行级分块：对精准定位最有效
             for row_idx, row in enumerate(row_records, start=1):
                 row_pairs = []
                 for col, cell in zip(columns, row):
+                    if pd.isna(cell):
+                        continue
                     value = str(cell).strip()
                     if value:
                         row_pairs.append(f"{col}: {value}")
@@ -185,6 +186,8 @@ class ExcelVectorIngestApplicationService:
                 for rel_idx, record in enumerate(part, start=1):
                     items = []
                     for col, cell in zip(columns, record):
+                        if pd.isna(cell):
+                            continue
                         value = str(cell).strip()
                         if value:
                             items.append(f"{col}: {value}")
