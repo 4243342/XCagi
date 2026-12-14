@@ -1254,6 +1254,11 @@ jobs:
           tests/test_application/test_xiaox_goal_verifier_transport.py
           tests/langgraph_absorption/test_langgraph_runtime_contract.py
           tests/test_application/test_registered_capabilities.py
+          tests/test_application/test_registered_capability_catalog.py
+          tests/test_application/test_shipment_app_service.py
+          tests/test_application/test_shipment_record_export.py
+          tests/test_application/test_founder_autonomy_status.py
+          tests/test_application/test_founder_autonomy_projection.py
           tests/test_application/test_mcp_tools.py::test_cancelled_mcp_call_leaves_model_sdk_unloaded_in_fresh_process
           tests/test_application/test_mcp_tools.py::test_real_mcp_timeout_cancels_the_original_call_without_reconnect
           tests/test_application/test_mcp_tools.py::test_unknown_transport_outcome_cannot_reconnect_even_for_trusted_reads

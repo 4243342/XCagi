@@ -203,30 +203,6 @@ def shipment_download(filename: str, request: Request):
     return FileResponse(file_path, filename=filename, media_type="application/octet-stream")
 
 
-@router.get("/api/orders/purchase-units", name="api_orders_purchase_units")
-@router.get("/api/shipment/orders/purchase-units")
-def shipment_orders_purchase_units():
-    units = _svc().get_purchase_units()
-    return {"success": True, "data": units, "count": len(units)}
-
-
-@router.post("/api/orders/clear-shipment", name="api_orders_clear_shipment")
-@router.post("/api/shipment/orders/clear-shipment")
-def shipment_orders_clear_shipment(
-    request: Request, payload: dict[str, Any] = Body(default_factory=dict)
-):
-    purchase_unit = str(payload.get("purchase_unit") or "").strip()
-    if not purchase_unit:
-        raise HTTPException(status_code=400, detail="缺少购买单位参数")
-    receipt, status = _run_shipment_orders_agent(
-        request=request,
-        action="clear_shipment",
-        params={"purchase_unit": purchase_unit},
-        route_path=request.scope["route"].path,
-    )
-    return JSONResponse(receipt, status_code=status)
-
-
 @router.get("/api/shipment/orders")
 def shipment_orders_list(limit: int = Query(default=100, ge=1, le=5000)):
     orders_list = _svc().get_orders(limit=limit) or []
@@ -251,14 +227,6 @@ def shipment_creation_receipt(event_id: str, request: Request):
     if receipt is None:
         raise HTTPException(404, "未找到发货签发记录")
     return {"success": True, "data": receipt}
-
-
-@router.get("/api/orders/search", name="api_orders_search")
-@router.get("/api/shipment/orders/search")
-def shipment_orders_search(q: str = Query(default="")):
-    qs = (q or "").strip()
-    rows = _svc().search_orders(qs) if qs else []
-    return {"success": True, "data": rows, "count": len(rows)}
 
 
 @router.get("/api/shipment/orders/latest")
@@ -305,14 +273,6 @@ def shipment_orders_clear_all(request: Request):
     return JSONResponse(receipt, status_code=status)
 
 
-@router.get("/api/shipment/orders/{order_number}")
-def shipment_orders_get(order_number: str):
-    order = _svc().get_order(str(order_number))
-    if order:
-        return {"success": True, "data": order}
-    raise HTTPException(status_code=404, detail="订单不存在")
-
-
 _api_order_routes = importlib.import_module(
     "app.fastapi_routes.domains.shipment.shipment_api_order_routes"
 )
@@ -330,6 +290,19 @@ api_orders_clear_all = _api_order_routes.api_orders_clear_all
 api_orders_update = _api_order_routes.api_orders_update
 api_orders_get = _api_order_routes.api_orders_get
 shipment_orders_delete = _api_order_routes.shipment_orders_delete
+
+
+shipment_orders_purchase_units = _api_order_routes.shipment_orders_purchase_units
+shipment_orders_clear_shipment = _api_order_routes.shipment_orders_clear_shipment
+shipment_orders_search = _api_order_routes.shipment_orders_search
+
+
+@router.get("/api/shipment/orders/{order_number}")
+def shipment_orders_get(order_number: str):
+    order = _svc().get_order(str(order_number))
+    if order:
+        return {"success": True, "data": order}
+    raise HTTPException(status_code=404, detail="订单不存在")
 
 
 # ----- /api/shipment/shipment-records -----

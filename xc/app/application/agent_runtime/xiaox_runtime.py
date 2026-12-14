@@ -40,6 +40,9 @@ from app.application.agent_runtime.instructions import (
     _decomposition_experience_view as _decomposition_experience_view,
 )
 from app.application.agent_runtime.instructions import _input_text, _split_conversation_history
+from app.application.agent_runtime.instructions import (
+    hierarchy_feedback as _hierarchy_feedback,
+)
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     initialize_verification_budget,
@@ -58,7 +61,6 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     classification_metadata,
-    hierarchy_review_state,
     released_runtime_artifacts,
     withhold_runtime_output,
 )
@@ -166,48 +168,6 @@ def _budget_stop_reason(binding: Any) -> str:
 
 def _classification_metadata(binding: Any) -> dict[str, Any]:
     return classification_metadata(binding.run)
-
-
-def _hierarchy_feedback(binding: Any, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Return host tree facts, not a synthesized independent review judgment."""
-    hierarchy = hierarchy_review_state(binding.run.metadata, rows)
-    if hierarchy is None or hierarchy.get("all_business_verified") is True:
-        return None
-    if hierarchy.get("error_code"):
-        raise XiaoxBindingError("hierarchy_invalid", "原任务层级证据无法核对")
-    from app.domain.task_lifecycle.hierarchy import hierarchy_view
-
-    page = hierarchy_view(hierarchy, limit=8)
-    pending = [
-        key
-        for key, node in hierarchy["nodes"].items()
-        if not node["child_node_ids"]
-        and node["state"] != "verified"
-        and not node.get("replacement_node_id")
-    ]
-    return {
-        "feedback": "原任务层级尚未完成。调用 task_plan_read 和 task_plan_revise 按需细化或修订未执行目标，"
-        "已证实没有业务效果的失败可保留原节点并用 replacements 关联替代节点；"
-        "用 pending_goal_node_ids 按节点读取完整目标，按 next_offset 翻页；"
-        "通过原工具入口执行就绪原子目标，仅在全部回执核验后提交完整结果。",
-        "hierarchy_digest": hierarchy["hierarchy_digest"],
-        "hierarchy_version": hierarchy["version"],
-        "pending_goal_node_ids": pending,
-        "pending_goal_count": len(pending),
-        "hierarchy_page": {
-            **{key: page[key] for key in ("total_nodes", "offset", "next_offset", "truncated")},
-            "nodes": {
-                key: {field: node[field] for field in ("parent_node_id", "kind", "state")}
-                for key, node in page["nodes"].items()
-            },
-        },
-        "completed_goal_node_ids": [
-            key for key, node in hierarchy["nodes"].items() if node["state"] == "verified"
-        ],
-        "constraints": "保留已执行任务及原回执；不重做已完成或未知写入。"
-        "原始目标、权限、审批、全局预算及递归限制继续生效，达到限制保持未完成。",
-        "required_channel": "host_tools",
-    }
 
 
 def _write_goal_unmet(review: dict[str, Any]) -> bool:
