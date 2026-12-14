@@ -102,6 +102,10 @@ def _matches_occurrence(run, context):
         return False
 
 
+def _has_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _project(repository, snapshot, *, result_ready=False):
     def reject():
         if result_ready:
@@ -109,10 +113,17 @@ def _project(repository, snapshot, *, result_ready=False):
         return False
 
     marker = _RESULT_MARKER if result_ready else _MARKER
-    occurrence = snapshot.metadata.get("cron_occurrence") or {}
-    grant = snapshot.metadata.get(marker) or {}
-    if not isinstance(occurrence, dict) or not isinstance(grant, dict) or not grant.get("grant"):
-        return reject()
+    occurrence = snapshot.metadata.get("cron_occurrence")
+    grant = snapshot.metadata.get(marker)
+    if (
+        not isinstance(occurrence, dict)
+        or not isinstance(grant, dict)
+        or not _has_text(grant.get("grant"))
+        or not _has_text(grant.get("registration_generation"))
+    ):
+        # Damaged admission evidence proves neither eligibility nor withdrawal.
+        # Leave the existing marker for a later scan of this same occurrence.
+        return False
     original = snapshot.metadata.get("runtime_context")
     if not _matches_occurrence(snapshot, original):
         return False
@@ -130,7 +141,13 @@ def _project(repository, snapshot, *, result_ready=False):
         if registration is not None and type(saved.get("enabled")) is not bool:
             return False
         grant_field = "result_notice_grant" if result_ready else "failure_notice_grant"
-        if saved.get(grant_field) != grant["grant"] or not saved.get("enabled"):
+        if not saved.get("enabled") or grant_field not in saved:
+            return reject()
+        # Opting out removes the key. A present but unreadable value is not
+        # the same as an opt-out or a new enrollment.
+        if not _has_text(saved[grant_field]):
+            return False
+        if saved[grant_field] != grant["grant"]:
             return reject()
         registered = saved.get("context")
         if not isinstance(registered, dict) or not isinstance(
@@ -163,14 +180,15 @@ def _project(repository, snapshot, *, result_ready=False):
         run = repository._record_to_run(record) if record else None
         if run is None or not _matches_occurrence(run, original):
             return False
+        if run.metadata.get(marker) != grant or run.metadata.get("cron_occurrence") != occurrence:
+            # The source changed between the snapshot and the locked read.
+            return False
         if (
             queue is None
             or not same_execution_run(run, queue)
             or record.user_id != run.user_id
             or run.status != record.status
-            or run.metadata.get(marker) != grant
             or (result_ready and not queue.result_notice_pending)
-            or run.metadata.get("cron_occurrence") != occurrence
         ):
             return reject()
         # Includes original identity binding and live permission for each original tool.
