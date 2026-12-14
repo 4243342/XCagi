@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 import re
@@ -386,6 +387,10 @@ async def cs_ssot_retrieve(
     top_k = max(1, min(top_k, 12))
     dataset_id = str(body.get("dataset_id") or "persy-knowledge").strip() or "persy-knowledge"
 
+    return await asyncio.to_thread(_retrieve_support_chunks, dataset_id, query, top_k)
+
+
+def _retrieve_support_chunks(dataset_id: str, query: str, top_k: int) -> dict[str, Any]:
     from app.application.dataset_rag_app_service import (
         DATASET_ADMIN_PERMISSION,
         DATASET_READ_PERMISSION,

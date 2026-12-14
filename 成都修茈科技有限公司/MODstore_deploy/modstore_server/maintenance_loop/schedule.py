@@ -194,12 +194,9 @@ def reconcile_stale_self_maintenance_runs(
 ) -> Dict[str, Any]:
     """Close interrupted runs without misreporting them as completed work.
 
-    When the caller has just acquired the process-wide loop lease, any older
-    start row without a terminal row is necessarily orphaned: an actually
-    running transaction would still own the same OS lock.  Reconcile that case
-    immediately instead of leaving the management console in ``running`` for
-    the full stale timeout after a deploy or process restart.  Callers that do
-    not hold the lease retain the conservative age-based behavior.
+    A lost lease ends the worker, but a durable finalization checkpoint still
+    owns its terminal append. Only reconcile other orphaned runs immediately.
+    Callers without the lease retain the conservative age-based behavior.
     """
     rows = store._read_ledger(limit=300)
     started: Dict[str, Dict[str, Any]] = {}
@@ -219,8 +216,24 @@ def reconcile_stale_self_maintenance_runs(
     stale_minutes = config._env_int("MODSTORE_SELF_MAINTENANCE_STALE_RUN_MINUTES", 180)
     cutoff = config._utc_now() - timedelta(minutes=stale_minutes)
     reconciled: List[str] = []
+    # The coordinator validates and resumes this checkpoint after admission.
+    # An abandoned terminal written here would conflict with the original
+    # outcome during strict ledger readback, even after a successful merge.
+    memory = store._load_loop_memory() if started.keys() - terminal.keys() else {}
+    pending = memory.get("pending_execution")
+    final_run_id = None
+    if isinstance(pending, dict) and pending.get("state") in (
+        "finalizing",
+        "finalized",
+        "recording_outcome",
+    ):
+        final_run_id = pending.get("final_run_id")
     for run_id, start in started.items():
-        if run_id in terminal:
+        if (
+            run_id in terminal
+            or run_id == final_run_id
+            or memory.get("execution_state_unavailable")
+        ):
             continue
         started_at = config._parse_iso(start.get("started_at") or start.get("created_at"))
         if started_at is None:
@@ -285,7 +298,9 @@ def reconcile_stale_self_maintenance_runs(
 _DAILY_SUCCESS_STATUS_PREFIXES = ("skipped", "completed", "success", "heartbeat_")
 
 
-def raise_if_self_maintenance_scheduler_failed(result: Dict[str, Any]) -> Dict[str, Any]:
+def raise_if_self_maintenance_scheduler_failed(
+    result: Dict[str, Any],
+) -> Dict[str, Any]:
     """Surface coordinator failures to APScheduler instead of recording success.
 
     Intentional skips and completed outcomes (including merge holds) stay
@@ -299,7 +314,13 @@ def raise_if_self_maintenance_scheduler_failed(result: Dict[str, Any]) -> Dict[s
         return result
     from modstore_server.scheduler_runtime import self_maintenance_failure_code
 
-    raise RuntimeError(self_maintenance_failure_code(status, (result or {}).get("error")))
+    error = (result or {}).get("error")
+    if (
+        status == "waiting_reconciliation"
+        and result.get("reconciliation_reason") == "pending_execution_task_unavailable"
+    ):
+        error = "pending_execution_task_unavailable"
+    raise RuntimeError(self_maintenance_failure_code(status, error))
 
 
 def should_run_self_maintenance_loop(

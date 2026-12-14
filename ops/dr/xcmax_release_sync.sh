@@ -54,14 +54,16 @@ PRUNE_HELPER="${OPS_RELEASE_SYNC_PRUNE_HELPER:-$(dirname -- "${BASH_SOURCE[0]}")
 install -d -m 0700 "$SPOOL" "$STATE" "$(dirname "$LOG")"
 touch "$LOG"
 exec 9>"$LOCK"
-flock -n 9 || exit 0
+# Another uploader holding the component lock is not a delivery receipt.
+# Wait for it to finish, then check the requested SHA under the same lock.
+flock -w "$TRANSFER_WAIT_SECONDS" 9 || fail 75 "DR 同步仍在进行，未确认完成: component=$COMPONENT sha=$SHA"
 
 log() {
   echo "[$(date -Is)] $*" | tee -a "$LOG"
 }
 
 last_sha_file="$STATE/release_sync_${COMPONENT}_sha"
-if [[ -f "$last_sha_file" && "$(cat "$last_sha_file")" == "$SHA" ]]; then
+if [[ "$COMPONENT" == modstore && -f "$last_sha_file" && "$(cat "$last_sha_file")" == "$SHA" ]]; then
   exit 0
 fi
 
@@ -78,6 +80,7 @@ trap cleanup EXIT
 [[ ! -e "$missing_source_dir" ]] || fail 1 "拒绝使用已存在的删除源目录: $missing_source_dir"
 install -d -m 0700 "$staging" "$missing_source_dir"
 
+transfer_options=(-a --partial --delay-updates)
 if [[ "$COMPONENT" == "modstore" ]]; then
   git -C "$SOURCE_ROOT" cat-file -e "${SHA}^{commit}"
   active_sha="$(
@@ -112,31 +115,59 @@ PY
       >modstore.MANIFEST.txt
   )
 else
-  manifest="$FHD_ARTIFACT_DIR/fhd-manifest.json"
-  readarray -t manifest_values < <(
-    python3 - "$manifest" <<'PY'
+  # A commit can be rebuilt with a different console bundle. Bind the receipt
+  # to the copied manifest and every file actually sent, including optional images.
+  fhd_receipt="$STATE/release_sync_fhd_payload"
+  payload_digest="$(python3 - "$FHD_ARTIFACT_DIR" "$staging" "$SHA" <<'PY'
+import hashlib
 import json
+from pathlib import Path
+import re
+import shutil
 import sys
-doc = json.load(open(sys.argv[1], encoding="utf-8"))
-print(doc.get("git_sha", ""))
-print(doc.get("artifact", ""))
-print(doc.get("deploy_mode", "tarball"))
+
+source, stage = map(Path, sys.argv[1:3])
+manifest = stage / "fhd-manifest.json"
+shutil.copyfile(source / manifest.name, manifest)
+doc = json.loads(manifest.read_bytes())
+if doc.get("git_sha") != sys.argv[3]:
+    raise SystemExit("FHD manifest commit does not match the requested release")
+artifact = doc.get("artifact")
+if (not isinstance(artifact, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", artifact)
+        or artifact in {manifest.name, "fhd.MANIFEST.txt", "fhd.SHA", "fhd.CREATED_AT"}):
+    raise SystemExit("Invalid FHD artifact name")
+files = {artifact}
+image = "fhd-api-image.tar.gz"
+if doc.get("deploy_mode") == "image" and (source / image).is_file():
+    files.add(image)
+for name in files:
+    path = source / name
+    if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+        raise SystemExit("Missing FHD release file")
+    shutil.copyfile(path, stage / name)
+entries = []
+for name in sorted(files | {manifest.name}):
+    h = hashlib.sha256()
+    with (stage / name).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    if name == artifact and h.hexdigest() != doc.get("sha256"):
+        raise SystemExit("FHD artifact checksum mismatch")
+    entries.append(f"{h.hexdigest()}  ./{name}\n")
+inventory = "".join(entries).encode()
+(stage / "fhd.MANIFEST.txt").write_bytes(inventory)
+print(hashlib.sha256(inventory).hexdigest())
 PY
-  )
-  [[ "${manifest_values[0]:-}" == "$SHA" ]] || fail 1 "FHD manifest SHA=${manifest_values[0]:-missing}，拒绝同步 SHA=$SHA"
-  artifact="${manifest_values[1]:-}"
-  [[ -n "$artifact" && -s "$FHD_ARTIFACT_DIR/$artifact" ]] || fail 1 "FHD 发布制品不存在: $artifact"
-  cp "$manifest" "$staging/fhd-manifest.json"
-  cp "$FHD_ARTIFACT_DIR/$artifact" "$staging/$artifact"
-  if [[ "${manifest_values[2]:-}" == "image" &&
-    -s "$FHD_ARTIFACT_DIR/fhd-api-image.tar.gz" ]]; then
-    cp "$FHD_ARTIFACT_DIR/fhd-api-image.tar.gz" "$staging/"
+)"
+  [[ "$payload_digest" =~ ^[0-9a-f]{64}$ ]] || fail 1 "FHD payload digest missing"
+  if [[ -f "$last_sha_file" && "$(cat "$last_sha_file")" == "$SHA" &&
+        -f "$fhd_receipt" && "$(cat "$fhd_receipt")" == "$SHA $payload_digest" ]]; then
+    exit 0
   fi
-  (
-    cd "$staging"
-    find . -maxdepth 1 -type f ! -name 'fhd.MANIFEST.txt' -print0 |
-      sort -z | xargs -0 sha256sum >fhd.MANIFEST.txt
-  )
+  # An interrupted upload can leave only part of the old release at the receiver.
+  # Do not let a rollback reuse its previous success marker in that case.
+  rm -f -- "$fhd_receipt"
+  transfer_options+=(--checksum)
 fi
 
 printf '%s\n' "$SHA" >"$staging/${COMPONENT}.SHA"
@@ -172,7 +203,7 @@ date -u +%s >"$staging/${COMPONENT}.CREATED_AT"
     fi
     log "DR 入站发布已安全腾位: component=$COMPONENT removed_sha=$victim"
   done <"$remote_victims"
-  rsync -a --partial --delay-updates \
+  rsync "${transfer_options[@]}" \
     -e "ssh -i $KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
     "$staging/" "${TARGET}:${REMOTE_ROOT}/runtime-releases/${SHA}/" \
     >>"$LOG" 2>&1
@@ -180,4 +211,9 @@ date -u +%s >"$staging/${COMPONENT}.CREATED_AT"
 
 printf '%s\n' "$SHA" >"$STATE/release_sync_${COMPONENT}_sha"
 date -u +%s >"$STATE/release_sync_${COMPONENT}_last_success"
+if [[ "$COMPONENT" == fhd ]]; then
+  marker="$(mktemp "$STATE/.fhd-payload.XXXXXX")"
+  printf '%s %s\n' "$SHA" "$payload_digest" >"$marker"
+  mv -f -- "$marker" "$fhd_receipt"
+fi
 log "生产发布已同步到 DR: component=$COMPONENT sha=$SHA"

@@ -55,6 +55,24 @@ def _state_dir(root: Path, mod_id: str) -> Path:
     return path
 
 
+def no_installation_state(mods_root: str, mod_id: str) -> bool:
+    """Read-only discovery hint. Any installation evidence still requires full verification."""
+    if not _ID.fullmatch(mod_id):
+        return False
+    state = Path(mods_root) / ".install-receipts" / mod_id
+    try:
+        if state.parent.is_symlink() or state.is_symlink():
+            return False
+        return all(
+            item.name == ".state.lock" and not item.is_symlink() and item.is_file()
+            for item in state.iterdir()
+        )
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def recover_before_discovery(mods_root: str) -> None:
     """Recover Mods temporarily missing from the filesystem scan after a writer died."""
     receipts = _root(mods_root) / ".install-receipts"
