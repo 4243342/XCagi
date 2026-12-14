@@ -827,3 +827,33 @@ def test_parallel_slots_count_consistent_receipt_aliases_once(monkeypatch):
     result = parallel_read_capacity({"calls": {"first": call, "alias": dict(call)}})
     assert result["active_children"] == 1
     assert result["available_parallel_read_slots"] == 3
+
+
+@pytest.mark.parametrize(
+    ("info", "code", "status"),
+    [
+        ({"responseStreamConnectionFailed": {"httpStatusCode": 503}}, "xiaox_stream_connection", 503),
+        ({"httpConnectionFailed": {"httpStatusCode": True}}, "xiaox_connection_failed", None),
+        ({"httpConnectionFailed": {"httpStatusCode": 200}}, "xiaox_connection_failed", None),
+        ({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}, "xiaox_attempt_limit", 429),
+        ({"httpConnectionFailed": {}, "unknown": {}}, None, None),
+        ("private-unknown-kind", None, None),
+        (["private-unknown-kind"], None, None),
+    ],
+)
+def test_native_error_survives_reopen_as_safe_category_only(lifecycle, info, code, status):
+    state = lifecycle
+    _record(state, _notice("turn/started", "inProgress"))
+    notice = _notice("turn/completed", "failed")
+    notice["payload"]["turn"]["error"] = {
+        "message": "private-debug-data",
+        "additionalDetails": "private-debug-location",
+        "codexErrorInfo": info,
+    }
+    _record(state, notice)
+    reopened = _reopen(state)
+    assert not _record(state, notice, store=reopened)
+    events = _events(reopened.get(state.run.run_id).run)
+    assert len(events) == 2 and "private-" not in repr(events)
+    assert events[-1].data.get("native_error_kind") == code
+    assert events[-1].data.get("native_http_status") == status

@@ -58,3 +58,23 @@ it('does not request transport after unmounting during queued logout', async () 
   expect(apiFetch).not.toHaveBeenCalled()
   wasm.mockRestore()
 })
+
+it('retires a stalled transport read before a reconnect and ignores late data', async () => {
+  vi.useFakeTimers()
+  let finish!: (response: Response) => void
+  vi.mocked(apiFetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ enabled: false }) } as Response)
+  const { transport, wrapper } = setup()
+  try {
+    const pending = transport.start('local').catch(() => 'timeout')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(vi.mocked(apiFetch).mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(await pending).toBe('timeout')
+    expect(await transport.start('local')).toBe(false)
+    finish({ ok: true, json: async () => session } as Response)
+    await flushPromises()
+    expect(transport.active.value).toBe(false)
+    expect(transport.connected.value).toBe(false)
+    expect(transport.error.value).toBe('')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})

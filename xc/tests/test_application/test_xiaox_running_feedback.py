@@ -125,24 +125,28 @@ def test_active_worker_reads_committed_correction_on_same_thread_before_review(
 def test_feedback_target_is_only_advertised_for_the_current_root_request():
     from types import SimpleNamespace
 
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.fastapi_routes.domains.agent.route_support import _feedback_target
 
+    key = canonical_digest({"turn_id": "turn", "owner": "1"})
     metadata = {
         "runtime_type": "xiaox",
         "runtime_context": {"conversation_id": "original"},
-        "runtime_current_request_key": "request",
-        "_xiaox_queued_request": {"request_key": "request", "state": "queued"},
-        "runtime_requests": {"request": {"turn_id": "turn", "state": "queued"}},
+        "runtime_current_request_key": key,
+        "_xiaox_queued_request": {"request_key": key, "state": "queued"},
+        "runtime_requests": {key: {"turn_id": "turn", "state": "queued"}},
     }
 
     def target(meta):
-        return _feedback_target(SimpleNamespace(status="running", metadata=meta))
+        return _feedback_target(SimpleNamespace(user_id="1", status="running", metadata=meta))
 
     assert target(metadata) == {"turn_id": "turn", "session_id": "original"}
     for change in (
         {"runtime_context": {"conversation_id": "original", "parent_run_id": "parent"}},
         {"subtask_contract": {"root_task_id": "parent"}},
         {"runtime_current_request_key": "new-request"},
+        {"runtime_context": {"conversation_id": "original", "session_id": "different"}},
+        {"runtime_context": {"session_id": "  "}},
         {"runtime_type": "external"},
     ):
         assert target({**metadata, **change}) is None

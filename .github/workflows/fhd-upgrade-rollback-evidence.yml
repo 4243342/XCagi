@@ -40,7 +40,7 @@ jobs:
           EVIDENCE_JSON: ${{ secrets.ROLLBACK_CLAIMS_JSON }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
           git merge-base --is-ancestor "$RELEASE_SHA" HEAD
           [[ "$CLAIMS_SHA256" =~ ^[0-9a-f]{64}$ ]]
           umask 077

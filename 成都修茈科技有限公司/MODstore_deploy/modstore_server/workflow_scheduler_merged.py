@@ -399,6 +399,28 @@ def _employee_project_root() -> str:
     return str(root)
 
 
+def _refresh_employee_registrations(scheduler, assignments):
+    """Recheck live registrations only. Never issue employee execution receipts."""
+    from datetime import UTC, datetime
+
+    from modstore_server.employee_cron_registration_ledger import record_employee_cron_registration
+
+    if scheduler is not _facade()._scheduler or not scheduler.running:
+        return
+    now = datetime.now(UTC)
+    for job_id, (assignment, runner) in assignments.items():
+        try:
+            job = scheduler.get_job(job_id)
+            if job is None or job.func is not runner:
+                continue
+            due = job.next_run_time
+            if due is None or due <= now:
+                continue
+            record_employee_cron_registration(assignment, status="success")
+        except RECOVERABLE_ERRORS:
+            _facade().logger.exception("employee cron: registration check failed for %s", job_id)
+
+
 def _register_employee_cron_jobs() -> None:
     """Register employee shifts from manifest or the 55-role work-contract SSOT.
 
@@ -450,6 +472,7 @@ def _register_employee_cron_jobs() -> None:
     registered = 0
     skipped = 0
     represented_ids: set[str] = set()
+    scheduled = {}
     for emp_id, manifest, contract in candidates:
         skill = contract.get("management_skill_id")
         assignment = f"{emp_id}.{skill}" if skill else emp_id
@@ -516,6 +539,7 @@ def _register_employee_cron_jobs() -> None:
 
         try:
             _facade()._scheduler.add_job(_runner, trigger, id=job_id, replace_existing=True)
+            scheduled[job_id] = (assignment, _runner)
             registered += 1
             represented_ids.add(assignment)
             record_employee_cron_registration(assignment, status="success")
@@ -542,6 +566,16 @@ def _register_employee_cron_jobs() -> None:
         reconcile_employee_cron_registrations(represented_ids, confirmed_retired_ids=retired_ids)
     except RECOVERABLE_ERRORS:
         _facade().logger.exception("employee cron: registration ledger reconciliation failed")
+    if scheduled:
+        scheduler = _facade()._scheduler
+        scheduler.add_job(
+            lambda: _refresh_employee_registrations(scheduler, scheduled),
+            _facade().IntervalTrigger(hours=6),
+            id="employee_registration_check",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+        )
     _facade().logger.info("employee cron: registered=%d skipped=%d", registered, skipped)
 
 

@@ -45,7 +45,9 @@ def approve_queued(core, response):
     return core.repo.get(queued.run_id)
 
 
-@pytest.mark.parametrize("mutation", [None, "plan", "device", "remote_task"])
+@pytest.mark.parametrize(
+    "mutation", [None, "plan", "device", "remote_task", "canceled", "cancelled"]
+)
 def test_para_original_receipt_reverification_never_dispatches_again(
     core, monkeypatch, tmp_path, mutation
 ):
@@ -113,6 +115,8 @@ def test_para_original_receipt_reverification_never_dispatches_again(
         receipt["devices"][0]["subtask_id"] = "another-subtask"
     elif mutation == "remote_task":
         source["id"] = "another-task"
+    elif mutation in {"canceled", "cancelled"}:
+        source["status"] = mutation
     # Lifecycle metadata can evolve; the original task/plan/device identity cannot.
     service._dispatching._persist_receipt(request, {**receipt, "task_status": "completed"})
     verified = reverify_run(
@@ -122,6 +126,11 @@ def test_para_original_receipt_reverification_never_dispatches_again(
         verified.metadata["verification"]
     )
     assert verified.tool_calls[0].output == raw_receipt
+    if mutation in {"canceled", "cancelled"}:
+        verification = verified.metadata["verification"]
+        assert verification["status"] == "failed", verification
+        assert verification["steps"][0]["checks"][0]["evidence"]["external_status"] == "cancelled"
+        assert not verification_can_finalize(verified)
     if mutation is None:
         assert verification_can_finalize(verified)
         queued = retry_and_enqueue(

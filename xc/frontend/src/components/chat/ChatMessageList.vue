@@ -372,7 +372,7 @@ import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { shouldDeferMarkdownWhileStreaming } from '@/utils/chatMarkdownStreaming'
 import { CHAT_HISTORY_WINDOW, useChatHistoryWindow } from '@/composables/useChatHistoryWindow'
 import { isFailedChatReply, proactiveReplyMessageId, type ProactiveReplySuggestion } from '@/composables/useProactiveReplySuggestions'
-import { chatFailureRecoveryText, formatChatFailureMarkdown, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
+import { chatFailureRecoveryText, conflictingChatExecution, formatChatFailureMarkdown, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
 import { useChatCodeCopy, writeChatClipboard } from '@/composables/useChatCodeCopy'
 
 useI18n()
@@ -411,7 +411,7 @@ function feedbackTarget(msg: ChatMessage) {
   if (props.sessionKey && props.sessionId && msg.role === 'ai' && !msg.streamingShell && msg.turnId
     && run?.sessionId === props.sessionId && ['queued', 'running'].includes(run.status)
     && run.runId && (!msg.workflowAction || ['queued', 'running'].includes(msg.workflowAction))) {
-    return { runId: run.runId, turnId: msg.turnId, scopeKey: props.sessionKey }
+    return { runId: run.runId, turnId: msg.turnId, sessionId: run.sessionId, scopeKey: props.sessionKey }
   }
 }
 
@@ -423,7 +423,7 @@ const emit = defineEmits<{
   'approval-confirm': [cardId: string]
   'approval-cancel': [cardId: string]
   'retry-save': [id: string]
-  'approve-run': [runId: string, expectedStepId?: string]
+  'approve-run': [runId: string, expectedStepId: string, expectedEventId: string]
   'recall-edit': [idx: number]
   'reconcile-turn': [idx: number]
   'open-original-task': [taskId: string]
@@ -527,7 +527,8 @@ function receiptStatus(message: ChatMessage): ReceiptStatus {
   const state = String(message.workflowAction || '')
   const outcome = String(message.execution?.outcome || '')
   const businessState = String(message.businessResult?.status || '')
-  if (outcome === 'unknown' || message.execution?.effect === 'unknown'
+  if (conflictingChatExecution(message.execution, state === 'not_started')
+    || outcome === 'unknown' || message.execution?.effect === 'unknown'
     || state === 'unknown' || businessState === 'unknown') return 'unknown'
   if (state === 'blocked') {
     return outcome === 'not_executed' && !hasUnreceiptedTools(message) ? 'not_started' : 'unknown'
@@ -537,6 +538,8 @@ function receiptStatus(message: ChatMessage): ReceiptStatus {
   if (state === 'cancelled' || state === 'interrupted' || state === 'rejected' || state === 'not_started') return state
   if (state === 'waiting_auth') return 'authorization'
   if (message.workflowAction === 'waiting_approval' || message.approvalCard?.status === 'pending' || message.agentRunTrace?.status === 'waiting') return 'waiting'
+  if (state === 'failed' && message.execution?.intent === 'business_read'
+    && message.execution.committed === false && message.execution.effect === 'none') return 'failed'
   if (hasUnreceiptedTools(message)) return 'unknown'
   if (outcome === 'partial' || message.execution?.effect === 'partial') return 'partial'
   const toolState = chainState(stepChainFor(message))
@@ -612,7 +615,11 @@ function confirmPreview(index: number) {
 
 function canConfirmPreview(message?: ChatMessage): boolean {
   const execution = message?.execution
-  return execution?.effect === 'preview' && execution.confirmable === true && !execution.committed
+  return !!message && execution?.effect === 'preview' && execution.confirmable === true
+    && execution.committed === false && ['', 'none', 'not_executed'].includes(execution.outcome ?? '')
+    && !['blocked', 'unknown', 'partial'].includes(message.workflowAction || '')
+    && !['unknown', 'partial'].includes(String(message.businessResult?.status || ''))
+    && !hasUnreceiptedTools(message)
 }
 
 function isBulkScopeReply(message: ChatMessage): boolean {
@@ -638,7 +645,8 @@ function approveMessage(message: ChatMessage) {
     emit('approval-confirm', approvalCardId(message.approvalCard))
   } else {
     const runId = waitingRunId(message)
-    if (runId) emit('approve-run', runId, message.agentRunTrace?.pending_approval?.stepId)
+    const approval = pendingTraceApproval(message.agentRunTrace)
+    if (runId && approval) emit('approve-run', runId, approval.stepId, approval.eventId)
   }
 }
 

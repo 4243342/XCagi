@@ -273,6 +273,9 @@
   background: var(--xc-color-primary-surface) !important;
 }
 [data-status='waiting_user'],
+[data-status='waiting_auth'],
+[data-status='waiting_input'],
+[data-status='waiting_approval'],
 [data-status='blocked'] {
   color: var(--xc-color-warning) !important;
   background: var(--xc-color-warning-bg) !important;

@@ -16,6 +16,7 @@ from app.application.agent_orchestrator.redecomposition import (
     reserve_redecomposition_attempt,
     validate_redecomposition_candidate,
 )
+from app.application.agent_orchestrator.run_model_support import readable_plan_history
 from app.application.agent_orchestrator.run_models import active_plan_steps
 from app.application.agent_orchestrator.strategy_candidates import (
     StrategyCandidateError,
@@ -391,9 +392,11 @@ def submit_revision(bridge: Any, binding: Any, args: dict[str, Any]) -> dict[str
 
 def revised_receipt_matches(child: Any, call: dict[str, Any]) -> bool:
     """Bind a revised graph to its immutable original call and every active step."""
+    if not readable_plan_history(child, require_plan=True):
+        return False
     state = child.metadata.get("plan_revision") or {}
     history = state.get("history") or []
-    if not history or state.get("version") != len(history):
+    if not history:
         return False
     original = (history[0].get("plan") or {}).get("nodes") or []
     if len(original) != 1 or canonical_digest(
@@ -401,15 +404,16 @@ def revised_receipt_matches(child: Any, call: dict[str, Any]) -> bool:
     ) != call.get("fingerprint"):
         return False
     nodes = (child.metadata.get("plan") or {}).get("nodes") or []
-    steps = {step.node_id: step for step in active_plan_steps(child)}
-    if set(steps) != {node.get("node_id") for node in nodes}:
+    active = active_plan_steps(child)
+    steps = {step.node_id: step for step in active}
+    if not nodes or len(active) != len(nodes) or set(steps) != {node["node_id"] for node in nodes}:
         return False
     return all(
-        (node.get("tool_id"), node.get("action"), node.get("params"), node.get("depends_on") or [])
+        canonical_digest(node.get("params")) == canonical_digest(steps[node["node_id"]].params)
+        and (node.get("tool_id"), node.get("action"), node.get("depends_on") or [])
         == (
             steps[node["node_id"]].tool_id,
             steps[node["node_id"]].action,
-            steps[node["node_id"]].params,
             steps[node["node_id"]].depends_on,
         )
         for node in nodes

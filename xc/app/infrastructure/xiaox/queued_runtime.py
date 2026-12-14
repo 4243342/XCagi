@@ -108,7 +108,8 @@ def record_runtime_request_result(
             (current.metadata.get("runtime_requests") or {}).get(request_key) if current else None
         )
         if not (
-            isinstance(request, dict)
+            current is not None
+            and isinstance(request, dict)
             and request.get("state") == "returned"
             and request.get("result") == result
         ):
@@ -485,6 +486,33 @@ def _execute_queued_runtime(
         store._validate_control(run)
         if metadata.get("generation", 0) != pending["generation"] or model_unsettled(metadata):
             raise XiaoxBindingError("reconciliation_required", "原运行状态已变化，不能重放队列请求")
+        # Qualification may take several model round trips. Publish the real
+        # lease before that wait, without admitting an SDK turn or a tool call.
+        def report_claim(parent: AgentRun, current: dict[str, Any]) -> None:
+            from app.application.agent_orchestrator.business_harness import harness_event_context
+
+            queued = parent.metadata.get("_xiaox_queued_request") or {}
+            requests = parent.metadata.get("runtime_requests") or {}
+            outer = requests.get(pending["request_key"]) or {}
+            if (
+                queued.get("request_key") != pending["request_key"]
+                or queued.get("state") != "queued"
+                or outer.get("state") != "queued"
+                or worker_key in requests
+                or current.get("generation", 0) != pending["generation"]
+                or model_unsettled(current)
+            ):
+                raise XiaoxBindingError("binding_conflict", "接单时原请求已变化")
+            harness = harness_event_context(parent)
+            if outer.get("turn_id"):
+                harness["turn_id"] = outer["turn_id"]
+            parent.add_event(
+                "runtime.worker.claimed",
+                "后台已接单，正在检查运行条件。",
+                {"execution_count": execution.execution_count, "harness": harness},
+            )
+
+        store.update(run.run_id, report_claim)
         context = binding.context
         context["turn_id"] = pending["worker_turn_id"]
         actions = run.metadata.get("runtime_allowed_actions")

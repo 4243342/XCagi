@@ -22,7 +22,7 @@ from app.application.group_chat.employee_registry import (
     _utc_now,
 )
 from app.application.group_chat.message_formatting import ChatFormatting
-from app.application.group_chat.storage import group_row_visible
+from app.application.group_chat.storage import message_owned_by
 
 
 class ChatProjection:
@@ -49,6 +49,13 @@ class ChatProjection:
         return name
 
     @staticmethod
+    def unread_count(group: dict[str, Any]) -> int:
+        value = group.get("unread_count")
+        if type(value) is str and value.isascii() and value.isdecimal() and len(value) <= 19:
+            value = int(value)
+        return value if type(value) is int and value >= 0 else 0
+
+    @staticmethod
     def public_group(group: dict[str, Any], preview: dict[str, Any] | None) -> dict[str, Any]:
         members = _active_group_members(group.get("members", []))
         return {
@@ -60,7 +67,7 @@ class ChatProjection:
             "is_pinned": bool(group.get("is_pinned")),
             "is_hidden": bool(group.get("is_hidden")),
             "is_followed": bool(group.get("is_followed", True)),
-            "unread_count": int(group.get("unread_count") or 0),
+            "unread_count": ChatProjection.unread_count(group),
             "created_at": str(group.get("created_at") or ""),
             "last_message_preview": str((preview or {}).get("preview") or ""),
             "last_message_at": str((preview or {}).get("created_at") or ""),
@@ -197,7 +204,7 @@ class ChatProjection:
     ) -> dict[str, dict[str, Any]]:
         visible_rows: dict[str, dict[str, Any]] = {}
         for row in rows:
-            if int(row.get("user_id") or 0) != int(user_id):
+            if not message_owned_by(row, user_id):
                 continue
             group_id = row.get("group_id")
             if latest_by_group is not None:
@@ -205,8 +212,7 @@ class ChatProjection:
                 created = str(row.get("created_at") or "")
                 if created >= latest_by_group.get(gid, ""):
                     latest_by_group[gid] = created
-            if group_row_visible(row):
-                visible_rows[str(group_id)] = row
+            visible_rows[str(group_id)] = row
 
         previews: dict[str, dict[str, Any]] = {}
         for gid, row in visible_rows.items():

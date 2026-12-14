@@ -82,3 +82,46 @@ it.each([sendCodexSuperEmployeeMessage, sendClaudeSuperEmployeeMessage, sendCurs
     expect(apiFetch).toHaveBeenCalledOnce()
   },
 )
+
+const pending = {
+  success: false, run_id: 'r', agent_run_id: 'r', task_id: 't', agent_status: 'waiting_user',
+  execution_state: 'waiting_approval', pending_approval: true, requires_approval: true,
+  approval: { grant: 'not-a-chat-action' },
+  dispatch: { request_id: 'original', run_id: 'r', agent_run_id: 'r', agent_task_id: 't', status: 'waiting_approval' },
+}
+
+it.each([sendCodexSuperEmployeeMessage, sendClaudeSuperEmployeeMessage, sendCursorSuperEmployeeMessage])(
+  'preserves bound pending host receipts in both response formats for %s', async send => {
+    apiFetch.mockResolvedValueOnce(jsonRes(pending))
+    const waiting = await send('run', { request_id: 'original' })
+    expect(waiting.dispatch).toMatchObject({ status: 'waiting_approval', agent_task_id: 't', request_id: 'original' })
+    expect(waiting).not.toHaveProperty('approval')
+    const queued = { ...pending, execution_state: 'queued', agent_status: 'blocked', pending_approval: false,
+      requires_approval: false, dispatch: { ...pending.dispatch, status: 'accepted' } }
+    apiFetch.mockResolvedValueOnce(jsonRes({ success: true, data: queued }))
+    const next = await send('run', { request_id: 'original' }, { scope: 'mobile' })
+    expect(next.dispatch).toMatchObject({ status: 'queued', agent_task_id: 't' })
+  },
+)
+
+it.each([
+  { run_id: 'other' }, { task_id: 'other' }, { agent_run_id: '' }, { execution_state: 'failed' },
+  { pending_approval: false }, { requires_reconciliation: true },
+  { dispatch: { ...pending.dispatch, request_id: 'other' } },
+  { dispatch: { ...pending.dispatch, status: 'completed' } },
+])('does not present a conflicting or unresolved refusal as admitted %j', async change => {
+  apiFetch.mockResolvedValueOnce(jsonRes({ ...pending, ...change }))
+  await expect(sendCodexSuperEmployeeMessage('run', { request_id: 'original' })).rejects.toThrow()
+})
+
+it.each([sendCodexSuperEmployeeMessage, sendClaudeSuperEmployeeMessage, sendCursorSuperEmployeeMessage])(
+  'does not take a gateway error as a dispatch receipt for %s', async send => {
+    for (const status of [403, 408, 502, 503, 504]) {
+      apiFetch.mockResolvedValueOnce(jsonRes({ success: true, dispatch: { request_id: 'original', status: 'accepted' } }, { status }))
+      await expect(send('test', { request_id: 'original' })).rejects.toMatchObject({ status })
+    }
+    apiFetch.mockResolvedValueOnce(jsonRes(null, { status: 504, ct: 'text/html' }))
+    await expect(send('test', { request_id: 'original' })).rejects.toMatchObject({ status: 504 })
+    expect(apiFetch).toHaveBeenCalledTimes(6)
+  },
+)

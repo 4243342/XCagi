@@ -3,7 +3,7 @@
     <div class="im-sidebar-head">
       <h2 class="im-title">信息</h2>
       <div class="im-sidebar-actions">
-        <button v-if="isAdminCustomerServiceConsole" type="button" class="im-icon-btn" title="创建群聊" :disabled="busy" @click="emit('create-group')"><i class="fa fa-users" aria-hidden="true"></i></button>
+        <button v-if="isAdminCustomerServiceConsole" type="button" class="im-icon-btn" title="创建群聊" :disabled="busy || groupBusy || !!groupLoadError" @click="emit('create-group')"><i class="fa fa-users" aria-hidden="true"></i></button>
         <button type="button" class="im-icon-btn" title="发起会话" :disabled="busy" @click="emit('open-contact-picker')">
           <i class="fa fa-pencil-square-o" aria-hidden="true"></i>
         </button>
@@ -33,7 +33,7 @@
       </button>
     </div>
 
-    <p v-if="groupLoadError" role="alert">{{ groupLoadError }} <button type="button" @click="emit('retry-groups')">重试</button></p>
+    <p v-if="groupLoadError" role="alert">{{ groupLoadError }} <button type="button" :disabled="groupBusy" @click="emit('retry-groups')">重新读取群列表</button></p>
     <ul v-if="filteredItems.length" class="im-conv-list">
       <li v-for="item in filteredItems" :key="item.key" :class="sidebarItemClasses(item)" role="button" tabindex="0" @click="emit('select-sidebar-item', item)" @keydown.enter.prevent="emit('select-sidebar-item', item)" @keydown.space.prevent="emit('select-sidebar-item', item)">
         <span :class="sidebarItemAvatarClasses(item)" aria-hidden="true">
@@ -82,6 +82,7 @@ import GroupAvatar from '@/components/im/GroupAvatar.vue'
 const props = defineProps<{
   isAdminCustomerServiceConsole: boolean
   busy: boolean
+  groupBusy?: boolean
   groupLoadError?: string
   imConnectionClass: string
   imConnectionLabel: string
