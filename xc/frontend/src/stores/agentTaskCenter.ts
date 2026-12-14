@@ -71,15 +71,16 @@ function hasRequestedDetail(response: AgentTaskResponse, id: string): response i
     !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0
 }
 
-function taskStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null): boolean {
+function taskStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null, verifyDetail = false): boolean {
   if (!latest || latest.task_id !== detail.task_id || latest.user_id !== detail.user_id || latest.tenant_id !== detail.tenant_id
     || latest.attempt !== detail.attempt || !controlRunId(detail) || controlRunId(latest) !== controlRunId(detail)
     || latest.status === detail.status) return false
   const summaryAt = Date.parse(latest.updated_at || '')
   const detailAt = Date.parse(detail.updated_at || '')
-  // A terminal update can share the last progress tick's timestamp.
-  return summaryAt > detailAt || (summaryAt === detailAt && AGENT_TERMINAL_STATES.has(latest.status)
-    && !AGENT_TERMINAL_STATES.has(detail.status))
+  // An equal-timestamp detail that disagrees with the observed state is not verified.
+  // For list merging alone, retain the existing terminal-state precedence.
+  return summaryAt > detailAt || (summaryAt === detailAt && (verifyDetail
+    || (AGENT_TERMINAL_STATES.has(latest.status) && !AGENT_TERMINAL_STATES.has(detail.status))))
 }
 
 function mergeListSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary | null): AgentTaskSummary {
@@ -351,14 +352,14 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         const newerAttempt = noBaseline && latest?.task_id === requestedTaskId
           && latest.user_id === first.data.user_id && latest.tenant_id === first.data.tenant_id
           && Number.isSafeInteger(latest.attempt) && latest.attempt > first.data.attempt
-        if (!newerAttempt && !taskStatusBehind(first.data, latest)) return first
+        if (!newerAttempt && !taskStatusBehind(first.data, latest, true)) return first
         return agentRunsApi.getTask(requestedTaskId, undefined, signal)
       }, controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
       }
-      if (taskStatusBehind(response.data, selectedTask.value)) {
+      if (taskStatusBehind(response.data, selectedTask.value, true)) {
         throw new Error('任务状态已更新，详情尚未同步，请重新读取')
       }
       publishDetail(response.data)
