@@ -182,6 +182,9 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
     try:
         write_snapshot_bytes(target, after, before=before, expected=expected)
     except SnapshotTargetBlocked:
+        # O_CREAT can publish an empty file before later identity checks fail.
+        if expected is None:
+            return _target_write_io_unknown(prepared)
         raise
     except OSError:
         return _target_write_io_unknown(prepared)
