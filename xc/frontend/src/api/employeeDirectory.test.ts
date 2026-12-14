@@ -50,6 +50,34 @@ describe('employee directory ownership and recovery', () => {
     }
   })
 
+  it('isolates broken and ambiguous employees without caching a partial directory', async () => {
+    const good = { pack_id: 'ready', label: '可用员工', runtime_ok: true }
+    const duplicate = { ...good, pack_id: 'duplicate' }
+    const employees = [
+      null, good, duplicate, { ...duplicate, runtime_ok: false },
+      { ...good, pack_id: 'broken', runtime_ok: 'false' },
+      { ...good, pack_id: 'skills', management_skills: [null] },
+      { ...good, pack_id: '   ' },
+    ]
+    request.fetch.mockResolvedValueOnce(response('before'))
+    await fetchEmployeeDirectory()
+    request.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: { employees } })))
+    expect(await fetchEmployeeDirectory({ force: true })).toEqual([good])
+    request.fetch.mockResolvedValueOnce(response('recovered'))
+    expect((await fetchEmployeeDirectory())[0].pack_id).toBe('recovered')
+  })
+
+  it.each([
+    { employees: [null] },
+    { employees: [], count: 2 },
+    { employees: [{ pack_id: 'bad', label: '异常', runtime_ok: true, prompt_only: true }] },
+  ])('rejects an unreadable directory and allows a genuine empty response %#', async data => {
+    request.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data })))
+    await expect(fetchEmployeeDirectory()).rejects.toThrow('响应无效')
+    request.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: { employees: [], count: 0 } })))
+    expect(await fetchEmployeeDirectory()).toEqual([])
+  })
+
   it('retains the current account cache after a failed refresh without presenting success', async () => {
     request.fetch.mockResolvedValueOnce(response('employee-a'))
     const rows = await fetchEmployeeDirectory()
