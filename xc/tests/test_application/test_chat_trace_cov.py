@@ -6,6 +6,7 @@ All external I/O (DB, billing, artifact ingestion) is mocked.
 
 from __future__ import annotations
 
+import json
 from sqlite3 import OperationalError
 from unittest.mock import MagicMock, Mock, patch
 
@@ -69,6 +70,19 @@ class TestTraceSafeValue:
 
     def test_float_unchanged(self):
         assert ct._trace_safe_value(3.14) == 3.14
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("placement", ["scalar", "nested", "depth_limit"])
+    def test_nonfinite_float_is_unknown_in_strict_json_projection(self, value, placement):
+        if placement == "scalar":
+            raw, expected = value, None
+        elif placement == "nested":
+            raw, expected = {"rows": [value, 3]}, {"rows": [None, 3]}
+        else:
+            raw = {"a": {"b": {"c": {"d": value}}}}
+            expected = {"a": {"b": {"c": {"d": None}}}}
+        result = ct._trace_safe_value(raw)
+        assert json.loads(json.dumps(result, allow_nan=False)) == expected
 
     def test_bool_unchanged(self):
         assert ct._trace_safe_value(True) is True
