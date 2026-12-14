@@ -53,7 +53,7 @@ PINNED_STORE_TREES = {
     # and observed decision evidence; the other 1,266 source files are unchanged.
     # Pinned Black 26.10.1 formatting of reviewed maintenance and portfolio code.
     # Candidate: exact isort 6.1.0 import formatting in two XiaoC source files.
-    "modstore_server": "50e2b911940176d7656cbdf91af788ea8bf9ebae",
+    "modstore_server": "b01fbd049b3a0374cbf415d42a67f869dd4f8e5c",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
