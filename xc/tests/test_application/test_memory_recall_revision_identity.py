@@ -95,3 +95,49 @@ def test_matching_revision_preserves_owner_and_authority_fences():
     )
     assert [hit["content"] for hit in hits] == ["authority:valid"]
     assert hits[0]["metadata"]["source_revision"] == 1
+
+
+@pytest.mark.parametrize("position", [0, 1], ids=["origin", "target"])
+@pytest.mark.parametrize(
+    "revision",
+    [True, False, 1.0, 2.0, "1", "2", None, [], {}, 0, -1, float("inf"), float("nan")],
+)
+def test_relation_path_revision_must_be_exact_integer(position, revision):
+    records = [_record("origin"), _record("target", 2), _record("valid", 3)]
+    authority = SimpleNamespace(list_memories=lambda owner, **kwargs: records)
+    related = _hit("target", 2)
+    path = [
+        {"memory_id": "origin", "scope": "owner", "revision": 1},
+        {"memory_id": "target", "scope": "owner", "revision": 2},
+    ]
+    path[position]["revision"] = revision
+    related["metadata"]["relation_path"] = path
+    direct = _hit("valid", 3)
+
+    hits = retrieve.filter_recalled_memories(OWNER, [related, direct], memory_service=authority)
+
+    assert [hit["content"] for hit in hits] == ["authority:valid"]
+    assert path[position]["revision"] is revision
+    assert all("statement" not in step for step in path)
+    assert direct["content"] == "stale projection"
+    assert [row["revision"] for row in records] == [1, 2, 3]
+
+
+def test_exact_relation_path_revisions_keep_authoritative_statements():
+    records = [_record("origin"), _record("target", 2)]
+    authority = SimpleNamespace(list_memories=lambda owner, **kwargs: records)
+    related = _hit("target", 2)
+    path = [
+        {"memory_id": "origin", "scope": "owner", "revision": 1},
+        {"memory_id": "target", "scope": "owner", "revision": 2},
+    ]
+    related["metadata"]["relation_path"] = path
+
+    hits = retrieve.filter_recalled_memories(OWNER, [related], memory_service=authority)
+
+    assert [hit["content"] for hit in hits] == ["authority:target"]
+    assert [step["statement"] for step in hits[0]["metadata"]["relation_path"]] == [
+        "authority:origin",
+        "authority:target",
+    ]
+    assert all("statement" not in step for step in path)
