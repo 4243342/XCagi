@@ -11,7 +11,9 @@ from app.application.agent_orchestrator.unified_task import UnifiedTaskError
 from app.mod_sdk.duty_roster import all_planned_duty_employee_ids, load_duty_roster_document
 
 
-def management_dispatch_target(employee_id: str) -> bool:
+def management_dispatch_target(employee_id: str | None) -> bool:
+    if not isinstance(employee_id, str):
+        return False
     roster = load_duty_roster_document()
     return (
         bool(roster.get("management_skill_owners"))
@@ -40,6 +42,8 @@ def original_automation_params(run: Any) -> dict[str, Any] | None:
     if len(run.steps) != 1 or not platform_employee_actor(context):
         return None
     step = run.steps[0]
+    if not isinstance(step.params, dict):
+        return None
     if (step.tool_id, step.action) != ("employee", "execute") or not management_dispatch_target(
         step.params.get("employee_id")
     ):
@@ -179,14 +183,16 @@ def dispatch_management_employee(
     validation = validate_tool_call("employee", "execute", params)
     if not validation.ok:
         raise UnifiedTaskError(validation.message or "员工派工参数无效")
-    if not platform_employee_actor(context):
+    from app.application.admin_control.cron_authority import scoped_occurrence
+
+    if not platform_employee_actor(context) and not scoped_occurrence(employee_id, context, params=params):
         return {
             "ok": False,
             "error_code": "employee_host_admin_required",
             "error": "管理端派工需要有效的平台管理员身份",
             "execution_state": "blocked",
         }
-    if blocked := employee_execution_block_reason(employee_id):
+    if blocked := employee_execution_block_reason(employee_id, context=context):
         return {
             "ok": False,
             "error_code": "employee_product_plane_blocked",
@@ -202,6 +208,9 @@ def dispatch_management_employee(
         task=params["task"],
         system_prompt=(
             "你是管理端小X。使用原请求 employee_call 中的正式员工、技能和业务输入完成派工。"
+            "员工已确定，不要查看员工列表。先用无参 assess_task 读取观察版本，再按契约完成评估，"
+            "评分与置信度使用 JSON 数字，所需能力为 employee.execute。"
+            '用 execute_action 提交 {"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}。'
             "按原任务处理审批和恢复，依据员工回执和独立验收报告结果。"
         ),
         runtime_context=context,

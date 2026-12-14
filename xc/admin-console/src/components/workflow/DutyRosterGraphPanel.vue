@@ -13,6 +13,7 @@ import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import '@vue-flow/controls/dist/style.css'
 import '@vue-flow/minimap/dist/style.css'
+import DutyCronHandoffs from './dutyRoster/DutyCronHandoffs.vue'
 import DutyRosterHeader from './dutyRoster/DutyRosterHeader.vue'
 import DutyNoKeyPanel from './dutyRoster/DutyNoKeyPanel.vue'
 import DutyGapPanel from './dutyRoster/DutyGapPanel.vue'
@@ -352,6 +353,7 @@ onUnmounted(() => {
                 <slot name="pageActions" />
               </template>
             </DutyRosterHeader>
+          <DutyCronHandoffs v-if="open" />
           <p class="dg-task-sync" role="status">
             {{ taskCenter.stale ? '任务状态待核对，接入恢复后自动同步' : taskCenter.connected ? '任务状态实时同步' : '任务状态定时核对中' }} · 连线表示编制或依赖关系
             <span v-if="viewMode === 'department'"> · 绿色虚线表示管线，拖动缩略图可移动视野</span>
