@@ -227,3 +227,73 @@ def test_below_floor_vector_uses_current_memory_authority(authority, tmp_path):
     assert rag.query(owner("3"), query, top_k=1, min_score=1.0)["hits"] == []
     service.delete_memory(scoped_owner, target)
     assert rag.query(scoped_owner, query, top_k=1, min_score=1.0)["hits"] == []
+
+
+@pytest.mark.parametrize(
+    "steps,scenario",
+    [(1, "stable"), (2, "stable"), (3, "stable"), (2, "revoked"), (3, "tiny")],
+)
+def test_prompt_admitted_references_preserve_only_displayed_relation_identity(
+    authority, tmp_path, steps, scenario
+):
+    from app.application.excel_vector_app_service import HashEmbedder
+    from app.application.user_memory_vector_app_service import UserMemoryRagApplicationService
+    from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
+
+    service, _ = authority
+    scoped_owner = owner()
+    facts = [f"合成关联记忆事实{i}" for i in range(steps)]
+    ids = [remember(fact, scope="user", owner_id=scoped_owner)["id"] for fact in facts]
+    for mid in ids:
+        assert service.confirm_memory_candidate(scoped_owner, mid)["success"]
+    records = {row["memory_id"]: row for row in service.list_memories(scoped_owner)}
+    path = [
+        {
+            "memory_id": mid,
+            "revision": records[mid]["revision"],
+            "scope": "owner",
+            "statement": "SYNTHETIC_STALE_STATEMENT",
+            "extra": "SYNTHETIC_RAW_METADATA",
+        }
+        for mid in ids
+    ]
+    hits = [
+        {
+            "content": "SYNTHETIC_RAW_CONTENT",
+            "metadata": {
+                "source": "memory_v2",
+                "source_owner_id": scoped_owner,
+                "source_memory_id": ids[-1],
+                "source_revision": records[ids[-1]]["revision"],
+                "relation_path": path,
+            },
+        }
+    ]
+    if scenario == "revoked":
+        assert service.delete_memory(scoped_owner, ids[0])["success"]
+    rag = UserMemoryRagApplicationService(
+        SQLiteUserMemoryVectorStore(str(tmp_path / "relation.sqlite")), HashEmbedder()
+    )
+    budget = 1 if scenario == "tiny" else 1800
+    references = []
+    summary = rag.format_for_prompt(
+        scoped_owner, "合成关联", hits, max_chars=budget, admitted_references=references
+    )
+    assert summary == rag.format_for_prompt(scoped_owner, "合成关联", hits, max_chars=budget)
+    assert not any(marker in str(references) for marker in ("SYNTHETIC", *facts))
+    if scenario != "stable":
+        assert references == []
+        assert not any(fact in summary for fact in facts)
+        return
+    expected = {
+        "source_memory_id": ids[-1],
+        "source_revision": records[ids[-1]]["revision"],
+    }
+    if steps > 1:
+        expected["relation_path"] = [
+            {"memory_id": step["memory_id"], "revision": step["revision"]} for step in path
+        ]
+    assert references == [{"metadata": expected}]
+    assert all(fact in summary for fact in facts)
+    assert "SYNTHETIC_STALE_STATEMENT" not in summary
+    assert path[0]["statement"] == "SYNTHETIC_STALE_STATEMENT"
