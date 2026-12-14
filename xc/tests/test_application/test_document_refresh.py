@@ -23,7 +23,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.application.dataset_rag.models import DatasetAccessContext
-from app.application.dataset_rag_app_service import DatasetRagApplicationService
+from app.application.dataset_rag_app_service import (
+    DatasetRagApplicationService,
+    refresh_agent_dataset_access_context,
+)
+from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
 _ORIGINAL = "退款政策：签收后七天内可以申请退款。" * 10
 _UPDATED = "退款政策：签收后十五天内可以申请退款，并支持换货。" * 10
@@ -381,6 +385,19 @@ def test_refresh_route_dispatches_and_ingest_records_source_coordinates() -> Non
     assert refreshed.status_code == 200
     assert calls[1]["action"] == "refresh_document"
     assert calls[1]["params"] == {"dataset_id": "kb", "document_id": "doc_1"}
+
+
+def test_agent_refresh_only_suppresses_revocation_error() -> None:
+    with patch(
+        "app.application.dataset_rag_app_service.get_agent_dataset_access_context",
+        side_effect=AgentModAuthorizationError("revoked"),
+    ):
+        assert refresh_agent_dataset_access_context({}) is None
+    with patch(
+        "app.application.dataset_rag_app_service.get_agent_dataset_access_context",
+        side_effect=ValueError("malformed runtime context"),
+    ), pytest.raises(ValueError, match="malformed"):
+        refresh_agent_dataset_access_context({})
 
 
 @pytest.mark.parametrize("text", [_ORIGINAL, _UPDATED])
