@@ -857,3 +857,23 @@ def test_native_error_survives_reopen_as_safe_category_only(lifecycle, info, cod
     assert len(events) == 2 and "private-" not in repr(events)
     assert events[-1].data.get("native_error_kind") == code
     assert events[-1].data.get("native_http_status") == status
+
+
+def test_native_capability_rejection_keeps_only_safe_gateway_code(lifecycle):
+    state = lifecycle
+    _record(state, _notice("turn/started", "inProgress"))
+    notice = _notice("turn/completed", "failed")
+    notice["payload"]["turn"]["error"] = {
+        "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 422}},
+        "message": (
+            'unexpected status 422: {"detail":{"code":"model_capability_unverified",'
+            '"required":["schema",{},"tools",[],"private-unknown"],'
+            '"message":"private-model-detail"}}'
+        ),
+    }
+    _record(state, notice)
+    event = _events(_reopen(state).get(state.run.run_id).run)[-1]
+    assert event.data["native_http_status"] == 422
+    assert event.data["native_error_code"] == "model_capability_unverified"
+    assert event.data["native_required_capabilities"] == ["schema", "tools"]
+    assert "private-" not in repr(event.data)

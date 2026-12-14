@@ -382,6 +382,68 @@ def test_native_error_category_reaches_chat_without_raw_error_or_replay(
     assert len(transport.inputs) == 1
 
 
+def test_native_capability_rejection_uses_existing_blocked_task_contract(setup_runtime):
+    from app.application.agent_orchestrator.task_execution_models import xiaox_queue_outcome
+
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, _, end = completed()
+    end["payload"]["turn"].update(
+        status="failed",
+        error={
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 422}},
+            "message": (
+                'unexpected status 422: {"detail":{"code":"model_capability_unverified",'
+                '"required":["schema","tools"],"message":"private-model-detail"}}'
+            ),
+        },
+    )
+    result = asyncio.run(invoke(store, Transport(store, [start, end]), completion_mode="reply"))
+    assert result["execution_state"] == "blocked", result
+    assert result["error_code"] == "runtime_qualification_required"
+    assert result["failure_stage"] == "runtime_setup"
+    assert result["retryable"] is False and result["resume_required"] is False, {
+        key: result.get(key)
+        for key in (
+            "retryable",
+            "resume_required",
+            "verification_state",
+            "terminal_code",
+            "reconciliation_required",
+            "execution_started",
+        )
+    }
+    assert xiaox_queue_outcome(result) == ("blocked", "runtime_qualification_required")
+    assert result["state_dimensions"]["execution_status"] == "blocked"
+    assert not store.run.metadata.get("model_requests")
+    assert "private-model-detail" not in repr(result)
+
+
+def test_capability_rejection_cannot_hide_prior_unsettled_model_receipt(setup_runtime):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, _, end = completed()
+    end["payload"]["turn"].update(
+        status="failed",
+        error={
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 422}},
+            "message": '{"detail":{"code":"model_capability_unverified","required":["tools"]}}',
+        },
+    )
+
+    def pending(_event):
+        store.run.metadata["xiaox_runtime"]["model_requests"] = {
+            "original-request": {"state": "unknown"}
+        }
+
+    result = asyncio.run(
+        invoke(store, Transport(store, [start, end]), completion_mode="reply", on_event=pending)
+    )
+    assert result.get("error_code") != "runtime_qualification_required"
+    assert result["reconciliation_required"] is True
+    assert result["retryable"] is False
+
+
 def test_native_error_does_not_override_unsettled_usage(setup_runtime):
     invoke, _ = setup_runtime
     store = Store(goal_kind="reply")

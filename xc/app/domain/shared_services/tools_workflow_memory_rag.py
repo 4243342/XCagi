@@ -51,6 +51,7 @@ def _registered_router_dataset_rag(
         get_agent_dataset_access_context,
         get_dataset_rag_app_service,
         read_document_ingest_denial,
+        refresh_agent_dataset_access_context,
     )
 
     def as_bool(value: Any, *, default: bool = False) -> bool:
@@ -107,12 +108,7 @@ def _registered_router_dataset_rag(
         return bound_access
 
     def refresh_access() -> DatasetAccessContext | None:
-        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
-
-        try:
-            return get_agent_dataset_access_context(runtime_context)
-        except AgentModAuthorizationError:
-            return None
+        return refresh_agent_dataset_access_context(runtime_context)
 
     def finalize(result: dict[str, Any], **defaults: Any) -> dict[str, Any]:
         result.setdefault("success", bool(result.get("success", False)))
