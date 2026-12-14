@@ -145,6 +145,40 @@ def _anchors_only(rows: list[dict[str, Any]]) -> None:
             row["metadata"].pop(name, None)
 
 
+def _attach_query_contexts(
+    rows: list[dict[str, Any]],
+    top: list[RetrievedChunk],
+    scope_chunks: list[RetrievedChunk],
+    *,
+    query_text: str | None,
+    anchors_only: bool,
+    context_window: int,
+    expand_section: bool,
+) -> None:
+    """Project context only from the current authorized retrieval snapshot."""
+    if query_text is not None:
+        for row in rows:
+            spans = highlight_spans(str(row.get("text") or ""), query_text)
+            if spans:
+                row.setdefault("metadata", {})["highlights"] = spans
+    if anchors_only:
+        _anchors_only(rows)
+        return
+    _attach_document_contexts(rows, scope_chunks)
+    if expand_section:
+        for row, chunk in zip(rows, top, strict=True):
+            expanded = section_context(chunk, scope_chunks)
+            if expanded != chunk.text:
+                row.setdefault("metadata", {})["context"] = expanded
+                row["metadata"]["context_mode"] = "section"
+    elif context_window > 0:
+        for row, chunk in zip(rows, top, strict=True):
+            expanded = expanded_context(chunk, scope_chunks)
+            if expanded != chunk.text:
+                row.setdefault("metadata", {})["context"] = expanded
+                row["metadata"]["context_mode"] = "window"
+
+
 class DatasetRetrieval:
     """Read tenant-filtered evidence and derive citations or a bounded knowledge graph."""
 
@@ -198,9 +232,14 @@ class DatasetRetrieval:
         version: str | int,
         metadata_filter: dict[str, Any] | None,
         access_context: DatasetAccessContext | dict[str, Any] | None,
+        query_text: str | None = None,
+        anchors_only: bool = True,
+        context_window: int = 0,
+        expand_section: bool = False,
     ) -> list[dict[str, Any]]:
         """Revalidate pooled anchors after model inference, retaining their global order."""
         current = {}
+        scopes = {}
         with self._repository.lock:
             for key in dict.fromkeys(row["dataset_id"] for row in rows):
                 if key not in tenants:
@@ -212,16 +251,29 @@ class DatasetRetrieval:
                     metadata_filter,
                     access_context,
                 )
+                scopes[key] = docs
                 current[key] = {_hit_identity(c): c for c in [*docs, *qa]}
         checked = []
+        grouped = {}
         for row in rows:
             key = row["dataset_id"]
             hit = _dict_to_retrieved_chunk(row)
             anchor = current.get(key, {}).get(_hit_identity(hit))
             if anchor is not None:
                 fresh = _chunk_to_dict(replace(anchor, score=hit.score), public=True)
-                checked.append({**fresh, "dataset_id": key})
-        _anchors_only(checked)
+                fresh["dataset_id"] = key
+                checked.append(fresh)
+                grouped.setdefault(key, []).append((fresh, anchor))
+        for key, pairs in grouped.items():
+            _attach_query_contexts(
+                [row for row, _ in pairs],
+                [anchor for _, anchor in pairs],
+                scopes[key],
+                query_text=query_text,
+                anchors_only=anchors_only,
+                context_window=context_window,
+                expand_section=expand_section,
+            )
         return checked
 
     def query(
@@ -469,27 +521,15 @@ class DatasetRetrieval:
             )
             top = _current_hits(top, [*scope_chunks, *current_qa])
         rows = [_chunk_to_dict(c, public=True) for c in top]
-        # 命中词高亮：只给前端标记区间，正文保持原样，避免 HTML 注入。
-        for row in rows:
-            spans = highlight_spans(str(row.get("text") or ""), query_text)
-            if spans:
-                row.setdefault("metadata", {})["highlights"] = spans
-        if floor is not None:
-            _anchors_only(rows)
-        else:
-            _attach_document_contexts(rows, scope_chunks)
-        if floor is None and expand_section:
-            for row, chunk in zip(rows, top, strict=True):
-                expanded = section_context(chunk, scope_chunks)
-                if expanded != chunk.text:
-                    row.setdefault("metadata", {})["context"] = expanded
-                    row["metadata"]["context_mode"] = "section"
-        elif floor is None and context_window > 0:
-            for row, chunk in zip(rows, top, strict=True):
-                expanded = expanded_context(chunk, scope_chunks)
-                if expanded != chunk.text:
-                    row.setdefault("metadata", {})["context"] = expanded
-                    row["metadata"]["context_mode"] = "window"
+        _attach_query_contexts(
+            rows,
+            top,
+            scope_chunks,
+            query_text=query_text,
+            anchors_only=floor is not None,
+            context_window=context_window,
+            expand_section=expand_section,
+        )
         result = {
             "success": True,
             "dataset_id": dataset_key,
