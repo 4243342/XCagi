@@ -757,6 +757,7 @@ async def run_xiaox_agent(
                 )
 
             def finish(run: AgentRun, metadata: dict[str, Any]) -> None:
+                nonlocal status
                 from app.application.agent_runtime.verification_budget import (
                     fold_runtime_time,
                     record_runtime_time,
@@ -828,6 +829,56 @@ async def run_xiaox_agent(
                         runtime_failure_stage="recovery",
                         runtime_failure_kind=result["error_code"],
                         runtime_failure_reason=result["error"],
+                    )
+                terminal = next(
+                    (
+                        event
+                        for event in reversed(result.get("trajectory") or [])
+                        if event.get("event") == "turn/completed"
+                        and event.get("turn_id") == result.get("turn_id")
+                        and event.get("native_error_code") == "model_capability_unverified"
+                    ),
+                    None,
+                )
+                if (
+                    terminal is not None
+                    and result.get("execution_state") == "failed"
+                    and not result.get("reconciliation_required")
+                    and not pending_model
+                ):
+                    # Keep the host capability gate distinct from transport failure.
+                    # Uncertain charges and business outcomes were excluded above;
+                    # this same frozen request is never blindly requeued.
+                    message = "当前模型尚未完成本次请求所需能力的独立验收，原任务与回执已保留。"
+                    status = "blocked"
+                    result.update(
+                        ok=False,
+                        business_completed=False,
+                        reply_completed=False,
+                        runtime_completed=False,
+                        execution_state="blocked",
+                        exit_status="runtime_qualification_required",
+                        error_code="runtime_qualification_required",
+                        error=message,
+                        output=message,
+                        failure_stage="runtime_setup",
+                        failure_kind="runtime_qualification_required",
+                        failure_reason=message,
+                        # A fresh qualification certificate/host generation is
+                        # required; blindly requeueing this same frozen request
+                        # would only repeat the local 422 without resolving it.
+                        retryable=False,
+                        resume_required=False,
+                        **(
+                            {"required_capabilities": terminal["native_required_capabilities"]}
+                            if terminal.get("native_required_capabilities")
+                            else {}
+                        ),
+                    )
+                    run.metadata.update(
+                        runtime_failure_stage="runtime_setup",
+                        runtime_failure_kind="runtime_qualification_required",
+                        runtime_failure_reason=message,
                     )
                 result.update(_failure_diagnostics(run, result))
                 # Only refine a generic failed turn. An uncertain charge, business
@@ -1654,10 +1705,14 @@ async def run_xiaox_agent(
                                             )
                                         },
                                     }
-                                    if "native_error_kind" in fact:
-                                        data["native_error_kind"] = fact["native_error_kind"]
-                                        if "native_http_status" in fact:
-                                            data["native_http_status"] = fact["native_http_status"]
+                                    for key in (
+                                        "native_error_kind",
+                                        "native_http_status",
+                                        "native_error_code",
+                                        "native_required_capabilities",
+                                    ):
+                                        if key in fact:
+                                            data[key] = fact[key]
                                     if fact["item_type"] == "mcpToolCall":
                                         data.update(tool_id=fact["tool_id"], action=fact["action"])
 
