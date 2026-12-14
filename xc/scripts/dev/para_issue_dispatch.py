@@ -126,7 +126,7 @@ class DispatchClient:
             },
         )
         with repair.publication.read_management(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            payload = json.loads(resp.read().decode("utf-8"), object_pairs_hook=_unique_report_object)
         if not isinstance(payload, dict):
             raise ValueError("invalid dispatch response")
         return payload

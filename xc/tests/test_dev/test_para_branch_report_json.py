@@ -1,9 +1,11 @@
 """Reject ambiguous JSON before Para branch receipts can reach GitHub verification."""
 
+import io
 import json
 
 import pytest
 
+from scripts.dev import para_issue_dispatch as dispatch
 from scripts.dev.para_issue_dispatch import branch_from_execution
 
 SHA = "c" * 40
@@ -82,3 +84,95 @@ def test_latest_valid_report_selected():
 
 def test_non_boolean_push_remains_unconfirmed():
     assert branch_from_execution({"reports": [{"report": {**VALID, "pushed": "true"}}]}) == ("", "")
+
+
+TASK_ID = "12345678-1234-4234-8234-123456789abc"
+
+
+def _response(monkeypatch, raw):
+    def read_management(request, *, timeout):
+        assert request.full_url.startswith("https://example.invalid/api/service/mac-control/")
+        assert timeout == 30
+        return io.BytesIO(raw.encode("utf-8"))
+
+    monkeypatch.setattr(dispatch.repair.publication, "read_management", read_management)
+    return dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"success":false,"success":true,"task":{"id":"%s"}}' % TASK_ID,
+        '{"success":true,"task":null,"task":{"id":"%s"}}' % TASK_ID,
+        '{"success":true,"task":{"id":"other","id":"%s"}}' % TASK_ID,
+        '{"success":true,"task":{"id":"%s","state":"failed","state":"done"}}' % TASK_ID,
+        '{"success":true,"task":{"id":"%s","reports":[],"reports":[]}}' % TASK_ID,
+        '{"success":true,"task":{"id":"%s","reports":[{"report":null,"report":{}}]}}' % TASK_ID,
+        '{"success":true,"task":{"id":"%s","reports":['
+        '{"report":{"pushed":false,"pushed":true}}]}}' % TASK_ID,
+        r'{"success":true,"task":{"id":"%s","reports":['
+        r'{"report":{"\u0070ushed":false,"pushed":true}}]}}' % TASK_ID,
+        '{"success":true,"task":{"id":"%s","reports":['
+        '{"report":{"commit_sha":"a","commit_sha":"b"}}]}}' % TASK_ID,
+    ],
+)
+def test_transport_duplicate_get(monkeypatch, raw):
+    with pytest.raises(ValueError, match="duplicate member"):
+        _response(monkeypatch, raw).get(TASK_ID)
+
+
+def test_transport_duplicate_create(monkeypatch):
+    raw = '{"accepted":false,"accepted":true,"success":true,"task":{"id":"%s"}}' % TASK_ID
+    with pytest.raises(ValueError, match="duplicate member"):
+        _response(monkeypatch, raw).create({})
+
+
+def test_transport_duplicate_lookup(monkeypatch):
+    raw = '{"success":false,"success":true,"task":null}'
+    with pytest.raises(ValueError, match="duplicate member"):
+        _response(monkeypatch, raw).find_issue("example/repo", 1, "main")
+
+
+def test_transport_duplicate_publication(monkeypatch):
+    raw = '{"success":false,"success":true}'
+    with pytest.raises(ValueError, match="duplicate member"):
+        _response(monkeypatch, raw).publication(TASK_ID)
+
+
+def test_transport_valid_get(monkeypatch):
+    task = {"id": TASK_ID, "reports": [{"report": {"pushed": True, "branch": "fix/a"}}]}
+    client = _response(monkeypatch, json.dumps({"success": True, "task": task}))
+    assert dispatch.branch_from_execution(client.get(TASK_ID)) == ("fix/a", "")
+
+
+def test_transport_valid_create(monkeypatch):
+    task = {"id": TASK_ID}
+    raw = json.dumps({"accepted": True, "success": True, "task": task})
+    assert _response(monkeypatch, raw).create({}) == task
+
+
+def test_transport_empty_lookup(monkeypatch):
+    assert _response(monkeypatch, '{"success":true,"task":null}').find_issue(
+        "example/repo", 1, "main"
+    ) is None
+
+
+def test_transport_valid_publication(monkeypatch):
+    assert _response(monkeypatch, '{"success":true}').publication(TASK_ID) == {"success": True}
+
+
+def test_transport_invalid_identity(monkeypatch):
+    with pytest.raises(ValueError, match="identity mismatch"):
+        _response(monkeypatch, '{"success":true,"task":{"id":"other"}}').get(TASK_ID)
+
+
+def test_transport_invalid_json(monkeypatch):
+    with pytest.raises(json.JSONDecodeError):
+        _response(monkeypatch, '{').get(TASK_ID)
+
+
+def test_transport_string_report_still_checked(monkeypatch):
+    task = {"id": TASK_ID, "reports": [{"report": '{"pushed":false,"pushed":true}'}]}
+    client = _response(monkeypatch, json.dumps({"success": True, "task": task}))
+    with pytest.raises(ValueError, match="duplicate member"):
+        dispatch.branch_from_execution(client.get(TASK_ID))
