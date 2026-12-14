@@ -33,8 +33,18 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
     || (other.outcome === 'partial' && raw.outcome !== 'partial')
     || (other.effect === 'partial' && raw.effect !== 'partial')
     || (raw.committed === true && ['none', 'not_executed'].includes(String(other.outcome))))
+  // 缺失字段沿用旧预览；明确冲突的身份、范围或确认资格必须待核对。
+  const conflictingPreview = raw.effect === 'preview' && (
+    records.slice(1).some(other => other.confirmable === false
+      || (typeof other.effect === 'string' && other.effect !== 'preview'))
+    || [
+      ['idempotency_key', 'idempotencyKey'], ['tenant_id', 'tenantId'], ['intent'],
+      ['customer_count', 'customerCount'], ['product_count', 'productCount'],
+    ].some(keys => new Set(records.flatMap(record => keys.map(key => record[key]))
+      .filter(value => value != null)).size > 1)
+  )
   const uncertain = requiresTurnReconciliation(row) || requiresTurnReconciliation(raw) || raw.effect === 'unknown'
-    || mixed || records.some(record => conflictingChatExecution(record, noWrite))
+    || mixed || conflictingPreview || records.some(record => conflictingChatExecution(record, noWrite))
     || (partial && (noWrite || raw.committed !== true))
   if (!uncertain && typeof raw.committed !== 'boolean') {
     // 模型/规划阶段就失败时，后端会明确标记尚未开始执行：本回合没有任何业务写入。

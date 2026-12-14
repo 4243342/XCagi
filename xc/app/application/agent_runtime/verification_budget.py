@@ -14,6 +14,26 @@ from app.domain.task_lifecycle.queue_time_records import queue_activity, queue_t
 JOB_KEY = "runtime_goal_verification_task"
 JOB_HEADER = "x-xcagi-verification-job"
 
+# Host-owned interactive admission policy, frozen with the original SQL run.
+INTERACTIVE_BUDGET_KEY = "runtime_interactive_budget"
+INTERACTIVE_TOOL_CALLS = 12
+INTERACTIVE_MODEL_CALLS = 12
+INTERACTIVE_ACTIVE_SECONDS = 120
+INTERACTIVE_CONTEXT_COST_MULTIPLIER = 6
+
+
+def interactive_query_budget(context_window: int) -> dict[str, int]:
+    """Use the same conservative cost units as model_gateway reservations."""
+    from app.infrastructure.billing.model_usage import estimate_llm_cost_units
+
+    return {
+        "tool_calls": INTERACTIVE_TOOL_CALLS,
+        "model_calls": INTERACTIVE_MODEL_CALLS,
+        "active_seconds": INTERACTIVE_ACTIVE_SECONDS,
+        "cost_units": INTERACTIVE_CONTEXT_COST_MULTIPLIER
+        * estimate_llm_cost_units(total_tokens=context_window),
+    }
+
 
 def verification_time_seconds(total_seconds: float) -> float:
     """The original time earmark, shared by foreground and approved child work."""

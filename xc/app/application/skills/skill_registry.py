@@ -227,6 +227,12 @@ def _parse_skill(path: Path, resolved: Path) -> tuple[Skill | None, str]:
         for item in raw_triggers[:32]
         if isinstance(item, str) and 1 <= len(item.strip()) <= 120
     )
+    # YAML escapes can introduce non-UTF-8 text even in a valid UTF-8 file.
+    try:
+        for value in (name, description, *triggers):
+            value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "invalid_metadata"
     content = body.strip()
     if not name or not content:
         return None, "empty_content"
