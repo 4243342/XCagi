@@ -155,3 +155,38 @@ rsync() {
     manifest.write_text(json.dumps({"git_sha": "f" * 40, "artifact": artifact.name}))
     assert sync().returncode != 0
     assert len(calls.read_text().splitlines()) == 8
+
+    # Duplicate members must fail before transfer or any success marker change,
+    # including duplicates whose last value would otherwise pass validation.
+    build(b"other", 3, "image")
+    good = manifest.read_text(encoding="utf-8")
+    success_paths = [
+        tmp_path / "release_sync_fhd_sha",
+        tmp_path / "release_sync_fhd_payload",
+        tmp_path / "release_sync_fhd_last_success",
+    ]
+    saved = {path: path.read_bytes() for path in success_paths}
+    ambiguous = [
+        "{" + json.dumps(key) + ":" + json.dumps(value) + "," + good[1:]
+        for key, value in [
+            ("git_sha", "f" * 40),
+            ("artifact", "other.tar.gz"),
+            ("sha256", "0" * 64),
+            ("deploy_mode", "tarball"),
+            ("git_sha", sha),
+        ]
+    ]
+    ambiguous.extend(
+        [
+            good[:-1] + ',"metadata":{"key":1,"key":2}}',
+            good[:-1] + ',"metadata":NaN}',
+        ]
+    )
+    for raw in ambiguous:
+        manifest.write_text(raw, encoding="utf-8")
+        result = sync()
+        assert result.returncode != 0, raw
+        assert "Invalid FHD manifest JSON" in result.stderr
+        assert len(calls.read_text().splitlines()) == 8
+        assert {path: path.read_bytes() for path in success_paths} == saved
+        assert manifest.read_text(encoding="utf-8") == raw
