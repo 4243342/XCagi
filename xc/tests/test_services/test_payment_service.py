@@ -602,3 +602,32 @@ def test_invalid_posted_journal_amount_is_unverified(db_session, kind):
             journal.debit_total = Decimal("NaN")
             assert verified_sales_payment_total(db_session, 1, order) is None
         db_session.rollback()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["broken", False, "", None, Decimal("NaN"), Decimal("Infinity")],
+)
+def test_first_payment_invalid_order_total_is_unverified(db_session, monkeypatch, value):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("100.00"))
+        order_id = order.id
+        original_lock = psvc._locked_order
+
+        def lock_with_invalid_total(db, sales_order_id):
+            locked = original_lock(db, sales_order_id)
+            # Simulate an invalid value returned by the ORM after the real lock.
+            locked.total_amount = value
+            return locked
+
+        monkeypatch.setattr(psvc, "_locked_order", lock_with_invalid_total)
+        with db_session.no_autoflush:
+            result = psvc.payment(sales_order_id=order_id, amount=Decimal("10.00"))
+            assert result["success"] is False
+            assert result["code"] == "PAYMENT_RECEIPT_UNVERIFIED"
+            assert result["retryable"] is False
+            assert _allocations(db_session, order_id) == []
+            assert not db_session.query(JournalEntry).filter_by(
+                reference_type="payment", reference_id=order_id
+            ).first()
+        db_session.rollback()
