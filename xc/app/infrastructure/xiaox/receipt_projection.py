@@ -54,6 +54,12 @@ from app.infrastructure.xiaox.receipts import project_child_calls
 logger = logging.getLogger(__name__)
 
 
+def _receipt_read_interval(gateway_state: object) -> int:
+    # Only an overdue settlement without a durable draft is reported missing.
+    # Keep checking for a late original, without treating it as a live settlement.
+    return 300 if gateway_state == "receipt_missing" else 30
+
+
 def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRun:
     """Read bounded original receipts; this path never sends a model or tool call.
 
@@ -139,7 +145,8 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                 claimed = None
                 call = (current.get("model_requests") or {}).get(key)
                 if not current.get("coordinator_active") and call == observed:
-                    call.update(reconciliation_after=time.time() + 30)
+                    delay = _receipt_read_interval(call.get("gateway_receipt_state"))
+                    call.update(reconciliation_after=time.time() + delay)
                     claimed = copy.deepcopy(call)
 
             store.update(run.run_id, claim)
@@ -181,9 +188,16 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                             and pending.get("gateway_receipt_state") != gateway_state
                         ):
                             pending["gateway_receipt_state"] = gateway_state
+                            delay = _receipt_read_interval(gateway_state)
+                            pending["reconciliation_after"] = time.time() + delay
                             parent.add_event(
                                 "runtime.model.receipt_pending",
-                                "原模型请求尚未取得可核验终态",
+                                (
+                                    "原模型结算已超时且缺少回执，请核对原请求和账务。"
+                                    "系统会在 5 分钟后复查原回执，不会重发任务。"
+                                    if gateway_state == "receipt_missing"
+                                    else "原模型请求尚未取得可核验终态"
+                                ),
                                 {"model_request_id": key, "gateway_state": gateway_state},
                             )
 

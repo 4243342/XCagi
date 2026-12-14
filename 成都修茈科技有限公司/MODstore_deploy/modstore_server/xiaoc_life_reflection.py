@@ -34,6 +34,8 @@ def _cost(value: Any) -> int | None:
 
 _FAILURE_ORIGINS = {
     "model": {
+        "model_decision_truncated",
+        "model_decision_invalid",
         "model_returned_no_usable_result",
         "model_usage_unknown",
         "platform_model_not_configured",

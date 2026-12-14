@@ -120,6 +120,7 @@ it('syncs history, unread receipts and connection recovery without hiding errors
     expect(receive).toHaveBeenCalledWith([row])
     expect(transport.hasOlder.value).toBe(true)
     expect(openimGroupUnread.local).toBe(3)
+    fake.history.mockResolvedValueOnce(historyPage('earlier'))
     await transport.history(true)
     expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'oldest' }))
     fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount: 1 }] })
@@ -364,3 +365,370 @@ it.each(['timeout', 'account', 'unmount'])('retires a late SDK login once after 
     vi.useRealTimers()
   }
 })
+
+function historyPage(cursor: string, isEnd = false) {
+  return { data: { messageList: [{ clientMsgID: cursor, groupID: 'remote' }], isEnd } }
+}
+
+it.each(['reconnect', 'visible', 'late', 'end'])('preserves the older page after %s refresh', async mode => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    let finish!: (page: unknown) => void
+    let pending: Promise<void> | undefined
+    if (mode === 'late') {
+      fake.history.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      pending = transport.history()
+      expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: '' }))
+    }
+    fake.history.mockResolvedValueOnce(historyPage('second', mode === 'end'))
+    await transport.history(true)
+    if (pending) {
+      finish(historyPage('latest'))
+      await pending
+    } else {
+      fake.history.mockResolvedValueOnce(historyPage('latest'))
+      if (mode === 'reconnect') fake.callbacks.get('OnConnectSuccess')!(undefined)
+      else document.dispatchEvent(new Event('visibilitychange'))
+      await flushPromises()
+      expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: '' }))
+    }
+    expect(transport.hasOlder.value).toBe(mode !== 'end')
+    if (mode !== 'end') {
+      await transport.history(true)
+      expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'second' }))
+    }
+  } finally { wrapper.unmount() }
+})
+
+it('deduplicates overlapping page reads and resets pagination for another group', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    fake.history.mockClear()
+    let finish!: (page: unknown) => void
+    fake.history.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const first = transport.history(true)
+    const second = transport.history(true)
+    finish(historyPage('second'))
+    await Promise.all([first, second])
+    expect(fake.history).toHaveBeenCalledTimes(1)
+    fake.history.mockResolvedValueOnce(historyPage('new-group'))
+    await transport.start('next')
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'new-group' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['', '  ', undefined])('keeps the last usable cursor if a nonterminal page has cursor %j', async cursor => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    fake.history.mockResolvedValueOnce(cursor === undefined
+      ? { data: { messageList: [], isEnd: false } } : historyPage(cursor))
+    await expect(transport.history(true)).rejects.toThrow('历史消息加载失败')
+    expect(transport.hasOlder.value).toBe(true)
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'first' }))
+  } finally { wrapper.unmount() }
+})
+
+it('keeps a healthy receipt available when the first history row is damaged during startup', async () => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    const row = { id: 'receipt', group_id: 'local', sender_id: 'employee', role: 'ai', body: 'result' }
+    const message = { clientMsgID: 'good', groupID: 'remote', sendID: 'worker',
+      customElem: { extension: 'xcagi-group-v1', data: JSON.stringify(row) } }
+    fake.history.mockResolvedValueOnce({ data: { messageList: [null, message], isEnd: false } })
+    await transport.start('local')
+    expect(transport.connected.value).toBe(true)
+    expect(receive).toHaveBeenCalledWith([row])
+    expect(transport.hasOlder.value).toBe(true)
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'good' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['stalled', 'offline', 'malformed'])('opens the current group when unread counts are %s', async mode => {
+  const { transport, wrapper, receive } = await openConnectedGroup()
+  vi.useFakeTimers()
+  try {
+    let finish: ((value: unknown) => void) | undefined
+    if (mode === 'stalled') fake.conversations.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    if (mode === 'offline') fake.conversations.mockRejectedValueOnce(new Error('offline'))
+    if (mode === 'malformed') fake.conversations.mockResolvedValueOnce({ data: null })
+    const opening = transport.start('local').catch(() => 'error')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await Promise.race([opening, Promise.resolve('stalled')])).toBe(true)
+    expect(transport.connected.value).toBe(true)
+    expect(receive).toHaveBeenCalledTimes(1)
+    expect(transport.error.value).toContain('未读')
+    finish?.({ data: [{ groupID: 'remote', unreadCount: 900 }] })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(openimGroupUnread.local).not.toBe(900)
+    await transport.start('local')
+    expect(transport.error.value).toBe('')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})
+
+it('keeps live unread updates when a stale summary arrives after them', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    let finish!: (value: unknown) => void
+    fake.conversations.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const opening = transport.start('local')
+    await flushPromises()
+    fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount: 7 }] })
+    finish({ data: [{ groupID: 'remote', unreadCount: 2 }] })
+    await opening
+    expect(openimGroupUnread.local).toBe(7)
+  } finally { wrapper.unmount() }
+})
+
+it('ignores damaged unread records without losing healthy groups or replacing known counts', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.conversations.mockResolvedValueOnce({ data: [null, { groupID: 'remote', unreadCount: 6 }] })
+    await transport.start('local')
+    for (const unreadCount of [-1, 0.2, '4', null]) {
+      fake.callbacks.get('OnConversationChanged')!({ data: [{ groupID: 'remote', unreadCount }] })
+    }
+    expect(openimGroupUnread.local).toBe(6)
+  } finally { wrapper.unmount() }
+})
+
+it.each([401, 403])('keeps access denial %s blocking group startup', async status => {
+  const { transport, wrapper, receive } = await openConnectedGroup()
+  try {
+    fake.conversations.mockRejectedValueOnce(Object.assign(new Error('denied'), { status }))
+    await expect(transport.start('local')).rejects.toMatchObject({ status })
+    expect(transport.connected.value).toBe(false)
+    expect(receive).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+it.each(['', '   ', undefined])('does not show connected without a usable conversation ID %j', async conversationID => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.conversation.mockResolvedValueOnce({ data: { conversationID } })
+    fake.history.mockClear()
+    await expect(transport.start('local')).rejects.toThrow('会话')
+    expect(transport.connected.value).toBe(false)
+    expect(fake.history).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+it('does not treat SDK errors as missing unread counts', async () => {
+  const { transport, wrapper, receive } = await openConnectedGroup()
+  try {
+    fake.conversations.mockResolvedValueOnce({ errCode: 1001, data: [] })
+    await expect(transport.start('local')).rejects.toMatchObject({ errCode: 1001 })
+    expect(receive).not.toHaveBeenCalled()
+    expect(transport.connected.value).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it.each(['during', 'after', 'timeout'])('keeps the first older cursor across a refresh %s an unsuccessful request', async mode => {
+  const { transport, wrapper } = await openConnectedGroup()
+  vi.useFakeTimers()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+    await transport.history()
+    let rejectPage!: (error: Error) => void
+    fake.history.mockReturnValueOnce(new Promise((_, reject) => { rejectPage = reject }))
+    const older = transport.history(true).catch(() => 'failed')
+    if (mode === 'after') {
+      rejectPage(new Error('offline'))
+      expect(await older).toBe('failed')
+    }
+    fake.history.mockResolvedValueOnce(historyPage('newest', true))
+    fake.callbacks.get('OnConnectSuccess')!(undefined)
+    await flushPromises()
+    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(15_000)
+    if (mode === 'during') rejectPage(new Error('offline'))
+    expect(await older).toBe('failed')
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('second'))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'first' }))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'second' }))
+    expect(transport.hasOlder.value).toBe(false)
+  } finally { vi.useRealTimers(); wrapper.unmount() }
+})
+
+it.each(['repeat', 'invalid-end'])('keeps the last group history position on %s', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('start'))
+    await transport.history()
+    receive.mockClear()
+    fake.history.mockResolvedValueOnce(mode === 'repeat' ? historyPage('start') :
+      { data: { ...historyPage('next').data, isEnd: 'false' } })
+    await expect(transport.history(true)).rejects.toThrow('历史消息加载失败')
+    expect(receive).not.toHaveBeenCalled()
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('next', true))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'start' }))
+    expect(transport.hasOlder.value).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it('keeps a retry available when the first page has more history but no cursor', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage(' '))
+    await transport.start('local')
+    expect(transport.connected.value).toBe(true)
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('next'))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: '' }))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'next' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['cycle', 'sdk-error', 'foreign-end', 'broken-list'])('rejects %s without consuming the history page or marking it read', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    fake.history.mockResolvedValueOnce(historyPage('first'))
+      .mockResolvedValueOnce(historyPage('second'))
+      .mockResolvedValueOnce(historyPage('third'))
+    await transport.history()
+    await transport.history(true)
+    await transport.history(true)
+    receive.mockClear()
+    fake.read.mockClear()
+    fake.history.mockResolvedValueOnce({
+      cycle: historyPage('first'),
+      'sdk-error': { ...historyPage('last', true), errCode: 1001 },
+      'foreign-end': { data: { messageList: [{ groupID: 'other', clientMsgID: 'last' }], isEnd: true } },
+      'broken-list': { data: { messageList: null, isEnd: true } },
+    }[mode])
+    await expect(transport.history(true)).rejects.toThrow('历史消息加载失败')
+    expect(receive).not.toHaveBeenCalled()
+    expect(fake.read).not.toHaveBeenCalled()
+    expect(transport.hasOlder.value).toBe(true)
+    fake.history.mockResolvedValueOnce(historyPage('last', true))
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'third' }))
+    expect(transport.hasOlder.value).toBe(false)
+    fake.history.mockResolvedValueOnce(historyPage('new')).mockResolvedValueOnce(historyPage('first'))
+    await transport.start('another')
+    await transport.history(true)
+    expect(transport.hasOlder.value).toBe(true)
+  } finally { wrapper.unmount() }
+})
+
+it.each(['old-end', 'old-error', 'old-ack'])('keeps a successful reconnect after a late %s', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    let settle!: () => void
+    const pending = new Promise((resolve, reject) => {
+      settle = () => mode === 'old-end' ? resolve(historyPage('stale', true)) : reject(new Error('offline'))
+    })
+    if (mode === 'old-ack') fake.read.mockReturnValueOnce(pending)
+    else fake.history.mockReturnValueOnce(pending)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    fake.history.mockResolvedValueOnce(historyPage('new'))
+    fake.callbacks.get('OnConnectSuccess')!(undefined)
+    await flushPromises()
+    receive.mockClear()
+    fake.read.mockClear()
+    settle()
+    await flushPromises()
+    expect(transport.error.value).toBe('')
+    expect(transport.hasOlder.value).toBe(true)
+    expect(receive).not.toHaveBeenCalled()
+    expect(fake.read).not.toHaveBeenCalled()
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'new' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['lookup', 'late-ack'])('keeps live messages during %s without a stale read marker', async mode => {
+  const { transport, receive, wrapper } = await openConnectedGroup()
+  try {
+    const row = { id: 'live', group_id: 'local', sender_id: 'employee', role: 'ai', body: 'result' }
+    const data = { groupID: 'remote', sendID: 'worker',
+      customElem: { extension: 'xcagi-group-v1', data: JSON.stringify(row) } }
+    let finish!: () => void
+    let starting: Promise<boolean> | undefined
+    if (mode === 'lookup') {
+      fake.conversation.mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ data: { conversationID: 'current' } })
+      }))
+      starting = transport.start('local')
+      await flushPromises()
+    } else {
+      fake.read.mockReturnValueOnce(new Promise((_, reject) => { finish = () => reject(new Error('offline')) }))
+    }
+    fake.read.mockClear()
+    fake.callbacks.get('OnRecvNewMessage')!({ data })
+    expect(receive).toHaveBeenCalledWith([row])
+    if (starting) expect(fake.read).not.toHaveBeenCalled()
+    else await transport.history()
+    finish()
+    await starting
+    await flushPromises()
+    expect(fake.read).toHaveBeenLastCalledWith(starting ? 'current' : 'conversation')
+    expect(transport.error.value).toBe('')
+  } finally { wrapper.unmount() }
+})
+
+it('still accepts an earlier page when a newer refresh fails', async () => {
+  const { transport, wrapper } = await openConnectedGroup()
+  try {
+    let finish!: () => void
+    fake.history.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(historyPage('usable')) }))
+    const first = transport.history()
+    fake.history.mockRejectedValueOnce(new Error('offline'))
+    await expect(transport.history()).rejects.toThrow('offline')
+    finish()
+    await first
+    expect(transport.hasOlder.value).toBe(true)
+    await transport.history(true)
+    expect(fake.history).toHaveBeenLastCalledWith(expect.objectContaining({ startClientMsgID: 'usable' }))
+  } finally { wrapper.unmount() }
+})
+
+it.each(['stalled', 'rejected', 'returned-error', 'history-failure', 'superseded', 'already-read'])(
+  'recovers live read acknowledgments independently of history (%s)', async mode => {
+    const { transport, receive, wrapper } = await openConnectedGroup()
+    vi.useFakeTimers()
+    try {
+      const emit = (id: string) => {
+        const row = { id, group_id: 'local', sender_id: 'employee', role: 'ai', body: 'result' }
+        fake.callbacks.get('OnRecvNewMessage')!({ data: { groupID: 'remote', sendID: 'worker',
+          customElem: { extension: 'xcagi-group-v1', data: JSON.stringify(row) } } })
+        expect(receive).toHaveBeenLastCalledWith([row])
+      }
+      if (mode === 'history-failure') {
+        fake.history.mockRejectedValueOnce(new Error('offline'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      if (mode === 'stalled' || mode === 'superseded') fake.read.mockReturnValueOnce(new Promise(() => {}))
+      else if (mode === 'returned-error') fake.read.mockResolvedValueOnce({ errCode: 1506 })
+      else if (mode === 'already-read') fake.read.mockResolvedValueOnce({ errCode: 10303 })
+      else fake.read.mockRejectedValueOnce(new Error('offline'))
+      emit('first')
+      if (mode === 'superseded') emit('newer')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(transport.connected.value).toBe(true)
+      if (mode === 'history-failure') expect(transport.error.value).toContain('历史消息同步失败')
+      else if (mode === 'superseded' || mode === 'already-read') expect(transport.error.value).toBe('')
+      else expect(transport.error.value).toContain('已读状态同步失败')
+      emit('recovered')
+      await vi.advanceTimersByTimeAsync(0)
+      if (mode === 'history-failure') expect(transport.error.value).toContain('历史消息同步失败')
+      else expect(transport.error.value).toBe('')
+    } finally { vi.useRealTimers(); wrapper.unmount() }
+  },
+)

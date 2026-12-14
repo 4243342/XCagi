@@ -251,6 +251,16 @@ describe('getActiveExtensionModHeaders', () => {
 })
 
 describe('apiFetch', () => {
+  it.each([['1', 'admin'], ['0', 'enterprise']])('scopes directory and IM reads to the built shell (%s)', async (flag, shell) => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', flag)
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('ok'))
+    await apiFetch('/api/platform-shell/employee-directory', { headers: new Headers({ 'x-xcmax-client-shell': 'stale' }) })
+    await apiFetch('/api/im/conversations')
+    await apiFetch('https://example.org/api/external')
+    expect(spy.mock.calls.map(([, init]) => new Headers(init?.headers).get('X-XCMAX-Client-Shell')))
+      .toEqual([shell, shell, null])
+  })
+
   beforeEach(() => {
     mockReadActiveExtensionModId.mockReset()
     mockReadCsrfToken.mockReset()

@@ -23,6 +23,7 @@ from modstore_server.mac_control_store import (
     transition,
 )
 from modstore_server.mac_control_transport import (
+    DispatchRefused,
     ParaClient,
     ParaUnavailable,
     choose_device,
@@ -281,7 +282,12 @@ def process(db, task, client, devices):
     if not payload["repo_url"]:
         transition(db, task, "failed", "repo_url_not_configured")
         return
-    raw = client.submit(payload)
+    try:
+        raw = client.submit(payload)
+    except DispatchRefused as exc:
+        # A fresh attempt only. Never apply a later refusal to a lost acknowledgement.
+        transition(db, task, "failed", str(exc), snapshot={"accepted": False})
+        return
     if not raw.get("id"):
         raise ParaUnavailable("dispatch_response_missing_id")
     task.para_task_id = raw["id"]

@@ -770,6 +770,7 @@ def record_verified_run_feedback(*, run_id: str, user_id: str) -> dict[str, Any]
 
 
 _SOURCE_ERROR = "neuro.learning.source-error.v1"
+_MAX_SOURCE_ATTEMPTS = 2**63 - 1
 
 
 def _source_error_fields(body: str) -> tuple[str, int, float] | None:
@@ -796,7 +797,7 @@ def _source_error_fields(body: str) -> tuple[str, int, float] | None:
             or version != version.strip()
             or len(version) > 48
             or type(attempts) is not int
-            or not 1 <= attempts < 2**63
+            or not 1 <= attempts <= _MAX_SOURCE_ATTEMPTS
             or type(retry) not in (float, int)
             or not math.isfinite(retry)
             or retry < 0
@@ -876,7 +877,7 @@ def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
                 # still aborts the batch. A bad historic receipt cannot starve
                 # unrelated tenants or acquire a successful source ACK.
                 source_errors += 1
-                attempts = previous_attempts + 1
+                attempts = min(previous_attempts + 1, _MAX_SOURCE_ATTEMPTS)
                 body = canonical(
                     {
                         "source_version": row.updated_at,

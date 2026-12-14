@@ -4,7 +4,7 @@
      声明式输入：xc/config/product_lines.yaml；本域登记在 xc/config/ssot.yaml。
      数字漂移由 CI（ssot_cli.py gate → product-lines 域）阻断。 -->
 
-> 生成时间：2026-12-12 18:02 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
+> 生成时间：2026-12-13 18:00 UTC ｜ 生成器：`xc/scripts/dev/product_lines_status.py`
 
 > 本文件是 XCAGI 三产品线状态（版本 / 发布 / 覆盖率）的**单一事实来源**，全部数字自动生成，禁止手改；任何文档引用这些数字都应指向本文件或原始权威源。
 
@@ -14,14 +14,14 @@
 
 | 口径 | 值 | 来源 |
 |------|----|------|
-| 源码候选版本 | `1.0.1.5` | `xc/VERSION.md` |
+| 源码候选版本 | `1.0.1.6` | `xc/VERSION.md` |
 | 工具链兼容版本 | `1.0.1` | `xc/VERSION.md` |
-| 发布火车 product_version | `1.0.1.5` | `release_train.json` |
-| 发布火车 current | `1.0.1.5` | `release_train.json` |
-| 版本演进世代（非正式发布次数） | 26 | `download_release.json#release_history` |
-| 下载清单 version_lock | `1.0.1.5` | `download_release.json` |
-| 下载清单 download_version | `1.0.1.5` | `download_release.json` |
-| 下载清单 marketing_version | `1.0.1.5` | `download_release.json` |
+| 发布火车 product_version | `1.0.1.6` | `release_train.json` |
+| 发布火车 current | `1.0.1.6` | `release_train.json` |
+| 版本演进世代（非正式发布次数） | 27 | `download_release.json#release_history` |
+| 下载清单 version_lock | `1.0.1.6` | `download_release.json` |
+| 下载清单 download_version | `1.0.1.6` | `download_release.json` |
+| 下载清单 marketing_version | `1.0.1.6` | `download_release.json` |
 | Android 版本 | `1.0.0.0` | `download_release.json` |
 | release_ready | `false` | `download_release.json` |
 | 活跃 / 冻结 SKU | `enterprise` / `personal` | `download_release.json` |
@@ -32,7 +32,7 @@
 
 | 级别 | 来源 | 事实 |
 |------|------|------|
-| 可见 | `download_release.release_ready=false` | 1.0.1.5 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据 |
+| 可见 | `download_release.release_ready=false` | 1.0.1.6 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据 |
 
 ## 3. 各产品线发布门禁
 
