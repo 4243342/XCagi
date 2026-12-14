@@ -26,6 +26,15 @@ from app.application.dataset_rag.repository import DatasetRepository
 from app.application.document_parsing.source_refresh import fetch_source_text, source_coordinates
 
 
+def _manual_refresh_access_valid(
+    context: DatasetAccessContext | None,
+    refresh_access: Callable[[], DatasetAccessContext | None] | None,
+) -> bool:
+    # Never keep using the original (possibly stronger) permissions after
+    # the bound actor's live authority changes.
+    return refresh_access is None or (context is not None and refresh_access() == context)
+
+
 class DatasetSourceRefresh:
     def __init__(
         self,
@@ -45,6 +54,7 @@ class DatasetSourceRefresh:
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         automatic: bool = False,
+        refresh_access: Callable[[], DatasetAccessContext | None] | None = None,
     ) -> dict[str, Any]:
         """Re-fetch one document from its recorded external source and version it.
 
@@ -106,6 +116,12 @@ class DatasetSourceRefresh:
                 "message": "该文档没有可刷新的外部来源（支持 url / confluence / feishu / notion）",
             }
         kind, ref = coordinates
+        authority_unavailable = {
+            "success": False,
+            "error_code": "dataset_source_authority_unavailable",
+        }
+        if not automatic and not _manual_refresh_access_valid(context, refresh_access):
+            return authority_unavailable
         if automatic:
             from app.application.dataset_rag.source_authority import source_access
 
@@ -143,11 +159,15 @@ class DatasetSourceRefresh:
             if context is None or not document_visible_to(metadata, context):
                 return {"success": False, "error_code": "dataset_source_authority_unavailable"}
             access_context = context
+        elif not _manual_refresh_access_valid(context, refresh_access):
+            return authority_unavailable
         fresh_hash = hashlib.sha256(str(text).strip().encode("utf-8")).hexdigest()
         synced_at = _utc_now_iso()
+        manual_authority_denied = False
+        from app.infrastructure.document_parsing.errors import DocumentSourceError
 
         def source_write_guard() -> None:
-            from app.infrastructure.document_parsing.errors import DocumentSourceError
+            nonlocal manual_authority_denied
             from app.infrastructure.document_parsing.request_budget import (
                 assert_source_write_allowed,
             )
@@ -159,15 +179,25 @@ class DatasetSourceRefresh:
                 )
                 if latest_access is None or not document_visible_to(metadata, latest_access):
                     raise DocumentSourceError("source authorization changed before commit")
+            elif not _manual_refresh_access_valid(context, refresh_access):
+                manual_authority_denied = True
+                raise DocumentSourceError("source authorization changed before commit")
 
+        write_guard = source_write_guard if automatic or refresh_access is not None else None
         if fresh_hash == str(metadata.get("document_content_hash") or ""):
-            if not self._mark_source_synced(
-                dataset_key,
-                doc_key,
-                synced_at,
-                expected=snapshot,
-                guard=source_write_guard if automatic else None,
-            ):
+            try:
+                marked = self._mark_source_synced(
+                    dataset_key,
+                    doc_key,
+                    synced_at,
+                    expected=snapshot,
+                    guard=write_guard,
+                )
+            except DocumentSourceError:
+                if manual_authority_denied:
+                    return authority_unavailable
+                raise
+            if not marked:
                 return {"success": False, "error_code": "dataset_source_changed_during_refresh"}
             return {
                 "success": True,
@@ -205,8 +235,11 @@ class DatasetSourceRefresh:
             access_context=access_context,
             expected_document_snapshot=snapshot,
             expected_source_version=int(snapshot.get("version") or 1),
-            source_write_guard=source_write_guard if automatic else None,
+            source_write_guard=write_guard,
+            preserve_source_authority=automatic,
         )
+        if manual_authority_denied:
+            return authority_unavailable
         response = dict(result)
         response.update(
             {
@@ -246,6 +279,7 @@ class DatasetSourceRefresh:
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         limit: int = 50,
         max_age_hours: float | None = None,
+        refresh_access: Callable[[], DatasetAccessContext | None] | None = None,
     ) -> dict[str, Any]:
         """Re-sync every document in the dataset that records external coordinates.
 
@@ -303,6 +337,7 @@ class DatasetSourceRefresh:
         bounded = max(1, min(int(limit), 200))
         results: list[dict[str, Any]] = []
         changed = unchanged = failed = 0
+        authority_denied = False
         for snapshot in candidates[:bounded]:
             doc_id = str(snapshot.get("document_id") or "")
             outcome = self._refresh_one(
@@ -310,6 +345,7 @@ class DatasetSourceRefresh:
                 doc_id,
                 tenant_id=tenant_key,
                 access_context=access_context,
+                refresh_access=refresh_access,
             )
             if not outcome.get("success"):
                 failed += 1
@@ -322,6 +358,11 @@ class DatasetSourceRefresh:
                         "message": str(outcome.get("message") or ""),
                     }
                 )
+                if refresh_access is not None and outcome.get("error_code") == (
+                    "dataset_source_authority_unavailable"
+                ):
+                    authority_denied = True
+                    break
                 continue
             is_changed = bool(outcome.get("changed"))
             changed += int(is_changed)
@@ -337,7 +378,8 @@ class DatasetSourceRefresh:
                 }
             )
         return {
-            "success": True,
+            "success": not authority_denied,
+            **({"error_code": "dataset_source_authority_unavailable"} if authority_denied else {}),
             "dataset_id": dataset_key,
             "tenant_id": tenant_key,
             "total": len(candidates),
@@ -348,6 +390,6 @@ class DatasetSourceRefresh:
             "skipped": skipped,
             "fresh": fresh,
             "max_age_hours": float(max_age_hours) if max_age_hours is not None else 0.0,
-            "truncated": len(candidates) > bounded,
+            "truncated": len(candidates) > len(results),
             "documents": results,
         }

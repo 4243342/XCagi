@@ -403,6 +403,8 @@ def test_sync_delivery_replay_uses_persisted_identity_and_rolls_back_conflicting
     "alter",
     [
         "DELETE FROM xcmax_inbox",
+        "UPDATE xcmax_inbox SET status='conflict'",
+        "UPDATE xcmax_inbox SET status='skipped'",
         "UPDATE xcmax_inbox SET origin_node='other'",
         "UPDATE xcmax_inbox SET entity_type='other'",
         "UPDATE xcmax_inbox SET entity_id='other'",
@@ -524,11 +526,13 @@ def test_sync_receive_preserves_legacy_payload_and_fingerprint(sync_peer, fields
     # Historical receipts hash the original envelope, including whether payload was omitted.
     original = json.dumps(event, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     fingerprint = sha256(original.encode("utf-8")).hexdigest()
-    for applied in (1, 0):
+    for inserted in (1, 0):
         response = client.post(SYNC + "/receive", json=event)
         assert response.status_code == 200
         assert response.json()["delivery_ids"] == [event["delivery_id"]]
-        assert response.json()["apply_result"]["applied"] == applied
+        assert response.json()["inbox_result"] == {"inserted": inserted, "replayed": 1 - inserted}
+        assert response.json()["apply_result"] == {"applied": 0, "conflicts": 0, "verified": False}
+        assert conn.execute("SELECT status FROM xcmax_inbox").fetchall() == [("pending",)]
     assert conn.execute("SELECT fingerprint FROM xcmax_push_receipts").fetchall() == [
         (fingerprint,)
     ]
@@ -579,3 +583,41 @@ def test_sync_changes_rejects_corrupt_page_without_substitution(sync_peer, inval
     page = client.get(SYNC + "/changes").json()
     assert page["success"] is True
     assert [item["payload"] for item in page["data"]] == [{"v": 0}, {}, {"v": 2}]
+
+
+def test_sync_receipts_survive_immutable_release_change(monkeypatch, tmp_path):
+    from uuid import uuid4
+
+    from modstore_server import xcmax_admin_api as api
+    from modstore_server.db import db_base
+
+    runtime = tmp_path / "runtime"
+    monkeypatch.setenv("MODSTORE_DEPLOY_TIER", "production")
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(runtime))
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic-peer")
+    monkeypatch.delenv("MODSTORE_DB_PATH", raising=False)
+    monkeypatch.delenv("XCMAX_SYNC_DB_PATH", raising=False)
+    event = {"delivery_id": str(uuid4()), "entity_type": "im_message", "entity_id": "sample"}
+    for release, inserted in [("a", 1), ("b", 0)]:
+        root = tmp_path / release
+        root.mkdir()
+        monkeypatch.setattr(db_base, "default_db_path", lambda root=root: root / "modstore.db")
+        monkeypatch.setattr(api, "_schema_ready", False)
+        with _client(api.router) as client:
+            response = client.post(
+                SYNC + "/receive", json=event, headers={"X-XCMAX-Sync-Token": "synthetic-peer"}
+            )
+            assert response.status_code == 200
+            assert response.json()["inbox_result"] == {
+                "inserted": inserted,
+                "replayed": 1 - inserted,
+            }
+            assert response.json()["apply_result"]["verified"] is False
+        assert api._resolve_sync_db_path() == runtime.resolve() / "xcmax_sync.db"
+        assert not (root / "xcmax_sync.db").exists()
+    old = tmp_path / "b" / "xcmax_sync.db"
+    old.touch()
+    with pytest.raises(RuntimeError, match="existing sync ledger"):
+        api._resolve_sync_db_path()
+    monkeypatch.setenv("XCMAX_SYNC_DB_PATH", str(old))
+    assert api._resolve_sync_db_path() == old.resolve()

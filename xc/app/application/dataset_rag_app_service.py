@@ -323,6 +323,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         automatic: bool = False,
+        refresh_access: Callable[[], DatasetAccessContext | None] | None = None,
     ) -> dict[str, Any]:
         return self._sources.refresh_document(
             dataset_id,
@@ -330,6 +331,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             tenant_id=tenant_id,
             access_context=access_context,
             automatic=automatic,
+            refresh_access=refresh_access,
         )
 
     def _mark_source_synced(
@@ -353,6 +355,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         limit: int = 50,
         max_age_hours: float | None = None,
+        refresh_access: Callable[[], DatasetAccessContext | None] | None = None,
     ) -> dict[str, Any]:
         return self._sources.refresh_documents(
             dataset_id,
@@ -360,6 +363,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             access_context=access_context,
             limit=limit,
             max_age_hours=max_age_hours,
+            refresh_access=refresh_access,
         )
 
     def refresh_all_due_sources(

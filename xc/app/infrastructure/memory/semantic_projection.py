@@ -19,7 +19,7 @@ def _vector(value: Any, dimension: int) -> list[float] | None:
         return None
     try:
         vector = [float(item) for item in value]
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return None
     if not all(math.isfinite(item) for item in vector):
         return None
@@ -29,9 +29,17 @@ def _vector(value: Any, dimension: int) -> list[float] | None:
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    return sum(x * y for x, y in zip(a, b)) / (
-        math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    # _vector has already required finite, nonzero vectors. Scaling each
+    # independently keeps at least one component at unit magnitude and
+    # prevents both underflow of the norm and overflow of the dot product.
+    scale_a = max(map(abs, a))
+    scale_b = max(map(abs, b))
+    scaled_a = [x / scale_a for x in a]
+    scaled_b = [y / scale_b for y in b]
+    score = math.fsum(x * y for x, y in zip(scaled_a, scaled_b)) / (
+        math.hypot(*scaled_a) * math.hypot(*scaled_b)
     )
+    return max(-1.0, min(1.0, score))
 
 
 def query_semantic_projection(

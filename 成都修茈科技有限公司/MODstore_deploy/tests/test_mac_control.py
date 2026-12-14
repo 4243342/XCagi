@@ -19,6 +19,8 @@ from modstore_server.mac_control_store import accept, acquire, digest, encoded, 
 from modstore_server.mac_control_transport import ParaUnavailable, choose_device, execution_view
 from modstore_server.models import Base, User
 
+from .mac_control_refusal_cases import assert_control_refusal
+
 
 @pytest.fixture
 def factory(monkeypatch):
@@ -1049,3 +1051,21 @@ def test_partial_native_work_keeps_each_original_outcome(
         task = db.get(MacControlTask, body["correlation_id"])
         assert task.state == expected
         assert json.loads(task.snapshot_json)["subtasks"][1]["status"] == other_status
+
+
+@pytest.mark.parametrize(
+    "status,body,refused",
+    [
+        (403, {"error": "request_outside_project_grant"}, True),
+        (409, {"error": "opencode_mac_not_ready"}, True),
+        (409, {"error": "idempotency_conflict"}, False),
+        (403, {"error": "request_outside_project_grant", "task": {"id": "old"}}, False),
+        (503, {"error": "opencode_mac_not_ready"}, False),
+        (403, None, False),
+        (202, {"state": "reconciling", "task": None}, False),
+    ],
+)
+def test_control_refusal_distinguishes_unknown_acceptance(
+    factory, para, monkeypatch, status, body, refused
+):
+    assert_control_refusal(factory, para, monkeypatch, status, body, refused, request)

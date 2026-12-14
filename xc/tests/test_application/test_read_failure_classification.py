@@ -1,8 +1,10 @@
 import unittest
 
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-
-from app.domain.task_lifecycle.agent_runtime_results import base_runtime_result, classify_runtime_result
+from app.domain.task_lifecycle.agent_runtime_results import (
+    base_runtime_result,
+    classify_runtime_result,
+)
 
 
 def read(state):
@@ -83,3 +85,22 @@ class ReadFailureClassification(unittest.TestCase):
         status, result = self.classify([read("unknown")], {"model_reconciliation_required": True})
         self.assertEqual(status, "blocked")
         self.assertTrue(result["reconciliation_required"])
+
+    def test_uncertainty_or_conflicting_verification_cannot_release_failed_read(self):
+        for evidence in (
+            {"reconciliation_required": True},
+            {"requires_reconciliation": True},
+            {"verification": {"accepted": True}},
+            {"execution": {"outcome": "unknown"}},
+            {"needs_user_input": True},
+            {"run_id": "other", "task_id": "task"},
+            {"run_id": "run", "task_id": "other"},
+        ):
+            with self.subTest(evidence=evidence):
+                row = {**read("unknown"), "child_run_id": "run", "child_task_id": "task"}
+                row["receipt"].update(run_id="run", task_id="task")
+                row["receipt"].update(evidence)
+                status, result = self.classify([row])
+                self.assertEqual(status, "blocked")
+                self.assertTrue(result["reconciliation_required"])
+                self.assertFalse(result["retryable"])

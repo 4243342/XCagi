@@ -51,6 +51,8 @@ class LifeBlocked(ValueError):
 
 
 BLOCKED_SUMMARIES = {
+    "model_decision_truncated": "模型回复达到输出上限，未采用不完整的决策。已记账，下轮按原授权重新观察。",
+    "model_decision_invalid": "模型回复未通过决策校验，未采纳建议。已记账，下轮按原授权重新观察。",
     "life_cycle_prompt_budget_exhausted": "本轮预算不足以容纳观察上下文，尚未调用模型；请核对每日额度与本轮可用预算。",
     "platform_model_not_configured": "尚未配置可用的平台模型，本轮未调用模型。",
     "platform_quota_unknown_or_exhausted": "平台模型额度未知或已耗尽，本轮未调用模型。",
@@ -625,12 +627,17 @@ class CyclePorts:
         admission["max_total_tokens"] = min(
             admission["max_total_tokens"], self.claim["reserved_tokens"]
         )
+        # Budget for a complete management decision BEFORE selecting observations.
+        # The gateway charges the same conservative prompt bound in its reservation.
+        # A full context used to leave only 128-280 tokens for the JSON object.
+        management = admission.get("budget_source") == "xiaoc_management_planning_unlimited"
+        output_reserve = min(1600, admission["max_output_tokens"]) if management else 128
         try:
             messages, refs = cognition_messages(
                 self.state,
                 self.domain,
                 state["facts"],
-                max_prompt_tokens=admission["max_total_tokens"] - 128,
+                max_prompt_tokens=admission["max_total_tokens"] - output_reserve,
             )
         except CognitionContextError as exc:
             raise LifeBlocked(str(exc)) from exc
@@ -647,6 +654,11 @@ class CyclePorts:
         )
         if output_bound < 128:
             raise LifeBlocked("life_cycle_prompt_budget_exhausted")
+        self.details["decision_budget"] = {
+            "prompt_bound": prompt_bound,
+            "output_limit": output_bound,
+            "total_limit": admission["max_total_tokens"],
+        }
         admission["max_output_tokens"] = output_bound
         self.active()
         self.model = f"{provider}/{model}"
@@ -668,6 +680,11 @@ class CyclePorts:
                     self.actual_tokens = sum(int(row["actual_tokens"]) for row in receipts)
         if self.actual_tokens is None:
             raise LifeBlocked("model_usage_unknown")
+        # Never parse a cut-off answer, even when its prefix happens to be valid JSON.
+        # Do not retain provider text or retry a paid call inside this reservation.
+        if result.get("finish_reason") in ("length", "max_tokens", "MAX_TOKENS"):
+            self.details["decision_validation"] = [{"field": "decision", "type": "truncated"}]
+            raise ValueError("model_decision_truncated")
         if not result.get("ok"):
             raise LifeBlocked("model_returned_no_usable_result")
         self.active()
@@ -685,7 +702,11 @@ class CyclePorts:
             issues = exc.errors(include_url=False, include_context=False, include_input=False)
             self.details["decision_validation"] = [
                 {
-                    "field": field if field in LifeDecision.model_fields else "decision",
+                    "field": (
+                        "alternatives.evidence_refs"
+                        if field == "alternatives" and issue["loc"][-1:] == ("evidence_refs",)
+                        else field if field in LifeDecision.model_fields else "decision"
+                    ),
                     "type": issue["type"],
                 }
                 for issue in issues[:5]
@@ -1734,6 +1755,12 @@ async def _run_locked_cycle(claim: dict[str, Any]) -> dict[str, Any]:
         raise
     except BOUNDARY_ERRORS as exc:
         ports.details["reason"] = str(exc) if isinstance(exc, LifeBlocked) else type(exc).__name__
+        if issues := ports.details.get("decision_validation"):
+            ports.details["reason"] = (
+                "model_decision_truncated"
+                if issues[0]["type"] == "truncated"
+                else "model_decision_invalid"
+            )
         summary_key = ports.details["reason"]
         if summary_key == "platform_quota_unknown_or_exhausted":
             summary_key = ports.details.get("quota_diagnostic", summary_key)
@@ -1747,6 +1774,43 @@ async def _run_locked_cycle(claim: dict[str, Any]) -> dict[str, Any]:
         await ports.drain_writes()
     with life_operation("settle"):
         return ports.finish(result)
+
+
+def _record_decision_health(claim: dict[str, Any], settled: dict[str, Any]) -> None:
+    """Separate actual planning results from the scheduler's minute heartbeat."""
+    from modstore_server.scheduler_runtime import record_job_run
+
+    event = next(
+        (row for row in settled.get("events", []) if row.get("id") == "cycle:" + claim["cycle_id"]),
+        None,
+    )
+    if not event or not event.get("model") or event.get("kind") != claim["domain"]:
+        return
+    details = event.get("details") or {}
+    if not details.get("decision_budget") or details.get("to_phase") != "settled":
+        return
+    reason = details.get("reason")
+    if reason in (
+        "model_decision_truncated",
+        "model_decision_invalid",
+        "model_returned_no_usable_result",
+        "model_usage_unknown",
+    ):
+        error = reason
+    elif details.get("model_note_status") == "unverified_suggestion":
+        error = ""
+    else:
+        error = "model_decision_unverified"
+    start = datetime.fromisoformat(claim["started_at"]).astimezone(UTC).replace(tzinfo=None)
+    end = datetime.fromisoformat(event["created_at"]).astimezone(UTC).replace(tzinfo=None)
+    record_job_run(
+        job_id="xiaoc_model_decision",
+        status="failed" if error else "success",
+        started_at=start,
+        finished_at=end,
+        duration_ms=max(0.0, (end - start).total_seconds() * 1000),
+        error=error,
+    )
 
 
 async def tick_async() -> dict[str, Any]:
@@ -1790,7 +1854,9 @@ async def tick_async() -> dict[str, Any]:
                     state.get("self_identity_checks", []) if same_revision else []
                 )
                 claim["state"]["self_promptfoo_checks"] = state.get("self_promptfoo_checks", [])
-                return await run_claimed_cycle(claim)
+                result = await run_claimed_cycle(claim)
+                _record_decision_health(claim, result)
+                return result
         return {"status": "idle", "identity_id": state["identity_id"]}
 
 
