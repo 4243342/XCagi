@@ -450,3 +450,111 @@ def test_invalid_attachment_waits_then_uses_host_persisted_reupload(raw_goal, mo
         },
     )
     assert not prepare_runtime_goal(XiaoxBinding(raw_goal)).question
+
+
+
+@pytest.mark.parametrize(
+    "scenario,expected_count",
+    [("stable", 2), ("revoked", 1), ("corrected", 1), ("all_revoked", 0), ("tiny", 0)],
+)
+def test_goal_memory_evidence_is_limited_to_second_authority_and_budget(
+    trusted_actor, monkeypatch, tmp_path, scenario, expected_count
+):
+    from app.application.agent_runtime.goal_admission import attach_context_evidence
+    from app.application.agent_runtime.instructions import _input_text
+    from app.application.agent_task_context import scoped_personal_memory_id
+    from app.application.excel_vector_app_service import HashEmbedder
+    from app.application.user_memory.write import remember
+    from app.application.user_memory_vector_app_service import UserMemoryRagApplicationService
+    from app.domain.shared_services import user_memory_service as module
+    from app.infrastructure.persistence.user_memory_vector_store import SQLiteUserMemoryVectorStore
+
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "memory.json"))
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "legacy")
+    monkeypatch.setenv("USER_MEMORY_VECTOR_DB_PATH", str(tmp_path / "vectors.sqlite"))
+    monkeypatch.setenv("XCAGI_MEMORY_RAG_PROMPT_CHARS", "1" if scenario == "tiny" else "1800")
+    module.reset_user_memory_service()
+    try:
+        actor = trusted_actor()
+        owner = scoped_personal_memory_id(actor.context)
+        service = module.get_user_memory_service()
+        first = remember("SYNTHETIC_FIRST_FACT", scope="user", owner_id=owner)["id"]
+        second = remember("SYNTHETIC_SECOND_FACT", scope="user", owner_id=owner)["id"]
+        for mid in (first, second):
+            assert service.confirm_memory_candidate(owner, mid)["success"]
+        records = {row["memory_id"]: row for row in service.list_memories(owner)}
+        # Only the RAG path is under test; the independent MemoryV2 summary is absent.
+        monkeypatch.setattr(
+            service,
+            "format_memory_v2_for_prompt",
+            lambda **_: "【MemoryV2】无已确认记忆。",
+        )
+        raw = [
+            {
+                "content": "SYNTHETIC_RAW_TEXT",
+                "memory": "SYNTHETIC_RAW_ALIAS",
+                "score": 0.9,
+                "metadata": {
+                    "source": "memory_v2",
+                    "source_owner_id": owner,
+                    "source_memory_id": mid,
+                    "source_revision": records[mid]["revision"],
+                    "raw_extra": "SYNTHETIC_RAW_EXTRA",
+                },
+            }
+            for mid in (first, second)
+        ]
+        rag = UserMemoryRagApplicationService(
+            SQLiteUserMemoryVectorStore(str(tmp_path / "projection.sqlite")), HashEmbedder()
+        )
+
+        def initial_query(**kwargs):
+            assert kwargs["user_id"] == owner
+            # The original index result is now stale at the second authoritative read.
+            if scenario in {"revoked", "all_revoked"}:
+                assert service.delete_memory(owner, first)["success"]
+            elif scenario == "corrected":
+                assert service.correct_memory(
+                    owner, first, value={"statement": "SYNTHETIC_CORRECTED_FACT"}
+                )["success"]
+            if scenario == "all_revoked":
+                assert service.delete_memory(owner, second)["success"]
+            return {"success": True, "hits": raw}
+
+        monkeypatch.setattr(rag, "query", initial_query)
+        monkeypatch.setattr(
+            "app.application.user_memory_vector_app_service.get_user_memory_rag_app_service",
+            lambda: rag,
+        )
+        run = AgentRun(user_id=str(actor.user_id), message="解释已确认偏好")
+        run.metadata.update(runtime_context=actor.context, xiaox_runtime={})
+        contract = prepare_runtime_goal(XiaoxBinding(run)).contract
+        [evidence] = [
+            row
+            for row in contract["request"]["context_evidence"]
+            if row["source"] == "user_memory_rag"
+        ]
+        assert len(evidence["hits"]) == expected_count
+        assert evidence["omitted_count"] == 2 - expected_count
+        assert evidence["status"] == ("completed" if expected_count else "unavailable")
+        attach_context_evidence(run, contract)
+        [reference] = [
+            row for row in run.memory_references if row.source == "user_memory_rag"
+        ]
+        assert reference.hits == evidence["hits"]
+        assert reference.metadata["omitted_count"] == 2 - expected_count
+        assert reference.status == ("completed" if expected_count else "failed")
+        prompt = _input_text(run.message, [], None, goal=contract)
+        combined = str(evidence) + str(reference.hits) + prompt
+        for marker in (
+            "SYNTHETIC_RAW_TEXT", "SYNTHETIC_RAW_ALIAS", "SYNTHETIC_RAW_EXTRA"
+        ):
+            assert marker not in combined
+        assert ("SYNTHETIC_FIRST_FACT" in prompt) == (scenario == "stable")
+        assert ("SYNTHETIC_SECOND_FACT" in prompt) == bool(expected_count)
+        assert "SYNTHETIC_CORRECTED_FACT" not in combined
+        assert raw[0]["content"] == "SYNTHETIC_RAW_TEXT"
+        run.metadata["runtime_goal_contract"] = contract
+        assert prepare_runtime_goal(XiaoxBinding(run)).contract == contract
+    finally:
+        module.reset_user_memory_service()
