@@ -867,11 +867,12 @@ def test_native_capability_rejection_keeps_only_safe_gateway_code(lifecycle):
         "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 422}},
         "message": (
             'unexpected status 422: {"detail":{"code":"model_capability_unverified",'
-            '"required":["schema","tools","private-unknown"],"message":"private-model-detail"}}'
+            '"required":["schema",{},"tools",[],"private-unknown"],'
+            '"message":"private-model-detail"}}'
         ),
     }
     _record(state, notice)
-    event = _events(state.store.get(state.run.run_id).run)[-1]
+    event = _events(_reopen(state).get(state.run.run_id).run)[-1]
     assert event.data["native_http_status"] == 422
     assert event.data["native_error_code"] == "model_capability_unverified"
     assert event.data["native_required_capabilities"] == ["schema", "tools"]

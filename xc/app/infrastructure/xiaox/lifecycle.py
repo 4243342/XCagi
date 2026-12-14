@@ -189,7 +189,7 @@ def _native_gateway_rejection(message: Any) -> dict[str, Any]:
         # boundary, then parse that exact slice with duplicate-key rejection.
         envelope, end = json.JSONDecoder().raw_decode(message[start:])
         envelope = strict_json_loads(message[start : start + end])
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return {}
     detail = envelope.get("detail") if isinstance(envelope, dict) else None
     if not isinstance(detail, dict) or detail.get("code") != "model_capability_unverified":
@@ -199,7 +199,7 @@ def _native_gateway_rejection(message: Any) -> dict[str, Any]:
         {
             item
             for item in (required if isinstance(required, list) else [])
-            if item in {"schema", "tools", "vision", "context"}
+            if isinstance(item, str) and item in {"schema", "tools", "vision", "context"}
         }
     )
     return {
