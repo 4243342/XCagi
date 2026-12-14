@@ -117,7 +117,7 @@ class RuntimeExecution:
     @classmethod
     def configured(cls) -> RuntimeExecution:
         return cls(
-            run_step=dispatch._run_step_with_inner_retries,
+            run_step=dispatch._run_store_step,
             retort_before_review=knowledge_gate._evaluate_retort_clarification_before_review,
             validate_branch_delivery=workspace._validate_remediation_branch_delivery,
             validate_knowledge=knowledge_gate._early_kb_validation_for_branch,

@@ -257,6 +257,10 @@ def host_employee_denial(
             "error_code": "tool_identity_required",
             "error": "员工身份授权无效",
         }
+    from app.application.admin_control.cron_authority import scoped_occurrence
+
+    if employee_ids and scoped_occurrence(employee_ids[0], context, payload=payload):
+        return None
     if str(payload.get("handler") or "").strip() == "specialized" or any(
         EMPLOYEE_TOOLS.get(name) for name in employee_ids
     ):

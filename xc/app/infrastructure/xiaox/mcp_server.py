@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from contextlib import asynccontextmanager
 from typing import Any
@@ -40,12 +41,45 @@ class McpSessionResponse(Response):
             pass
 
 
+def _assessment_numbers(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Normalize only unambiguous SDK decimal strings before both strict validators."""
+    from app.domain.task_lifecycle.task_complexity import DIMENSIONS
+
+    report = arguments.get("assessment")
+    if not isinstance(report, dict):
+        return arguments
+
+    def confidence(row: dict[str, Any]) -> dict[str, Any]:
+        raw = row.get("confidence")
+        if isinstance(raw, str) and re.fullmatch(r"(?:0(?:[.][0-9]{1,12})?|1(?:[.]0{1,12})?)", raw):
+            return {**row, "confidence": float(raw)}
+        return row
+
+    assessment = dict(confidence(report))
+    resources = assessment.get("resources")
+    if isinstance(resources, dict):
+        assessment["resources"] = confidence(resources)
+    dimensions = assessment.get("dimensions")
+    if isinstance(dimensions, dict):
+        normalized = dict(dimensions)
+        for key in DIMENSIONS:
+            row = dimensions.get(key)
+            if not isinstance(row, dict):
+                continue
+            score = row.get("score")
+            normalized[key] = confidence(row)
+            if isinstance(score, str) and re.fullmatch("[0-5]", score):
+                normalized[key] = {**normalized[key], "score": int(score)}
+        assessment["dimensions"] = normalized
+    return {**arguments, "assessment": assessment}
+
+
 def _production_server(app: Any):
     bridge: XiaoxToolBridge = app.state.xiaox_tool_bridge
 
     def token() -> str:
         value = app.state.xiaox_mcp_token
-        if not value:
+        if not isinstance(value, str) or not value:
             raise XiaoxBindingError("token_required", "MCP 会话尚未授权")
         return value
 
@@ -78,6 +112,8 @@ def _production_server(app: Any):
     ) -> CallToolResult:
         try:
             arguments = params.arguments or {}
+            if params.name == "assess_task":
+                arguments = _assessment_numbers(arguments)
             validator = input_validators.get(params.name)
             if (
                 validator

@@ -78,6 +78,23 @@ def _resolve_sync_db_path() -> Path:
             p = default_db_path().parent / "xcmax_sync.db"
         except RECOVERABLE_ERRORS:
             p = Path(__file__).resolve().parent / "xcmax_sync.db"
+        # An immutable code directory changes on every release. Losing the
+        # receipt table there would turn a retry into a second business event.
+        runtime = os.environ.get("MODSTORE_RUNTIME_DIR", "").strip()
+        if (
+            os.environ.get("MODSTORE_DEPLOY_TIER") == "production"
+            and runtime
+            and not os.environ.get("MODSTORE_DB_PATH", "").strip()
+        ):
+            target = Path(runtime).expanduser()
+            if not target.is_absolute():
+                raise RuntimeError("sync runtime directory must be absolute")
+            persistent = target.resolve() / "xcmax_sync.db"
+            if p != persistent and any(
+                Path(str(p) + suffix).exists() for suffix in ("", "-wal", "-journal")
+            ):
+                raise RuntimeError("existing sync ledger requires explicit XCMAX_SYNC_DB_PATH")
+            p = persistent
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 

@@ -73,6 +73,41 @@ function toLocalInput(value: string | null) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
 
+const planningEnabled = computed(() => draft.value?.management_planning_unlimited === true)
+const revokingPlanning = computed(() => life.state?.policy.management_planning_unlimited === true && !planningEnabled.value)
+const planningOwner = computed(() => life.state?.scope === 'enterprise' && Number.isSafeInteger(props.owner) && props.owner > 0 &&
+  life.state.owner_user_id === props.owner && life.state.revision === expectedRevision.value)
+const planningCurrent = computed(() => {
+  const current = life.state
+  return !!current && !life.error && current.level === 4 && current.policy.management_planning_unlimited === true &&
+    current.policy.daily_token_unlimited === true && current.policy.authorization_indefinite === false &&
+    Date.parse(current.policy.authorization_expires_at ?? '') > Date.now()
+})
+
+function selectedExpiry() {
+  const original = life.state?.policy.authorization_expires_at ?? null
+  if (!expiresAt.value || draft.value?.authorization_indefinite) return null
+  // The native input only displays minutes. Preserve the complete server timestamp.
+  if (toLocalInput(original) === expiresAt.value) return original
+  const parsed = new Date(expiresAt.value)
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : null
+}
+
+function planningBlocker() {
+  const current = life.state
+  if (!current || !planningOwner.value || current.level !== 4) return '仅原授权管理员可在 L4 模式下开启。'
+  if (current.paused || current.stopped || current.activity || current.unknown_usage) return '请先核对运行状态和未结用量。'
+  if (draft.value?.daily_token_unlimited !== true || (draft.value.authorization_indefinite ?? false) !== false) return '请先选择每日 token 不限额，关闭长期有效并填写到期时间。'
+  if (draft.value.daily_cycle_limit !== current.policy.daily_cycle_limit) return '请保留原每日轮次上限，关闭不限额后将恢复此上限。'
+  const now = Date.now()
+  const original = Date.parse(current.policy.authorization_expires_at ?? '')
+  const expiry = Date.parse(selectedExpiry() ?? '')
+  if (!(expiry > now)) return '请填写未来的授权到期时间。'
+  if (original > now && expiry !== original) return '开启时须保留原授权到期时间。'
+  if (!(original > now) && expiry > now + 86_400_000) return '没有有效期限时，请明确选择未来 24 小时内的到期时间。'
+  return ''
+}
+
 function editPolicy() {
   if (!life.state) return
   draft.value = { ...life.state.policy }
@@ -98,12 +133,28 @@ function setPolicyNumber(
 async function savePolicy() {
   if (!draft.value) return
   formError.value = ''
+  if (revokingPlanning.value) {
+    if (!planningOwner.value) {
+      formError.value = '请由原授权管理员核对最新授权后关闭。'
+      return
+    }
+    if (await life.save({ policy: { management_planning_unlimited: false } }, expectedRevision.value)) {
+      editing.value = false
+      notice.value = '已关闭管理端规划不限额，恢复原每日轮次上限。'
+    }
+    return
+  }
+  if (planningEnabled.value) {
+    formError.value = planningBlocker()
+    if (formError.value) return
+  }
   if (needsDailyLimit.value && draft.value.daily_token_unlimited !== true) {
     formError.value = '原每日额度无效，请重新填写上限或明确选择不限额。'
     return
   }
   const indefinite = draft.value.authorization_indefinite === true
-  const expiry = !indefinite && expiresAt.value ? new Date(expiresAt.value).getTime() : NaN
+  const expiryValue = selectedExpiry()
+  const expiry = Date.parse(expiryValue ?? '')
   if (!indefinite && expiresAt.value && (!Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 31 * 86_400_000)) {
     formError.value = '授权到期时间须在未来 31 天内。'
     return
@@ -116,8 +167,9 @@ async function savePolicy() {
     {
       policy: {
         ...draft.value,
+        ...(planningEnabled.value ? { authorization_indefinite: false } : {}),
         daily_token_limit: draft.value.daily_token_unlimited === true ? 0 : draft.value.daily_token_limit,
-        authorization_expires_at: Number.isFinite(expiry) ? new Date(expiry).toISOString() : null,
+        authorization_expires_at: expiryValue,
       },
     },
     expectedRevision.value,
@@ -222,7 +274,13 @@ async function promote(goalId: string) {
           {{ tokenLabel(life.state.policy) }}（北京时间）
         </dd>
         <dt>今日自主轮次</dt>
-        <dd>{{ life.state.budget.cycles }} / {{ life.state.policy.daily_cycle_limit }}</dd>
+        <dd>{{ life.state.budget.cycles }} / {{ planningCurrent ? '不限额' : life.state.policy.daily_cycle_limit }}</dd>
+        <template v-if="life.state.isolated_planning_hold">
+          <dt>历史拒绝请求</dt>
+          <dd>{{ life.state.isolated_planning_hold.reserved_tokens }} tokens 单独预留待核对，未结算</dd>
+        </template>
+        <dt>管理端规划</dt>
+        <dd>{{ planningCurrent ? '不限额，可能产生费用' : life.state.policy.management_planning_unlimited === true ? '请核对授权与有效期' : '按原预算核验' }}</dd>
         <dt>自主探索</dt>
         <dd>{{ life.state.budget.exploration_tokens }} tokens · 预算占比 {{ life.state.policy.exploration_percent }}%</dd>
         <dt>授权到期</dt>
@@ -250,7 +308,7 @@ async function promote(goalId: string) {
               由当前管理员授权使用平台额度，思考和探索共用每日总额度；不扣管理员个人钱包。可设置每日 token 上限或明确授权不限额；提高等级不会自动开通预算。未授权不限额时，0 表示停止新增模型消费。
             </p>
             <label>
-              <input v-model="draft.daily_token_unlimited" type="checkbox" :disabled="life.saving" aria-label="每日 token 不限额" />
+              <input v-model="draft.daily_token_unlimited" type="checkbox" :disabled="life.saving || planningEnabled || revokingPlanning" aria-label="每日 token 不限额" />
               每日 token 不限额
             </label>
             <ElFormItem label="每日模型 token 上限">
@@ -261,7 +319,7 @@ async function promote(goalId: string) {
                 :max="1000000"
                 :step="1000"
                 :precision="0"
-                :disabled="life.saving || draft.daily_token_unlimited"
+                :disabled="life.saving || draft.daily_token_unlimited || revokingPlanning"
                 v-bind="{ ariaLabel: '每日模型 token 上限' }"
               />
             </ElFormItem>
@@ -272,7 +330,7 @@ async function promote(goalId: string) {
                 :min="1"
                 :max="96"
                 :precision="0"
-                :disabled="life.saving"
+                :disabled="life.saving || planningEnabled || revokingPlanning"
                 v-bind="{ ariaLabel: '每日自主轮次上限' }"
               />
             </ElFormItem>
@@ -283,7 +341,7 @@ async function promote(goalId: string) {
                 :min="0"
                 :max="50"
                 :precision="0"
-                :disabled="life.saving"
+                :disabled="life.saving || revokingPlanning"
                 v-bind="{ ariaLabel: '自主探索预算占比' }"
               />
             </ElFormItem>
@@ -295,7 +353,7 @@ async function promote(goalId: string) {
                 :max="86400"
                 :step="60"
                 :precision="0"
-                :disabled="life.saving"
+                :disabled="life.saving || revokingPlanning"
                 v-bind="{ ariaLabel: '唤醒间隔秒数' }"
               />
             </ElFormItem>
@@ -305,18 +363,34 @@ async function promote(goalId: string) {
                 type="text"
                 maxlength="100"
                 aria-label="自身改进验收方案编号"
-                :disabled="life.saving"
+                :disabled="life.saving || revokingPlanning"
                 placeholder="已配置的改进验收方案编号"
               />
               <p class="xiaoc-muted">有来源的反思将进入这个方案的原审核流程；工程执行继续使用已批准的公司预算。</p>
             </ElFormItem>
             <label>
-              <input v-model="draft.authorization_indefinite" type="checkbox" :disabled="life.saving" aria-label="授权长期有效" />
+              <input v-model="draft.authorization_indefinite" type="checkbox" :disabled="life.saving || planningEnabled || revokingPlanning" aria-label="授权长期有效" />
               授权长期有效（可随时撤销）
             </label>
             <ElFormItem label="授权到期时间（本地时间，最多 31 天）">
-              <input v-model="expiresAt" type="datetime-local" aria-label="授权到期时间" :disabled="life.saving || draft.authorization_indefinite" />
+              <input v-model="expiresAt" type="datetime-local" aria-label="授权到期时间" :disabled="life.saving || draft.authorization_indefinite || planningEnabled || revokingPlanning" />
             </ElFormItem>
+            <div class="planning-grant">
+              <label>
+                <input
+                  v-model="draft.management_planning_unlimited"
+                  type="checkbox"
+                  aria-label="管理端规划不限额"
+                  aria-describedby="planning-cost"
+                  :disabled="life.saving || !planningOwner || (!planningEnabled && !!planningBlocker())"
+                />
+                管理端规划不限额
+              </label>
+              <p id="planning-cost">授权期内不限制每日自主轮次和管理端规划总额，持续调用模型可能产生费用。单次模型限制、公司预算和业务审批仍然有效。</p>
+              <p v-if="revokingPlanning">本次只撤销规划不限额，其他设置保持不变。</p>
+              <p v-else-if="planningBlocker()">{{ planningBlocker() }}</p>
+              <p v-else>关闭后恢复每日 {{ draft.daily_cycle_limit }} 轮上限，原授权期限不会延长。</p>
+            </div>
             <p v-if="formError || life.error" class="xiaoc-error" role="alert">{{ formError || life.error }}</p>
             <div class="xiaoc-toolbar">
               <button type="submit" :disabled="life.saving">保存预算授权</button>
@@ -446,6 +520,19 @@ async function promote(goalId: string) {
 }
 .life-policy .xiaoc-error {
   color: var(--xiaoc-alert);
+}
+.planning-grant {
+  border-inline-start: 3px solid var(--xiaoc-alert);
+  padding: 8px 12px;
+  margin: 10px 0 16px;
+  background: #fff6ec;
+}
+.planning-grant p {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+.planning-grant label {
+  font-weight: 600;
 }
 .life-policy input[type='datetime-local'] {
   min-width: 0;

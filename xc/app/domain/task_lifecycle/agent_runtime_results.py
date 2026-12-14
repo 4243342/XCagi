@@ -18,6 +18,7 @@ from app.domain.task_lifecycle.results import (
     verification_supports_business_completion,
 )
 
+READ_FAILURE_MESSAGE = "业务数据读取未完成，统计结果不完整。请重新查询。"
 INCOMPLETE_GOAL_MESSAGE = (
     "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
 )
@@ -398,6 +399,95 @@ def failure_diagnostics(run: Any, result: dict[str, Any]) -> dict[str, str]:
     return {"failure_stage": stage, "failure_kind": kind, "failure_reason": reason}
 
 
+def read_failure_message(rows: list[dict[str, Any]]) -> str:
+    """Show only allowlisted counts from verified, single-operation overview reads."""
+    facts: dict[str, set[int]] = {}
+
+    def count(label: str, value: Any) -> None:
+        if type(value) is int and value >= 0:
+            facts.setdefault(label, set()).add(value)
+
+    for row in rows:
+        tool = row.get("tool_id")
+        if (
+            tool not in ("market", "delivery") or row.get("action") != "overview"
+            or row.get("read_only") is not True or not receipt_verified(row)
+        ):
+            continue
+        calls = row["receipt"].get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            continue
+        call = calls[0]
+        if call.get("tool_id") != tool or call.get("action") != "overview":
+            continue
+        output = call.get("output")
+        if not isinstance(output, dict) or output.get("success") is not True:
+            continue
+        data = output.get("data")
+        if not isinstance(data, dict):
+            continue
+        if tool == "market":
+            counts = data.get("counts")
+            if data.get("source") == "market_admin_catalog" and isinstance(counts, dict):
+                count("市场商品", counts.get("total"))
+                count("在架", counts.get("listed"))
+        else:
+            standard = data.get("standard")
+            if isinstance(standard, dict) and standard.get("source") == "standard_delivery_accounts":
+                summary = standard.get("summary")
+                if isinstance(summary, dict):
+                    count("买断交付", summary.get("purchased_accounts"))
+                    count("完成", summary.get("completed"))
+                    count("待安装", summary.get("pending_install"))
+            count("企业客户", data.get("enterprise_customers"))
+    values = [f"{label} {next(iter(nums))}" for label, nums in facts.items() if len(nums) == 1]
+    return ("已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
+            if values else READ_FAILURE_MESSAGE)
+
+
+def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
+    """Every business call must be a verified read or a matching failed read."""
+    failed = False
+    for row in rows:
+        if not isinstance(row, dict) or row.get("read_only") is not True:
+            return False
+        if receipt_verified(row):
+            continue
+        receipt = row.get("receipt")
+        if (
+            not isinstance(receipt, dict)
+            or row.get("state") not in (
+                "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
+            )
+            or receipt.get("status") != row["state"]
+            or receipt.get("success") is not False
+            or receipt.get("pending_approval")
+            or receipt.get("committed")
+            or receipt.get("verified")
+            or receipt.get("needs_user_input")
+            or receipt.get("run_id") != row.get("child_run_id")
+            or receipt.get("task_id") != row.get("child_task_id")
+        ):
+            return False
+        # Only the matching outer read status is eligible for this exception.
+        # A child reconciliation flag, nested uncertainty or accepted verification
+        # contradicts a definitive failure and must retain the original receipt.
+        report = receipt.get("verification")
+        if report is not None and (
+            not isinstance(report, dict)
+            or report.get("accepted")
+            or verification_supports_business_completion(report)
+        ):
+            return False
+        if execution_result_outcome_unknown(
+            {key: value for key, value in receipt.items() if key != "status"},
+            include_execution=True,
+        ):
+            return False
+        failed = True
+    return failed
+
+
 def classify_runtime_result(
     result: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -434,6 +524,20 @@ def classify_runtime_result(
         and not receipt_verified(row)
         for row in rows
     )
+    # Only terminal host-classified reads can fail without a write to reconcile.
+    # Missing, conflicting or active receipts and unsettled model usage stay fenced.
+    if (
+        ("unknown" in states or (runtime_status == "failed" and "failed" in states))
+        and not model_unsettled(metadata)
+        and not execution_result_outcome_unknown(result, include_execution=True)
+        and not result.get("pending_approval")
+        and terminal_read_failure(rows)
+    ):
+        result.update(
+            exit_status="failed", execution_state="failed", error_code="business_read_failed",
+            error=READ_FAILURE_MESSAGE, output=read_failure_message(rows), reconciliation_required=False,
+        )
+        return "failed"
     if "unknown" in states or unbound_write or model_unsettled(metadata):
         notice = "执行或模型计量结果尚未确定，请核对原任务回执"
         lines = [notice + "。"]

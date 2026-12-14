@@ -22,10 +22,6 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
 from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
-from app.application.agent_runtime.verification_schedule import (
-    readable_review_source,
-    valid_recovery_time,
-)
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import (
@@ -40,6 +36,10 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_verified,
     runtime_failure_diagnostics,
 )
+from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_source,
+    valid_recovery_time,
+)
 from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.xiaox.binding import (
     _KEY,
@@ -52,6 +52,12 @@ from app.infrastructure.xiaox.binding import (
 from app.infrastructure.xiaox.receipts import project_child_calls
 
 logger = logging.getLogger(__name__)
+
+
+def _receipt_read_interval(gateway_state: object) -> int:
+    # Only an overdue settlement without a durable draft is reported missing.
+    # Keep checking for a late original, without treating it as a live settlement.
+    return 300 if gateway_state == "receipt_missing" else 30
 
 
 def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRun:
@@ -139,7 +145,8 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                 claimed = None
                 call = (current.get("model_requests") or {}).get(key)
                 if not current.get("coordinator_active") and call == observed:
-                    call.update(reconciliation_after=time.time() + 30)
+                    delay = _receipt_read_interval(call.get("gateway_receipt_state"))
+                    call.update(reconciliation_after=time.time() + delay)
                     claimed = copy.deepcopy(call)
 
             store.update(run.run_id, claim)
@@ -181,9 +188,16 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                             and pending.get("gateway_receipt_state") != gateway_state
                         ):
                             pending["gateway_receipt_state"] = gateway_state
+                            delay = _receipt_read_interval(gateway_state)
+                            pending["reconciliation_after"] = time.time() + delay
                             parent.add_event(
                                 "runtime.model.receipt_pending",
-                                "原模型请求尚未取得可核验终态",
+                                (
+                                    "原模型结算已超时且缺少回执，请核对原请求和账务。"
+                                    "系统会在 5 分钟后复查原回执，不会重发任务。"
+                                    if gateway_state == "receipt_missing"
+                                    else "原模型请求尚未取得可核验终态"
+                                ),
                                 {"model_request_id": key, "gateway_state": gateway_state},
                             )
 
@@ -229,7 +243,9 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                         expected_request=copy.deepcopy(call),
                     )
                 continue
-            terminal = original_model_response(call, payload.get("response"), expected.response_model)
+            terminal = original_model_response(
+                call, payload.get("response"), expected.response_model
+            )
             if terminal is None:
                 continue
             raw_headers = payload.get("headers")

@@ -157,6 +157,55 @@ def test_persy_memory_routes_cover_review_query_graph_and_delete(tmp_path, trust
     assert deleted.json()["memory"]["status"] == "deleted"
 
 
+def test_persy_memory_confirm_null_confidence_preserves_original(trusted_actor) -> None:
+    client = _client(
+        trusted_actor(user_id=7, tenant_id=2, permissions=["dataset.read", "dataset.write"])
+    )
+    memories = _memory_service()
+    captured = memories.capture_conversation_turn(
+        access_context=_access(),
+        user_message="客户北辰科技的负责人是李明",
+        session_id="route-null-confidence",
+    )
+    original = captured["candidates"][0]
+    memory_id = original["memory_id"]
+    base = "/api/knowledge/v1/datasets/persy-knowledge/memories"
+    url = f"{base}/{memory_id}/confirm"
+
+    with patch("app.fastapi_routes.knowledge_v1._persy_memory_service", return_value=memories):
+        confirmed = client.post(url, json={"confidence": None})
+        assert confirmed.status_code == 200, confirmed.text
+        row = confirmed.json()["memory"]
+        assert row["memory_id"] == memory_id
+        assert row["status"] == "active"
+        assert row["confidence"] == original["confidence"]
+        assert row["correction_count"] == original.get("correction_count")
+
+        repeated = client.post(url, json={"confidence": None})
+        omitted = client.post(url, json={})
+        assert repeated.status_code == omitted.status_code == 200
+        for field in ("memory_id", "status", "confidence", "revision", "correction_count"):
+            assert repeated.json()["memory"][field] == omitted.json()["memory"][field]
+            assert repeated.json()["memory"][field] == row[field]
+
+        corrected = client.post(url, json={"confidence": 0.0})
+        assert corrected.status_code == 200, corrected.text
+        updated = corrected.json()["memory"]
+        assert updated["memory_id"] == memory_id
+        assert updated["confidence"] == 0.0
+        assert updated["revision"] > row["revision"]
+
+        invalid = client.post(url, json={"confidence": 2})
+        assert invalid.status_code == 422
+        stored = client.get(f"{base}?status=active")
+        assert stored.status_code == 200
+        persisted = next(
+            item for item in stored.json()["memories"] if item["memory_id"] == memory_id
+        )
+        assert persisted["confidence"] == updated["confidence"]
+        assert persisted["revision"] == updated["revision"]
+
+
 def test_persy_memory_routes_fail_closed_across_users_and_datasets(trusted_actor) -> None:
     alice, bob = (
         _client(
