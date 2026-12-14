@@ -106,6 +106,14 @@ def _registered_router_dataset_rag(
     def access_context(_required_permission: str) -> DatasetAccessContext:
         return bound_access
 
+    def refresh_access() -> DatasetAccessContext | None:
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+        try:
+            return get_agent_dataset_access_context(runtime_context)
+        except AgentModAuthorizationError:
+            return None
+
     def finalize(result: dict[str, Any], **defaults: Any) -> dict[str, Any]:
         result.setdefault("success", bool(result.get("success", False)))
         for key, value in defaults.items():
@@ -249,6 +257,7 @@ def _registered_router_dataset_rag(
             document_id=document_id,
             tenant_id=str(params.get("tenant_id") or ""),
             access_context=access_context(DATASET_WRITE_PERMISSION),
+            refresh_access=refresh_access,
         )
         return finalize(result, dataset_id=dataset_id, document_id=document_id)
     if action == "refresh_documents":
@@ -258,6 +267,7 @@ def _registered_router_dataset_rag(
             access_context=access_context(DATASET_WRITE_PERMISSION),
             limit=as_int(params.get("limit"), 50),
             max_age_hours=_positive_float(params.get("max_age_hours")),
+            refresh_access=refresh_access,
         )
         return finalize(result, dataset_id=dataset_id, documents=[])
     if action == "diff_versions":
