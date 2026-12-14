@@ -523,9 +523,12 @@ def _tool_target(tools, name):
     raise AssertionError("Pinned CLI did not expose the isolated qualification MCP tool")
 
 
-@pytest.mark.parametrize("maximum, budget", [(1024, 8), (4000, 24), (4000, 6)])
+@pytest.mark.parametrize(
+    "maximum, budget, extra_reads, schema_expected",
+    [(1024, 8, 0, False), (4000, 24, 0, True), (4000, 6, 0, False), (4000, 24, 4, False)],
+)
 def test_real_cli_forced_compaction_restart_same_thread_without_probe_replay(
-    tmp_path, maximum, budget
+    tmp_path, maximum, budget, extra_reads, schema_expected
 ):
     """Real 0.171 CLI/MCP/SQLite, synthetic model; no qualification is published."""
     pytest.importorskip("openai_codex")
@@ -539,7 +542,13 @@ def test_real_cli_forced_compaction_restart_same_thread_without_probe_replay(
         body = await request.json()
         calls.append(body)
         index = len(calls)
-        if index in {1, 2, 5, 6, 7}:
+        schema = ((body.get("text") or {}).get("format") or {}).get("schema")
+        if budget >= 9 and index in {5, 6, 7} and isinstance(schema, dict):
+            # Observed on MiniMax, MiMo and Kimi: a schema on the continuation
+            # turn can make the model emit its final JSON before pending tools.
+            item = message(index)
+            item["content"][0]["text"] = json.dumps({"nonce": probe.nonce, "completed": True})
+        elif index in {1, 2, 5, 6, 7} or 8 <= index < 8 + extra_reads:
             name = "execute_action" if index in (1, 6) else "task_evidence"
             item = {
                 "type": "function_call",
@@ -551,7 +560,6 @@ def test_real_cli_forced_compaction_restart_same_thread_without_probe_replay(
             }
         else:
             item = message(index)
-            schema = ((body.get("text") or {}).get("format") or {}).get("schema")
             if isinstance(schema, dict):
                 item["content"][0]["text"] = json.dumps({"nonce": probe.nonce, "completed": True})
         return StreamingResponse(
@@ -570,7 +578,7 @@ def test_real_cli_forced_compaction_restart_same_thread_without_probe_replay(
             turn_timeout_seconds=30,
             qualification_file=tmp_path / "must-not-exist.json",
         )
-        if budget < 8:
+        if budget == 6:
             with pytest.raises(
                 qualification._QualificationError, match="runtime_probe_turn_failed"
             ):
@@ -582,14 +590,38 @@ def test_real_cli_forced_compaction_restart_same_thread_without_probe_replay(
             return
         asyncio.run(qualification._run_probe(settings, "fixture-only-owner", probe))
     assert qualification._checks(probe, bound) == dict.fromkeys(QUALIFICATION_CHECKS, "PASS")
-    assert probe.snapshot()["calls"] == [
-        ("execute_action", "initial", 1, 1),
-        ("task_evidence", "initial", 1, 1),
-        ("task_evidence", "resumed", 1, 1),
-        ("execute_action", "resumed", 2, 1),
-        ("task_evidence", "resumed", 2, 1),
-    ]
-    assert len(calls) == 8
+    assert (
+        probe.snapshot()["calls"]
+        == [
+            ("execute_action", "initial", 1, 1),
+            ("task_evidence", "initial", 1, 1),
+            ("task_evidence", "resumed", 1, 1),
+            ("execute_action", "resumed", 2, 1),
+            ("task_evidence", "resumed", 2, 1),
+        ]
+        + [("task_evidence", "resumed", 2, 1)] * extra_reads
+    )
+    tool_phase_calls = 8 + extra_reads
+    assert len(calls) == tool_phase_calls + int(schema_expected)
+    assert all(
+        not (((body.get("text") or {}).get("format") or {}).get("schema")) for body in calls[4:7]
+    )
+    if not schema_expected:
+        assert not any(
+            ((body.get("text") or {}).get("format") or {}).get("schema") for body in calls
+        )
+    else:
+        schema_body = calls[tool_phase_calls]
+        assert schema_body["tools"] == []
+        assert ((schema_body.get("text") or {}).get("format") or {}).get("schema") == {
+            "type": "object",
+            "properties": {
+                "nonce": {"type": "string", "enum": [probe.nonce]},
+                "completed": {"type": "boolean"},
+            },
+            "required": ["nonce", "completed"],
+            "additionalProperties": False,
+        }
     assert all(body["max_output_tokens"] == min(maximum, 2048) for body in calls)
     assert probe.recovery["first_process_id"] != probe.recovery["second_process_id"]
     assert not settings.qualification_file.exists()

@@ -32,6 +32,42 @@ def retain_pending_receipt(gateway_kind: str, observation: dict | None, error: E
     return True
 
 
+async def request_schema_probe(
+    app: FastAPI, token: str, route: ModelRoute, probe: Any, schema: dict
+) -> bool:
+    """Run a tool-free structured response probe and restore the tool phase."""
+    before, phase = len(probe.models), probe.phase
+    probe.phase = "schema"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            result = await client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer " + token},
+                json={
+                    "model": route.model,
+                    "stream": True,
+                    "input": (
+                        "Return only the completed JSON object for the isolated probe "
+                        f"with nonce {probe.nonce}."
+                    ),
+                    "tools": [],
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "qualification_result",
+                            "schema": schema,
+                            "strict": True,
+                        }
+                    },
+                },
+            )
+    finally:
+        probe.phase = phase
+    return result.status_code == 200 and len(probe.models) == before + 1
+
+
 def probe_app(route: ModelRoute, probe: Any, model_token: str, mcp_token: str) -> FastAPI:
     from app.infrastructure.xiaox.mcp_server import McpSessionResponse, mcp_session_lifespan
     from app.infrastructure.xiaox.qualification import (

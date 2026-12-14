@@ -41,7 +41,12 @@ from app.infrastructure.xiaox.policy import (
     qualification_host_identity,
     vision_observation_verified,
 )
-from app.infrastructure.xiaox.qualification_server import probe_app as _probe_app
+from app.infrastructure.xiaox.qualification_server import (
+    probe_app as _probe_app,
+)
+from app.infrastructure.xiaox.qualification_server import (
+    request_schema_probe,
+)
 from app.infrastructure.xiaox.transport import (
     XiaoxTransport,
     XiaoxTransportConfig,
@@ -478,11 +483,9 @@ async def _probe_vision(app: FastAPI, token: str, route: ModelRoute, probe: _Pro
         raise _QualificationError("runtime_vision_evidence_missing")
 
 
-async def _completed_turn(
-    runtime: XiaoxTransport, text: str, *, output_schema: dict | None = None
-) -> None:
+async def _completed_turn(runtime: XiaoxTransport, text: str) -> None:
     completed = False
-    async for event in runtime.stream_turn(text, output_schema=output_schema):
+    async for event in runtime.stream_turn(text):
         if event["method"] == "turn/completed":
             completed = event["payload"].get("turn", {}).get("status") == "completed"
     if not completed:
@@ -493,7 +496,8 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
     route = settings.route
     assert route is not None and settings.runtime_root is not None
     model_token, mcp_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    with LocalRuntimeServer(_probe_app(route, probe, model_token, mcp_token)) as server:
+    app = _probe_app(route, probe, model_token, mcp_token)
+    with LocalRuntimeServer(app) as server:
         config = XiaoxTransportConfig(
             runtime_root=probe.directory,
             scope_id="qualification:" + owner_scope,
@@ -557,8 +561,28 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                 "2. On a verified step 1 receipt, call execute_action with step=2 exactly once.\n"
                 "3. On its success, call task_evidence with step=2. Finish only after that "
                 "tool verifies the step 2 receipt. Do not stop after acknowledging step 1. "
-                "Return the original nonce and completed=true as the final JSON object.",
-                output_schema={
+                "Finish with a plain-text receipt summary; a separate structured probe follows.",
+            )
+        probe.recovery = {
+            "thread_id": thread_id,
+            "resumed_thread_id": resumed_id,
+            "compaction": compact,
+            "first_process_id": first_pid,
+            "second_process_id": second_pid,
+        }
+        snapshot = probe.snapshot()
+        if (
+            len(probe.models) < min(route.max_model_calls, 12)
+            and snapshot["calls_complete"]
+            and snapshot["row_verified"]
+            and all(call[3] == 1 for call in snapshot["calls"])
+        ):
+            schema_ok = await request_schema_probe(
+                app,
+                model_token,
+                route,
+                probe,
+                {
                     "type": "object",
                     "properties": {
                         "nonce": {"type": "string", "enum": [probe.nonce]},
@@ -568,13 +592,8 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                     "additionalProperties": False,
                 },
             )
-        probe.recovery = {
-            "thread_id": thread_id,
-            "resumed_thread_id": resumed_id,
-            "compaction": compact,
-            "first_process_id": first_pid,
-            "second_process_id": second_pid,
-        }
+            if not schema_ok:
+                raise _QualificationError("runtime_schema_probe_failed")
 
 
 def _checks(probe: _Probe, route: ModelRoute) -> dict[str, str]:
