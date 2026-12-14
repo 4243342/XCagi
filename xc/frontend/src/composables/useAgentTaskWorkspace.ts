@@ -6,7 +6,7 @@ import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
-import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
+import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskControlSnapshot, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
 import { AGENT_TERMINAL_STATES, isQueuedControlConflict } from '@/utils/agentRunExecution'
 import { completeFirstAiTaskFromRun } from '@/constants/productFlow'
 
@@ -54,7 +54,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let readSequence = 0
   const verification = new Map<string, { runId: string; attempt: number; after: number }>()
 
-  function applyTaskItems(serverTasks: TaskItem[], readId?: number, partial = false): void {
+  function applyTaskItems(serverTasks: TaskItem[], readId?: number, partial = false, damaged = false): void {
     if (!partial) snapshotRevision += 1
     // A mixed snapshot can refresh individual tasks, but cannot prove that
     // another task disappeared or supersede an outstanding full read.
@@ -76,6 +76,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         error: '任务列表暂时不可用，当前显示运行历史和上次核实的任务。请重新核对状态后操作。',
       }
       dismissObsoleteReads()
+      return
+    }
+    if (damaged) {
+      markStale()
+      taskSyncState.value.error = '部分任务记录异常，已更新可核对的进度。可打开单个任务核对详情，或刷新完整列表后再操作。'
       return
     }
     dismissObsoleteReads()
@@ -101,23 +106,33 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   // Compare only server snapshots. Display timestamps can include Date.now()
   // placeholders or partial history and must not outrank a confirmed task.
-  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number; approvalDenied: boolean }
+  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number; capabilities: Partial<Record<TaskControlAction, boolean>> }
   let verifiedTasks = new Map<string, TaskVersion>()
 
   function applyServerTasks(tasks: AgentTaskSummary[], readId: number): boolean {
-    // Validate the full snapshot before using any of its rows for completion
-    // or for unlocking a previously unconfirmed command.
+    // Reject both copies of a duplicate before projecting either one.
     const seen = new Set<string>()
+    const duplicates = new Set<string>()
+    for (const task of tasks) {
+      if (seen.has(task?.task_id)) duplicates.add(task.task_id)
+      else if (task?.task_id) seen.add(task.task_id)
+    }
+    const validRunId = (id: unknown) => typeof id === 'string' && !!id.trim()
     const next = new Map<string, TaskVersion>()
     const fresh: AgentTaskSummary[] = []
+    const items: TaskItem[] = []
+    let damaged = false
     for (const task of tasks) {
-      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || seen.has(task.task_id)
+      if (typeof task?.task_id !== 'string' || !task.task_id.trim() || duplicates.has(task.task_id)
         || (task.attempt !== undefined && (!Number.isSafeInteger(task.attempt) || task.attempt < 1))
         || typeof task.status !== 'string' || !task.status.trim()
-        || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)) {
-        throw new Error('任务列表与运行编号无法核对')
+        || (task.active_run_id != null && !validRunId(task.active_run_id))
+        || (task.active_run != null && !validRunId(task.active_run.run_id))
+        || (task.active_run_id && task.active_run && task.active_run_id !== task.active_run.run_id)
+        || (task.runs != null && (!Array.isArray(task.runs) || task.runs.some(run => !validRunId(run?.run_id))))) {
+        damaged = true
+        continue
       }
-      seen.add(task.task_id)
       const previous = verifiedTasks.get(task.task_id)
       const runId = task.active_run_id || task.active_run?.run_id || ''
       const updated = Date.parse(task.updated_at || task.active_run?.updated_at || '')
@@ -132,13 +147,23 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
             // Only the new run explicitly named in its receipt can replace it.
             const expected = verification.get(`agent_task_${task.task_id}`)
             if (!runId || expected?.runId !== runId || expected.attempt !== attempt + 1) {
-              throw new Error('同一轮次的运行编号不一致')
+              damaged = true
+              continue
             }
           }
           if (Number.isFinite(previous.updated) && !(updated >= previous.updated)) continue
         }
       }
-      next.set(task.task_id, { attempt, runId, updated, readId, approvalDenied: task.capabilities?.approve === false })
+      try {
+        items.push(...taskSummariesToTaskItems([task]))
+      } catch {
+        damaged = true
+        continue
+      }
+      const snapshot = taskControlSnapshot(task)
+      const capabilities = { ...snapshot.capabilities }
+      if (snapshot.pendingControl) capabilities[snapshot.pendingControl] = false
+      next.set(task.task_id, { attempt, runId, updated, readId, capabilities })
       fresh.push(task)
     }
     // A poll that started before a mixed stream update cannot remove a task
@@ -146,15 +171,18 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const partial = fresh.length !== tasks.length || [...verifiedTasks].some(
       ([id, previous]) => previous.readId > readId && !seen.has(id),
     )
-    if (partial && !fresh.length) return false
-    const items = taskSummariesToTaskItems(fresh)
-    fresh.forEach((task) => {
+    if (partial && !fresh.length) {
+      if (damaged) markStale()
+      return false
+    }
+    items.sort((left, right) => right.updatedAt - left.updatedAt)
+    if (!damaged) fresh.forEach((task) => {
       const runs = [...(Array.isArray(task.runs) ? task.runs : []), ...(task.active_run ? [task.active_run] : [])]
       runs.forEach((run) => completeFirstAiTaskFromRun(run))
     })
     if (partial) next.forEach((version, id) => verifiedTasks.set(id, version))
     else verifiedTasks = next
-    applyTaskItems(items, readId, partial)
+    applyTaskItems(items, readId, partial, damaged)
     return !partial
   }
 
@@ -361,7 +389,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const labels: Record<TaskControlAction, string> = { pause: '暂停', resume: '恢复', cancel: '取消', retry: '重试', approve: '审批' }
     taskControlStates.value[taskId] = { pending: action }
     const state = taskControlStates.value[taskId]
-    const check = { runId, attempt: Number(task.payload?.attempt) }
+    const check = { runId, attempt: Number(task.payload?.attempt ?? 1) }
     const navigation = navigationVersion
     const selected = options.activeTaskId.value
     const status = task.payload?.rawRunStatus
@@ -372,9 +400,10 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       if (requestedVersion !== lifecycleVersion || navigation !== navigationVersion || hiddenByLeave
           || selected !== options.activeTaskId.value || taskSyncState.value.stale) return false
       const latest = options.taskList.value.find(row => row.id === taskId && row.type === 'agent_task')
-      return !!latest && activeRunIdOfTask(latest) === runId && Number(latest.payload?.attempt) === check.attempt
+      const verified = verifiedTasks.get(serverId)
+      return !!latest && activeRunIdOfTask(latest) === runId && Number(latest.payload?.attempt ?? 1) === check.attempt
         && status !== 'unknown' && latest.payload?.rawRunStatus === status
-        && !verifiedTasks.get(serverId)?.approvalDenied
+        && verified?.runId === runId && verified.attempt === check.attempt && verified.capabilities[action] !== false
     }
     const dismissIfObsolete = () => {
       if (!controller || controller.signal.aborted || current()) return
@@ -383,10 +412,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     }
     let accepted = false
     try {
-      if (controller) {
-        if (!current()) return
-        approvalReads.add(dismissIfObsolete)
-      }
+      if (!current()) return
+      if (controller) approvalReads.add(dismissIfObsolete)
       const result = action === 'approve'
         ? await approveTaskRun(runId, current, {
             controller,

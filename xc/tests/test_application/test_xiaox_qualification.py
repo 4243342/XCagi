@@ -596,8 +596,7 @@ def test_real_cli_forced_compaction_restart_same_thread_without_probe_replay(
     ]
     assert len(calls) == (8 if budget == 8 else 9)
     assert all(
-        not (((body.get("text") or {}).get("format") or {}).get("schema"))
-        for body in calls[4:7]
+        not (((body.get("text") or {}).get("format") or {}).get("schema")) for body in calls[4:7]
     )
     if budget == 8:
         assert not any(
