@@ -108,6 +108,13 @@ def _pending_execution_candidate(memory: Dict[str, Any], user_id: int) -> Option
             or not pending.get("final_run_id")
             or final.get("run_id") != pending.get("final_run_id")
             or final.get("phase") != "complete"
+            or final.get("status") not in (
+                "completed",
+                "completed_merged",
+                "completed_merge_requested",
+                "completed_held_for_remediation",
+                "failed",
+            )
             or final.get("para_task_id") != pending.get("code_task_id")
             or final.get("branch") != pending.get("branch")
             or not isinstance(pending.get("final_steps"), list)

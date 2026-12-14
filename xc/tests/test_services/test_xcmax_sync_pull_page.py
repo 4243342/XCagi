@@ -418,3 +418,230 @@ def test_pending_delivery_requires_matching_original_change(store, alter, monkey
     assert blocked["payload"] is None
     assert healthy["delivery_origin"] == "peer"
     assert healthy["payload"] == {"a": 1, "b": 2}
+
+
+@pytest.mark.parametrize("direction", ["push", "pull"])
+@pytest.mark.parametrize("framing", ["length", "chunked", "complete", "complete-chunked"])
+def test_incomplete_response_cannot_confirm_sync(store, monkeypatch, direction, framing):
+    from app.domain.shared_services.xcmax_sync_service import pull_from_remote, push_outbox
+
+    monkeypatch.delenv("XCMAX_SYNC_SHARED_SECRET", raising=False)
+    db, path = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    db.append_change("stock", "2", "insert", {"qty": 8})
+    original = [r["delivery_id"] for r in db.get_pending_outbox()]
+    assert len(original) == 2
+    deliveries = []
+    cursors = []
+    broken = framing in {"length", "chunked"}
+
+    class Peer(BaseHTTPRequestHandler):
+        def respond(self, obj):
+            raw = json.dumps(obj).encode()
+            self.send_response(200)
+            if framing.endswith("chunked"):
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+                if not broken:
+                    self.wfile.write(b"0\r\n\r\n")
+                return
+            self.send_header("Content-Length", str(len(raw) + int(broken)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path == "/api/health":
+                self.send_response(204)
+                self.end_headers()
+                return
+            cursors.append(self.path)
+            self.respond({"success": True, "data": [_change(3)]})
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            deliveries.append(data["delivery_id"])
+            self.respond({"success": True, "received": 1, "delivery_ids": deliveries[-1:]})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        worker = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        worker.start()
+        peer = ("127.0.0.1", server.server_port)
+        try:
+            if direction == "push":
+                if broken:
+                    assert push_outbox(*peer) == {"sent": 0, "failed": 1, "total_pending": 2}
+                    assert deliveries == original[:1]
+                    assert {r["delivery_id"] for r in db.get_pending_outbox()} == set(original)
+                broken = False
+                assert push_outbox(*peer)["sent"] == 2
+                assert sorted(deliveries[-2:]) == sorted(original)
+                assert not db.get_pending_outbox()
+            else:
+                if broken:
+                    result = pull_from_remote(*peer)
+                    assert result["pulled"] == 0 and "error" in result
+                    assert _physical_state(path) == ([], 0)
+                broken = False
+                assert pull_from_remote(*peer)["pulled"] == 1
+                assert _physical_state(path) == (["3"], 3)
+                assert all("since_cursor=0" in url for url in cursors)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatch):
+    from http.client import IncompleteRead
+    from unittest.mock import MagicMock
+
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    db, _ = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    original = db.get_pending_outbox()[0]["delivery_id"]
+    probe = MagicMock()
+    probe.__enter__.return_value.read.side_effect = IncompleteRead(b"")
+    request = MagicMock(side_effect=[probe, TimeoutError()])
+    monkeypatch.setattr(service, "_open_sync_request", request)
+    assert service.push_outbox("127.0.0.1", 9999) == {"sent": 0, "failed": 1, "total_pending": 1}
+    assert request.call_count == 2
+    assert db.get_pending_outbox()[0]["delivery_id"] == original
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None, False, [], 0, "text",
+        {"x": float("nan")}, {"x": float("inf")}, {"x": "\ud800"},
+    ],
+)
+def test_identified_push_rejects_unreplayable_payload_before_ack(store, payload):
+    from uuid import uuid4
+
+    db, path = store
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "sample",
+        "origin_node": "peer",
+        "payload": {"enabled": True},
+    }
+    assert db.enqueue_inbox([event]) == 1
+    with pytest.raises(xcmax_sync.InvalidDeliveryPayload, match="invalid sync change payload"):
+        db.enqueue_inbox([
+            {**event, "delivery_id": str(uuid4()), "entity_id": "valid-first"},
+            {**event, "delivery_id": str(uuid4()), "payload": payload},
+        ])
+    assert _physical_state(path) == (["sample"], 0)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (1,)
+    assert xcmax_sync.SyncDb().enqueue_inbox([event]) == 1
+    assert _physical_state(path) == (["sample"], 0)
+
+
+def test_identified_push_omitted_payload_remains_replayable(store):
+    from uuid import uuid4
+
+    db, path = store
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "sample",
+        "origin_node": "peer",
+    }
+    assert db.enqueue_inbox([event]) == 1
+    assert xcmax_sync.SyncDb().enqueue_inbox([event]) == 1
+    assert _physical_state(path) == (["sample"], 0)
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT payload_json FROM sync_inbox").fetchall() == [("{}",)]
+        assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("direction", ["push", "pull"])
+@pytest.mark.parametrize("framing", ["length", "chunked", "complete", "complete-chunked"])
+def test_incomplete_response_cannot_confirm_sync(store, monkeypatch, direction, framing):
+    from app.domain.shared_services.xcmax_sync_service import pull_from_remote, push_outbox
+
+    monkeypatch.delenv("XCMAX_SYNC_SHARED_SECRET", raising=False)
+    db, path = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    db.append_change("stock", "2", "insert", {"qty": 8})
+    original = [r["delivery_id"] for r in db.get_pending_outbox()]
+    assert len(original) == 2
+    deliveries = []
+    cursors = []
+    broken = framing in {"length", "chunked"}
+
+    class Peer(BaseHTTPRequestHandler):
+        def respond(self, obj):
+            raw = json.dumps(obj).encode()
+            self.send_response(200)
+            if framing.endswith("chunked"):
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
+                if not broken:
+                    self.wfile.write(b"0\r\n\r\n")
+                return
+            self.send_header("Content-Length", str(len(raw) + int(broken)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path == "/api/health":
+                self.send_response(204)
+                self.end_headers()
+                return
+            cursors.append(self.path)
+            self.respond({"success": True, "data": [_change(3)]})
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            deliveries.append(data["delivery_id"])
+            self.respond({"success": True, "received": 1, "delivery_ids": deliveries[-1:]})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        worker = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        worker.start()
+        peer = ("127.0.0.1", server.server_port)
+        try:
+            if direction == "push":
+                if broken:
+                    assert push_outbox(*peer) == {"sent": 0, "failed": 1, "total_pending": 2}
+                    assert deliveries == original[:1]
+                    assert {r["delivery_id"] for r in db.get_pending_outbox()} == set(original)
+                broken = False
+                assert push_outbox(*peer)["sent"] == 2
+                assert sorted(deliveries[-2:]) == sorted(original)
+                assert not db.get_pending_outbox()
+            else:
+                if broken:
+                    result = pull_from_remote(*peer)
+                    assert result["pulled"] == 0 and "error" in result
+                    assert _physical_state(path) == ([], 0)
+                broken = False
+                assert pull_from_remote(*peer)["pulled"] == 1
+                assert _physical_state(path) == (["3"], 3)
+                assert all("since_cursor=0" in url for url in cursors)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatch):
+    from http.client import IncompleteRead
+    from unittest.mock import MagicMock
+
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    db, _ = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    original = db.get_pending_outbox()[0]["delivery_id"]
+    probe = MagicMock()
+    probe.__enter__.return_value.read.side_effect = IncompleteRead(b"")
+    request = MagicMock(side_effect=[probe, TimeoutError()])
+    monkeypatch.setattr(service, "_open_sync_request", request)
+    assert service.push_outbox("127.0.0.1", 9999) == {"sent": 0, "failed": 1, "total_pending": 1}
+    assert request.call_count == 2
+    assert db.get_pending_outbox()[0]["delivery_id"] == original

@@ -63,6 +63,11 @@ def check_busy_notice(case, job, run_id, scenario):
                 locked.query(UserSession).filter_by(
                     session_id=actor.session_id
                 ).with_for_update().one()
+            elif scenario == "busy_history":
+                from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+                key = ("agent", str(actor.tenant_id), run_id)
+                assert locked.get(TaskLifecycleRecord, key, with_for_update=True)
             elif scenario == "busy_queue":
                 locked.get(AgentTaskExecutionRecord, run_id, with_for_update=True)
             before = locked.query(MobileNotificationOutbox).count()
@@ -71,9 +76,50 @@ def check_busy_notice(case, job, run_id, scenario):
             assert locked.get(AgentTaskExecutionRecord, run_id).execution_count == 1
 
 
+def check_notice_history(case, run_id, scan, *, result_ready):
+    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    key = ("agent", str(case.actor.tenant_id), run_id)
+    with case.actor.factory() as db:
+        original = db.get(TaskLifecycleRecord, key).body_json
+        before = set(db.query(MobileNotificationOutbox.id).all())
+    for damage in (
+        "{",
+        "[]",
+        '{"history":[],"effects":{}}',
+        '{"history":[],"effects":["unsettled"],"effects":[]}',
+        '{"history":[{"at":1e309}],"effects":[]}',
+        '{"history":[{"to":"running"}],"effects":[]}',
+        "{}",
+        None,
+    ):
+        with case.actor.factory.begin() as db:
+            row = db.get(TaskLifecycleRecord, key)
+            if damage is None:
+                db.delete(row)
+            else:
+                row.body_json = damage
+        assert scan() == 0
+        with case.actor.factory() as db:
+            row = db.get(TaskLifecycleRecord, key)
+            assert (row.body_json if row else None) == damage
+            queue = db.get(AgentTaskExecutionRecord, run_id)
+            assert queue.execution_count == 1
+            if result_ready:
+                assert queue.result_notice_pending
+            assert set(db.query(MobileNotificationOutbox.id).all()) == before
+    with case.actor.factory.begin() as db:
+        db.add(
+            TaskLifecycleRecord(
+                module="agent", tenant_id=key[1], task_id=run_id, body_json=original
+            )
+        )
+
+
 def notice_scenarios(scenarios):
     """Both databases cover enrollment contention. Only PostgreSQL has row locks."""
-    row_locks = {"busy_owner", "busy_session", "busy_queue"}
+    row_locks = {"busy_owner", "busy_session", "busy_queue", "busy_history"}
     return pytest.mark.parametrize(
         ("admission_sessions", "scenario"),
         [
@@ -89,6 +135,8 @@ def notice_scenarios(scenarios):
 @notice_scenarios(
     [
         "queued",
+        "history_recovery",
+        "negative_execution_count",
         "late_opt_in",
         "renewed",
         "revoked",
@@ -101,6 +149,7 @@ def notice_scenarios(scenarios):
         "busy_owner",
         "busy_session",
         "busy_queue",
+        "busy_history",
         "rollback",
         "disabled",
         "tenant_changed",
@@ -205,6 +254,13 @@ def test_original_failure_notice_requires_same_current_enrollment(
         opened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         return reconcile_cron_failure_notices(repository=opened, stopped=lambda: False, cursor={})
 
+    if scenario == "negative_execution_count":
+        from app.db.models.agent import AgentTaskExecutionRecord
+
+        with actor.factory.begin() as db:
+            db.get(AgentTaskExecutionRecord, run_id).execution_count = -1
+    if scenario == "history_recovery":
+        check_notice_history(case, run_id, scan, result_ready=False)
     if scenario.startswith("busy_"):
         check_busy_notice(case, job, run_id, scenario)
     if scenario == "rollback":
@@ -224,7 +280,9 @@ def test_original_failure_notice_requires_same_current_enrollment(
 
     with ThreadPoolExecutor(max_workers=2) as workers:
         counts = list(workers.map(lambda _: scan(), range(2)))
-    if scenario not in {"queued", "rollback"} and not scenario.startswith("busy_"):
+    if scenario not in {"queued", "rollback", "history_recovery"} and not scenario.startswith(
+        "busy_"
+    ):
         assert sum(counts) == 0
         with actor.factory() as db:
             assert db.query(MobileNotificationOutbox).count() == 0

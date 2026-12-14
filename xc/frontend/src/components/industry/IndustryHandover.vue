@@ -42,7 +42,10 @@
       <p v-if="modId === 'coating-industry'" role="note">包装桶按整数点收；千克可保留三位小数。历史分数桶原凭证保留，新增回执前须核对原单据。签收登记不代表质量放行或库存过账。</p>
       <p v-if="modId === 'accessories-packaging-industry'" role="note">包材件、箱均按整数点收。历史分数原凭证保留，新增回执前须核对原单据。采购单号和验收凭证为登记索引，不代表库存过账或质量放行。</p>
       <p>应交 {{ detail.expected }}，验收 {{ detail.accepted }}，差异 {{ detail.rejected }}，待确认 {{ detail.outstanding }} {{ detail.unit }}</p>
-      <form v-if="Number(detail.outstanding) > 0" @submit.prevent="submitReceipt">
+      <p v-if="quantityReview" role="alert">
+        {{ quantityReview }}请核对原单据，核对前不能新增回执。
+      </p>
+      <form v-if="!quantityReview && Number(detail.outstanding) > 0" @submit.prevent="submitReceipt">
         <label>回执编号 <input v-model.trim="receipt.code" required maxlength="64" pattern="[A-Za-z0-9_\-]+" /></label>
         <label>{{ workflow.evidence }} <input v-model.trim="receipt.evidence" required maxlength="200" /></label>
         <label>验收量 <input v-model="receipt.accepted" :inputmode="(modId === 'automotive-sales-service-industry' || modId === 'accessories-packaging-industry' || (modId === 'coating-industry' && detail.unit === '桶')) ? 'numeric' : 'decimal'" required /></label>
@@ -58,6 +61,7 @@
         <button :disabled="busy">确认回执</button>
       </form>
       <ul><li v-for="entry in detail.receipts" :key="entry.code">
+        <strong v-if="fractionalReceipts.has(entry.code)">数量待核对 · </strong>
         {{ entry.code }} · {{ entry.evidence }} · 验收 {{ entry.accepted }}，差异 {{ entry.rejected }} {{ detail.unit }} {{ entry.reason }} · {{ entry.recorded_at }} UTC
         <p v-if="entry.resolution">处置结果：{{ outcomes[entry.resolution.outcome] }} · {{ entry.resolution.evidence }} · {{ entry.resolution.note }} · {{ entry.resolution.recorded_at }} UTC</p>
         <form v-else-if="Number(entry.rejected) > 0" @submit.prevent="resolve(entry.code, $event)">
@@ -82,7 +86,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch } from '@/utils/apiBase'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
@@ -101,6 +105,25 @@ const workflow = ref<Workflow>()
 const records = ref<Row[]>([])
 const sourceTotals = ref<SourceTotal[]>()
 const detail = ref<Detail>()
+const countedPackaging = computed(() => props.modId === 'accessories-packaging-industry'
+  || (props.modId === 'coating-industry' && detail.value?.unit === '桶'))
+const fractionalReceipts = computed(() => {
+  const codes = new Set<string>()
+  if (countedPackaging.value) {
+    for (const entry of detail.value?.receipts ?? []) {
+      if (![entry.accepted, entry.rejected].every(value => Number.isInteger(Number(value)))) {
+        codes.add(entry.code)
+      }
+    }
+  }
+  return codes
+})
+const quantityReview = computed(() => {
+  if (!countedPackaging.value || !detail.value) return ''
+  const count = fractionalReceipts.value.size
+  const expected = Number.isInteger(Number(detail.value.expected)) ? '' : '应交量含小数。'
+  return expected + (count ? `有 ${count} 笔历史回执含小数。` : '')
+})
 const next = ref('')
 const busy = ref(false)
 const error = ref('')
@@ -197,7 +220,7 @@ function submitDispatch() {
 }
 function submitReceipt() {
   const row = detail.value
-  if (!row) return
+  if (!row || quantityReview.value) return
   return run(async s => {
     const {label, expiry, quality, review, trace, ...body} = receipt.value
     if (props.modId === 'pharma-medical-industry' && Number(body.accepted)>0) {

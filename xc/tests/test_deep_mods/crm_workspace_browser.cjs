@@ -32,11 +32,28 @@ async function run() {
     await open('转化')
     await save()
     await hasText(page.locator('tbody'), '首批设备')
+    // Keep the actual POST in flight while the previous list is still visible.
+    let releaseFollowup
+    const pendingFollowup = new Promise(resolve => { releaseFollowup = resolve })
+    const followupPath = '**/api/mod/xcagi-crm/followups'
+    await page.route(followupPath, async route => {
+      await pendingFollowup
+      await route.continue()
+    }, { times: 1 })
     await open('记跟进')
     await editor.getByLabel('沟通内容').fill('已确认需求及交货时间')
     await editor.getByLabel('下一步行动').fill('回访采购')
     await editor.getByLabel('待办时间').fill('2020-07-01T10:00')
+    const posting = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/followups'))
     await save()
+    await posting
+    try {
+      assert.equal(await button('跟进记录', page.locator('tbody')).isDisabled(), true)
+      assert.equal(await button('跟进记录', page.locator('nav')).isDisabled(), true)
+      assert.equal(await button('客户档案').isEnabled(), true)
+    } finally {
+      releaseFollowup()
+    }
     await button('跟进记录', page.locator('tbody')).click()
     await hasText(page.locator('tbody'), '已到期')
     await open('完成待办')
@@ -83,6 +100,34 @@ async function run() {
     await open('报价版本')
     await hasText(editor.locator('tr').filter({ hasText: 'V1' }), '已确认')
     await hasText(editor.locator('tr').filter({ hasText: 'V2' }), '已取消')
+    // Delay only the response. The server has already committed this follow-up.
+    await open('记跟进')
+    await editor.getByLabel('沟通内容').fill('请核对迟到回执')
+    await page.clock.install()
+    let releaseReceipt, committed
+    const held = new Promise(resolve => { releaseReceipt = resolve })
+    const written = new Promise(resolve => { committed = resolve })
+    await page.route(followupPath, async route => {
+      const response = await route.fetch({ timeout: 6000 }).catch(() => null)
+      if (!response) { committed(false); return route.abort() }
+      committed(response.ok())
+      await held
+      await route.fulfill({ response })
+    }, { times: 1 })
+    const late = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/followups'))
+    await save()
+    try {
+      assert.equal(await written, true)
+      await page.clock.fastForward(16000)
+      await hasText(editor, '保存结果待核对')
+      assert.equal(await button('保存', editor).isDisabled(), true)
+      await button('跟进记录', page.locator('tbody')).click()
+      await hasText(page.locator('tbody'), '请核对迟到回执')
+    } finally {
+      releaseReceipt()
+    }
+    await late
+    assert.equal(await page.locator('tbody tr').filter({ hasText: '请核对迟到回执' }).count(), 1)
     await page.evaluate(() => window.dispose())
     assert.equal(await page.locator('#mount').innerHTML(), '')
   } finally { await browser.close() }

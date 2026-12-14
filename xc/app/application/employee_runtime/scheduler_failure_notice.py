@@ -17,11 +17,13 @@ from app.application.workflow.workflow_types import plan_from_dict
 from app.db.models import NeuroEventLog
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox, notification_recipient_scope
+from app.db.models.task_lifecycle import TaskLifecycleRecord
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
 from app.domain.employee.cron_failure_notice import failure_receipt_key, result_receipt_key
 from app.domain.shared_services.user_preference_service import _lock_preference_write
-from app.domain.task_lifecycle.control import SessionBook
+from app.domain.task_lifecycle.adapters import canonical_execution_state
+from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 from app.utils.operational_errors import is_database_transaction_conflict
 from app.utils.time import utc_now_naive
@@ -73,7 +75,9 @@ def _begin_notice_write(db: Session, enrollment: str | None = None) -> None:
 
 
 def _forget_result_notice(repository, snapshot):
-    context = snapshot.metadata.get("runtime_context") or {}
+    context = snapshot.metadata.get("runtime_context")
+    if not isinstance(context, dict):
+        return
     with repository.transaction() as db:
         _begin_notice_write(db)
         queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
@@ -86,6 +90,22 @@ def _forget_result_notice(repository, snapshot):
             queue.result_notice_pending = False
 
 
+def _matches_occurrence(run, context):
+    # Decode only the persisted snapshot here. A malformed graph or binding
+    # cannot prove revocation, so leave the original pending bit untouched.
+    if not isinstance(context, dict):
+        return False
+    try:
+        plan = plan_from_dict(run.metadata.get("plan"))
+        return cron.cron_task_correlation(run, context, plan)
+    except (AttributeError, TypeError, ValueError, OverflowError, RecursionError):
+        return False
+
+
+def _has_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _project(repository, snapshot, *, result_ready=False):
     def reject():
         if result_ready:
@@ -93,15 +113,20 @@ def _project(repository, snapshot, *, result_ready=False):
         return False
 
     marker = _RESULT_MARKER if result_ready else _MARKER
-    occurrence = snapshot.metadata.get("cron_occurrence") or {}
-    grant = snapshot.metadata.get(marker) or {}
-    if not isinstance(occurrence, dict) or not isinstance(grant, dict) or not grant.get("grant"):
-        return reject()
-    original = snapshot.metadata.get("runtime_context") or {}
-    if not isinstance(original, dict) or not cron.cron_task_correlation(
-        snapshot, original, plan_from_dict(snapshot.metadata.get("plan"))
+    occurrence = snapshot.metadata.get("cron_occurrence")
+    grant = snapshot.metadata.get(marker)
+    if (
+        not isinstance(occurrence, dict)
+        or not isinstance(grant, dict)
+        or not _has_text(grant.get("grant"))
+        or not _has_text(grant.get("registration_generation"))
     ):
-        return reject()
+        # Damaged admission evidence proves neither eligibility nor withdrawal.
+        # Leave the existing marker for a later scan of this same occurrence.
+        return False
+    original = snapshot.metadata.get("runtime_context")
+    if not _matches_occurrence(snapshot, original):
+        return False
     with scheduler._lock:
         scheduler._ensure_jobs_locked()
         job = scheduler._jobs.get(occurrence.get("job_id"))
@@ -113,10 +138,24 @@ def _project(repository, snapshot, *, result_ready=False):
         _begin_notice_write(db, cron._REGISTRATION_PREFIX + cron.task_id(job, original))
         registration = cron._registration_record(db, job, original, lock=True)
         saved = cron._registration_payload(registration)
+        if registration is not None and type(saved.get("enabled")) is not bool:
+            return False
         grant_field = "result_notice_grant" if result_ready else "failure_notice_grant"
-        if saved.get(grant_field) != grant["grant"] or not saved.get("enabled"):
+        if not saved.get("enabled") or grant_field not in saved:
             return reject()
-        context = cron.renew_registered_context(saved["context"])
+        # Opting out removes the key. A present but unreadable value is not
+        # the same as an opt-out or a new enrollment.
+        if not _has_text(saved[grant_field]):
+            return False
+        if saved[grant_field] != grant["grant"]:
+            return reject()
+        registered = saved.get("context")
+        if not isinstance(registered, dict) or not isinstance(
+            registered.get("_actor_authorization"), dict
+        ):
+            # An unreadable enrollment is not a confirmed withdrawal.
+            return False
+        context = cron.renew_registered_context(registered)
         cron._assert_registration_matches(
             registration,
             context,
@@ -139,28 +178,45 @@ def _project(repository, snapshot, *, result_ready=False):
         queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
         record = db.get(AgentRunRecord, snapshot.run_id, with_for_update={"nowait": True})
         run = repository._record_to_run(record) if record else None
+        if run is None or not _matches_occurrence(run, original):
+            return False
+        if run.metadata.get(marker) != grant or run.metadata.get("cron_occurrence") != occurrence:
+            # The source changed between the snapshot and the locked read.
+            return False
         if (
             queue is None
             or not same_execution_run(run, queue)
             or record.user_id != run.user_id
             or run.status != record.status
-            or run.metadata.get(marker) != grant
             or (result_ready and not queue.result_notice_pending)
-            or run.metadata.get("cron_occurrence") != occurrence
-            or not cron.cron_task_correlation(
-                run, original, plan_from_dict(run.metadata.get("plan"))
-            )
         ):
             return reject()
         # Includes original identity binding and live permission for each original tool.
         cron._assert_original(run, job, context)
+        # A missing or contested lifecycle receipt is not evidence of settled effects.
+        # Keep the row locked through the single outbox and audit commit.
+        key = ("agent", str(queue.tenant_id), run.run_id)
+        row = db.get(TaskLifecycleRecord, key, with_for_update={"nowait": True})
+        if row is None:
+            return False
+        try:
+            body = SessionBook.decode_body(row.body_json, strict=True)
+        except TaskLifecycleError:
+            return False
+        history = body.get("history")
+        if (
+            not history
+            or not isinstance(history[-1], dict)
+            or canonical_execution_state(history[-1].get("to"))
+            != canonical_execution_state(queue.state)
+            or "effects" not in body
+        ):
+            return False
         facts = {
             "queue": queue,
             "run": run,
             "result_state": cron.child_result_state(run),
-            "open_effects": SessionBook(db)
-            .get("agent", str(queue.tenant_id), run.run_id)
-            .get("effects"),
+            "open_effects": body["effects"],
             "recipient_scope": scope,
         }
         receipt = (

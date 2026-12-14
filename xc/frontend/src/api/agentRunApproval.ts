@@ -8,6 +8,7 @@ export const APPROVAL_GRANT_REJECTED_MESSAGE =
 export const APPROVAL_GRANT_MISSING_MESSAGE = '服务端未提供当前步骤的直接审批凭证。请在原任务详情查看待办事项或审批工作台入口。'
 
 interface ApproveOptions {
+  controller?: AbortController
   runtimeContext?: Record<string, unknown>
   expectedStepId?: string
   expectedNode?: { node_id?: string; tool_id?: string; action?: string }
@@ -22,7 +23,7 @@ function isForbidden(error: unknown): boolean {
 }
 
 /**
- * 每次都现取凭证再继续；遇到 403（凭证过期/步骤已变化）时重新获取一次凭证重试，
+ * 每次都现取凭证再继续；仅在提交返回 403 时重新获取一次凭证，核对原审批后重试。
  * 仍被拒绝则抛出可直接展示的错误，绝不静默失败。调用方失效时返回 null 且不继续。
  */
 export async function approveRunWithFreshGrant(runId: string, options: ApproveOptions = {}): Promise<AgentRunResponse | null> {
@@ -32,13 +33,13 @@ export async function approveRunWithFreshGrant(runId: string, options: ApproveOp
     signal => requestApproval(runId, options, signal),
     30_000,
     '审批等待超时，结果尚未确认。请核对原任务，勿重复提交。',
+    options.controller,
   )
 }
 
 async function requestApproval(runId: string, options: ApproveOptions, signal: AbortSignal): Promise<AgentRunResponse | null> {
-  let boundStepId = options.expectedStepId
-  let boundEventId = options.expectedEventId
-  const attempt = async (): Promise<AgentRunResponse | null> => {
+  type Decision = { tool: string; action: string; step: string; event?: string }
+  const attempt = async (target?: Decision): Promise<AgentRunResponse | null> => {
     if (signal.aborted || (options.isCurrent && !options.isCurrent())) return null
     const snapshot = await agentRunsApi.getRun(runId)
     if (signal.aborted || (options.isCurrent && !options.isCurrent())) return null
@@ -48,41 +49,45 @@ async function requestApproval(runId: string, options: ApproveOptions, signal: A
       || (approval?.run_id && approval.run_id !== runId)) return null
     const grant = String(approval?.grant || '').trim()
     if (!approval || !grant || snapshot.capabilities?.approve === false) throw new Error(APPROVAL_GRANT_MISSING_MESSAGE)
-    if (boundStepId && approval.step_id !== boundStepId) return null
+    if (options.expectedStepId && approval.step_id !== options.expectedStepId) return null
     const node = options.expectedNode
     if (node?.node_id && !options.expectedStepId) {
       const step = snapshot.data?.steps?.find(step => step.step_id === approval.step_id)
       if (!step || step.node_id !== node.node_id || (node.tool_id && node.tool_id !== step.tool_id)
         || (node.action && node.action !== step.action)) return null
     }
-    const waiting = snapshot.data?.events?.slice().reverse().find(event => event.run_id === runId
-      && event.event_type === 'step.waiting_user' && event.data?.step_id === approval.step_id)
-    if (waiting && boundEventId && waiting.event_id !== boundEventId) return null
-    boundStepId = approval.step_id
-    boundEventId ||= waiting?.event_id
+    // Match the host's latest waiting event, never an older occurrence of the same step.
+    const waiting = snapshot.data?.events?.slice().reverse().find(event => event.event_type === 'step.waiting_user')
+    if (waiting && (waiting.run_id !== runId || waiting.data?.step_id !== approval.step_id)) return null
+    if (options.expectedEventId && waiting?.event_id !== options.expectedEventId) return null
+    const decision = { tool: approval.tool_id, action: approval.action, step: approval.step_id, event: waiting?.event_id }
+    if (target && (target.tool !== decision.tool || target.action !== decision.action
+      || target.step !== decision.step || target.event !== decision.event)) return null
     options.onGrant?.(approval.step_id, waiting?.event_id)
     if (signal.aborted || (options.isCurrent && !options.isCurrent())) return null
-    return agentRunsApi.continueRun(runId, {
-      approval_grant: grant,
-      ...(options.runtimeContext ? { runtime_context: options.runtimeContext } : {}),
-    })
+    // Only a rejected submission can justify refreshing a grant. A forbidden
+    // detail read must not start a new attempt.
+    try {
+      return await agentRunsApi.continueRun(runId, {
+        approval_grant: grant,
+        ...(options.runtimeContext ? { runtime_context: options.runtimeContext } : {}),
+      })
+    } catch (error) {
+      if (!isForbidden(error)) throw error
+      if (target) throw new Error(APPROVAL_GRANT_REJECTED_MESSAGE)
+      return attempt(decision)
+    }
   }
-  try {
-    return await attempt()
-  } catch (error) {
-    if (!isForbidden(error)) throw error
-  }
-  try {
-    return await attempt()
-  } catch (error) {
-    if (isForbidden(error)) throw new Error(APPROVAL_GRANT_REJECTED_MESSAGE)
-    throw error
-  }
+  return attempt()
 }
 
 /** Task center actions require an acknowledgement for the selected run. */
-export async function approveTaskRun(runId: string, isCurrent: () => boolean): Promise<AgentRunResponse> {
-  const result = await approveRunWithFreshGrant(runId, { isCurrent })
+export async function approveTaskRun(
+  runId: string,
+  isCurrent: () => boolean,
+  options: Pick<ApproveOptions, 'controller' | 'onGrant'> = {},
+): Promise<AgentRunResponse> {
+  const result = await approveRunWithFreshGrant(runId, { ...options, isCurrent })
   if (!result) throw new Error('原审批步骤已变化，请重新核对任务状态。')
   if (result.success !== true || result.data?.run_id !== runId) {
     throw new Error('未收到原任务的审批回执，请核对任务状态，勿重复提交。')

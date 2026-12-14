@@ -402,6 +402,19 @@ describe('executeRemoteChatRound 产品快路径', () => {
 })
 
 describe('executeRemoteChatRound AI MOD 交付', () => {
+  it.each(['MOD:生成新模块', '查 5003A'])('模型重试跳过本地业务 %s', async text => {
+    h.state.streamEnabled = false
+    const { round, deps } = setup()
+    h.state.productKeyword = '5003A'
+    deps.chatRequest.requestChatByModeWithTimeout.mockResolvedValue({ success: true, response: '仅生成回答' })
+    const options = { retryOf: 'first', idempotencyKey: 'first' }
+    await round.executeRemoteChatRound([text], options, scope())
+    expect(h.generateAndInstallAiMod).not.toHaveBeenCalled()
+    expect(h.searchProducts).not.toHaveBeenCalled()
+    expect(h.recordProductFastPathTask).not.toHaveBeenCalled()
+    expect(deps.chatRequest.requestChatByModeWithTimeout).toHaveBeenCalledWith(text, 30_000, options, expect.any(Object))
+  })
+
   it('生成并安装自用 MOD 后写入带节点结果的消息', async () => {
     const { round, deps } = setup()
     h.generateAndInstallAiMod.mockImplementation(async (_brief: string, options: { onProgress?: (p: { label: string }) => void }) => {

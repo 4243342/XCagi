@@ -275,8 +275,8 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       if (subscription) requestScope.onQueueObserved?.()
       return subscription
     }
-    const continuingRuntime = Boolean(pendingRuntimeRunId(requestScope.messages, requestScope.sessionId))
-    const aiModBrief = !continuingRuntime && remoteMessages.length === 1 && !isAdminConsoleSpa() ? aiModBriefFromChat(primaryText) : ''
+    const allowLocalCommands = !opts?.retryOf && !pendingRuntimeRunId(requestScope.messages, requestScope.sessionId)
+    const aiModBrief = allowLocalCommands && remoteMessages.length === 1 && !isAdminConsoleSpa() ? aiModBriefFromChat(primaryText) : ''
 
     if (aiModBrief) {
       round.setLoading(true)
@@ -320,12 +320,12 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
     /** 查产品类话术可不必等 /ai/chat 或连通性探测，直接走产品列表接口 */
     /** 管理端（admin-console）无产品库业务，不走产品快路径，避免「查询…」话术被误判为产品检索 */
     const kwFast =
-      !continuingRuntime && remoteMessages.length === 1 && !isAdminConsoleSpa() && !resolveExcelAnalysisContextForRequest() && multimodalPendingCount.value === 0
+      allowLocalCommands && remoteMessages.length === 1 && !isAdminConsoleSpa() && !resolveExcelAnalysisContextForRequest() && multimodalPendingCount.value === 0
         ? extractLikelyProductQueryKeyword(primaryText)
         : null
 
     // 快路径会自己拉产品列表并注水副窗；再 prefetch 会多打一遍相同接口，徒增等待
-    if (!continuingRuntime && !kwFast && round.isActive()) {
+    if (allowLocalCommands && !kwFast && round.isActive()) {
       maybePrefetchProductAssistantFloat(primaryText)
     }
 

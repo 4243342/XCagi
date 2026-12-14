@@ -14,6 +14,7 @@ from app.application.agent_orchestrator.run_models import (
     AgentRun,
     AgentStep,
     ToolCall,
+    agent_run_from_dict,
 )
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
@@ -166,6 +167,7 @@ def test_no_effect_receipt_requires_original_frozen_binding(monkeypatch):
     assert receipts._failed_execution_receipt(child, step, record) is None
 
 
+@pytest.mark.parametrize("reopened", [False, True], ids=["live", "reopened"])
 @pytest.mark.parametrize("status", ["failed", "blocked"])
 @pytest.mark.parametrize(
     "output",
@@ -174,17 +176,17 @@ def test_no_effect_receipt_requires_original_frozen_binding(monkeypatch):
         {"success": False, "execution": {"outcome": "unknown"}},
     ],
 )
-def test_uncertain_write_receipt_cannot_be_retried(monkeypatch, status, output):
+def test_uncertain_write_receipt_cannot_be_retried(monkeypatch, status, output, reopened):
     operation = {"tool_id": "customers", "action": "ensure_exists", "params": {}}
     step = AgentStep("write", "customers", "ensure_exists", status="failed", output=output)
     record = ToolCall(
         step.step_id, step.node_id, step.tool_id, step.action, status="failed", output=output
     )
-    child = SimpleNamespace(
+    child = AgentRun(
         status=status,
         user_id="owner",
+        message="Check the original write",
         run_id="original",
-        updated_at="now",
         metadata={
             "runtime_context": {"tenant_id": "tenant", "parent_run_id": "parent"},
             "task_context": {"task_id": "task"},
@@ -192,9 +194,9 @@ def test_uncertain_write_receipt_cannot_be_retried(monkeypatch, status, output):
         },
         steps=[step],
         tool_calls=[record],
-        llm_calls=[],
-        artifacts=[],
     )
+    if reopened:
+        child = agent_run_from_dict(child.to_dict())
     monkeypatch.setattr(
         result_verification,
         "summarize_verification",
@@ -213,7 +215,9 @@ def test_uncertain_write_receipt_cannot_be_retried(monkeypatch, status, output):
             **operation,
         },
     )
+    assert result["task_id"] == "task" and result["run_id"] == "original"
     assert result["status"] == "unknown"
+    assert result["success"] is False and result["verified"] is False
     assert result["retryable"] is False
     assert result["reconciliation_required"] is True
     repository.get_task.assert_not_called()

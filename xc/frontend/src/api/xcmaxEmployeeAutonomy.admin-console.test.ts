@@ -42,6 +42,18 @@ describe('admin employee autonomy API', () => {
     )
   })
 
+  it('reads only the management ledger and does not fall back to the market on a 404', async () => {
+    const controller = new AbortController()
+    const missing = Object.assign(new Error('missing'), { status: 404 })
+    mockApi.get.mockRejectedValueOnce(missing)
+    await expect(xcmaxEmployeeAutonomyApi.localExecutionCoverage(controller.signal)).rejects.toBe(missing)
+    expect(mockApi.get).toHaveBeenCalledExactlyOnceWith(
+      '/api/xcmax/local/employees/execution-coverage', {},
+      { signal: controller.signal, quiet: true, retry: false, cache: 'no-store' },
+    )
+    expect(mockApi.post).not.toHaveBeenCalled()
+  })
+
   it('loads scheduler runtime and falls back only on a missing proxy route', async () => {
     mockApi.get
       .mockRejectedValueOnce(Object.assign(new Error('not found'), { status: 404 }))

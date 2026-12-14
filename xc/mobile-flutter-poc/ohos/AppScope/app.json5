@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.xiuci.xcagi.mobile.enterprise",
     "vendor": "xiuci",
-    "versionCode": 100017,
-    "versionName": "1.0.1.5",
+    "versionCode": 100018,
+    "versionName": "1.0.1.6",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

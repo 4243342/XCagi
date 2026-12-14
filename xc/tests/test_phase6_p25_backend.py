@@ -1002,9 +1002,12 @@ class TestReportServiceUncoveredBranches:
         assert mock_query.filter.call_count == 3
 
     def test_get_inventory_report_warehouse_and_category(self, svc):
+        from app.domain.shared_services.report_service import InventoryLedger, Product
+
         mock_db = MagicMock()
         mock_query = MagicMock()
         mock_query.join.return_value = mock_query
+        mock_query.options.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.all.return_value = []
         mock_db.query.return_value = mock_query
@@ -1016,6 +1019,9 @@ class TestReportServiceUncoveredBranches:
 
         assert result["success"] is True
         assert mock_query.filter.call_count == 2
+        first, second = mock_query.filter.call_args_list
+        assert first.args[0].compare(InventoryLedger.warehouse_id == 2)
+        assert second.args[0].compare(Product.category == "c1")
 
     def test_get_purchase_report_group_by_status(self, svc):
         mock_db = MagicMock()
@@ -1050,8 +1056,11 @@ class TestReportServiceUncoveredBranches:
         assert result["data"][0]["date"] == "2026-02-01"
 
     def test_get_inventory_transaction_report_with_filters(self, svc):
+        from app.domain.shared_services.report_service import InventoryTransaction
+
         mock_db = MagicMock()
         mock_query = MagicMock()
+        mock_query.options.return_value = mock_query
         mock_query.filter.return_value = mock_query
         mock_query.order_by.return_value = mock_query
         mock_query.limit.return_value = mock_query
@@ -1065,6 +1074,9 @@ class TestReportServiceUncoveredBranches:
 
         assert result["count"] == 0
         assert mock_query.filter.call_count == 2
+        first, second = mock_query.filter.call_args_list
+        assert first.args[0].compare(InventoryTransaction.transaction_type == "in")
+        assert second.args[0].compare(InventoryTransaction.product_id == 3)
 
     @patch("app.domain.shared_services.report_service.ShipmentRecord")
     @patch("app.domain.shared_services.report_service.PurchaseOrder")

@@ -246,6 +246,73 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
     assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 
+@pytest.mark.parametrize("next_state", ["receipt_missing", "settling"])
+def test_missing_draft_slows_only_original_reads_and_still_settles_once(
+    market_gateway, monkeypatch, next_state
+):
+    import time
+    from types import SimpleNamespace
+
+    from app.application.market_llm.protocols import Connection
+    from app.infrastructure.xiaox import receipt_projection
+
+    client, store, calls, response, _, control = market_gateway
+    control["status"] = 503
+    assert post(client, model="enterprise/local-agent").status_code == 502
+    key, original = next(iter(store.binding.metadata["model_requests"].items()))
+    store.run.status = "blocked"
+    reads = []
+    now = time.time()
+    terminal = {**response, "xcagi": _original_billing_receipt(key, response["usage"])}
+
+    def read(request):
+        assert request.method == "GET" and request.url.path.endswith("/" + key)
+        reads.append(now)
+        state = ["receipt_missing", next_state, "completed"][len(reads) - 1]
+        payload = {"client_request_id": key, "state": state}
+        if state == "completed":
+            payload.update(
+                response=terminal,
+                headers={"x-xcmax-upstream-attempts": "1", "x-xcmax-upstream-fallbacks": "0"},
+            )
+        return httpx.Response(200, json=payload)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "app.application.agent_runtime.configuration._account_connection",
+        lambda owner: Connection("http://127.0.0.1:9876", "original-account-session", None, 5),
+    )
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(read), **kw)
+    )
+    monkeypatch.setattr(
+        receipt_projection, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic)
+    )
+
+    for index, interval in enumerate([300, 300 if next_state == "receipt_missing" else 30], 1):
+        receipt_projection.reconcile_model_receipts(store, store.run)
+        assert original["reconciliation_after"] == now + interval
+        assert original["state"] == "unknown"
+        assert store.binding.metadata["model_reconciliation_required"]
+        now += interval - 1
+        receipt_projection.reconcile_model_receipts(store, store.run)
+        assert len(reads) == index and not store.run.llm_calls
+        now += 1
+    events = [
+        event for event in store.run.events if event.event_type == "runtime.model.receipt_pending"
+    ]
+    assert len(events) == (1 if next_state == "receipt_missing" else 2)
+    assert "核对原请求和账务" in events[0].message
+    receipt_projection.reconcile_model_receipts(store, store.run)
+    now += 600
+    receipt_projection.reconcile_model_receipts(store, store.run)
+    assert original["state"] == original["gateway_receipt_state"] == "completed"
+    assert not store.binding.metadata["model_reconciliation_required"]
+    assert len(reads) == 3 and len(calls) == len(store.run.llm_calls) == 1
+    assert len(ledger.list_model_usage_entries(run_id=store.run.run_id)) == 1
+    assert not store.run.tool_calls
+
+
 @pytest.mark.parametrize("historical", [None, "matching", "changed"])
 def test_interrupted_goal_inventory_consumes_original_response_once(
     market_gateway, monkeypatch, historical
@@ -431,6 +498,7 @@ def test_quota_exhaustion_without_an_authorized_backup_never_spends_retry_calls(
         {"bad-key": []},
         {"bad-key": {"state": []}},
         {"old-key1": {"state": "unknown", "reconciliation_after": "bad"}},
+        {"old-key1": {"state": "unknown", "reconciliation_after": 10**400}},
         {"old-key1": {"state": "unknown", "reconciliation_after": float("nan")}},
     ],
 )

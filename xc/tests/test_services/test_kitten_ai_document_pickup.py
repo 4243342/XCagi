@@ -201,3 +201,128 @@ class TestStoreAndPopDocumentPickup:
                 assert len(result[0]) == 1024 * 100
 
                 mod._CACHED_BASE = None
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_next_document_recovers_after_pickup_directory_cleanup(tmp_path, monkeypatch, moved):
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", None)
+    monkeypatch.delenv("KITTEN_PICKUP_DIR", raising=False)
+    monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path / "first"))
+    token = store_document_pickup(b"one", "one.txt", "text/plain")
+    assert pop_document_pickup(token) == (b"one", "one.txt", "text/plain")
+    base = _pickup_base_dir()
+    base.rmdir()
+    current = tmp_path / ("second" if moved else "first")
+    monkeypatch.setenv("WORKSPACE_ROOT", str(current))
+    second = store_document_pickup(b"two", "two.txt", "text/plain")
+    assert _pickup_base_dir() == current / ".runtime" / "kitten_document_pickup"
+    assert pop_document_pickup(token) is None
+    assert pop_document_pickup(second) == (b"two", "two.txt", "text/plain")
+    assert pop_document_pickup(second) is None
+
+
+def test_cleanup_between_directory_check_and_first_write(tmp_path, monkeypatch):
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", None)
+    monkeypatch.setenv("KITTEN_PICKUP_DIR", str(tmp_path / "pickup"))
+    base = _pickup_base_dir()
+    create = Path.mkdir
+    attempts = []
+
+    def cleanup_once(path, *args, **kwargs):
+        if path.parent == base:
+            if not attempts:
+                base.rmdir()
+            attempts.append(path)
+        return create(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", cleanup_once)
+    token = store_document_pickup(b"document", "report.txt", "text/plain")
+    assert len(attempts) == 2
+    assert list(base.iterdir()) == [base / token]
+    assert pop_document_pickup(token) == (b"document", "report.txt", "text/plain")
+    assert pop_document_pickup(token) is None
+
+
+@pytest.mark.parametrize("pause", ["meta", "data"])
+def test_parallel_pickups_never_publish_or_prune_an_incomplete_document(
+    tmp_path, monkeypatch, pause
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", tmp_path)
+    paused = Event()
+    release = Event()
+    method = "write_text" if pause == "meta" else "write_bytes"
+    original = getattr(Path, method)
+
+    def wait_before_first_write(path, *args, **kwargs):
+        if path.name in {"meta.json", "data.bin"} and not paused.is_set():
+            paused.set()
+            assert release.wait(timeout=10)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, wait_before_first_write)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(store_document_pickup, b"one", "one.txt", "text/plain")
+        try:
+            assert paused.wait(timeout=10)
+            second = pool.submit(store_document_pickup, b"two", "two.txt", "text/plain").result(
+                timeout=5
+            )
+            visible = [path.name for path in tmp_path.iterdir() if not path.name.startswith(".")]
+            assert pop_document_pickup(second) == (b"two", "two.txt", "text/plain")
+        finally:
+            release.set()
+        token = first.result(timeout=5)
+    assert visible == [second]
+    assert pop_document_pickup(token) == (b"one", "one.txt", "text/plain")
+    assert pop_document_pickup(token) is None
+    assert not list(tmp_path.iterdir())
+
+
+def test_failed_data_write_cleans_only_its_unpublished_directory(tmp_path, monkeypatch):
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", tmp_path)
+    first = store_document_pickup(b"one", "one.txt", "text/plain")
+
+    def fail(*args, **kwargs):
+        raise OSError("simulated storage failure")
+
+    monkeypatch.setattr(Path, "write_bytes", fail)
+    with pytest.raises(OSError, match="simulated storage failure"):
+        store_document_pickup(b"two", "two.txt", "text/plain")
+    assert list(tmp_path.iterdir()) == [tmp_path / first]
+    assert pop_document_pickup(first) == (b"one", "one.txt", "text/plain")
+
+
+def test_prune_recovers_only_expired_pickup_staging_directories(tmp_path):
+    stale = tmp_path / (".writing." + "a" * 32)
+    active = tmp_path / (".writing." + "b" * 32)
+    unrelated = tmp_path / ".writing.notes"
+    for path in (stale, active, unrelated):
+        path.mkdir()
+    for path in (stale, unrelated):
+        os.utime(path, (1, 1))
+    _prune_disk(tmp_path)
+    assert not stale.exists()
+    assert active.exists() and unrelated.exists()
+
+
+def test_pickup_collision_keeps_both_original_contents(tmp_path, monkeypatch):
+    from app.domain.shared_services.kitten_ai_document import pickup
+
+    monkeypatch.setattr(pickup, "_CACHED_BASE", tmp_path)
+    first = store_document_pickup(b"one", "one.txt", "text/plain")
+    choices = iter([first, "second"])
+    monkeypatch.setattr(pickup.secrets, "token_urlsafe", lambda _: next(choices))
+    second = store_document_pickup(b"two", "two.txt", "text/plain")
+    assert pop_document_pickup(first) == (b"one", "one.txt", "text/plain")
+    assert pop_document_pickup(second) == (b"two", "two.txt", "text/plain")

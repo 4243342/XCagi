@@ -112,6 +112,13 @@ def test_public_sync_and_stream_share_waiting_sql_run_without_native_execution(c
     ), core.repo.get(first["run_id"]).error
     assert first["run_id"] == events[-1]["result"]["run_id"]
     assert first["success"] is False and first["dispatch"]["accepted"] is False
+    assert first["agent_status"] == "waiting_user"
+    assert first["pending_approval"] is first["requires_approval"] is True
+    dispatch = first["dispatch"]
+    assert dispatch["status"] == "waiting_approval"
+    assert dispatch["request_id"] == context["request_id"]
+    assert dispatch["agent_task_id"] == first["task_id"]
+    assert dispatch["agent_run_id"] == dispatch["run_id"] == first["agent_run_id"] == first["run_id"]
     assert not any(event["type"] == "token" for event in events)
     run = core.repo.get(first["run_id"])
     assert run.metadata["persistence"]["durable"] is True

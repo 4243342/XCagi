@@ -14,7 +14,11 @@ from pathlib import Path
 
 from cryptography.fernet import InvalidToken
 
-from app.domain.super_employee import DISPATCHER_MESSAGE_KIND, PARA_TERMINAL_TASK_STATUSES
+from app.domain.super_employee import (
+    DISPATCHER_MESSAGE_KIND,
+    PARA_TERMINAL_TASK_STATUSES,
+    confirmed_cancellation,
+)
 
 _RELATED_ROW_QUERIES = {
     ("request", "direct"): (
@@ -128,7 +132,11 @@ class HistoryIndex:
             int(bool(upgrade)),
             int(bool(direct)),
             int(bool(result)),
-            int((row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES),
+            # 2 excludes confirmed cancellations even without a child result.
+            # Older rows keep their eligibility until a matching observation.
+            2
+            if confirmed_cancellation(row)
+            else int((row.get("task_status") or row.get("status")) in PARA_TERMINAL_TASK_STATUSES),
         )
 
     @contextmanager
@@ -151,6 +159,7 @@ class HistoryIndex:
                 ("direct_support", "owner,request,direct,n"),
                 ("result_support", "owner,request,result,n"),
                 ("task_support", "owner,task,result,n"),
+                ("task_dispatch", "owner,task,dispatcher,n"),
                 ("tasks", "owner,task,result,subtask"),
                 ("pending", "owner,pending,n"),
                 ("dispatch", "owner,needs_dispatch,n"),
@@ -208,7 +217,7 @@ class HistoryIndex:
                     """UPDATE rows AS r SET
                     needs_static=(static=1 AND NOT EXISTS (
                         SELECT 1 FROM rows x WHERE x.owner=r.owner AND x.request=r.request AND x.blocks=1)),
-                    needs_dispatch=(dispatcher=1 AND length(r.task)>0 AND NOT EXISTS (
+                    needs_dispatch=(dispatcher=1 AND r.terminal<>2 AND length(r.task)>0 AND NOT EXISTS (
                         SELECT 1 FROM rows x WHERE x.owner=r.owner AND length(r.request)>0
                         AND x.request=r.request AND x.direct=1) AND NOT (r.terminal=1 AND (
                             EXISTS (SELECT 1 FROM rows x WHERE x.owner=r.owner AND x.task=r.task AND x.result=1)
@@ -356,7 +365,39 @@ class HistoryIndex:
             self.add(db, target.tell(), len(data), row)
             target.write(data)
 
-    def read(self, uid, size, synchronize):
+    def _task_messages(self, db, uid, stream, task_ids):
+        # A page boundary can separate an unresolved dispatch from its result.
+        # Read both sides from the same snapshot after a single recovery round.
+        offsets = []
+        owner = self.tag(uid)
+        for task_id in task_ids:
+            params = (owner, self.tag(task_id))
+            dispatch = db.execute(
+                "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=1 "
+                "ORDER BY n DESC LIMIT 1",
+                params,
+            ).fetchone()
+            if dispatch:
+                offsets.append(dispatch)
+            # Only the latest version of each child belongs to this report.
+            results = db.execute(
+                "SELECT n,pos,width FROM rows WHERE n IN ("
+                "SELECT MAX(n) FROM rows WHERE owner=? AND task=? AND result=1 GROUP BY subtask)",
+                params,
+            ).fetchall()
+            if not results:
+                results = db.execute(
+                    "SELECT n,pos,width FROM rows WHERE owner=? AND task=? AND dispatcher=0 "
+                    "ORDER BY n DESC LIMIT 1",
+                    params,
+                ).fetchall()
+            offsets.extend(results)
+        rows = RecoveryRows(self, db, sorted(offsets), uid, stream)
+        if any(row.get("task_id") not in task_ids for row in rows):
+            raise ValueError("history offset does not address its task")
+        return list(rows)
+
+    def read(self, uid, size, synchronize, task_ids=None):
         version = self.repository._history_version()
         recovery_started = False
         try:
@@ -368,6 +409,8 @@ class HistoryIndex:
                         synchronize(work)
                 self.store_recovery(db, work)
                 with self.repository.messages_path.open("rb") as stream:
+                    if task_ids is not None:
+                        return self._task_messages(db, uid, stream, task_ids)
                     entries = db.execute(
                         "SELECT n,pos,width FROM rows WHERE owner=? ORDER BY n DESC LIMIT ?",
                         (self.tag(uid), size),

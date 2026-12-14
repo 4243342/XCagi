@@ -59,6 +59,46 @@ def test_locked_first_enrollment_does_not_delay_the_other_csv_notice(
     )
 
 
+def test_damaged_first_history_does_not_delay_the_other_csv_notice(
+    canonical_cron, monkeypatch, tmp_path, record_testsuite_property
+):
+    _exercise_calendar(
+        canonical_cron,
+        monkeypatch,
+        tmp_path,
+        record_testsuite_property,
+        monthly=False,
+        damaged=True,
+    )
+
+
+def _observe_damaged_history(case, receipts):
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    first, second = sorted(record["run_id"] for record in receipts)
+    key = ("agent", str(case.actor.tenant_id), first)
+    cursor = {}
+
+    def scan():
+        return reconcile_cron_failure_notices(
+            repository=case.repository, stopped=lambda: False, cursor=cursor
+        )
+
+    with case.actor.factory.begin() as db:
+        row = db.get(TaskLifecycleRecord, key)
+        original = row.body_json
+        row.body_json = "{"
+    assert scan() == 1
+    with case.actor.factory.begin() as db:
+        assert db.get(AgentTaskExecutionRecord, first).result_notice_pending
+        assert not db.get(AgentTaskExecutionRecord, second).result_notice_pending
+        row = db.get(TaskLifecycleRecord, key)
+        assert row.body_json == "{"
+        row.body_json = original
+    assert scan() == 0  # End of the bounded page resets the cursor.
+    assert scan() == 1
+
+
 def _observe_unlocked_peer(case, receipts, plans, context):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -88,7 +128,14 @@ def _observe_unlocked_peer(case, receipts, plans, context):
 
 
 def _exercise_calendar(
-    canonical_cron, monkeypatch, tmp_path, record_testsuite_property, *, monthly, contended=False
+    canonical_cron,
+    monkeypatch,
+    tmp_path,
+    record_testsuite_property,
+    *,
+    monthly,
+    contended=False,
+    damaged=False,
 ):
     case = canonical_cron
     actor = case.actor
@@ -222,7 +269,9 @@ def _exercise_calendar(
     for record, (_, _, _, original, _) in zip(receipts, plans, strict=True):
         assert case.repository.get(record["run_id"]).to_dict() == original
         assert case.queue.get(record["run_id"]).execution_count == 1
-    if contended:
+    if damaged:
+        _observe_damaged_history(case, receipts)
+    elif contended:
         _observe_unlocked_peer(case, receipts, plans, context)
     else:
         observed = reconcile_cron_failure_notices(
@@ -336,6 +385,7 @@ def _exercise_calendar(
         "receipts": receipts,
         "result_notices": len(notes),
         "first_enrollment_locked": contended,
+        "first_history_recovered": damaged,
         "repeat_observer_new_notices": 0,
         "future_occurrences_waiting_approval": 2,
         "original_artifact_http_after_next_slot": True,
@@ -344,7 +394,9 @@ def _exercise_calendar(
         "acks_do_not_mark_read": True,
     }
     record_testsuite_property(
-        (
+        "native_history_recovery"
+        if damaged
+        else (
             "native_contended_delivery"
             if contended
             else ("native_cron_delivery" if monthly else "native_daily_delivery")
