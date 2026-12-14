@@ -9,10 +9,24 @@ AI 引擎层
 - 模型训练器
 """
 
-from app.ai_engines import bert as _bert
+from typing import TYPE_CHECKING, Any
 
-BertIntentClassifier = getattr(_bert, "BertIntentClassifier", None)
+if TYPE_CHECKING:
+    from app.ai_engines.bert import BertIntentClassifier
 
 __all__ = [
     "BertIntentClassifier",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    # Importing another engine in a tool worker must not initialize the tensor runtime.
+    if name == "BertIntentClassifier":
+        from app.ai_engines.bert import BertIntentClassifier
+
+        return BertIntentClassifier
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

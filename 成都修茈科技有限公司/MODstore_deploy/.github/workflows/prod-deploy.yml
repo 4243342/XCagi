@@ -190,14 +190,16 @@ jobs:
             set -euo pipefail
             [[ "$SIGNED_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]]
             export XCMAX_PRESERVE_RELEASE_HISTORY="${{ inputs.preserve_release_history && '1' || '0' }}"
-            SOURCE_ROOT="${XCMAX_REMOTE_ROOT:-/root/XCMAX}"
+            SOURCE_ROOT="${XCMAX_REMOTE_ROOT:-/root/XCagi}"
             git -C "$SOURCE_ROOT" fetch --quiet origin main
+            if [[ "$(git -C "$SOURCE_ROOT" rev-parse --is-shallow-repository)" == true ]]; then
+              git -C "$SOURCE_ROOT" fetch --quiet --unshallow origin main
+            fi
             git -C "$SOURCE_ROOT" cat-file -e "${TARGET_SHA}^{commit}"
             BOOTSTRAP="$(mktemp -d /tmp/xcmax-release-controller.XXXXXX)"
             trap 'rm -rf -- "$BOOTSTRAP"' EXIT
-            ( set -a; . /etc/xcmax-ops.env; set +a; \
-              git -C "$SOURCE_ROOT" show "${CONTROLLER_SHA}:ops/backup/xcmax_backup.sh" | \
-              bash -s -- --modstore-release "$TARGET_SHA" )
+            git -C "$SOURCE_ROOT" show "${CONTROLLER_SHA}:ops/backup/xcmax_backup.sh" > "$BOOTSTRAP/backup.sh"
+            bash "$BOOTSTRAP/backup.sh" --modstore-release "$TARGET_SHA"
             git -C "$SOURCE_ROOT" show "${CONTROLLER_SHA}:成都修茈科技有限公司/MODstore_deploy/scripts/xcmax-immutable-release.sh" > "$BOOTSTRAP/immutable.sh"
             for file in immutable_release_runtime.sh immutable_release_recovery.py immutable_release_submit.py; do
               git -C "$SOURCE_ROOT" show "${CONTROLLER_SHA}:成都修茈科技有限公司/MODstore_deploy/scripts/$file" > "$BOOTSTRAP/$file"
@@ -214,7 +216,7 @@ jobs:
             CURRENT_DEPLOY="/opt/xcmax/current/成都修茈科技有限公司/MODstore_deploy"
             STRICT_PLATFORM_KEY="$STRICT_KEY" MODSTORE_DEPLOY_DIR="$CURRENT_DEPLOY" \
               XCMAX_MONOREPO_ROOT=/opt/xcmax/current bash "$CURRENT_DEPLOY/scripts/diagnose_production_landing.sh"
-            bash "$BOOTSTRAP/xcmax_release_sync.sh" --component modstore --sha "$TARGET_SHA"
+            XCMAX_DR_SOURCE_ROOT="$SOURCE_ROOT" bash "$BOOTSTRAP/xcmax_release_sync.sh" --component modstore --sha "$TARGET_SHA"
 
       - name: Verify independent public runtime readback
         env:

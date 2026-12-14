@@ -24,6 +24,46 @@ from tests.test_application.test_xiaox_tools import (
 )
 
 
+def test_assessment_numeric_strings_preserve_evidence_and_strict_contract():
+    from jsonschema import Draft202012Validator
+
+    from app.application.agent_runtime.task_complexity import complexity_tool_schema
+    from app.domain.task_lifecycle.task_complexity import ComplexityAssessment
+    from app.infrastructure.xiaox.mcp_server import _assessment_numbers
+    from tests.fixtures.xiaox_http_runtime import fixture_task_complexity
+
+    report = fixture_task_complexity(source="原单", tools=["employee.execute"])
+    args = {"assessment": report, "expected_revision": 0, "observation_digest": "0" * 64}
+    validator = Draft202012Validator(complexity_tool_schema())
+    goal = report["dimensions"]["goal"]
+    goal.update(score="2", confidence="0.95", evidence=["0.5"])
+    report["confidence"] = "1"
+    assert not validator.is_valid(args)
+    fixed = _assessment_numbers(args)
+    validator.validate(fixed)
+    parsed = ComplexityAssessment.model_validate(fixed["assessment"])
+    assert parsed.dimensions.goal.score == 2 and parsed.dimensions.goal.confidence == 0.95
+    assert parsed.confidence == 1 and parsed.dimensions.goal.evidence == ["0.5"]
+    assert goal["score"] == "2" and goal["confidence"] == "0.95"
+    for field, value in [("score", "6"), ("score", "1.0"), ("confidence", "1.01"),
+                         ("confidence", "NaN"), ("confidence", "99%"), ("extra", "1")]:
+        broken = copy.deepcopy(args)
+        broken["assessment"]["dimensions"]["goal"][field] = value
+        assert not validator.is_valid(_assessment_numbers(broken))
+    assert not validator.is_valid(_assessment_numbers({**args, "expected_revision": "0"}))
+    assert _assessment_numbers({}) == {}
+
+
+def test_unbound_employee_reference_does_not_dispatch(bridge_setup):
+    setup = bridge_setup
+    with pytest.raises(XiaoxBindingError) as rejected:
+        setup.bridge.invoke(setup.grant.mcp_token, "execute_action", {
+            "tool_id": "employee", "action": "execute", "params": {"employee_call": "original"},
+        })
+    assert rejected.value.code == "management_dispatch_changed" and rejected.value.before_dispatch
+    assert not setup.store.get(setup.run.run_id).metadata["calls"]
+
+
 def test_employee_mcp_action_uses_canonical_nested_contract():
     from jsonschema import Draft202012Validator
 

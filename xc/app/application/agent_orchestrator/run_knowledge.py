@@ -9,13 +9,58 @@ from typing import Any
 
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
+from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_repository import AgentRunRepository
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, SUCCEEDED_STATES
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-_DELIVERY_ERRORS = (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS)
+_DELIVERY_ERRORS: tuple[type[Exception], ...] = (SQLAlchemyTimeoutError, *RECOVERABLE_ERRORS)
+_INTENT_ERRORS: tuple[type[Exception], ...] = (*_DELIVERY_ERRORS, TypeError, KeyError)
+
+
+def _matches_delivery_event(run: AgentRun, receipt: dict[str, Any]) -> bool:
+    event = next(
+        (
+            e
+            for e in reversed(run.events)
+            if e.event_type in {"runtime.memory_writeback", "runtime.memory_writeback.queued"}
+        ),
+        None,
+    )
+    if event is None or event.run_id != run.run_id or receipt.get("run_id") != run.run_id:
+        return False
+    if event.event_type == "runtime.memory_writeback.queued":
+        if (
+            receipt.get("memory_status") != "queued"
+            or receipt.get("reason") != "terminal_delivery_queued"
+            or not receipt.get("delivery_source_sha256")
+        ):
+            return False
+    elif not any(
+        receipt.get(key) == "unavailable" for key in ("memory_status", "conversation_status")
+    ):
+        return False
+    # A mutable projection alone cannot change the task, principal or evidence
+    # recorded when the delivery was first authorized for reconciliation.
+    return all(
+        event.data.get(key) == receipt.get(key)
+        for key in (
+            "run_id",
+            "task_id",
+            "root_run_id",
+            "turn_id",
+            "tenant_id",
+            "feedback_id",
+            "delivery_source_sha256",
+            "delivery_scope_sha256",
+            "evidence_sha256",
+            "memory_status",
+            "conversation_status",
+            "reason",
+        )
+    )
 
 
 def reconcile_unavailable_terminal_memory(
@@ -25,7 +70,7 @@ def reconcile_unavailable_terminal_memory(
     stopped: Callable[[], bool],
     limit: int = 30,
 ) -> int:
-    """Retry an explicitly recorded delivery failure, never backfill past tasks."""
+    """Deliver only explicit terminal intents or failed receipts, never backfill past tasks."""
     from sqlalchemy import case, cast, func, or_
     from sqlalchemy.dialects.postgresql import JSONB
 
@@ -47,9 +92,9 @@ def reconcile_unavailable_terminal_memory(
             ]
         elif dialect == "postgresql":
             valid = func.pg_input_is_valid(payload, "jsonb")
-            safe = cast(case((valid, payload), else_="{}"), JSONB)
+            safe_jsonb = cast(case((valid, payload), else_="{}"), JSONB)
             fields = [
-                func.jsonb_extract_path_text(safe, "metadata", "memory_feedback", key)
+                func.jsonb_extract_path_text(safe_jsonb, "metadata", "memory_feedback", key)
                 for key in phases
             ]
         else:
@@ -60,11 +105,15 @@ def reconcile_unavailable_terminal_memory(
                 AgentRunRecord.status.in_(AGENT_TERMINAL_STATES),
                 AgentRunRecord.run_id > cursor.get("after", ""),
                 or_(
-                    *(field == "unavailable" for field in fields),
+                    fields[0].in_(("queued", "unavailable")),
+                    fields[1] == "unavailable",
                     # Legacy non-strict JSON (e.g. NaN) is accepted by the run mapper.
                     ~valid
                     & payload.contains('"delivery_scope_sha256"')
-                    & payload.contains('"unavailable"'),
+                    & or_(
+                        payload.contains('"unavailable"'),
+                        payload.contains('"terminal_delivery_queued"'),
+                    ),
                 ),
             )
             .order_by(AgentRunRecord.run_id)
@@ -83,30 +132,7 @@ def reconcile_unavailable_terminal_memory(
         receipt = original.metadata.get("memory_feedback")
         if not isinstance(receipt, dict) or not receipt.get("delivery_scope_sha256"):
             continue
-        if not any(
-            receipt.get(key) == "unavailable" for key in ("memory_status", "conversation_status")
-        ):
-            continue
-        event = next(
-            (e for e in reversed(original.events) if e.event_type == "runtime.memory_writeback"),
-            None,
-        )
-        if (
-            event is None
-            or event.run_id != run_id
-            or any(
-                event.data.get(key) != receipt.get(key)
-                for key in (
-                    "run_id",
-                    "feedback_id",
-                    "delivery_scope_sha256",
-                    "evidence_sha256",
-                    "memory_status",
-                    "conversation_status",
-                    "reason",
-                )
-            )
-        ):
+        if not _matches_delivery_event(original, receipt):
             continue
         run = copy.deepcopy(original)
         knowledge._write_terminal_memory(run, retry=True)
@@ -264,6 +290,144 @@ class RunKnowledge:
             logger.warning("recovery learning observation deferred", exc_info=True)
         self._write_terminal_memory(run)
 
+    @staticmethod
+    def _memory_exclusion(run: AgentRun, report: dict[str, Any]) -> str:
+        from app.domain.task_lifecycle.results import (
+            execution_result_error,
+            verification_supports_business_completion,
+        )
+
+        if run.status not in AGENT_TERMINAL_STATES:
+            return "execution_not_terminal"
+        if run.status == "timed_out" or (
+            run.status in SUCCEEDED_STATES
+            and (
+                not verification_supports_business_completion(report)
+                or execution_result_error(run.final_output)
+            )
+        ):
+            return "result_not_verified"
+        return ""
+
+    @staticmethod
+    def _memory_identity(
+        run: AgentRun, report: dict[str, Any], ctx: dict[str, Any], task: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
+
+        summary = (
+            RunKnowledge.run_outcome_summary(run)
+            if run.status in SUCCEEDED_STATES
+            else str(run.error or run.status)[:600]
+        )
+        keys = ("call_id", "status", "contract_sha256", "output_sha256", "evidence_sha256")
+        evidence = canonical_hash([{key: row.get(key) for key in keys} for row in report["steps"]])
+        feedback_id = canonical_hash([run.run_id, run.status, summary, evidence])
+        metadata = {
+            "run_id": run.run_id,
+            "task_id": str(task["task_id"]),
+            "root_run_id": str(task["root_run_id"]),
+            "turn_id": str(task.get("turn_id") or ctx.get("turn_id") or ""),
+            "tenant_id": str(ctx.get("tenant_id") or ""),
+            "intent": run.intent,
+            "status": str(run.status),
+            "verification_status": report["status"],
+            "evidence_sha256": evidence,
+            "feedback_id": feedback_id,
+            "delivery_scope_sha256": canonical_hash(
+                [
+                    run.user_id,
+                    ctx.get("_actor_authorization"),
+                    ctx.get("_mod_authorization"),
+                    ctx.get("session_id"),
+                    ctx.get("conversation_id"),
+                    ctx.get("_conversation_revision"),
+                ]
+            ),
+        }
+        return summary, metadata
+
+    @staticmethod
+    def _delivery_source(run: AgentRun, ctx: dict[str, Any]) -> str:
+        """Bind the original message and action names without copying them into the intent."""
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+        scope = (
+            "user_id",
+            "actor_id",
+            "local_user_id",
+            "tenant_id",
+            "mod_id",
+            "active_mod_id",
+            "memory_capture_enabled",
+            "_conversation_revision",
+        )
+        return canonical_digest(
+            [
+                run.message,
+                run.metadata.get("plan_revision"),
+                {key: ctx[key] for key in scope if key in ctx},
+                [
+                    (call.step_id, call.call_id, call.tool_id, call.action, call.status)
+                    for call in run.tool_calls
+                ],
+            ]
+        )
+
+    def stage_terminal_feedback(self, run: AgentRun) -> None:
+        """Stage both observers in the terminal commit before any external delivery."""
+        from app.application.agent_orchestrator.plan_selection_feedback import (
+            stage_selection_learning,
+        )
+
+        stage_selection_learning(run)
+        if run.status not in {"completed", "failed"} or read_result_history(run) is None:
+            return
+        try:
+            from app.application.agent_orchestrator.result_verification import (
+                summarize_verification,
+            )
+            from app.application.agent_runtime.pipeline import (
+                agent_runtime_hooks_enabled,
+                memory_capture_enabled,
+            )
+
+            ctx = run.metadata.get("runtime_context")
+            task = run.metadata.get("task_context")
+            if (
+                not isinstance(ctx, dict)
+                or not isinstance(ctx.get("_actor_authorization"), dict)
+                or not agent_runtime_hooks_enabled()
+                or not memory_capture_enabled(ctx)
+                or not isinstance(task, dict)
+                or not all(
+                    isinstance(task.get(key), str) and task[key].strip()
+                    for key in ("task_id", "root_run_id")
+                )
+            ):
+                return
+            report = summarize_verification(run)
+            if self._memory_exclusion(run, report):
+                return
+            _, metadata = self._memory_identity(run, report, ctx, task)
+            feedback = {
+                **metadata,
+                "delivery_source_sha256": self._delivery_source(run, ctx),
+                "memory_status": "queued",
+                "conversation_status": "queued"
+                if ctx.get("session_id") or ctx.get("conversation_id")
+                else "skipped",
+                "remembered": False,
+                "reason": "terminal_delivery_queued",
+            }
+        except _INTENT_ERRORS:
+            logger.warning("terminal memory intent unavailable", exc_info=True)
+            return
+        run.add_event("runtime.memory_writeback.queued", "终态记忆待核对原授权后投递", feedback)
+        run.metadata["memory_feedback"] = feedback
+
     def _write_terminal_memory(self, run: AgentRun, *, retry: bool = False) -> None:
         """Keep memory delivery independent of business execution and learning."""
         try:
@@ -281,27 +445,12 @@ class RunKnowledge:
             from app.domain.task_lifecycle.agent_runtime_contract import (
                 canonical_digest as canonical_hash,
             )
-            from app.domain.task_lifecycle.results import (
-                execution_result_error,
-                verification_supports_business_completion,
-            )
 
+            if read_result_history(run) is None:
+                return
             report = summarize_verification(run)
             completed = run.status in SUCCEEDED_STATES
-            reason = (
-                "execution_not_terminal"
-                if run.status not in AGENT_TERMINAL_STATES
-                else "result_not_verified"
-                if run.status == "timed_out"
-                or (
-                    completed
-                    and (
-                        not verification_supports_business_completion(report)
-                        or execution_result_error(run.final_output)
-                    )
-                )
-                else ""
-            )
+            reason = self._memory_exclusion(run, report)
             if reason:
                 run.add_event(
                     "runtime.memory_writeback",
@@ -310,10 +459,13 @@ class RunKnowledge:
                 )
                 return
             committed = self.repository.get(run.run_id)
+            if committed is not None and read_result_history(committed) is None:
+                return
             committed_report = summarize_verification(committed) if committed is not None else None
             if (
                 committed is None
                 or committed_report is None
+                or committed.run_id != run.run_id
                 or committed.user_id != run.user_id
                 or committed.status != run.status
                 or canonical_hash(committed.final_output) != canonical_hash(run.final_output)
@@ -340,40 +492,48 @@ class RunKnowledge:
                     propose_selection_learning(self.repository, run)
                 except _DELIVERY_ERRORS:
                     logger.warning("selection learning observation deferred", exc_info=True)
+                # A concurrent observer can stop or settle memory during selection.
+                # Leave any changed source to the dispatcher on its next fresh scan.
+                latest = self.repository.get(run.run_id)
+                if latest is None or latest.user_id != run.user_id:
+                    return
+                if latest.to_dict() != committed.to_dict():
+                    if "memory_feedback" in latest.metadata:
+                        run.metadata["memory_feedback"] = copy.deepcopy(
+                            latest.metadata["memory_feedback"]
+                        )
+                    return
+                committed = latest
             ctx = dict(committed.metadata.get("runtime_context") or {})
             previous = committed.metadata.get("memory_feedback") or {}
+            if not isinstance(previous, dict):
+                return
+            staged = run.metadata.get("memory_feedback")
+            if retry or (isinstance(staged, dict) and staged.get("memory_status") == "queued"):
+                if previous != staged:
+                    if not retry:
+                        run.metadata["memory_feedback"] = copy.deepcopy(previous)
+                    return
+                if not _matches_delivery_event(committed, previous):
+                    return
             enabled = agent_runtime_hooks_enabled()
             capture = memory_capture_enabled(ctx)
-            if retry and not (enabled and capture):
+            queued = previous.get("memory_status") == "queued"
+            if not enabled or not capture:
                 reason = "memory_capture_disabled" if enabled else "memory_hooks_disabled"
-                feedback = {**previous, "reason": reason}
-                for key in ("memory_status", "conversation_status"):
-                    if feedback.get(key) == "unavailable":
-                        feedback[key] = "skipped"
-                run.metadata["memory_feedback"] = feedback
-                run.add_event("runtime.memory_writeback", "终态记忆重试已停用", feedback)
-                return
-            if not enabled:
-                run.add_event(
-                    "runtime.memory_writeback",
-                    "终态记忆回写未启用",
-                    {
-                        "remembered": False,
-                        "status": str(run.status),
-                        "reason": "memory_hooks_disabled",
-                    },
-                )
-                return
-            if not capture:
-                run.add_event(
-                    "runtime.memory_writeback",
-                    "记忆采集已停用，未写入结果记忆",
-                    {
-                        "remembered": False,
-                        "status": str(run.status),
-                        "reason": "memory_capture_disabled",
-                    },
-                )
+                if retry or queued:
+                    feedback = {**previous, "reason": reason}
+                    for key in ("memory_status", "conversation_status"):
+                        if feedback.get(key) in ("unavailable", "queued"):
+                            feedback[key] = "skipped"
+                    run.metadata["memory_feedback"] = feedback
+                    run.add_event("runtime.memory_writeback", "终态记忆投递已停用", feedback)
+                else:
+                    run.add_event(
+                        "runtime.memory_writeback",
+                        "记忆采集已停用，未写入结果记忆" if enabled else "终态记忆回写未启用",
+                        {"remembered": False, "status": str(run.status), "reason": reason},
+                    )
                 return
             task = committed.metadata.get("task_context")
             identity_fields = ("task_id", "root_run_id")
@@ -399,61 +559,12 @@ class RunKnowledge:
                     },
                 )
                 return
-            summary = (
-                self.run_outcome_summary(committed)
-                if completed
-                else str(committed.error or committed.status)[:600]
-            )
-            evidence = canonical_hash(
-                [
-                    {
-                        key: row.get(key)
-                        for key in (
-                            "call_id",
-                            "status",
-                            "contract_sha256",
-                            "output_sha256",
-                            "evidence_sha256",
-                        )
-                    }
-                    for row in committed_report["steps"]
-                ]
-            )
-            feedback_id = canonical_hash([run.run_id, run.status, summary, evidence])
-            metadata = {
-                "run_id": run.run_id,
-                "task_id": str(task["task_id"]),
-                "root_run_id": str(task["root_run_id"]),
-                "turn_id": str(task.get("turn_id") or ctx.get("turn_id") or ""),
-                "tenant_id": str(ctx.get("tenant_id") or ""),
-                "intent": committed.intent,
-                "status": str(run.status),
-                "verification_status": committed_report["status"],
-                "evidence_sha256": evidence,
-                "feedback_id": feedback_id,
-                "delivery_scope_sha256": canonical_hash(
-                    [
-                        committed.user_id,
-                        ctx.get("_actor_authorization"),
-                        ctx.get("_mod_authorization"),
-                        ctx.get("session_id"),
-                        ctx.get("conversation_id"),
-                        ctx.get("_conversation_revision"),
-                    ]
-                ),
-            }
-            if retry and (
+            summary, metadata = self._memory_identity(committed, committed_report, ctx, task)
+            if queued or "delivery_source_sha256" in previous:
+                metadata["delivery_source_sha256"] = self._delivery_source(committed, ctx)
+            if (retry or queued) and (
                 previous != run.metadata.get("memory_feedback")
-                or any(
-                    previous.get(key) != metadata[key]
-                    for key in (
-                        "feedback_id",
-                        "task_id",
-                        "root_run_id",
-                        "turn_id",
-                        "delivery_scope_sha256",
-                    )
-                )
+                or any(previous.get(key) != value for key, value in metadata.items())
             ):
                 return
             try:
