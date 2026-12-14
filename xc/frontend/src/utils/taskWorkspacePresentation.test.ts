@@ -53,6 +53,15 @@ describe('taskWorkspacePresentation', () => {
     expect(taskProgressPercent({ ...uncertain, progress: { percent: 100 } as never })).toBe(100)
   })
 
+  it('uses authorization evidence only for the current waiting attempt', () => {
+    const wait = task({ status: 'waiting_user', progress: { status: 'waiting_user', attempt: 1, wait_reason: 'authorization' } as never })
+    expect(taskStatusOf(wait)).toBe('waiting_auth')
+    expect(taskNeedsApproval(wait)).toBe(false)
+    expect(taskStatusOf({ ...wait, attempt: 2 })).toBe('waiting_user')
+    expect(taskStatusOf({ ...wait, status: 'paused' })).toBe('paused')
+    expect(taskStatusOf({ ...wait, approval_status: 'pending' })).toBe('waiting_approval')
+  })
+
   it('distinguishes approval from missing input and child execution waits', () => {
     expect(taskStatusOf(task({ status: 'waiting_user', attention_state: 'input_required' }))).toBe('waiting_input')
     expect(taskNeedsApproval(task({ status: 'waiting_user', attention_state: 'input_required' }))).toBe(false)

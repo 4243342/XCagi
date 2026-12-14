@@ -138,8 +138,9 @@ def ports(monkeypatch):
 
     monkeypatch.setattr(llm_api, "resolve_default_llm_route", route)
 
-    async def admission(_provider, _model, *, owner_user_id):
+    async def admission(_provider, _model, *, owner_user_id, diagnostics):
         assert owner_user_id == 17
+        assert diagnostics == {}
         return {
             "provider": "test",
             "model": "test-model",
@@ -953,3 +954,44 @@ def test_customer_gap_scheduler_creates_review_only_candidate_without_chat(ports
     assert goal["acceptance"]["baseline"] == 3
     assert goal["evidence_refs"] == [result["details"]["sources"][0]["ref"]]
     assert result["actual_tokens"] == 0
+
+
+def test_operations_observations_are_read_twice_and_never_redispatch(ports, monkeypatch):
+    from modstore_server import xiaoc_operations as ops
+
+    store, calls, *_ = ports
+    item = {
+        "job": ops.MAINTENANCE,
+        "run_id": 45,
+        "last_success": None,
+        "binding_sha256": "a" * 64,
+        "checkpoint": "awaiting_original_receipt",
+    }
+    coverage = {"job": ops.COVERAGE, "missing": ["test-qa-runner"]}
+    sequence = iter(
+        [
+            {ops.MAINTENANCE: item, ops.COVERAGE: coverage},
+            {ops.MAINTENANCE: {**item, "run_id": 46}, ops.COVERAGE: coverage},
+        ]
+    )
+    monkeypatch.setattr(ops, "observe", lambda: next(sequence))
+    result = asyncio.run(runtime.tick_async())
+    assert not calls and result["actual_tokens"] == 0
+    assert len(result["goals"]) == 2
+    assert result["details"]["operations_readback"] == [g["id"] for g in result["goals"]]
+    assert all(g["status"] == "proposed" and not g.get("decision_id") for g in result["goals"])
+    store.state["goals"] = result["goals"]
+    assert ops.discover(store.state, {ops.MAINTENANCE: {**item, "run_id": 47}}) == []
+    assert ops.discover(store.state, {ops.MAINTENANCE: {**item, "binding_sha256": "b" * 64}})
+    assert not ops.still_current(result["goals"][0], {ops.MAINTENANCE: item}, 99)
+
+
+def test_operations_recovery_during_act_suppresses_stale_goal(ports, monkeypatch):
+    from modstore_server import xiaoc_operations as ops
+
+    store, calls, *_ = ports
+    sequence = iter([{ops.STORAGE: {"job": ops.STORAGE, "run_id": 7}}, {}])
+    monkeypatch.setattr(ops, "observe", lambda: next(sequence))
+    result = asyncio.run(runtime.tick_async())
+    assert result["status"] == "blocked" and not result.get("goals")
+    assert not calls

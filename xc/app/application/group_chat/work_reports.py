@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+from filelock import FileLock, Timeout
 
 from app.application.group_chat.constants import _XIAOC_ASSISTANT_ID
 from app.application.group_chat.evidence import ExecutionResultPolicy
@@ -12,11 +15,21 @@ from app.application.group_chat.protocols import (
     GroupStore,
     MessageFactory,
     MessageStore,
-    ProgressSources,
+    SyncProgress,
 )
-from app.application.group_chat.storage import GroupChatRepository
+from app.application.group_chat.storage import (
+    GroupChatRepository,
+    message_owned_by,
+)
 from app.application.group_chat.work_dispatch import GROUP_CONTRACT_PROTOCOL
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
+
+
+def _legacy_order(row: dict[str, Any]) -> bool:
+    payload = row.get("payload")
+    return payload is None or (
+        isinstance(payload, dict) and payload.get("protocol") != GROUP_CONTRACT_PROTOCOL
+    )
 
 
 class WorkReports:
@@ -24,10 +37,12 @@ class WorkReports:
         self,
         groups: GroupStore,
         messages: MessageStore,
-        progress: ProgressSources,
+        progress: SyncProgress,
         make_row: MessageFactory,
+        root: Path,
         assistant_name: str = "",
     ) -> None:
+        self.acceptance_lock = root / ".work-acceptance.lock"
         self.groups = groups
         self.messages = messages
         self.progress = progress
@@ -43,7 +58,12 @@ class WorkReports:
             context = {}
         if str(context.get("source") or "") != "mobile_ai_group":
             return None
-        user_id = int(task.get("created_by_user_id") or 0)
+        owner = task.get("created_by_user_id")
+        if type(owner) is str and owner.isascii() and owner.isdecimal() and len(owner) <= 19:
+            owner = int(owner)
+        if type(owner) is not int:
+            return None
+        user_id = owner
         group_id = str(context.get("group_id") or "").strip()
         employee_id = str(context.get("employee_id") or "").strip()
         task_id = str(task.get("task_id") or "").strip()
@@ -56,19 +76,27 @@ class WorkReports:
         if any(
             row.get("kind") == "work_order"
             and row.get("work_order_id") == work_order_id
-            and str(row.get("user_id")) == str(user_id)
+            and message_owned_by(row, user_id)
             and row.get("group_id") == group_id
-            and (row.get("payload") or {}).get("protocol") == GROUP_CONTRACT_PROTOCOL
+            and not _legacy_order(row)
             for row in self.messages.read()
         ):
             # Contract work orders are projected from SQL by WorkDispatch.
             return None
-        existing = self.relay_report_message(user_id=user_id, group_id=group_id, task_id=task_id)
+        existing = self.relay_report_message(
+            user_id=user_id,
+            group_id=group_id,
+            task_id=task_id,
+            final_order=work_order_id,
+            employee_id=employee_id,
+        )
         if existing is not None:
             self.append_work_acceptance_if_ready(
                 user_id=user_id, group_id=group_id, work_order_id=work_order_id
             )
             return ChatProjection.public_message(existing)
+        if str(task.get("status") or "").strip().lower() not in ExecutionResultPolicy.TERMINAL:
+            return None
         members = [m for m in group.get("members", []) if isinstance(m, dict)]
         member = next(
             (m for m in members if str(m.get("employee_id") or "") == employee_id),
@@ -95,14 +123,27 @@ class WorkReports:
         return ChatProjection.public_message(row)
 
     def relay_report_message(
-        self, *, user_id: int, group_id: str, task_id: str
+        self,
+        *,
+        user_id: int,
+        group_id: str,
+        task_id: str,
+        final_order: str | None = None,
+        employee_id: str | None = None,
     ) -> dict[str, Any] | None:
         for row in self.messages.read():
-            if int(row.get("user_id") or 0) != int(user_id):
+            if not message_owned_by(row, user_id):
                 continue
             if str(row.get("group_id") or "") != str(group_id):
                 continue
-            if str(row.get("kind") or "") != "relay_work_report":
+            if row.get("kind") != "relay_work_report":
+                continue
+            if employee_id is not None and row.get("sender_id") != employee_id:
+                continue
+            if final_order is not None and (
+                str(row.get("work_order_id") or "") != final_order
+                or not ExecutionResultPolicy.is_final_report(row)
+            ):
                 continue
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             if not isinstance(payload, dict):
@@ -114,15 +155,61 @@ class WorkReports:
                 return row
         return None
 
+    def recover_acceptances(self, user_id: int, group_id: str, rows: list[dict[str, Any]]) -> bool:
+        """Retry only the missing receipt after a crash between the two appends."""
+        orders: dict[str, None] = {}
+        accepted: set[str] = set()
+        expected: dict[str, set[str]] = {}
+        finished: dict[str, set[str]] = {}
+        for row in rows:
+            order = str(row.get("work_order_id") or "")
+            if not order:
+                continue
+            kind = row.get("kind")
+            if kind == "work_acceptance":
+                accepted.add(order)
+            elif kind == "work_order":
+                if _legacy_order(row):
+                    orders[order] = None
+            elif kind == "work_report" or ExecutionResultPolicy.is_final_report(row):
+                task = ChatFormatting.report_relay_task_id(row)
+                if task:
+                    index = expected if kind == "work_report" else finished
+                    index.setdefault(order, set()).add(task)
+
+        changed = False
+        for order in orders:
+            if order in accepted or not expected.get(order):
+                continue
+            if expected[order] <= finished.get(order, set()):
+                receipt = self.append_work_acceptance_if_ready(
+                    user_id=user_id, group_id=group_id, work_order_id=order
+                )
+                changed = changed or receipt is not None
+        return changed
+
     def append_work_acceptance_if_ready(
         self, *, user_id: int, group_id: str, work_order_id: str
     ) -> dict[str, Any] | None:
         if not work_order_id:
             return None
+        # Two clients may reopen the same chat concurrently. Never block a
+        # poll behind a writer. The next read retries a missed receipt.
+        lock = FileLock(self.acceptance_lock)
+        try:
+            guard = lock.acquire(timeout=0)
+        except Timeout:
+            return None
+        with guard:
+            return self._accept_current_order(user_id, group_id, work_order_id)
+
+    def _accept_current_order(
+        self, user_id: int, group_id: str, work_order_id: str
+    ) -> dict[str, Any] | None:
         rows = [
             row
             for row in self.messages.read()
-            if int(row.get("user_id") or 0) == int(user_id)
+            if message_owned_by(row, user_id)
             and str(row.get("group_id") or "") == str(group_id)
             and (str(row.get("work_order_id") or "") == str(work_order_id))
         ]
@@ -134,27 +221,31 @@ class WorkReports:
         if existing is not None:
             return ChatProjection.public_message(existing)
         work_order = next((row for row in rows if str(row.get("kind") or "") == "work_order"), None)
-        if (
-            work_order
-            and (work_order.get("payload") or {}).get("protocol") == GROUP_CONTRACT_PROTOCOL
-        ):
+        if work_order and not _legacy_order(work_order):
             # New contract acceptance is produced only by the SQL projection.
             return None
-        initial_reports = [
-            row
-            for row in rows
-            if str(row.get("kind") or "") == "work_report"
-            and ChatFormatting.report_relay_task_id(row)
-        ]
+        initial_reports = [row for row in rows if row.get("kind") == "work_report"]
         if not work_order or not initial_reports:
             return None
-        expected_task_ids = [ChatFormatting.report_relay_task_id(row) for row in initial_reports]
-        final_reports = [row for row in rows if str(row.get("kind") or "") == "relay_work_report"]
-        final_by_task = {ChatFormatting.report_relay_task_id(row): row for row in final_reports}
-        if any(task_id not in final_by_task for task_id in expected_task_ids):
+        expected = list(
+            dict.fromkeys(
+                (ChatFormatting.report_relay_task_id(row), str(row.get("sender_id") or ""))
+                for row in initial_reports
+            )
+        )
+        expected_task_ids = [task_id for task_id, _ in expected]
+        # Do not silently drop an unreadable peer or count one task for two owners.
+        if not all(expected_task_ids) or len(set(expected_task_ids)) != len(expected):
             return None
-        ordered_finals = [final_by_task[task_id] for task_id in expected_task_ids]
-        terminal = {"completed", "done", "failed", "blocked", "cancelled"}
+        final_by_assignment = {
+            (ChatFormatting.report_relay_task_id(row), str(row.get("sender_id") or "")): row
+            for row in rows
+            if ExecutionResultPolicy.is_final_report(row)
+        }
+        if any(key not in final_by_assignment for key in expected):
+            return None
+        ordered_finals = [final_by_assignment[key] for key in expected]
+        terminal = ExecutionResultPolicy.TERMINAL
         statuses = [ExecutionResultPolicy.effective_report_status(row) for row in ordered_finals]
         if any(status not in terminal for status in statuses):
             return None
@@ -198,13 +289,11 @@ class WorkReports:
         return ChatProjection.public_message(row)
 
     def append_acceptance_followup(self, *, user_id: int, group_id: str) -> dict[str, Any] | None:
-        self.progress.relay(user_id=user_id, group_id=group_id)
-        self.progress.super_employee(user_id=user_id, group_id=group_id)
+        self.progress(user_id=user_id, group_id=group_id)
         rows = [
             row
             for row in self.messages.read()
-            if int(row.get("user_id") or 0) == int(user_id)
-            and str(row.get("group_id") or "") == str(group_id)
+            if message_owned_by(row, user_id) and str(row.get("group_id") or "") == str(group_id)
         ]
         work_orders = [row for row in rows if str(row.get("kind") or "") == "work_order"]
         if not work_orders:
@@ -236,7 +325,7 @@ class WorkReports:
                 (
                     row
                     for row in self.messages.read()
-                    if int(row.get("user_id") or 0) == int(user_id)
+                    if message_owned_by(row, user_id)
                     and str(row.get("group_id") or "") == str(group_id)
                     and str(row.get("id") or "") == str(acceptance.get("id") or "")
                 ),
@@ -247,7 +336,7 @@ class WorkReports:
             rows=[
                 row
                 for row in self.messages.read()
-                if int(row.get("user_id") or 0) == int(user_id)
+                if message_owned_by(row, user_id)
                 and str(row.get("group_id") or "") == str(group_id)
                 and str(row.get("work_order_id") or "") == work_order_id
             ],

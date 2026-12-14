@@ -9,7 +9,7 @@
 
 | 口径 | 版本 | 用途 |
 |------|------|------|
-| **XCAGI 稳定产品版本** | `1.0.1.5` | 对外版本、发布目录、下载清单、Windows 文件/产品版本、Python/FastAPI、Android / HarmonyOS `versionName` |
+| **XCAGI 稳定产品版本** | `1.0.1.6` | 对外版本、发布目录、下载清单、Windows 文件/产品版本、Python/FastAPI、Android / HarmonyOS `versionName` |
 | **工具链兼容版本** | `1.0.1` | npm/Electron、Dart/Flutter、iOS/macOS `MARKETING_VERSION` |
 
 Windows 候选使用上表四段产品版本。每次构建以源码 SHA、安装包摘要和 Actions 回执识别。同版历史交付、真机验收与正式发布可在[产品版本与交付状态说明](docs/architecture/PRODUCT_VERSION_SSOT.md)中分别核对。npm、Electron、Dart pub 和 Apple 市场版本自动取产品版本前三段；表中工具链版本为生成投影。

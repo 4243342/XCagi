@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest, goal_answers
+from app.domain.task_lifecycle.chat_delivery_receipt import delivered_receipt
 from app.domain.task_lifecycle.results import (
     STATE_DIMENSION_FIELDS as STATE_DIMENSION_FIELDS,
 )
@@ -275,10 +276,7 @@ def preserve_phase_evidence(run: Any, previous: Any, *, cas: bool) -> None:
     for key, receipt in _mapping(run.metadata.get("delivery_receipts")).items():
         old = _mapping(receipts.get(key))
         if (
-            old.get("state") == "delivered"
-            and isinstance(old.get("message_ids"), list)
-            and bool(old["message_ids"])
-            and all(type(item) is int and item > 0 for item in old["message_ids"])
+            delivered_receipt(old)
             and old.get("result_digest") == _mapping(receipt).get("result_digest")
             and all(
                 old.get(name) == _mapping(receipt).get(name)

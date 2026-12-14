@@ -1906,11 +1906,20 @@ class SQLAlchemyAgentRunRepository:
             )
             record = db.get(AgentRunRecord, str(run_id or ""), populate_existing=True)
             run = self._record_to_run(record) if record is not None else None
-            if action == "pause" and run is not None and run.status == "cancelled":
-                from app.application.agent_orchestrator.task_execution_models import (
-                    ExecutionControlConflict,
-                )
+            from app.application.agent_orchestrator.task_execution_models import (
+                ExecutionControlConflict,
+            )
 
+            # Recheck after taking the run fence, before superseding earlier commands.
+            if action == "resume" and run is not None and run.status == "queued":
+                pending = run.metadata.get("_xiaox_queued_request")
+                if (
+                    run.metadata.get("runtime_type") == "xiaox"
+                    and isinstance(pending, dict)
+                    and pending.get("state") == "queued"
+                ):
+                    raise ExecutionControlConflict("原任务已在排队，不能覆盖原控制回执")
+            if action == "pause" and run is not None and run.status == "cancelled":
                 raise ExecutionControlConflict("任务已结束，迟到的暂停命令不能覆盖原控制回执")
             # Timestamp and supersession follow lock acquisition, so a waiter
             # cannot publish an older intent after a newer command has committed.

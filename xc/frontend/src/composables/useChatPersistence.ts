@@ -180,7 +180,7 @@ export function extractLikelyProductQueryKeyword(raw: string): string | null {
 
 export function readPersistedTaskPanelState(sessionKey: string): PersistedTaskPanelState | null {
   const sid = String(sessionKey || '').trim()
-  if (!sid || typeof sessionStorage === 'undefined') return null
+  if (isChatOwnerUnresolved() || !sid || typeof sessionStorage === 'undefined') return null
   try {
     const raw = sessionStorage.getItem(buildChatScopedKey(CHAT_TASK_PANEL_STORAGE_PREFIX, sid))
     if (!raw) return null
@@ -214,7 +214,7 @@ export function readPersistedTaskPanelState(sessionKey: string): PersistedTaskPa
 
 export function persistTaskPanelState(sessionKey: string, state: PersistedTaskPanelState): void {
   const sid = String(sessionKey || '').trim()
-  if (!sid || typeof sessionStorage === 'undefined') return
+  if (isChatOwnerUnresolved() || !sid || typeof sessionStorage === 'undefined') return
   try {
     sessionStorage.setItem(buildChatScopedKey(CHAT_TASK_PANEL_STORAGE_PREFIX, sid), JSON.stringify(state))
   } catch {
@@ -224,7 +224,7 @@ export function persistTaskPanelState(sessionKey: string, state: PersistedTaskPa
 
 export function clearPersistedTaskPanelState(sessionKey: string): void {
   const sid = String(sessionKey || '').trim()
-  if (!sid || typeof sessionStorage === 'undefined') return
+  if (isChatOwnerUnresolved() || !sid || typeof sessionStorage === 'undefined') return
   try {
     sessionStorage.removeItem(buildChatScopedKey(CHAT_TASK_PANEL_STORAGE_PREFIX, sid))
   } catch {
@@ -494,9 +494,17 @@ export function useChatTaskPanelPersistence(deps: ChatTaskPanelPersistenceDeps) 
       currentTask.value = null
       return
     }
-    taskList.value = retainTaskHistory((Array.isArray(persisted.taskList) ? persisted.taskList : []).filter(isVerifiedAgentTask), TASK_HISTORY_LIMIT)
+    const usable = persisted.taskList.filter(row =>
+      row && typeof row.id === 'string' && row.id.trim() && typeof row.type === 'string' && row.type.trim()
+      && isVerifiedAgentTask(row),
+    )
+    taskList.value = retainTaskHistory(usable, TASK_HISTORY_LIMIT)
     taskFilter.value = persisted.taskFilter
-    currentTask.value = (persisted.currentTask || null) as ShipmentTask | null
+    // A reload may have interrupted a write before the card received its response.
+    // Recover by original ID first, even for older snapshots without a pending flag.
+    const card = persisted.currentTask
+    const bound = card && ('agentTaskId' in card || 'agentRunId' in card)
+    currentTask.value = bound && !card.completed ? { ...card, agentReceiptPending: true } : card
     const idSet = new Set(taskList.value.map((t) => t.id))
     expandedTaskIds.value = (persisted.expandedTaskIds || []).filter((id) => idSet.has(id)).slice(0, 80)
     activeTaskId.value = persisted.activeTaskId && idSet.has(persisted.activeTaskId) ? persisted.activeTaskId : taskList.value[0]?.id || ''

@@ -34,6 +34,7 @@ class LifePolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     daily_token_limit: int = Field(default=0, ge=0, le=1_000_000)
     daily_token_unlimited: bool = False
+    management_planning_unlimited: bool = False
     authorization_indefinite: bool = False
     daily_cycle_limit: int = Field(default=4, ge=1, le=96)
     exploration_percent: int = Field(default=20, ge=0, le=50)
@@ -48,6 +49,13 @@ class LifePolicy(BaseModel):
     def explicit_authorization_mode(self) -> "LifePolicy":
         if self.authorization_indefinite and self.authorization_expires_at is not None:
             raise ValueError("indefinite authorization cannot also have an expiry")
+        if self.management_planning_unlimited and (
+            not self.daily_token_unlimited
+            or self.daily_token_limit != 0
+            or self.authorization_indefinite
+            or not self.authorization_expires_at
+        ):
+            raise ValueError("管理端规划不限额需要明确的到期时间和每日 token 不限额授权")
         return self
 
     @field_validator("task_input")

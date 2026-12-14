@@ -19,6 +19,9 @@ import {
 } from 'element-plus'
 import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
+import { getApiBase } from '@/utils/apiBase'
+import { AGENT_TERMINAL_STATES, pendingTaskAction } from '@/utils/agentRunExecution'
+import { asRecord } from '@/utils/typeGuards'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
@@ -46,12 +49,28 @@ const managementSkill = ref('')
 const managementSkills = computed(() => isAdminConsoleSpa()
   ? employees.value.find(row => row.pack_id === employeeId.value)?.management_skills ?? []
   : [])
-watch(employeeId, () => { managementSkill.value = '' })
+watch(employeeId, () => { managementSkill.value = '' }, { flush: 'sync' })
 const employeeError = ref('')
 const taskText = ref('')
 const submitting = ref(false)
 const submitError = ref('')
-const pendingSubmission = ref<{ taskId: string; fingerprint: string } | null>(null)
+const { pendingEmployeeSubmission: pendingSubmission } = storeToRefs(store)
+function dispatchScope() {
+  return JSON.stringify([employeeDirectoryScope(), getApiBase(), isAdminConsoleSpa()])
+}
+function restoreSubmission() {
+  const saved = pendingSubmission.value
+  if (!saved) return
+  if (saved.scope !== dispatchScope()) {
+    pendingSubmission.value = null
+    return
+  }
+  employeeId.value = saved.employeeId
+  managementSkill.value = saved.skill
+  taskText.value = saved.task
+  submitError.value = '上次派发尚未确认，请先按原编号核对任务。'
+}
+restoreSubmission()
 let dispatchController: AbortController | null = null
 let scopeVersion = 0
 let workspaceActive = true
@@ -146,7 +165,15 @@ const assignedEmployee = computed(() => {
   const id = selected.value ? employeeIdOfTask(selected.value) : ''
   return employees.value.find((employee) => employee.pack_id === id)?.label || id
 })
-const taskItem = computed(() => (selected.value ? taskSummariesToTaskItems([selected.value])[0] : null))
+const pendingAction = computed(() => pendingTaskAction(selected.value))
+const taskItem = computed(() => {
+  const item = selected.value ? taskSummariesToTaskItems([selected.value])[0] : null
+  const action = pendingAction.value
+  if (item?.payload && action) {
+    item.payload.capabilities = { ...asRecord(item.payload.capabilities), [action]: false }
+  }
+  return item
+})
 const visibleTasks = computed(() =>
   tasks.value.filter((task) => {
     if (employeeFilter.value && !taskEmployeeIds(task).includes(employeeFilter.value)) return false
@@ -165,6 +192,22 @@ const visibleTasks = computed(() =>
 )
 const executor = computed(() => runtime.value.executor)
 const location = computed(() => selected.value?.workspace_path || '')
+let approvalView: AbortController | undefined
+function leaveApprovalView() {
+  approvalView?.abort()
+  approvalView = undefined
+}
+watch([historyId, selectedTaskId, () => selected.value?.active_run_id], leaveApprovalView, { flush: 'sync' })
+async function approveSelected() {
+  if (!workspaceActive || historical.value || !selected.value || actionPending.value || approvalView) return
+  const controller = new AbortController()
+  approvalView = controller
+  try {
+    await store.controlTask(selected.value.task_id, 'approve', controller.signal)
+  } finally {
+    if (approvalView === controller) approvalView = undefined
+  }
+}
 const actions = [
   { key: 'approve', label: '审批并执行' },
   { key: 'pause', label: '暂停' },
@@ -172,6 +215,7 @@ const actions = [
   { key: 'cancel', label: '取消' },
   { key: 'retry', label: '重试' },
 ] as const
+const pendingLabel = computed(() => actions.find(action => action.key === pendingAction.value)?.label)
 function statusType(status: string): 'success' | 'danger' | 'warning' | 'info' | 'primary' {
   if (status === 'completed') return 'success'
   if (status === 'failed') return 'danger'
@@ -222,6 +266,7 @@ async function loadEmployees() {
   }
 }
 function openCompose() {
+  restoreSubmission()
   compose.value = true
   void loadEmployees()
   if (route.query.compose) void router.replace({ query: { ...route.query, compose: undefined } })
@@ -235,11 +280,11 @@ function clearConfirmedSubmission() {
 
 async function checkSubmission() {
   const id = pendingSubmission.value?.taskId
-  if (!id || submitting.value) return
+  if (!id || submitting.value || pendingSubmission.value?.scope !== dispatchScope()) return
   const version = scopeVersion
   const selection = selectionVersion
   const current = () => workspaceActive && selection === selectionVersion
-    && version === scopeVersion && pendingSubmission.value?.taskId === id
+    && version === scopeVersion && pendingSubmission.value?.taskId === id && pendingSubmission.value.scope === dispatchScope()
   const controller = new AbortController()
   dispatchController = controller
   submitting.value = true
@@ -268,14 +313,19 @@ async function submit() {
   if (managementSkill.value && !managementSkills.value.some(skill => skill.id === managementSkill.value)) return
   const params = { employee_id: employeeId.value, task: taskText.value.trim(),
     ...(managementSkill.value ? { input: { management_skill_id: managementSkill.value } } : {}) }
-  const fingerprint = JSON.stringify(params)
-  if (pendingSubmission.value && pendingSubmission.value.fingerprint !== fingerprint) {
+  const saved = pendingSubmission.value
+  const scope = dispatchScope()
+  if (saved && (saved.scope !== scope || saved.task !== params.task
+      || saved.employeeId !== employeeId.value || saved.skill !== managementSkill.value)) {
     submitError.value = '上次提交结果尚未确认，请先刷新任务列表；请勿更换内容后重复提交。'
     return
   }
   const selection = selectionVersion
   const previouslyUnconfirmed = !!pendingSubmission.value
-  pendingSubmission.value ||= { taskId: `employee-${crypto.randomUUID()}`, fingerprint }
+  pendingSubmission.value ||= {
+    taskId: `employee-${crypto.randomUUID()}`, scope,
+    employeeId: employeeId.value, task: params.task, skill: managementSkill.value,
+  }
   const id = pendingSubmission.value.taskId
   const controller = new AbortController()
   dispatchController = controller
@@ -296,7 +346,7 @@ async function submit() {
         client_surface: isAdminConsoleSpa() ? 'admin_console' : 'enterprise_desktop',
       },
     }, signal), 30_000, '派发回执等待超时，请先核对原任务', controller)
-    if (version !== scopeVersion) return
+    if (version !== scopeVersion || pendingSubmission.value?.taskId !== id || scope !== dispatchScope()) return
     if (response?.success !== true || typeof response.data?.run_id !== 'string' || !response.data.run_id.trim()
       || (response.execution && (response.execution.task_id !== id || response.execution.run_id !== response.data.run_id))) {
       throw new Error(response?.message || '任务提交未确认')
@@ -305,7 +355,7 @@ async function submit() {
     void store.refresh()
     if (workspaceActive && selection === selectionVersion) await selectTask(id)
   } catch (reason) {
-    if (version !== scopeVersion) return
+    if (version !== scopeVersion || pendingSubmission.value?.taskId !== id || scope !== dispatchScope()) return
     const status = Number((reason as { status?: number })?.status || 0)
     if (!previouslyUnconfirmed && [400, 401, 403, 404, 422].includes(status)) pendingSubmission.value = null
     submitError.value = `${reason instanceof Error ? reason.message : '提交未确认'}${pendingSubmission.value ? '。再次提交将核对同一任务。' : ''}`
@@ -327,11 +377,34 @@ function openConversation() {
     query: { conversation: selected.value.conversation_id || selected.value.task_id },
   })
 }
-watch(() => tasks.value.find((t) => t.task_id === selectedTaskId.value), (next, previous) => {
-  if (!workspaceActive || !next || next.task_id !== previous?.task_id) return
+// An active task may never return to the latest 200 entries. Use the existing
+// list heartbeat, rate-limited across SSE bursts, without another polling timer.
+let lastDetailCheckAt = 0
+watch(selectedDetailRead, read => {
+  if (read.status === 'ready' || read.retryOutsideList) lastDetailCheckAt = Date.now()
+}, { immediate: true, flush: 'sync' })
+// Partial lists can still trigger an independent detail read without marking the list verified.
+watch(tasks, () => {
+  const now = Date.now()
+  const detail = selected.value
+  if (!workspaceActive || document.visibilityState === 'hidden' || historical.value || loadingHistory.value
+    || actionPending.value || (selectedDetailRead.value.status !== 'ready' && !selectedDetailRead.value.retryOutsideList) || !detail
+    || AGENT_TERMINAL_STATES.has(detail.status) || now - lastDetailCheckAt < 15_000
+    || tasks.value.some(row => row.task_id === detail.task_id)) return
+  void store.refreshOutsideList()
+})
+
+// If the task does reappear, compare against its last detail immediately.
+watch(() => ({
+  summary: tasks.value.find((t) => t.task_id === selectedTaskId.value),
+  detail: selected.value,
+}), ({ summary: next }, prior) => {
+  const previous = prior.summary ?? prior.detail
+  if (!workspaceActive || !next || next === prior.summary || next.task_id !== previous?.task_id) return
   const changedRun = next.active_run_id !== previous.active_run_id || next.attempt !== previous.attempt
   // Progress alone must not hide the read error and its retry button.
-  if (changedRun || (next.updated_at !== previous.updated_at && selectedDetailRead.value.status !== 'failed')) {
+  const changedState = next.status !== previous.status || next.updated_at !== previous.updated_at
+  if (changedRun || (changedState && selectedDetailRead.value.status !== 'failed')) {
     void store.refreshDetail()
   }
 })
@@ -385,6 +458,7 @@ onMounted(async () => {
 })
 function leaveWorkspace() {
   workspaceActive = false
+  leaveApprovalView()
   dispatchController?.abort()
   if (historyRead) resetHistory()
   selectionVersion++
@@ -398,6 +472,7 @@ onDeactivated(leaveWorkspace)
 onActivated(() => {
   if (workspaceActive) return
   workspaceActive = true
+  restoreSubmission()
   if (typeof route.query.task === 'string' && route.query.task && route.query.task !== selectedTaskId.value) {
     void selectTask(route.query.task)
   }
@@ -498,13 +573,14 @@ onActivated(() => {
               >
             </div>
             <div v-if="!historical" class="workspace-controls">
+              <small v-if="pendingLabel" role="status">{{ pendingLabel }}请求已提交，等待执行</small>
               <template v-for="action in actions" :key="action.key"
                 ><el-button
                   v-if="selected.capabilities?.[action.key] && (!archiveOnly || action.key === 'cancel')"
                   :loading="actionPending === action.key"
-                  :disabled="!!actionPending || !!error || stale || selectedUncertain"
+                  :disabled="!!actionPending || pendingAction === action.key || !!error || stale || selectedUncertain"
                   size="small"
-                  @click="store.controlTask(selected.task_id, action.key)"
+                  @click="action.key === 'approve' ? approveSelected() : store.controlTask(selected.task_id, action.key)"
                   >{{ action.label }}</el-button
                 ></template
               >
@@ -544,7 +620,7 @@ onActivated(() => {
                   :control-state="{ needsVerification: Boolean(archiveOnly || error || actionPending || stale || selectedUncertain) }"
                   @open="openConversation"
                   @refresh="refresh"
-                  @approve="store.controlTask(selected.task_id, 'approve')"
+                  @approve="approveSelected"
                   @pause="store.controlTask(selected.task_id, 'pause')"
                   @resume="store.controlTask(selected.task_id, 'resume')"
                   @cancel="store.controlTask(selected.task_id, 'cancel')"
@@ -579,7 +655,10 @@ onActivated(() => {
       append-to-body
     >
       <form class="workspace-compose" @submit.prevent="submit">
-        <el-alert v-if="employeeError" :title="employeeError" type="error" :closable="false" />
+        <template v-if="employeeError">
+          <el-alert :title="employeeError" type="error" :closable="false" />
+          <el-button native-type="button" @click="loadEmployees">重试读取员工目录</el-button>
+        </template>
         <label
           >执行员工<el-select
             v-model="employeeId"

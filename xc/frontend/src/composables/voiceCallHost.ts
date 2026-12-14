@@ -11,6 +11,7 @@ export const voiceCallActive = ref(false)
  * 用单对象 shallowRef 承载注册项：悬浮窗可能先于对话页挂载，注册发生时必须能触发订阅方更新。
  */
 export interface VoiceChatBridge {
+  conversationKey?: Readonly<Ref<string>>
   messages: Ref<ChatMessage[]>
   sendMessage: ReturnType<typeof useChatView>['sendMessage']
   isLoading: Ref<boolean>

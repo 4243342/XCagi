@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory } from 'vue-router'
+import { ApiError } from '@/api/core'
 import { fetchEmployeeDirectory } from '@/api/employeeDirectory'
 import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import RuntimePanel from '@/components/chat/AgentTaskRuntimePanel.vue'
 import { ElDialog, ElInput, ElSelect } from 'element-plus'
 import Workspace from './EmployeeWorkspaceLoopConsole.vue'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
-const api = vi.hoisted(() => ({ listTasks: vi.fn(), getTaskRuntime: vi.fn(), getTask: vi.fn(), createTask: vi.fn() }))
+const api = vi.hoisted(() => ({ listTasks: vi.fn(), getTaskRuntime: vi.fn(), getTask: vi.fn(), createTask: vi.fn(), getRun: vi.fn(), continueRun: vi.fn() }))
 vi.mock('@/api/agentRuns', () => ({ default: api }))
 vi.mock('@/api/employeeDirectory', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/api/employeeDirectory')>(),
@@ -39,8 +40,7 @@ const task = {
   },
 }
 let wrapper: ReturnType<typeof mount>
-async function setup(query: Record<string, string> = {}) {
-  const pinia = createPinia()
+async function setup(query: Record<string, string> = {}, pinia = createPinia()) {
   setActivePinia(pinia)
   const store = useAgentTaskCenterStore()
   vi.spyOn(store, 'start').mockImplementation(() => {})
@@ -289,6 +289,69 @@ async function submitTask() {
   await flushPromises()
 }
 describe('employee dispatch confirmation', () => {
+  it.each(['lost', 'navigating'])('recovers the same dispatch on remount after %s without replay', async mode => {
+    const pinia = createPinia()
+    await setup({}, pinia)
+    await composeTask('只派一次')
+    if (mode === 'lost') api.createTask.mockRejectedValueOnce(new Error('offline'))
+    else api.createTask.mockReturnValueOnce(new Promise(() => {}))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    wrapper.unmount()
+    await setup({}, pinia)
+    await clickButton('新建任务')
+    expect(wrapper.text()).toContain(id)
+    const draft = wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!
+    expect(draft.props('modelValue')).toBe('只派一次')
+    expect(draft.props('disabled')).toBe(true)
+    api.getTask.mockResolvedValueOnce({ success: true, data: { ...task, task_id: id } })
+    await clickButton('核对原任务')
+    expect(wrapper.vm.$route.query.task).toBe(id)
+    expect(api.createTask).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    await setup({}, pinia)
+    await clickButton('新建任务')
+    expect(wrapper.text()).not.toContain(id)
+    expect(wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!.props('modelValue')).toBe('')
+  })
+
+  it('retries only the original employee and selected skill after returning to the workspace', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const pinia = createPinia()
+    await setup({}, pinia)
+    await composeTask('检查文档')
+    wrapper.findAllComponents(ElSelect).find(c => c.props('ariaLabel') === '执行技能')!.vm.$emit('update:modelValue', 'doc-check')
+    await flushPromises()
+    api.createTask.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    await submitTask()
+    const original = api.createTask.mock.calls[0][0]
+    wrapper.unmount()
+    await setup({ compose: '1', employee: 'planned' }, pinia)
+    expect(api.createTask).toHaveBeenCalledOnce()
+    expect(wrapper.findAllComponents(ElSelect).find(c => c.props('ariaLabel') === '执行技能')!.props('modelValue')).toBe('doc-check')
+    await submitTask()
+    expect(api.createTask).toHaveBeenCalledTimes(2)
+    expect(api.createTask.mock.calls[1][0]).toEqual(original)
+  })
+
+  it.each(['account', 'scope-reset', 'surface'])('does not restore another dispatch after %s', async change => {
+    const pinia = createPinia()
+    const store = await setup({}, pinia)
+    await composeTask('原账号派工')
+    api.createTask.mockRejectedValueOnce(new Error('offline'))
+    await submitTask()
+    const id = api.createTask.mock.calls[0][0].task_id
+    wrapper.unmount()
+    if (change === 'account') setRuntimeTenantStorageScopeInput({ localUserId: 'other' })
+    if (change === 'scope-reset') store.restartForScope()
+    if (change === 'surface') vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    await setup({}, pinia)
+    await clickButton('新建任务')
+    expect(wrapper.text()).not.toContain(id)
+    expect(wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!.props('modelValue')).toBe('')
+    expect(api.createTask).toHaveBeenCalledOnce()
+  })
+
   it.each(['', '1'])('releases a stalled dispatch and checks its original ID without resending (%s)', async admin => {
     vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', admin)
     await setup()
@@ -485,10 +548,16 @@ describe('workspace submission and navigation boundaries', () => {
   it('renders directory failures without allowing a new task', async () => {
     await setup()
     vi.mocked(fetchEmployeeDirectory).mockRejectedValueOnce(new Error('offline'))
-    await clickButton('新建任务')
+    await composeTask('保留这份核对要求')
     expect(wrapper.text()).toContain('员工目录读取失败')
     await submitTask()
     expect(api.createTask).not.toHaveBeenCalled()
+    await clickButton('重试读取员工目录')
+    expect(wrapper.text()).not.toContain('员工目录读取失败')
+    expect(api.createTask).not.toHaveBeenCalled()
+    await submitTask()
+    expect(api.createTask).toHaveBeenCalledOnce()
+    expect(api.createTask.mock.calls[0][0].params.task).toBe('保留这份核对要求')
   })
   it('filters actual task states and searches case-insensitively', async () => {
     api.listTasks.mockResolvedValue({ success: true, data: [
@@ -542,10 +611,10 @@ describe('workspace submission and navigation boundaries', () => {
     const control = vi.spyOn(store, 'controlTask').mockResolvedValue(undefined)
     for (const [label, action] of [['审批并执行', 'approve'], ['暂停', 'pause'], ['恢复', 'resume'], ['取消', 'cancel'], ['重试', 'retry']]) {
       await clickButton(label)
-      expect(control).toHaveBeenLastCalledWith('existing', action)
+      expect(control).toHaveBeenLastCalledWith('existing', action, ...(action === 'approve' ? [expect.any(AbortSignal)] : []))
       wrapper.findComponent(RuntimePanel).vm.$emit(action)
       await flushPromises()
-      expect(control).toHaveBeenLastCalledWith('existing', action)
+      expect(control).toHaveBeenLastCalledWith('existing', action, ...(action === 'approve' ? [expect.any(AbortSignal)] : []))
     }
     wrapper.findComponent(RuntimePanel).vm.$emit('refresh')
     await flushPromises()
@@ -718,3 +787,307 @@ it.each(['deadline', 'navigate'])('ends a stalled history read on %s and discard
     vi.useRealTimers()
   }
 })
+
+
+it.each(['unmount', 'history'])('abandons a pending approval read on %s without submitting it', async change => {
+  const active = { ...task.active_run, status: 'waiting_user', scheduled_for: '2027-01-03T00:00:00Z' }
+  const old = { ...active, run_id: 'old', scheduled_for: '2027-01-02T00:00:00Z' }
+  const detail = { ...task, task_id: 'employee_cron_pending', status: 'waiting_user',
+    active_run: active, runs: [active, old], history_next: '', capabilities: { approve: true } }
+  api.listTasks.mockResolvedValue({ success: true, data: [detail] })
+  api.getTask.mockResolvedValue({ success: true, data: detail })
+  let finish!: (result: unknown) => void
+  api.getRun.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const store = await setup({ task: detail.task_id })
+  await clickButton('审批并执行')
+  expect(api.getRun).toHaveBeenCalledOnce()
+  if (change === 'unmount') wrapper.unmount()
+  else await wrapper.get('select[aria-label="历次运行"]').setValue('old')
+  await flushPromises()
+  const pending = store.actionPending
+  finish({ success: true, data: active, approval: { grant: 'old' } })
+  await flushPromises()
+  expect(api.continueRun).not.toHaveBeenCalled()
+  expect(pending).toBe('')
+  expect(store.error).toBe('')
+})
+
+it.each(['ready', 'refreshing', 'missing-on-open'])(
+  'loads a new attempt when a selected task returns to the bounded list (%s)', async mode => {
+    if (mode === 'missing-on-open') api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    const store = await setup({ task: task.task_id })
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(api.getTask).toHaveBeenCalledOnce()
+    api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    await store.refresh()
+    await flushPromises()
+    expect(store.selectedTask?.active_run_id).toBe('run-1')
+    let finish!: (value: unknown) => void
+    if (mode === 'refreshing') api.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const previous = mode === 'refreshing' ? store.refreshDetail() : undefined
+    const next = { ...task, active_run_id: 'run-2', attempt: 2, run_count: 2, active_run: undefined }
+    const detail = { ...next, title: '第二轮巡检详情', active_run: { ...task.active_run, run_id: 'run-2' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [next] })
+    api.getTask.mockResolvedValue({ success: true, data: detail })
+    await store.refresh()
+    await flushPromises()
+    if (mode === 'refreshing') {
+      expect(api.getTask.mock.calls[1][2].aborted).toBe(true)
+      finish({ success: true, data: task })
+      await previous
+    }
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.active_run?.run_id).toBe('run-2')
+    expect(wrapper.text()).toContain('第二轮巡检详情')
+    await store.refresh()
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledTimes(mode === 'refreshing' ? 3 : 2)
+    expect(api.createTask).not.toHaveBeenCalled()
+    expect(api.continueRun).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['advance', 'unchanged', 'failed'])('tracks same-run progress across a gap in the list (%s)', async mode => {
+  const original = { ...task, updated_at: '2026-12-08T01:00:00Z' }
+  api.listTasks.mockResolvedValue({ success: true, data: [original] })
+  if (mode === 'failed') api.getTask.mockRejectedValueOnce(Object.assign(new Error('详情读取被拒绝'), { status: 403 }))
+  else api.getTask.mockResolvedValueOnce({ success: true, data: original })
+  const store = await setup({ task: task.task_id })
+  api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+  await store.refresh()
+  await flushPromises()
+  const next = { ...original, updated_at: mode === 'unchanged' ? original.updated_at : '2026-12-08T02:00:00Z' }
+  api.listTasks.mockResolvedValue({ success: true, data: [next] })
+  api.getTask.mockResolvedValue({ success: true, data: { ...next, workspace_path: '/server/new-progress' } })
+  await store.refresh()
+  await flushPromises()
+  expect(api.getTask).toHaveBeenCalledTimes(mode === 'advance' ? 2 : 1)
+  if (mode === 'advance') expect(wrapper.text()).toContain('/server/new-progress')
+  if (mode === 'failed') expect(wrapper.text()).toContain('详情读取被拒绝')
+  expect(api.createTask).not.toHaveBeenCalled()
+})
+
+it.each(['fresh', 'still-old', 'denied', 'new-selection', 'other-run', 'other-owner', 'other-tenant'])(
+  'rechecks an overtaken initial detail at most once when a new attempt first appears (%s)', async outcome => {
+    let finish!: (value: unknown) => void
+    api.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    api.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    const store = await setup({ task: task.task_id })
+    const latest = { ...task, attempt: 2, active_run_id: 'run-2', active_run: { ...task.active_run, run_id: 'run-2' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [latest] })
+    await store.refresh()
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledOnce()
+    if (outcome === 'new-selection') await wrapper.vm.$router.replace({ query: {} })
+    else if (outcome === 'denied') api.getTask.mockRejectedValueOnce(Object.assign(new Error('访问被拒绝'), { status: 403 }))
+    else if (outcome === 'other-run') api.getTask.mockResolvedValue({ success: true, data: { ...task, attempt: 2 } })
+    else if (outcome === 'other-owner') api.getTask.mockResolvedValue({ success: true, data: { ...latest, user_id: '2', active_run: undefined } })
+    else if (outcome === 'other-tenant') api.getTask.mockResolvedValue({ success: true, data: { ...latest, tenant_id: 'other' } })
+    else api.getTask.mockResolvedValue({ success: true, data: outcome === 'fresh' ? latest : task })
+    finish({ success: true, data: task })
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledTimes(outcome === 'new-selection' ? 1 : 2)
+    if (outcome === 'fresh') {
+      expect(store.selectedDetailRead.status).toBe('ready')
+      expect(store.selectedTask?.active_run_id).toBe('run-2')
+    } else if (outcome === 'new-selection') expect(store.selectedTaskId).toBe('')
+    else {
+      expect(store.selectedDetailRead.status).toBe('failed')
+      expect(wrapper.text()).toContain('重新读取详情')
+      expect(wrapper.text()).not.toContain('真实执行图')
+    }
+    expect(api.createTask).not.toHaveBeenCalled()
+    expect(api.continueRun).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['running', 'waiting_input', 'queued', 'paused', 'failed', 'completed', 'hidden', 'denied', 'detached', 'partial'])(
+  'checks an active task even when it stays outside the latest 200 entries (%s)', async mode => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const status = ['hidden', 'denied', 'detached', 'partial'].includes(mode) ? 'running' : mode
+      const original = { ...task, status, active_run: { ...task.active_run, status } }
+      const recent = Array.from({ length: 200 }, (_, i) => ({ ...task, task_id: 'newer-' + i }))
+      if (mode === 'partial') recent[0].task_id = ''
+      api.listTasks.mockResolvedValue({ success: true, data: recent })
+      api.getTask.mockReset().mockResolvedValue({ success: true, data: original })
+      const store = await setup({ task: task.task_id })
+      expect(store.selectedTask?.status).toBe(status)
+      expect(api.getTask).toHaveBeenCalledOnce()
+      if (mode === 'hidden') visibility.mockReturnValue('hidden')
+      if (mode === 'detached') await wrapper.vm.$router.replace({ query: {} })
+      if (mode === 'denied') api.getTask.mockRejectedValue(Object.assign(new Error('详情暂不可用'), { status: 403 }))
+      else api.getTask.mockResolvedValue({ success: true, data: {
+        ...task, status: 'completed', active_run: { ...task.active_run, status: 'completed' }, title: '原任务完成',
+      } })
+      for (const elapsed of [1000, 1000, 13_000, 15_000, 15_000]) {
+        await vi.advanceTimersByTimeAsync(elapsed)
+        await store.refresh()
+        await flushPromises()
+        if (elapsed === 1000) expect(api.getTask).toHaveBeenCalledOnce()
+      }
+      if (['hidden', 'failed', 'completed', 'detached'].includes(mode)) {
+        expect(api.getTask).toHaveBeenCalledOnce()
+      } else {
+        expect(api.getTask).toHaveBeenCalledTimes(2)
+        expect(api.getTask.mock.calls[1][0]).toBe(task.task_id)
+        if (mode === 'denied') expect(wrapper.text()).toContain('详情暂不可用')
+        else expect(wrapper.text()).toContain('原任务完成')
+      }
+      expect(api.createTask).not.toHaveBeenCalled()
+      expect(api.continueRun).not.toHaveBeenCalled()
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  },
+)
+
+it.each(['timeout', 'offline', 'restart', 'persistent', 'switched', 'missing', 'invalid'])(
+  'bounds recovery after a verified task outside the list loses its heartbeat (%s)', async mode => {
+    vi.useFakeTimers()
+    try {
+      const running = { ...task, status: 'running', active_run: { ...task.active_run, status: 'running' } }
+      api.listTasks.mockResolvedValue({ success: true, data: [] })
+      api.getTask.mockReset().mockResolvedValueOnce({ success: true, data: running })
+      const store = await setup({ task: task.task_id })
+      const unavailable = new ApiError('暂不可用', 503, null)
+      if (mode === 'timeout') api.getTask.mockReturnValueOnce(new Promise(() => {}))
+      else if (mode === 'invalid') api.getTask.mockResolvedValueOnce({ success: true, data: {} })
+      else if (mode === 'missing') api.getTask.mockRejectedValueOnce(Object.assign(new Error('已删除'), { status: 404 }))
+      else if (mode === 'offline') api.getTask.mockRejectedValueOnce(new ApiError('网络错误', 0, null))
+      else api.getTask.mockRejectedValueOnce(unavailable)
+      if (mode === 'persistent') api.getTask.mockRejectedValue(unavailable)
+      else api.getTask.mockResolvedValue({ success: true, data: { ...task, title: '已同步终态' } })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await store.refresh()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(store.selectedDetailRead.status).toBe('failed')
+      if (mode === 'switched') await wrapper.vm.$router.replace({ query: {} })
+      await store.refresh()
+      await flushPromises()
+      expect(api.getTask).toHaveBeenCalledTimes(2)
+      for (const elapsed of [3000, 15000, 15000, 15000, 15000]) {
+        await vi.advanceTimersByTimeAsync(elapsed)
+        await store.refresh()
+        await flushPromises()
+        if (elapsed === 3000 && mode === 'timeout') expect(api.getTask).toHaveBeenCalledTimes(2)
+      }
+      if (['missing', 'invalid', 'switched'].includes(mode)) expect(api.getTask).toHaveBeenCalledTimes(2)
+      else {
+        expect(api.getTask).toHaveBeenCalledTimes(3)
+        expect(api.getTask.mock.calls[2][0]).toBe(task.task_id)
+        if (mode === 'persistent') expect(wrapper.text()).toContain('重新读取详情')
+        else expect(wrapper.text()).toContain('已同步终态')
+      }
+      expect(api.createTask).not.toHaveBeenCalled()
+      expect(api.continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  },
+)
+
+it.each(['fresh', 'stale', 'denied', 'timeout', 'switched', 'same-time', 'same-time-stale'])(
+  'checks the original result when a same-run completion overtakes its detail (%s)', async outcome => {
+    vi.useFakeTimers()
+    try {
+      const running = { ...task, status: 'running', updated_at: '2026-12-08T01:00:00Z',
+        active_run: { ...task.active_run, status: 'running', message: '旧进度' } }
+      const done = { ...running, status: 'completed', updated_at: outcome.startsWith('same-time') ? running.updated_at : '2026-12-08T01:00:02Z',
+        active_run: { ...running.active_run, status: 'completed', message: '实际完成结果' } }
+      api.listTasks.mockResolvedValue({ success: true, data: [running] })
+      let finish!: () => void
+      api.getTask.mockReset().mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ success: true, data: running })
+      }))
+      const store = await setup({ task: task.task_id })
+      await vi.advanceTimersByTimeAsync(11_000)
+      api.listTasks.mockResolvedValue({ success: true, data: [{ ...done, active_run: undefined }] })
+      await store.refresh()
+      await flushPromises()
+      expect(api.getTask).toHaveBeenCalledOnce()
+      if (outcome === 'switched') await wrapper.vm.$router.replace({ query: {} })
+      else if (outcome === 'denied') api.getTask.mockRejectedValue(Object.assign(new Error('读取被拒绝'), { status: 403 }))
+      else if (outcome === 'timeout') api.getTask.mockReturnValue(new Promise(() => {}))
+      else api.getTask.mockResolvedValue({ success: true, data: ['fresh', 'same-time'].includes(outcome) ? done : running })
+      finish()
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(api.getTask).toHaveBeenCalledTimes(outcome === 'switched' ? 1 : 2)
+      if (['fresh', 'same-time'].includes(outcome)) {
+        expect(store.selectedDetailRead.status).toBe('ready')
+        expect(store.selectedTask?.active_run?.message).toBe('实际完成结果')
+      } else if (outcome === 'switched') expect(store.selectedTask).toBeNull()
+      else {
+        expect(store.selectedDetailRead.status).toBe('failed')
+        expect(wrapper.text()).toContain('重新读取详情')
+      }
+      expect(api.createTask).not.toHaveBeenCalled()
+      expect(api.continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  },
+)
+
+it.each(['paused', 'completed', 'waiting_user', 'running'])(
+  'reads the current run when the status reaches %s without a new timestamp', async status => {
+    const before = status === 'running' ? 'paused' : 'running'
+    const original = { ...task, status: before, updated_at: '2026-12-08T01:00:00Z',
+      active_run: { ...task.active_run, status: before } }
+    const latest = { ...original, status, active_run: { ...original.active_run, status, message: '已同步当前运行' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [original] })
+    api.getTask.mockResolvedValue({ success: true, data: original })
+    const store = await setup({ task: task.task_id })
+    api.listTasks.mockResolvedValue({ success: true, data: [{ ...latest, active_run: undefined }] })
+    api.getTask.mockResolvedValue({ success: true, data: latest })
+    for (let i = 0; i < 3; i++) {
+      await store.refresh()
+      await flushPromises()
+    }
+    expect(api.getTask).toHaveBeenCalledTimes(2)
+    expect(store.selectedTask?.active_run?.message).toBe('已同步当前运行')
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(api.continueRun).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['paused', 'waiting_user'])('keeps same-time %s list state when both detail reads are stale', async status => {
+  const original = { ...task, status: 'running', updated_at: '2026-12-08T01:00:00Z',
+    active_run: { ...task.active_run, status: 'running' } }
+  const latest = { ...original, status, active_run: undefined }
+  api.listTasks.mockResolvedValue({ success: true, data: [original] })
+  api.getTask.mockResolvedValue({ success: true, data: original })
+  const store = await setup({ task: task.task_id })
+  api.listTasks.mockResolvedValue({ success: true, data: [latest] })
+  await store.refresh()
+  await flushPromises()
+  expect(api.getTask).toHaveBeenCalledTimes(3)
+  expect(store.selectedTask?.status).toBe(status)
+  expect(store.selectedDetailRead.status).toBe('failed')
+  expect(wrapper.text()).toContain('重新读取详情')
+  expect(api.continueRun).not.toHaveBeenCalled()
+})
+
+it.each([['pause', '暂停'], ['resume', '恢复'], ['cancel', '取消']] as const)(
+  'disables only the matching %s in the workspace and runtime panel until settlement', async (action, label) => {
+    const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested', action }
+    const current = { ...task, status: action === 'resume' ? 'paused' : 'running',
+      capabilities: { pause: true, resume: true, cancel: true }, control_command: command }
+    api.getTask.mockResolvedValue({ success: true, data: current })
+    api.listTasks.mockResolvedValue({ success: true, data: [current] })
+    const store = await setup({ task: task.task_id })
+    const button = (name: string) => wrapper.findAll('.workspace-controls button').find(b => b.text() === name)!
+    expect(button(label).attributes('disabled')).toBeDefined()
+    expect(button(action === 'cancel' ? '暂停' : '取消').attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).toContain(label + '请求已提交')
+    expect(wrapper.findComponent(RuntimePanel).props('task').payload.capabilities[action]).toBe(false)
+    const settled = { ...current, control_command: { ...command, status: 'rejected' } }
+    api.getTask.mockResolvedValue({ success: true, data: settled })
+    api.listTasks.mockResolvedValue({ success: true, data: [settled] })
+    await store.refresh()
+    await flushPromises()
+    expect(button(label).attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain(label + '请求已提交')
+    expect(wrapper.findComponent(RuntimePanel).props('task').payload.capabilities[action]).toBe(true)
+  },
+)

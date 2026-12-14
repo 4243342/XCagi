@@ -1,4 +1,4 @@
-import { superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
+import { pendingSuperEmployeeDispatch, readSuperEmployeeJson, superEmployeeWriteHeaders } from '@/api/codexSuperEmployee'
 import { apiFetch } from '@/utils/apiBase'
 import type {
   CodexSuperEmployeeApiOptions as ClaudeApiOptions,
@@ -16,14 +16,6 @@ const jsonHeaders: HeadersInit = { 'Content-Type': 'application/json' }
 
 function claudeEndpoint(scope: ClaudeSuperEmployeeApiScope = 'admin'): string {
   return scope === 'mobile' ? '/api/mobile/v1/admin/claude-super-employee/messages' : '/api/admin/claude-super-employee/messages'
-}
-
-async function readJson<T = Record<string, unknown>>(res: Response): Promise<T> {
-  const ct = res.headers.get('content-type') || ''
-  if (!ct.toLowerCase().includes('application/json')) {
-    throw new Error(res.status === 401 ? '未登录' : `请求失败（HTTP ${res.status}）`)
-  }
-  return (await res.json()) as T
 }
 
 function errorMessage(value: unknown, fallback: string): string {
@@ -49,7 +41,7 @@ function unwrapPayload<T extends Record<string, unknown>>(
 
 export async function fetchClaudeSuperEmployeeMessages(options: ClaudeSuperEmployeeApiOptions = {}): Promise<ClaudeSuperEmployeeMessage[]> {
   const res = await apiFetch(claudeEndpoint(options.scope), { headers: jsonHeaders })
-  const data = await readJson<{
+  const data = await readSuperEmployeeJson<{
     success?: boolean
     message?: string
     messages?: ClaudeSuperEmployeeMessage[]
@@ -74,7 +66,7 @@ export async function sendClaudeSuperEmployeeMessage(
     headers: superEmployeeWriteHeaders(context),
     body: JSON.stringify({ message, context: context ?? {} }),
   })
-  const data = await readJson<{
+  const data = await readSuperEmployeeJson<{
     success?: boolean
     message?: ClaudeSuperEmployeeMessage | string
     assistant_message?: ClaudeSuperEmployeeMessage
@@ -87,6 +79,8 @@ export async function sendClaudeSuperEmployeeMessage(
       messages?: ClaudeSuperEmployeeMessage[]
     }
   }>(res)
+  const pending = res.status === 200 && pendingSuperEmployeeDispatch(data, context?.request_id)
+  if (pending) return { dispatch: pending, messages: [] }
   const payload = unwrapPayload(data, 'Claude 调用失败')
   return {
     dispatch: payload.dispatch,

@@ -1,5 +1,8 @@
 """Validate persisted child and activity references before observing lease time."""
 
+import math
+
+
 class InvalidQueueTimeRecord(ValueError):
     """Stored activity cannot safely be attributed to the expired claim."""
 
@@ -18,6 +21,15 @@ def queue_time_calls(run):
     ):
         raise InvalidQueueTimeRecord("invalid timing call reference")
     return calls.values()
+
+
+def _valid_observed_at(value):
+    if type(value) not in (int, float) or value < 0:
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def queue_activity(run):
@@ -40,7 +52,7 @@ def queue_activity(run):
             not isinstance(segment.get("lease_run_id"), str)
             or not isinstance(segment.get("lease_owner"), str)
             or type(segment.get("execution_count")) is not int
-            or type(segment.get("observed_at")) not in (int, float)
+            or not _valid_observed_at(segment.get("observed_at"))
         ):
             raise InvalidQueueTimeRecord("invalid active lease timing")
     return activity

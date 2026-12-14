@@ -1,11 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
+import { ALL_PLANNED_YUANGON_PKG_IDS } from '@/domain/yuangonDutyRoster'
+import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
+import { setRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import EmployeeAutonomyView from '../../../admin-console/src/views/EmployeeAutonomyView.vue'
 import { xcmaxEmployeeAutonomyApi } from '../../../admin-console/src/api/xcmaxEmployeeAutonomy'
 
 vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
 vi.mock('@/utils/appDialog', () => ({ appAlert: vi.fn(), appPrompt: vi.fn() }))
 vi.mock('../../../admin-console/src/api/xcmaxEmployeeAutonomy', () => ({ xcmaxEmployeeAutonomyApi: {
+  localExecutionCoverage: vi.fn(),
   runtime: async () => ({ ok: false, status: 'degraded', jobs: [], summary: {}, employee_duty_details: {
     never_run_employee_ids: ['test-qa-runner'], approval_required_employee_ids: [],
   } }),
@@ -445,4 +449,109 @@ it('clears only the answered question after an exact successful acknowledgement'
     expect(wrapper.findAll<HTMLInputElement>('.qa-item input').map(input => input.element.value)).toEqual(['', '保留', ''])
     expect(wrapper.find('[role=alert]').exists()).toBe(false)
   } finally { wrapper.unmount() }
+})
+
+const planned = [...ALL_PLANNED_YUANGON_PKG_IDS]
+const localReceipt = {
+  success: true, source: 'management_sql', window_hours: 24, partial: false,
+  planned_employee_ids: planned, verified_employee_ids: ['test-qa-runner'],
+  unverified_employee_ids: planned.filter(id => id !== 'test-qa-runner'),
+}
+
+it('reads local receipts on demand and keeps the market and production totals independent', async () => {
+  const local = vi.mocked(xcmaxEmployeeAutonomyApi.localExecutionCoverage)
+  local.mockReset().mockResolvedValueOnce(localReceipt)
+    .mockResolvedValueOnce({ ...localReceipt, partial: true })
+    .mockRejectedValueOnce(new Error('private ledger error'))
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(local).not.toHaveBeenCalled()
+    const panel = wrapper.get('.local-proof')
+    const metrics = wrapper.get('.summary-grid').text()
+    expect(panel.text()).toContain('当前管理会话 · 过去 24 小时')
+    expect(panel.text()).toContain('不计入市场能力证明、生产履职或 L4 认证')
+    expect(panel.get('button').text()).toBe('核验本机派工')
+    await panel.get('button').trigger('click')
+    await flushPromises()
+    expect(panel.get('strong').text()).toBe('已核验 1 / 12 岗')
+    expect(panel.get('.verified').text()).toContain('测试质量运行员')
+    expect(panel.findAll('.policy span')).toHaveLength(11)
+    expect(wrapper.get('.summary-grid').text()).toBe(metrics)
+    await panel.get('button').trigger('click')
+    await flushPromises()
+    expect(panel.get('strong').text()).toContain('部分派工记录待核实')
+    expect(panel.text()).not.toContain('1 / 12')
+    await panel.get('button').trigger('click')
+    await flushPromises()
+    expect(panel.text()).toContain('岗位状态待核实')
+    expect(panel.text()).not.toContain('private ledger error')
+    expect(panel.find('.employee-tags').exists()).toBe(false)
+    expect(wrapper.get('.summary-grid').text()).toBe(metrics)
+  } finally { wrapper.unmount() }
+})
+
+it.each([
+  { success: false }, { source: 'market' }, { window_hours: '24' }, { partial: undefined },
+  { planned_employee_ids: [...planned.slice(1), planned[1]] },
+  { planned_employee_ids: ['test-qa-runner'], unverified_employee_ids: [] },
+  { verified_employee_ids: ['test-qa-runner', 'test-qa-runner'] },
+  { verified_employee_ids: ['site-content-editor'] },
+  { verified_employee_ids: ['unknown'] }, { verified_employee_ids: [1] },
+  { unverified_employee_ids: undefined }, { unverified_employee_ids: [] },
+])('leaves an invalid local receipt unverified %j', async invalid => {
+  vi.mocked(xcmaxEmployeeAutonomyApi.localExecutionCoverage).mockReset()
+    .mockResolvedValueOnce({ ...localReceipt, ...invalid })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await wrapper.get('.local-proof button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.local-proof').text()).toContain('岗位状态待核实')
+    expect(wrapper.find('.local-proof strong').exists()).toBe(false)
+    expect(wrapper.find('.local-proof .employee-tags').exists()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+it.each(['timeout', 'account', 'session', 'refresh', 'tab', 'unmount'])('retires a pending local read after %s', async cause => {
+  vi.useFakeTimers()
+  let finish!: (value: Record<string, unknown>) => void
+  const local = vi.mocked(xcmaxEmployeeAutonomyApi.localExecutionCoverage)
+  local.mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ ...localReceipt, verified_employee_ids: [], unverified_employee_ids: planned })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const button = wrapper.get('.local-proof button')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(local).toHaveBeenCalledTimes(1)
+    const [signal] = local.mock.calls[0]
+    if (cause === 'timeout') {
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(wrapper.get('.local-proof').text()).toContain('岗位状态待核实')
+    } else if (cause === 'account') {
+      setRuntimeTenantStorageScopeInput({ localUserId: 2 })
+      setRuntimeTenantStorageScopeInput(null)
+    } else if (cause === 'session') invalidateEnterpriseSessionCache()
+    else if (cause === 'refresh') await wrapper.get('.page-header button').trigger('click')
+    else if (cause === 'tab') {
+      await wrapper.findAll('.tabs button')[1].trigger('click')
+      await wrapper.findAll('.tabs button')[0].trigger('click')
+    } else wrapper.unmount()
+    expect(signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    if (cause !== 'unmount') await button.trigger('click')
+    finish(localReceipt)
+    await vi.advanceTimersByTimeAsync(0)
+    if (cause !== 'unmount') {
+      expect(wrapper.get('.local-proof strong').text()).toBe('已核验 0 / 12 岗')
+      invalidateEnterpriseSessionCache()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.find('.local-proof strong').exists()).toBe(false)
+    }
+  } finally {
+    if (cause !== 'unmount') wrapper.unmount()
+    setRuntimeTenantStorageScopeInput(null)
+    vi.useRealTimers()
+  }
 })

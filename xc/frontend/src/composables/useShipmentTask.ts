@@ -81,12 +81,17 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
       return false
     }
 
+    if (task.agentReceiptPending) {
+      await messages.addAndSaveMessage('请先核对原任务。此次修改未提交，发货单预览保持不变。', 'ai')
+      return true
+    }
+
     const originalProducts = task.payload?.params?.products
     const products = [...(originalProducts || [])]
 
     switch (command.action) {
       case 'add':
-        return await handleAddProduct(products, command, task, () => isCurrent() && currentTask.value === task && !task.completed && task.payload?.params?.products === originalProducts)
+        return await handleAddProduct(products, command, task, () => isCurrent() && currentTask.value === task && !task.completed && !task.agentReceiptPending && task.payload?.params?.products === originalProducts)
       case 'remove':
         return handleRemoveProduct(products, command, task)
       case 'edit':
@@ -319,7 +324,7 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
 
   async function enrichShipmentPreviewProducts(task: ShipmentTask, isCurrent = captureCurrent()): Promise<void> {
     const originalProducts = task?.payload?.params?.products
-    const canApply = () => isCurrent() && currentTask.value === task && !task.completed && task.payload?.params?.products === originalProducts
+    const canApply = () => isCurrent() && currentTask.value === task && !task.completed && !task.agentReceiptPending && task.payload?.params?.products === originalProducts
     if (!canApply()) return
     const currentProducts = Array.isArray(task?.payload?.params?.products) ? [...task.payload.params.products] : []
     if (!currentProducts.length) return

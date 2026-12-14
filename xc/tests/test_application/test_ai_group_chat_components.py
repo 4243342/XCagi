@@ -329,6 +329,7 @@ async def test_dispatch_component_persists_order_before_executing() -> None:
 def test_progress_component_caches_sources_and_limits_tenant_scope() -> None:
     rows = [
         {
+            "tenant_id": 1,
             "user_id": 7,
             "group_id": "g1",
             "kind": "work_report",
@@ -342,6 +343,8 @@ def test_progress_component_caches_sources_and_limits_tenant_scope() -> None:
         ]
     ]
     rows.append({**rows[0], "user_id": 9, "sender_id": "claude-super-employee"})
+    for tenant in (None, 2, True, 1.5):
+        rows.append({**rows[0], "tenant_id": tenant, "sender_id": "claude-super-employee"})
     queried: list[tuple[str, int]] = []
     reports: Rows = []
 

@@ -36,6 +36,7 @@ from app.application.agent_orchestrator.stale_handoff_authority import (
     _startup_handoff_witness,
 )
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+from app.application.agent_runtime.verification_schedule import invalid_startup_checkpoint
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
@@ -506,9 +507,9 @@ def collect_startup_handoff_witnesses(
         records = db.query(AgentRunRecord).filter(
             AgentRunRecord.status.in_(IN_FLIGHT_RUN_STATUSES),
             eligible_age,
-            ~db.query(AgentTaskExecutionRecord).filter(
-                AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
-            ).exists(),
+            ~db.query(AgentTaskExecutionRecord)
+            .filter(AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id)
+            .exists(),
         )
         for record in records.yield_per(128):
             if stopped():
@@ -545,18 +546,6 @@ def _handoff_probe_candidate(
     return child if proof is not None else None
 
 
-def _malformed_goal_checkpoint(metadata: Any, *keys: str) -> bool:
-    if not isinstance(metadata, dict):
-        return True
-    for key in keys:
-        value = metadata.get(key)
-        if value is not None and (
-            not isinstance(value, dict) or (value and not isinstance(value.get("state"), str))
-        ):
-            return True
-    return False
-
-
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
@@ -567,7 +556,10 @@ def reconcile_stale_running_runs(
     stopped: Callable[[], bool] | None = None,
 ) -> int:
     """恢复可证明安全的原计划余步，其余中断任务保护停机；返回收敛条数。"""
-    from app.application.agent_orchestrator.resume_transaction import unresolved_effects
+    from app.application.agent_orchestrator.resume_transaction import (
+        startup_effects,
+        unresolved_effects,
+    )
     from app.application.agent_orchestrator.run_lifecycle import prepare_safe_continuation
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import (
@@ -623,7 +615,7 @@ def reconcile_stale_running_runs(
             metadata = _load_payload(record.payload_json).get("metadata")
             if metadata is None:
                 metadata = {}
-            if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+            if invalid_startup_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
                 continue
             if active_checkpoint(metadata) is not None:
                 direct_ids.append(record.run_id)
@@ -664,8 +656,10 @@ def reconcile_stale_running_runs(
             metadata = payload.get("metadata")
             if metadata is None:
                 metadata = {}
-            if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
-                logger.warning("startup skipped malformed goal checkpoint (run_id=%s)", record.run_id)
+            if invalid_startup_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+                logger.warning(
+                    "startup skipped malformed goal checkpoint (run_id=%s)", record.run_id
+                )
                 continue
             if (
                 retry_handoff is not None
@@ -742,15 +736,16 @@ def reconcile_stale_running_runs(
                 != 1
             ):
                 continue
-            # First enqueue locks this parent on PostgreSQL. SQLite's update
-            # above holds the writer lock. Recheck absence under that lock so
-            # a queue inserted after the initial read keeps its own recovery.
+            # Under the parent or SQLite writer lock, leave any concurrently
+            # inserted queue to its own recovery.
             if execution is None and db.get(AgentTaskExecutionRecord, record.run_id) is not None:
                 continue
             payload = _load_payload(record.payload_json)
             interrupted = agent_run_from_dict(payload)
+            unknown_effects = startup_effects(db, interrupted)
+            if unknown_effects is None:
+                continue
             owns_current_task = _owns_current_task(db, repository, interrupted)
-            unknown_effects = unresolved_effects(db, interrupted)
             if (
                 execution is None
                 and owns_current_task

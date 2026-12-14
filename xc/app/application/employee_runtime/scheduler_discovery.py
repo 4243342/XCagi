@@ -335,7 +335,7 @@ def _candidate_job_keys(db, records, source):
             metadata = data.get("metadata") if isinstance(data, dict) else None
             occurrence = metadata.get("cron_occurrence") if isinstance(metadata, dict) else None
             value = occurrence.get("job_id") if isinstance(occurrence, dict) else None
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError, RecursionError):
             value = None
         yield task_pk, value
 

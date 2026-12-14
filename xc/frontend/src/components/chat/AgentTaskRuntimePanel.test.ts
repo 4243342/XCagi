@@ -567,13 +567,51 @@ describe('AgentTaskRuntimePanel', () => {
     }, acceptance: null,
   })
 
+  it.each(['签收此版本', '拒收并反馈问题'])('keeps %s blocked while task state is uncertain', async label => {
+    vi.spyOn(agentRunsApi, 'getTaskDelivery').mockResolvedValue({ success: true, data: deliveryReview() })
+    const decide = vi.spyOn(agentRunsApi, 'decideTaskDelivery')
+    const wrapper = mountTask(deliveryTask())
+    await wrapper.setProps({ controlState: { needsVerification: true } })
+    await wrapper.get('.agent-delivery-review button').trigger('click')
+    await flushPromises()
+    await wrapper.get('.agent-delivery-review textarea').setValue('需要更正')
+    const button = wrapper.findAll('.agent-delivery-review button').find(item => item.text() === label)!
+    expect(button.attributes('disabled')).toBeDefined()
+    button.element.dispatchEvent(new MouseEvent('click'))
+    expect(decide).not.toHaveBeenCalled()
+    await wrapper.findAll('button').find(item => item.text() === 'chat.openTask')!.trigger('click')
+    expect(wrapper.emitted('open')).toHaveLength(1)
+    await wrapper.setProps({ controlState: {} })
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(decide).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['read', 'verify'])('blocks %s during an incomplete snapshot without replay on recovery', async mode => {
+    setActivePinia(createPinia())
+    const read = vi.spyOn(agentRunsApi, 'markTaskRead')
+    const verify = vi.spyOn(agentRunsApi, 'verifyRun')
+    const source = deliveryTask()
+    const wrapper = mountTask(mode === 'read' ? { ...source, payload: { ...source.payload,
+      attentionState: 'result_unread', resultReadVersion: 'seen-a', finalOutput: { message: '核对完毕' } } } : verificationTask())
+    await wrapper.setProps({ controlState: { needsVerification: true } })
+    const button = wrapper.get(mode === 'read' ? '[data-read-version]' : '.agent-verification-action')
+    expect(button.attributes('disabled')).toBeDefined()
+    button.element.dispatchEvent(new MouseEvent('click'))
+    await wrapper.setProps({ controlState: {} })
+    expect(button.attributes('disabled')).toBeUndefined()
+    expect(read).not.toHaveBeenCalled()
+    expect(verify).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each([true, false])('confirms only the displayed result with its authoritative receipt (matching %s)', async (matches) => {
     setActivePinia(createPinia())
     const source = deliveryTask()
     const wrapper = mountTask({ ...source, payload: { ...source.payload,
       attentionState: 'result_unread', resultReadVersion: 'seen-a', finalOutput: { message: '核对完毕' } } })
     const markRead = vi.spyOn(agentRunsApi, 'markTaskRead').mockResolvedValue({
-      success: true, data: { task_id: 'task-1', active_run_id: 'run-1', result_read_version: matches ? 'seen-a' : 'new-b',
+      success: true, data: { task_id: 'task-1', active_run_id: 'run-1', status: 'completed', result_read_version: matches ? 'seen-a' : 'new-b',
         attention_state: '' } as AgentTaskSummary,
     })
     const button = wrapper.get('[data-read-version]')

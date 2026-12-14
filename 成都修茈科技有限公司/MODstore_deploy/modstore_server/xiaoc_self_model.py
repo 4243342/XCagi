@@ -16,7 +16,7 @@ import re
 import sys
 import uuid
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -226,6 +226,7 @@ def project(state: dict[str, Any]) -> dict[str, Any]:
         "resources": {
             "daily_token_limit": policy.get("daily_token_limit"),
             "daily_token_unlimited": policy.get("daily_token_unlimited", False),
+            "management_planning_unlimited": policy.get("management_planning_unlimited", False),
             "authorization_indefinite": policy.get("authorization_indefinite", False),
             "used_tokens": budget.get("used_tokens"),
             "reserved_tokens": budget.get("reserved_tokens"),

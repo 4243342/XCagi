@@ -26,23 +26,68 @@ def normalize_call_status(value: Any, *, default: str = "unknown") -> CallStatus
     return cast("CallStatus", status if status in CALL_STATUSES else "unknown")
 
 
-def read_result_history(run: AgentRun) -> tuple[set[str], dict[str, Any]] | None:
-    """A missing legacy revision excludes nothing. Damaged evidence is inconclusive."""
+def _readable_plan(plan: Any, *, required: bool) -> bool:
+    """Check persisted node identities before indexing the graph or reading its dependencies."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("metadata", {}), dict):
+        return False
+    nodes = plan.get("nodes", [])
+    if not isinstance(nodes, list) or (required and not nodes):
+        return False
+    seen: set[str] = set()
+    for node in nodes:
+        if not isinstance(node, dict):
+            return False
+        key = node.get("node_id")
+        dependencies = node.get("depends_on", [])
+        if (
+            not isinstance(key, str)
+            or not key.strip()
+            or key in seen
+            or not isinstance(node.get("params", {}), dict)
+            or not isinstance(dependencies, list)
+            or not all(isinstance(dep, str) and dep.strip() for dep in dependencies)
+        ):
+            return False
+        seen.add(key)
+    return True
+
+
+def readable_plan_history(run: AgentRun, *, require_plan: bool = False) -> bool:
+    """Legacy runs may lack a plan. Never coerce an unreadable graph into an empty plan."""
     revision = run.metadata.get("plan_revision", {})
-    if not isinstance(revision, dict):
-        return None
+    if not isinstance(revision, dict) or not _readable_plan(
+        run.metadata.get("plan", {}), required=require_plan
+    ):
+        return False
     history = revision.get("history", [])
-    if not isinstance(history, list):
-        return None
-    for entry in history:
-        if not isinstance(entry, dict):
-            return None
-        plan = entry.get("plan", {})
-        if not isinstance(plan, dict) or not isinstance(plan.get("metadata", {}), dict):
-            return None
+    version = revision.get("version", 0)
+    if not isinstance(history, list) or type(version) is not int or version < 0:
+        return False
+    if require_plan and version != len(history):
+        return False
+    for index, entry in enumerate(history):
+        if not isinstance(entry, dict) or not _readable_plan(
+            entry.get("plan", {}), required=require_plan
+        ):
+            return False
+        if require_plan and (
+            type(entry.get("base_version")) is not int
+            or entry["base_version"] != index
+            or type(entry.get("version")) is not int
+            or entry["version"] != index + 1
+        ):
+            return False
     ids = revision.get("superseded_step_ids", [])
-    if not isinstance(ids, list) or not all(isinstance(key, str) and key.strip() for key in ids):
+    return isinstance(ids, list) and all(isinstance(key, str) and key.strip() for key in ids)
+
+
+def read_result_history(
+    run: AgentRun, *, require_plan: bool = False
+) -> tuple[set[str], dict[str, Any]] | None:
+    """A missing legacy revision excludes nothing. Damaged evidence is inconclusive."""
+    if not readable_plan_history(run, require_plan=require_plan):
         return None
+    ids = run.metadata.get("plan_revision", {}).get("superseded_step_ids", [])
 
     runtime = run.metadata.get("xiaox_runtime", {})
     if not isinstance(runtime, dict):

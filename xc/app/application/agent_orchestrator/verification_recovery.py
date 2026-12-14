@@ -26,18 +26,20 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 from app.application.agent_orchestrator.runtime_context import (
     RuntimeContextOwnershipError,
 )
-from app.application.agent_orchestrator.verification_recovery_candidates import (
-    VERIFICATION_RECOVERY_KEY as VERIFICATION_RECOVERY_KEY,
-    _KEY,
-    _OBSERVABLE_RUN_STATES,
-    _candidates,
-    _eligible,
-)
 from app.application.agent_orchestrator.task_background import task_execution_context
 from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.application.agent_orchestrator.verification_integrity import verified_execution_frontier
+from app.application.agent_orchestrator.verification_recovery_candidates import (
+    _KEY,
+    _OBSERVABLE_RUN_STATES,
+    _candidates,
+    _eligible,
+)
+from app.application.agent_orchestrator.verification_recovery_candidates import (
+    VERIFICATION_RECOVERY_KEY as VERIFICATION_RECOVERY_KEY,
+)
 from app.application.super_employee import para_recovery
 from app.domain.task_lifecycle.agent_runtime_results import model_unsettled
 from app.domain.task_lifecycle.results import (
@@ -254,7 +256,7 @@ def _save_observation(
     queue, execution = proof
     if isinstance(repository, SQLAlchemyAgentRunRepository):
         from app.db.models.agent import AgentTaskExecutionRecord as Record
-        from app.domain.task_lifecycle.control import SessionBook
+        from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError
 
         with repository.transaction() as db:
             # Fencing uses the original queue identity and generation in the same
@@ -266,7 +268,10 @@ def _save_observation(
             ):
                 return False
             book = SessionBook(db)
-            body = book.get("agent", execution.tenant_id, execution.run_id)
+            try:
+                body = book.get("agent", execution.tenant_id, execution.run_id, strict=True)
+            except TaskLifecycleError:
+                return False
             settle = _can_settle_queue(run, previous, body, execution.state)
             if para_recovery.can_settle(run, previous) and not settle:
                 raise VerificationRecoveryError("原执行队列仍有未核对的作用，不能结算")
@@ -528,7 +533,6 @@ def verification_can_finalize(run: AgentRun) -> bool:
 
 def checkpoint_readback_source(run: AgentRun) -> str:
     """Identify an original read checkpoint, never permission to retry an action."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.result_verification import _binding_valid
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
     from app.application.workflow.workflow_types import (
@@ -536,6 +540,7 @@ def checkpoint_readback_source(run: AgentRun) -> str:
         run_checkpoint_thread,
         validate_plan_graph,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.budget import AI_COST_BUDGET_KEYS, budget_exceeded_payload
 
     plan = plan_from_dict(run.metadata.get("plan"))

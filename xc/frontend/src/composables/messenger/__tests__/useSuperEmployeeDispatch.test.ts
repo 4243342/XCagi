@@ -50,7 +50,7 @@ describe('super employee dispatch and conversation transitions', () => {
     expect(p.hasMoreHistory.value).toBe(false)
     expect(s.codexMessageRoleLabel({ role: 'assistant' } as never)).toBe(label)
     expect(s.codexMessageRoleLabel({ role: 'user' } as never)).toBe('管理端')
-    send.mockResolvedValue({ messages: [], dispatch: { status: 'accepted' }, message: { dispatch_request_id: 'r1' } })
+    send.mockImplementation(async (_text, { request_id }) => ({ messages: [], dispatch: { request_id, status: 'accepted' }, message: { dispatch_request_id: request_id } }))
     s.codexDraft.value = '  hello  '
     await s.onCodexSend()
     expect(send).toHaveBeenCalledWith('hello', { source: 'admin_im', client_surface: 'admin_console', request_id: expect.stringMatching(/^[A-Za-z0-9_.-]{1,128}$/), target_devices: ['all'] }, { scope: 'admin' })
@@ -167,11 +167,12 @@ describe('super employee dispatch and conversation transitions', () => {
     p.activeSystemEntry.value = duty; s.dutyEmployeeBusy.value = true
     expect(s.systemEntryRuntimeStatus(duty)).toBe('执行中')
     expect(s.systemEntryRuntimeStatus({ ...duty, id: 'other' })).toBe('可对话')
+    p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
     s.codexBusy.value = true; expect(s.systemEntryRuntimeStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe('提交中')
     s.codexBusy.value = false; s.codexStreamActive.value = true
     expect(s.systemEntryRuntimeStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe('回复中')
     s.codexStreamActive.value = false; expect(s.systemEntryRuntimeStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe('可派工')
-    for (const [status, label] of [['', '等待派工'], ['queued', '已入队'], ['dispatch_failed', '待重试'], ['dispatch_error', '待重试'], ['completed', 'completed']]) {
+    for (const [status, label] of [['', '等待派工'], ['queued', '已入队'], ['dispatch_failed', '未成功'], ['dispatch_error', '未成功'], ['completed', '已完成']]) {
       s.codexDispatch.value = { status } as never; expect(s.systemEntryLastStatus(entries.CODEX_SUPER_EMPLOYEE_ENTRY)).toBe(label)
     }
     s.appendDutyEmployeeMessage(duty.id, { id: '1', role: 'user', body: 'question', created_at: '' })
@@ -179,6 +180,54 @@ describe('super employee dispatch and conversation transitions', () => {
     s.appendDutyEmployeeMessage(duty.id, { id: '2', role: 'assistant', body: 'answer', created_at: '' })
     expect(s.systemEntryLastStatus(duty)).toBe('已回复')
     p.activeSystemEntry.value = null; expect(s.activeDutyEmployeeMessages.value).toEqual([])
+  })
+  it('clears the previous roster immediately and reloads for the new account', async () => {
+    const { p, s } = setup()
+    m.get.mockResolvedValueOnce({ data: { items: [{ id: 'old', name: 'Old' }] } })
+      .mockResolvedValueOnce({ data: { items: [{ id: 'new', name: 'New' }] } })
+    await s.loadDutyEmployees()
+    expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['old'])
+    p.activeSystemEntry.value = p.dutyEmployees.value[0]
+    p.localUserId.value = 8
+    expect(p.activeSystemEntry.value).toBeNull()
+    expect(p.dutyEmployees.value).toEqual([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['new'])
+  })
+  it('keeps chat-only staff in the directory without promising execution', async () => {
+    const { p, s } = setup(false)
+    m.directory.mockResolvedValue([
+      { pack_id: 'helper', label: '顾问', prompt_only: true, runtime_ok: false },
+      { pack_id: 'worker', label: '审核员', runtime_ok: true },
+    ])
+    await s.loadDutyEmployees()
+    expect(p.dutyEmployees.value.map(row => row.subtitle)).toEqual(['AI 员工 · 仅对话', 'AI 员工 · 可执行'])
+  })
+  it('ignores a late enterprise directory after a newer refresh', async () => {
+    const { p, s } = setup(false)
+    let finish!: (rows: unknown[]) => void
+    m.directory.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const old = s.loadDutyEmployees()
+    await s.loadDutyEmployees()
+    finish([{ pack_id: 'old', label: 'Old' }])
+    await old
+    expect(p.dutyEmployees.value).toEqual([])
+    expect(m.ssot).not.toHaveBeenCalled()
+  })
+  it('bounds both stalled roster reads and permits another refresh', async () => {
+    const { p, s } = setup()
+    m.ssot.mockReturnValueOnce(new Promise(() => {}))
+    m.get.mockReturnValueOnce(new Promise(() => {}))
+    const done = vi.fn()
+    void s.loadDutyEmployees().then(done)
+    await vi.advanceTimersByTimeAsync(20_001)
+    expect(done).toHaveBeenCalledOnce()
+    expect(m.get.mock.calls[0][2].signal.aborted).toBe(true)
+    expect(m.toast).toHaveBeenCalledOnce()
+    expect(p.imApiReachable.value).toBe(false)
+    m.get.mockResolvedValue({ data: { items: [{ id: 'new', name: 'New' }] } })
+    await s.loadDutyEmployees()
+    expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['new'])
   })
   it.each(['items', 'employees', 'missing', 'error', 'ssot', 'enterprise'] as const)('loads employee roster from %s', async (mode) => {
     const { p, s } = setup(mode !== 'enterprise')
@@ -350,5 +399,353 @@ it('recovers a missing dispatch acknowledgement by reading only the original req
   finish({ messages: [] })
   await nextTick()
   expect(s.codexMessages.value).toEqual([result])
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
+
+describe('duty employee dispatch ownership', () => {
+  const other = entries.normalizeDutyEmployee({ id: 'second', name: 'Second' })!
+  function holdSubmission() {
+    let release!: () => void
+    m.post.mockImplementationOnce((_url, body) => new Promise(resolve => {
+      release = () => resolve({ success: true, execution_state: 'completed',
+        idempotency_key: body.idempotency_key, run_id: body.task, data: { message: body.task + ' result' } })
+    }))
+    return () => release()
+  }
+
+  it('keeps the pending send and draft on the original employee across navigation', async () => {
+    const { p, s } = setup()
+    p.activeSystemEntry.value = duty
+    s.dutyEmployeeDraft.value = 'first'
+    const releaseFirst = holdSubmission()
+    const first = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(1))
+    p.activeSystemEntry.value = other
+    expect(s.dutyEmployeeBusy.value).toBe(false)
+    expect(s.systemEntryRuntimeStatus(duty)).toBe('执行中')
+    s.dutyEmployeeDraft.value = 'second'
+    p.activeSystemEntry.value = duty
+    expect(s.dutyEmployeeDraft.value).toBe('')
+    expect(s.dutyEmployeeBusy.value).toBe(true)
+    p.activeSystemEntry.value = other
+    expect(s.dutyEmployeeDraft.value).toBe('second')
+    const releaseSecond = holdSubmission()
+    const second = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(2))
+    releaseFirst()
+    await first
+    expect(s.dutyEmployeeBusy.value).toBe(true)
+    expect(s.activeDutyEmployeeMessages.value.map(x => x.body)).toEqual(['second'])
+    releaseSecond()
+    await second
+    expect(s.activeDutyEmployeeMessages.value.at(-1)?.body).toBe('second result')
+    p.activeSystemEntry.value = duty
+    expect(s.activeDutyEmployeeMessages.value.at(-1)?.body).toBe('first result')
+    expect(s.dutyEmployeeBusy.value).toBe(false)
+  })
+
+  it('retires the old account messages and ignores late replies without unlocking the new owner', async () => {
+    const { p, s } = setup()
+    p.activeSystemEntry.value = duty
+    s.dutyEmployeeDraft.value = 'old'
+    const releaseOld = holdSubmission()
+    const old = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(1))
+    p.localUserId.value = 23
+    expect(s.activeDutyEmployeeMessages.value).toEqual([])
+    expect(s.dutyEmployeeBusy.value).toBe(false)
+    s.dutyEmployeeDraft.value = 'new'
+    const releaseNew = holdSubmission()
+    const fresh = s.onDutyEmployeeSend()
+    await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(2))
+    releaseOld()
+    await old
+    expect(s.dutyEmployeeBusy.value).toBe(true)
+    releaseNew()
+    await fresh
+    expect(s.activeDutyEmployeeMessages.value.map(x => x.body)).toEqual(['new', 'new result'])
+  })
+
+  it('does not dispatch after leaving the employee during request preparation', async () => {
+    const { p, s } = setup()
+    p.activeSystemEntry.value = duty
+    s.dutyEmployeeDraft.value = 'not sent'
+    const pending = s.onDutyEmployeeSend()
+    p.activeSystemEntry.value = other
+    await pending
+    expect(m.post).not.toHaveBeenCalled()
+    expect(localStorage.length).toBe(0)
+    p.activeSystemEntry.value = duty
+    expect(s.activeDutyEmployeeMessages.value.at(-1)).toMatchObject({ status: '失败', body: expect.stringContaining('未提交') })
+  })
+})
+
+it('shows ready duty receipts during a slow read and leaves pending keys recoverable on navigation', async () => {
+  const { p, s } = setup()
+  p.activeSystemEntry.value = duty
+  m.post.mockImplementation(async (_path, body) => ({
+    success: false, execution_state: 'queued', idempotency_key: body.idempotency_key, run_id: body.task,
+  }))
+  for (const text of ['slow', 'ready']) {
+    s.dutyEmployeeDraft.value = text
+    await s.onDutyEmployeeSend()
+  }
+  const rows = s.activeDutyEmployeeMessages.value
+  const slow = rows.find(x => x.run_id === 'slow')!
+  const ready = rows.find(x => x.run_id === 'ready')!
+  const done = (row: typeof slow) => ({ success: true, execution_state: 'completed',
+    idempotency_key: row.request_key, run_id: row.run_id, data: { message: row.run_id + ' result' } })
+  let finish!: () => void
+  m.get.mockImplementation(async (path: string) => path.endsWith(slow.request_key!)
+    ? new Promise(resolve => { finish = () => resolve(done(slow)) }) : done(ready))
+  const pending = s.refreshDutyEmployeeReceipts()
+  await vi.waitFor(() => expect(s.activeDutyEmployeeMessages.value.find(x => x.request_key === ready.request_key)?.status).toBe('已回复'))
+  expect(localStorage.length).toBe(1)
+  p.activeSystemEntry.value = null
+  expect(m.get.mock.calls.find(([path]) => path.endsWith(slow.request_key!))![2].signal.aborted).toBe(true)
+  finish()
+  expect(await pending).toBe(false)
+  expect(localStorage.length).toBe(1)
+  m.get.mockResolvedValue(done(slow))
+  await s.activatePinnedEntry(duty)
+  expect(s.activeDutyEmployeeMessages.value.filter(x => x.status === '已回复')).toHaveLength(2)
+  expect(localStorage.length).toBe(0)
+  expect(m.post).toHaveBeenCalledTimes(2)
+})
+
+describe('original super employee receipt', () => {
+  it('keeps another tool idle and follows the parent status despite a device reply', async () => {
+    const { s } = setup()
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+    m.codexSend.mockImplementationOnce(async (_text, { request_id }) => ({
+      dispatch: { request_id, status: 'queued' }, messages: [],
+    }))
+    s.codexDraft.value = 'work'
+    await s.onCodexSend()
+    expect(s.systemEntryRuntimeStatus(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)).toBe('可派工')
+    expect(s.systemEntryLastStatus(entries.CURSOR_SUPER_EMPLOYEE_ENTRY)).toBe('等待派工')
+    const dispatch_request_id = m.codexSend.mock.calls[0][1].request_id
+    const parent = { dispatch_request_id, id: 'p', role: 'system', kind: 'dispatcher', body: '', status: 'accepted' }
+    const device = { dispatch_request_id, id: 'd', role: 'assistant', kind: 'task_result', subtask_id: 'one', body: 'partial' }
+    m.codexFetch.mockResolvedValueOnce([{ ...parent, task_status: 'running' }, device])
+    await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+    expect(s.codexLastStatus.value).toBe('执行中')
+    m.codexFetch.mockResolvedValueOnce([{ ...parent, task_status: 'cancelled' }, device])
+    await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+    expect(s.codexLastStatus.value).toBe('已取消')
+    expect(m.codexSend).toHaveBeenCalledOnce()
+  })
+  it.each(['queued', 'waiting_approval', 'empty', 'conflict', 'disconnect'])('keeps the original conversation for %s', async mode => {
+    const { s } = setup()
+    const earlier = { id: 'before', role: 'user', body: 'earlier' }
+    m.codexFetch.mockResolvedValueOnce([earlier])
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+    s.codexDraft.value = 'work'
+    m.codexSend.mockImplementationOnce(async (_text, { request_id }) => {
+      if (mode === 'disconnect') throw new TypeError('Failed to fetch')
+      if (mode === 'empty') return { messages: [] }
+      if (mode === 'conflict') return { dispatch: { request_id: 'other', status: 'accepted' }, messages: [
+        { dispatch_request_id: 'other', id: 'wrong', role: 'assistant', body: 'wrong result' },
+      ] }
+      return { dispatch: { request_id, status: mode, agent_task_id: 'task-original' }, messages: [] }
+    })
+    await s.onCodexSend()
+    const key = m.codexSend.mock.calls[0][1].request_id
+    expect(s.codexMessages.value.map(row => row.body)).toEqual(['earlier', 'work'])
+    expect(s.codexStreamRequestId.value).toBe(key)
+    expect(s.codexBusy.value).toBe(false)
+    if (mode === 'waiting_approval') {
+      expect(s.codexStreamBody.value).toContain('等待审批')
+      expect(s.codexStreamBody.value).toContain('task-original')
+      expect(s.codexStreamActive.value).toBe(false)
+      expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('waiting_approval')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(m.codexFetch).toHaveBeenCalledOnce()
+    } else {
+      if (mode === 'queued') expect(s.codexStreamBody.value).toContain('排队')
+      else expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+      const done = { dispatch_request_id: key, id: 'original', role: 'assistant', kind: 'task_result', body: 'complete' }
+      m.codexFetch.mockResolvedValueOnce([done])
+      await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+      expect(s.codexMessages.value).toEqual([done])
+      expect(s.codexLastStatus.value).toBe('已回复')
+    }
+    expect(m.codexSend).toHaveBeenCalledOnce()
+  })
+})
+
+it('keeps drafts on the selected tool and releases retired account waits without ending a new send', async () => {
+  const { p, s } = setup()
+  p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  s.codexDraft.value = 'old'
+  p.activeSystemEntry.value = entries.CLAUDE_SUPER_EMPLOYEE_ENTRY
+  expect(s.codexDraft.value).toBe('')
+  s.codexDraft.value = 'private draft'
+  p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  expect(s.codexDraft.value).toBe('old')
+  const releases: (() => void)[] = []
+  m.codexSend.mockImplementation((_text, { request_id }) => new Promise(resolve => {
+    releases.push(() => resolve({ messages: [{ id: request_id, role: 'assistant', body: 'result', dispatch_request_id: request_id }] }))
+  }))
+  const old = s.onCodexSend()
+  p.localUserId.value = 42
+  expect(s.codexBusy.value).toBe(false)
+  p.activeSystemEntry.value = entries.CLAUDE_SUPER_EMPLOYEE_ENTRY
+  expect(s.codexDraft.value).toBe('')
+  p.activeSystemEntry.value = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  s.codexDraft.value = 'new'
+  const fresh = s.onCodexSend()
+  releases[0]()
+  await old
+  expect(s.codexBusy.value).toBe(true)
+  expect(s.codexMessages.value.map(row => row.body)).toEqual(['new'])
+  releases[1]()
+  await fresh
+  expect(s.codexBusy.value).toBe(false)
+  expect(s.codexMessages.value.map(row => row.body)).toEqual(['result'])
+})
+
+it.each([408, 500, 502, 503, 504])('reads back the same request after HTTP %i without sending again', async status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  m.codexSend.mockRejectedValueOnce(Object.assign(new Error('invalid upstream receipt'), { status }))
+  s.codexDraft.value = '核对工作'
+  await s.onCodexSend()
+  const key = m.codexSend.mock.calls[0][1].request_id
+  expect(s.codexVisibleMessages.value.at(-1)?.status).toBe('unconfirmed')
+  expect(s.codexStreamRequestId.value).toBe(key)
+  expect(s.codexBusy.value).toBe(false)
+  const result = { dispatch_request_id: key, id: 'original', role: 'assistant', kind: 'task_result', body: 'complete' }
+  m.codexFetch.mockResolvedValueOnce([result])
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexMessages.value).toEqual([result])
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
+
+it.each([401, 403, 422])('does not poll an explicitly refused HTTP %i dispatch', async status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  m.codexSend.mockRejectedValueOnce(Object.assign(new Error('refused'), { status }))
+  s.codexDraft.value = '核对工作'
+  await s.onCodexSend()
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(m.codexFetch).toHaveBeenCalledOnce()
+  expect(m.codexSend).toHaveBeenCalledOnce()
+  expect(m.toast).toHaveBeenCalledWith('refused', 'error')
+})
+
+describe('resuming the original dispatch after reopening a tool', () => {
+  const codex = entries.CODEX_SUPER_EMPLOYEE_ENTRY
+  const interval = entries.CODEX_POLL_INTERVAL_MS
+  const other = { id: 'other', role: 'system', kind: 'dispatcher', status: 'running', dispatch_request_id: 'other', body: 'other task' }
+  const result = (key: string) => ({ id: 'done', role: 'assistant', kind: 'task_result', body: 'confirmed', dispatch_request_id: key })
+
+  it.each(['limit', 'switch', 'inflight'])('keeps the original ID across %s and a partial page', async mode => {
+    const { s } = setup()
+    await s.activatePinnedEntry(codex)
+    s.codexDraft.value = 'check once'
+    if (mode === 'inflight') m.codexSend.mockReturnValueOnce(new Promise(() => {}))
+    else m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+    const sending = s.onCodexSend()
+    const id = m.codexSend.mock.calls[0][1].request_id
+    if (mode === 'limit') {
+      await vi.advanceTimersByTimeAsync(interval * entries.CODEX_POLL_MAX_ROUNDS + 30_000)
+      expect(s.codexStreamBody.value).toContain('进度读取已暂停')
+    }
+    await s.activatePinnedEntry(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await sending
+    expect(s.codexStreamRequestId.value).toBe('')
+    m.codexFetch.mockResolvedValueOnce([other]).mockResolvedValueOnce([result(id)])
+    await s.activatePinnedEntry(codex)
+    expect(s.codexStreamRequestId.value).toBe(id)
+    expect(s.codexLastStatus.value).toBe('待核对')
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(s.codexMessages.value).toEqual([result(id)])
+    expect(s.codexLastStatus.value).toBe('已回复')
+    m.codexFetch.mockResolvedValueOnce([other])
+    await s.activatePinnedEntry(codex)
+    expect(s.codexStreamRequestId.value).toBe('other')
+    expect(m.codexSend).toHaveBeenCalledOnce()
+    expect(m.claudeSend).not.toHaveBeenCalled()
+  })
+
+  it('forgets the pending ID on an account switch', async () => {
+    const { p, s } = setup()
+    await s.activatePinnedEntry(codex)
+    s.codexDraft.value = 'old account'
+    m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+    await s.onCodexSend()
+    p.localUserId.value = 42
+    await s.activatePinnedEntry(codex)
+    expect(s.codexStreamRequestId.value).toBe('')
+    m.codexFetch.mockClear()
+    await vi.advanceTimersByTimeAsync(interval * 2)
+    expect(m.codexFetch).not.toHaveBeenCalled()
+  })
+})
+
+it.each([undefined, ' ', 42, 'running'])('does not settle on a single device with parent state %j after reopening', async task_status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+  s.codexDraft.value = 'multi-device work'
+  await s.onCodexSend()
+  const key = m.codexSend.mock.calls[0][1].request_id
+  const partial = { id: 'one', role: 'assistant', kind: 'task_result', subtask_id: 'one',
+    dispatch_request_id: key, status: 'completed', task_status, body: 'first device only' }
+  m.codexFetch.mockResolvedValueOnce([partial]).mockResolvedValueOnce([{ ...partial, id: 'two', task_status: 'completed' }])
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  expect(s.codexLastStatus.value).not.toBe('已完成')
+  expect(s.codexStreamMessageId.value).not.toBe('one')
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexLastStatus.value).toBe('已完成')
+  expect(s.codexStreamMessageId.value).toBe('two')
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
+
+it.each([401, 403])('pauses on HTTP %i reading progress and resumes by ID on reopen', async status => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  s.codexDraft.value = 'check once'
+  m.codexSend.mockRejectedValueOnce(new TypeError('offline'))
+  await s.onCodexSend()
+  const id = m.codexSend.mock.calls[0][1].request_id
+  m.codexFetch.mockRejectedValueOnce(Object.assign(new Error('denied'), { status }))
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS * 4)
+  expect(m.codexFetch).toHaveBeenCalledTimes(2)
+  expect(s.codexStreamBody.value).toContain('读取已暂停')
+  expect(s.codexLastStatus.value).toBe('待核对')
+  m.codexFetch.mockResolvedValueOnce([]).mockResolvedValueOnce([
+    { id: 'done', role: 'assistant', kind: 'task_result', body: 'confirmed', dispatch_request_id: id },
+  ])
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  expect(s.codexStreamRequestId.value).toBe(id)
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS)
+  expect(s.codexLastStatus.value).toBe('已回复')
+  expect(m.codexSend).toHaveBeenCalledOnce()
+})
+
+it.each([true, false])('retires a refused send after leaving the tool, already reopened %s', async reopened => {
+  const { s } = setup()
+  await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  s.codexDraft.value = 'check once'
+  let refuse!: () => void
+  m.codexSend.mockReturnValueOnce(new Promise((_, reject) => {
+    refuse = () => reject(Object.assign(new Error('denied'), { status: 403 }))
+  }))
+  const sending = s.onCodexSend()
+  await s.activatePinnedEntry(entries.CLAUDE_SUPER_EMPLOYEE_ENTRY)
+  if (reopened) await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  refuse()
+  await sending
+  if (!reopened) {
+    expect(m.toast).not.toHaveBeenCalledWith('denied', 'error')
+    await s.activatePinnedEntry(entries.CODEX_SUPER_EMPLOYEE_ENTRY)
+  }
+  m.codexFetch.mockClear()
+  await vi.advanceTimersByTimeAsync(entries.CODEX_POLL_INTERVAL_MS * 2)
+  expect(m.codexFetch).not.toHaveBeenCalled()
+  expect(s.codexStreamRequestId.value).toBe('')
   expect(m.codexSend).toHaveBeenCalledOnce()
 })
