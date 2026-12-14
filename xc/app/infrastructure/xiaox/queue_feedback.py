@@ -153,6 +153,15 @@ def matches_feedback_source(requests: dict[str, Any], source_key: str, run: Agen
     )
 
 
+def _unique_event_id(run: AgentRun, event: RunEvent) -> bool:
+    # A different event type can still reuse the ID referenced by this receipt.
+    return (
+        isinstance(event.event_id, str)
+        and bool(event.event_id.strip())
+        and sum(item.event_id == event.event_id for item in run.events) == 1
+    )
+
+
 def _matches_observation(run: AgentRun, answer: RunEvent) -> bool:
     from app.application.agent_orchestrator.task_models import (
         mod_id_of_run,
@@ -168,7 +177,11 @@ def _matches_observation(run: AgentRun, answer: RunEvent) -> bool:
         and isinstance(event.data, dict)
         and event.data.get("source_id") == answer.event_id
     ]
-    if len(observations) != 1 or observations[0].run_id != run.run_id:
+    if (
+        len(observations) != 1
+        or observations[0].run_id != run.run_id
+        or not _unique_event_id(run, observations[0])
+    ):
         return False
     data = observations[0].data
     # Expiry affects how a fact may be used, not whether it was received.
@@ -213,8 +226,7 @@ def _checked_feedback_receipt(
     event = answers[0]
     if (
         event.run_id != run.run_id
-        or not isinstance(event.event_id, str)
-        or not event.event_id.strip()
+        or not _unique_event_id(run, event)
         or receipt.get("feedback_event_id") != event.event_id
         or receipt.get("turn_id") != request_id
         or receipt.get("state") != "returned"
