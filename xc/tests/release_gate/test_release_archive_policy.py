@@ -167,7 +167,11 @@ def test_every_deployment_tar_extractor_verifies_before_unpacking() -> None:
     ci_workflows = [fhd_ci]
     legacy_ci = workflows / "fhd-ci-cd.yml"
     if legacy_ci.exists():
-        ci_workflows.append(legacy_ci.read_text(encoding="utf-8"))
+        controller = legacy_ci.read_text(encoding="utf-8")
+        if "uses: ./.github/workflows/engineering-checks.yml" in controller:
+            assert "tar -x" not in controller and "extractall" not in controller
+        else:
+            ci_workflows.append(controller)
     for ci_workflow in ci_workflows:
         assert ci_workflow.index(
             'python3 scripts/deploy/lib/verify_release_archive.py --archive "$artifact"'

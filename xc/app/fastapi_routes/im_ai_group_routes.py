@@ -87,9 +87,11 @@ def admin_ai_group_candidates(
     try:
         candidates = _facade().AiGroupChatService().list_member_candidates()
         return {"success": True, "candidates": candidates}
-    except _facade().RECOVERABLE_ERRORS as exc:
+    except _facade().RECOVERABLE_ERRORS:
         _facade().logger.exception("admin_ai_group_candidates")
-        return _facade().JSONResponse({"success": False, "message": str(exc)}, status_code=500)
+        return _facade().JSONResponse(
+            {"success": False, "message": "群成员候选列表暂不可用，请稍后重试"}, status_code=500
+        )
 
 
 @router.post("/api/admin/ai-groups")

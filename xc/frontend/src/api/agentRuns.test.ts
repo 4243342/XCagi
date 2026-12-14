@@ -179,11 +179,15 @@ describe('agentRunsApi', () => {
     writeActiveExtensionModIdToStorage('customer-mod')
     const url = '/api/agent/runs/run%2F1'
     const headers = { 'X-XCAGI-Active-Mod-Id': 'customer-mod' }
-    await agentRunsApi.sendQueuedFeedback('run/1', 'original-turn', '补充要求', 'feedback-1')
+    const signal = new AbortController().signal
+    await agentRunsApi.sendQueuedFeedback('run/1', 'original-turn', '补充要求', 'feedback-1', undefined, signal)
     await agentRunsApi.getRun('run/1')
+    await agentRunsApi.getRun('run/1', signal, 'feedback-1')
+    expect(apiMock.get).toHaveBeenCalledWith(url, { feedback_request_id: 'feedback-1' },
+      { timeoutMs: 30_000, quiet: true, headers, signal })
     expect(apiMock.post).toHaveBeenCalledExactlyOnceWith(url + '/resume',
       { request_id: 'feedback-1', message: '补充要求', runtime_context: { queued_feedback_for_turn: 'original-turn' } },
-      { timeoutMs: 15_000, quiet: true, headers })
+      { timeoutMs: 15_000, quiet: true, retry: false, signal, headers })
     expect(apiMock.get).toHaveBeenCalledWith(url, {}, { timeoutMs: 30_000, quiet: true, headers })
   })
 

@@ -11,6 +11,7 @@ from typing import Any
 from filelock import Timeout
 
 from app.application.message_repository import MessageRepository
+from app.domain.super_employee import confirmed_cancellation
 from app.infrastructure.persistence.super_employee_history_index import RecoveryRows
 
 from .common import (
@@ -38,6 +39,47 @@ class MessageSynchronizer:
         ports: MessageSyncPorts,
     ) -> None:
         self._p, self._repository, self._ports = profile, repository, ports
+
+    def _observe_task(self, task_id: str) -> dict[str, Any] | None:
+        """Never rebind a saved dispatch to a different task during polling."""
+        try:
+            task = self._ports.fetch_task(task_id)
+        except OSError:
+            return None
+        if not isinstance(task, dict):
+            return None
+        identifiers = [task[key] for key in ("id", "task_id") if key in task]
+        if not identifiers or any(
+            type(value) not in (str, int) or str(value) != task_id for value in identifiers
+        ):
+            return None
+        state = task.get("status")
+        if not isinstance(state, str) or not state.strip():
+            return None
+        state = state.strip().lower()
+        observed = {**task, "status": "cancelled" if state == "canceled" else state}
+        # Validate the entire observation before writing any progress or child result.
+        for field in ("subTasks", "subtasks"):
+            children = task.get(field)
+            if children is None:
+                continue
+            if not isinstance(children, list):
+                return None
+            normalized = []
+            for child in children:
+                if not isinstance(child, dict):
+                    return None
+                parent = child.get("task_id", task_id)
+                if type(parent) not in (str, int) or str(parent) != task_id:
+                    return None
+                if "status" in child:
+                    status = child["status"]
+                    if not isinstance(status, str) or not status.strip():
+                        return None
+                    child = {**child, "status": status.strip().lower()}
+                normalized.append(child)
+            observed[field] = normalized
+        return observed
 
     def read_dispatch_receipt(
         self, *, user_id: int, request_id: str, task_id: str
@@ -121,8 +163,8 @@ class MessageSynchronizer:
             )
         if receipt.get("dispatcher") != "para_api":
             return None
-        task = self._ports.fetch_task(original_id)
-        if not task or str(task.get("id") or task.get("task_id") or "") != original_id:
+        task = self._observe_task(original_id)
+        if not task:
             return None
         state = str(task.get("status") or "unknown")
         state = {"merged": "completed", "merge_conflict": "blocked"}.get(state, state)
@@ -235,7 +277,7 @@ class MessageSynchronizer:
             if str(row.get("kind") or "") != DISPATCHER_MESSAGE_KIND:
                 return False
             task_id = str(row.get("task_id") or "").strip()
-            if not task_id:
+            if not task_id or confirmed_cancellation(row):
                 return False
             request_id = str(row.get("dispatch_request_id") or "")
             if request_id and request_id in direct_request_ids:
@@ -252,7 +294,7 @@ class MessageSynchronizer:
             candidates = ((i, row) for i, row in enumerate(rows) if needs_fetch(row))
             batch = self._fallback_round(int(user_id), candidates, tasks=True)
         for row in batch:
-            task = self._ports.fetch_task(str(row["task_id"]).strip())
+            task = self._observe_task(str(row["task_id"]).strip())
             if not task:
                 continue
             changed = self._ports.refresh(row, task) or changed
@@ -377,6 +419,8 @@ class MessageSynchronizer:
             "task_id": task_id,
             "task_status": task_status,
         }
+        if status == task_status == "cancelled":
+            patch["cancellation_confirmed"] = True
         changed = False
         for key, value in patch.items():
             if value and row.get(key) != value:
@@ -385,7 +429,7 @@ class MessageSynchronizer:
         return changed
 
     def para_task_status_reply(self, task: dict[str, Any]) -> str:
-        task_id = str(task.get("id") or "").strip()
+        task_id = str(task.get("id") or task.get("task_id") or "").strip()
         status = str(task.get("status") or "").strip()
         tool = self._p.display_tool
         subtasks = self.task_subtasks(task)
@@ -393,12 +437,14 @@ class MessageSynchronizer:
         completed = sum(1 for item in subtasks if str(item.get("status") or "") == "completed")
         failed = sum(1 for item in subtasks if str(item.get("status") or "") == "failed")
         progress_values = [
-            int(item.get("progress") or 0)
+            int(value)
             for item in subtasks
-            if isinstance(item.get("progress"), (int, float))
+            if type(value := item.get("progress")) in (int, float) and 0 <= value <= 100
         ]
         progress = round(sum(progress_values) / len(progress_values)) if progress_values else 0
-        if status in {"completed", "merged"}:
+        if status in {"cancelled", "canceled"}:
+            head = "Para 任务已取消。"
+        elif status in {"completed", "merged"}:
             head = f"Para 任务已完成，{tool} 执行结果已回传。"
         elif status in {"failed", "merge_conflict"} or failed:
             head = f"Para 任务需要处理，{tool} 错误或冲突信息已回传。"

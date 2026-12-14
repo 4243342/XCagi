@@ -186,13 +186,27 @@ def revoke_file_review(db, grant):
         row.preference_value = json.dumps({**duty, "enabled": False, "generation": uuid4().hex})
 
 
+def _active_budget(duty):
+    """An exhausted budget still allows review of already admitted tasks."""
+    if not isinstance(duty, dict) or duty.get("enabled") is not True:
+        return False
+    limit = duty.get("review_limit")
+    admitted = duty.get("reviews_admitted")
+    return (
+        type(limit) is int
+        and type(admitted) is int
+        and 1 <= limit <= 2147483647
+        and 0 <= admitted <= limit
+    )
+
+
 def review_generation(db, grant):
     row = _record(db, _storage(grant.tenant_id, grant.owner_user_id, grant.id))
     if row:
         try:
             duty = json.loads(row.preference_value)
             if (
-                duty["enabled"] is True
+                _active_budget(duty)
                 and duty["device_id"] == grant.device_id
                 and duty["reviews_admitted"] < duty["review_limit"]
                 and utc_now_naive() < datetime.fromisoformat(duty["expires_at"])
@@ -245,7 +259,7 @@ def _live(db, context, receipt_id, *, lock=False):
     duty = json.loads(row.preference_value) if row else {}
     marker = context.get("_file_review_duty", {})
     if (
-        not duty.get("enabled")
+        not _active_budget(duty)
         or duty["generation"] != data["file_review_generation"]
         or marker
         != {
@@ -338,7 +352,7 @@ def review_local_file(context, params) -> dict:
         return {"success": False, "error_code": "file_review_unavailable"}
 
 
-def consider_file_source(receipt_id):
+def consider_file_source(receipt_id, *, stopped=None):
     from app.application.agent_orchestrator import AgentOrchestrator, SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import create_unified_task
     from app.db.models import AgentTaskRecord
@@ -351,7 +365,7 @@ def consider_file_source(receipt_id):
         row = _record(db, _storage(tenant, owner, grant))
         duty = json.loads(row.preference_value) if row else {}
         if (
-            not duty.get("enabled")
+            not _active_budget(duty)
             or duty["generation"] != data["file_review_generation"]
             or duty["reviews_admitted"] >= duty["review_limit"]
             or duty["device_id"] != _device()
@@ -401,6 +415,9 @@ def consider_file_source(receipt_id):
         orchestrator = AgentOrchestrator()
         if not isinstance(orchestrator._repo, SQLAlchemyAgentRunRepository):
             raise PermissionError("file_review_requires_sql")
+        # Actor and source checks may outlive the dispatcher recovery window.
+        if stopped and stopped():
+            return None
         return create_unified_task(
             orchestrator=orchestrator,
             user_id=str(owner),
@@ -445,11 +462,13 @@ def replay_file_reviews(*, repository=None, cursor=None, stopped=None):
         if stopped and stopped():
             return
         try:
-            consider_file_source(receipt_id)
+            consider_file_source(receipt_id, stopped=stopped)
         except BOUNDARY_ERRORS:
             import logging
 
             logging.getLogger(__name__).warning("File review deferred for receipt %s", receipt_id)
+        if stopped and stopped():
+            return
         cursor["after"] = str(receipt_id)
     if len(rows) < 16:
         cursor.clear()

@@ -6,7 +6,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
-from app.domain.task_lifecycle.results import execution_result_outcome_unknown
+from app.application.agent_orchestrator.run_state_dimensions import (
+    run_requires_input,
+    run_state_dimensions,
+)
+from app.domain.task_lifecycle.results import (
+    execution_result_outcome_unknown,
+    execution_result_wait_reason,
+)
 from app.domain.workflow.elt_receipts import durable_elt_checkpoint_ids
 
 if TYPE_CHECKING:
@@ -18,7 +25,10 @@ _STATUS_LABELS = {
     "planning": "正在生成执行计划",
     "running": "执行中",
     "retrying": "正在重试",
-    "waiting_user": "等待审批或用户确认",
+    "waiting_user": "等待处理",
+    "waiting_auth": "等待授权",
+    "waiting_input": "等待补充信息",
+    "waiting_approval": "等待审批",
     "paused": "已暂停，可继续",
     "blocked": "任务已阻塞，请核对原因",
     "completed": "任务完成",
@@ -393,6 +403,24 @@ def _attempt_number(value: Any) -> int:
         return 1
 
 
+def _wait_reason(run: AgentRun) -> str:
+    if run.status != "waiting_user":
+        return ""
+    if run_state_dimensions(run)["approval_status"] == "pending":
+        return "approval"
+    outputs = [
+        run.final_output,
+        run.final_output.get("xiaox_result"),
+        *(step.output for step in run.steps if step.status == "waiting_user"),
+    ]
+    if any(
+        isinstance(output, dict) and execution_result_wait_reason(output) == "authorization"
+        for output in outputs
+    ):
+        return "authorization"
+    return "input" if run_requires_input(run) else ""
+
+
 def task_progress_snapshot(
     run: AgentRun, *, viewer: AgentPrincipal | None = None
 ) -> dict[str, Any]:
@@ -427,10 +455,15 @@ def task_progress_snapshot(
         and str(control_request.get("status") or "") == "requested"
         else ""
     )
+    wait_reason = _wait_reason(run)
     if control_action == "pause":
         stage = "正在请求暂停"
     elif control_action == "cancel":
         stage = "正在请求取消"
+    elif wait_reason:
+        stage = _STATUS_LABELS[
+            "waiting_" + ("auth" if wait_reason == "authorization" else wait_reason)
+        ]
     else:
         stage = _STATUS_LABELS.get(status, "状态待同步")
 
@@ -441,13 +474,16 @@ def task_progress_snapshot(
             reconciling = execution_result_outcome_unknown(result, include_execution=True)
             if reconciling:
                 stage = "结果待核对"
-            elif result.get("failure_stage") == "runtime_setup":
+            elif (
+                result.get("failure_stage") == "runtime_setup"
+                and result.get("run_id", run.run_id) == run.run_id
+            ):
                 stage = "运行准备受阻，请核对模型与服务配置"
 
             if (
                 not steps
                 and result.get("run_id") == run.run_id
-                and result.get("error_code") == "runtime_unavailable"
+                and result.get("error_code") in ("runtime_unavailable", "runtime_policy_blocked")
                 and not result.get("pending_approval")
                 and not result.get("needs_user_input")
             ):
@@ -486,9 +522,11 @@ def task_progress_snapshot(
         "basis": "steps" if total else "status",
         "updated_at": run.updated_at,
     }
+    if wait_reason:
+        snapshot["wait_reason"] = wait_reason
     if viewer is not None:
         snapshot.update(_elt_file_progress(run, viewer))
-        if control_action in {"pause", "cancel"}:
+        if control_action in {"pause", "cancel"} or wait_reason:
             snapshot["stage"] = stage
     return snapshot
 

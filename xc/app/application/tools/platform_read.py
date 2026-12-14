@@ -187,6 +187,42 @@ async def _enterprise_count(authorization: str) -> int:
     return _count(result.get("total"))
 
 
+_DELIVERY_SECTIONS = ("enterprise_customers", "standard", "trial", "custom")
+_DELIVERY_SECTION_LABELS = {
+    "enterprise_customers": "企业客户数量",
+    "standard": "买断交付",
+    "trial": "体验交付",
+    "custom": "定制交付",
+}
+
+
+async def _delivery_overview(params: dict, authorization: str) -> dict:
+    sections = params.get("sections", _DELIVERY_SECTIONS)
+
+    async def read_section(section: str):
+        try:
+            if section == "enterprise_customers":
+                return await _enterprise_count(authorization)
+            return await _delivery(section, authorization)
+        except ReadFailure as exc:
+            raise ReadFailure(
+                exc.code, f"{_DELIVERY_SECTION_LABELS[section]}：{exc.message}"
+            ) from exc
+        except PermissionError as exc:
+            raise ReadFailure(
+                "platform_read_permission_denied",
+                f"{_DELIVERY_SECTION_LABELS[section]}：当前平台管理员登录已失效。",
+            ) from exc
+        except RECOVERABLE_ERRORS as exc:
+            raise ReadFailure(
+                "platform_read_unavailable",
+                f"{_DELIVERY_SECTION_LABELS[section]}：未取得可信统计。",
+            ) from exc
+
+    values = await asyncio.gather(*(read_section(section) for section in sections))
+    return dict(zip(sections, values, strict=True))
+
+
 async def execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.agent_orchestrator.tool_spec import validate_tool_call
@@ -217,11 +253,7 @@ async def execute_platform_read(tool_id: str, action: str, params: dict, context
         elif tool_id == "market":
             data = await _market(action, params, authorization)
         elif action == "overview":
-            enterprise, standard, trial, custom = await asyncio.gather(
-                _enterprise_count(authorization), _delivery("standard", authorization),
-                _delivery("trial", authorization), _delivery("custom", authorization),
-            )
-            data = {"enterprise_customers": enterprise, "standard": standard, "trial": trial, "custom": custom}
+            data = await _delivery_overview(params, authorization)
         else:
             data = await _delivery(action.removesuffix("_query"), authorization)
         if not platform_read_allowed(context):

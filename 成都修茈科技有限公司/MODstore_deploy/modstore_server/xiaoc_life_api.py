@@ -27,7 +27,12 @@ from modstore_server.xiaoc_goal_management import (
     build_goal_opportunities,
     check_candidate_promotion,
 )
-from modstore_server.xiaoc_life_policy import IDENTITY_ID, LifePolicyError, LifeUpdate, utcnow
+from modstore_server.xiaoc_life_policy import (
+    IDENTITY_ID,
+    LifePolicyError,
+    LifeUpdate,
+    utcnow,
+)
 from modstore_server.xiaoc_life_store import (
     _event,
     _event_dict,
@@ -137,7 +142,10 @@ async def get_self_model(admin: User = Depends(require_admin)) -> dict[str, Any]
     result["performance"]["cost_cents"] = costs["cost_cents"]
     result["performance"]["cost_status"] = costs["status"]
     result["cost_evidence"] = costs
-    from modstore_server.xiaoc_self_evidence import annotate_unverified_catalog, fixture_trend
+    from modstore_server.xiaoc_self_evidence import (
+        annotate_unverified_catalog,
+        fixture_trend,
+    )
 
     catalog = await asyncio.to_thread(audit_projection)
     result["audit_catalog"] = annotate_unverified_catalog(
@@ -220,7 +228,9 @@ def experiences(
 def review_experience(
     candidate_id: str, body: ReviewExperience, admin: User = Depends(require_admin)
 ) -> dict[str, Any]:
-    from modstore_server.xiaoc_life_experience_review import review_experience as apply_review
+    from modstore_server.xiaoc_life_experience_review import (
+        review_experience as apply_review,
+    )
 
     return cast_state(
         _call(
@@ -266,6 +276,16 @@ def promote_goal(
     goal = next((item for item in state["goals"] if item["id"] == goal_id), None)
     if goal is None:
         raise HTTPException(404, "目标不存在")
+    from modstore_server import xiaoc_operations as operations
+
+    if goal.get("candidate_origin") == operations.ORIGIN:
+        if goal.get("candidate_owner_user_id") != int(admin.id) or body.input_data:
+            raise HTTPException(409, "原调查只允许原授权人提交空工具输入的只读提案")
+        if not goal.get("decision_id") and (
+            goal.get("status") != "proposed"
+            or not operations.still_current(goal, operations.observe(), int(admin.id))
+        ):
+            raise HTTPException(409, "原故障已变化或无法核对，未提交提案")
     if goal.get("retort_request_id") and not goal.get("decision_id"):
         raise HTTPException(
             409, "原改进目标须先完成原派工审批，由 L6 循环生成绑定原任务的工程预算提案"
@@ -368,7 +388,10 @@ def promote_goal(
                 kind="enterprise",
                 status="awaiting_approval",
                 summary=f"研究目标已转为待批准的企业提案：{target['title']}",
-                evidence_refs=[*target["evidence_refs"][:30], f"portfolio:{decision_id}"],
+                evidence_refs=[
+                    *target["evidence_refs"][:30],
+                    f"portfolio:{decision_id}",
+                ],
             )
 
     _call(_mutate, bind)

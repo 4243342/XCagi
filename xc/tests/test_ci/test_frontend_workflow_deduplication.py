@@ -157,6 +157,8 @@ WEB_COMMANDS = [
         "src/api/core.accountSwitch.test.ts",
         "src/api/xcmaxMarketProxy.admin-console.test.ts",
         "src/components/DutyRosterRefresh.admin-console.test.ts",
+        "src/components/DutyFlowGraph.admin-console.test.ts",
+        "tests/dutyRosterLayoutReadability.test.ts",
         "src/stores/kellai.test.ts",
         "src/components/im/KellaiCustomerInbox.test.ts",
         "src/views/KellaiModule.test.ts",

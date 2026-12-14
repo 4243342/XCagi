@@ -97,12 +97,14 @@ async def _build_and_publish_founder_autonomy(
     )
 
     try:
-        knowledge = _knowledge_runtime_snapshot()
+        # A cold dataset reload may hold the storage lock for tens of seconds.
+        # Keep the event loop available to serve health checks and task streams.
+        knowledge = await asyncio.to_thread(_knowledge_runtime_snapshot)
     except RECOVERABLE_ERRORS as exc:
         logger.warning("founder autonomy knowledge evidence unavailable: %s", exc)
         knowledge = {}
     try:
-        pending_actions = list_pending_actions()
+        pending_actions = await asyncio.to_thread(list_pending_actions)
     except RECOVERABLE_ERRORS as exc:
         logger.warning("founder autonomy approvals unavailable: %s", exc)
         pending_actions = []

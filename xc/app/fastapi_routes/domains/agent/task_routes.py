@@ -12,7 +12,7 @@ from concurrent.futures import Future, wait
 from dataclasses import asdict, replace
 from typing import Any, Callable, Generic, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -56,6 +56,7 @@ from app.application.enterprise_cognition.service import (
 from app.domain.enterprise_cognition.contracts import CognitionRequest
 from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
+from app.fastapi_routes.domains.agent.cron_handoff import admitted_task_body
 from app.fastapi_routes.domains.agent.route_support import (
     authenticated_runtime_context,
     execution_for_run,
@@ -76,6 +77,7 @@ from app.infrastructure.auth.agent_stream import StreamAuthorizer, require_strea
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+_COGNITION_ERRORS: tuple[type[Exception], ...] = (GoalDispatchReceiptError, *RECOVERABLE_ERRORS)
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"], dependencies=[Depends(require_host_for_task_write)])
 
@@ -232,6 +234,7 @@ def project_task_dimensions(
     matched = matches_current_task_run(task, run, viewer)
     if (
         matched
+        and run is not None
         and run.status == "completed"
         and run.metadata.get("cross_module_dispatch") == "approved"
     ):
@@ -295,6 +298,7 @@ def _task_envelope(
     viewer: AgentPrincipal | None = None,
     cron_page: list[Any] | None = None,
     snapshot_only: bool = False,
+    compact: bool = False,
 ) -> dict[str, Any]:
     if include_runs:
         runs = (
@@ -350,7 +354,7 @@ def _task_envelope(
         for run in runs
     ]
     payload["active_run"] = (
-        public_run_dict(active, read_run=orchestrator.get_run, principal=viewer)
+        public_run_dict(active, read_run=orchestrator.get_run, principal=viewer, compact=compact)
         if active is not None
         else None
     )
@@ -591,6 +595,7 @@ def list_agent_tasks(
     limit: int = Query(default=50, ge=1, le=200),
     include_archived: bool = Query(default=False),
     principal: AgentPrincipal = Depends(require_agent_principal),
+    compact: bool = False,
 ) -> dict[str, Any] | JSONResponse:
     try:
         repository = get_agent_run_repository()
@@ -619,6 +624,7 @@ def list_agent_tasks(
                         active_runs=active_runs,
                         controls=controls,
                         viewer=principal,
+                        compact=compact,
                     )
                     for task in tasks
                 ],
@@ -760,9 +766,16 @@ def _management_task_response(
 
 @router.post("/api/agent/tasks", response_model=None)
 def create_agent_task(
-    body: dict[str, Any] = Body(default_factory=dict),
+    body: dict[str, Any] = Depends(admitted_task_body),
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any] | JSONResponse:
+    from app.application.admin_control.cron_authority import occurrence_scope
+
+    with occurrence_scope(body):
+        return _create_admitted_task(body, principal)
+
+
+def _create_admitted_task(body: dict[str, Any], principal: AgentPrincipal) -> JSONResponse:
     data = body or {}
     params = data.get("params") or {}
     runtime_context_raw = data.get("runtime_context") or {}
@@ -1157,6 +1170,6 @@ def cognition(
         raise HTTPException(422, "企业认知请求参数无效") from exc
     except ValueError as exc:
         raise HTTPException(409, "实体、目标、指标或原任务请求不一致") from exc
-    except (GoalDispatchReceiptError, *RECOVERABLE_ERRORS) as exc:
+    except _COGNITION_ERRORS as exc:
         logger.exception("enterprise cognition request unavailable")
         raise HTTPException(503, "企业状态或原任务回执暂不可用，请保留原请求编号核对") from exc

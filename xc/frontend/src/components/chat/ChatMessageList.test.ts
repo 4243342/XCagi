@@ -632,9 +632,9 @@ describe('ChatMessageList', () => {
     })
     await wrapper.get('[data-testid="chat-run-approve"]').trigger('click')
     expect(wrapper.text()).not.toContain('待核对')
-    expect(wrapper.emitted('approve-run')).toEqual([['run_wait_2', 'step-2']])
+    expect(wrapper.emitted('approve-run')).toEqual([['run_wait_2', 'step-2', 'waiting-step-2']])
     wrapper.getComponent(AgentRunTrace).vm.$emit('auto-approve-tool', 'business_db')
-    expect(wrapper.emitted('approve-run')).toEqual([['run_wait_2', 'step-2'], ['run_wait_2', 'step-2']])
+    expect(wrapper.emitted('approve-run')).toEqual([['run_wait_2', 'step-2', 'waiting-step-2'], ['run_wait_2', 'step-2', 'waiting-step-2']])
     await wrapper.setProps({ messages: [{ role: 'ai' as const, content: '完成', time: '12:01', agentRunTrace: { ...trace, status: 'success' as const, terminal: true } }] })
     expect(wrapper.find('[data-testid="chat-run-approve"]').exists()).toBe(false)
   })
@@ -955,6 +955,7 @@ it('offers explicit feedback only on an identified queued receipt in the current
   } })
   const controls = wrapper.findAll('button').filter(button => button.text() === '补充原任务')
   expect(controls).toHaveLength(2)
+  expect(wrapper.findComponent({ name: 'QueuedTaskFeedback' }).props('sessionId')).toBe('room')
   expect(controls[1].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('3')
   expect(controls[0].element.closest('[role="listitem"]')?.getAttribute('data-message-index')).toBe('0')
 })
@@ -1018,4 +1019,29 @@ it('redacts historical database failure in bubble, folded diagnostics and recove
   expect(wrapper.text()).not.toContain('user_id_1')
   expect(wrapper.text()).not.toContain('已执行但结果未知')
   expect(wrapper.get('[data-testid="chat-safe-diagnostic"]').attributes('open')).toBeUndefined()
+})
+
+it.each(['blocked', 'not_started', 'failed'] as const)('keeps conflicting %s history pending reconciliation', workflowAction => {
+  const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [
+    { role: 'user', content: '导入清单', time: '12:00', turnId: 'mixed' },
+    { role: 'ai', content: '处理失败', time: '12:01', turnId: 'mixed', workflowAction, streamStatus: 'ready',
+      toolProgressLabel: '导入', execution: { idempotencyKey: 'mixed', intent: 'import',
+        committed: true, effect: 'partial', outcome: 'not_executed' } },
+  ] } })
+  expect(wrapper.get('.message-receipt__status').text()).toBe('待核对')
+  expect(wrapper.text()).not.toContain('本轮未提交写入')
+  expect(wrapper.text()).not.toContain('本轮业务未开始')
+  expect(wrapper.find('[data-testid="chat-retry-model"]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it.each(['unknown', 'partial', 'succeeded'])('does not confirm a preview with a conflicting %s outcome', outcome => {
+  const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [
+    { role: 'user', content: '清理测试数据', time: '12:00', turnId: 'mixed' },
+    { role: 'ai', content: '预览', time: '12:01', turnId: 'mixed', execution: {
+      idempotencyKey: 'mixed', intent: 'bulk_destructive', committed: false, effect: 'preview', confirmable: true, outcome,
+    } },
+  ] } })
+  expect(wrapper.find('[data-testid="chat-destructive-preview"]').exists()).toBe(false)
+  wrapper.unmount()
 })

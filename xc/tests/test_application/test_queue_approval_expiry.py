@@ -403,14 +403,27 @@ def test_idle_sweep_reads_waiting_clocks_together_without_sqlite_writer_lock(tmp
     finally:
         engine.dispose()
 
+
 @pytest.mark.parametrize(
     "payload",
     [
-        "{", "", "[1]", "null", "true", "42", '"text"',
-        '{"history":null}', '{"history":{}}', '{"history":"x"}',
-        '{"history":1}', '{"history":true}',
-        pytest.param('{"history":' + '[' * 10000 + '0' + ']' * 10000 + '}', id="deep-history"),
-        pytest.param('{"extension":' + '[' * 10000 + '0' + ']' * 10000 + '}', id="deep-extension"),
+        "{",
+        "",
+        "[1]",
+        "null",
+        "true",
+        "42",
+        '"text"',
+        '{"history":null}',
+        '{"history":{}}',
+        '{"history":"x"}',
+        '{"history":1}',
+        '{"history":true}',
+        pytest.param('{"approver":"other","approver":"owner"}', id="duplicate"),
+        pytest.param('{"history":[{"code":"\\ud800"}]}', id="surrogate"),
+        pytest.param('{"history":[{"at":1e309}]}', id="overflow"),
+        pytest.param('{"history":' + "[" * 10000 + "0" + "]" * 10000 + "}", id="deep-history"),
+        pytest.param('{"extension":' + "[" * 10000 + "0" + "]" * 10000 + "}", id="deep-extension"),
     ],
 )
 def test_corrupt_sql_approval_receipt_does_not_block_peer_or_invent_history(
@@ -450,7 +463,9 @@ def test_corrupt_sql_approval_receipt_does_not_block_peer_or_invent_history(
     state.queue.enqueue(peer)
     other = state.runs.save(
         AgentRun(
-            "peer-owner", "peer approval", status="waiting_user",
+            "peer-owner",
+            "peer approval",
+            status="waiting_user",
             metadata={"runtime_context": {"tenant_id": "peer"}},
         )
     )

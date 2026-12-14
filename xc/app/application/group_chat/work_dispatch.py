@@ -10,10 +10,35 @@ from typing import Any
 from app.application.group_chat.dispatch_targeting import DispatchTargeting
 from app.application.group_chat.message_formatting import ChatFormatting
 from app.application.group_chat.protocols import MessageFactory, MessageStore
+from app.application.group_chat.storage import message_owned_by
 from app.mod_sdk.assistant_ssot import xiaoc_display_name
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 GROUP_CONTRACT_PROTOCOL = "group.work_order.contract.v1"
+
+
+def _readable_order(order: dict[str, Any]) -> bool:
+    payload = order.get("payload")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("protocol") != GROUP_CONTRACT_PROTOCOL
+        or not isinstance(order.get("work_order_id"), str)
+        or not order["work_order_id"]
+        or not all(
+            isinstance(payload.get(key), str) for key in ("task_id", "task", "branch_context")
+        )
+    ):
+        return False
+    assignments = payload.get("assignments")
+    return isinstance(assignments, list) and all(
+        isinstance(item, dict)
+        and all(
+            isinstance(item.get(key), str)
+            for key in ("employee_id", "employee_name", "task", "focus")
+        )
+        and item["employee_id"]
+        for item in assignments
+    )
 
 
 class WorkDispatch:
@@ -47,26 +72,33 @@ class WorkDispatch:
         from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
         turn = _GROUP_TURN.get() or {}
+        expected_id = (
+            canonical_digest([GROUP_CONTRACT_PROTOCOL, str(user_id), group_id, str(turn["id"])])[
+                :32
+            ]
+            if turn.get("id")
+            else None
+        )
         original = next(
             (
                 row
                 for row in self.messages.read()
                 if turn.get("id")
                 and row.get("kind") == "work_order"
-                and str(row.get("user_id")) == str(user_id)
+                and message_owned_by(row, user_id)
                 and row.get("group_id") == group_id
-                and (row.get("payload") or {}).get("group_message_id") == turn["id"]
+                and (
+                    row.get("work_order_id") == expected_id
+                    or isinstance(row.get("payload"), dict)
+                    and row["payload"].get("group_message_id") == turn["id"]
+                )
             ),
             None,
         )
+        if original is not None and not _readable_order(original):
+            raise ValueError("原工单分工信息不完整，请先核对原任务")
         work_order_id = (
-            str(original["work_order_id"])
-            if original
-            else canonical_digest(
-                [GROUP_CONTRACT_PROTOCOL, str(user_id), group_id, str(turn["id"])]
-            )[:32]
-            if turn.get("id")
-            else uuid.uuid4().hex
+            str(original["work_order_id"]) if original else expected_id or uuid.uuid4().hex
         )
         target_names = [str(a.get("name") or a.get("employee_id") or "") for a in assignments]
         work_order_row = self.make_row(
@@ -142,7 +174,9 @@ class WorkDispatch:
                 (
                     item
                     for item in prior
-                    if item.get("kind") == "work_report"
+                    if message_owned_by(item, user_id)
+                    and item.get("group_id") == group_id
+                    and item.get("kind") == "work_report"
                     and item.get("work_order_id") == work_order_id
                     and item.get("sender_id") == row["sender_id"]
                     and item.get("payload") == report
@@ -295,6 +329,7 @@ class WorkDispatch:
             pending_execution_receipt,
             verify_step_result,
         )
+        from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.run_sql_repository import (
             SQLAlchemyAgentRunRepository,
@@ -307,7 +342,12 @@ class WorkDispatch:
         from app.domain.task_lifecycle.agent_runtime_contract import (
             canonical_digest as canonical_hash,
         )
-        from app.domain.task_lifecycle.results import execution_result_pending_state
+        from app.domain.task_lifecycle.results import (
+            execution_result_envelopes,
+            execution_result_pending_state,
+            execution_result_states,
+            execution_result_wait_reason,
+        )
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
         unavailable = self._blocked_reports(
@@ -345,9 +385,18 @@ class WorkDispatch:
             projected = _project_collaboration_result("xcagi-assistant", plan, run)
             results = {row["node_id"]: row for row in projected["node_results"]}
             reports = []
+            control_status = ""
+            if run.status in {"paused", "cancelled"}:
+                control_status = "unknown" if requires_retry_reconciliation(run) else run.status
+            nodes = plan.metadata.get("assignment_task_ids")
             for index, assignment in enumerate(order["payload"]["assignments"]):
-                node_id = plan.metadata["assignment_task_ids"][f"work_{index}"]
-                step = next(row for row in run.steps if row.node_id == node_id)
+                node_id = nodes.get(f"work_{index}") if isinstance(nodes, dict) else None
+                if not isinstance(node_id, str) or node_id not in results:
+                    return unavailable
+                matches = [row for row in run.steps if row.node_id == node_id]
+                if len(matches) != 1:
+                    return unavailable
+                step = matches[0]
                 receipt = latest_step_call(run, step)
                 observed = {
                     **current_context,
@@ -373,18 +422,51 @@ class WorkDispatch:
                     and pending_execution_receipt(receipt.output)
                 ):
                     status = execution_result_pending_state(receipt.output) or status
-                if status == "waiting_user":
-                    status = "waiting_approval"
-                if status == "pending":
-                    status = "queued"
                 if not verified and verification.get("code") == "external_receipt_only":
                     status = "needs_review"
+                if (
+                    not verified
+                    and control_status
+                    and status not in {"failed", "blocked", "unknown", "needs_review"}
+                ):
+                    status = control_status
+                elif status == "waiting_user":
+                    if run.status in {"waiting_input", "waiting_auth", "waiting_approval"}:
+                        status = run.status
+                    else:
+                        output = step.output if isinstance(step.output, dict) else {}
+                        reason = execution_result_wait_reason(output)
+                        if reason == "authorization":
+                            status = "waiting_auth"
+                        elif reason == "approval":
+                            status = "waiting_approval"
+                        elif (
+                            output.get("requires_user_decision") is True
+                            or (step.tool_id, step.action) == ("clarify", "ask")
+                            or any(
+                                item.get("needs_user_input") is True
+                                or execution_result_states(item)
+                                & {"waiting_input", "awaiting_input"}
+                                for item in execution_result_envelopes(output)
+                            )
+                        ):
+                            status = "waiting_input"
+                        else:
+                            status = "waiting_approval"
+                elif status == "pending":
+                    status = "queued"
                 message = (
                     "原任务交付回执已独立核验"
                     if verified
                     else str(
                         {
                             "waiting_approval": "原任务等待审批，业务尚未完成",
+                            "waiting_auth": "原任务等待授权，业务尚未完成",
+                            "waiting_input": "原任务等待补充信息",
+                            "paused": "原任务已暂停",
+                            "unknown": "原任务执行结果待核对，请勿重复派工",
+                            "cancelled": "原任务已取消，已有操作请核对原回执",
+                            "retrying": "原任务等待重试",
                             "queued": "原任务已登记，等待执行",
                             "running": "原任务正在执行，等待独立验收",
                             "needs_review": "外部执行回执已确认，业务目标仍待独立验收",
@@ -436,6 +518,8 @@ class WorkDispatch:
             "queued": "排队中",
             "waiting_approval": "等待审批",
             "waiting_input": "等待补充信息",
+            "waiting_auth": "等待授权",
+            "paused": "已暂停",
             "retrying": "等待重试",
             "needs_review": "待核验",
             "blocked": "受阻",
@@ -496,9 +580,15 @@ class WorkDispatch:
         ready = counts["verified"] == len(members) and parent_status == "completed"
         if counts["unknown"]:
             status, next_step = "needs_review", "核对原任务回执，不重新派工。"
-        elif counts["waiting_approval"]:
+        elif parent_status == "cancelled":
+            status, next_step = "cancelled", "原任务已取消，请核对已执行的操作。"
+        elif parent_status == "paused" or counts["paused"]:
+            status, next_step = "paused", "请核对原任务的暂停原因，确认后再继续。"
+        elif counts["waiting_auth"] or parent_status == "waiting_auth":
+            status, next_step = "waiting_auth", "请在原任务中恢复授权，勿重复派工。"
+        elif counts["waiting_approval"] or parent_status == "waiting_approval":
             status, next_step = "waiting_approval", "处理原任务待审批事项，其他分工按原状态处理。"
-        elif counts["waiting_input"]:
+        elif counts["waiting_input"] or parent_status == "waiting_input":
             status, next_step = "waiting_input", "补充原任务所需信息，不重新派工。"
         elif counts["blocked"] or counts["failed"] or counts["cancelled"]:
             status, next_step = "blocked", "处理失败、取消或阻塞原因，再核对原任务。"
@@ -565,14 +655,13 @@ class WorkDispatch:
         rows.append(row)
 
     def sync_contract_progress_for_group(self, *, user_id: int, group_id: str) -> None:
-        rows = self.messages.read()
+        rows = [
+            row
+            for row in self.messages.read()
+            if message_owned_by(row, user_id) and row.get("group_id") == group_id
+        ]
         for order in rows:
-            if (
-                order.get("kind") != "work_order"
-                or str(order.get("user_id")) != str(user_id)
-                or order.get("group_id") != group_id
-                or (order.get("payload") or {}).get("protocol") != GROUP_CONTRACT_PROTOCOL
-            ):
+            if order.get("kind") != "work_order" or not _readable_order(order):
                 continue
             reports = self._read_contract_reports(order)
             for report in reports:

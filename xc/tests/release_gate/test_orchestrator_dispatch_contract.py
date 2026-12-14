@@ -11,21 +11,30 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.public_site_contract import contract_workflow, controller_product_prefix
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SOURCE = REPO_ROOT / "xc/.github/workflows/release-orchestrator.yml"
-MIRROR = REPO_ROOT / ".github/workflows/fhd-release-orchestrator.yml"
 
 
-def test_dispatch_product_version_matches_current_release_anchor():
+@pytest.fixture(params=["source", "published"])
+def workflow_path(request) -> Path:
+    if request.param == "source":
+        return SOURCE
+    published = contract_workflow(REPO_ROOT, ".github/workflows/fhd-release-orchestrator.yml")
+    controller_product_prefix(published, SOURCE.name)
+    return published
+
+
+def test_dispatch_product_version_matches_current_release_anchor(workflow_path):
     expected = re.search(
         r"\*\*XCAGI 稳定产品版本\*\* \| `([\d.]+)`",
         (REPO_ROOT / "xc/VERSION.md").read_text(encoding="utf-8"),
     ).group(1)
-    for path in (SOURCE, MIRROR):
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
-        dispatch = workflow.get("on", workflow.get(True))["workflow_dispatch"]
-        value = dispatch["inputs"]["product_version"]
-        assert value["default"] == expected and value["options"] == [expected]
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+    dispatch = workflow.get("on", workflow.get(True))["workflow_dispatch"]
+    value = dispatch["inputs"]["product_version"]
+    assert value["default"] == expected and value["options"] == [expected]
 
 
 def _dispatch_step(workflow_path: Path) -> dict:
@@ -75,7 +84,6 @@ def _run_dispatch(tmp_path: Path, step: dict, current: str, previous: str, ci: s
     return result, recorded
 
 
-@pytest.mark.parametrize("workflow_path", [SOURCE, MIRROR], ids=["source", "published"])
 def test_each_production_dispatch_keeps_validated_sha_and_scan_pair(tmp_path, workflow_path):
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     ci_input = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]["ci_run_id"]
@@ -135,7 +143,6 @@ def test_missing_or_malformed_evidence_stops_before_dispatch(tmp_path, current, 
     assert calls == []
 
 
-@pytest.mark.parametrize("workflow_path", [SOURCE, MIRROR], ids=["source", "published"])
 def test_desktop_production_dispatch_is_not_the_default_candidate_lane(workflow_path):
     jobs = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))["jobs"]
     check = str(jobs["verify-version-anchors"])

@@ -196,6 +196,8 @@ export interface AgentVerificationReport {
 }
 
 export interface AgentRunResponse extends ApiResponse<AgentRun> {
+  feedback_receipt?: { request_id: string; event_id: string; artifact_version?: FeedbackArtifactVersion }
+  feedback_reconciliation_required?: boolean
   feedback_target?: { turn_id: string; session_id: string }
   approval?: AgentApprovalGrant
   capabilities?: AgentTaskCapabilities
@@ -245,6 +247,7 @@ export interface AgentTaskRuntime {
 }
 
 export interface AgentTaskProgress {
+  wait_reason?: 'authorization' | 'approval' | 'input'
   percent: number
   completed_units: number
   settled_units: number
@@ -408,8 +411,8 @@ export const agentRunsApi = {
     return postForReceipt<AgentRunResponse>('/api/agent/tasks', payload, 30_000)
   },
 
-  listTasks(params: { limit?: number; include_archived?: boolean } = {}, signal?: AbortSignal): Promise<AgentTaskListResponse> {
-    // 冷启动期任务列表（limit=200 约 340KB）常超过 8s；放宽上限并静默降级，避免启动期误报警。
+  listTasks(params: { limit?: number; include_archived?: boolean; compact?: boolean } = {}, signal?: AbortSignal): Promise<AgentTaskListResponse> {
+    // 列表轮询可省略模型请求日志，打开任务详情时仍读取完整记录。
     return api.get<AgentTaskListResponse>('/api/agent/tasks', params, {
       timeoutMs: 30_000, quiet: true, ...(signal ? { signal, retry: false } : {}),
     })
@@ -474,11 +477,11 @@ export const agentRunsApi = {
     return controlRun<AgentRun>(runId, 'resume', { runtime_context: runtimeContext })
   },
 
-  sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string, artifactVersion?: FeedbackArtifactVersion) {
+  sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string, artifactVersion?: FeedbackArtifactVersion, signal?: AbortSignal) {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}/resume`
-    return api.post<AgentRunResponse & { feedback_receipt?: { request_id: string; event_id: string; artifact_version?: FeedbackArtifactVersion } }>(
+    return api.post<AgentRunResponse>(
       url, { request_id: requestId, message, runtime_context: { queued_feedback_for_turn: turnId, ...(artifactVersion ? { artifact_version: artifactVersion } : {}) } },
-      { timeoutMs: 15_000, quiet: true, headers: getActiveExtensionModHeaders(url) },
+      { timeoutMs: 15_000, quiet: true, retry: false, signal, headers: getActiveExtensionModHeaders(url) },
     )
   },
 
@@ -491,10 +494,10 @@ export const agentRunsApi = {
     return requestTaskResult<AgentRunResponse>(url, {})
   },
 
-  getRun(runId: string, signal?: AbortSignal): Promise<AgentRunResponse> {
+  getRun(runId: string, signal?: AbortSignal, feedbackRequestId?: string): Promise<AgentRunResponse> {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}`
     const headers = getActiveExtensionModHeaders(url)
-    return api.get<AgentRunResponse>(url, {}, { timeoutMs: 30_000, quiet: true,
+    return api.get<AgentRunResponse>(url, feedbackRequestId ? { feedback_request_id: feedbackRequestId } : {}, { timeoutMs: 30_000, quiet: true,
       ...(Object.keys(headers).length ? { headers } : {}), ...(signal ? { signal } : {}) })
   },
 

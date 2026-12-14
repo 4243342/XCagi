@@ -52,7 +52,9 @@ class GroupDirectory:
         ]
         if not targets:
             return
-        target_keys = {GroupChatRepository.group_key(group) for group in targets}
+        target_keys = {
+            key for group in targets if (key := GroupChatRepository.group_key(group)) is not None
+        }
         members_by_dept: dict[str, list[dict[str, Any]]] = {}
         try:
             for emp in self.load_employees():
@@ -185,10 +187,8 @@ class GroupDirectory:
         返回 ``[{employee_id, mod_id, name, avatar, summary, department_key, is_super}]``，
         按 ``employee_id`` 去重。``is_super`` 供前端打"超级员工"徽标用。
         """
-        try:
-            raw = self.load_employees()
-        except RECOVERABLE_ERRORS:
-            raw = []
+        # Only an actual empty directory is an empty candidate list.
+        raw = self.load_employees()
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
         for emp in raw:

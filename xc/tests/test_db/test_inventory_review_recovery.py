@@ -1,5 +1,6 @@
 """A committed shortage survives a missed bus delivery and an unavailable first read."""
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -27,9 +28,8 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_db.test_inventory_source_observations import observer as observer
 
 
-def test_dispatcher_retries_one_failed_source_without_recharging_the_other(
-    trusted_actor, observer, monkeypatch
-):
+@pytest.fixture
+def pending_shortages(trusted_actor, observer, monkeypatch):
     owner = trusted_actor(
         user_id=17,
         tenant_id=7,
@@ -74,14 +74,62 @@ def test_dispatcher_retries_one_failed_source_without_recharging_the_other(
         assert InventoryService().inventory_out(21, 21, 1)["success"]
         second = observer[-1][1]["event_log_id"]
 
+    return owner, runs, api, path, first, second
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+def test_stop_during_inventory_check_keeps_the_unpublished_source(
+    pending_shortages, monkeypatch, completed
+):
+    from threading import Event
+
+    from app.application.tools.workflow_tools import dispatch
+
+    owner, _, api, path, first, second = pending_shortages
+    stopped = Event()
+    cursor = {}
+    reads = []
+    check = dispatch.execute_registered_workflow_tool
+
+    def stop_during_check(tool, action, params):
+        result = check(tool, action, params)
+        reads.append(params["source_event_log_id"])
+        if len(reads) == completed + 1:
+            stopped.set()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "execute_registered_workflow_tool", stop_during_check)
+        inventory_review.replay_inventory_reviews(cursor=cursor, stopped=stopped.is_set)
+    assert reads == [first, second][: completed + 1]
+    with owner.factory() as db:
+        assert db.query(AgentTaskRecord).count() == completed
+    assert api.get(path, headers=owner.headers).json()["duty"]["reviews_admitted"] == completed
+    assert "appointment" not in cursor
+
+    inventory_review.replay_inventory_reviews(cursor=cursor)
+    inventory_review.replay_inventory_reviews()
+    with owner.factory() as db:
+        assert {row.task_id for row in db.query(AgentTaskRecord)} == {
+            inventory_review._task_id(7, "", receipt) for receipt in (first, second)
+        }
+        assert db.query(AgentRunRecord).count() == 2
+        assert db.query(PurchaseOrder).count() == 0
+    assert api.get(path, headers=owner.headers).json()["duty"]["reviews_admitted"] == 2
+
+
+def test_dispatcher_retries_one_failed_source_without_recharging_the_other(
+    pending_shortages, monkeypatch
+):
+    owner, runs, api, path, first, second = pending_shortages
     calls = []
     original = inventory_review.consider_inventory_source
 
-    def temporarily_unavailable(tenant, mod, receipt, transaction):
+    def temporarily_unavailable(tenant, mod, receipt, transaction, *, stopped=None):
         calls.append(receipt)
         if calls == [first]:
             raise OSError("temporary inventory connection failure")
-        return original(tenant, mod, receipt, transaction)
+        return original(tenant, mod, receipt, transaction, stopped=stopped)
 
     monkeypatch.setattr(inventory_review, "consider_inventory_source", temporarily_unavailable)
     dispatcher = AgentTaskDispatcher(

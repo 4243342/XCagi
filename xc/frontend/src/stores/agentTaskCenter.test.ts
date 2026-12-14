@@ -44,8 +44,8 @@ const task = {
     approve: true,
     pause: true,
     cancel: true,
-    retry: false,
-    resume: false,
+    retry: true,
+    resume: true,
     evidence: true,
   },
   active_run: { run_id: 'run-1', user_id: 'owner', message: '核对库存', status: 'waiting_user' },
@@ -66,6 +66,16 @@ const fileProgress: AgentTaskProgress = {
   updated_at: '2026-11-19T12:00:00Z',
 }
 const stepProgress: AgentTaskProgress = { ...fileProgress, basis: 'steps', percent: 99, stage: '已阻断' }
+
+const queuedConflict = {
+  status: 409,
+  data: {
+    success: false, error_code: 'binding_conflict',
+    data: { run_id: 'run-1', status: 'queued' },
+    execution: { run_id: 'run-1', state: 'queued', task_id: 'task-1' },
+    runtime_result: { ok: false, run_id: 'run-1', error_code: 'binding_conflict' },
+  },
+}
 
 describe('agent task center store', () => {
   beforeEach(() => {
@@ -188,13 +198,14 @@ describe('agent task center store', () => {
       { ...task, task_id: 'approval', approval_status: 'pending' },
       { ...task, task_id: 'input', attention_state: 'input_required', approval_status: 'not_required' },
       { ...task, task_id: 'legacy', approval_status: undefined },
+      { ...task, task_id: 'auth', status: 'waiting_auth' },
       { ...task, task_id: 'verification', status: 'blocked', execution_status: 'completed', verification_status: 'pending' },
       { ...task, task_id: 'delivery', status: 'completed', execution_status: 'completed', verification_status: 'passed', delivery_status: 'failed' },
     ] })
     const store = useAgentTaskCenterStore()
     await store.refresh()
     expect(store.approvalCount).toBe(1)
-    expect(store.attentionCount).toBe(5)
+    expect(store.attentionCount).toBe(6)
     expect(store.tasks.find(item => item.task_id === 'delivery')?.execution_status).toBe('completed')
   })
 
@@ -410,6 +421,36 @@ describe('agent task center store', () => {
     expect(apiMock.retryRun).not.toHaveBeenCalled()
   })
 
+  it('shares the first read deadline with a recheck after the list advances', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      let release!: (value: unknown) => void
+      let late!: (value: unknown) => void
+      apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+        .mockReturnValueOnce(new Promise(resolve => { late = resolve }))
+      const pending = store.openTask(task.task_id)
+      const next = { ...task, attempt: 2, active_run_id: 'run-2', active_run: { ...task.active_run, run_id: 'run-2' } }
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [next] })
+      await store.refresh()
+      await vi.advanceTimersByTimeAsync(11_000)
+      release({ success: true, data: task })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiMock.getTask).toHaveBeenCalledTimes(2)
+      expect(apiMock.getTask.mock.calls[1][2]).toBe(apiMock.getTask.mock.calls[0][2])
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(apiMock.getTask.mock.calls[1][2].aborted).toBe(true)
+      await pending
+      expect(store.selectedDetailRead.status).toBe('failed')
+      late({ success: true, data: next })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.selectedDetailRead.status).toBe('failed')
+      expect(apiMock.retryRun).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('releases stalled reads even if the transport ignores cancellation, then ignores late results', async () => {
     vi.useFakeTimers()
     try {
@@ -483,6 +524,27 @@ describe('agent task center store', () => {
       expect(apiMock.pauseRun).not.toHaveBeenCalled()
     },
   )
+
+  it.each([
+    { runs: 'invalid' },
+    { active_run_id: 'run-2' },
+    { runs: [null] },
+    { runs: [{ ...task.active_run, user_id: 'another' }] },
+    { active_run: { ...task.active_run, steps: [null] } },
+    { active_run: { ...task.active_run, events: {} } },
+    { active_run: { ...task.active_run, user_id: 'another' } },
+  ])('keeps malformed run data out of detail and control, then recovers via GET %#', async patch => {
+    const store = useAgentTaskCenterStore()
+    const response = { success: true, data: { ...task, ...patch } }
+    apiMock.getTask.mockResolvedValueOnce(response).mockResolvedValueOnce(response)
+    await store.openTask(task.task_id)
+    expect(store.selectedDetailRead.status).toBe('failed')
+    await store.controlTask(task.task_id, 'pause')
+    expect(apiMock.pauseRun).not.toHaveBeenCalled()
+    await store.refreshDetail()
+    expect(store.selectedDetailRead.status).toBe('ready')
+    expect(store.selectedTask?.active_run?.run_id).toBe('run-1')
+  })
 
   it('requires fresh detail after a summary advances to another run', async () => {
     const store = useAgentTaskCenterStore()
@@ -571,6 +633,22 @@ describe('agent task center store', () => {
     expect(store.actionPending).toBe('')
   })
 
+  it.each(['matching', 'other task', 'lost read'] as const)('rechecks only a bound queue conflict (%s)', async mode => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    const conflict = structuredClone(queuedConflict)
+    if (mode === 'other task') conflict.data.execution.task_id = 'other'
+    apiMock.retryRun.mockRejectedValueOnce(conflict)
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: task })
+    if (mode === 'lost read') apiMock.getTask.mockResolvedValueOnce({ success: false })
+    await store.control('retry')
+    expect(apiMock.retryRun).toHaveBeenCalledOnce()
+    expect(apiMock.getTask).toHaveBeenCalledTimes(mode === 'other task' ? 2 : 3)
+    expect(store.stale).toBe(mode !== 'matching')
+    expect(store.error).not.toContain('操作已提交')
+    if (mode === 'matching') expect(store.error).toBe('')
+  })
+
   it.each(['pause', 'resume', 'approve', 'cancel', 'retry'] as const)(
     'checks the original selected task after %s even outside the recent window', async action => {
       const store = useAgentTaskCenterStore()
@@ -590,6 +668,141 @@ describe('agent task center store', () => {
       expect(apiMock.getTask).toHaveBeenCalledTimes(3)
     },
   )
+
+  it.each(['pause', 'cancel', 'resume', 'retry'] as const)(
+    'rechecks %s before sending when the same run changes during the read', async action => {
+      const store = useAgentTaskCenterStore()
+      const initial = { ...task, capabilities: { ...task.capabilities, [action]: true } }
+      const withdrawn = { ...initial, capabilities: { ...initial.capabilities, [action]: false } }
+      for (const change of ['detail', 'summary', 'uncertain']) {
+        apiMock.getTask.mockResolvedValueOnce({ success: true, data: initial })
+        await store.openTask(task.task_id)
+        apiMock.getTask.mockImplementationOnce(async () => {
+          if (change === 'summary') store.selectedTask = withdrawn
+          if (change === 'uncertain') store.selectedTask = { ...initial, status: 'unknown' }
+          return { success: true, data: change === 'detail' ? withdrawn : initial }
+        })
+        await store.control(action)
+        expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+        expect(store.actionPending).toBe('')
+        expect(store.error).toContain('核对')
+      }
+    },
+  )
+
+  it.each(['pause', 'cancel', 'resume', 'retry'] as const)(
+    'honors a disabled %s even when the task is outside the current list', async action => {
+      const store = useAgentTaskCenterStore()
+      apiMock.getTask.mockResolvedValueOnce({ success: true, data: {
+        ...task, capabilities: { ...task.capabilities, [action]: false },
+      } })
+      await store.controlTask(task.task_id, action)
+      expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+      expect(store.error).toContain('核对')
+      expect(store.actionPending).toBe('')
+    },
+  )
+
+  it.each(['pause', 'cancel', 'resume'] as const)(
+    'checks a pending %s from the command read or a concurrent list update without repeating it', async action => {
+      const store = useAgentTaskCenterStore()
+      const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested' as const, action }
+      const pending = { ...task, control_command: command }
+      await store.refresh()
+      await store.openTask(task.task_id)
+      for (const source of ['detail', 'list']) {
+        apiMock.getTask.mockImplementationOnce(async () => {
+          if (source === 'list') store.selectedTask = pending
+          return { success: true, data: source === 'detail' ? pending : task }
+        })
+        await store.control(action)
+        expect(apiMock[`${action}Run`]).not.toHaveBeenCalled()
+        expect(store.selectedTask?.control_command).toEqual(command)
+        expect(store.actionPending).toBe('')
+        expect(store.stale).toBe(false)
+        expect(store.error).toBe('')
+        await store.refreshDetail()
+      }
+      await store.control(action)
+      expect(apiMock[`${action}Run`]).toHaveBeenCalledExactlyOnceWith(task.active_run_id)
+    },
+  )
+
+  it.each(['other task', 'other run', 'rejected', 'other action'])(
+    'does not block cancellation for a command with %s', async mode => {
+      const store = useAgentTaskCenterStore()
+      const command = { command_id: 'cmd', task_id: mode === 'other task' ? 'other' : task.task_id,
+        run_id: mode === 'other run' ? 'old' : task.active_run_id, status: mode === 'rejected' ? 'rejected' : 'requested',
+        action: mode === 'other action' ? 'pause' : 'cancel' }
+      apiMock.getTask.mockResolvedValue({ success: true, data: { ...task, control_command: command } })
+      await store.openTask(task.task_id)
+      await store.control('cancel')
+      expect(apiMock.cancelRun).toHaveBeenCalledExactlyOnceWith(task.active_run_id)
+    },
+  )
+
+  it.each(['detail', 'grant'] as const)('drops a pending %s read when the drawer closes and reopens', async stage => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let finish!: (value: unknown) => void
+    const read = stage === 'detail' ? apiMock.getTask : apiMock.getRun
+    read.mockClear().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const approval = store.control('approve')
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce())
+    store.closeDrawer()
+    await store.openTask(task.task_id)
+    const released = store.actionPending
+    finish(stage === 'detail' ? { success: true, data: task }
+      : { success: true, data: task.active_run, approval: { grant: 'old' } })
+    await approval
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(released).toBe('')
+    expect(store.error).toBe('')
+    expect(store.selectedDetailRead.status).toBe('ready')
+  })
+
+  it.each(['detail', 'grant'] as const)('respects a withdrawn approval on the same run during %s', async stage => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    const withdrawn = { ...task, capabilities: { ...task.capabilities, approve: false } }
+    if (stage === 'detail') apiMock.getTask.mockResolvedValueOnce({ success: true, data: withdrawn })
+    else apiMock.getRun.mockImplementationOnce(async () => {
+      store.selectedTask = withdrawn
+      return { success: true, data: task.active_run, approval: { grant: 'old' } }
+    })
+    await store.control('approve')
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(store.actionPending).toBe('')
+    expect(store.error).toContain('核对')
+  })
+
+  it.each(['accepted', 'refused'])('keeps a submitted approval tracked after close when %s', async outcome => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask(task.task_id)
+    let settle!: () => void
+    apiMock.continueRun.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === 'accepted'
+        ? resolve({ success: true, data: task.active_run })
+        : reject(Object.assign(new Error('expired'), { status: 403 }))
+    }))
+    const approval = store.control('approve')
+    await vi.waitFor(() => expect(apiMock.continueRun).toHaveBeenCalledOnce())
+    store.closeDrawer()
+    await Promise.resolve()
+    expect(store.actionPending).toBe('approve')
+    settle()
+    await approval
+    expect(apiMock.getRun).toHaveBeenCalledOnce()
+    expect(apiMock.continueRun).toHaveBeenCalledOnce()
+    expect(store.actionPending).toBe('')
+    if (outcome === 'accepted') {
+      expect(apiMock.getTask).toHaveBeenCalledTimes(3)
+      expect(store.selectedDetailRead.status).toBe('ready')
+      expect(store.error).toBe('')
+    } else {
+      expect(store.error).toContain('核对')
+    }
+  })
 
   it('does not approve the old task after the user switches while a grant is loading', async () => {
     const store = useAgentTaskCenterStore()
@@ -1057,6 +1270,53 @@ describe('shared office stream consistency', () => {
     vi.unstubAllGlobals()
   })
 
+  it.each(['completed', 'succeeded', 'failed', 'timed_out', 'cancelled', 'rejected'])(
+    'preserves %s when a same-tick progress snapshot arrives after reconnect', async status => {
+      const updated_at = '2026-12-13T01:00:00.123Z'
+      const terminal = { ...task, updated_at, status, active_run: { ...task.active_run, status },
+        capabilities: { ...task.capabilities, pause: false, cancel: false } }
+      const delayed = { ...task, updated_at, status: 'running', active_run: { ...task.active_run, status: 'running' } }
+      store.start()
+      await store.refresh()
+      store.selectedTaskId = task.task_id
+      Stream.current.emit([terminal])
+      Stream.current.emit([delayed])
+      expect(store.tasks[0]).toMatchObject(terminal)
+      expect(store.selectedTask).toMatchObject(terminal)
+      expect(apiMock.pauseRun).not.toHaveBeenCalled()
+      Stream.current.emit([{ ...delayed, attempt: 2, active_run_id: 'run-2',
+        active_run: { ...delayed.active_run, run_id: 'run-2' } }])
+      expect(store.selectedTask).toMatchObject({ status: 'running', attempt: 2, active_run_id: 'run-2' })
+    },
+  )
+
+  it.each(['uncertain', 'newer', 'different-run'])('accepts a %s update after a terminal snapshot', async mode => {
+    const updated_at = '2026-12-13T01:00:00Z'
+    const completed = { ...task, updated_at, status: 'completed', active_run: { ...task.active_run, status: 'completed' } }
+    const runId = mode === 'different-run' ? 'run-2' : task.active_run_id
+    const next = { ...task, status: 'running', active_run_id: runId,
+      active_run: { ...task.active_run, run_id: runId, status: 'running' },
+      updated_at: mode === 'newer' ? '2026-12-13T01:00:01Z' : updated_at,
+      metadata: { reconciliation_required: mode === 'uncertain' } }
+    store.start()
+    await store.refresh()
+    Stream.current.emit([completed])
+    Stream.current.emit([next])
+    expect(store.tasks[0]).toMatchObject(next)
+  })
+
+  it('keeps the verified detail when the task reappears in a same-tick HTTP list', async () => {
+    const updated_at = '2026-12-13T01:00:00Z'
+    const completed = { ...task, updated_at, status: 'completed', active_run: { ...task.active_run, status: 'completed' } }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: completed })
+    await store.openTask(task.task_id)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...task, updated_at }] })
+    await store.refresh()
+    expect(store.selectedTask).toMatchObject(completed)
+    expect(store.tasks[0]).toMatchObject(completed)
+    expect(store.selectedDetailRead.status).toBe('ready')
+  })
+
   it.each(['drawer', 'workspace'])('replaces an obsolete first %s detail read on a new attempt', async view => {
     store.start()
     await store.refresh()
@@ -1195,6 +1455,7 @@ describe('shared office stream consistency', () => {
     Stream.current.emit([done])
     expect(apiMock.getTaskRuntime).toHaveBeenCalledOnce()
     expect(store.tasks[0]).toMatchObject({ attempt: 2, active_run_id: 'run-2', status: 'running' })
+    expect(store.tasks[0].active_run).toBeUndefined()
   })
 
   it('retains explicit worker identity through old lightweight snapshots and marks disconnect stale', async () => {
@@ -1211,6 +1472,43 @@ describe('shared office stream consistency', () => {
     Stream.current.onerror?.()
     expect(store.stale).toBe(true)
     expect(store.tasks).toHaveLength(1)
+  })
+
+  it.each(['stream', 'http', 'broken-copy'])('isolates duplicate task IDs in the %s list', async mode => {
+    store.start()
+    await store.refresh()
+    const other = { ...task, task_id: 'other', title: '正常运行' }
+    const duplicate = mode === 'broken-copy' ? { ...task, runs: [null] } : { ...task, status: 'completed' }
+    const snapshot = [task, other, duplicate]
+    if (mode === 'http') {
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: snapshot })
+      await store.refresh()
+    } else Stream.current.emit(snapshot)
+    expect(store.tasks.map(row => row.task_id)).toEqual(['other'])
+    expect(store.stale).toBe(true)
+    expect(store.error).toContain('部分任务')
+    Stream.current.emit([other, task])
+    expect(store.tasks.map(row => row.task_id)).toEqual(['other', task.task_id])
+    expect(store.stale).toBe(false)
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+  })
+
+  it.each(['stream', 'http'])('isolates damaged run arrays without freezing valid %s progress', async transport => {
+    store.start()
+    await store.refresh()
+    const broken = { ...task, task_id: 'broken', active_run: null, runs: [null] }
+    const snapshot = [broken, { ...task, title: '进度更新', status: 'running' }]
+    if (transport === 'stream') Stream.current.emit(snapshot)
+    else {
+      apiMock.listTasks.mockResolvedValueOnce({ success: true, data: snapshot })
+      await store.refresh()
+    }
+    expect(store.tasks.map(row => row.title)).toEqual(['进度更新'])
+    expect(store.stale).toBe(true)
+    expect(store.error).toContain('部分任务')
+    Stream.current.emit([task])
+    expect(store.stale).toBe(false)
+    expect(store.error).toBe('')
   })
 
   it('rejects a structurally invalid snapshot without clearing known tasks', async () => {

@@ -25,6 +25,30 @@ class DiscoveryPorts:
     logger: logging.Logger
 
 
+def catalog_only_ids(mods_root: str, scan: Callable[[], list[ModMetadata]]) -> set[str]:
+    """Admin login grants catalog visibility even for packages never installed here."""
+    from app.enterprise.mod_entitlements import is_admin_account_session
+    from app.node_role import company_platform_host
+
+    if not company_platform_host() or not is_admin_account_session():
+        return set()
+    from app.mod_sdk.platform_shell import PROTECTED_CLIENT_MOD_IDS
+
+    from ..artifact_constants import ARTIFACT_MOD
+    from ..install_receipts import no_installation_state
+
+    return {
+        mod.id
+        for mod in scan()
+        if mod.id in PROTECTED_CLIENT_MOD_IDS
+        and mod.artifact == ARTIFACT_MOD
+        and not mod.primary
+        and mod.frontend_runtime
+        and mod.backend_entry
+        and no_installation_state(mods_root, mod.id)
+    }
+
+
 def _mod_dir_candidates(root: str) -> list[tuple[str, str]]:
     """列出 (entry_name, mod_path)。
 

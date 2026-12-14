@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from logging import Logger
@@ -18,14 +17,18 @@ from app.application.market_bridge.protocols import (
     ProxyJSON,
     SaveToken,
 )
+from app.infrastructure.auth.client_shell_session import session_cookie_name_for_request
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
 def session_id_from_request(request: Request) -> str:
-    cookie_name = os.environ.get("SESSION_COOKIE_NAME", "session_id")
     cookies = getattr(request, "cookies", None)
     headers = getattr(request, "headers", None)
-    cookie_sid = cookies.get(cookie_name) if isinstance(cookies, Mapping) else ""
+    cookie_sid = (
+        cookies.get(session_cookie_name_for_request(request))
+        if isinstance(cookies, Mapping)
+        else ""
+    )
     header_sid = headers.get("X-Session-ID") if isinstance(headers, Mapping) else ""
     return str(cookie_sid or header_sid or "").strip()
 

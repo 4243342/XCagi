@@ -1,3 +1,4 @@
+import { useChatTaskPanelPersistence, persistTaskPanelState } from '../useChatPersistence'
 import { ref } from 'vue'
 import { beforeEach, expect, it, vi } from 'vitest'
 import agentRunsApi, { type AgentRunResponse } from '@/api/agentRuns'
@@ -6,7 +7,7 @@ import { useChatTaskList } from '../useChatTaskList'
 import type { ShipmentTask } from '../useShipmentTask'
 import { useChatOrchestrationTaskExecution } from './useChatOrchestrationTaskExecution'
 
-vi.mock('@/api/agentRuns', () => ({ default: { getRun: vi.fn(), getTask: vi.fn(), createTask: vi.fn() } }))
+vi.mock('@/api/agentRuns', () => ({ default: { getRun: vi.fn(), getTask: vi.fn(), createTask: vi.fn(), continueRun: vi.fn() } }))
 beforeEach(() => vi.resetAllMocks())
 
 function setup() {
@@ -90,4 +91,74 @@ it('links a recovered admission to its original progress without submitting agai
   expect(api.taskList.value).toMatchObject([{ id: pending.id, status: 'failed',
     payload: {taskId, activeRunId: 'run1', rawRunStatus: 'failed'} }])
   expect(agentRunsApi.createTask).toHaveBeenCalledOnce()
+})
+
+it.each(['queued', 'running', 'unknown', 'paused'])('checks a %s task without approving a newly available grant', async status => {
+  const api = setup()
+  const waiting = { ...result('waiting_user'), approval: { grant: 'fresh' } } as AgentRunResponse
+  vi.mocked(agentRunsApi.getRun).mockResolvedValueOnce(result(status)).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.createTask).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.continueRun).mockResolvedValue(result('completed'))
+  await api.confirmTask()
+  const pending = api.currentTask.value?.agentReceiptPending
+  await api.confirmTask()
+  expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+  expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+  expect(pending).toBe(true)
+  expect(api.currentTask.value?.agentReceiptPending).toBeFalsy()
+  await api.confirmTask()
+  expect(agentRunsApi.continueRun).toHaveBeenCalledOnce()
+  expect(api.currentTask.value?.completed).toBe(true)
+})
+
+it('recovers a lost admission by task ID after the local preview is gone', async () => {
+  const api = setup()
+  api.currentTask.value = { type: 'shipment_generate', agentTaskId: 'task1', agentReceiptPending: true } as ShipmentTask
+  vi.mocked(agentRunsApi.getTask).mockResolvedValueOnce({
+    success: true, data: { task_id: 'task1', active_run_id: 'run1' },
+  } as Awaited<ReturnType<typeof agentRunsApi.getTask>>)
+  vi.mocked(agentRunsApi.getRun).mockResolvedValueOnce(result('completed'))
+  await api.confirmTask()
+  expect(api.currentTask.value?.completed).toBe(true)
+  expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+  expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+})
+
+it.each(['admission', 'approval'])('only reads the original run after reloading during %s', async phase => {
+  const api = setup()
+  const panel = useChatTaskPanelPersistence({ ...api, sessionId: ref('reload') })
+  if (phase === 'admission') Reflect.deleteProperty(api.currentTask.value!, 'agentRunId')
+  panel.persistTaskPanelStateForSession()
+  api.currentTask.value = null
+  panel.applyPersistedTaskPanelStateForSession()
+  const waiting = { ...result('waiting_user'), approval: { grant: 'fresh' } } as AgentRunResponse
+  vi.mocked(agentRunsApi.getTask).mockResolvedValueOnce({
+    success: true, data: { task_id: 'task1', active_run_id: 'run1' },
+  } as Awaited<ReturnType<typeof agentRunsApi.getTask>>)
+  vi.mocked(agentRunsApi.getRun).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.createTask).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.continueRun).mockResolvedValue(result('completed'))
+  await api.confirmTask()
+  expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+  expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+  expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('run1', expect.any(AbortSignal))
+  expect(api.currentTask.value).toMatchObject({ completed: false, agentTaskId: 'task1', agentRunId: 'run1' })
+  await api.confirmTask()
+  expect(agentRunsApi.continueRun).toHaveBeenCalledOnce()
+})
+
+it('keeps valid progress and the current card when a neighboring cached task is corrupt', () => {
+  const api = setup()
+  const panel = useChatTaskPanelPersistence({ ...api, sessionId: ref('partial') })
+  const valid = { id: 'valid', title: '发货', type: 'shipment', source: 'shipment', status: 'running', startedAt: 1, updatedAt: 1 }
+  persistTaskPanelState('partial', {
+    taskList: [null, valid, {}, 'bad'] as never, activeTaskId: 'missing', expandedTaskIds: ['missing', 'valid'],
+    taskFilter: 'all', currentTask: api.currentTask.value, savedAt: 1,
+  })
+  api.currentTask.value = null
+  panel.applyPersistedTaskPanelStateForSession()
+  expect(api.taskList.value).toEqual([valid])
+  expect(api.activeTaskId.value).toBe('valid')
+  expect(api.expandedTaskIds.value).toEqual(['valid'])
+  expect(api.currentTask.value).toMatchObject({ agentReceiptPending: true, agentRunId: 'run1' })
 })

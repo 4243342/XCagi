@@ -173,3 +173,63 @@ async def test_operations_health_never_interprets_unknown_as_zero(health_ledgers
         runtime.update(ok=True, status="healthy")
     with pytest.raises(platform_read.ReadFailure):
         await platform_read._operations_health("Bearer fixture")
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        None,
+        ["enterprise_customers", "standard"],
+        ["enterprise_customers"],
+        ["standard"],
+    ],
+)
+@pytest.mark.asyncio
+async def test_delivery_overview_reads_only_requested_sections(monkeypatch, sections):
+    async def delivery(kind, authorization):
+        assert authorization == "Bearer fixture"
+        if sections is not None:
+            assert kind in sections
+        return {"source": kind}
+
+    enterprise = AsyncMock(return_value=42)
+    delivery_mock = AsyncMock(side_effect=delivery)
+    monkeypatch.setattr(platform_read, "_enterprise_count", enterprise)
+    monkeypatch.setattr(platform_read, "_delivery", delivery_mock)
+    result = await platform_read._delivery_overview(
+        {} if sections is None else {"sections": sections}, "Bearer fixture"
+    )
+    expected = sections if sections is not None else list(platform_read._DELIVERY_SECTIONS)
+    assert list(result) == expected
+    assert enterprise.await_count == int("enterprise_customers" in expected)
+    assert {call.args[0] for call in delivery_mock.await_args_list} == (
+        set(expected) - {"enterprise_customers"}
+    )
+    if "enterprise_customers" in expected:
+        assert result["enterprise_customers"] == 42
+
+
+@pytest.mark.asyncio
+async def test_delivery_overview_names_failed_section(monkeypatch):
+    failure = platform_read.ReadFailure("platform_read_unavailable", "统计不可用")
+    monkeypatch.setattr(platform_read, "_enterprise_count", AsyncMock(return_value=42))
+    monkeypatch.setattr(platform_read, "_delivery", AsyncMock(side_effect=failure))
+    with pytest.raises(platform_read.ReadFailure, match="买断交付：统计不可用") as exc:
+        await platform_read._delivery_overview(
+            {"sections": ["enterprise_customers", "standard"]}, "Bearer fixture"
+        )
+    assert exc.value.code == "platform_read_unavailable"
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [[], ["unknown"], ["standard", "standard"], ["standard", 1], "standard"],
+)
+def test_delivery_overview_rejects_invalid_section_selection(sections):
+    from jsonschema import Draft202012Validator
+
+    spec = get_tool_action_spec("delivery", "overview")
+    validator = Draft202012Validator(spec.input_schema)
+    assert validator.is_valid({})
+    assert validator.is_valid({"sections": ["enterprise_customers", "standard"]})
+    assert not validator.is_valid({"sections": sections})

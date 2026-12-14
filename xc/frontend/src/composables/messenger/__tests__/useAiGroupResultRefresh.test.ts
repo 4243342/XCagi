@@ -63,3 +63,18 @@ describe('host receipt refresh with a live SDK connection', () => {
     })
   }
 })
+
+it('resumes receipt refresh even if the timed-out request ignores cancellation', async () => {
+  let finish!: (rows: typeof row[]) => void
+  fetchMessages.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue([row])
+  const state = setup()
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(fetchMessages.mock.calls[0][2].aborted).toBe(true)
+  expect(state.error()).toContain('任务回执同步失败')
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(state.receive).toHaveBeenCalledExactlyOnceWith([row])
+  expect(state.error()).toBe('')
+  finish([{ ...row, body: 'late' }])
+  await flushPromises()
+  expect(state.receive).toHaveBeenCalledTimes(1)
+})

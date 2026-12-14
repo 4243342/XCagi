@@ -5,9 +5,11 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -234,6 +236,34 @@ def test_signed_candidate_in_chromium(tmp_path, monkeypatch, trusted_actor, brow
     )
 
 
+def _check_fractional_history(page, tmp_path, prefix):
+    # Simulate an upgrade. Two old half-unit receipts leave whole totals.
+    (path,) = tmp_path.rglob("handovers.db")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executemany(
+            "INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",
+            [("BATCH1", code, f"OLD-{code}", 500, 500, "原单差异") for code in ("H1", "H2")],
+        )
+        original = db.execute("SELECT * FROM receipt ORDER BY rowid").fetchall()
+    page.reload()
+    page.get_by_role("button", name="BATCH1", exact=False).click()
+    detail = page.locator("article")
+    detail.get_by_role("alert").filter(has_text="2 笔历史回执").wait_for(timeout=5000)
+    assert "验收 5，差异 2，待确认 3" in detail.inner_text()
+    assert detail.get_by_role("button", name="确认回执").count() == 0
+    for code in ("H1", "H2"):
+        entry = detail.locator("li").filter(has_text=f"OLD-{code}")
+        assert "数量待核对" in entry.inner_text()
+        assert "验收 0.5，差异 0.5" in entry.inner_text()
+        assert entry.get_by_role("button", name="登记差异处置").is_visible()
+    # Keep supplemental views separate from the eight required root screenshots.
+    review = EVIDENCE / "quantity-review"
+    review.mkdir(exist_ok=True)
+    page.screenshot(path=str(review / f"{prefix}-history-review.png"), full_page=True)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT * FROM receipt ORDER BY rowid").fetchall() == original
+
+
 @pytest.mark.parametrize("MOD", ["coating-industry", "accessories-packaging-industry"])
 def test_original_industry_view_and_signed_backend(
     tmp_path, monkeypatch, trusted_actor, browser_executable, MOD
@@ -373,7 +403,13 @@ def test_original_industry_view_and_signed_backend(
                     {"errors": errors, "body": page.locator("body").inner_text()[:300]}
                 ) from None
             form = page.locator("section > form").first
-            values = ["BATCH1", "原生测试涂料", "ERP-FIXTURE1", "本地测试经销商", "1.5"]
+            values = [
+                "BATCH1",
+                "原生测试涂料" if coating else "测试包装盒",
+                "ERP-FIXTURE1",
+                "本地测试经销商",
+                "1.5",
+            ]
             for control, value in zip(form.locator("input").all(), values):
                 control.fill(value)
             form.locator("select").select_option(count_unit)
@@ -402,7 +438,7 @@ def test_original_industry_view_and_signed_backend(
             ).wait_for()
             kg = [
                 "WEIGHT1",
-                "原生测试散装涂料",
+                "原生测试散装涂料" if coating else "测试包装箱",
                 "ERP-FIXTURE2",
                 "本地测试经销商",
                 "10.015" if coating else "10",
@@ -431,7 +467,10 @@ def test_original_industry_view_and_signed_backend(
             page.screenshot(
                 path=str(EVIDENCE / f"{prefix}-native-weight-receipt.png"), full_page=True
             )
+            _check_fractional_history(page, tmp_path, prefix)
+            assert not errors, errors
             result = {
+                "fractional_history_reviewed_without_changes": True,
                 "package_version": install["package_version"],
                 "source_sha": subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=FHD, text=True
