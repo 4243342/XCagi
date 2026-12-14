@@ -4,18 +4,22 @@
     <p role="status">{{ loading ? '正在读取维护状态…' : connected === null ? '维护执行服务连接状态尚未核实' : connected ? '执行服务已连接' : '尚未配置维护任务' }} · {{ environment }}</p>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="message" role="status">{{ message }}</p>
-    <div class="actions"><button v-for="task in tasks" :key="task.action" :disabled="busy || !connected" @click="run(task)">申请{{ task.label }}</button></div>
+    <div v-for="[key, item] in uncertain" :key="key" role="alert" class="approval error">
+      <span>{{ item.label }} · 编号 {{ item.id }} · {{ item.reason }}。请核对原记录，避免重复提交。</span>
+      <button :disabled="!item.refreshed" @click="acknowledge(key)">已核对原记录</button>
+    </div>
+    <div class="actions"><button v-for="task in tasks" :key="task.action" :disabled="busy || !connected || uncertain.has('run:' + task.action)" @click="run(task)">申请{{ task.label }}</button></div>
     <p v-if="!loading && connected === true && !tasks.length">暂无可用维护任务。</p>
     <h4>待审批</h4>
     <p v-if="!pending.length">{{ connected ? '当前没有待审批维护任务。' : '待审批状态尚未核实。' }}</p>
     <div v-for="item in pending" :key="item.action_id" class="approval">
       <span>{{ item.label }} · 等待管理员处理</span>
-      <button :disabled="busy" @click="review(item.action_id, 'resume')">批准并执行</button>
-      <button :disabled="busy" @click="review(item.action_id, 'reject')">拒绝</button>
+      <button :disabled="busy || uncertain.has('review:' + item.action_id)" @click="review(item.action_id, 'resume')">批准并执行</button>
+      <button :disabled="busy || uncertain.has('review:' + item.action_id)" @click="review(item.action_id, 'reject')">拒绝</button>
     </div>
     <h4>执行记录</h4>
     <table v-if="executions.length"><thead><tr><th>任务</th><th>执行状态</th><th>开始时间</th><th>恢复结果</th><th>操作</th></tr></thead>
-      <tbody><tr v-for="row in executions" :key="row.id"><td>{{ row.label }}<small>编号 {{ row.id }}</small></td><td>{{ statusLabel(row.status) }}</td><td>{{ row.started_at || '未提供' }}</td><td>{{ row.recovery === 'verified' ? '已核实恢复' : '尚未核实' }}</td><td><button @click="showEvidence(row.id)">执行日志</button> <button v-if="['running', 'scheduled'].includes(row.status)" :disabled="cancelling" @click="cancel(row.id)">取消任务</button><span v-else>—</span></td></tr></tbody>
+      <tbody><tr v-for="row in executions" :key="row.id"><td>{{ row.label }}<small>编号 {{ row.id }}</small></td><td>{{ statusLabel(row.status) }}</td><td>{{ row.started_at || '未提供' }}</td><td>{{ row.recovery === 'verified' ? '已核实恢复' : '尚未核实' }}</td><td><button @click="showEvidence(row.id)">执行日志</button> <button v-if="['running', 'scheduled'].includes(row.status)" :disabled="cancelling || uncertain.has('cancel:' + row.id)" @click="cancel(row.id)">取消任务</button><span v-else>—</span></td></tr></tbody>
     </table>
     <p v-else>{{ connected ? '暂无执行记录。' : '执行记录尚未读取成功。' }}</p>
     <el-drawer v-model="evidenceOpen" title="维护执行日志" size="min(620px, 94vw)" append-to-body destroy-on-close>
@@ -49,7 +53,21 @@ const connected = ref<boolean | null>(null), loading = ref(false), busy = ref(fa
 const environment = ref('环境尚未核实'), error = ref(''), message = ref('')
 const evidenceOpen = ref(false), evidenceLoading = ref(false), evidenceError = ref('')
 const evidence = ref<Evidence | null>(null)
+type Receipt = { ok: boolean; state?: string; action_id?: string; action?: { action_id?: string; state?: string } }
+type Operation = {
+  key: string; id: string; label: string; path: string; body: Record<string, unknown>
+  confirmation: string; available: () => boolean; validate: (receipt: Receipt) => string
+}
+const uncertain = ref(new Map<string, { label: string; id: string; reason: string; refreshed: boolean }>())
+const writes = new Set<AbortController>()
 let generation = 0
+
+async function acknowledge(key: string) {
+  const item = uncertain.value.get(key)
+  if (!item?.refreshed) return
+  if (await appConfirm(`已核对编号 ${item.id} 的实际结果？确认只解除本页操作限制，不会再次提交。`)
+    && uncertain.value.get(key) === item) uncertain.value.delete(key)
+}
 let evidenceRead: AbortController | undefined
 let snapshotRead: AbortController | undefined
 // The upstream console may make two sequential ten-second reads.
@@ -100,6 +118,7 @@ async function load() {
       || !Array.isArray(data.pending) || data.pending.some(row => !row?.action_id || !row.label)) {
       throw new Error('维护状态返回不完整')
     }
+    for (const item of uncertain.value.values()) item.refreshed = true
     connected.value = data.connected; environment.value = data.environment
     tasks.value = data.tasks; executions.value = data.executions; pending.value = data.pending; error.value = ''; return true
   } catch (cause) {
@@ -108,30 +127,92 @@ async function load() {
     error.value = cause instanceof Error ? cause.message : '维护状态读取失败，请重新读取。'; return false
   } finally { if (current === snapshotRead) { snapshotRead = undefined; loading.value = false } }
 }
-async function mutate(path: string, body: Record<string, unknown>, confirmation: string) {
-  const isCancel = path.endsWith('/cancel')
-  const epoch = generation
-  const occupied = () => isCancel ? cancelling.value : busy.value
-  if (occupied() || !await appConfirm(confirmation) || epoch !== generation || occupied()) return
+// The executor polls for 120 seconds, plus submission, lookup and abort I/O.
+// A client deadline ends waiting only. Never resubmit a command from polling.
+async function mutate(op: Operation) {
+  const isCancel = op.key.startsWith('cancel:')
   const active = isCancel ? cancelling : busy
+  const epoch = generation
+  const unavailable = () => active.value || uncertain.value.has(op.key) || !op.available()
+  if (unavailable() || !await appConfirm(op.confirmation) || epoch !== generation || unavailable()) return
+  const controller = new AbortController()
+  writes.add(controller)
   active.value = true
-  error.value = message.value = ''
+  message.value = ''
   try {
-    const result = await api.post<{ ok: boolean; state?: string }>(`${prefix}/${path}`, body)
+    const receipt = await readWithDeadline(
+      signal => api.post<Receipt>(`${prefix}/${op.path}`, op.body, { signal, retry: false, authRetried: true }),
+      isCancel ? 30_000 : 180_000, '等待超时', controller,
+    )
     if (epoch !== generation) return
-    if (result?.ok !== true) throw new Error('操作未确认成功，请刷新查看真实状态。')
-    message.value = result.state === 'pending_approval' ? '已提交审批，尚未执行。' : result.state === 'execution_failed' ? '执行未成功，请查看任务记录。' : result.state === 'cancel_requested' ? '已请求取消，最终状态以任务记录为准。' : '处理已返回，请查看执行记录和恢复结果。'
-    await load()
-  } catch (cause) { if (epoch === generation) error.value = `${cause instanceof Error ? cause.message : '操作结果未确认'}；请刷新核对，避免重复申请。` }
+    const notice = receipt?.ok === true && op.validate(receipt)
+    if (!notice) throw new Error('回执未确认')
+    message.value = notice
+  } catch {
+    if (epoch !== generation) return
+    uncertain.value.set(op.key, {
+      id: op.id, label: op.label, refreshed: false,
+      reason: controller.signal.aborted ? '等待超时，回执未确认' : '回执未确认',
+    })
+  } finally {
+    writes.delete(controller)
+  }
+  // A snapshot started before the response cannot reconcile this request.
+  snapshotRead?.abort()
+  loading.value = false
+  try { await load() }
   finally { if (epoch === generation) active.value = false }
 }
-function run(task: Task) { return mutate('maintenance/run', { action: task.action, request_id: crypto.randomUUID() }, `申请${task.label}？该动作将经过风险检查，需要审批时会进入待办。`) }
-function review(id: string, action: string) { return mutate(`actions/${encodeURIComponent(id)}/${action}`, { reason: '管理端拒绝维护申请' }, action === 'resume' ? '批准并执行此维护任务？' : '拒绝此维护申请？') }
-function cancel(id: string) { return mutate(`maintenance/${encodeURIComponent(id)}/cancel`, {}, '请求取消此任务？已经发生的操作不会自动撤销。') }
+
+function run(task: Task) {
+  const id = crypto.randomUUID()
+  return mutate({
+    key: 'run:' + task.action, id, label: task.label, path: 'maintenance/run',
+    body: { action: task.action, request_id: id },
+    confirmation: `申请${task.label}？该动作将经过风险检查，需要审批时会进入待办。`,
+    available: () => connected.value === true && tasks.value.some(row => row.action === task.action),
+    validate: receipt => {
+      if (receipt.action_id !== 'maintenance:' + id) return ''
+      switch (receipt.state) {
+        case 'pending_approval':
+        case 'approval_requested': return '已提交审批，尚未执行。'
+        case 'executed': return '已执行，请查看执行记录和恢复结果。'
+        // execution_failed also covers lost acknowledgements and pending aborts.
+        case 'execution_failed': return ''
+        default: return ''
+      }
+    },
+  })
+}
+function review(id: string, action: 'resume' | 'reject') {
+  const approve = action === 'resume'
+  return mutate({
+    key: 'review:' + id, id, label: approve ? '批准并执行' : '拒绝申请',
+    path: `actions/${encodeURIComponent(id)}/${action}`,
+    body: approve ? {} : { reason: '管理端拒绝维护申请' },
+    confirmation: approve ? '批准并执行此维护任务？' : '拒绝此维护申请？',
+    available: () => pending.value.some(item => item.action_id === id),
+    validate: receipt => {
+      if (receipt.action?.action_id !== id || receipt.action.state !== (approve ? 'executed' : 'rejected')) return ''
+      return approve ? '已执行，请查看执行记录和恢复结果。' : '已拒绝维护申请。'
+    },
+  })
+}
+function cancel(id: string) {
+  return mutate({
+    key: 'cancel:' + id, id, label: '取消任务', path: `maintenance/${encodeURIComponent(id)}/cancel`, body: {},
+    confirmation: '请求取消此任务？已经发生的操作不会自动撤销。',
+    available: () => executions.value.some(row => row.id === id && ['running', 'scheduled'].includes(row.status)),
+    validate: receipt => receipt.state === 'cancel_requested' ? '已请求取消，最终状态以任务记录为准。' : '',
+  })
+}
 const polling = useVisiblePolling(async () => Boolean(await load()), 10000, 60000)
 onMounted(() => { void load(); polling.start() })
 function retire() {
   generation++
+  for (const controller of writes) controller.abort()
+  writes.clear()
+  uncertain.value.clear()
   snapshotRead?.abort()
   snapshotRead = undefined
   closeEvidence()
@@ -150,5 +231,5 @@ onUnmounted(() => { retire(); polling.stop() })
 header,.actions,.approval { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 h3 { margin:0; font-size:18px; } p,small { color:var(--admin-muted,#64748b); } small { display:block; }
 .actions { justify-content:flex-start; } button { padding:8px 14px; border:1px solid #cbd5e1; border-radius:7px; background:var(--admin-card-bg,#fff); color:inherit; cursor:pointer; } button:disabled { opacity:.5; cursor:not-allowed; }
-table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:12px 8px; border-bottom:1px solid #e2e8f0; } .error { color:#b42318; } .approval { padding:12px 0; }
+table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:12px 8px; border-bottom:1px solid #e2e8f0; } .error { color:#b42318; overflow-wrap:anywhere; } .approval { padding:12px 0; }
 </style>
