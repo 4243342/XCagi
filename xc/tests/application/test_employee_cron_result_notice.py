@@ -50,6 +50,12 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "damaged_neighbors",
         "history_recovery",
         "registration_recovery",
+        "snapshot_occurrence",
+        "snapshot_grant",
+        "snapshot_generation",
+        "snapshot_missing",
+        "snapshot_concurrent",
+        "snapshot_withdrawn",
         "next_slot",
         "mod_revoked",
     ],
@@ -174,6 +180,47 @@ def test_only_new_opted_in_verified_original_result_notifies(
         reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         return reconcile_cron_failure_notices(repository=reopened, stopped=lambda: False, cursor={})
 
+    if scenario.startswith("snapshot_"):
+        snapshot = case.repository.get(run_id)
+        with actor.factory.begin() as db:
+            row = db.get(AgentRunRecord, run_id)
+            saved = row.payload_json
+            payload = json.loads(saved)
+            metadata = payload["metadata"]
+            marker = "cron_result_notice_grant"
+            if scenario == "snapshot_occurrence":
+                metadata["cron_occurrence"] = ["broken"]
+            elif scenario == "snapshot_grant":
+                metadata[marker]["grant"] = []
+            elif scenario == "snapshot_generation":
+                metadata[marker].pop("registration_generation")
+            else:
+                metadata.pop(marker)
+            damaged = row.payload_json = json.dumps(payload)
+        if scenario == "snapshot_concurrent":
+            # The scan read the intact row, but the locked reread sees the damage.
+            reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+            monkeypatch.setattr(reopened, "get", lambda key: snapshot if key == run_id else None)
+            assert (
+                reconcile_cron_failure_notices(
+                    repository=reopened, stopped=lambda: False, cursor={}
+                )
+                == 0
+            )
+        for _ in range(2):
+            assert scan() == 0
+        with actor.factory.begin() as db:
+            row = db.get(AgentRunRecord, run_id)
+            assert row.payload_json == damaged
+            assert db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
+            assert (
+                db.query(MobileNotificationOutbox).filter_by(title="定时任务结果已就绪").count()
+                == 0
+            )
+            row.payload_json = saved
+        if scenario == "snapshot_withdrawn":
+            opt(False)
+            opt(True)
     if scenario == "registration_recovery":
         from app.application.employee_runtime import scheduler_canonical as cron
 
@@ -181,6 +228,7 @@ def test_only_new_opted_in_verified_original_result_notifies(
             saved = cron._registration_record(db, job, actor.context).preference_value
         variants = ["{", "[]", "{}", json.dumps({**json.loads(saved), "enabled": "invalid"})]
         for invalid in (None, ["invalid"], {}):
+            variants.append(json.dumps({**json.loads(saved), "result_notice_grant": invalid}))
             enrollment = json.loads(saved)
             if invalid is None:
                 enrollment.pop("context")
@@ -370,6 +418,11 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
         "damaged_neighbors",
         "history_recovery",
         "registration_recovery",
+        "snapshot_occurrence",
+        "snapshot_grant",
+        "snapshot_generation",
+        "snapshot_missing",
+        "snapshot_concurrent",
         "next_slot",
     }
     assert sum(counts) + restarted == int(ready)
@@ -381,6 +434,8 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
         assert db.query(NeuroEventLog).filter_by(
             event_type="cron.execution.result_notice_queued",
         ).count() == int(ready)
+        if scenario in {"withdraw_reopen", "snapshot_withdrawn", "tampered_grant"}:
+            assert not db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
         if ready:
             notice = db.query(MobileNotificationOutbox).filter_by(title="定时任务结果已就绪").one()
             assert notice.user_id == actor.user_id

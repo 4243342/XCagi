@@ -165,7 +165,7 @@ class Synchronization:
         """接收远端推来的变更，写入 inbox，立即尝试应用，并记录审计日志。
 
         须携带 ``X-XCMAX-Sync-Token``（与 ``XCMAX_SYNC_SHARED_SECRET`` 一致）。"""
-        from app.db.xcmax_sync import DeliveryConflict, InvalidDeliveryId
+        from app.db.xcmax_sync import DeliveryConflict, InvalidDeliveryId, InvalidDeliveryPayload
 
         if body is None:
             return JSONResponse({"success": False, "message": "missing body"}, status_code=400)
@@ -197,7 +197,7 @@ class Synchronization:
             return receipt
         except DeliveryConflict as exc:
             return JSONResponse({"success": False, "message": str(exc)}, status_code=409)
-        except InvalidDeliveryId as exc:
+        except (InvalidDeliveryId, InvalidDeliveryPayload) as exc:
             return JSONResponse({"success": False, "message": str(exc)}, status_code=400)
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("sync_receive failed: %s", exc)

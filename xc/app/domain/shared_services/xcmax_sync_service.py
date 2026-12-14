@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import http.client
 import http.cookiejar
 import importlib
 import ipaddress
@@ -33,12 +34,15 @@ import os
 import re
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import DataError, IntegrityError
 
-from app.db.xcmax_sync import decode_sync_object, local_node_id
+from app.db.xcmax_sync import decode_sync_object, local_node_id, valid_delivery_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    from app.db.xcmax_sync import SyncDb
 
 logger = logging.getLogger(__name__)
 _DEFAULT_URLOPEN = urllib.request.urlopen
@@ -84,9 +88,17 @@ def _peer_base_url(remote_host: str | None, remote_port: int | None) -> str:
 
 def _read_sync_object(response: Any, limit: int) -> dict[str, Any]:
     # A valid prefix alone cannot acknowledge a page or a pending delivery.
-    raw = response.read(limit + 1)
+    # HTTPResponse.read(amt) can return a short body without raising when
+    # Content-Length is known. Capture the remaining size before read mutates it.
+    expected = getattr(response, "length", None)
+    try:
+        raw = response.read(limit + 1)
+    except http.client.IncompleteRead as exc:
+        raise ConnectionError("incomplete sync response") from exc
     if len(raw) > limit:
         raise ValueError("sync response exceeds byte limit")
+    if isinstance(expected, int) and len(raw) < expected:
+        raise ConnectionError("incomplete sync response")
     return decode_sync_object(raw)
 
 
@@ -126,7 +138,7 @@ def _prime_csrf_cookie(
         req = urllib.request.Request(f"{base_url}/api/health", method="GET")
         with _open_sync_request(opener, req, timeout=10) as resp:
             resp.read(4096)
-    except RECOVERABLE_ERRORS as exc:
+    except (*RECOVERABLE_ERRORS, http.client.IncompleteRead) as exc:
         logger.debug("prime sync csrf cookie failed: %s", exc)
     return _csrf_token_from_jar(jar)
 
@@ -198,17 +210,20 @@ def push_outbox(
     """读取 pending outbox 条目，逐条 POST 到远端 /api/xcmax/sync/receive。"""
     from app.db.xcmax_sync import SyncDb
 
-    base_url = _peer_base_url(remote_host, remote_port)
-
+    host = remote_host or os.environ.get("XCMAX_REMOTE_HOST", "")
+    base_url = _peer_base_url(host, remote_port)
     db = SyncDb()
+    # The scheduler, manual push and delivery hooks can race across processes.
+    # Take ownership before selecting rows; no SQLite transaction spans HTTP.
+    with db.outbox_push_lock():
+        return _push_pending(db, host.strip(), base_url)
+
+
+def _push_pending(db: SyncDb, host: str, base_url: str) -> dict[str, Any]:
     pending = db.get_pending_outbox(limit=200)
     sent = failed = 0
     opener, cookie_jar = _direct_cookie_opener()
-    csrf_token = (
-        _prime_csrf_cookie(opener, cookie_jar, base_url)
-        if any(isinstance(item.get("payload"), dict) for item in pending)
-        else ""
-    )
+    csrf_token = None
     # MODstore /api/xcmax/sync/receive fails closed without the shared node secret.
     sync_token = (os.environ.get("XCMAX_SYNC_SHARED_SECRET") or "").strip()
 
@@ -216,11 +231,21 @@ def push_outbox(
         outbox_id = item["id"]
         if not isinstance(item.get("payload"), dict):
             # Keep pending so later changes to the same entity cannot overtake it.
+            db.mark_outbox_failed(outbox_id, "invalid outbox payload; requires review", retry=True)
+            failed += 1
+            continue
+        if item.get("remote_host", "") not in ("", host):
+            # A destination recorded by the original sender takes precedence over a new default.
             db.mark_outbox_failed(
-                outbox_id, "invalid outbox payload; requires review", retry=True
+                outbox_id,
+                "outbox destination differs from configured peer",
+                retry=True,
+                expected=item,
             )
             failed += 1
             continue
+        if csrf_token is None:
+            csrf_token = _prime_csrf_cookie(opener, cookie_jar, base_url)
         payload = {
             "entity_type": item["entity_type"],
             "entity_id": item["entity_id"],
@@ -230,6 +255,7 @@ def push_outbox(
         }
         if item.get("delivery_id"):
             payload["delivery_id"] = item["delivery_id"]
+        guard = {"expected": item} if item.get("delivery_id") else {}
         try:
             body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
             req = urllib.request.Request(
@@ -242,6 +268,10 @@ def push_outbox(
                 },
                 method="POST",
             )
+            if item.get("delivery_id") and not db.delivery_still_pending(item):
+                logger.warning("outbox item %s changed before sending", outbox_id)
+                failed += 1
+                continue
             with _open_sync_request(opener, req, timeout=10) as resp:
                 receipt = _read_sync_object(resp, 64 * 1024)
             # HTTP transport success is not a durable inbox acknowledgement.
@@ -250,14 +280,26 @@ def push_outbox(
                 or receipt.get("success") is not True
                 or type(receipt.get("received")) is not int
                 or receipt["received"] != 1
-                or (
-                    "delivery_ids" in receipt
-                    and receipt["delivery_ids"] != [item.get("delivery_id")]
-                )
             ):
                 raise ValueError("remote inbox acknowledgement missing")
-            db.mark_outbox_sent(outbox_id)
-            sent += 1
+            echoed = receipt.get("delivery_ids")
+            if item.get("delivery_id") and not (
+                isinstance(echoed, list) and len(echoed) == 1 and valid_delivery_id(echoed[0])
+            ):
+                # An older peer may already have applied the change without deduplication.
+                # Keep it for reconciliation and do not replay it on the next scheduler tick.
+                db.mark_outbox_failed(
+                    outbox_id, "delivery ID not acknowledged; requires review", retry=False, **guard
+                )
+                failed += 1
+                break
+            if "delivery_ids" in receipt and echoed != [item.get("delivery_id")]:
+                raise ValueError("remote inbox acknowledgement mismatched")
+            if db.mark_outbox_sent(outbox_id, **guard):
+                sent += 1
+            else:
+                logger.warning("outbox item %s changed before acknowledgement", outbox_id)
+                failed += 1
         except urllib.error.HTTPError as exc:
             err_msg = f"HTTP {exc.code}: {exc.reason}"
             logger.warning("outbox push item %s failed: %s", outbox_id, err_msg)
@@ -266,8 +308,10 @@ def push_outbox(
             # retry via the next existing scheduled or authorized invocation.
             peer_blocked = exc.code in {401, 403, 408, 429, 502, 503, 504}
             db.mark_outbox_failed(
-                outbox_id, err_msg,
+                outbox_id,
+                err_msg,
                 retry=peer_blocked or exc.code >= 500,
+                **guard,
             )
             failed += 1
             if peer_blocked:
@@ -275,7 +319,7 @@ def push_outbox(
         except RECOVERABLE_ERRORS as exc:
             err_msg = str(exc)
             logger.warning("outbox push item %s failed: %s", outbox_id, err_msg)
-            db.mark_outbox_failed(outbox_id, err_msg, retry=True)
+            db.mark_outbox_failed(outbox_id, err_msg, retry=True, **guard)
             failed += 1
             if isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError)):
                 # A failed transport is not evidence about any unattempted row.
@@ -422,6 +466,92 @@ def _confirmed_im_fact(session, row: dict[str, Any]) -> bool:
     return False
 
 
+def _mobile_im_payload(session, row: dict[str, Any]) -> dict[str, Any] | None:
+    """Project local changes only. The older message format cannot confirm a peer receipt."""
+    from sqlalchemy import select
+
+    from app.db.models.im import ImConversationMember, ImMessage
+
+    try:
+        data = decode_sync_object(row["payload_json"])
+    except ValueError:
+        return None
+    if row["entity_type"] != "im_message":
+        if (
+            row["entity_type"] != "im_read_state"
+            or row["operation"] != "update"
+            or any(
+                type(data.get(key)) is not int or not 0 < data[key] < 2**63
+                for key in ("conversation_id", "user_id", "last_read_message_id")
+            )
+            or row["entity_id"] != f"{data['conversation_id']}:{data['user_id']}"
+        ):
+            return None
+        # Older hosts could store an arbitrary read cursor. Verify the current
+        # member and its exact message in the same conversation in one snapshot.
+        current = session.scalar(
+            select(ImMessage.id)
+            .join(
+                ImConversationMember,
+                ImConversationMember.conversation_id == ImMessage.conversation_id,
+            )
+            .where(
+                ImMessage.id == data["last_read_message_id"],
+                ImMessage.conversation_id == data["conversation_id"],
+                ImConversationMember.user_id == data["user_id"],
+                ImConversationMember.last_read_message_id == ImMessage.id,
+            )
+        )
+        return data if current is not None else None
+    if any(
+        type(data.get(key)) is not int or not 0 < data[key] < 2**63
+        for key in ("id", "conversation_id", "sender_user_id")
+    ) or row["entity_id"] != str(data["id"]):
+        return None
+    if "origin" in data and "operator_user_id" in data:
+        return data if _confirmed_im_fact(session, row) else None
+
+    # Before delegated replies existed the host emitted exactly these fields.
+    # Neither a partial modern payload nor a remote item has this authority.
+    meta = data.get("meta")
+    if (
+        set(data)
+        != {
+            "id",
+            "conversation_id",
+            "sender_user_id",
+            "sender_display_name",
+            "body",
+            "created_at",
+            "meta",
+        }
+        or row["operation"] != "insert"
+        or row["version"] != 1
+        or row["origin_node"] in {"mobile", "remote"}
+        or row["origin_node"] != local_node_id()
+        or row["actor"] != str(data["sender_user_id"])
+        or not isinstance(data["sender_display_name"], str)
+        or not isinstance(meta, dict)
+        or set(meta) != {"updated_at_ms"}
+        or type(meta["updated_at_ms"]) is not int
+        or meta["updated_at_ms"] <= 0
+    ):
+        return None
+    message = session.get(ImMessage, data["id"])
+    if (
+        message is None
+        or message.origin != "user"
+        or message.operator_user_id is not None
+        or message.conversation_id != data["conversation_id"]
+        or message.sender_user_id != data["sender_user_id"]
+        or message.body != data["body"]
+        or message.created_at is None
+        or message.created_at.isoformat() != data["created_at"]
+    ):
+        return None
+    return data
+
+
 def mobile_im_events(
     db, user_id: int, tenant_id: int | None, *, since: int | None, count_only: bool = False
 ) -> tuple[list[dict[str, Any]], int]:
@@ -449,9 +579,10 @@ def mobile_im_events(
         for row in rows:
             if since is not None:
                 cursor = row["id"]
-            elif not db.matches_local_change(row):
-                continue
-            if not _confirmed_im_fact(session, row):
+                data = _mobile_im_payload(session, row)
+                if data is None:
+                    continue
+            elif not db.matches_local_change(row) or not _confirmed_im_fact(session, row):
                 continue
             if since is None or count_only:
                 cursor += 1
@@ -462,7 +593,6 @@ def mobile_im_events(
                     | {"conflict_note": "等待管理端核对业务回执"}
                 )
             else:
-                data = json.loads(row["payload_json"])
                 fields = (
                     (
                         "id",

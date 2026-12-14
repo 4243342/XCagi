@@ -80,6 +80,13 @@ export function activeRunOfSummary(task: AgentTaskSummary): AgentRun | undefined
     : task.runs?.find(run => run.run_id === task.active_run_id)
 }
 
+export function pendingTaskAction(task?: AgentTaskSummary | null) {
+  const command = task?.control_command
+  const runId = task?.active_run_id || task?.active_run?.run_id
+  return task && runId && command?.status === 'requested'
+    && command.task_id === task.task_id && command.run_id === runId ? command.action : undefined
+}
+
 export function taskHasUncertainReceipt(task: AgentTaskSummary): boolean {
   const activeRun = activeRunOfSummary(task)
   return task.status === 'unknown' || task.metadata?.reconciliation_required === true || Boolean(activeRun && runHasUncertainReceipt(activeRun))

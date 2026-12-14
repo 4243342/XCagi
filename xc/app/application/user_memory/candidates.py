@@ -264,14 +264,17 @@ class CandidateMemory:
             return {"success": False, "message": "记忆已拒绝，不能确认"}
         if record.get("source_policy") == "blocked":
             return {"success": False, "message": "记忆来源被策略阻断"}
+        patch = dict(correction or {})
+        # A nullable confidence is an omitted correction, not a numeric value.
+        if patch.get("confidence") is None:
+            patch.pop("confidence", None)
         if (
             record.get("status") == "active"
             and record.get("eligible_for_planner") is True
-            and not correction
+            and not patch
         ):
             return {"success": True, "memory": dict(record)}
         updated = dict(record)
-        patch = dict(correction or {})
         if patch:
             if "memory_type" in patch:
                 updated["memory_type"] = self.ports.normalize_type(str(patch["memory_type"]))

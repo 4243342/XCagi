@@ -737,6 +737,7 @@ jobs:
           FHD_PUSH_IMAGE_TAR: '0'
           FHD_PUSH_APPLY_NOW: '1'
           FHD_PUSH_OFFICIAL_MAIN_RELEASE: '1'
+          FHD_PUSH_REQUIRE_FORWARD: '1'
           XCMAX_PRESERVE_RELEASE_HISTORY: '1'
         run: |
           set -euo pipefail
@@ -748,6 +749,7 @@ jobs:
           unset FHD_PUSH_SSH_KEY_RAW
           export FHD_PUSH_SSH_KEY="$key"
           # Old frozen candidates must not use a pre-fix uploader or unbound activation.
+          grep -Fq 'FHD_PUSH_REQUIRE_FORWARD' scripts/deploy/fhd-push-release.sh
           grep -Fq "CHECK_IMMUTABLE" scripts/deploy/fhd-push-release.sh
           grep -Fq "FHD_EXPECTED_RELEASE_SHA=%q FHD_EXPECTED_ARTIFACT_SHA256=%q" scripts/deploy/fhd-push-release.sh
           grep -Fq "FHD_OFFICIAL_MAIN_RELEASE=%q" scripts/deploy/fhd-push-release.sh
