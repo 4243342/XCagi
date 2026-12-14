@@ -530,9 +530,7 @@ class TestBuildChunksBranches:
         assert all("NaT" not in chunk["content"] for chunk in chunks)
 
     def test_object_chunk_values_do_not_downcast_mixed_numbers(self, svc):
-        frame = pd.DataFrame(
-            {"value": pd.Series([9007199254740993, 0.5, None], dtype=object)}
-        )
+        frame = pd.DataFrame({"value": pd.Series([9007199254740993, 0.5, None], dtype=object)})
         chunks = svc._build_chunks({"Sheet1": frame}, "synthetic.xlsx")
         assert len(chunks) == 3
         assert "9007199254740993" in chunks[0].content
