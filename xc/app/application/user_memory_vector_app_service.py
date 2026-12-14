@@ -351,7 +351,8 @@ class UserMemoryRagApplicationService:
             if len(preview) > 240:
                 preview = preview[:240] + "…"
 
-            preview += format_relation_evidence({**hit, "metadata": md})
+            relation_evidence = format_relation_evidence({**hit, "metadata": md})
+            preview += relation_evidence
             line = (
                 f"{idx}. source={source}; intent={intent}; feedback={user_feedback or '-'}; corrected_intent={corrected_intent or '-'}; "
                 f"last_used={last_used or '-'}; slots({slot_str or '-'}) ; score={score:.4f}\n"
@@ -361,14 +362,17 @@ class UserMemoryRagApplicationService:
                 break
             lines.append(line)
             if admitted_references is not None:
-                admitted_references.append(
-                    {
-                        "metadata": {
-                            "source_memory_id": md.get("source_memory_id"),
-                            "source_revision": md.get("source_revision"),
-                        }
-                    }
-                )
+                reference = {
+                    "source_memory_id": md.get("source_memory_id"),
+                    "source_revision": md.get("source_revision"),
+                }
+                if relation_evidence:
+                    reference["relation_path"] = [
+                        {"memory_id": step.get("memory_id"), "revision": step.get("revision")}
+                        for step in md["relation_path"][:3]
+                        if isinstance(step, dict)
+                    ]
+                admitted_references.append({"metadata": reference})
         if len("\n".join([*lines, footer])) > budget:
             return ""
         lines.append(footer)
