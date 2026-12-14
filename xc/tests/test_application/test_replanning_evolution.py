@@ -145,6 +145,36 @@ def test_in_progress_crash_preserves_attempt_identity(configured):
     assert calls == []
 
 
+@pytest.mark.parametrize("stage", ["running", "interrupted_unknown"])
+def test_revoked_unresolved_attempt_still_blocks_different_template(configured, stage):
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.neuro_bus.routing.learning_consumer import _refresh_state_sources
+
+    store, protocol, calls, _ = configured
+    with store.transaction() as db:
+        NeuroEventLog.__table__.create(db.connection())
+    scope = protocol["frozen"]["scope_sha256"]
+    previous_id = digest("original unresolved attempt")
+    token, state = store.claim(scope)
+    state["replanning_evolution"] = {
+        "candidate_id": previous_id,
+        "stage": stage,
+        "source_manifest": [{"event_id": digest("missing original evidence")}],
+    }
+    _refresh_state_sources(store, scope, state, revalidate_source=lambda _: False)
+    store.checkpoint(scope, token, state, release=True)
+    original = store.state(scope)["replanning_evolution"]
+    assert original["stage"] == stage
+    assert original["acceptance"] == "BLOCKED"
+    assert original["lineage_status"] == "INVALID"
+
+    result = evolution.run_replanning_candidate_tick(store=store)
+    assert result["reason"] == "previous_attempt_requires_reconciliation"
+    assert result["candidate_id"] == previous_id
+    assert calls == []
+    assert store.state(scope)["replanning_evolution"] == original
+
+
 def test_source_revoked_during_measurement_cannot_enter_review(configured, monkeypatch):
     store, _, calls, _ = configured
     checks = []
