@@ -151,6 +151,18 @@ def get_agent_dataset_access_context(runtime_context: dict[str, Any]) -> Dataset
     return cast("DatasetAccessContext", agent_dataset_access_context(runtime_context))
 
 
+def refresh_agent_dataset_access_context(
+    runtime_context: dict[str, Any],
+) -> DatasetAccessContext | None:
+    """Return no write authority when the original actor grant has been revoked."""
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    try:
+        return get_agent_dataset_access_context(runtime_context)
+    except AgentModAuthorizationError:
+        return None
+
+
 def _build_dataset_vector_index_backend(
     *, backend_name: str | None, storage_path: Path, vector_index_path: str | Path | None
 ) -> DatasetVectorIndexBackend | None:

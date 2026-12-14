@@ -225,6 +225,51 @@ def apply_setup_failure(
         result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
 
 
+def apply_native_capability_rejection(result: dict[str, Any], *, pending_model: bool) -> bool:
+    """Unify an explicit local 422 without overriding uncertain receipts."""
+    if (
+        result.get("execution_state") != "failed"
+        or result.get("reconciliation_required")
+        or pending_model
+    ):
+        return False
+    terminal = next(
+        (
+            event
+            for event in reversed(result.get("trajectory") or [])
+            if event.get("event") == "turn/completed"
+            and event.get("turn_id") == result.get("turn_id")
+            and event.get("native_error_code") == "model_capability_unverified"
+        ),
+        None,
+    )
+    if terminal is None:
+        return False
+    message = "当前模型尚未完成本次请求所需能力的独立验收，原任务与回执已保留。"
+    result.update(
+        ok=False,
+        business_completed=False,
+        reply_completed=False,
+        runtime_completed=False,
+        execution_state="blocked",
+        exit_status="runtime_qualification_required",
+        error_code="runtime_qualification_required",
+        error=message,
+        output=message,
+        failure_stage="runtime_setup",
+        failure_kind="runtime_qualification_required",
+        failure_reason=message,
+        retryable=False,
+        resume_required=False,
+        **(
+            {"required_capabilities": terminal["native_required_capabilities"]}
+            if terminal.get("native_required_capabilities")
+            else {}
+        ),
+    )
+    return True
+
+
 def public_runtime_failure(error: Exception) -> dict[str, Any]:
     """Publish a stable error code, not a private model/token/host exception."""
     from app.application.agent_runtime import configuration

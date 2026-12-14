@@ -757,6 +757,7 @@ async def run_xiaox_agent(
                 )
 
             def finish(run: AgentRun, metadata: dict[str, Any]) -> None:
+                nonlocal status
                 from app.application.agent_runtime.verification_budget import (
                     fold_runtime_time,
                     record_runtime_time,
@@ -828,6 +829,17 @@ async def run_xiaox_agent(
                         runtime_failure_stage="recovery",
                         runtime_failure_kind=result["error_code"],
                         runtime_failure_reason=result["error"],
+                    )
+                from app.application.agent_runtime.runtime_error_surface import (
+                    apply_native_capability_rejection,
+                )
+
+                if apply_native_capability_rejection(result, pending_model=bool(pending_model)):
+                    status = "blocked"
+                    run.metadata.update(
+                        runtime_failure_stage=result["failure_stage"],
+                        runtime_failure_kind=result["failure_kind"],
+                        runtime_failure_reason=result["failure_reason"],
                     )
                 result.update(_failure_diagnostics(run, result))
                 # Only refine a generic failed turn. An uncertain charge, business
@@ -1654,10 +1666,14 @@ async def run_xiaox_agent(
                                             )
                                         },
                                     }
-                                    if "native_error_kind" in fact:
-                                        data["native_error_kind"] = fact["native_error_kind"]
-                                        if "native_http_status" in fact:
-                                            data["native_http_status"] = fact["native_http_status"]
+                                    for key in (
+                                        "native_error_kind",
+                                        "native_http_status",
+                                        "native_error_code",
+                                        "native_required_capabilities",
+                                    ):
+                                        if key in fact:
+                                            data[key] = fact[key]
                                     if fact["item_type"] == "mcpToolCall":
                                         data.update(tool_id=fact["tool_id"], action=fact["action"])
 
