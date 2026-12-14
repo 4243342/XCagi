@@ -1051,6 +1051,23 @@ it.each(['paused', 'completed', 'waiting_user', 'running'])(
   },
 )
 
+it.each(['paused', 'waiting_user'])('keeps same-time %s list state when both detail reads are stale', async status => {
+  const original = { ...task, status: 'running', updated_at: '2026-12-08T01:00:00Z',
+    active_run: { ...task.active_run, status: 'running' } }
+  const latest = { ...original, status, active_run: undefined }
+  api.listTasks.mockResolvedValue({ success: true, data: [original] })
+  api.getTask.mockResolvedValue({ success: true, data: original })
+  const store = await setup({ task: task.task_id })
+  api.listTasks.mockResolvedValue({ success: true, data: [latest] })
+  await store.refresh()
+  await flushPromises()
+  expect(api.getTask).toHaveBeenCalledTimes(3)
+  expect(store.selectedTask?.status).toBe(status)
+  expect(store.selectedDetailRead.status).toBe('failed')
+  expect(wrapper.text()).toContain('重新读取详情')
+  expect(api.continueRun).not.toHaveBeenCalled()
+})
+
 it.each([['pause', '暂停'], ['resume', '恢复'], ['cancel', '取消']] as const)(
   'disables only the matching %s in the workspace and runtime panel until settlement', async (action, label) => {
     const command = { command_id: 'cmd', task_id: task.task_id, run_id: task.active_run_id, status: 'requested', action }
