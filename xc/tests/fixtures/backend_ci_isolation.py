@@ -199,7 +199,7 @@ def conversation_storage(tmp_path, monkeypatch):
     factory = sessionmaker(bind=engine)
     with factory.begin() as db:
         db.add_all(
-            User(id=owner, username=f"conversation-owner-{owner}", password="unused")
+            User(id=owner, tenant_id=7, username=f"conversation-owner-{owner}", password="unused")
             for owner in (1, 7, 123)
         )
     monkeypatch.setattr(db_session, "SessionLocal", factory)
@@ -255,7 +255,8 @@ def dialogue_db(monkeypatch, tmp_path_factory):
     factory = sessionmaker(bind=engine)
     with factory() as db:
         db.add_all(
-            User(id=i, username=f"owner-{i}", password="test") for i in (1, 2, 31, 41, 42, 71)
+            User(id=i, tenant_id=12 if i == 41 else 1, username=f"owner-{i}", password="test")
+            for i in (1, 2, 31, 41, 42, 71)
         )
         db.commit()
 

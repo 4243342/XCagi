@@ -19,7 +19,7 @@ def storage(tmp_path, monkeypatch):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine)
     with factory.begin() as db:
-        db.add(User(id=42, username="receipt-owner", password="test"))
+        db.add(User(id=42, tenant_id=1, username="receipt-owner", password="test"))
 
     @contextmanager
     def isolated_db():

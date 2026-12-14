@@ -161,9 +161,9 @@ def test_scope_rebuilt_for_each_request_and_reset_after_exception(trusted_actor)
 
 
 def test_disabled_actor_and_cleared_conversation_invalidate_grants(trusted_actor):
-    from app.db.models import AIConversationSession
     from app.db.models.user import User
     from app.domain.shared_services.conversation_service import lock_conversation_session
+    from tests.fixtures.conversation_scope import host_session
 
     actor = trusted_actor()
     with actor.factory.begin() as db:
@@ -172,9 +172,7 @@ def test_disabled_actor_and_cleared_conversation_invalidate_grants(trusted_actor
         )
     store, _, grant = make_binding(actor, conversation_id="original-chat", _conversation_revision=0)
     with actor.factory.begin() as db:
-        db.query(AIConversationSession).filter_by(session_id="original-chat").update(
-            {"revision": 1}
-        )
+        host_session(db, actor, "original-chat").revision = 1
     with binding_error("conversation_changed"):
         store.authenticate(grant.mcp_token)
     other, _, other_grant = make_binding(actor)

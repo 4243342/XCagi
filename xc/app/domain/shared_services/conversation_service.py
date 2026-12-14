@@ -26,6 +26,7 @@ from app.domain.conversation.message_visibility import (
     ordered_public_sessions,
     public_messages,
 )
+from app.domain.conversation.storage_scope import session_page_scope, storage_scope, storage_tenant
 from app.domain.shared_services.mobile_push import notify_user
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -60,15 +61,31 @@ def lock_conversation_session(
         raise PermissionError("A durable conversation owner is required")
     if session_id.startswith(EMPLOYEE_MEMORY_PREFIX) != employee_memory:
         raise PermissionError("conversation session is reserved for employee memory")
-    query = db.query(AIConversationSession).filter(AIConversationSession.session_id == session_id)
+    scope = None if employee_memory else storage_scope(db, user_id)
+    query = db.query(AIConversationSession).filter(
+        scope.key(session_id) if scope else AIConversationSession.session_id == session_id
+    )
     session = (query if read_only else query.with_for_update()).first()
     if session is None:
         if not create or expected_revision not in (None, 0):
             raise ConversationRevisionError("conversation no longer exists")
+        if (
+            scope
+            and db.query(AIConversationSession.id)
+            .filter(
+                AIConversationSession.session_id == session_id,
+                AIConversationSession.public_session_id.is_(None),
+            )
+            .first()
+            is not None
+        ):
+            raise PermissionError(
+                "conversation may belong to another user; reconcile history first"
+            )
         try:
             with db.begin_nested():
                 session = AIConversationSession(
-                    session_id=session_id,
+                    **(scope.new_session(session_id) if scope else {"session_id": session_id}),
                     user_id=user_id,
                     revision=0,
                     message_count=0,
@@ -91,12 +108,12 @@ def delete_owned_conversation(
     db: Session, session_id: str, owner: int | None, *, tombstone_missing: bool
 ) -> bool:
     """Fence deletion once. Only the existing pending-turn path reserves an absent ID."""
-    if session_id.startswith(EMPLOYEE_MEMORY_PREFIX):
+    if not owner or session_id.startswith(EMPLOYEE_MEMORY_PREFIX):
         return False
     begin_conversation_write(db)
     previous = (
         db.query(AIConversationSession)
-        .filter(AIConversationSession.session_id == session_id)
+        .filter(storage_scope(db, owner).session(session_id))
         .with_for_update()
         .first()
     )
@@ -274,6 +291,7 @@ class ConversationService(NeuroEventPublisherMixin):
         metadata: str = "",
         *,
         idempotency_key: str = "",
+        expected_scope: tuple[str, str] | None = None,
         expected_revision: int | None = None,
     ) -> int:
         from app.domain.conversation.client_metadata import strip_client_recall_binding
@@ -282,6 +300,7 @@ class ConversationService(NeuroEventPublisherMixin):
             session_id=session_id,
             user_id=user_id,
             expected_revision=expected_revision,
+            expected_scope=expected_scope,
             messages=[
                 {
                     "role": role,
@@ -300,6 +319,7 @@ class ConversationService(NeuroEventPublisherMixin):
         user_id: str,
         messages: list[dict[str, Any]],
         expected_revision: int | None = None,
+        expected_scope: tuple[str, str] | None = None,
         _employee_memory: bool = False,
     ) -> list[int]:
         """Commit a complete receipt atomically, fenced by the conversation revision."""
@@ -317,6 +337,11 @@ class ConversationService(NeuroEventPublisherMixin):
                 create=True,
                 employee_memory=_employee_memory,
             )
+            if expected_scope is not None and (session.scope_tenant_id, session.scope_mod_id) != (
+                storage_tenant(owner, expected_scope[0]),
+                expected_scope[1],
+            ):
+                raise ConversationRevisionError("conversation scope changed before projection")
             for item in messages:
                 role, content = str(item["role"]), str(item["content"])
                 intent = str(item.get("intent") or "")
@@ -337,7 +362,7 @@ class ConversationService(NeuroEventPublisherMixin):
                     candidates = (
                         db.query(AIConversation)
                         .filter(
-                            AIConversation.session_id == session_id,
+                            AIConversation.session_id == session.session_id,
                             AIConversation.user_id == message_owner,
                             AIConversation.conversation_metadata.contains(marker, autoescape=True),
                         )
@@ -374,7 +399,7 @@ class ConversationService(NeuroEventPublisherMixin):
                         ids.append(int(prior.id))
                         continue
                 row = AIConversation(
-                    session_id=session_id,
+                    session_id=session.session_id,
                     user_id=message_owner,
                     role=role,
                     content=content,
@@ -451,7 +476,7 @@ class ConversationService(NeuroEventPublisherMixin):
                         return None
                     raise
                 messages = db.query(AIConversation).filter(
-                    AIConversation.session_id == session_id,
+                    AIConversation.session_id == session.session_id,
                     AIConversation.user_id == user_id,
                     public_messages(db),
                 )
@@ -588,22 +613,23 @@ class ConversationService(NeuroEventPublisherMixin):
         """
         with get_db() as db:
             try:
-                query = db.query(AIConversation).filter(
-                    AIConversation.session_id == session_id, public_messages(db)
+                query = db.query(AIConversation).filter(public_messages(db))
+                if user_id is None:
+                    return []
+                owner = self._normalize_user_id(user_id)
+                if isinstance(user_id, bool) or owner is None or owner <= 0:
+                    return []
+                query = query.join(
+                    AIConversationSession,
+                    AIConversationSession.session_id == AIConversation.session_id,
+                ).filter(
+                    storage_scope(db, owner).session(session_id),
+                    AIConversationSession.deleted_at.is_(None),
+                    AIConversation.user_id == str(owner),
                 )
-                if user_id is not None:
-                    owner = self._normalize_user_id(user_id)
-                    if isinstance(user_id, bool) or owner is None or owner <= 0:
-                        return []
-                    query = query.join(
-                        AIConversationSession,
-                        AIConversationSession.session_id == AIConversation.session_id,
-                    ).filter(
-                        AIConversationSession.user_id == owner,
-                        AIConversationSession.deleted_at.is_(None),
-                        AIConversation.user_id == str(owner),
-                    )
-                return self._recent_messages(query, limit)
+                return [
+                    (row[0], session_id, *row[2:]) for row in self._recent_messages(query, limit)
+                ]
             except RECOVERABLE_ERRORS as e:
                 logger.error("获取会话消息失败: %s", e)
                 raise
@@ -623,12 +649,10 @@ class ConversationService(NeuroEventPublisherMixin):
             try:
                 query = ordered_public_sessions(db, include_private_presence=True)
 
-                if user_id:
-                    owner = self._normalize_user_id(user_id)
-                    query = query.filter(
-                        (AIConversationSession.user_id == owner)
-                        | (AIConversationSession.user_id.is_(None))
-                    )
+                if not user_id:
+                    return []
+                owner = self._normalize_user_id(user_id)
+                query = query.filter(session_page_scope(owner))
 
                 sessions = query.limit(limit).all()
 
@@ -640,7 +664,7 @@ class ConversationService(NeuroEventPublisherMixin):
                     result.append(
                         (
                             session.id,
-                            session.session_id,
+                            session.public_session_id,
                             session.user_id,
                             title,
                             summary,
@@ -670,12 +694,10 @@ class ConversationService(NeuroEventPublisherMixin):
         with get_db() as db:
             try:
                 query = db.query(AIConversationSession).filter(
-                    AIConversationSession.session_id == session_id,
+                    storage_scope(db, self._normalize_user_id(user_id)).session(session_id),
                     AIConversationSession.deleted_at.is_(None),
                     ~AIConversationSession.session_id.startswith(EMPLOYEE_MEMORY_PREFIX),
                 )
-                if user_id is not None:
-                    query = query.filter(AIConversationSession.user_id == user_id)
                 session = query.first()
 
                 if session:
@@ -719,7 +741,7 @@ class ConversationService(NeuroEventPublisherMixin):
                     db.query(User.id).filter(User.id == owner).with_for_update().one()
                     latest = (
                         ordered_public_sessions(db)
-                        .filter(AIConversationSession.user_id == owner)
+                        .filter(session_page_scope(owner))
                         .order_by(None)
                         .order_by(
                             AIConversationSession.created_at.desc(), AIConversationSession.id.desc()
@@ -727,10 +749,10 @@ class ConversationService(NeuroEventPublisherMixin):
                         .first()
                     )
                     if latest is not None:
-                        return latest.session_id
+                        return latest.public_session_id
                 session_id = str(uuid.uuid4())
                 session = AIConversationSession(
-                    session_id=session_id,
+                    **storage_scope(db, owner).new_session(session_id),
                     user_id=owner,
                     title=title,
                     message_count=0,

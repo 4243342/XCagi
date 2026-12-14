@@ -676,15 +676,35 @@ def test_conversation_projection_uses_session_owner_even_if_message_claims_anoth
     with database.begin() as db:
         db.add_all(
             [
-                User(id=71, username="synthetic-owner", password="unused"),
-                User(id=72, username="synthetic-other", password="unused"),
+                User(id=71, username="synthetic-owner", password="unused", tenant_id=7),
+                User(id=72, username="synthetic-other", password="unused", tenant_id=7),
             ]
         )
     with database.begin() as db:
         db.add_all(
             [
-                AIConversationSession(session_id="own", user_id=71),
-                AIConversationSession(session_id="other", user_id=72),
+                AIConversationSession(
+                    session_id="own",
+                    user_id=71,
+                    public_session_id="visible",
+                    scope_tenant_id="7",
+                    scope_mod_id="",
+                ),
+                AIConversationSession(
+                    session_id="other",
+                    user_id=72,
+                    public_session_id="other",
+                    scope_tenant_id="7",
+                    scope_mod_id="",
+                ),
+                AIConversationSession(session_id="old", user_id=71),
+                AIConversationSession(
+                    session_id="mod",
+                    user_id=71,
+                    public_session_id="visible",
+                    scope_tenant_id="7",
+                    scope_mod_id="mod-a",
+                ),
             ]
         )
         db.add_all(
@@ -692,6 +712,8 @@ def test_conversation_projection_uses_session_owner_even_if_message_claims_anoth
                 AIConversation(
                     session_id="own", user_id="72", role="assistant", content="own-session"
                 ),
+                AIConversation(session_id="old", user_id="71", role="user", content="old"),
+                AIConversation(session_id="mod", user_id="71", role="user", content="mod"),
                 AIConversation(
                     session_id="other", user_id="71", role="assistant", content="other-session"
                 ),
@@ -701,6 +723,7 @@ def test_conversation_projection_uses_session_owner_even_if_message_claims_anoth
     assert [item["content"] for item in queries._ai_conversation_changes(Principal())] == [
         "own-session"
     ]
+    assert queries._ai_conversation_changes(Principal())[0]["session_id"] == "visible"
     assert queries._ai_conversation_changes(Principal(id=0)) == []
 
 
@@ -710,7 +733,10 @@ async def test_device_update_persists_scoped_row_and_leaves_other_user_token(dat
         db.add_all(
             [
                 MobileDeviceToken(
-                    user_id=72, fcm_token="fixture-token", push_token="other-push", device_label="other"
+                    user_id=72,
+                    fcm_token="fixture-token",
+                    push_token="other-push",
+                    device_label="other",
                 ),
                 MobileDeviceToken(user_id=71, fcm_token="fixture-token", device_label="old"),
             ]

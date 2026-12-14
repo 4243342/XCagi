@@ -181,8 +181,10 @@ def project_enterprise_outcome_to_conversation(
         return None
     try:
         from app.application.agent_orchestrator import AgentOrchestrator
-        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
         from app.application.agent_orchestrator.run_audit_scope import _result_scope
+        from app.domain.task_lifecycle.agent_runtime_contract import (
+            canonical_digest as canonical_hash,
+        )
         from app.services import get_conversation_service
 
         run = (
@@ -256,6 +258,10 @@ def project_enterprise_outcome_to_conversation(
         revision = runtime.get("_conversation_revision")
         return get_conversation_service().save_message(
             session_id=session_id,
+            expected_scope=(
+                str(runtime.get("tenant_id") or ""),
+                str(runtime.get("mod_id") or runtime.get("active_mod_id") or ""),
+            ),
             user_id=run.user_id,
             role="assistant",
             content=_enterprise_content(summary),
@@ -523,6 +529,10 @@ def project_terminal_run_to_conversation(
             content = "\n".join([content, *deliverables])
         message_id = get_conversation_service().save_message(
             session_id=session_id,
+            expected_scope=(
+                str(runtime.get("tenant_id") or ""),
+                str(runtime.get("mod_id") or runtime.get("active_mod_id") or ""),
+            ),
             user_id=str(run.user_id or ""),
             role="assistant",
             content=content[:8000],
