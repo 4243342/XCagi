@@ -563,7 +563,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       id: row.pack_id,
       display_name: label,
       username: row.pack_id,
-      subtitle: `${department || 'AI 员工'} · 可执行`,
+      subtitle: `${department || 'AI 员工'} · ${row.runtime_ok === true ? '可执行' : row.prompt_only ? '仅对话' : '不可执行'}`,
       description: String(row.description || ''),
       area: department,
       status: 'on_duty',

@@ -13,7 +13,7 @@ it('shows real states and cancels through the existing admin API', async () => {
  const wrapper = mount(Panel); await flushPromises()
  expect(wrapper.text()).toContain('隔离验收'); expect(wrapper.text()).toContain('尚未核实')
  await wrapper.findAll('button').find(b => b.text() === '取消任务')!.trigger('click'); await flushPromises()
- expect(api.post).toHaveBeenCalledWith('/api/xcmax/admin/autonomy/maintenance/1/cancel', {})
+ expect(api.post).toHaveBeenCalledWith('/api/xcmax/admin/autonomy/maintenance/1/cancel', {}, expect.objectContaining({ retry: false, authRetried: true }))
  expect(wrapper.text()).toContain('最终状态以任务记录为准'); wrapper.unmount()
 })
 it('clears old task data and disables execution when connection fails', async () => {
@@ -116,4 +116,135 @@ it('does not accept malformed execution rows as a live snapshot', async () => {
   expect(wrapper.text()).toContain('维护状态返回不完整')
   expect(wrapper.text()).not.toContain('申请重启服务')
   wrapper.unmount()
+})
+
+const approval = { action_id: 'maintenance:old', label: '重启服务' }
+const withApproval = { ...snapshot, pending: [approval], tasks: [...snapshot.tasks, { action: 'clear_logs', label: '清理过期日志' }] }
+
+it.each(['申请重启服务', '批准并执行', '拒绝', '取消任务'])('bounds %s and keeps its original reference after polling', async label => {
+  vi.mocked(api.get).mockResolvedValue(withApproval)
+  let finish!: (receipt: unknown) => void
+  vi.mocked(api.post).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const wrapper = mount(Panel)
+  const button = (name: string) => wrapper.findAll('button').find(b => b.text() === name)!
+  try {
+    await flushPromises()
+    await button(label).trigger('click')
+    await flushPromises()
+    const [, body, options] = vi.mocked(api.post).mock.calls[0]
+    const id = label === '申请重启服务' ? (body as { request_id: string }).request_id :
+      label === '取消任务' ? '1' : approval.action_id
+    await vi.advanceTimersByTimeAsync(200_000)
+    await flushPromises()
+    expect(wrapper.text()).toContain('等待超时')
+    expect(wrapper.text()).toContain('编号 ' + id)
+    expect(options?.signal?.aborted).toBe(true)
+    expect(button(label).attributes('disabled')).toBeDefined()
+    if (label === '批准并执行') expect(button('拒绝').attributes('disabled')).toBeDefined()
+    expect(button('申请清理过期日志').attributes('disabled')).toBeUndefined()
+    finish({ ok: true, state: 'cancel_requested' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('已请求取消')
+    await button('已核对原记录').trigger('click')
+    await flushPromises()
+    expect(button(label).attributes('disabled')).toBeUndefined()
+    expect(api.post).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})
+
+it.each(['申请重启服务', '批准并执行', '拒绝'])('does not accept a different action for %s', async label => {
+  vi.mocked(api.get).mockResolvedValue(withApproval)
+  vi.mocked(api.post).mockResolvedValueOnce({ ok: true, state: 'pending_approval', action_id: 'other',
+    action: { action_id: 'other', state: 'executed' } })
+  const wrapper = mount(Panel)
+  try {
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('回执未确认')
+    expect(wrapper.text()).not.toContain('已提交审批')
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(wrapper.text()).toContain('回执未确认')
+    expect(api.post).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})
+
+it('keeps an uncertain executor failure visible after a failed snapshot and requires an explicit check', async () => {
+  const wrapper = mount(Panel)
+  try {
+    await flushPromises()
+    vi.mocked(api.post).mockImplementationOnce(async (_, body) => ({
+      ok: true, action_id: 'maintenance:' + (body as { request_id: string }).request_id,
+      state: 'execution_failed', result: { ok: false, detail: 'rundeck:unconfirmed_requires_reconciliation; execution=unknown' },
+    }))
+    vi.mocked(api.get).mockRejectedValueOnce(new Error('offline'))
+    await wrapper.findAll('button').find(b => b.text() === '申请重启服务')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('offline')
+    expect(wrapper.text()).toContain('请核对原记录')
+    const checked = () => wrapper.findAll('button').find(b => b.text() === '已核对原记录')!
+    expect(checked().attributes('disabled')).toBeDefined()
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+    expect(checked().attributes('disabled')).toBeUndefined()
+    vi.mocked(appConfirm).mockResolvedValueOnce(false)
+    await checked().trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('请核对原记录')
+    expect(api.post).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})
+
+it('retires a pending write on account change without publishing its response', async () => {
+  let finish!: (data: unknown) => void
+  vi.mocked(api.post).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const wrapper = mount(Panel)
+  try {
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '取消任务')!.trigger('click')
+    await flushPromises()
+    productReadAccountEpoch.value++
+    finish({ ok: true, state: 'cancel_requested' })
+    await flushPromises()
+    expect(vi.mocked(api.post).mock.calls[0][2]?.signal?.aborted).toBe(true)
+    expect(wrapper.text()).not.toContain('已请求取消')
+    expect(wrapper.text()).not.toContain('编号 1')
+    expect(wrapper.text()).not.toContain('回执未确认')
+  } finally { wrapper.unmount() }
+})
+
+it('supersedes a pre-approval snapshot and shows only the fresh result', async () => {
+  vi.mocked(api.get).mockResolvedValueOnce(withApproval)
+  const wrapper = mount(Panel)
+  try {
+    await flushPromises()
+    let finish!: (data: unknown) => void
+    vi.mocked(api.get).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await wrapper.find('button').trigger('click')
+    vi.mocked(api.post).mockResolvedValueOnce({ ok: true, action: { ...approval, state: 'executed' } })
+    await wrapper.findAll('button').find(b => b.text() === '批准并执行')!.trigger('click')
+    await flushPromises()
+    expect(vi.mocked(api.get).mock.calls[1][2]?.signal?.aborted).toBe(true)
+    finish(withApproval)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('批准并执行')
+    expect(wrapper.text()).toContain('已执行，请查看')
+    expect(api.post).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})
+
+it('does not cancel a task that finished while the confirmation dialog was open', async () => {
+  let finish!: (ok: boolean) => void
+  vi.mocked(appConfirm).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const wrapper = mount(Panel)
+  try {
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '取消任务')!.trigger('click')
+    vi.mocked(api.get).mockResolvedValueOnce({ ...snapshot, executions: [] })
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+    finish(true)
+    await flushPromises()
+    expect(api.post).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
 })

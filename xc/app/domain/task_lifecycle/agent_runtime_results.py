@@ -464,6 +464,24 @@ def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
             or receipt.get("pending_approval")
             or receipt.get("committed")
             or receipt.get("verified")
+            or receipt.get("needs_user_input")
+            or receipt.get("run_id") != row.get("child_run_id")
+            or receipt.get("task_id") != row.get("child_task_id")
+        ):
+            return False
+        # Only the matching outer read status is eligible for this exception.
+        # A child reconciliation flag, nested uncertainty or accepted verification
+        # contradicts a definitive failure and must retain the original receipt.
+        report = receipt.get("verification")
+        if report is not None and (
+            not isinstance(report, dict)
+            or report.get("accepted")
+            or verification_supports_business_completion(report)
+        ):
+            return False
+        if execution_result_outcome_unknown(
+            {key: value for key, value in receipt.items() if key != "status"},
+            include_execution=True,
         ):
             return False
         failed = True
