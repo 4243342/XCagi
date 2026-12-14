@@ -77,6 +77,7 @@ def _result_url(item: object, field: str) -> str:
     if len(url) > MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH:
         return ""
     try:
+        url.encode("utf-8")
         origin = urlsplit(canonical_origin(url))
         if origin.port == 0 or urlsplit(url).netloc.endswith(":"):
             return ""
@@ -86,8 +87,18 @@ def _result_url(item: object, field: str) -> str:
 
 
 def _has_text_fields(item: dict[str, Any], *fields: str) -> bool:
-    """Optional provider text may be null or absent, never an arbitrary JSON value."""
-    return all(item.get(field) is None or isinstance(item[field], str) for field in fields)
+    """Optional provider text must be UTF-8 encodable when present."""
+    for field in fields:
+        value = item.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return False
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+    return True
 
 
 def _check_search_members(hits: list[WebSearchHit], invalid: int) -> None:

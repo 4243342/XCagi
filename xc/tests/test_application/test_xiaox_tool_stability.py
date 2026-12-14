@@ -776,3 +776,62 @@ def test_discovery_alone_does_not_publish_task_read_projection(bridge_setup):
     )
     assert rejected["error_code"] == "capability_not_projected"
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_varying_discovery_and_failed_execution_cannot_replenish_progress(trusted_actor, mixed):
+    actor = trusted_actor()
+    store, run, grant = make_binding(actor)
+    generation = grant.binding.metadata["generation"]
+    for index in range(6):
+        name = "execute_action" if mixed and index % 2 else "capability_search"
+        arguments = {"query": f"variant-{index}", "call_id": f"call-{index}"}
+        result = (
+            {"success": False, "status": "not_started", "error_code": f"failure-{index}"}
+            if name == "execute_action"
+            else {"success": True, "capabilities": [{"tool_id": f"candidate-{index}"}]}
+        )
+        store.admit_tool_invocation(run.run_id, name, arguments, generation=generation)
+        store.observe_tool_result(run.run_id, name, arguments, result, generation=generation)
+    reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=actor.factory))
+    saved = reopened.get(run.run_id)
+    assert saved.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
+    assert saved.metadata["tool_call_limit"]["consecutive_without_business_progress"] == 6
+    assert saved.metadata["calls"] == {}
+    with pytest.raises(XiaoxBindingError) as error:
+        reopened.authenticate(grant.model_token, "model")
+    assert error.value.code == "tool_loop_detected"
+
+
+def test_interactive_call_budget_is_durable_and_does_not_reset(trusted_actor):
+    from app.application.agent_runtime.verification_budget import (
+        INTERACTIVE_BUDGET_KEY,
+        interactive_query_budget,
+    )
+    from app.infrastructure.billing.model_usage import estimate_llm_cost_units
+
+    actor = trusted_actor()
+    store, run, grant = make_binding(actor)
+    budget = interactive_query_budget(32_000)
+    assert budget == {
+        "tool_calls": 12,
+        "model_calls": 12,
+        "active_seconds": 120,
+        "cost_units": 6 * estimate_llm_cost_units(total_tokens=32_000),
+    }
+    store.update(
+        run.run_id,
+        lambda parent, _metadata: parent.metadata.update({INTERACTIVE_BUDGET_KEY: budget}),
+    )
+    for index in range(12):
+        _observe(store, run, grant, index, value=index)
+    store.close(run.run_id, "waiting_user")
+    reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=actor.factory))
+    renewed = reopened.create(run.run_id)
+    assert renewed.binding.metadata["tool_invocation_count"] == 12
+    assert renewed.binding.run.metadata[INTERACTIVE_BUDGET_KEY] == budget
+    with pytest.raises(XiaoxBindingError) as error:
+        reopened.admit_tool_invocation(
+            run.run_id, "execute_action", {}, generation=renewed.binding.metadata["generation"]
+        )
+    assert error.value.code == "tool_call_budget_exhausted"
