@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import logging
-import math
 import re
 import time
 from collections.abc import Callable
@@ -37,6 +36,10 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_verified,
     runtime_failure_diagnostics,
 )
+from app.domain.task_lifecycle.verification_schedule import (
+    readable_review_source,
+    valid_recovery_time,
+)
 from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.xiaox.binding import (
     _KEY,
@@ -49,6 +52,12 @@ from app.infrastructure.xiaox.binding import (
 from app.infrastructure.xiaox.receipts import project_child_calls
 
 logger = logging.getLogger(__name__)
+
+
+def _receipt_read_interval(gateway_state: object) -> int:
+    # Only an overdue settlement without a durable draft is reported missing.
+    # Keep checking for a late original, without treating it as a live settlement.
+    return 300 if gateway_state == "receipt_missing" else 30
 
 
 def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRun:
@@ -98,7 +107,7 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         if not isinstance(observed, dict) or not isinstance(key, str):
             continue
         lease = observed.get("reconciliation_after", 0)
-        if type(lease) not in (int, float) or not math.isfinite(lease):
+        if not valid_recovery_time(lease):
             continue
         repair_inventory = missing_reconciled_inventory_response(observed)
         if (
@@ -136,7 +145,8 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                 claimed = None
                 call = (current.get("model_requests") or {}).get(key)
                 if not current.get("coordinator_active") and call == observed:
-                    call.update(reconciliation_after=time.time() + 30)
+                    delay = _receipt_read_interval(call.get("gateway_receipt_state"))
+                    call.update(reconciliation_after=time.time() + delay)
                     claimed = copy.deepcopy(call)
 
             store.update(run.run_id, claim)
@@ -178,9 +188,16 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                             and pending.get("gateway_receipt_state") != gateway_state
                         ):
                             pending["gateway_receipt_state"] = gateway_state
+                            delay = _receipt_read_interval(gateway_state)
+                            pending["reconciliation_after"] = time.time() + delay
                             parent.add_event(
                                 "runtime.model.receipt_pending",
-                                "原模型请求尚未取得可核验终态",
+                                (
+                                    "原模型结算已超时且缺少回执，请核对原请求和账务。"
+                                    "系统会在 5 分钟后复查原回执，不会重发任务。"
+                                    if gateway_state == "receipt_missing"
+                                    else "原模型请求尚未取得可核验终态"
+                                ),
                                 {"model_request_id": key, "gateway_state": gateway_state},
                             )
 
@@ -226,7 +243,9 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                         expected_request=copy.deepcopy(call),
                     )
                 continue
-            terminal = original_model_response(call, payload.get("response"), expected.response_model)
+            terminal = original_model_response(
+                call, payload.get("response"), expected.response_model
+            )
             if terminal is None:
                 continue
             raw_headers = payload.get("headers")
@@ -271,6 +290,7 @@ def projection_allowed(run: AgentRun) -> bool:
         run.metadata.get("runtime_type") == "xiaox"
         and run.status in {"waiting_user", "running", "blocked", "unknown"}
         and run.metadata.get("runtime_goal_contract")
+        and readable_review_source(run)
         and metadata.get("calls")
         and not metadata.get("coordinator_active")
         and metadata.get("revoked") is True
@@ -800,17 +820,13 @@ def _synchronous_continuation_calls(run: AgentRun) -> dict[str, Any]:
     config = metadata.get("runtime_config") or {}
     spent = metadata.get("active_seconds", 0)
     reserved = metadata.get("active_reserved_seconds", 0)
-    if type(reserved) not in (int, float) or not math.isfinite(reserved) or reserved < 0:
+    if not valid_recovery_time(reserved):
         raise XiaoxBindingError("runtime_budget_exhausted", "原任务未知活动占额无效")
     limit = config.get("max_active_seconds") if isinstance(config, dict) else None
     maximum_calls = config.get("max_model_calls") if isinstance(config, dict) else None
     if (
-        type(spent) not in {int, float}
-        or not math.isfinite(spent)
-        or spent < 0
-        or not isinstance(limit, (int, float))
-        or isinstance(limit, bool)
-        or not math.isfinite(limit)
+        not valid_recovery_time(spent)
+        or not valid_recovery_time(limit)
         or not 0 < limit <= 3570
         or spent + reserved >= limit
         or type(maximum_calls) is not int

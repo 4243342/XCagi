@@ -2,7 +2,7 @@ import type { AgentArtifact, AgentRun, AgentRunEvent, AgentRunStep, AgentTaskCap
 import type { TaskItem, TaskStatus } from '@/composables/useChatPersistence'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
 import { activeRunOfSummary, runHasUncertainReceipt, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
-import { taskStateDimensions } from '@/utils/taskWorkspacePresentation'
+import { taskStateDimensions, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
 export type TaskWorkspaceRun = AgentRun & { capabilities?: AgentTaskCapabilities }
 
@@ -66,8 +66,8 @@ function stageOf(raw: string): string {
     planning: '正在生成执行计划',
     running: '执行中',
     retrying: '正在重试',
-    waiting_user: '等待审批或用户确认',
-    waiting_approval: '等待审批或用户确认',
+    waiting_user: '等待处理',
+    waiting_approval: '等待审批',
     waiting_input: '等待补充信息',
     waiting_auth: '等待授权',
     accepted: '已受理，等待执行',
@@ -167,7 +167,7 @@ export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[], activeRunId?: 
         title,
         status,
         progress: exactProgress(steps, rawStatus),
-        stage: stageOf(rawStatus),
+        stage: stageOf(rawStatus === 'waiting_user' && current.approval_status === 'pending' ? 'waiting_approval' : rawStatus),
         summary:
           status === 'success'
             ? `任务已完成 · ${ordered.length} 次运行 · ${toolCalls.length} 次工具调用`
@@ -210,26 +210,40 @@ export function groupAgentRunsIntoTasks(runs: TaskWorkspaceRun[], activeRunId?: 
 
 // A bounded run list has no active_run_id. Match the server's unique highest
 // attempt rule for projection recovery, never the most recently updated worker.
-export function recoverTaskHistory(runs: AgentRun[], known: TaskItem[]): TaskItem[] {
+export function recoverTaskHistory(runs: AgentRun[], known: TaskItem[]) {
   const groups = new Map<string, AgentRun[]>()
-  const ids = new Set<string>()
+  const ids = new Map<string, string>()
+  const rejected = new Set<string>()
+  const recovered: AgentRun[] = []
   for (const run of runs) {
-    if (typeof run?.run_id !== 'string' || !run.run_id.trim() || ids.has(run.run_id)
-        || typeof run.status !== 'string' || !run.status.trim()) throw new Error('运行记录不完整或重复')
-    ids.add(run.run_id)
-    const context = taskContextOf(run)
-    const attempt = asRecord(asRecord(run.metadata).task_context).attempt
-    if (!context.task_id || (attempt !== undefined && (!Number.isSafeInteger(attempt) || Number(attempt) < 1))) {
-      throw new Error('运行轮次不明确')
+    if (!run || typeof run !== 'object') continue
+    const context = asRecord(asRecord(run.metadata).task_context)
+    const runId = typeof run.run_id === 'string' ? run.run_id.trim() : ''
+    const taskId = typeof context.task_id === 'string' ? context.task_id.trim() : runId
+    // A damaged newer attempt must not promote an earlier result. Repeated
+    // run IDs invalidate both groups, independent of the order of the rows.
+    if (runId && ids.has(runId)) {
+      rejected.add(ids.get(runId)!)
+      rejected.add(taskId)
     }
-    const group = groups.get(context.task_id) || []
+    if (runId) ids.set(runId, taskId)
+    if (!taskId || !runId || runId !== run.run_id || (context.task_id != null && typeof context.task_id !== 'string')
+        || typeof run.status !== 'string' || !run.status.trim()
+        || (context.attempt !== undefined && (!Number.isSafeInteger(context.attempt) || Number(context.attempt) < 1))
+        || [run.steps, run.tool_calls, run.events, run.artifacts].some(rows => rows != null &&
+          (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))))) {
+      rejected.add(taskId)
+      continue
+    }
+    const group = groups.get(taskId) || []
     group.push(run)
-    groups.set(context.task_id, group)
+    groups.set(taskId, group)
   }
 
   // The latest 200 runs can omit entire tasks. Absence is not an archive receipt.
   const items = new Map(known.filter(item => item.type === 'agent_task').map(item => [item.id, item]))
   for (const [taskId, history] of groups) {
+    if (rejected.has(taskId)) continue
     const highest = Math.max(...history.map(run => taskContextOf(run).attempt))
     const candidates = history.filter(run => taskContextOf(run).attempt === highest)
     if (candidates.length !== 1) continue
@@ -243,8 +257,23 @@ export function recoverTaskHistory(runs: AgentRun[], known: TaskItem[]): TaskIte
     }
     const [item] = groupAgentRunsIntoTasks(history, current.run_id)
     items.set(item.id, item)
+    recovered.push(current)
   }
-  return [...items.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  return { items: [...items.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)), recovered }
+}
+
+// Use server controls for commands. Status-based display defaults are not a server decision.
+export function taskControlSnapshot(task: AgentTaskSummary) {
+  const command = task.control_command
+  const runId = task.active_run_id || task.active_run?.run_id
+  const controlCommand = command && runId && command.task_id === task.task_id && command.run_id === runId ? command : undefined
+  const pendingControl = controlCommand?.status === 'requested' ? controlCommand.action : undefined
+  const uncertain = taskHasUncertainReceipt(task)
+  const active: TaskWorkspaceRun | undefined = activeRunOfSummary(task)
+  const capabilities = uncertain
+    ? { approve: false, pause: false, resume: false, cancel: false, retry: false, evidence: true }
+    : task.capabilities ?? active?.capabilities
+  return { controlCommand, pendingControl, uncertain, capabilities }
 }
 
 export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] {
@@ -259,18 +288,21 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
       const activeId = summary.active_run_id || activeRun?.run_id
       const groups = groupAgentRunsIntoTasks(history, activeId)
       const base = activeId ? groups.find(item => activeRunIdOfTask(item) === activeId) : groups[0]
-      const uncertain = taskHasUncertainReceipt(summary)
+      const { controlCommand, pendingControl, uncertain, capabilities } = taskControlSnapshot(summary)
       const rawStatus = uncertain ? 'unknown' : asString(summary.status || activeRun?.status || 'unknown')
-      const capabilities = uncertain ? { approve: false, pause: false, resume: false, cancel: false, retry: false, evidence: true } : summary.capabilities
-      const controlCommand = summary.control_command
-      const pendingControl = controlCommand?.status === 'requested' ? controlCommand.action : ''
+      const controls = capabilities || asRecord(base?.payload).capabilities || {}
+      const available = pendingControl ? { ...controls, [pendingControl]: false } : controls
       const taskStage = uncertain
         ? stageOf('unknown')
         : pendingControl === 'pause'
           ? '正在请求暂停'
           : pendingControl === 'cancel'
             ? '正在请求取消'
-            : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
+            : pendingControl === 'resume'
+              ? '正在请求恢复'
+              : rawStatus === 'waiting_user'
+                ? stageOf(taskStatusOf(summary))
+                : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
       const updatedAt = timestamp(summary.updated_at || activeRun?.updated_at) || Date.now()
       const canonicalProgress = summary.progress?.percent
       const hasCanonicalProgress = Number.isFinite(canonicalProgress)
@@ -303,7 +335,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
             attentionState: summary.attention_state || '',
             controlCommand,
             execution: summary.execution,
-            capabilities: capabilities || {},
+            capabilities: available,
             rawRunStatus: rawStatus,
             stateDimensions: taskStateDimensions(summary),
             artifacts: summaryArtifacts,
@@ -323,6 +355,10 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           ...(base.payload || {}),
           serverBacked: true,
           taskId: summary.task_id,
+          conversationId: summary.conversation_id?.trim() || base.payload?.conversationId,
+          workspaceId: summary.workspace_id?.trim() || base.payload?.workspaceId,
+          workspacePath: summary.workspace_path?.trim() || base.payload?.workspacePath,
+          workspaceIsolation: summary.workspace_isolation?.trim() || base.payload?.workspaceIsolation,
           attempt: summary.attempt ?? base.payload?.attempt,
           activeRunId: summary.active_run_id || activeRun?.run_id,
           contextCapacity: activeRun?.context_capacity || (activeRun ? undefined : asRecord(base.payload).contextCapacity),
@@ -331,7 +367,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           attentionState: summary.attention_state || '',
           controlCommand,
           execution: summary.execution,
-          capabilities: capabilities || asRecord(base.payload).capabilities || {},
+          capabilities: available,
           rawRunStatus: rawStatus,
           stateDimensions: taskStateDimensions(summary),
           artifacts: asRecord(base.payload).artifacts && asArray(asRecord(base.payload).artifacts).length

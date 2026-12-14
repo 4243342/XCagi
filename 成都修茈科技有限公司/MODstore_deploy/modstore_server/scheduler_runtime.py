@@ -83,6 +83,21 @@ _SAFE_EXCEPTION_TYPES = frozenset(
 )
 _SAFE_SCHEDULER_EXCEPTION = re.compile(r"^(" + "|".join(sorted(_SAFE_EXCEPTION_TYPES)) + r")\(")
 _SAFE_PUBLIC_CODE = re.compile(r"^[a-z][a-z0-9_]*(?::[a-z0-9_]+){0,4}$")
+_SELF_MAINTENANCE_JOB = "self_maintenance_loop_daily"
+_SELF_MAINTENANCE_FAILURE_STATUSES = frozenset(
+    {"failed", "blocked", "kb_schema_failed", "waiting_reconciliation", "invalid_status"}
+)
+_SELF_MAINTENANCE_CAUSES = frozenset(
+    {"unclassified", "management_dispatch_required", "pending_execution_task_unavailable"}
+    | {f"scheduler_exception:{name}" for name in _SAFE_EXCEPTION_TYPES}
+)
+_SAFE_SELF_MAINTENANCE_FAILURE = re.compile(
+    r"RuntimeError\('(self_maintenance_loop_daily_failed:("
+    + "|".join(sorted(_SELF_MAINTENANCE_FAILURE_STATUSES))
+    + r"):("
+    + "|".join(sorted(_SELF_MAINTENANCE_CAUSES))
+    + r"))'\)"
+)
 _MAX_PUBLIC_CODE_LENGTH = 160
 _MAX_SCAN_LIMIT = 5000
 _REPLAY_ROW_LIMIT = 2000
@@ -201,6 +216,15 @@ def public_exception_type(exc: BaseException) -> str:
     return name if name in _SAFE_EXCEPTION_TYPES else "error"
 
 
+def self_maintenance_failure_code(status: str, error: object) -> str:
+    """Construct a fixed-vocabulary failure receipt for the daily coordinator."""
+    token = status if status in _SELF_MAINTENANCE_FAILURE_STATUSES else "invalid_status"
+    cause = public_error_code(_SELF_MAINTENANCE_JOB, error)
+    if cause not in _SELF_MAINTENANCE_CAUSES:
+        cause = "unclassified"
+    return f"self_maintenance_loop_daily_failed:{token}:{cause}"
+
+
 def public_error_code(job_id: str, error: object) -> str | None:
     """Expose only reviewed scheduler codes, never raw exception text.
 
@@ -214,6 +238,10 @@ def public_error_code(job_id: str, error: object) -> str | None:
     text = str(error or "").strip()
     if not text:
         return None
+    if job_id == _SELF_MAINTENANCE_JOB:
+        maintenance = _SAFE_SELF_MAINTENANCE_FAILURE.fullmatch(text)
+        if maintenance:
+            return maintenance.group(1)
     if str(job_id or "").startswith("employee_cron"):
         match = _SAFE_EMPLOYEE_CRON_ERROR_CODE.search(text)
         if match:

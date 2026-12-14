@@ -508,7 +508,10 @@ def _registered_router_employee(
         context_only=action == "context",
     )
     ok = bool(result.get("success")) and (not bool(result.get("blocked_by_risk_gate")))
-    from app.application.employee_runtime.result_verifier import pending_employee_result
+    from app.application.employee_runtime.result_verifier import (
+        pending_employee_message,
+        pending_employee_result,
+    )
 
     pending = pending_employee_result(result)
     artifacts = []
@@ -519,7 +522,7 @@ def _registered_router_employee(
     return {
         "success": ok,
         "message": (
-            "员工任务已接收，尚待原任务完成"
+            pending_employee_message(result, pending["execution_state"])
             if pending
             else "员工执行完成"
             if ok

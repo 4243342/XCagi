@@ -406,3 +406,61 @@ describe('employee receipt deadlines', () => {
     expect(requestRecord().record.key).toBe(result.idempotency_key)
   })
 })
+
+it.each([{ turn_id: 'foreign-turn' }, { agent_run_id: 'foreign-run' }])(
+  'does not release a request on a contradictory receipt %j', async mismatch => {
+    const post = vi.fn(async (_path, payload) => ({ ...completed(payload.idempotency_key), ...mismatch }))
+    const get = vi.fn()
+    const first = await executeAdminEmployee('clerk', body, { post, get })
+    expect(first.execution_state).toBe('unknown')
+    expect(localStorage.length).toBe(1)
+    get.mockResolvedValue(completed(String(first.idempotency_key)))
+    expect(await executeAdminEmployee('clerk', body, { post, get })).toMatchObject({ success: true })
+    expect(post).toHaveBeenCalledOnce()
+    expect(localStorage.length).toBe(0)
+  },
+)
+
+it('reopens the original receipt after an epoch change without waiting for the stale submission', async () => {
+  let release!: () => void
+  const post = vi.fn(async (_path, payload) => {
+    await new Promise<void>(resolve => { release = resolve })
+    return completed(payload.idempotency_key)
+  })
+  const get = vi.fn()
+  const old = executeAdminEmployee('clerk', body, { post, get })
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+  productReadAccountEpoch.value++
+  get.mockResolvedValue(completed(post.mock.calls[0][1].idempotency_key))
+  const reopened = executeAdminEmployee('clerk', body, { post, get })
+  try {
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce())
+    expect(await reopened).toMatchObject({ success: true })
+  } finally { release() }
+  expect(await old).toMatchObject({ execution_state: 'unknown' })
+  expect(post).toHaveBeenCalledOnce()
+  expect(localStorage.length).toBe(0)
+})
+
+it('bounds parallel receipt reads and returns the original order after late completions', async () => {
+  const post = vi.fn(async (_path, payload) => ({ ...completed(payload.idempotency_key), success: false, execution_state: 'queued' }))
+  const get = vi.fn()
+  for (let i = 0; i < 6; i++) await executeAdminEmployee('clerk', { task: String(i) }, { post, get })
+  const keys = Object.keys(localStorage).map(key => JSON.parse(localStorage.getItem(key)!).key)
+  const releases: (() => void)[] = []
+  get.mockImplementation(async path => {
+    await new Promise<void>(resolve => { releases.push(resolve) })
+    return completed(path.split('=').at(-1))
+  })
+  const pending = readPendingAdminEmployeeReceipts('clerk', { post, get })
+  await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3))
+  for (let i = 2; i < 5; i++) {
+    releases[i]()
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(i + 2))
+  }
+  releases[5]()
+  releases[1]()
+  releases[0]()
+  expect((await pending).map(row => row.idempotency_key)).toEqual(keys)
+  expect(localStorage.length).toBe(0)
+})

@@ -17,6 +17,7 @@ from app.db.models.neuro_event_log import NeuroEventLog
 from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycleRecord
 from app.infrastructure import neuro_learning as storage
 from app.neuro_bus.routing import learning_consumer as consumer
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 from tests.fixtures.xiaox_goal_review import goal, response, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.test_application.test_verified_result_feedback import verified_run
@@ -1243,3 +1244,204 @@ def test_rollback_never_persists_an_unloadable_previous_policy(ledger, monkeypat
     assert recovered["mode"] == "shadow" and recovered["canary_ratio"] == 0
     assert recovered["active_policy"] is None and recovered["previous_policy"] is None
     assert recovered["last_rollback"]["reason"] == "policy_release_authorization_withdrawn"
+
+
+def test_damaged_source_error_recovery(admission_sessions, monkeypatch):
+    factory = admission_sessions
+    for model in (AgentRunRecord, NeuroEventLog, TaskLifecycleIdempotency, TaskLifecycleRecord):
+        model.__table__.create(factory.kw["bind"])
+    monkeypatch.setattr(service, "get_learning_store", lambda: storage.LearningStore(factory))
+    good = verified_run(monkeypatch)
+    bind_decision(storage.LearningStore(factory), good)
+    save_run(factory, good)
+    module = "neuro.learning.source-error.v1"
+    version = "2020-01-01T00:00:00+00:00"
+    valid = {"source_version": version, "attempts": 1, "retry_after": 0, "error": "ValueError"}
+    damaged = ["{", "[]", "null", '{"attempts":1,' + json.dumps(valid)[1:]]
+    damaged.extend(
+        json.dumps({**valid, key: value})
+        for key, value in (
+            ("attempts", "bad"),
+            ("attempts", True),
+            ("attempts", 0),
+            ("attempts", 1.2),
+            ("attempts", 2**63),
+            ("retry_after", float("nan")),
+            ("retry_after", float("inf")),
+            ("retry_after", "0"),
+            ("retry_after", False),
+            ("source_version", []),
+            ("source_version", " "),
+            ("source_version", "2021-34-21T00:00:00Z"),
+        )
+    )
+    # More than one page must not consume the single healthy slot.
+    damaged += ["{"] * 65
+    later = json.dumps({**valid, "retry_after": 4_000_000_000})
+    with factory.begin() as db:
+        for i, body in enumerate([*damaged, later]):
+            key = f"bad-{i:03}"
+            db.add(
+                AgentRunRecord(
+                    run_id=key,
+                    user_id="other",
+                    status="completed",
+                    message="",
+                    payload_json="{",
+                    created_at=version,
+                    updated_at=version,
+                )
+            )
+            db.add(
+                TaskLifecycleRecord(module=module, tenant_id="other", task_id=key, body_json=body)
+            )
+    for attempt in range(3):
+        factory.kw["bind"].dispose()
+        recovery = service.reconcile_verified_run_feedback(limit=1)
+        assert recovery["acknowledged"] == recovery["eligible"] == int(attempt == 0)
+        assert recovery["invalid_source_errors"] == len(damaged)
+        with factory() as db:
+            ack = service._feedback_ack_module(db)
+            assert db.get(TaskLifecycleIdempotency, (ack, good.user_id, good.run_id))
+            assert not db.scalar(
+                select(TaskLifecycleIdempotency).where(
+                    TaskLifecycleIdempotency.module == ack,
+                    TaskLifecycleIdempotency.tenant_id == "other",
+                )
+            )
+            assert list(
+                db.scalars(
+                    select(TaskLifecycleRecord.body_json)
+                    .where(TaskLifecycleRecord.module == module)
+                    .order_by(TaskLifecycleRecord.task_id)
+                )
+            ) == [*damaged, later]
+        samples = [row for row in rows(factory) if row["eligible"]]
+        assert len(samples) == 1 and samples[0]["success"] is True
+    with factory.begin() as db:
+        db.get(TaskLifecycleRecord, (module, "other", "bad-000")).body_json = json.dumps(valid)
+    assert service.reconcile_verified_run_feedback(limit=1)["source_errors"] == 1
+    with factory() as db:
+        retried = json.loads(db.get(TaskLifecycleRecord, (module, "other", "bad-000")).body_json)
+        assert retried["attempts"] == 2 and retried["retry_after"] > service.time.time()
+
+
+def test_valid_source_waits_for_repair_then_bypasses_previous_version_delay(ledger, monkeypatch):
+    store, factory = ledger
+    run = verified_run(monkeypatch)
+    bind_decision(store, run)
+    save_run(factory, run)
+    key = ("neuro.learning.source-error.v1", run.user_id, run.run_id)
+    with factory.begin() as db:
+        db.add(
+            TaskLifecycleRecord(module=key[0], tenant_id=key[1], task_id=key[2], body_json="null")
+        )
+    result = service.reconcile_verified_run_feedback()
+    assert result["invalid_source_errors"] == 1 and result["observed"] == 0
+    with factory.begin() as db:
+        failure = db.get(TaskLifecycleRecord, key)
+        assert failure.body_json == "null"
+        assert (
+            db.get(TaskLifecycleIdempotency, (service._feedback_ack_module(db), *key[1:])) is None
+        )
+        failure.body_json = json.dumps(
+            {
+                "source_version": "2020-01-01T00:00:00Z",
+                "attempts": 1,
+                "retry_after": 4_000_000_000,
+            }
+        )
+    result = service.reconcile_verified_run_feedback()
+    assert result["eligible"] == result["acknowledged"] == 1
+    with factory() as db:
+        assert db.get(TaskLifecycleRecord, key) is None
+    assert service.reconcile_verified_run_feedback()["observed"] == 0
+
+
+def test_source_recovery_does_not_quarantine_database_failure(ledger, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    store, factory = ledger
+    run = verified_run(monkeypatch)
+    bind_decision(store, run)
+    save_run(factory, run)
+
+    def unavailable(*_args):
+        raise OperationalError("read", {}, OSError("offline"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_record_committed_run", unavailable)
+        with pytest.raises(OperationalError):
+            service.reconcile_verified_run_feedback()
+    assert store.statistics()["blocked_source_errors"] == 0
+    assert service.reconcile_verified_run_feedback()["eligible"] == 1
+
+
+def test_source_error_tick_preserves_recovery_and_withdrawal(
+    admission_sessions, monkeypatch, tmp_path
+):
+    factory = admission_sessions
+    for model in (AgentRunRecord, NeuroEventLog, TaskLifecycleIdempotency, TaskLifecycleRecord):
+        model.__table__.create(factory.kw["bind"])
+    for module in (storage, service, consumer):
+        monkeypatch.setattr(module, "get_learning_store", lambda: storage.LearningStore(factory))
+    monkeypatch.setenv("XCAGI_ROUTING_POLICIES_DIR", str(tmp_path / "policies"))
+    store = storage.LearningStore(factory)
+    good = verified_run(monkeypatch)
+    bind_decision(store, good)
+    save_run(factory, good)
+    version = "2020-01-01T00:00:00+00:00"
+    maximum = 2**63 - 1
+    module = "neuro.learning.source-error.v1"
+    with factory.begin() as db:
+        for key, body in [
+            ("broken", "{"),
+            (
+                "saturated",
+                json.dumps({"source_version": version, "attempts": maximum, "retry_after": 0}),
+            ),
+        ]:
+            db.add(
+                AgentRunRecord(
+                    run_id=key,
+                    user_id="other",
+                    status="completed",
+                    message="",
+                    payload_json="{",
+                    created_at=version,
+                    updated_at=version,
+                )
+            )
+            db.add(
+                TaskLifecycleRecord(module=module, tenant_id="other", task_id=key, body_json=body)
+            )
+
+    path = tmp_path / "empty.jsonl"
+    result = service.run_learning_tick(log_path=path, update_threshold=100)
+    assert result["status"] == "degraded"
+    assert result["source_recovery"]["acknowledged"] == 1
+    assert result["source_recovery"]["invalid_source_errors"] == 1
+    assert result["source_recovery"]["source_errors"] == 1
+    (sample,) = [row for row in rows(factory) if row["eligible"]]
+    assert store.state(sample["scope"])["outcome_counts"]["verified_success"] == 1
+    assert service.revoke_learning_evidence(
+        identity=sample["extra"],
+        event_id=sample["event_id"],
+        reason="withdraw prior task experience",
+    )["ok"]
+    factory.kw["bind"].dispose()
+    resumed = service.run_learning_tick(log_path=path, update_threshold=100)
+    assert not store.state(sample["scope"])["window"]
+    assert store.state(sample["scope"])["outcome_counts"]["withdrawn_evidence"] == 1
+    assert resumed["source_recovery"]["observed"] == 0
+    assert resumed["source_recovery"]["invalid_source_errors"] == 1
+    with factory() as db:
+        assert db.get(TaskLifecycleRecord, (module, "other", "broken")).body_json == "{"
+        saturated = json.loads(
+            db.get(TaskLifecycleRecord, (module, "other", "saturated")).body_json
+        )
+        assert saturated["attempts"] == maximum and saturated["retry_after"] > 0
+        for key in ("broken", "saturated"):
+            assert not db.get(
+                TaskLifecycleIdempotency, (service._feedback_ack_module(db), "other", key)
+            )

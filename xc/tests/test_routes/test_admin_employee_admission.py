@@ -492,3 +492,17 @@ def test_admin_recovery_cannot_backfill_missing_historical_authorization(
         read = client.get("/employees/clerk/runs", params={"idempotency_key": "stable-request"})
     assert repeated.status_code == read.status_code == 409, (repeated.text, read.text)
     _assert_original_employee_effect(entry, original, task)
+
+
+def test_employee_receipt_projection_uses_the_active_run_store(admin_employee, monkeypatch):
+    # Importing this projection during employee execution must not pin a
+    # temporary database after another workspace takes over the run store.
+    from app.application.agent_orchestrator import run_repository
+    from app.infrastructure.xiaox import receipt_projection
+
+    assert receipt_projection.get_agent_run_repository() is admin_employee.repository
+    replacement = run_repository.SQLAlchemyAgentRunRepository(
+        session_factory=admin_employee.factory, auto_create=False
+    )
+    monkeypatch.setattr(run_repository, "_agent_run_repository", replacement)
+    assert receipt_projection.get_agent_run_repository() is replacement

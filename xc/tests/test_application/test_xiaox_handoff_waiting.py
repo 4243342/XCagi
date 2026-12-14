@@ -639,3 +639,66 @@ def test_completed_child_artifacts_surface_on_the_parent_run(trusted_actor):
     persisted = store.repository.get(run.run_id)
     assert [artifact.name for artifact in persisted.artifacts] == ["发货单.xlsx"]
     assert persisted.metadata["artifact_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        ("metadata.xiaox_runtime.calls", {"original": None}),
+        ("metadata.xiaox_runtime.model_requests", {"original": {"state": "damaged"}}),
+        ("metadata.runtime_requests", []),
+        ("metadata._xiaox_queued_request", ["bad"]),
+        ("metadata.xiaox_runtime.close_reason", ["bad"]),
+        ("final_output.xiaox_result", ["damaged"]),
+        ("final_output.xiaox_result.business_receipts", [None]),
+    ],
+)
+def test_damaged_handoff_preserves_parent_until_original_restored(receipt_task, path, value):
+    state = receipt_task
+    state.complete_child()
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, state.parent_id)
+        original = row.payload_json
+        data = json.loads(original)
+        target = data
+        parts = path.split(".")
+        for key in parts[:-1]:
+            target = target[key]
+        target[parts[-1]] = value
+        damaged = row.payload_json = json.dumps(data)
+
+    for _ in range(2):
+        parent = state.repository.get(state.parent_id)
+        assert refresh_xiaox_receipts(parent, repository=state.repository).status == parent.status
+        assert resume_ready_xiaox_runs(repository=state.repository) == 0
+    assert state.effect_count() == 1 and state.resume_count == 0
+    assert state.queue.get(state.parent_id).state == "waiting_approval"
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, state.parent_id)
+        assert row.payload_json == damaged
+        row.payload_json = original
+
+    assert resume_ready_xiaox_runs(repository=state.repository) == 1
+    assert resume_ready_xiaox_runs(repository=state.repository) == 0
+    assert state.drain(state.parent_id).status == "completed"
+    assert state.effect_count() == state.resume_count == 1
+
+
+@pytest.mark.parametrize("receipt_task", [{"queued_parent": False}], indirect=True)
+def test_synchronous_handoff_rejects_unrepresentable_time_without_replaying(receipt_task):
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+    from app.infrastructure.xiaox.receipt_projection import _synchronous_continuation_calls
+
+    state = receipt_task
+    original = _synchronous_parent_with_settled_child(state)
+    assert _synchronous_continuation_calls(original)
+    for field in ("active_reserved_seconds", "active_seconds", "max_active_seconds"):
+        damaged = copy.deepcopy(original)
+        metadata = damaged.metadata["xiaox_runtime"]
+        target = metadata["runtime_config"] if field == "max_active_seconds" else metadata
+        target[field] = 10**400
+        with pytest.raises(XiaoxBindingError) as error:
+            _synchronous_continuation_calls(damaged)
+        assert error.value.code == "runtime_budget_exhausted"
+    assert state.queue.get(state.parent_id) is None
+    assert state.effect_count() == 1 and state.resume_count == 0

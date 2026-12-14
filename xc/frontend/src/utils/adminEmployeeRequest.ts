@@ -136,6 +136,9 @@ function ownsSlot(storageKey: string, saved: StoredRequest): boolean {
 function acceptReceipt(storageKey: string, saved: StoredRequest, result: Body): Body {
   if (!ownsSlot(storageKey, saved) || (result.idempotency_key || result.turn_id) !== saved.key
     || typeof result.run_id !== 'string' || !result.run_id.trim()
+    || ('turn_id' in result && result.turn_id !== saved.key)
+    || ('idempotency_key' in result && result.idempotency_key !== saved.key)
+    || ('agent_run_id' in result && result.agent_run_id !== result.run_id)
     || (saved.runId && saved.runId !== result.run_id)) return unknown(saved)
   if (!saved.runId) {
     saved.runId = result.run_id
@@ -145,22 +148,26 @@ function acceptReceipt(storageKey: string, saved: StoredRequest, result: Body): 
   if (['completed', 'failed', 'cancelled', 'rejected'].includes(state)) {
     if (ownsSlot(storageKey, saved)) localStorage.removeItem(storageKey)
   }
-  return { ...result, execution_state: state, success: state === 'completed', retryable: false }
+  return { ...result, idempotency_key: saved.key, execution_state: state, success: state === 'completed', retryable: false }
 }
 
 async function readReceipt(
   storageKey: string, saved: StoredRequest, employeeId: string, scope: RequestScope,
-  transport: EmployeeRequestTransport, ownerId?: number | null,
+  transport: EmployeeRequestTransport, ownerId?: number | null, ownerSignal?: AbortSignal,
 ): Promise<Body> {
-  if (saved.conflicted || !unchanged(saved, scope, ownerId)) return unknown(saved)
+  if (ownerSignal?.aborted || saved.conflicted || !unchanged(saved, scope, ownerId)) return unknown(saved)
   let result: Body
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  ownerSignal?.addEventListener('abort', cancel, { once: true })
   try {
     const path = `/api/xcmax/local/employees/${encodeURIComponent(employeeId)}/runs?idempotency_key=${encodeURIComponent(saved.key)}`
     result = asRecord(await readWithDeadline(
-      signal => transport.get(path, signal), 8_000, '员工回执读取超时',
+      signal => transport.get(path, signal), 8_000, '员工回执读取超时', controller,
     ))
   } catch { return unknown(saved) }
-  if (!unchanged(saved, scope, ownerId)) return unknown(saved)
+  finally { ownerSignal?.removeEventListener('abort', cancel) }
+  if (ownerSignal?.aborted || !unchanged(saved, scope, ownerId)) return unknown(saved)
   return acceptReceipt(storageKey, saved, result)
 }
 
@@ -168,21 +175,33 @@ async function readReceipt(
 export async function readPendingAdminEmployeeReceipts(
   employeeId: string, transport: EmployeeRequestTransport, ownerId?: number | null,
   onlyKey?: string,
+  observer?: { signal: AbortSignal; onReceipt: (receipt: Body) => void },
 ): Promise<Body[]> {
   const scope = ownerScope(ownerId)
   if (!scope || !globalThis.crypto?.subtle) return []
   const binding = await requestScope(scope, currentServer(), productReadAccountEpoch.value, employeeId)
   if (!scopeCurrent(binding, ownerId)) return []
   const keys = Object.keys(localStorage).filter(key => key.startsWith(requestPrefix))
+  const current = () => !observer?.signal.aborted && scopeCurrent(binding, ownerId)
   const receipts: Body[] = []
-  for (const storageKey of keys) {
-    if (!scopeCurrent(binding, ownerId)) break
-    let saved: StoredRequest
-    try { saved = await loadRequest(storageKey, localStorage.getItem(storageKey) || '{}', binding, employeeId, ownerId) } catch { continue }
-    if (saved.conflicted || (onlyKey !== undefined && saved.key !== onlyKey)) continue
-    receipts.push(await readReceipt(storageKey, saved, employeeId, binding, transport, ownerId))
+  let next = 0
+  // A slow receipt must not hide other completed tasks. Keep returned rows in
+  // storage order while letting the open conversation render each one early.
+  async function readNext() {
+    while (next < keys.length && current()) {
+      const index = next++
+      const storageKey = keys[index]
+      let saved: StoredRequest
+      try { saved = await loadRequest(storageKey, localStorage.getItem(storageKey) || '{}', binding, employeeId, ownerId) } catch { continue }
+      if (saved.conflicted || (onlyKey !== undefined && saved.key !== onlyKey)) continue
+      const result = await readReceipt(storageKey, saved, employeeId, binding, transport, ownerId, observer?.signal)
+      if (!current()) return
+      receipts[index] = result
+      observer?.onReceipt(result)
+    }
   }
-  return scopeCurrent(binding, ownerId) ? receipts : []
+  await Promise.all(Array.from({ length: Math.min(keys.length, 3) }, readNext))
+  return current() ? receipts.filter(Boolean) : []
 }
 
 /** Persist only request identity and its joint binding. Sent operations only GET their original receipt. */
@@ -193,7 +212,10 @@ export async function executeAdminEmployee(
   if (!scope || !globalThis.crypto?.subtle || !crypto.randomUUID) throw new Error('登录身份尚未就绪，未提交员工任务。')
   const server = currentServer(), epoch = productReadAccountEpoch.value
   const identity = JSON.stringify(canonical([scope, employeeId, body]))
-  const active = inFlight.get(identity)
+  // Share only live waits. The persisted digest stays stable so a returning
+  // owner can read the original key without joining a retired request.
+  const waitKey = JSON.stringify([server, epoch, identity])
+  const active = inFlight.get(waitKey)
   if (active) return active
   const operation = (async () => {
     const [digest, binding] = await Promise.all([sha256(identity), requestScope(scope, server, epoch, employeeId)])
@@ -245,6 +267,6 @@ export async function executeAdminEmployee(
       return readReceipt(storageKey, saved, employeeId, binding, transport, ownerId)
     }
   })()
-  inFlight.set(identity, operation)
-  try { return await operation } finally { inFlight.delete(identity) }
+  inFlight.set(waitKey, operation)
+  try { return await operation } finally { inFlight.delete(waitKey) }
 }

@@ -10,6 +10,7 @@ const props = defineProps({
   row: { type: Object, default: () => ({}) },
   related: { type: Object, default: null },
   canQuote: Boolean,
+  createFollowup: { type: Function, required: true },
   previousQuote: { type: Object, default: null },
 })
 const emit = defineEmits(['saved', 'cancel'])
@@ -44,10 +45,11 @@ const stageOptions = computed(() => {
 })
 const requestId = formRequestId()
 const busy = ref(false)
+const unconfirmed = ref(false)
 const error = ref('')
 
 async function save() {
-  if (busy.value) return
+  if (busy.value || unconfirmed.value) return
   busy.value = true
   error.value = ''
   try {
@@ -89,9 +91,12 @@ async function save() {
       path += '/' + row.id
       body.expected_version = row.version
     }
-    const response = await write(path, body, action === 'edit' ? 'PATCH' : 'POST')
+    const response = resource === 'followups' && action === 'create'
+      ? await props.createFollowup(body)
+      : await write(path, body, action === 'edit' ? 'PATCH' : 'POST')
     emit('saved', response.data)
   } catch (e) {
+    unconfirmed.value = e.unconfirmed === true
     error.value = e.message || '保存失败，请重试'
   } finally {
     busy.value = false
@@ -148,7 +153,7 @@ async function save() {
           <div class="inline-controls"><button type="button" @click="items.push(item())">添加明细</button><strong>合计 {{ values.currency }} {{ total.toFixed(2) }}</strong></div>
         </template>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <div class="editor-actions"><button class="primary" type="submit">{{ busy ? '正在保存…' : '保存' }}</button><button type="button" @click="emit('cancel')">取消</button></div>
+        <div class="editor-actions"><button class="primary" type="submit" :disabled="unconfirmed">{{ busy ? '正在保存…' : '保存' }}</button><button type="button" @click="emit('cancel')">取消</button></div>
       </fieldset>
     </form>
   </section>

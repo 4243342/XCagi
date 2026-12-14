@@ -26,6 +26,29 @@ const error = ref('')
 const editor = ref(null)
 const history = ref(null)
 const completing = ref(null)
+const savingFollowup = ref(false)
+
+// Keep the pending write visible to navigation even if the editor is replaced.
+async function createFollowup(body) {
+  if (savingFollowup.value) throw Error('正在保存跟进，请稍候。')
+  savingFollowup.value = true
+  let timer
+  try {
+    return await Promise.race([
+      write('/followups', body),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(
+          Error('跟进保存结果待核对，请查看跟进记录，勿重复提交。'),
+          { unconfirmed: true },
+        )), 15000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    savingFollowup.value = false
+  }
+}
+
 let seq = 0
 const foreignKey = { leads: 'lead_id', customers: 'customer_id', opportunities: 'opportunity_id' }
 
@@ -107,7 +130,7 @@ onMounted(load)
       <button :disabled="pending" @click="load">刷新数据</button>
     </header>
     <dl class="metrics" aria-label="销售概览"><div v-for="[key, caption] in metrics" :key="key"><dt>{{ caption }}</dt><dd>{{ stats[key] ?? '—' }}</dd></div></dl>
-    <nav class="tabs" aria-label="CRM 业务"><button v-for="(section, key) in sections" :key="key" :aria-current="tab === key ? 'page' : undefined" @click="go(key)">{{ section.label }}</button></nav>
+    <nav class="tabs" aria-label="CRM 业务"><button v-for="(section, key) in sections" :key="key" :disabled="key === 'followups' && savingFollowup" :aria-current="tab === key ? 'page' : undefined" @click="go(key)">{{ section.label }}</button></nav>
     <section class="records">
       <header><div><h2>{{ activeSection.label }}</h2><p v-if="scope">{{ sections[scope.resource].singular }} · {{ scope.name }}（#{{ scope.id }}）<button class="link" @click="go(tab)">显示全部</button></p></div>
         <button v-if="permissions.edit" class="primary" @click="openForm('create', tab, {}, scope)">新增{{ activeSection.singular }}</button>
@@ -115,7 +138,7 @@ onMounted(load)
       <form class="search" @submit.prevent="search"><input v-model="term" type="search" :aria-label="'搜索' + activeSection.label" :placeholder="'搜索' + activeSection.label"><button>搜索</button></form>
       <p v-if="notice" role="status" class="notice">{{ notice }}</p>
       <p v-if="error" role="alert" class="error">{{ error }} <button @click="load">重新读取</button></p>
-      <CrmEditor v-if="editor" v-bind="editor" :key="editor.key" :can-quote="permissions.quote" @saved="saved" @cancel="editor = null" />
+      <CrmEditor v-if="editor" :create-followup="createFollowup" v-bind="editor" :key="editor.key" :can-quote="permissions.quote" @saved="saved" @cancel="editor = null" />
       <QuoteHistory v-if="history" :row="history" :can-quote="permissions.quote" @close="history = null" @confirmed="confirmed" @revise="quote => openForm('quote', 'opportunities', history, null, quote)" />
       <p v-if="pending" class="empty" aria-live="polite">正在读取…</p>
       <div v-else-if="rows.length" class="table-scroll">
@@ -126,18 +149,18 @@ onMounted(load)
               <button v-if="permissions.edit && (['customers','contacts'].includes(tab) || (tab === 'leads' && row.status !== 'converted') || (tab === 'opportunities' && activeOpportunity(row)))" @click="openForm('edit', tab, row)">编辑</button>
               <template v-if="tab === 'leads'">
                 <button v-if="permissions.edit && row.status !== 'converted'" @click="openForm('convert', tab, row)">转化</button>
-                <button v-if="permissions.edit" @click="openForm('create', 'followups', {}, context(tab, row))">记跟进</button>
-                <button @click="go('followups', context(tab, row))">跟进记录</button>
+                <button v-if="permissions.edit" :disabled="savingFollowup" @click="openForm('create', 'followups', {}, context(tab, row))">记跟进</button>
+                <button :disabled="savingFollowup" @click="go('followups', context(tab, row))">跟进记录</button>
               </template>
               <template v-else-if="tab === 'customers'">
-                <button @click="go('contacts', context(tab, row))">联系人</button><button @click="go('opportunities', context(tab, row))">商机</button><button @click="go('followups', context(tab, row))">跟进记录</button>
+                <button @click="go('contacts', context(tab, row))">联系人</button><button @click="go('opportunities', context(tab, row))">商机</button><button :disabled="savingFollowup" @click="go('followups', context(tab, row))">跟进记录</button>
               </template>
               <template v-else-if="tab === 'opportunities'">
                 <button v-if="permissions.edit && activeOpportunity(row) && (row.stage !== 'proposal' || !row.quote_id || permissions.quote)" @click="openForm('stage', tab, row)">改阶段</button>
                 <button v-if="permissions.quote && !row.quote_id && activeOpportunity(row)" @click="openForm('quote', tab, row)">创建报价</button>
                 <button v-if="row.quote_id" @click="showQuotes(row)">报价版本</button>
-                <button v-if="permissions.edit" @click="openForm('create', 'followups', {}, context(tab, row))">记跟进</button>
-                <button @click="go('followups', context(tab, row))">跟进记录</button>
+                <button v-if="permissions.edit" :disabled="savingFollowup" @click="openForm('create', 'followups', {}, context(tab, row))">记跟进</button>
+                <button :disabled="savingFollowup" @click="go('followups', context(tab, row))">跟进记录</button>
               </template>
               <button v-else-if="tab === 'followups' && permissions.edit && row.next_at && !row.completed_at" :disabled="!!completing" @click="complete(row)">完成待办</button>
               <span v-else-if="tab === 'followups'">—</span>

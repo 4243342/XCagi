@@ -100,8 +100,7 @@ describe('useChatVoiceInput', () => {
 
       vi.setSystemTime(1_500)
       api.stopVoiceRecording(false)
-      await Promise.resolve()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
 
       expect(apiFetch).toHaveBeenCalledWith('/api/voice/transcribe', {
         method: 'POST',
@@ -153,8 +152,7 @@ describe('useChatVoiceInput', () => {
       await api.startVoiceRecording()
       vi.setSystemTime(1_500)
       api.stopVoiceRecording(false)
-      await Promise.resolve()
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
 
       expect(api.voiceFeedbackText.value).toContain('未识别到语音')
       expect(api.voiceButtonText.value).toContain('未识别到语音')

@@ -377,8 +377,9 @@ def test_postgres_resume_holds_queue_lock_until_commit(waiting_task, monkeypatch
     from sqlalchemy.exc import OperationalError
 
     from app.application.agent_orchestrator.resume_transaction import resume_and_enqueue
+    from app.db.models.agent import AgentTaskExecutionRecord
 
-    runs, queue, _, original, previous, _ = waiting_task
+    runs, queue, factory, original, previous, _ = waiting_task
     with runs.transaction(read_only=True) as db:
         if db.get_bind().dialect.name != "postgresql":
             pytest.skip("Requires explicit isolated PostgreSQL test URL")
@@ -391,9 +392,12 @@ def test_postgres_resume_holds_queue_lock_until_commit(waiting_task, monkeypatch
     attempts = []
 
     def save_with_competing_claim(db, updated):
-        with pytest.raises(OperationalError) as caught:
-            queue.claim("competing-worker", lease_seconds=30)
+        # A direct NOWAIT probe proves the row is locked. The production
+        # poll uses SKIP LOCKED and must not acquire this uncommitted run.
+        with pytest.raises(OperationalError) as caught, factory.begin() as competing:
+            competing.get(AgentTaskExecutionRecord, run.run_id, with_for_update={"nowait": True})
         assert getattr(caught.value.orig, "sqlstate", None) == "55P03"
+        assert queue.claim("competing-worker", lease_seconds=30) is None
         attempts.append("blocked_by_resume_transaction")
         return save(db, updated)
 

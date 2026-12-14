@@ -203,3 +203,12 @@ it('keeps navigation and refresh available while the task list is stale', async 
   expect(actions()[1].element).toHaveProperty('disabled', false)
   expect(view.get('.task-clear').element).toHaveProperty('disabled', false)
 })
+
+it('allows read-only reconciliation even when number reservation was not confirmed', async () => {
+  const { view } = await open({ currentTask: { type: 'shipment_generate', agentReceiptPending: true, orderNumberUnconfirmed: true } })
+  const check = view.get('[data-action=confirm-task]')
+  expect(check.attributes('disabled')).toBeUndefined()
+  expect(view.get('.task-order-number-row input').attributes('disabled')).toBeDefined()
+  await check.trigger('click')
+  expect(view.emitted('confirm-task')).toHaveLength(1)
+})

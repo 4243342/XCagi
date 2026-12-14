@@ -4,7 +4,7 @@ import { nextTick, ref } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
 import { speakText } from '@/utils/tts'
 import type { ChatTurnOrigin } from '@/composables/useChatRequest'
-import { voiceCallActive } from '@/composables/voiceCallHost'
+import { voiceCallActive, voiceChatBridge } from '@/composables/voiceCallHost'
 
 const sendMessageMock = vi.fn()
 const messagesMock = ref<Array<{ role: string; content: string; time: string; turnId?: string }>>([])
@@ -138,6 +138,30 @@ describe('FloatingChatAssistant 语音通话', () => {
     else delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices
     if (originalMediaRecorder) Object.defineProperty(window, 'MediaRecorder', originalMediaRecorder)
     else delete (window as unknown as { MediaRecorder?: unknown }).MediaRecorder
+  })
+
+  it('切换关联会话时释放通话设备，不把旧录音发送到新会话', async () => {
+    vi.useFakeTimers()
+    const previous = voiceChatBridge.value
+    const conversationKey = ref('first')
+    const media = mockStream()
+    installMicrophone(async () => media)
+    try {
+      voiceChatBridge.value = {
+        conversationKey, messages: ref([]), sendMessage: sendMessageMock, isLoading: ref(false),
+        isStreamingReply: ref(false), loadingProgressText: ref(''),
+      }
+      const wrapper = await openAssistant()
+      await wrapper.get('.floating-chat-call-entry').trigger('click')
+      await vi.advanceTimersByTimeAsync(400)
+      micLevel = 0.25
+      await vi.advanceTimersByTimeAsync(1_500)
+      conversationKey.value = 'second'
+      await nextTick()
+      expect(voiceCallActive.value).toBe(false)
+      expect(media.getTracks()[0].stop).toHaveBeenCalled()
+      expect(sendMessageMock).not.toHaveBeenCalled()
+    } finally { voiceChatBridge.value = previous }
   })
 
   it('进入通话界面并让宿主保持可见', async () => {

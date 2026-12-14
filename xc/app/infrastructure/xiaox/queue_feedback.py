@@ -6,6 +6,7 @@ import copy
 import re
 from typing import Any
 
+from app.application.agent_orchestrator.run_events import RunEvent
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.db.models.agent import AgentTaskExecutionRecord
@@ -140,6 +141,118 @@ def _verified_feedback_file(
     raise invalid
 
 
+def matches_feedback_source(requests: dict[str, Any], source_key: str, run: AgentRun) -> bool:
+    source = requests.get(source_key)
+    if not isinstance(source, dict) or "feedback_event_id" in source:
+        return False
+    turn = source.get("turn_id")
+    return (
+        isinstance(turn, str)
+        and bool(turn.strip())
+        and canonical_digest({"turn_id": turn, "owner": run.user_id}) == source_key
+    )
+
+
+def _unique_event_id(run: AgentRun, event: RunEvent) -> bool:
+    # A different event type can still reuse the ID referenced by this receipt.
+    return (
+        isinstance(event.event_id, str)
+        and bool(event.event_id.strip())
+        and sum(item.event_id == event.event_id for item in run.events) == 1
+    )
+
+
+def _matches_observation(run: AgentRun, answer: RunEvent) -> bool:
+    from app.application.agent_orchestrator.task_models import (
+        mod_id_of_run,
+        task_id_of_run,
+        tenant_id_of_run,
+    )
+    from app.domain.task_lifecycle.observation import PROTOCOL
+
+    observations = [
+        event
+        for event in run.events
+        if event.event_type == "observation.recorded"
+        and isinstance(event.data, dict)
+        and event.data.get("source_id") == answer.event_id
+    ]
+    if (
+        len(observations) != 1
+        or observations[0].run_id != run.run_id
+        or not _unique_event_id(run, observations[0])
+    ):
+        return False
+    data = observations[0].data
+    # Expiry affects how a fact may be used, not whether it was received.
+    return (
+        data.get("protocol") == PROTOCOL
+        and data.get("source") == "user"
+        and data.get("run_id") == run.run_id
+        and data.get("owner_id") == run.user_id
+        and data.get("task_id") == task_id_of_run(run)
+        and data.get("tenant_id") == tenant_id_of_run(run)
+        and data.get("mod_id") == mod_id_of_run(run)
+        and data.get("evidence_refs")
+        == [
+            {
+                "kind": "run_event",
+                "event_id": answer.event_id,
+                "content_sha256": canonical_digest(answer.data),
+            }
+        ]
+    )
+
+
+def _checked_feedback_receipt(
+    run: AgentRun, requests: dict[str, Any], key: str, request_id: str
+) -> dict[str, Any]:
+    """An orphaned answer cannot be treated as either a new request or an acknowledgement."""
+    invalid = XiaoxBindingError("reconciliation_required", "原补充记录与回执不一致")
+    receipt = requests.get(key, {})
+    if not isinstance(receipt, dict):
+        raise invalid
+    answers = [
+        event
+        for event in run.events
+        if event.event_type == "runtime.input_answered"
+        and isinstance(event.data, dict)
+        and event.data.get("request_key") == key
+    ]
+    if not answers and "feedback_event_id" not in receipt:
+        return receipt
+    if len(answers) != 1:
+        raise invalid
+    event = answers[0]
+    if (
+        event.run_id != run.run_id
+        or not _unique_event_id(run, event)
+        or receipt.get("feedback_event_id") != event.event_id
+        or receipt.get("turn_id") != request_id
+        or receipt.get("state") != "returned"
+        or not isinstance(receipt.get("feedback_source_key"), str)
+        or not matches_feedback_source(requests, receipt["feedback_source_key"], run)
+        or event.data.get("question") is not None
+        or not _matches_observation(run, event)
+    ):
+        raise invalid
+    answer = event.data.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        raise invalid
+    identity: dict[str, Any] = {"queued_feedback": answer}
+    inputs = event.data.get("input_data")
+    if inputs is not None:
+        version = inputs.get("artifact_version") if isinstance(inputs, dict) else None
+        if not isinstance(version, dict):
+            raise invalid
+        identity["artifact_version"] = {
+            field: version.get(field) for field in ("run_id", "artifact_id", "sha256")
+        }
+    if receipt.get("digest") != canonical_digest(identity):
+        raise invalid
+    return receipt
+
+
 def accept_queue_feedback(
     store: XiaoxBindingStore,
     parent: AgentRun,
@@ -191,9 +304,11 @@ def accept_queue_feedback(
         db.get(UserSession, context["_actor_authorization"]["session_row_id"], with_for_update=True)
         store._validate_authority(current, metadata, db, credential_current=credential_current)
         store._validate_goal(current, metadata)
-        requests = current.metadata["runtime_requests"]
-        pending = current.metadata.get("_xiaox_queued_request") or {}
-        receipt = requests.get(key) or {}
+        requests = current.metadata.get("runtime_requests")
+        pending = current.metadata.get("_xiaox_queued_request", {})
+        if not isinstance(requests, dict) or not isinstance(pending, dict):
+            raise XiaoxBindingError("reconciliation_required", "原队列记录需要核对")
+        receipt = _checked_feedback_receipt(current, requests, key, request_id)
         source_key = receipt.get("feedback_source_key", pending.get("request_key"))
         if source_turn is not None and source_key != canonical_digest(
             {"turn_id": source_turn, "owner": current.user_id}
@@ -218,6 +333,10 @@ def accept_queue_feedback(
             ):
                 raise XiaoxBindingError("feedback_content_conflict", "原补充内容或文件版本不一致")
             raise XiaoxBindingError("request_conflict", "原请求标识已用于其他内容")
+        if isinstance(source_key, str) and not matches_feedback_source(
+            requests, source_key, current
+        ):
+            raise XiaoxBindingError("reconciliation_required", "原轮次记录与请求编号不一致")
         store._validate_control(current)
         if requires_retry_reconciliation(current):
             raise XiaoxBindingError("reconciliation_required", "原任务结果尚需核对")
@@ -225,7 +344,9 @@ def accept_queue_feedback(
             pending.get("state") != "queued"
             or pending.get("worker_turn_id") == request_id
             or pending.get("request_key") != current.metadata.get("runtime_current_request_key")
-            or (requests.get(pending.get("request_key")) or {}).get("state") != "queued"
+            or not isinstance(pending.get("request_key"), str)
+            or not isinstance(requests.get(pending["request_key"]), dict)
+            or requests[pending["request_key"]].get("state") != "queued"
             or context.get("parent_run_id")
             or current.metadata.get("subtask_contract")
         ):
@@ -266,3 +387,47 @@ def accept_queue_feedback(
         ):
             raise XiaoxBindingError("binding_conflict", "原任务状态已变化，请重新读取")
         return event.event_id
+
+
+def read_queue_feedback_receipt(run: AgentRun, request_id: str) -> dict[str, Any] | None:
+    """Project one checked receipt for the owned run's current queued turn."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", request_id):
+        return None
+    requests = run.metadata.get("runtime_requests")
+    if not isinstance(requests, dict):
+        return None
+    key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
+    try:
+        entry = _checked_feedback_receipt(run, requests, key, request_id)
+        event_id = entry.get("feedback_event_id")
+        if not event_id or entry.get("feedback_source_key") != run.metadata.get(
+            "runtime_current_request_key"
+        ):
+            return None
+        events = [event for event in run.events if event.event_id == event_id]
+        if len(events) != 1:
+            return None
+        result: dict[str, Any] = {"event_id": event_id, "request_id": request_id}
+        inputs = events[0].data.get("input_data")
+        if inputs is not None:
+            version = inputs["artifact_version"]
+            public = {k: version.get(k) for k in ("run_id", "artifact_id", "sha256")}
+            _validate_feedback_version(public)
+            result["artifact_version"] = public
+        return result
+    except (TypeError, ValueError):
+        return None
+
+
+def has_queue_feedback_evidence(run: AgentRun, request_id: str) -> bool:
+    """Distinguish an occupied request ID or orphaned answer from an unused ID."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", request_id):
+        return False
+    requests = run.metadata.get("runtime_requests")
+    key = canonical_digest({"turn_id": request_id, "owner": run.user_id})
+    return (isinstance(requests, dict) and key in requests) or any(
+        event.event_type == "runtime.input_answered"
+        and isinstance(event.data, dict)
+        and event.data.get("request_key") == key
+        for event in run.events
+    )

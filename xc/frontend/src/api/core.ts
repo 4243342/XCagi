@@ -187,7 +187,7 @@ function isTransientReadFailure(error: ApiError): boolean {
     || /failed to fetch|network|econn|abort/i.test(message)
 }
 
-function shouldRetryRead(error: unknown, options: RequestOptions): boolean {
+export function shouldRetryRead(error: unknown, options: RequestOptions): boolean {
   if (options.retry === false || options.signal?.aborted) return false
   // 切账号必须丢弃结果，不能当成网络失败再读一次新账号的数据。
   if (error instanceof AccountSwitchedError) return false
@@ -276,6 +276,8 @@ async function requestOnce<T = unknown>(
   const budget = durableToolBudget(url, requestedTimeoutMs, requestedCallerSignal)
   const timeoutMs = budget.timeoutMs
   const callerSignal = budget.callerSignal
+  // Routing or session renewal may have outlived the caller’s deadline.
+  callerSignal?.throwIfAborted()
   const timeoutController = typeof timeoutMs === 'number' && timeoutMs > 0 ? new AbortController() : null
   let timeoutId: ReturnType<typeof setTimeout> | null = null
   let detachCallerAbort: (() => void) | null = null

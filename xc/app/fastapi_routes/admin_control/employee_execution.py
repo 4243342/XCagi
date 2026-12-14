@@ -186,6 +186,32 @@ class EmployeeExecution:
                 status_code=409,
             )
 
+    async def local_management_coverage(self, request: Request):
+        from app.application.admin_control.duty_dispatch import management_execution_coverage
+        from app.application.auth_permission_resolver import require_allowed
+        from app.infrastructure.auth.tenant_context import is_platform_admin
+
+        principal = self._identity(request)
+        if isinstance(principal, JSONResponse):
+            return principal
+        if (
+            not is_platform_admin(principal.user)
+            or principal.metadata.get("account_kind") != "admin"
+        ):
+            raise HTTPException(status_code=403, detail="需要平台管理员身份")
+        require_allowed(
+            user=principal.user,
+            account_kind="admin",
+            session_meta=principal.metadata,
+            route="/local/employees/execution-coverage",
+        )
+        context = _trusted_context(request, int(principal.user.id), None)
+        try:
+            data = await run_in_threadpool(management_execution_coverage, context)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="当前管理身份无法核验") from exc
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
     async def local_employee_runs(
         self, request: Request, employee_id: str, limit: int = 50, idempotency_key: str = ""
     ):
