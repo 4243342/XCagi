@@ -383,7 +383,22 @@ def test_admission_normalization_never_accepts_unproven_or_uncertain_execution(
     assert normalized["success"] is False
 
 
-def test_authorized_empty_query_is_an_execution_receipt_not_a_tool_failure(monkeypatch):
+@pytest.mark.parametrize(
+    ("reference_status", "extra_params", "expected_success"),
+    [
+        ("fresh", {}, True),
+        ("unknown", {}, False),
+        ("stale", {}, False),
+        (None, {}, False),
+        ("fresh", {"expected_source_version": "v1"}, False),
+        ("fresh", {"expected_fact_token": "token"}, False),
+        ("fresh", {"as_of": "2026-12-14"}, False),
+        ("fresh", {"scenario_delivery_quantity": 0}, False),
+    ],
+)
+def test_authorized_empty_query_is_an_execution_receipt_not_a_tool_failure(
+    monkeypatch, reference_status, extra_params, expected_success
+):
     """An empty scoped read reports unknown knowledge; it is not an execution failure."""
     from app.application.tools import enterprise_cognition as adapter
 
@@ -394,15 +409,17 @@ def test_authorized_empty_query_is_an_execution_receipt_not_a_tool_failure(monke
                 "snapshots": [],
                 "current_state_verified": False,
                 "reason_code": "no_visible_source_records",
-                "reference_status": "fresh",
+                "reference_status": reference_status,
                 "business_data_written": False,
             }
 
     monkeypatch.setattr(adapter, "get_cognition_service", lambda: _EmptyProjection())
     result = adapter.execute_enterprise_cognition(
-        "query", {"entity_type": "order", "limit": 20}, {"tenant_id": "1", "user_id": "1"}
+        "query",
+        {"entity_type": "order", "limit": 20, **extra_params},
+        {"tenant_id": "1", "user_id": "1"},
     )
-    assert result["success"] is True
+    assert result["success"] is expected_success
     assert result["verified"] is False
     assert result["data"]["reason_code"] == "no_visible_source_records"
 

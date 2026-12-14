@@ -568,7 +568,7 @@ def validate_goal_review(
                         owners.append(goal.goal_id)
                     else:
                         errors.append(f"目标 {goal.goal_id} 重用了 {owners[0]} 的同一写入回执")
-            elif any(not verified.get(key, {}).get("read_only", True) for key in selected):
+            elif any(not verified.get(key, {}).get("read_only", True) for key in receipts):
                 errors.append(f"只读目标 {goal.goal_id} 包含额外写入")
         elif goal.status != "satisfied" or selected - verified.keys():
             errors.append(f"约束 {goal.goal_id} 的核验无效")
@@ -600,8 +600,8 @@ def validate_goal_review(
                 (require_completion or goal.status != "unmet")
                 and (
                     goal.status != "satisfied"
-                    or not goal.evidence_ids
-                    or not set(goal.evidence_ids) <= verified.keys()
+                    or not (set(goal.evidence_ids) - {"response"})
+                    or not (set(goal.evidence_ids) - {"response"}) <= verified.keys()
                 )
             )
             for goal in bound_goals

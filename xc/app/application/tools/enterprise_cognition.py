@@ -44,7 +44,19 @@ def execute_enterprise_cognition(action: str, params: dict, context: dict) -> di
         # with unknown knowledge, not an execution failure. A stale or invalid
         # guarded fact stays a failure so reuse is never implied.
         empty_authorized_scope = (
-            action == "query" and result.get("reason_code") == "no_visible_source_records"
+            action == "query"
+            and result.get("reason_code") == "no_visible_source_records"
+            and result.get("reference_status") == "fresh"
+            and result.get("snapshots") == []
+            and all(
+                params.get(key) is None
+                for key in (
+                    "expected_source_version",
+                    "expected_fact_token",
+                    "as_of",
+                    "scenario_delivery_quantity",
+                )
+            )
         )
         return {
             "success": verified or empty_authorized_scope,

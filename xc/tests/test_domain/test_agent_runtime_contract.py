@@ -261,6 +261,51 @@ def test_read_goal_can_cite_its_verified_receipt_and_the_delivered_reply():
     assert reviewed["goals"][0]["evidence_ids"] == ["run_child_read", "response"]
 
 
+@pytest.mark.parametrize("kind", ["read", "write"])
+@pytest.mark.parametrize(
+    ("citations", "accepted"),
+    [
+        (["run_child", "response"], True),
+        (["run_child"], True),
+        (["response"], False),
+        (["run_child", "missing", "response"], False),
+    ],
+)
+def test_bound_objective_requires_real_receipt_but_allows_reply_citation(
+    kind, citations, accepted
+):
+    answer = "已核对经营目标。"
+    run = AgentRun(user_id="71", message="汇报结果", run_id="run-bound-objective")
+    run.metadata["runtime_context"] = {
+        "_runtime_goal_constraints": {"objective": "核对经营目标"}
+    }
+    contract = build_goal_contract(run)
+    row = _read_row("run_child") if kind == "read" else _batch_write_row("run_child", 1)
+    snapshot = goal_evidence_snapshot(contract, [row], answer)
+    raw = _review(
+        {
+            "goal_id": "report",
+            "source_id": "request",
+            "source": "汇报结果",
+            "kind": "reply",
+            "status": "satisfied",
+            "evidence_ids": ["response"],
+            "reason": "正文已交付。",
+        },
+        {
+            "goal_id": "bound",
+            "source_id": "objective",
+            "source": "核对经营目标",
+            "kind": kind,
+            "status": "satisfied",
+            "evidence_ids": citations,
+            "reason": "原任务回执及正文。",
+        },
+    )
+    _, errors = validate_goal_review(raw, contract, snapshot, answer)
+    assert (not errors) is accepted
+
+
 @pytest.mark.parametrize("revision", [1, 2, 3])
 def test_repeated_json_revisions_bind_inherited_user_terms_to_frozen_rows(revision):
     original = "Write in English; return JSON with subject and body keys."
