@@ -92,12 +92,14 @@ def test_semantic_projection_extreme_vectors_survive_cache_restart(
     store.create_or_update_index("owner", "owner")
     store.upsert_chunks(
         "owner",
-        [{
-            "chunk_id": "a",
-            "content": "original",
-            "embedding": [1.0] + [0.0] * 255,
-            "metadata": {"source_owner_id": "owner", "source_memory_id": "owner"},
-        }],
+        [
+            {
+                "chunk_id": "a",
+                "content": "original",
+                "embedding": [1.0] + [0.0] * 255,
+                "metadata": {"source_owner_id": "owner", "source_memory_id": "owner"},
+            }
+        ],
     )
     embedder = MagicMock()
     embedder.mode = "fastembed"
@@ -111,8 +113,13 @@ def test_semantic_projection_extreme_vectors_survive_cache_restart(
     )
     for _ in range(2):
         hits = query_semantic_projection(
-            SQLiteUserMemoryVectorStore(path), "owner", "query",
-            cutoff=0, governed_only=True, limit=10, top_k=2,
+            SQLiteUserMemoryVectorStore(path),
+            "owner",
+            "query",
+            cutoff=0,
+            governed_only=True,
+            limit=10,
+            top_k=2,
         )
         assert hits is not None and len(hits) == 1
         assert math.isfinite(hits[0]["score"])
@@ -126,12 +133,15 @@ def test_semantic_projection_unrepresentable_query_falls_back(tmp_path, monkeypa
     embedder = MagicMock()
     embedder.mode = "local"
     embedder.dim.return_value = 2
-    embedder.embed_query.return_value = [10 ** 400, 0]
+    embedder.embed_query.return_value = [10**400, 0]
     monkeypatch.setattr(
         "app.infrastructure.memory.semantic_projection.get_default_embedding_service",
         lambda: embedder,
     )
-    assert query_semantic_projection(
-        store, "owner", "query", cutoff=0, governed_only=True, limit=10, top_k=2
-    ) is None
+    assert (
+        query_semantic_projection(
+            store, "owner", "query", cutoff=0, governed_only=True, limit=10, top_k=2
+        )
+        is None
+    )
     embedder.embed_texts.assert_not_called()
