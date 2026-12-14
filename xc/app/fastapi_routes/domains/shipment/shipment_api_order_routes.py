@@ -1,4 +1,4 @@
-"""Historical ``/api/orders`` routes mounted on the shipment router."""
+"""Shared shipment order handlers and historical ``/api/orders`` routes."""
 
 from __future__ import annotations
 
@@ -64,11 +64,43 @@ def api_orders_latest():
     return {"success": True, "data": orders, "count": len(orders)}
 
 
-api_orders_search = _facade().shipment_orders_search
+@router.get("/api/orders/purchase-units", name="api_orders_purchase_units")
+@router.get("/api/shipment/orders/purchase-units")
+def shipment_orders_purchase_units():
+    units = _facade()._svc().get_purchase_units()
+    return {"success": True, "data": units, "count": len(units)}
+
+
+@router.post("/api/orders/clear-shipment", name="api_orders_clear_shipment")
+@router.post("/api/shipment/orders/clear-shipment")
+def shipment_orders_clear_shipment(
+    request: Request, payload: dict[str, Any] = Body(default_factory=dict)
+):
+    purchase_unit = str(payload.get("purchase_unit") or "").strip()
+    if not purchase_unit:
+        raise _facade().HTTPException(status_code=400, detail="缺少购买单位参数")
+    receipt, status = _facade()._run_shipment_orders_agent(
+        request=request,
+        action="clear_shipment",
+        params={"purchase_unit": purchase_unit},
+        route_path=request.scope["route"].path,
+    )
+    return _facade().JSONResponse(receipt, status_code=status)
+
+
+@router.get("/api/orders/search", name="api_orders_search")
+@router.get("/api/shipment/orders/search")
+def shipment_orders_search(q: str = Query(default="")):
+    qs = (q or "").strip()
+    rows = _facade()._svc().search_orders(qs) if qs else []
+    return {"success": True, "data": rows, "count": len(rows)}
+
+
+api_orders_search = shipment_orders_search
 api_orders_set_sequence = _facade().shipment_orders_set_sequence
 api_orders_reset_sequence = _facade().shipment_orders_reset_sequence
-api_orders_purchase_units = _facade().shipment_orders_purchase_units
-api_orders_clear_shipment = _facade().shipment_orders_clear_shipment
+api_orders_purchase_units = shipment_orders_purchase_units
+api_orders_clear_shipment = shipment_orders_clear_shipment
 
 
 @router.get("/api/orders/export")

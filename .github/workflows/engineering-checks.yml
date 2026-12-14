@@ -1144,6 +1144,11 @@ jobs:
           tests/test_application/test_agent_runtime_pipeline.py
           tests/test_application/test_terminal_memory_recall.py
           tests/test_application/test_terminal_memory_recovery.py
+          tests/test_application/test_terminal_memory_intent.py
+          tests/test_application/test_terminal_memory_first_commit.py
+          tests/test_application/test_xiaox_child_history.py
+          tests/test_application/test_xiaox_plan_revisions.py
+          tests/test_application/test_xiaox_hierarchy_tools.py
           tests/domain/test_hierarchical_plan.py
           tests/test_agent_runtime_hierarchy_integration.py::test_three_level_refinement_executes_original_sql_children_once
           tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable

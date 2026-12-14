@@ -160,8 +160,16 @@ def test_reviewed_terminal_feedback_is_recalled_only_in_its_authorized_scope(
     assert evidence["memory_v2"]["owner_id"] == owner
     assert evidence["user_memory_rag"]["owner_id"] == owner
     hits = evidence["user_memory_rag"]["hits"]
-    assert [hit["metadata"]["source_memory_id"] for hit in hits] == [memory_id]
-    assert "customers.query" in hits[0]["content"]
+    assert hits == [
+        {
+            "metadata": {
+                "source_memory_id": memory_id,
+                "source_revision": confirmation["memory"]["revision"],
+            }
+        }
+    ]
+    assert "customers.query" in evidence["user_memory_rag"]["summary"]
+    assert evidence["user_memory_rag"]["omitted_count"] == 0
     authority_file = (tmp_path / "authority.json").read_text(encoding="utf-8")
     for marker in (request_marker, contact_marker):
         assert marker not in authority_file

@@ -300,7 +300,6 @@ def test_explicit_host_skill_is_frozen_and_unavailable_selection_rejected(
     assert exc.value.code == "goal_skill_unavailable"
     assert not unknown.metadata.get("runtime_goal_contract")
 
-
     source.write_text(
         "---\nname: inventory-check\nmanual_only: true\n---\n" + "字" * 1501,
         encoding="utf-8",
@@ -452,7 +451,6 @@ def test_invalid_attachment_waits_then_uses_host_persisted_reupload(raw_goal, mo
     assert not prepare_runtime_goal(XiaoxBinding(raw_goal)).question
 
 
-
 @pytest.mark.parametrize(
     "scenario,expected_count",
     [("stable", 2), ("revoked", 1), ("corrected", 1), ("all_revoked", 0), ("tiny", 0)],
@@ -538,17 +536,13 @@ def test_goal_memory_evidence_is_limited_to_second_authority_and_budget(
         assert evidence["omitted_count"] == 2 - expected_count
         assert evidence["status"] == ("completed" if expected_count else "unavailable")
         attach_context_evidence(run, contract)
-        [reference] = [
-            row for row in run.memory_references if row.source == "user_memory_rag"
-        ]
+        [reference] = [row for row in run.memory_references if row.source == "user_memory_rag"]
         assert reference.hits == evidence["hits"]
         assert reference.metadata["omitted_count"] == 2 - expected_count
         assert reference.status == ("completed" if expected_count else "failed")
         prompt = _input_text(run.message, [], None, goal=contract)
         combined = str(evidence) + str(reference.hits) + prompt
-        for marker in (
-            "SYNTHETIC_RAW_TEXT", "SYNTHETIC_RAW_ALIAS", "SYNTHETIC_RAW_EXTRA"
-        ):
+        for marker in ("SYNTHETIC_RAW_TEXT", "SYNTHETIC_RAW_ALIAS", "SYNTHETIC_RAW_EXTRA"):
             assert marker not in combined
         assert ("SYNTHETIC_FIRST_FACT" in prompt) == (scenario == "stable")
         assert ("SYNTHETIC_SECOND_FACT" in prompt) == bool(expected_count)

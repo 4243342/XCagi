@@ -322,9 +322,7 @@ def test_nested_management_exception_stays_unknown(monkeypatch):
     from modstore_server.services.employee import ManagementDispatchRequired
 
     def nested(*args, **kwargs):
-        raise ManagementDispatchRequired(
-            "intake-dispatcher", "intake-dispatcher", retired=False
-        )
+        raise ManagementDispatchRequired("intake-dispatcher", "intake-dispatcher", retired=False)
 
     monkeypatch.setattr(employee_executor, "execute_employee_task", nested)
     with pytest.raises(ManagementDispatchRequired):

@@ -214,7 +214,9 @@ def pop_document_pickup(token: str) -> tuple[bytes, str, str] | None:
                 mime = str(meta.get("mime") or "application/octet-stream")
                 return content, fname, mime
             except RECOVERABLE_ERRORS:
-                logger.debug("kitten pickup read failed for token prefix=%s", key[:6], exc_info=True)
+                logger.debug(
+                    "kitten pickup read failed for token prefix=%s", key[:6], exc_info=True
+                )
                 return None
             finally:
                 shutil.rmtree(work, ignore_errors=True)

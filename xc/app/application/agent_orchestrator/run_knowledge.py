@@ -29,7 +29,12 @@ def _matches_delivery_event(run: AgentRun, receipt: dict[str, Any]) -> bool:
         ),
         None,
     )
-    if event is None or event.run_id != run.run_id or receipt.get("run_id") != run.run_id:
+    if (
+        event is None
+        or not isinstance(event.data, dict)
+        or event.run_id != run.run_id
+        or receipt.get("run_id") != run.run_id
+    ):
         return False
     if event.event_type == "runtime.memory_writeback.queued":
         if (
@@ -42,25 +47,41 @@ def _matches_delivery_event(run: AgentRun, receipt: dict[str, Any]) -> bool:
         receipt.get(key) == "unavailable" for key in ("memory_status", "conversation_status")
     ):
         return False
-    # A mutable projection alone cannot change the task, principal or evidence
-    # recorded when the delivery was first authorized for reconciliation.
-    return all(
-        event.data.get(key) == receipt.get(key)
-        for key in (
-            "run_id",
-            "task_id",
-            "root_run_id",
-            "turn_id",
-            "tenant_id",
-            "feedback_id",
-            "delivery_source_sha256",
-            "delivery_scope_sha256",
-            "evidence_sha256",
-            "memory_status",
-            "conversation_status",
-            "reason",
-        )
+    identity = (
+        "run_id",
+        "task_id",
+        "root_run_id",
+        "turn_id",
+        "tenant_id",
+        "feedback_id",
+        "delivery_source_sha256",
+        "delivery_scope_sha256",
+        "evidence_sha256",
     )
+    if any(
+        event.data.get(key) != receipt.get(key)
+        for key in (*identity, "memory_status", "conversation_status", "reason")
+    ):
+        return False
+    intent = next(
+        (e for e in reversed(run.events) if e.event_type == "runtime.memory_writeback.queued"),
+        None,
+    )
+    # A failed delivery is an acknowledgement, not new authorization. Retain
+    # the source staged by this terminal attempt even after an earlier outage.
+    # A safe task retry stages a newer intent without deleting prior evidence.
+    if intent is not None or "delivery_source_sha256" in receipt:
+        return bool(
+            intent is not None
+            and intent.run_id == run.run_id
+            and isinstance(intent.data, dict)
+            and intent.data.get("memory_status") == "queued"
+            and intent.data.get("reason") == "terminal_delivery_queued"
+            and intent.data.get("delivery_source_sha256")
+            and all(intent.data.get(key) == receipt.get(key) for key in identity)
+        )
+    # Legacy failed receipts predate queued intents and keep their existing path.
+    return True
 
 
 def reconcile_unavailable_terminal_memory(
@@ -504,7 +525,10 @@ class RunKnowledge:
                         )
                     return
                 committed = latest
-            ctx = dict(committed.metadata.get("runtime_context") or {})
+            runtime_context = committed.metadata.get("runtime_context")
+            if runtime_context is not None and not isinstance(runtime_context, dict):
+                return
+            ctx = dict(runtime_context or {})
             previous = committed.metadata.get("memory_feedback") or {}
             if not isinstance(previous, dict):
                 return
