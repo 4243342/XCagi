@@ -903,6 +903,23 @@ async def run_xiaox_agent(
                         runtime_failure_reason=result["error"],
                     )
                 result.update(_failure_diagnostics(run, result))
+                # Only refine a generic failed turn. An uncertain charge, business
+                # outcome, approval, or more specific host verdict takes precedence.
+                if (
+                    result["failure_stage"] == "runtime"
+                    and result["failure_kind"] == "failed"
+                    and result.get("execution_state") == "failed"
+                    and not result.get("reconciliation_required")
+                    and result.get("trajectory")
+                ):
+                    terminal = result["trajectory"][-1]
+                    if (
+                        terminal.get("event") == "turn/completed"
+                        and terminal.get("turn_id") == result.get("turn_id")
+                        and terminal.get("status") == "failed"
+                        and terminal.get("native_error_kind")
+                    ):
+                        result["failure_kind"] = terminal["native_error_kind"]
                 # Keep transient errors in the attempt ledger.
                 for key, value in (
                     ("runtime_failure_kind", result["failure_kind"]),
@@ -1706,6 +1723,10 @@ async def run_xiaox_agent(
                                             for key in ("thread_id", "turn_id", "item_id", "item_type", "status")
                                         },
                                     }
+                                    if "native_error_kind" in fact:
+                                        data["native_error_kind"] = fact["native_error_kind"]
+                                        if "native_http_status" in fact:
+                                            data["native_http_status"] = fact["native_http_status"]
                                     if fact["item_type"] == "mcpToolCall":
                                         data.update(tool_id=fact["tool_id"], action=fact["action"])
 

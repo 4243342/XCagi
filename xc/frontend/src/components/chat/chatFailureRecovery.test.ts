@@ -79,3 +79,52 @@ it('distinguishes a failed business read from an uncertain write', () => {
   expect(chatFailureRecoveryText(readChatExecution({ execution }))).toContain('只读查询')
   expect(chatFailureRecoveryText(readChatExecution({ execution, reconciliation_required: true }))).toContain('不要重复提交')
 })
+
+describe('conflicting write evidence', () => {
+  it.each([
+    { execution: { effect: 'partial' } },
+    { data: { execution: { outcome: 'partial' } } },
+    { data: { data: { execution: { committed: true, effect: 'created' } } } },
+    { execution_outcome: 'partial' },
+    { execution: { effect: 'committed', committed: false } },
+  ])('never turns mixed evidence into a no-write hint %#', payload => {
+    const record = readChatExecution({ execution_started: false, ...payload })
+    expect(record?.outcome).toBe('unknown')
+    expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+
+  it.each([
+    { outcome: 'not_executed', committed: true, effect: 'committed' },
+    { outcome: 'none', committed: false, effect: 'partial' },
+    { committed: false, effect: 'created' },
+  ])('keeps contradictory stored receipts unconfirmed %#', execution => {
+    expect(chatFailureRecoveryText(execution)).toContain('结果未知')
+    expect(readChatExecution({ execution })?.outcome).toBe('unknown')
+  })
+})
+
+it('keeps a confirmed partial write distinct from a no-write receipt and an unknown result', () => {
+  const record = readChatExecution({ execution_outcome: 'partial', execution: { committed: true, effect: 'committed' } })
+  expect(chatFailureRecoveryText(record)).toContain('部分步骤已写入')
+  expect(readChatExecution({ execution_outcome: 'partial', execution: { committed: true, outcome: 'none' } })?.outcome).toBe('unknown')
+})
+
+describe('mixed receipt envelopes', () => {
+  const preview = { committed: false, effect: 'preview', confirmable: true }
+  const written = { committed: true, effect: 'committed' }
+
+  it.each([
+    { execution: preview, data: { execution: written } },
+    { execution: written, data: { data: { execution: preview } } },
+    { execution: preview, data: { execution: { effect: 'partial' } } },
+    { execution: written, data: { execution_outcome: 'not_executed' } },
+    { execution_started: true, execution: written, data: { execution_started: false } },
+    { execution: preview, data: { execution: { outcome: 'partial', committed: false } } },
+  ])('checks conflicting receipts across response layers %j', payload => {
+    expect(readChatExecution(payload)).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+  })
+
+  it('keeps a matching repeated preview confirmable', () => {
+    expect(readChatExecution({ execution: preview, data: { execution: { ...preview } } })).toMatchObject(preview)
+  })
+})

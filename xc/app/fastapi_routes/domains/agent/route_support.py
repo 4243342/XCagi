@@ -255,6 +255,7 @@ def public_run_dict(
     *,
     read_run: Callable[[str], Any] | None = None,
     principal: AgentPrincipal | None = None,
+    compact: bool = False,
 ) -> dict[str, Any]:
     from app.application.agent_orchestrator.run_model_support import read_result_history
     from app.application.agent_orchestrator.run_state_dimensions import run_requires_input
@@ -265,7 +266,30 @@ def public_run_dict(
     from app.application.agent_orchestrator.trace_payloads import project_call_receipts
 
     # to_dict shares metadata with the stored run: redact only the recursive copy.
-    data = cast("dict[str, Any]", redact_internal_errors(run.to_dict()))
+    raw = run.to_dict()
+    if compact:
+        # Task polling needs the complete receipt, steps and chat events. Keep
+        # large model request journals and planning diagnostics on detail reads.
+        # Derive status and capacity from the unmodified authoritative run below.
+        raw = {
+            **raw,
+            "metadata": {
+                key: value
+                for key, value in (raw.get("metadata") or {}).items()
+                if key
+                not in {
+                    "runtime_requests",
+                    "xiaox_runtime",
+                    "runtime_planning_policy",
+                    "_xiaox_system_prompt",
+                    "_xiaox_developer_instructions",
+                    "trace_quality",
+                    "runtime_goal_verification_task",
+                    "decomposition_plan_history",
+                }
+            },
+        }
+    data = cast("dict[str, Any]", redact_internal_errors(raw))
     readable = read_result_history(run) is not None
     if not readable:
         data.update(final_output={}, artifacts=[], requires_reconciliation=True, retryable=False)
@@ -428,7 +452,7 @@ def run_response(
             and (waiting.tool_id, waiting.action) == OFFICE_ACTION
             and DRAFT in waiting.params
         )
-        review_visible = not draft_wait or any(
+        review_visible = waiting is None or not draft_wait or any(
             step.get("step_id") == waiting.step_id and step.get("description")
             for step in data.get("steps", [])
         )
@@ -707,11 +731,9 @@ def control_xiaox_run(
             if not (data.get("request_id") or raw_context.get("turn_id")):
                 raise XiaoxBindingError("invalid_request", "排队反馈需要可重试的请求标识")
             source_turn = raw_context.get("queued_feedback_for_turn")
-            if scoped_feedback and (
-                not message
-                or not isinstance(source_turn, str)
-                or not source_turn.strip()
-                or len(source_turn) > 160
+            if not message or (
+                scoped_feedback
+                and (not isinstance(source_turn, str) or not source_turn.strip() or len(source_turn) > 160)
             ):
                 raise XiaoxBindingError("invalid_request", "原排队轮次或文字反馈无效")
             version = raw_context.get("artifact_version")
@@ -786,20 +808,20 @@ def control_xiaox_run(
 
             for child in _children(store, run):
                 if child.status == "paused":
-                    response = _control_agent_run(
+                    child_response = _control_agent_run(
                         child.run_id,
                         action="resume",
                         principal=principal,
                         parent_control=(run.run_id, generation),
                     )
-                    if isinstance(response, JSONResponse) and response.status_code >= 400:
+                    if isinstance(child_response, JSONResponse) and child_response.status_code >= 400:
                         store.repository.mark_task_control(
                             command.command_id, "rejected", applied_at=utc_now_iso()
                         )
                         store.update(
                             run.run_id, lambda parent, metadata: setattr(parent, "status", "paused")
                         )
-                        return response
+                        return child_response
             store.repository.mark_task_control(
                 command.command_id, "applied", applied_at=utc_now_iso()
             )
