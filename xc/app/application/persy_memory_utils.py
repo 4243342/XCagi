@@ -118,7 +118,8 @@ def extract_explicit_memories(
             # next to the predicate cannot be silently folded into an entity.
             if not re.search(
                 r"(?:未|未曾|不|不再|不曾|没有|停止|终止|暂停|取消|拒绝|禁止|"
-                r"不能|不得|不应|不愿|无法)(?:\s*(?:继续|再|曾经|在))?\s*$",
+                r"不能|不得|不应|不愿|无法|不允许|计划|拟|打算|准备|即将)"
+                r"(?:\s*(?:继续|再|曾经|在|正式|实际|日常|开始))*\s*$",
                 subject,
             ):
                 candidates.append((subject, predicate, object_text, "entity", 0.86))

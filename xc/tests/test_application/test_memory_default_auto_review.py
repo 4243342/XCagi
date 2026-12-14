@@ -234,6 +234,14 @@ def test_flattened_release_provisioner_with_explicit_output(tmp_path, monkeypatc
         "北辰科技未负责销售",
         "北辰科技不属于集团",
         "北辰科技不位于成都",
+        "北辰科技尚未正式使用ERP",
+        "北辰科技没有实际采用ERP",
+        "北辰科技不允许使用ERP",
+        "北辰科技停止日常使用ERP",
+        "北辰科技计划使用ERP",
+        "北辰科技拟采用ERP",
+        "北辰科技尚未开始采用ERP",
+        "北辰科技拒绝继续再使用ERP",
     ],
 )
 def test_nonaffirmative_relation_is_not_an_entity_or_direct_fact(memory, message):
