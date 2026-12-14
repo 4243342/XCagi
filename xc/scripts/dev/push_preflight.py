@@ -24,7 +24,9 @@ BASELINE = "xc/metrics/line_baseline.json"
 def _git(*args: str) -> str:
     proc = subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True)
     if proc.returncode != 0:
-        raise SystemExit(f"[preflight] git {' '.join(args)} 失败：{proc.stderr.decode('utf-8', errors='replace').strip()}")
+        raise SystemExit(
+            f"[preflight] git {' '.join(args)} 失败：{proc.stderr.decode('utf-8', errors='replace').strip()}"
+        )
     return proc.stdout.decode("utf-8")
 
 

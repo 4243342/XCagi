@@ -97,7 +97,7 @@ def test_changelog_cancels_only_earlier_runs_of_the_same_pr():
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"] == {
         "ref": "${{ github.event.pull_request.head.sha }}",
-        "fetch-depth": 0,
+        "fetch-depth": "0",
         "persist-credentials": "false",
     }
     step = doc["jobs"]["changelog"]["steps"][-1]

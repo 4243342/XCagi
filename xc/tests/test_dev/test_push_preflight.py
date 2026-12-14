@@ -102,6 +102,7 @@ def test_added_line_numbers_real_git_plus_prefix(tmp_path):
     )
     assert pf.added_line_numbers(git("diff", "-U0", "HEAD", "--", "CHANGELOG.md")) == [3, 4]
 
+
 @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85", "\r", "\v", "\f", "\x1c"])
 @pytest.mark.parametrize("current", [False, True])
 def test_changelog_uses_git_lf_lines(tmp_path, monkeypatch, separator, current):
@@ -139,4 +140,7 @@ def test_unreleased_range_counts_final_git_line(ending):
 
 
 def test_added_line_numbers_unicode_separator_is_not_diff_structure():
-    assert pf.added_line_numbers("@@ -2,0 +3,2 @@\n+note\u2028+not a separate line\n+next\n") == [3, 4]
+    assert pf.added_line_numbers("@@ -2,0 +3,2 @@\n+note\u2028+not a separate line\n+next\n") == [
+        3,
+        4,
+    ]
