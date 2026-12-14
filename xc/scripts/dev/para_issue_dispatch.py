@@ -227,7 +227,10 @@ def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
             continue
         if isinstance(data, dict) and data.get("pushed") is True and data.get("branch"):
             branch = str(data["branch"])
-            head = str(data.get("commit_sha") or data.get("head_sha") or "")
+            commit_sha, head_sha = data.get("commit_sha"), data.get("head_sha")
+            if commit_sha and head_sha and commit_sha != head_sha:
+                raise ValueError("conflicting SHA aliases in Para execution report")
+            head = str(commit_sha or head_sha or "")
     if not branch:
         for sub in execution.get("subtasks") or []:
             if isinstance(sub, dict) and sub.get("branch_name"):

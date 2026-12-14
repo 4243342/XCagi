@@ -176,3 +176,35 @@ def test_transport_string_report_still_checked(monkeypatch):
     client = _response(monkeypatch, json.dumps({"success": True, "task": task}))
     with pytest.raises(ValueError, match="duplicate member"):
         dispatch.branch_from_execution(client.get(TASK_ID))
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_sha_aliases_rejected(as_text, reverse):
+    conflicting = {**VALID, "head_sha": "d" * 40}
+    reports = [{"report": VALID}, {"report": json.dumps(conflicting) if as_text else conflicting}]
+    if reverse:
+        reports.reverse()
+    with pytest.raises(ValueError, match="conflicting SHA aliases"):
+        branch_from_execution({"reports": reports, "subtasks": [{"branch_name": "fallback"}]})
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"commit_sha": SHA}, SHA),
+        ({"head_sha": SHA}, SHA),
+        ({"commit_sha": SHA, "head_sha": SHA}, SHA),
+        ({"commit_sha": SHA, "head_sha": ""}, SHA),
+        ({"commit_sha": None, "head_sha": SHA}, SHA),
+        ({}, ""),
+    ],
+)
+def test_sha_aliases_compatible(fields, expected):
+    report = {"pushed": True, "branch": "devfleet/fix", **fields}
+    assert branch_from_execution({"reports": [{"report": report}]}) == ("devfleet/fix", expected)
+
+
+def test_unconfirmed_conflicting_report_ignored():
+    report = {**VALID, "pushed": False, "head_sha": "d" * 40}
+    assert branch_from_execution({"reports": [{"report": report}]}) == ("", "")
