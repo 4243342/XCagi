@@ -159,7 +159,23 @@ describe('conflicting preview identity and confirmation evidence (#2975)', () =>
   })
 
   it.each([
+    { execution: { ...preview, idempotencyKey: 'turn-b' } },
+    { execution: { ...preview, tenantId: 'other' } },
+    { execution: { ...preview, customerCount: 0 } },
+    { execution: { ...preview, productCount: 4 } },
+    { data: { execution: { ...preview, tenantId: 'other' } } },
+    { data: { data: { execution: { ...preview, productCount: 4 } } } },
+  ])('checks contradictory aliases even in a sole execution record %j', payload => {
+    const record = readChatExecution(payload)
+    expect(record).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+    expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+
+  it.each([
     { execution: preview },
+    { execution: { ...preview, idempotencyKey: 'turn-a', tenantId: 'demo', customerCount: 2, productCount: 3 } },
+    { execution: { ...preview, customerCount: null, tenantId: null } },
+    { execution: { ...preview, customer_count: 0, customerCount: 0 } },
     { execution: preview, data: { execution: { ...preview } } },
     { execution: preview, data: { execution: {
       idempotencyKey: 'turn-a', tenantId: 'demo', customerCount: 2, productCount: 3, intent: 'bulk_destructive',

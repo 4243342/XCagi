@@ -34,7 +34,7 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
     || (other.effect === 'partial' && raw.effect !== 'partial')
     || (raw.committed === true && ['none', 'not_executed'].includes(String(other.outcome))))
   // 缺失字段沿用旧预览；明确冲突的身份、范围或确认资格必须待核对。
-  const conflictingPreview = raw.effect === 'preview' && records.length > 1 && (
+  const conflictingPreview = raw.effect === 'preview' && (
     records.slice(1).some(other => other.confirmable === false
       || (typeof other.effect === 'string' && other.effect !== 'preview'))
     || [
