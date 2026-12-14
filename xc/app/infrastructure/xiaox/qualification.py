@@ -572,7 +572,7 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
         }
         snapshot = probe.snapshot()
         if (
-            len(probe.models) < route.max_model_calls
+            len(probe.models) < min(route.max_model_calls, 12)
             and snapshot["calls_complete"]
             and snapshot["row_verified"]
             and all(call[3] == 1 for call in snapshot["calls"])

@@ -212,7 +212,7 @@ def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
             data = json.loads(content) if isinstance(content, str) else (content or {})
         except ValueError:
             continue
-        if isinstance(data, dict) and data.get("pushed") and data.get("branch"):
+        if isinstance(data, dict) and data.get("pushed") is True and data.get("branch"):
             branch = str(data["branch"])
             head = str(data.get("commit_sha") or data.get("head_sha") or "")
     if not branch:

@@ -194,6 +194,15 @@ describe('super employee dispatch and conversation transitions', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(p.dutyEmployees.value.map(row => row.id)).toEqual(['new'])
   })
+  it('keeps chat-only staff in the directory without promising execution', async () => {
+    const { p, s } = setup(false)
+    m.directory.mockResolvedValue([
+      { pack_id: 'helper', label: '顾问', prompt_only: true, runtime_ok: false },
+      { pack_id: 'worker', label: '审核员', runtime_ok: true },
+    ])
+    await s.loadDutyEmployees()
+    expect(p.dutyEmployees.value.map(row => row.subtitle)).toEqual(['AI 员工 · 仅对话', 'AI 员工 · 可执行'])
+  })
   it('ignores a late enterprise directory after a newer refresh', async () => {
     const { p, s } = setup(false)
     let finish!: (rows: unknown[]) => void

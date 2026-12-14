@@ -24,8 +24,32 @@ def contract_root() -> Path:
 # checkout and public advisor). The modman package has its own independent pin.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # 2026-12-14 main reconciliation: four reviewed XiaoC/portfolio files changed
-    # after the previous pin; the rest of the 1,270-file tree is unchanged.
+    # 2026-12-10 integration: delivery statistics (#2237), billing (#2217),
+    # model pool (#2218), signed commerce alignment (#998), public chat budget
+    # (#1180), planner output budget (#2312), equivalent reference shapes (#2318),
+    # integer reference normalization (#2325), and pinned-Black/size-gate restoration.
+    # Reviewed #2319 / #2316: preserve rewritten artifacts when readiness fails.
+    # Reviewed #1663: reject invalid persisted life policy before budget arithmetic.
+    # Explicit administrator-only unlimited daily tokens / indefinite grant (#1663).
+    # Scheduler-confirmed retired assignments preserve history and later conflicts.
+    # c6c2b4b1: content-addressed release archive name; full SHA-256 and original
+    # archive verification remain mandatory (contract migration #2581).
+    # Admin goal-verification recovery: deployment facts plus credential-scoped
+    # catalog membership; no request replay or billing semantic change.
+    # #2607: exact MiniMax 2056 recovery and loop-bound catalog HTTP pools.
+    # Public checkout packages, employee evidence and admin XiaoC receipts (#1661, #1663).
+    # Combined cycle receipt isolation, database pool reuse and rankings scaffold (#2703–#2705).
+    # #1663: persisted Butler activation across versions and owner-scoped execution.
+    # #1663: parse only text policy values, preserving empty historical defaults.
+    # #1662: compare the stored inbox original before confirming a redelivery.
+    # Desktop duty report analysis uses the existing Butler without tools (#1661).
+    # #1662: accept only object payloads reproducible on inbox readback.
+    # #1662: validate original pull pages with the replay decoder.
+    # #1663 / #2848: preserve bounded daily maintenance failures through ledger rebuilds.
+    # #2898: refresh only live employee cron registrations without issuing duty receipts.
+    # #1663: bind the management-only planning grant to the original L4 lease.
+    # Reviewed current main: four XiaoC/portfolio files extend refusal handling
+    # and observed decision evidence; the other 1,266 source files are unchanged.
     "modstore_server": "b453f1d7fdb4132af75f0791b04971f1a9e41315",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }

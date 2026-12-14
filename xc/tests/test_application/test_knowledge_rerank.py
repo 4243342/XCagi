@@ -453,3 +453,67 @@ def test_reranker_discovery_defers_optional_runtime_imports(monkeypatch):
             assert reranker.get_default_reranker(auto=True) is not None
     finally:
         reranker.reset_reranker_for_tests()
+
+
+@pytest.mark.parametrize("backend", ["fastembed", "sentence-transformers"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_reranker_load_thread_start_failure_degrades_and_retries(monkeypatch, backend, strict):
+    import threading
+    from types import SimpleNamespace
+
+    from app.application.dataset_rag.retrieval_policy import RerankFloor
+    from app.infrastructure.rag import reranker
+
+    engine = reranker.CrossEncoderReranker("fixture")
+    loads, scored = [], []
+
+    def score(query, passages):
+        scored.append(query)
+        return [0.8] * len(passages)
+
+    model = SimpleNamespace(
+        rerank=score, predict=lambda pairs: score(pairs[0][0], pairs)
+    )
+
+    def load():
+        loads.append(1)
+        return backend, model
+
+    monkeypatch.setattr(engine, "_load_model", load)
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    monkeypatch.setenv("FHD_RERANK_UNIT_MODEL", f"{backend}:fixture")
+    original_start = threading.Thread.start
+
+    def fail_loader(thread):
+        if thread.name == "rag-reranker-load":
+            raise RuntimeError("can't start new thread")
+        return original_start(thread)
+
+    chunks = [_chunk("evidence", 0.4)]
+    floor = RerankFloor(0.7) if strict else None
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_loader)
+        assert _semantic_rerank_chunks("old", chunks, top_k=1, floor=floor) is None
+        assert engine.score("old", ["a"]) == []
+    assert engine._loading is None and engine._model is None
+    assert loads == scored == []
+    assert not floor or not floor.report
+
+    result = _semantic_rerank_chunks("new", chunks, top_k=1, floor=floor)
+    assert result is not None and result[0].score == pytest.approx(0.8)
+    assert loads == [1] and scored == ["new"]
+    assert not floor or floor.report["rerank_filter"]["backend"] == backend
+
+
+def test_reranker_constructor_runtime_error_is_not_hidden(monkeypatch):
+    from app.infrastructure.rag.reranker import CrossEncoderReranker
+
+    engine = CrossEncoderReranker("fixture")
+
+    def invalid():
+        raise RuntimeError("constructor failure")
+
+    monkeypatch.setattr(engine, "_load_model", invalid)
+    with pytest.raises(RuntimeError, match="constructor failure"):
+        engine.score("q", ["a"])
+    assert engine._loading is None
