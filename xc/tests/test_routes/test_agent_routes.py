@@ -108,7 +108,14 @@ def test_empty_tenant_cannot_access_scoped_task(method, path):
     assert repo.get_task(user_id="u1", task_id=task.task_id, tenant_id="other").to_dict() == before
 
 
-@pytest.mark.parametrize("path", ["/api/agent/tasks", "/api/agent/tasks/events/stream?once=true"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/agent/tasks",
+        "/api/agent/tasks?compact=true",
+        "/api/agent/tasks/events/stream?once=true",
+    ],
+)
 def test_empty_tenant_task_feeds_exclude_scoped_tasks(path):
     from app.application.agent_orchestrator.task_models import AgentTask
 
@@ -156,6 +163,40 @@ def test_run_observer_reads_host_wait_and_receipt_facts(evidence, attention, unc
     assert data["attention_state"] == attention
     assert data["outcome_uncertain"] is uncertain
     assert (data["approval_status"] == "pending") is (attention == "approval_required")
+
+
+def test_compact_task_list_preserves_receipts_and_leaves_detail_intact():
+    client = _client()
+    run = get_agent_run_repository().save(
+        AgentRun(
+            user_id="u1",
+            message="任务回执",
+            status="unknown",
+            metadata={
+                "task_context": {"task_id": "compact-list", "attempt": 1},
+                "runtime_context": {
+                    "employee_id": "worker",
+                    "_actor_authorization": {"id": "hidden"},
+                },
+                "runtime_requests": {"old": {"trace": "x" * 120000}},
+                "recovery": {"state": "manual_reconciliation_required"},
+            },
+            final_output={"outcome_unknown": True},
+        )
+    )
+    compact = client.get("/api/agent/tasks?compact=true")
+    assert compact.status_code == 200
+    full = client.get("/api/agent/tasks")
+    assert len(compact.content) < len(full.content) / 5
+    original = full.json()["data"][0]
+    assert original["active_run_id"] == run.run_id
+    metadata = original["active_run"]["metadata"]
+    assert "_actor_authorization" not in metadata["runtime_context"]
+    journal = metadata.pop("runtime_requests")
+    assert compact.json()["data"] == [original]
+    detail = client.get("/api/agent/tasks/compact-list").json()["data"]
+    assert detail["active_run"]["metadata"]["runtime_requests"] == journal
+    assert detail["active_run"]["outcome_uncertain"] is True
 
 
 def test_empty_tenant_does_not_deduplicate_another_tenants_task():

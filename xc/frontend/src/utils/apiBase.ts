@@ -1,3 +1,4 @@
+import { withClientShellHeaders } from './clientShell'
 import { readActiveExtensionModIdFromStorage } from './xcagiStorageKeys'
 import { readCsrfTokenFromCookie, shouldAttachCsrfHeader } from './csrfCookie'
 import { withExecutionRequestKey } from './networkStability'
@@ -207,13 +208,14 @@ export function apiFetch(input: string, init?: ApiFetchInit): Promise<Response> 
 
   const modsOffHeaders = getClientModsUiOffHeader()
   const modScopeHeaders = getActiveExtensionModHeaders(url)
-  const headers: Record<string, string> = {
+  const merged: Record<string, string> = {
     ...modsOffHeaders,
     ...modScopeHeaders,
     ...(userHeaders instanceof Headers || Array.isArray(userHeaders)
       ? Object.fromEntries(new Headers(userHeaders).entries())
       : ((userHeaders || {}) as Record<string, string>)),
   }
+  const headers = /^\/?api\//.test(input) ? withClientShellHeaders(merged) : merged
   const method = String((rest as { method?: string }).method || 'GET')
   if (shouldAttachCsrfHeader(method, headers)) {
     const tok = readCsrfTokenFromCookie()

@@ -1,10 +1,13 @@
 """A read receipt cannot settle an interrupted parent run."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from app.domain.task_lifecycle.agent_runtime_results import (
     base_runtime_result,
     classify_runtime_result,
+    failure_diagnostics,
 )
 
 
@@ -88,3 +91,20 @@ def test_matching_failed_read_can_still_offer_requery():
     assert classify_runtime_result(result, [row], {}, "auto", "completed") == "failed"
     assert result["error_code"] == "business_read_failed"
     assert "重新查询" in result["output"]
+
+
+@pytest.mark.parametrize(
+    ("code", "stage"),
+    [
+        ("model_call_budget_exhausted", "model"),
+        ("tool_call_budget_exhausted", "planning"),
+        ("tool_loop_detected", "planning"),
+    ],
+)
+def test_legacy_failure_diagnostics_retains_budget_and_loop_stage(code, stage):
+    result = {"ok": False, "execution_state": "blocked", "error_code": code, "error": "stopped"}
+    assert failure_diagnostics(SimpleNamespace(metadata={}), result) == {
+        "failure_stage": stage,
+        "failure_kind": code,
+        "failure_reason": "stopped",
+    }

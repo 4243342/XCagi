@@ -60,6 +60,11 @@ from app.utils.operational_errors import (
 if TYPE_CHECKING:
     from mcp.types import Tool
 
+_EMPLOYEE_DISPATCH_HINT = (
+    '原单已指定员工和技能。完成任务评估后，用 execute_action 提交 '
+    '{"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}。'
+    '宿主读取原始派工参数，按原权限和审批执行。无需查询员工列表或重写原单。'
+)
 _CONTROL_TOOLS = frozenset({"conversation", "clarify"})
 logger = logging.getLogger(__name__)
 _STATIC_TOOL_DEFINITIONS: list[Tool] | None = None
@@ -285,8 +290,9 @@ class XiaoxToolBridge:
             hierarchy = binding.run.metadata.get("runtime_hierarchy") or {}
             node = (hierarchy.get("nodes") or {}).get(goal_node_id) or {}
             capability = node.get("capability") or {}
-            if capability.get("schema_digest"):
-                return capability["schema_digest"]
+            digest = capability.get("schema_digest")
+            if digest:
+                return digest if isinstance(digest, str) else None
         # Always resolve live authority and compare the current digest before execution.
         return self._published_entries(binding.metadata).get(self._contract_key(spec))
 
@@ -492,6 +498,7 @@ class XiaoxToolBridge:
         # Limit the number of authorized candidates, not the number of
         # untrusted matches examined. Denied or oversized actions must not
         # crowd out the caller's actual capability.
+        batches: Iterator[dict[tuple[str, str], ToolActionSpecV2] | None]
         if candidates is not None and candidate_limit is not None:
             if candidate_limit <= 0:
                 return
@@ -580,9 +587,45 @@ class XiaoxToolBridge:
         matches = rank_available_employees(query, employees)
         return matches, execute if matches else None
 
+    @staticmethod
+    def _original_employee_call(binding: XiaoxBinding) -> dict[str, Any] | None:
+        """Only a host-sealed dispatch may reference its own immutable input."""
+        meta = binding.run.metadata
+        if not meta.get("management_dispatch_sha256") or binding.metadata.get(
+            "allowed_actions"
+        ) != ["employee.execute"]:
+            return None
+        source = meta.get("_xiaox_input_data")
+        call = source.get("employee_call") if isinstance(source, dict) else None
+        if not isinstance(call, dict) or canonical_digest(call) != meta["management_dispatch_sha256"]:
+            return None
+        return copy.deepcopy(call)
+
     def list_tool_definitions(self, token: str) -> list[Tool]:
         with self._scope(token) as binding:
             definitions = _static_tool_definitions()
+            original = self._original_employee_call(binding)
+            if original is not None:
+                try:
+                    spec = self.authorized_action_spec(
+                        binding, {"tool_id": "employee", "action": "execute", "params": original}
+                    )
+                except XiaoxBindingError as exc:
+                    if exc.code not in {"permission_denied", "capability_catalog_unavailable", "capability_not_found"}:
+                        raise
+                else:
+                    # Publish the actual authorized digest, without embedding the
+                    # general employee catalogue or asking the model to copy a receipt.
+                    self._remember_contracts(binding, [spec], task_projection=True)
+                    tools = project_task_tool_definitions(definitions, [])
+                    action = next(tool for tool in tools if tool.name == "execute_action")
+                    action.description = _EMPLOYEE_DISPATCH_HINT
+                    action.input_schema["properties"].update({
+                        "tool_id": {"type": "string", "const": "employee"},
+                        "action": {"type": "string", "const": "execute"},
+                        "params": {"type": "object", "const": {"employee_call": "original"}},
+                    })
+                    return tools
             try:
                 selected = self._task_specs(binding)
             except XiaoxBindingError as exc:
@@ -656,6 +699,19 @@ class XiaoxToolBridge:
                 )
                 error.before_dispatch = True
                 raise error
+            if (
+                name == "execute_action"
+                and (arguments.get("tool_id"), arguments.get("action")) == ("employee", "execute")
+                and isinstance(arguments.get("params"), dict)
+                and "employee_call" in arguments["params"]
+            ):
+                original = self._original_employee_call(binding)
+                if original is None or arguments["params"] != {"employee_call": "original"}:
+                    error = XiaoxBindingError("management_dispatch_changed", "原派工引用无效或夹带了其他参数")
+                    error.before_dispatch = True
+                    raise error
+                # Expand before policy, validation, idempotency and receipt accounting.
+                arguments["params"] = original
             if name in {"execute_action", "execute_read"} and isinstance(arguments.get("params"), dict):
                 self.action_parameters(arguments)
             # Receipt reads and user input remain available during handoff.
@@ -731,6 +787,12 @@ class XiaoxToolBridge:
                 return {**observed, "call_id": arguments["call_id"]}
             return observed
 
+    def _contract_for_run(self, binding: XiaoxBinding, spec: ToolActionSpecV2) -> dict[str, Any]:
+        contract = capability_contract(spec)
+        if (spec.tool_id, spec.action) == ("employee", "execute") and self._original_employee_call(binding):
+            return {**contract, "description": _EMPLOYEE_DISPATCH_HINT}
+        return contract
+
     def _invoke_bound(
         self, binding: XiaoxBinding, name: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
@@ -766,7 +828,7 @@ class XiaoxToolBridge:
             self._remember_contracts(binding, published)
             return {
                 "success": True,
-                "capabilities": [capability_contract(spec) for spec in page],
+                "capabilities": [self._contract_for_run(binding, spec) for spec in page],
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "employees": [
@@ -794,7 +856,7 @@ class XiaoxToolBridge:
             self._remember_contracts(binding, [spec])
             return {
                 "success": True,
-                "capability": capability_contract(spec),
+                "capability": self._contract_for_run(binding, spec),
             }
         if name == "request_input":
             question = arguments.get("question")

@@ -148,7 +148,13 @@ L1 会话修复继续使用现有 [Vue 3.5.45](https://github.com/vuejs/core/tre
 
 L6 可用 `policy.retort_template_id` 选择 `MODSTORE_RETORT_PROTOCOLS` 中已有的冻结验收方案。该记录保留原 `name/criterion_ids/checks/container_image`，并配置 `life_reflection: {"owner_id": 7, "goal": "公开的工程目标与范围", "provider": "openai", "model": "已配置的模型 ID"}`；责任人须等于原预算管理员，模型须匹配企业任务模板的费率。带实际来源的反思与原 Retort 请求在同一事务内绑定；私有假设和来源摘要只进入原审批及隔离员工上下文，公开 Issue/PR 使用方案里的公开范围。原派工批准后，下一反思周期形成引用同一请求、协议与批准摘要的公司工程预算提案；管理员通过原战略审批后，继续复用现有 OpenCode、持久阶段租约、独立验收与发布。提案阶段不启动额外 GEPA 模型试验。暂停时仍只读回流原结果；测试、批准、发布身份缺失时标记证据不完整，失败和回滚状态也进入后续反思。客户价值只消费已有权威账本的脱敏汇总，未知读数不补零，发布核验不代表业务收益已证明。
 
-统一 LiteLLM 网关默认模型沿用聊天的实际平台目录，保留显式 runtime/bench 配置。精确预算读取复用固定 [LiteLLM 1.109.3](https://github.com/BerriAI/litellm/tree/v1.109.3)（MIT）的 `GET /user/info?user_id=litellm-proxy-budget` 同周期聚合；`GET /global/spend` 仅交叉核对生效的 `max_budget`，不拿滚动 30 天消费计算当前余额。按[官方预算协议](https://docs.litellm.ai/docs/proxy/users)，网关须连接数据库、启用消费记账、配置正有限 USD `max_budget` 和 `budget_duration`，且管理凭证可读完整且未到期的预算记录；任一条件缺失保持阻塞。该预算与上游订阅 token/预付余额分别标识。健康探测只检验指定路由，回退或未知回退收据不能当作原路由成功或零额外消费。
+### L4 管理端规划不限额
+
+原授权管理员可在「工作动态 → 自主状态 → 设置预算授权」显式选择「管理端规划不限额」。需同时选择每日 token 不限额并指定到期日。已有期限不延长，没有有效期限时须明确设置未来 24 小时内的到期时间。旧授权和单独的每日 token 选项均不会自动启用。开关生效期间取消每日轮次和累计 token 限制，仍按唤醒间隔、原任务审批、单次上下文和运行租约执行。关闭后恢复原轮次上限，已有消耗保留。切换等级或更换授权人不会继承该权限。
+
+仅当平台未启用公司预算，且 LiteLLM 全局消费接口明确返回未设网关上限（200、数值型 `max_budget=0`、有效非负支出）、代理预算记录不存在（明细 404），当前 L4 企业规划可用原管理员的有效授权。该授权单独记为 `xiaoc_management_planning_unlimited`，不代表有可用余额。模型调用仍可能收费。实际用量按原请求记账，用量未知时停止新轮次。其他任务、普通用户、网关配置和已批准的公司限额不变。没有有效授权、读数不完整、网关有限预算不足时不得借此发起调用。
+
+普通规划使用统一 LiteLLM 网关时，默认模型沿用聊天的实际平台目录，保留显式 runtime/bench 配置。精确预算读取复用固定 [LiteLLM 1.109.3](https://github.com/BerriAI/litellm/tree/v1.109.3)（MIT）的 `GET /user/info?user_id=litellm-proxy-budget` 同周期聚合；`GET /global/spend` 仅交叉核对生效的 `max_budget`，不拿滚动 30 天消费计算当前余额。按[官方预算协议](https://docs.litellm.ai/docs/proxy/users)，网关须连接数据库、启用消费记账、配置正有限 USD `max_budget` 和 `budget_duration`，且管理凭证可读完整且未到期的预算记录；任一条件缺失保持阻塞。该预算与上游订阅 token/预付余额分别标识。健康探测只检验指定路由，回退或未知回退收据不能当作原路由成功或零额外消费。
 
 `MODSTORE_LLM_AUTOPILOT_ENABLED` 默认开启，显式 `0` 保留停用；现有 APScheduler 同一开关驱动实际任务和必需任务检查。未配置可用凭据时状态为 blocked，不自动发起付费生成。状态同时读开关、任务注册及实际运行快照，陈旧/缺失/失败不能显示健康。可靠性和闲置观察只统计原 SQL 调用日志的完整观测窗口，按账号与原 hold 去重；矛盾终态、BYOK 和截断目录不制造成功或闲置结论。该可靠性读数不等于模型内容质量。LiteLLM 原生 Redis 冷却的 deployment id 绑定实际供应商、模型、端点及凭据的稳定 HMAC，防止不同部署误共用主备序号；沿原 SDK 和账本工作，不新增调度引擎。
 
