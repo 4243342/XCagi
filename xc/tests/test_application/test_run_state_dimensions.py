@@ -54,6 +54,34 @@ def test_model_metering_unknown_does_not_change_settled_tool_execution(monkeypat
     assert run.metadata["non_retryable"] is True
 
 
+def test_explicit_blocked_execution_receipt_is_not_overwritten_by_native_failure():
+    run = AgentRun("owner", "original request", status="blocked")
+    run.metadata["runtime_type"] = "xiaox"
+    run.metadata["xiaox_runtime"] = {"runtime_status": "failed", "coordinator_active": False}
+    run.final_output["xiaox_result"] = {
+        "ok": False,
+        "execution_state": "blocked",
+        "error_code": "runtime_qualification_required",
+        "tool_calls": [],
+        "business_receipts": [],
+    }
+    assert run_state_dimensions(run)["execution_status"] == "blocked"
+
+
+def test_other_blocked_receipt_keeps_existing_projection_priority():
+    run = AgentRun("owner", "original request", status="blocked")
+    run.metadata["runtime_type"] = "xiaox"
+    run.metadata["xiaox_runtime"] = {"runtime_status": "failed", "coordinator_active": False}
+    run.final_output["xiaox_result"] = {
+        "ok": False,
+        "execution_state": "blocked",
+        "error_code": "goal_verification_invalid_gap",
+        "tool_calls": [],
+        "business_receipts": [],
+    }
+    assert run_state_dimensions(run)["execution_status"] == "failed"
+
+
 def test_original_unknown_write_cannot_become_a_confirmed_execution(monkeypatch):
     run, step, call, context = _receipt(output={"success": True, "outcome": "unknown"})
     _adapter(monkeypatch, lambda **_: _passed())
