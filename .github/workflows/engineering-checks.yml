@@ -1108,6 +1108,7 @@ jobs:
           tests/test_db/test_sqlite_concurrent_bootstrap.py
           tests/test_services/test_xcmax_sync_dal_boundary.py
           tests/test_services/test_xcmax_sync_service.py
+          tests/test_services/test_xcmax_sync_outbox_recovery.py
           tests/test_phase4_p16_backend.py::test_push_outbox_sends_item
           tests/test_im_sync.py
           tests/test_services/test_xcmax_sync_pull_page.py

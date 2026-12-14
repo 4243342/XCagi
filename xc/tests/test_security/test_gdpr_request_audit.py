@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 
+import pytest
 from starlette.requests import Request
 
 from app.db.models import User
@@ -145,3 +146,46 @@ def test_live_session_gets_nonacceptance_receipts_and_no_data_mutation(
         assert db.execute(
             "SELECT display_name,email FROM users WHERE id=?", (subject_id,)
         ).fetchone() == ("Synthetic", "subject@example.test")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"audit_id":41,"audit_id":42}\n',
+        b'{"audit_id":42,"actor":6,"actor":7}\n',
+        b'{"audit_id":42,"details":{"status":"other","status":"not_accepted"}}\n',
+        b'{"audit_id":42,"details":{"nested":[{"x":1,"x":2}]}}\n',
+        b'{"audit_id":41,"audit_\\u0069d":42}\n',
+        b'{"audit_id":42}\n{"audit_id":11,"audit_id":12}\n',
+    ],
+)
+def test_duplicate_members_make_receipt_source_unverified(tmp_path, monkeypatch, raw):
+    from app.domain.app_pure.audit_log_reader import AuditSourceUnavailable, read_audit_receipt
+
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    with pytest.raises(AuditSourceUnavailable, match="partial"):
+        read_audit_receipt(42)
+    assert path.read_bytes() == raw
+
+
+def test_receipt_duplicate_guard_preserves_normal_read_and_admin_projection(tmp_path, monkeypatch):
+    from app.domain.app_pure.audit_log_reader import (
+        export_audit_log_csv,
+        list_audit_log_entries,
+        read_audit_receipt,
+    )
+
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    valid = b'{"audit_id":42,"details":{"x":1},"x":2}\n'
+    path.write_bytes(valid)
+    assert read_audit_receipt(42) == {"audit_id": 42, "details": {"x": 1}, "x": 2}
+    assert read_audit_receipt(43) is None
+    assert path.read_bytes() == valid
+    legacy = b'{"audit_id":41,"audit_id":42}\n'
+    path.write_bytes(legacy)
+    assert list_audit_log_entries()["items"] == [{"audit_id": 42}]
+    assert "42" in export_audit_log_csv()
+    assert path.read_bytes() == legacy
