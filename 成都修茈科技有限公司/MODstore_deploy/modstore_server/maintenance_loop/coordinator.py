@@ -144,8 +144,10 @@ class MaintenanceRuntime:
                     candidate = resume._pending_execution_candidate(
                         memory, self.policy.actor_user_id()
                     )
-                except ValueError:
-                    candidate = None
+                except ValueError as exc:
+                    return self._pending_reconciliation_record(
+                        exc, started_at=started_at, run_id=run_id, triggered_by=triggered_by
+                    )
                 final = self._recover_final_outcome(memory, candidate)
                 if final is not None:
                     return final
@@ -169,39 +171,9 @@ class MaintenanceRuntime:
         try:
             pending_candidate = resume._pending_execution_candidate(memory, user_id)
         except ValueError as exc:
-            # A lost POST response or unreadable journal cannot authorize another POST.
-            public_reason = next(
-                (
-                    code
-                    for code in (
-                        "execution_state_unavailable",
-                        "pending_execution_actor_mismatch",
-                        "pending_execution_identity_unavailable",
-                        "pending_execution_scope_mismatch",
-                        "pending_execution_predecessor_mismatch",
-                        "pending_execution_task_unavailable",
-                        "pending_execution_code_identity_mismatch",
-                        "pending_execution_code_identity_unavailable",
-                        "pending_execution_terminal_mismatch",
-                        "pending_finalization_requires_reconciliation",
-                        "pending_outcome_requires_reconciliation",
-                    )
-                    if code == str(exc)
-                ),
-                "pending_execution_identity_unavailable",
+            return self._pending_reconciliation_record(
+                exc, started_at=started_at, run_id=run_id, triggered_by=triggered_by
             )
-            record = {
-                "created_at": config._iso(started_at),
-                "phase": "skip",
-                "run_id": run_id,
-                "status": "waiting_reconciliation",
-                "reason": "pending_execution_identity_unavailable",
-                "reconciliation_reason": public_reason,
-                "triggered_by": triggered_by,
-                "requires_reconciliation": True,
-            }
-            self.state.append(record)
-            return record
         final = self._recover_final_outcome(memory, pending_candidate)
         if final is not None:
             return final
@@ -267,6 +239,43 @@ class MaintenanceRuntime:
         except RECOVERABLE_ERRORS as exc:
             config.logger.exception("self-maintenance loop failed")
             return self._finish(context, status="failed", extra={"error": str(exc)})
+
+    def _pending_reconciliation_record(
+        self, exc: ValueError, *, started_at: datetime, run_id: str, triggered_by: str
+    ) -> Dict[str, Any]:
+        # A lost POST response or unreadable journal cannot authorize another POST.
+        public_reason = next(
+            (
+                code
+                for code in (
+                    "execution_state_unavailable",
+                    "pending_execution_actor_mismatch",
+                    "pending_execution_identity_unavailable",
+                    "pending_execution_scope_mismatch",
+                    "pending_execution_predecessor_mismatch",
+                    "pending_execution_task_unavailable",
+                    "pending_execution_code_identity_mismatch",
+                    "pending_execution_code_identity_unavailable",
+                    "pending_execution_terminal_mismatch",
+                    "pending_finalization_requires_reconciliation",
+                    "pending_outcome_requires_reconciliation",
+                )
+                if code == str(exc)
+            ),
+            "pending_execution_identity_unavailable",
+        )
+        record = {
+            "created_at": config._iso(started_at),
+            "phase": "skip",
+            "run_id": run_id,
+            "status": "waiting_reconciliation",
+            "reason": "pending_execution_identity_unavailable",
+            "reconciliation_reason": public_reason,
+            "triggered_by": triggered_by,
+            "requires_reconciliation": True,
+        }
+        self.state.append(record)
+        return record
 
     def _recover_final_outcome(self, memory: dict, candidate: Optional[dict]) -> Optional[dict]:
         if candidate and candidate.get("final_outcome"):

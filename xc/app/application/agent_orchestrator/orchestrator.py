@@ -17,7 +17,6 @@ from app.application.agent_orchestrator.clarification import (
 )
 from app.application.agent_orchestrator.compensation import plan_parallel_enabled
 from app.application.agent_orchestrator.param_references import refuse_unresolved_step
-from app.application.agent_orchestrator.plan_selection_feedback import stage_selection_learning
 from app.application.agent_orchestrator.run_knowledge import RunKnowledge
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
@@ -1809,7 +1808,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
                 "repair_count": run.metadata.get("repair_count", 0),
             }
             self._append_llm_summary_to_final_output(run)
-            stage_selection_learning(run)
+            self._knowledge.stage_terminal_feedback(run)
             self._repo.save(run)
             self._remember_run_outcome_for(run)
             self._repo.save(run)
@@ -1852,7 +1851,7 @@ class AgentOrchestrator(AgentOrchestratorTaskMixin):
         }
         self._append_llm_summary_to_final_output(run)
         run.add_event("run.completed", "Agent run 执行完成", run.final_output)
-        stage_selection_learning(run)
+        self._knowledge.stage_terminal_feedback(run)
         self._repo.save(run)
         self._remember_run_outcome_for(run)
 

@@ -182,6 +182,13 @@ class ModActivation:
             }
         except RECOVERABLE_ERRORS:
             self._ports.logger.debug("filter unselected open industry seeds skipped", exc_info=True)
+        if candidates:
+            from .discovery import catalog_only_ids
+
+            manager = self._ports.manager()
+            candidates.difference_update(
+                catalog_only_ids(manager.mods_root, lambda: manager.scan_mods())
+            )
         return sorted(candidates)
 
     def mount_entitled(self, app: FastAPI, session_id: str | None = None) -> list[str]:

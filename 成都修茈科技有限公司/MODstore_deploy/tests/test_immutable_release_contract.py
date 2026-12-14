@@ -887,3 +887,36 @@ def test_release_builds_the_public_advisor():
     build = script.index("npm run build:corp-butler")
     verify = script.index('[[ -s "$widget/corp-butler.js" && -s "$widget/corp-butler.css" ]]')
     assert build < verify < script.index('chmod -R a-w "$BUILD_ROOT"')
+
+
+def test_public_transport_retries_keep_identity_verification(tmp_path):
+    runtime = ROOT / "scripts/immutable_release_runtime.sh"
+    subprocess.run(
+        [
+            "bash",
+            "-ec",
+            """
+            source "$1"
+            PRODUCT_VERSION=1.0.1.5
+            PUBLIC_HEALTH_URL=https://public.invalid/api/health
+            curl() {
+              echo "$*" >> probes
+              printf '%s' '{"ok":true,"git_sha":"a","release_id":"xcagi-1.0.1.5-a","artifact_sha256":"digest","deploy_tier":"production"}'
+            }
+            verify_health_identity "$PUBLIC_HEALTH_URL" a digest
+            verify_health_identity http://local.invalid a digest
+            if verify_health_identity "$PUBLIC_HEALTH_URL" b digest; then exit 1; fi
+            """,
+            "test",
+            str(runtime),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    public, local, mismatch = (tmp_path / "probes").read_text().splitlines()
+    assert "--retry 2" in public and "--retry-max-time 35" in public
+    assert "--retry" not in local and mismatch == public
+    rollback = runtime.read_text().split("rollback() {", 1)[1]
+    assert rollback.index('verify_health_identity "$PUBLIC_HEALTH_URL"') < rollback.index(
+        "CATALOG_SERVICES_STOPPED=0"
+    ) < rollback.index("return 0")

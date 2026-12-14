@@ -16,6 +16,10 @@ class ParaUnavailable(RuntimeError):
     pass
 
 
+class DispatchRefused(ParaUnavailable):
+    """The control service explicitly refused a fresh attempt before acceptance."""
+
+
 def execution_tool(requested: str = "codex") -> str:
     return "opencode" if os.environ.get("DEVFLEET_FORCE_OPENCODE") == "1" else requested
 
@@ -60,6 +64,15 @@ class ParaClient:
         try:
             path = self.prefix + path.removeprefix("/api/")
             response = self.client.request(method, path, json=body)
+            # Only these exact responses precede creation of the control request.
+            # An idempotency conflict, or a failure reading an old task, proves nothing.
+            if method == "POST" and path == "/api/control/tasks":
+                refusal = {
+                    403: "request_outside_project_grant",
+                    409: "opencode_mac_not_ready",
+                }.get(response.status_code)
+                if refusal and response.json() == {"error": refusal}:
+                    raise DispatchRefused(refusal)
             response.raise_for_status()
             result = response.json()
             if not isinstance(result, dict):
