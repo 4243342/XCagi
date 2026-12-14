@@ -137,15 +137,25 @@ const useLifeStore = defineStore('xiaoc-enterprise-life', () => {
   function save(change: XiaoCLifeChange, expectedRevision = state.value?.revision) {
     const current = state.value
     const owner = actor
+    const epoch = generation
     return mutate(async (revision) => {
-      const next = await xiaocLifeApi.update(revision, change)
-      const requested = change.policy
-      if (requested) {
+      const requested = change.policy && current ? { ...current.policy, ...change.policy } : null
+      const planning = requested?.management_planning_unlimited === true
+      const checkPlanning = !!requested && (planning || current?.policy.management_planning_unlimited === true)
+      if (checkPlanning && (current?.owner_user_id !== owner || current?.revision !== revision || (planning && current?.level !== 4))) {
+        throw new Error('管理端规划授权已变更')
+      }
+      const verify = (next: XiaoCLifeState) => {
+        if (!requested) return
         const actual = next.policy
         const expiry = requested.authorization_expires_at
         if (
           next.scope !== 'enterprise' || next.identity_id !== current?.identity_id ||
           next.owner_user_id !== owner || next.revision !== revision + 1 ||
+          (planning && (next.level !== 4 || actual.daily_token_unlimited !== true || actual.authorization_indefinite !== false)) ||
+          (checkPlanning
+            ? actual.management_planning_unlimited !== planning
+            : (actual.management_planning_unlimited ?? false) !== false) ||
           actual.daily_token_limit !== requested.daily_token_limit ||
           (actual.daily_token_unlimited ?? false) !== (requested.daily_token_unlimited ?? false) ||
           (actual.authorization_indefinite ?? false) !== (requested.authorization_indefinite ?? false) ||
@@ -156,7 +166,12 @@ const useLifeStore = defineStore('xiaoc-enterprise-life', () => {
           (expiry === null ? actual.authorization_expires_at !== null : Date.parse(actual.authorization_expires_at ?? '') !== Date.parse(expiry))
         ) throw new Error('预算回执与原操作不一致')
       }
-      return next
+      const receipt = await xiaocLifeApi.update(revision, change)
+      verify(receipt)
+      if (!checkPlanning || generation !== epoch) return receipt
+      const confirmed = await xiaocLifeApi.read()
+      verify(confirmed)
+      return confirmed
     }, expectedRevision)
   }
 

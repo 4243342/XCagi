@@ -20,6 +20,11 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import CursorResult
 
 from modstore_server.db.db_base import get_session_factory
+from modstore_server.strategic_planning_admission import (
+    _MANAGEMENT_PLANNING,
+    _check_management_grant,
+    admit_snapshot,
+)
 from modstore_server.strategic_portfolio import (
     PortfolioError,
     _date,
@@ -77,6 +82,10 @@ def require_call_reservation(
     if start_transport:
         if active["_transport_state"]["started"]:
             raise PortfolioError("model reservation transport already started")
+        if active.get("kind") == "strategic_planning":
+            _check_management_grant(
+                active["admission"], active["owner_user_id"], active["request_id"]
+            )
         if active["provider"] == "litellm":
             from modstore_server.strategic_usage_reconciliation import bind_transport
 
@@ -390,9 +399,13 @@ def portfolio_worker_scope(
 
 
 async def planning_admission(
-    provider: str, model: str, *, owner_user_id: int | None = None
+    provider: str,
+    model: str,
+    *,
+    owner_user_id: int | None = None,
+    diagnostics: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Use the approved company budget or verified platform quota/gateway headroom."""
+    """Company limits take precedence. Only a current L4 decision may use its own grant."""
     from modstore_server.llm_quota_monitor import platform_quota_snapshot
     from modstore_server.strategic_company_resources import active_budget
 
@@ -421,38 +434,7 @@ async def planning_admission(
         isolated_http=True,
         catalog={"providers": [{"provider": provider, "configured": True}]},
     )
-    for row in snapshot.get("providers", []):
-        applicable = [
-            resource
-            for resource in row.get("resources", [])
-            if resource.get("resource") in {"general", model}
-        ]
-        if (
-            row.get("provider") == provider
-            and row.get("visibility") == "exact"
-            and row.get("state") == "healthy"
-            and applicable
-            and all(
-                type(item.get("remaining_percent")) is int and item["remaining_percent"] >= 20
-                for item in applicable
-            )
-        ):
-            return {
-                "provider": provider,
-                "model": model,
-                "source": row.get("source"),
-                "checked_at": snapshot.get("checked_at"),
-                "remaining_percent": min(item["remaining_percent"] for item in applicable),
-                "budget_source": (
-                    "existing_platform_gateway_budget"
-                    if row.get("source") == "litellm_proxy_budget_api"
-                    else "existing_platform_subscription_quota"
-                ),
-                "max_calls": 1,
-                "max_total_tokens": 32768,
-                "max_output_tokens": 1600,
-            }
-    return None
+    return admit_snapshot(snapshot, provider, model, owner_user_id, diagnostics)
 
 
 @contextlib.contextmanager
@@ -478,6 +460,7 @@ def _reserve_planning(
     from modstore_server.xiaoc_life_store import record_life_reservation
 
     admission = context["admission"]
+    _check_management_grant(admission, context["owner_user_id"])
     if (provider, model) != (admission["provider"], admission["model"]) or context["receipts"]:
         raise PortfolioError("planning route or single-call quota exhausted")
     output_bound = min(output_bound, admission["max_output_tokens"])
@@ -615,7 +598,8 @@ def _settle_planning(
         "supplier_cost_cents": None,
         "cost_basis": (
             "gateway_reported_token_usage_not_supplier_invoice"
-            if admission.get("budget_source") == "existing_platform_gateway_budget"
+            if admission.get("budget_source")
+            in {"existing_platform_gateway_budget", _MANAGEMENT_PLANNING}
             else "existing_subscription_usage_not_supplier_invoice"
         ),
         "completed_at": (

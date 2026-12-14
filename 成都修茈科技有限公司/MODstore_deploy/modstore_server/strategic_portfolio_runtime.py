@@ -450,6 +450,10 @@ async def discover_portfolio_opportunities(
 def _execute(task: dict[str, Any]) -> dict[str, Any]:
     from modstore_server.employee_executor import execute_employee_task
     from modstore_server.platform_llm_scope import platform_llm_scope
+    from modstore_server.services.employee import (
+        ManagementDispatchRequired,
+        require_store_execution_id,
+    )
     from modstore_server.strategic_execution_contract import execution_payload
     from modstore_server.strategic_portfolio_usage import portfolio_usage_scope
 
@@ -470,14 +474,31 @@ def _execute(task: dict[str, Any]) -> dict[str, Any]:
             if task["input_data"]["remote_execution"].get("kind") == KIND:
                 return attach_workspace(task)
             return dispatch_report(task)
-        return dict(
-            execute_employee_task(
+        try:
+            result = execute_employee_task(
                 task["employee_id"],
                 task["task"],
                 execution_payload(task),
                 user_id=task["owner_user_id"],
             )
-        )
+        except ManagementDispatchRequired as exc:
+            # Only the first, side-effect-free employee ID check proves refusal.
+            # A nested tool or a later pack check cannot attest non-execution.
+            try:
+                require_store_execution_id(task["employee_id"])
+            except ManagementDispatchRequired as refusal:
+                if (
+                    refusal.detail == exc.detail
+                    and refusal.status_code == exc.status_code
+                ):
+                    return {
+                        "status": "rejected",
+                        "accepted": False,
+                        "status_code": refusal.status_code,
+                        "detail": refusal.detail,
+                    }
+            raise
+        return dict(result)
 
 
 def _finish(
