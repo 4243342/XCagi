@@ -172,7 +172,13 @@ verify_health_identity() {
   local expected_artifact="$3"
   local expected_release_id="${4:-xcagi-${PRODUCT_VERSION}-${expected_sha}}"
   local payload
-  payload="$(curl --noproxy '*' -fsS --max-time 10 "$url")" || return 1
+  local -a transport=()
+  if [[ -n "${PUBLIC_HEALTH_URL:-}" && "$url" == "$PUBLIC_HEALTH_URL" ]]; then
+    # Only transient transport failures get another attempt. A returned runtime
+    # identity must pass all checks below on the first response.
+    transport=(--retry 2 --retry-delay 2 --retry-max-time 35)
+  fi
+  payload="$(curl --noproxy '*' -fsS --max-time 10 "${transport[@]}" "$url")" || return 1
   HEALTH_PAYLOAD="$payload" EXPECTED_SHA="$expected_sha" \
     EXPECTED_RELEASE_ID="$expected_release_id" \
     EXPECTED_ARTIFACT="$expected_artifact" python3 - <<'PY'
@@ -241,6 +247,8 @@ rollback() {
           "$PREVIOUS_RELEASE_ID"; then
         if [[ -z "$PUBLIC_HEALTH_URL" ]] || verify_health_identity "$PUBLIC_HEALTH_URL" \
             "$PREVIOUS_SHA" "$PREVIOUS_ARTIFACT_SHA" "$PREVIOUS_RELEASE_ID"; then
+          # Do not restart the restored services a second time in the EXIT trap.
+          CATALOG_SERVICES_STOPPED=0
           return 0
         fi
       fi

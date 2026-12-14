@@ -276,9 +276,17 @@ def test_queue_admission_needs_no_qualification_but_worker_still_requires_it(
     saved = state.repository.get(run_id)
     assert saved.metadata["runtime_route"] == state.settings.route.runtime_identity()
     assert state.calls == state.servers == []
+    assert not any(e.event_type == "runtime.worker.claimed" for e in saved.events)
     if qualified_at_execution:
         state.settings.qualification_file.write_text(qualification)
     state.drain(run_id)
+    events = state.repository.get(run_id).events
+    receipts = [e for e in events if e.event_type == "runtime.worker.claimed"]
+    assert len(receipts) == 1
+    assert receipts[0].data["execution_count"] == 1
+    assert receipts[0].data["harness"]["turn_id"] == "queued-request"
+    assert not any(e.event_type in {"runtime.model.started", "runtime.goal.bound"}
+                   for e in events[:events.index(receipts[0])])
     if qualified_at_execution:
         assert len(state.calls) == 1 and state.calls[0]["run_id"] == run_id
         assert state.queue.get(run_id).state == "succeeded"

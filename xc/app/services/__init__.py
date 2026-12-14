@@ -23,14 +23,6 @@ from typing import TYPE_CHECKING
 此文件保留为统一导出入口。
 """
 
-# 桌面包 / 精简服务器可能未安装 torch；BERT 意图为可选能力，缺失时占位为 None。
-if TYPE_CHECKING:
-    from app.ai_engines.bert import BertIntentClassifier
-else:
-    try:
-        from app.ai_engines.bert import BertIntentClassifier
-    except ModuleNotFoundError:
-        BertIntentClassifier = None
 from app.ai_engines.deepseek.intent_service import DeepseekIntentClassifier
 from app.ai_engines.rasa.nlu_service import RasaNLUService, get_rasa_nlu_service
 from app.bootstrap import (
@@ -98,6 +90,7 @@ from app.domain.shared_services import kitten_ai_document as kitten_ai_document
 from app.domain.shared_services import document_templates as document_templates_service
 
 if TYPE_CHECKING:
+    from app.ai_engines.bert import BertIntentClassifier
     from app.domain.shared_services.materials_service import MaterialsService
     from app.domain.shared_services.printer_service import PrinterService
     from app.domain.shared_services.product_import_service import ProductImportService
@@ -110,11 +103,22 @@ if TYPE_CHECKING:
 from app.infrastructure.skills import execute_skill, get_skill_registry
 
 
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"BertIntentClassifier"})
+
+
 def __getattr__(name: str):
     """Expose migrated modules through legacy ``app.services`` imports (debt19)."""
     import sys
     from importlib import import_module
 
+    if name == "BertIntentClassifier":
+        # Keep optional BERT dependencies out of ordinary workflow tool imports.
+        try:
+            from app.ai_engines.bert import BertIntentClassifier
+        except ModuleNotFoundError:
+            return None
+        return BertIntentClassifier
     if name == "UserMemoryService":
         from app.domain.shared_services.user_memory_service import UserMemoryService
 
