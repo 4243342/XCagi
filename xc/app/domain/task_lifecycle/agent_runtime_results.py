@@ -197,7 +197,9 @@ def released_runtime_artifacts(result: dict[str, Any]) -> list[dict[str, Any]]:
     return verified_receipt_artifacts(result.get("business_receipts") or [])
 
 
-def verified_receipt_artifacts(rows: list[dict[str, Any]], *, drafts: bool = False) -> list[dict[str, Any]]:
+def verified_receipt_artifacts(
+    rows: list[dict[str, Any]], *, drafts: bool = False
+) -> list[dict[str, Any]]:
     """Extract individually proven artifacts without deciding the parent outcome."""
     from app.domain.office_draft import (
         DRAFT,
@@ -385,8 +387,10 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
     for row in rows:
         tool = row.get("tool_id")
         if (
-            tool not in ("market", "delivery") or row.get("action") != "overview"
-            or row.get("read_only") is not True or not receipt_verified(row)
+            tool not in ("market", "delivery")
+            or row.get("action") != "overview"
+            or row.get("read_only") is not True
+            or not receipt_verified(row)
         ):
             continue
         calls = row["receipt"].get("tool_calls")
@@ -408,7 +412,10 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
                 count("在架", counts.get("listed"))
         else:
             standard = data.get("standard")
-            if isinstance(standard, dict) and standard.get("source") == "standard_delivery_accounts":
+            if (
+                isinstance(standard, dict)
+                and standard.get("source") == "standard_delivery_accounts"
+            ):
                 summary = standard.get("summary")
                 if isinstance(summary, dict):
                     count("买断交付", summary.get("purchased_accounts"))
@@ -425,23 +432,36 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
     for row in reversed(rows):
         receipt = row.get("receipt") or {}
         if (
-            row.get("read_only") is True and row.get("state") == receipt.get("status") == "failed"
+            row.get("read_only") is True
+            and row.get("state") == receipt.get("status") == "failed"
             and receipt.get("error_code") == "worker_execution_failed"
             and receipt.get("failure_stage") == "dispatch"
-            and receipt.get("success") is False and receipt.get("tool_calls") == []
-            and row.get("child_run_id") and row["child_run_id"] == receipt.get("run_id")
-            and row.get("child_task_id") and row["child_task_id"] == receipt.get("task_id")
+            and receipt.get("success") is False
+            and receipt.get("tool_calls") == []
+            and row.get("child_run_id")
+            and row["child_run_id"] == receipt.get("run_id")
+            and row.get("child_task_id")
+            and row["child_task_id"] == receipt.get("task_id")
             and not _read_receipt_conflicts(row, receipt)
-            and isinstance(kind := receipt.get("failure_kind"), str) and kind in dispatch_reasons
+            and isinstance(kind := receipt.get("failure_kind"), str)
+            and kind in dispatch_reasons
         ):
             prefix = "已取得的统计：" + "，".join(values) + "。" if values else ""
             return prefix + "有一项查询未启动。" + dispatch_reasons[kind]
-    return ("已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
-            if values else READ_FAILURE_MESSAGE)
+    return (
+        "已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
+        if values
+        else READ_FAILURE_MESSAGE
+    )
 
 
 _READ_FAILURE_STATES = (
-    "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
+    "failed",
+    "timed_out",
+    "interrupted",
+    "unknown",
+    "not_started",
+    "not_executed",
 )
 
 
@@ -552,8 +572,12 @@ def classify_runtime_result(
         and terminal_read_failure(rows)
     ):
         result.update(
-            exit_status="failed", execution_state="failed", error_code="business_read_failed",
-            error=READ_FAILURE_MESSAGE, output=read_failure_message(rows), reconciliation_required=False,
+            exit_status="failed",
+            execution_state="failed",
+            error_code="business_read_failed",
+            error=READ_FAILURE_MESSAGE,
+            output=read_failure_message(rows),
+            reconciliation_required=False,
         )
         return "failed"
     if "unknown" in states or unbound_write or model_unsettled(metadata):
@@ -821,3 +845,84 @@ def revised_reader_calls(
         == input_data["file_path"]
         and ((call.get("metadata") or {}).get("verification") or {}).get("status") == "verified"
     ]
+
+
+def runtime_budget_stop_reason(metadata: dict[str, Any]) -> str:
+    """Keep durable planning stops distinct from business verification failures."""
+    for key in ("tool_call_limit", "model_call_limit"):
+        reason = ((metadata or {}).get(key) or {}).get("reason")
+        if reason in {
+            "model_call_budget_exhausted",
+            "tool_call_budget_exhausted",
+            "tool_loop_detected",
+        }:
+            return str(reason)
+    return ""
+
+
+def write_goal_unmet(review: dict[str, Any]) -> bool:
+    goals = ((review.get("review") or {}).get("goals")) or []
+    return any(
+        isinstance(goal, dict)
+        and goal.get("kind") == "write"
+        and goal.get("status") not in {"satisfied", "not_applicable"}
+        for goal in goals
+    )
+
+
+def has_blocking_receipt(
+    rows: list[dict[str, Any]],
+    *,
+    allow_verified_writes: bool = False,
+) -> bool:
+    # Settled no-effect failures and verified reads leave room for correction.
+    # Verified writes require a distinct missing goal bound to the current review.
+    return any(
+        receipt_state(row) not in {"missing", "skipped"}
+        and not receipt_settled_failure(row)
+        and not (
+            (
+                row.get("read_only") is True
+                or (allow_verified_writes and row.get("read_only") is False)
+            )
+            and receipt_verified(row)
+        )
+        for row in rows
+    )
+
+
+def hierarchy_goal_feedback(hierarchy: dict[str, Any]) -> dict[str, Any]:
+    """Project pending goals from the original hierarchy facts."""
+    from app.domain.task_lifecycle.hierarchy import hierarchy_view
+
+    page = hierarchy_view(hierarchy, limit=8)
+    pending = [
+        key
+        for key, node in hierarchy["nodes"].items()
+        if not node["child_node_ids"]
+        and node["state"] != "verified"
+        and not node.get("replacement_node_id")
+    ]
+    return {
+        "feedback": "原任务层级尚未完成。调用 task_plan_read 和 task_plan_revise 按需细化或修订未执行目标，"
+        "已证实没有业务效果的失败可保留原节点并用 replacements 关联替代节点；"
+        "用 pending_goal_node_ids 按节点读取完整目标，按 next_offset 翻页；"
+        "通过原工具入口执行就绪原子目标，仅在全部回执核验后提交完整结果。",
+        "hierarchy_digest": hierarchy["hierarchy_digest"],
+        "hierarchy_version": hierarchy["version"],
+        "pending_goal_node_ids": pending,
+        "pending_goal_count": len(pending),
+        "hierarchy_page": {
+            **{key: page[key] for key in ("total_nodes", "offset", "next_offset", "truncated")},
+            "nodes": {
+                key: {field: node[field] for field in ("parent_node_id", "kind", "state")}
+                for key, node in page["nodes"].items()
+            },
+        },
+        "completed_goal_node_ids": [
+            key for key, node in hierarchy["nodes"].items() if node["state"] == "verified"
+        ],
+        "constraints": "保留已执行任务及原回执；不重做已完成或未知写入。"
+        "原始目标、权限、审批、全局预算及递归限制继续生效，达到限制保持未完成。",
+        "required_channel": "host_tools",
+    }

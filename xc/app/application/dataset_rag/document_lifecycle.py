@@ -28,6 +28,9 @@ from app.application.dataset_rag.document_acl import (
 )
 from app.application.dataset_rag.document_parser import DocumentParser
 from app.application.dataset_rag.document_readback import (
+    agent_ingest_read_repository as agent_ingest_read_repository,
+)
+from app.application.dataset_rag.document_readback import (
     document_content_mismatch as document_content_mismatch,
 )
 from app.application.dataset_rag.models import (
@@ -60,20 +63,6 @@ from app.utils.security.safe_download_path import UnsafeDownloadPathError
 logger = logging.getLogger(__name__)
 
 _DATASET_DOWNLOAD_ERRORS = RECOVERABLE_ERRORS + (UnsafeDownloadPathError,)
-
-
-def agent_ingest_read_repository() -> DatasetRepository:
-    """Resolve the existing store without starting its writer or recovery workers."""
-    from app.application import dataset_rag_app_service as service_module
-
-    service = service_module._dataset_rag_app_service
-    return (
-        service._repository
-        if service is not None
-        else DatasetRepository(
-            service_module._default_storage_path(), prepare_loaded_state=lambda state: None
-        )
-    )
 
 
 def capture_agent_rollback(step, context: dict[str, Any]) -> dict[str, Any]:

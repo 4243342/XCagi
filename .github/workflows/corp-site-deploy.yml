@@ -46,7 +46,7 @@ on:
       - 'xc/frontend/public/**'
       - 'xc/docs/evidence/**'
       - '成都修茈科技有限公司/scripts/site_acceptance.py'
-      # 下列两条被 test_immutable_release_contract 明确断言，保留显式声明。
+      # 下列两条被 test_site_backend_update_receipts 明确断言，保留显式声明。
       - '成都修茈科技有限公司/world-will-ticker.js'
       - '成都修茈科技有限公司/world-will-ticker.css'
       - '成都修茈科技有限公司/**/capabilities/**'
