@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 from pathlib import Path
@@ -103,7 +102,7 @@ def _memory_snapshot(backend, path):
             content = stream.read(backend.MAX_SNAPSHOT_BYTES + 1)
             if len(content) != info.st_size:
                 raise ValueError("memory snapshot changed while reading")
-            return backend.decode_snapshot(json.loads(content.decode("utf-8")))
+            return backend.parse_snapshot(content.decode("utf-8"))
     finally:
         os.close(directory)
 
@@ -337,7 +336,10 @@ def verify_memory_mutation(step, call, output, context) -> dict[str, Any]:
         idempotency_scope_key,
     )
     from app.application.agent_orchestrator.verification_readback import _report
-    from app.infrastructure.user_memory.json_storage import MemorySnapshotCapacityError
+    from app.infrastructure.user_memory.json_storage import (
+        MemorySnapshotCapacityError,
+        MemorySnapshotIntegrityError,
+    )
 
     source = "memory_json"
     try:
@@ -372,6 +374,8 @@ def verify_memory_mutation(step, call, output, context) -> dict[str, Any]:
         memory = _memory_snapshot(backend, path).get(owner)
     except MemorySnapshotCapacityError:
         return _report("inconclusive", "result_memory_capacity_unavailable", source)
+    except MemorySnapshotIntegrityError:
+        return _report("inconclusive", "result_memory_owner_unavailable", source)
     if memory is None or memory.user_id != owner:
         return _report("inconclusive", "result_memory_owner_unavailable", source)
     matches = [
