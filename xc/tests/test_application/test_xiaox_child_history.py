@@ -80,6 +80,7 @@ def test_damaged_child_cannot_interrupt_native_receipt_snapshot(bridge_setup, da
             assert "费用" in broken["message"]
             assert "ai_cost_units_total" not in broken
         assert broken["error_code"] == "child_history_unreadable"
+        assert broken["failure_stage"] == "receipt_readback"
         assert "result_manifest" not in broken
         assert reopened.get(setup.run.run_id).run.metadata["ai_cost_units_total"] == before
     feedback = call_feedback(reopened.get(setup.run.run_id), "lookup")

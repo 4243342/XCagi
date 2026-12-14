@@ -20,13 +20,11 @@ from app.application.agent_orchestrator.run_models import (
 )
 from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
 from app.application.agent_orchestrator.tool_permission import redact
+from app.domain.task_lifecycle.action_feedback import recovery_choices, worker_failure
 from app.domain.task_lifecycle.agent_runtime_results import (
     ACTIVE_STATES,
-    WAITING_STATES,
     model_unsettled,
-    receipt_settled_failure,
     receipt_state,
-    receipt_verified,
 )
 from app.domain.task_lifecycle.budget import parse_cost_units
 from app.domain.task_lifecycle.results import (
@@ -459,7 +457,11 @@ def read_call_receipt(
     # Contract matching itself reads the original revision. Until it can be
     # checked, expose only the existing call identity and adopt no new child.
     if read_result_history(child, require_plan=True) is None:
-        return {**_unknown(call), "error_code": "child_history_unreadable"}
+        return {
+            **_unknown(call),
+            "error_code": "child_history_unreadable",
+            "failure_stage": "receipt_readback",
+        }
     if child.metadata.get("subtask_contract"):
         from app.application.agent_orchestrator.subtask_contracts import validate_subtask_binding
 
@@ -533,6 +535,7 @@ def read_call_receipt(
     ):
         return {
             **_unknown(call),
+            **(worker_failure(child, call) if unknown else {}),
             "run_id": child.run_id,
             "child_updated_at": child.updated_at,
             "ai_cost_units_total": total_cost,
@@ -747,6 +750,9 @@ def read_call_receipt(
         recovery = {"recovery": _safe_output(build_redecomposition_context(child))}
     from app.infrastructure.xiaox.plan_selection import selection_receipt
 
+    diagnostic = worker_failure(child, call) if status == "failed" else {}
+    if diagnostic:
+        message = "任务派发失败，业务工具尚未启动"
     selection = selection_receipt(binding, child)
     return {
         "state_dimensions": run_state_dimensions(child),
@@ -761,6 +767,7 @@ def read_call_receipt(
         **({"verification_scope": "visible_page_assertion"} if surface_verified else {}),
         **({"verification_scope": "preview_only"} if preview_verified else {}),
         **recovery,
+        **diagnostic,
         **({"candidate_selection": selection} if selection is not None else {}),
         **(
             {
@@ -805,32 +812,6 @@ def call_feedback(binding: XiaoxBinding, call_id: str) -> dict[str, Any]:
     still pass the ordinary live capability, budget and approval checks.
     """
     call = binding.metadata["calls"][call_id]
-    receipt = call.get("receipt") or {}
-    state = receipt_state(call)
-    actions = ["task_evidence"]
-    disposition = "reconcile_original"
-    if receipt_verified(call):
-        disposition = "continue_remaining_plan"
-        # This receipt is already independently verified. Do not suggest a
-        # redundant evidence lookup; the original read-only tool remains
-        # available if new facts or a changed result actually need checking.
-        actions = ["capability_search", "execute_action"]
-    elif state in WAITING_STATES:
-        disposition = (
-            "renew_authorization"
-            if state == "waiting_auth"
-            else "await_user_input"
-            if receipt.get("needs_user_input")
-            else "await_approval"
-        )
-    elif state in ACTIVE_STATES or receipt.get("status") == "claimed":
-        disposition = "await_original_result"
-    elif receipt_settled_failure(call):
-        disposition = "replan_remaining"
-        actions.extend(("capability_search", "execute_action"))
-    records = receipt.get("tool_calls") or []
-    latest = records[-1] if records and isinstance(records[-1], dict) else {}
-    details = latest.get("metadata") or {}
     task = binding.run.metadata.get("task_context") or {}
     return {
         "parent_run_id": binding.run_id,
@@ -838,15 +819,7 @@ def call_feedback(binding: XiaoxBinding, call_id: str) -> dict[str, Any]:
         "turn_id": str(task.get("turn_id") or binding.context.get("turn_id") or ""),
         "call_id": call_id,
         "child_run_id": str(call.get("child_run_id") or ""),
-        "result_state": state,
-        "disposition": disposition,
-        "reason": str(receipt.get("message") or latest.get("error") or "")[:1000],
-        "error_code": str(details.get("error_code") or receipt.get("error_code") or "")[:128],
-        "error_type": str(details.get("error_type") or "")[:128],
-        "allowed_actions": actions,
-        "replay_original_call": False,
-        "preserve_completed_steps": True,
-        "authority_recheck_required": True,
+        **recovery_choices(call),
     }
 
 

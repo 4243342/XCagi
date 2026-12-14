@@ -1288,13 +1288,12 @@ class XiaoxToolBridge:
                 self.orchestrator.execute_dispatched_run(child.run_id)
             except BOUNDARY_ERRORS as exc:
                 logger.exception("Xiaox child dispatch failed: %s", child.run_id)
-                self.orchestrator.fail_dispatched_run(child.run_id, open_effects=not safe_read)
+                kind = operational_failure_category(exc)
+                self.orchestrator.fail_dispatched_run(
+                    child.run_id, open_effects=not safe_read, failure_kind=kind
+                )
                 receipt = self._evidence(binding, call_id, dispatched=True)
-                # Return the durable child receipt instead of a second, ambiguous
-                # MCP error. Programming errors still propagate for diagnostics.
-                if isinstance(exc, INFRA_TRANSIENT) and operational_failure_category(exc) in {
-                    "transient", "permission", "permanent",
-                }:
+                if isinstance(exc, INFRA_TRANSIENT) and kind in {"transient", "permission", "permanent"}:
                     return receipt
                 raise
             # Return the admitted call's receipt even if dispatch consumed the budget.

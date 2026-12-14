@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -198,7 +199,7 @@ def test_real_conflicting_task_admission_keeps_original_receipt_without_new_run(
     domain = Mock()
     domain.emit_ocr_requested.return_value = True
     monkeypatch.setattr("app.neuro_bus.domains.ocr_domain.get_ocr_domain", lambda: domain)
-    request_id = f"cross-entry-{tmp_path.name}"
+    request_id = uuid4().hex
     context = {**actor.context, "idempotency_key": request_id}
     if change not in {"params", "mod"}:
         context[change] = "original-server-value"

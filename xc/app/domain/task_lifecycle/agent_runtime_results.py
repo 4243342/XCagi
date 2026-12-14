@@ -12,9 +12,11 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     goal_report_coverage,
 )
 from app.domain.task_lifecycle.results import (
+    execution_result_envelopes,
     execution_result_error,
     execution_result_outcome_unknown,
     execution_result_proven_not_executed,
+    execution_result_states,
     verification_supports_business_completion,
 )
 
@@ -368,35 +370,8 @@ def hierarchy_report_verified(
 
 
 def failure_diagnostics(run: Any, result: dict[str, Any]) -> dict[str, str]:
-    """Describe the current failure; recovered attempts remain in their own ledger."""
-    stage = kind = reason = ""
-    if result.get("exit_status") in {"goal_verification_required", "goal_verification_invalid_gap"}:
-        report = run.metadata.get("runtime_goal_verification") or {}
-        stage = "goal_verification"
-        kind = str(
-            result["exit_status"]
-            if result["exit_status"] == "goal_verification_invalid_gap"
-            else report.get("error_code") or "goal_verification_required"
-        )
-        reason = str(report.get("feedback") or result.get("error") or "")
-    elif result.get("execution_state") == "unknown":
-        model_unknown = any(
-            model_unsettled(run.metadata.get(key) or {})
-            for key in ("xiaox_runtime", "codex_runtime")
-        )
-        stage = "model" if model_unknown else "business"
-        kind = "model_usage_unknown" if model_unknown else "business_outcome_unknown"
-        reason = str(result.get("error") or "")
-    elif not result.get("ok") and result.get("execution_state") in {"failed", "blocked"}:
-        stage = str(run.metadata.get("runtime_failure_stage") or "runtime")
-        kind = str(
-            run.metadata.get("runtime_failure_kind")
-            or result.get("error_code")
-            or result.get("exit_status")
-            or "runtime_failed"
-        )
-        reason = str(run.metadata.get("runtime_failure_reason") or result.get("error") or "")
-    return {"failure_stage": stage, "failure_kind": kind, "failure_reason": reason}
+    """Preserve the legacy import while using the authoritative runtime classifier."""
+    return runtime_failure_diagnostics(run, result)
 
 
 def read_failure_message(rows: list[dict[str, Any]]) -> str:
@@ -441,8 +416,53 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
                     count("待安装", summary.get("pending_install"))
             count("企业客户", data.get("enterprise_customers"))
     values = [f"{label} {next(iter(nums))}" for label, nums in facts.items() if len(nums) == 1]
+    dispatch_reasons = {
+        "permission": "查询派发时权限不足，请核对当前账号的查询权限。",
+        "transient": "查询派发时服务暂时不可用，请稍后再查。",
+        "permanent": "查询派发失败，请管理员检查服务配置。",
+        "programming": "查询派发时发生程序错误，请联系管理员。",
+    }
+    for row in reversed(rows):
+        receipt = row.get("receipt") or {}
+        if (
+            row.get("read_only") is True and row.get("state") == receipt.get("status") == "failed"
+            and receipt.get("error_code") == "worker_execution_failed"
+            and receipt.get("failure_stage") == "dispatch"
+            and receipt.get("success") is False and receipt.get("tool_calls") == []
+            and row.get("child_run_id") and row["child_run_id"] == receipt.get("run_id")
+            and row.get("child_task_id") and row["child_task_id"] == receipt.get("task_id")
+            and not _read_receipt_conflicts(row, receipt)
+            and isinstance(kind := receipt.get("failure_kind"), str) and kind in dispatch_reasons
+        ):
+            prefix = "已取得的统计：" + "，".join(values) + "。" if values else ""
+            return prefix + "有一项查询未启动。" + dispatch_reasons[kind]
     return ("已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
             if values else READ_FAILURE_MESSAGE)
+
+
+_READ_FAILURE_STATES = (
+    "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
+)
+
+
+def _read_receipt_conflicts(row: dict[str, Any], receipt: dict[str, Any]) -> bool:
+    # Older failed reads can lack identifiers. Never ignore an explicit mismatch.
+    for key in ("run_id", "task_id"):
+        if receipt.get(key) and receipt[key] != row.get("child_" + key):
+            return True
+    for part in execution_result_envelopes(receipt, include_execution=True):
+        if (
+            part.get("pending_approval")
+            or part.get("committed")
+            or part.get("verified")
+            or part.get("reconciliation_required")
+            or part.get("requires_reconciliation")
+            or part.get("success") is True
+            or part.get("ok") is True
+            or not execution_result_states(part).issubset(_READ_FAILURE_STATES)
+        ):
+            return True
+    return False
 
 
 def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
@@ -456,14 +476,10 @@ def terminal_read_failure(rows: list[dict[str, Any]]) -> bool:
         receipt = row.get("receipt")
         if (
             not isinstance(receipt, dict)
-            or row.get("state") not in (
-                "failed", "timed_out", "interrupted", "unknown", "not_started", "not_executed"
-            )
+            or row.get("state") not in _READ_FAILURE_STATES
             or receipt.get("status") != row["state"]
             or receipt.get("success") is not False
-            or receipt.get("pending_approval")
-            or receipt.get("committed")
-            or receipt.get("verified")
+            or _read_receipt_conflicts(row, receipt)
             or receipt.get("needs_user_input")
             or receipt.get("run_id") != row.get("child_run_id")
             or receipt.get("task_id") != row.get("child_task_id")
@@ -527,7 +543,9 @@ def classify_runtime_result(
     # Only terminal host-classified reads can fail without a write to reconcile.
     # Missing, conflicting or active receipts and unsettled model usage stay fenced.
     if (
-        ("unknown" in states or (runtime_status == "failed" and "failed" in states))
+        runtime_status in {"failed", "completed"}
+        and (not result.get("error_code") or result["error_code"] == "business_read_failed")
+        and ("unknown" in states or (runtime_status == "failed" and "failed" in states))
         and not model_unsettled(metadata)
         and not execution_result_outcome_unknown(result, include_execution=True)
         and not result.get("pending_approval")
