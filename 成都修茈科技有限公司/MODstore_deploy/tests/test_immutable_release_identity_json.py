@@ -30,16 +30,9 @@ def duplicate_first(data, key):
     + [("health", duplicate_first(HEALTH, key), False) for key in HEALTH]
     + [
         ("payment", '{"xcmax":{},"xcmax":' + json.dumps(PAYMENT) + "}", False),
-        *[
-            ("payment", '{"xcmax":' + duplicate_first(PAYMENT, key) + "}", False)
-            for key in PAYMENT
-        ],
+        *[("payment", '{"xcmax":' + duplicate_first(PAYMENT, key) + "}", False) for key in PAYMENT],
     ]
-    + [
-        (kind, payload, False)
-        for kind in ("health", "payment")
-        for payload in ("[]", "null", "{")
-    ]
+    + [(kind, payload, False) for kind in ("health", "payment") for payload in ("[]", "null", "{")]
     + [
         ("health", json.dumps({**HEALTH, "git_sha": "wrong"}), False),
         ("payment", json.dumps({"xcmax": {**PAYMENT, "git-sha": "wrong"}}), False),
