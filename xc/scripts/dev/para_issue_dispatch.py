@@ -201,6 +201,15 @@ def build_message(
     )
 
 
+def _unique_report_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate member in Para execution report")
+        result[key] = value
+    return result
+
+
 def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
     """Return (branch, head_sha) from Para's execution snapshot."""
     branch, head = "", ""
@@ -209,8 +218,12 @@ def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
             (report.get("report") or report.get("content")) if isinstance(report, dict) else None
         )
         try:
-            data = json.loads(content) if isinstance(content, str) else (content or {})
-        except ValueError:
+            data = (
+                json.loads(content, object_pairs_hook=_unique_report_object)
+                if isinstance(content, str)
+                else (content or {})
+            )
+        except json.JSONDecodeError:
             continue
         if isinstance(data, dict) and data.get("pushed") is True and data.get("branch"):
             branch = str(data["branch"])
