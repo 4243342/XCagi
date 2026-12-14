@@ -9,6 +9,12 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -409,9 +415,10 @@ def test_manual_refresh_rechecks_current_actor(tmp_path, text, phase) -> None:
         assert storage.read_bytes() == before
         if phase == "before_fetch":
             fetch.assert_not_called()
-        assert _service(tmp_path).status("kb", tenant_id="t1", access_context=_ctx())[
-            "document_count"
-        ] == 1
+        assert (
+            _service(tmp_path).status("kb", tenant_id="t1", access_context=_ctx())["document_count"]
+            == 1
+        )
 
 
 def test_manual_batch_stops_on_revocation(tmp_path) -> None:
@@ -443,3 +450,120 @@ def test_manual_batch_stops_on_revocation(tmp_path) -> None:
     assert result["truncated"] is True
     assert external.call_count == 1
     assert storage.read_bytes() == before
+
+
+def _sqlite_refresh_service(directory: Path) -> DatasetRagApplicationService:
+    return DatasetRagApplicationService(
+        storage_path=directory / "datasets.json",
+        vector_index_path=directory / "vectors.sqlite",
+        vector_index_backend_name="sqlite",
+        embedder=lambda _: [1.0, 0.0],
+        rebuild_workers_enabled=False,
+    )
+
+
+def _projection_rows(directory: Path) -> list[tuple[int, str]]:
+    with closing(sqlite3.connect(directory / "vectors.sqlite")) as db:
+        return db.execute(
+            "SELECT document_version, content FROM dataset_vector_chunks ORDER BY chunk_index"
+        ).fetchall()
+
+
+@pytest.mark.parametrize("reader", ["writer", "existing_peer", "reopened", "process"])
+def test_manual_final_guard_preserves_authority_and_recovers_sqlite_projection(
+    tmp_path, reader
+) -> None:
+    service = _sqlite_refresh_service(tmp_path)
+    seeded = service.ingest_document(
+        dataset_id="kb",
+        source="same-size.md",
+        text=_ORIGINAL,
+        tenant_id="t1",
+        chunk_strategy="fixed",
+        chunk_size=120,
+        chunk_overlap=0,
+        metadata={
+            "source_kind": "url",
+            "source_ref": "https://docs.example.com/same-size",
+            "chunk_strategy": "fixed",
+            "chunk_size": 120,
+            "chunk_overlap": 0,
+        },
+        access_context=_ctx(),
+    )
+    assert seeded["success"] is True
+    document_id = seeded["document"]["document_id"]
+    peer = _sqlite_refresh_service(tmp_path)
+    assert peer.query(dataset_id="kb", query="退款", tenant_id="t1", access_context=_ctx())[
+        "chunks"
+    ]
+    original = (tmp_path / "datasets.json").read_bytes()
+    original_rows = _projection_rows(tmp_path)
+    changed_text = _ORIGINAL.replace("七天", "九天")
+    calls = 0
+    denied_rows = []
+
+    def resolve():
+        nonlocal calls
+        calls += 1
+        if calls == 4:
+            denied_rows.extend(_projection_rows(tmp_path))
+            return None
+        return _ctx()
+
+    with patch(
+        "app.infrastructure.document_parsing.web_fetch.fetch_url_text",
+        return_value=_page(changed_text),
+    ):
+        result = service.refresh_document(
+            "kb", document_id, tenant_id="t1", access_context=_ctx(), refresh_access=resolve
+        )
+
+    assert calls == 4
+    assert result["success"] is False
+    assert result["error_code"] == "dataset_source_authority_unavailable"
+    assert (tmp_path / "datasets.json").read_bytes() == original
+    # The last guard really ran after a same-size SQLite projection replacement.
+    assert len(denied_rows) == len(original_rows)
+    assert {version for version, _ in denied_rows} == {2}
+    assert any("九天" in text for _, text in denied_rows)
+
+    if reader == "process":
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import json,sys; from pathlib import Path; "
+                "from tests.test_application.test_document_refresh import "
+                "_sqlite_refresh_service,_ctx; "
+                "service=_sqlite_refresh_service(Path(sys.argv[1])); "
+                "print(json.dumps(service.query(dataset_id='kb',query='退款',tenant_id='t1',"
+                "access_context=_ctx())))",
+                str(tmp_path),
+            ],
+            cwd=Path(__file__).resolve().parents[2],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+        evidence = json.loads(child.stdout)
+    else:
+        current = {
+            "writer": lambda: service,
+            "existing_peer": lambda: peer,
+            "reopened": lambda: _sqlite_refresh_service(tmp_path),
+        }[reader]()
+        evidence = current.query(
+            dataset_id="kb", query="退款", tenant_id="t1", access_context=_ctx()
+        )
+    assert evidence["success"] is True
+    assert evidence["chunks"]
+    assert any("七天" in chunk["text"] for chunk in evidence["chunks"])
+    assert "九天" not in json.dumps(evidence, ensure_ascii=False)
+    # Reopening restores the committed source even when the stale peer read first.
+    reopened = _sqlite_refresh_service(tmp_path)
+    assert reopened.query(dataset_id="kb", query="退款", tenant_id="t1", access_context=_ctx())[
+        "chunks"
+    ]
+    assert _projection_rows(tmp_path) == original_rows
