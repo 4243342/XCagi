@@ -478,11 +478,46 @@ async def _probe_vision(app: FastAPI, token: str, route: ModelRoute, probe: _Pro
         raise _QualificationError("runtime_vision_evidence_missing")
 
 
-async def _completed_turn(
-    runtime: XiaoxTransport, text: str, *, output_schema: dict | None = None
+async def _probe_schema(
+    app: FastAPI, token: str, route: ModelRoute, probe: _Probe, schema: dict
 ) -> None:
+    """Probe structured output without letting a schema end a tool-dependent turn."""
+    before, phase = len(probe.models), probe.phase
+    probe.phase = "schema"
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            result = await client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer " + token},
+                json={
+                    "model": route.model,
+                    "stream": True,
+                    "input": (
+                        "Return only the completed JSON object for the isolated probe "
+                        f"with nonce {probe.nonce}."
+                    ),
+                    "tools": [],
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "qualification_result",
+                            "schema": schema,
+                            "strict": True,
+                        }
+                    },
+                },
+            )
+    finally:
+        probe.phase = phase
+    if result.status_code != 200 or len(probe.models) != before + 1:
+        raise _QualificationError("runtime_schema_probe_failed")
+
+
+async def _completed_turn(runtime: XiaoxTransport, text: str) -> None:
     completed = False
-    async for event in runtime.stream_turn(text, output_schema=output_schema):
+    async for event in runtime.stream_turn(text):
         if event["method"] == "turn/completed":
             completed = event["payload"].get("turn", {}).get("status") == "completed"
     if not completed:
@@ -493,7 +528,8 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
     route = settings.route
     assert route is not None and settings.runtime_root is not None
     model_token, mcp_token = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    with LocalRuntimeServer(_probe_app(route, probe, model_token, mcp_token)) as server:
+    app = _probe_app(route, probe, model_token, mcp_token)
+    with LocalRuntimeServer(app) as server:
         config = XiaoxTransportConfig(
             runtime_root=probe.directory,
             scope_id="qualification:" + owner_scope,
@@ -557,8 +593,28 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                 "2. On a verified step 1 receipt, call execute_action with step=2 exactly once.\n"
                 "3. On its success, call task_evidence with step=2. Finish only after that "
                 "tool verifies the step 2 receipt. Do not stop after acknowledging step 1. "
-                "Return the original nonce and completed=true as the final JSON object.",
-                output_schema={
+                "Finish with a plain-text receipt summary; a separate structured probe follows.",
+            )
+        probe.recovery = {
+            "thread_id": thread_id,
+            "resumed_thread_id": resumed_id,
+            "compaction": compact,
+            "first_process_id": first_pid,
+            "second_process_id": second_pid,
+        }
+        snapshot = probe.snapshot()
+        if (
+            len(probe.models) < route.max_model_calls
+            and snapshot["calls_complete"]
+            and snapshot["row_verified"]
+            and all(call[3] == 1 for call in snapshot["calls"])
+        ):
+            await _probe_schema(
+                app,
+                model_token,
+                route,
+                probe,
+                {
                     "type": "object",
                     "properties": {
                         "nonce": {"type": "string", "enum": [probe.nonce]},
@@ -568,13 +624,6 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                     "additionalProperties": False,
                 },
             )
-        probe.recovery = {
-            "thread_id": thread_id,
-            "resumed_thread_id": resumed_id,
-            "compaction": compact,
-            "first_process_id": first_pid,
-            "second_process_id": second_pid,
-        }
 
 
 def _checks(probe: _Probe, route: ModelRoute) -> dict[str, str]:
