@@ -418,6 +418,125 @@ class TestBuildChunksBranches:
         result = svc.ingest_excel(str(file_path))
         assert result["success"] is True
 
+    @pytest.mark.parametrize(
+        "headers, labels",
+        [
+            ([2026, 2027], ["2026", "2027"]),
+            ([" name ", "sku "], ["name", "sku"]),
+            (["name", " name "], ["name", "name"]),
+            (["1", 1], ["1", "1"]),
+            (["name", "sku"], ["name", "sku"]),
+        ],
+    )
+    @pytest.mark.parametrize("chunk_type", ["row", "window"])
+    def test_chunk_values_follow_original_column_positions(
+        self, svc, tmp_path, headers, labels, chunk_type
+    ):
+        path = tmp_path / "headers.xlsx"
+        pd.DataFrame([["alpha", "beta"]], columns=headers).to_excel(path, index=False)
+        sheets = pd.read_excel(path, sheet_name=None)
+        chunks = svc._build_chunks(sheets, path.name)
+        matching = [chunk for chunk in chunks if chunk.metadata["chunk_type"] == chunk_type]
+        assert len(matching) == 1
+        assert matching[0].content.endswith(f"{labels[0]}: alpha | {labels[1]}: beta")
+        assert matching[0].metadata["columns"] == labels
+
+    @pytest.mark.parametrize("chunk_type", ["row", "window"])
+    @pytest.mark.parametrize("identifier", [123, 9007199254740993])
+    def test_mixed_numeric_columns_preserve_integer_identity(self, svc, chunk_type, identifier):
+        frame = pd.DataFrame({"id": [identifier], "rate": [0.5]})
+        chunks = svc._build_chunks({"Sheet1": frame}, "numeric.xlsx")
+        matching = [chunk for chunk in chunks if chunk.metadata["chunk_type"] == chunk_type]
+        assert len(matching) == 1
+        assert matching[0].content.endswith(f"id: {identifier} | rate: 0.5")
+
+    @pytest.mark.parametrize("chunk_type", ["row", "window"])
+    def test_numeric_workbook_row_and_window_agree(self, svc, tmp_path, chunk_type):
+        path = tmp_path / "numeric.xlsx"
+        pd.DataFrame({"id": [123], "rate": [0.5]}).to_excel(path, index=False)
+        chunks = svc._build_chunks(pd.read_excel(path, sheet_name=None), path.name)
+        matching = [chunk for chunk in chunks if chunk.metadata["chunk_type"] == chunk_type]
+        assert len(matching) == 1
+        assert matching[0].content.endswith("id: 123 | rate: 0.5")
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("000123", "000123"),
+            ("001", "001"),
+            ("1e3", "1e3"),
+            ("NA", "NA"),
+            ("NULL", "NULL"),
+            ("N/A", "N/A"),
+            ("NaN", "NaN"),
+            (123, "123"),
+            (0, "0"),
+            (0.5, "0.5"),
+            (False, "False"),
+        ],
+    )
+    def test_ingest_preserves_workbook_scalar_identity(self, svc, tmp_path, value, expected):
+        from openpyxl import Workbook
+
+        path = tmp_path / "scalar.xlsx"
+        workbook = Workbook()
+        workbook.active.append(["value"])
+        workbook.active.append([value])
+        workbook.save(path)
+        original = path.read_bytes()
+        result = svc.ingest_excel(str(path))
+        assert result["success"] is True
+        chunks = svc._vector_store.replace_index.call_args.kwargs["chunks"]
+        assert len(chunks) == 2
+        assert all(chunk["content"].endswith(f"value: {expected}") for chunk in chunks)
+        assert path.read_bytes() == original
+
+    @pytest.mark.parametrize("error", ["#N/A", "#DIV/0!"])
+    def test_ingest_skips_excel_errors_and_empty_rows(self, svc, tmp_path, error):
+        from openpyxl import Workbook
+
+        path = tmp_path / "errors.xlsx"
+        workbook = Workbook()
+        workbook.active.append(["value", "marker"])
+        workbook.active.append([error, "ok"])
+        workbook.active.append([None, None])
+        workbook.active.append([None, "end"])
+        workbook.save(path)
+        result = svc.ingest_excel(str(path))
+        assert result["success"] is True
+        chunks = svc._vector_store.replace_index.call_args.kwargs["chunks"]
+        rows = [chunk for chunk in chunks if chunk["metadata"]["chunk_type"] == "row"]
+        assert [chunk["metadata"]["row_index"] for chunk in rows] == [1, 3]
+        assert all("value:" not in chunk["content"] for chunk in chunks)
+
+    def test_ingest_preserves_dates_without_phantom_nat_rows(self, svc, tmp_path):
+        from datetime import datetime
+
+        from openpyxl import Workbook
+
+        path = tmp_path / "dates.xlsx"
+        workbook = Workbook()
+        workbook.active.append(["date"])
+        workbook.active.append([datetime(2026, 1, 2)])
+        workbook.active.append([None])
+        workbook.active.append([datetime(2026, 1, 4)])
+        workbook.save(path)
+        result = svc.ingest_excel(str(path))
+        assert result["success"] is True
+        chunks = svc._vector_store.replace_index.call_args.kwargs["chunks"]
+        rows = [chunk for chunk in chunks if chunk["metadata"]["chunk_type"] == "row"]
+        assert [chunk["metadata"]["row_index"] for chunk in rows] == [1, 3]
+        assert rows[0]["content"].endswith("date: 2026-01-02 00:00:00")
+        assert all("NaT" not in chunk["content"] for chunk in chunks)
+
+    def test_object_chunk_values_do_not_downcast_mixed_numbers(self, svc):
+        frame = pd.DataFrame({"value": pd.Series([9007199254740993, 0.5, None], dtype=object)})
+        chunks = svc._build_chunks({"Sheet1": frame}, "synthetic.xlsx")
+        assert len(chunks) == 3
+        assert "9007199254740993" in chunks[0].content
+        assert "9007199254740993" in chunks[-1].content
+        assert "0.5" in chunks[1].content
+
     def test_large_number_of_rows_multiple_windows(self, tmp_path):
         store = MagicMock()
         store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])
