@@ -31,18 +31,24 @@ def _ctx(conversation_id: str, turn: str, **extra: object) -> dict[str, object]:
     }
 
 
-def test_restart_state_points_at_the_previous_conversation(memory_dir: Path) -> None:
+def test_restart_state_points_at_the_previous_conversation(memory_dir: Path, dialogue_db) -> None:
     from app.application.task_conversation_store import task_conversation_store
+    from app.db.models import User
 
-    for session_id in ("conv-kept", "other"):
-        task_conversation_store.prepare_revision(session_id=session_id, user_id=1)
+    task_conversation_store.prepare_revision(session_id="conv-kept", user_id=1)
     remember_active_conversation(
         _ctx("conv-kept", "9", session_id="private-auth-session"), conversation_id="conv-kept"
     )
     assert active_conversation_for(1, tenant_id="1") == "conv-kept"
+    with dialogue_db.begin() as db:
+        db.get(User, 1).tenant_id = 2
+    task_conversation_store.prepare_revision(session_id="other", user_id=1)
     remember_active_conversation(_ctx("other", "1", tenant_id=2), conversation_id="other")
-    assert active_conversation_for(1, tenant_id="1") == "conv-kept"
+    assert active_conversation_for(1, tenant_id="1") == ""
     assert active_conversation_for(1, tenant_id="2") == "other"
+    with dialogue_db.begin() as db:
+        db.get(User, 1).tenant_id = 1
+    assert active_conversation_for(1, tenant_id="1") == "conv-kept"
     assert active_conversation_for(1, tenant_id="") == ""
     assert all(
         "private-auth-session" not in path.read_text() for path in memory_dir.glob("*-active.json")

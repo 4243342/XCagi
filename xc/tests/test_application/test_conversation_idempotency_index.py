@@ -28,7 +28,7 @@ def test_save_message_uses_client_message_id_index_and_supports_legacy_null_rows
     )
     SessionLocal = sessionmaker(bind=engine)
     with SessionLocal() as db:
-        db.add(User(id=41, username="u41", password="x"))
+        db.add(User(id=41, tenant_id=12, username="u41", password="x"))
         db.commit()
     monkeypatch.setattr("app.application.task_conversation_store.get_db", lambda: SessionLocal())
 
@@ -83,7 +83,7 @@ def test_save_message_uses_client_message_id_index_and_supports_legacy_null_rows
     # Legacy row with NULL client_message_id column still deduplicates via metadata fallback.
     with SessionLocal() as db:
         legacy = AIConversation(
-            session_id="sess-1",
+            session_id=db.get(AIConversation, first_id).session_id,
             user_id="41",
             role="user",
             content="legacy msg",

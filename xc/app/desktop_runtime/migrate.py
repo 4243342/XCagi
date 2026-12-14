@@ -336,7 +336,16 @@ def _read_stamped_revisions(db_path: Path) -> tuple[str, ...]:
         ).fetchone()
         if not exists:
             return ()
-        return tuple(row[0] for row in conn.execute("SELECT version_num FROM alembic_version"))
+        stamps = tuple(row[0] for row in conn.execute("SELECT version_num FROM alembic_version"))
+        if any(
+            not isinstance(stamp, str)
+            or not stamp
+            or stamp != stamp.strip()
+            or "\x00" in stamp
+            for stamp in stamps
+        ):
+            raise RuntimeError("invalid database revision stamp; refusing automatic restamp")
+        return stamps
 
 
 def _uses_postgresql() -> bool:

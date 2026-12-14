@@ -40,4 +40,5 @@ def verified_conversation_identity(request: Request, user: Any) -> tuple[str, di
         if getattr(request.state, "tutorial_active", False) is True
         else getattr(user, "tenant_id", None)
     )
+    request.state.verified_conversation_scope = (str(actor), str(tenant or ""), "")
     return str(actor), {"tenant_id": str(tenant), "mod_id": ""} if tenant is not None else {}

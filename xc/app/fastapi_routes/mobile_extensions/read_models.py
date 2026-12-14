@@ -29,10 +29,11 @@ class MobileReadModels:
                 return []
             from app.db.models.ai import AIConversation, AIConversationSession
             from app.domain.conversation.message_visibility import public_messages
+            from app.domain.conversation.storage_scope import storage_scope
 
             with ports.database() as db:
                 rows = (
-                    db.query(AIConversation)
+                    db.query(AIConversation, AIConversationSession.public_session_id)
                     .join(
                         AIConversationSession,
                         AIConversation.session_id == AIConversationSession.session_id,
@@ -40,7 +41,7 @@ class MobileReadModels:
                     .filter(
                         # The session owns the transcript; legacy message owner
                         # fields cannot grant or revoke access to that session.
-                        AIConversationSession.user_id == uid,
+                        storage_scope(db, uid).matches(),
                         AIConversationSession.deleted_at.is_(None),
                         public_messages(db),
                     )
@@ -51,13 +52,13 @@ class MobileReadModels:
                 return [
                     {
                         "id": r.id,
-                        "session_id": r.session_id,
+                        "session_id": public_id,
                         "role": r.role,
                         "content": r.content,
                         "intent": r.intent or "",
                         "created_at": r.created_at.isoformat() if r.created_at else "",
                     }
-                    for r in reversed(rows)
+                    for r, public_id in reversed(rows)
                 ]
 
         self._ai_conversation_changes = _ai_conversation_changes

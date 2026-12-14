@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import and_, or_, select
 
@@ -23,10 +23,13 @@ def payment_receipt_journal(db, tenant, order, receipt):
         or receipt.reversed_of_id is not None
     ):
         return None
-    amount = _decimal(receipt.allocated_amount)
-    if amount <= 0 or _decimal(receipt.amount) != amount:
+    try:
+        amount = _decimal(receipt.allocated_amount)
+        if amount <= 0 or _decimal(receipt.amount) != amount:
+            return None
+        entry = _journal(db, tenant, receipt.journal_entry_id, order.id, "payment", amount)
+    except (InvalidOperation, TypeError, ValueError):
         return None
-    entry = _journal(db, tenant, receipt.journal_entry_id, order.id, "payment", amount)
     return (
         entry
         if entry is not None
@@ -36,22 +39,31 @@ def payment_receipt_journal(db, tenant, order, receipt):
 
 
 def _refund_journal(db, tenant, order, receipt, reversal):
-    amount = _decimal(receipt.allocated_amount)
-    if (
-        reversal is None
-        or reversal.tenant_id != tenant
-        or reversal.sales_order_id != order.id
-        or reversal.status != "refunded"
-        or reversal.reference_type != "reversal"
-        or reversal.reference_id != receipt.id
-        or reversal.reversed_of_id != receipt.id
-        or _decimal(reversal.amount) != amount
-        or _decimal(reversal.allocated_amount) != amount
-    ):
+    try:
+        amount = _decimal(receipt.allocated_amount)
+        if (
+            reversal is None
+            or reversal.tenant_id != tenant
+            or reversal.sales_order_id != order.id
+            or reversal.status != "refunded"
+            or reversal.reference_type != "reversal"
+            or reversal.reference_id != receipt.id
+            or reversal.reversed_of_id != receipt.id
+            or _decimal(reversal.amount) != amount
+            or _decimal(reversal.allocated_amount) != amount
+        ):
+            return None
+        entry = _journal(
+            db,
+            tenant,
+            reversal.journal_entry_id,
+            order.id,
+            "refund",
+            amount,
+            reference_id=receipt.id,
+        )
+    except (InvalidOperation, TypeError, ValueError):
         return None
-    entry = _journal(
-        db, tenant, reversal.journal_entry_id, order.id, "refund", amount, reference_id=receipt.id
-    )
     return (
         entry
         if entry is not None
@@ -63,6 +75,12 @@ def _refund_journal(db, tenant, order, receipt, reversal):
 def verified_sales_payment_total(db, tenant, order) -> Decimal | None:
     """Exclude refunded receipts only after their unique original reversal is proven."""
     from app.application.payment_service import _compute_status
+
+    try:
+        receivable = _decimal(order.total_amount)
+        paid = _decimal(0 if order.paid_amount is None else order.paid_amount)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
 
     receipts = list(
         db.scalars(
@@ -94,7 +112,7 @@ def verified_sales_payment_total(db, tenant, order) -> Decimal | None:
             journals.add(reverse.id)
         else:
             total += _decimal(receipt.allocated_amount)
-    expected_state = _compute_status(total, _decimal(order.total_amount)) if total else "unpaid"
+    expected_state = _compute_status(total, receivable) if total else "unpaid"
     posted_journals = set(
         db.scalars(
             select(JournalEntry.id).where(
@@ -116,8 +134,8 @@ def verified_sales_payment_total(db, tenant, order) -> Decimal | None:
     if (
         reversals
         or posted_journals != journals
-        or total > _decimal(order.total_amount)
-        or total != _decimal(order.paid_amount or 0)
+        or total > receivable
+        or total != paid
         or order.payment_state != expected_state
     ):
         return None

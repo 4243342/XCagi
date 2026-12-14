@@ -12,11 +12,12 @@ from starlette.requests import Request
 
 from app.application import ConversationApplicationService, get_conversation_app_service
 from app.application.task_conversation_store import task_conversation_store
-from app.db.models import AIConversation, AIConversationSession
+from app.db.models import AIConversation
 from app.domain.shared_services.conversation_service import ConversationRevisionError
 from app.http.request_context import reset_current_http_request, set_current_http_request
 from app.neuro_bus import application_neuro_bridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.conversation_scope import host_session
 
 
 @contextmanager
@@ -72,9 +73,9 @@ def test_public_import_round_trip_and_revision_fence(trusted_actor, monkeypatch)
             service.save_message(session, owner, "user", "late")
         assert notify.call_count == 2
     with actor.factory() as db:
-        head = db.query(AIConversationSession).filter_by(session_id=session).one()
+        head = host_session(db, actor, session)
         assert head.deleted_at is not None and head.revision == 1
-        assert db.query(AIConversation).filter_by(session_id=session).count() == 0
+        assert db.query(AIConversation).filter_by(session_id=head.session_id).count() == 0
 
 
 def test_scope_comes_from_current_request_and_never_from_session(trusted_actor):
@@ -97,9 +98,7 @@ def test_scope_comes_from_current_request_and_never_from_session(trusted_actor):
     with pytest.raises(PermissionError):
         service.create_session()
     with actor.factory() as db:
-        assert (
-            db.query(AIConversationSession).filter_by(session_id=session).one().deleted_at is None
-        )
+        assert host_session(db, actor, session).deleted_at is None
 
 
 def test_permitted_metadata_and_failed_notifications(trusted_actor, monkeypatch):
@@ -122,7 +121,8 @@ def test_permitted_metadata_and_failed_notifications(trusted_actor, monkeypatch)
     with pytest.raises(ValueError):
         service.save_message(session, owner, "user", "invalid", metadata="not valid json")
     with actor.factory() as db:
-        [message] = db.query(AIConversation).filter_by(session_id=session).all()
+        head = host_session(db, actor, session)
+        [message] = db.query(AIConversation).filter_by(session_id=head.session_id).all()
         assert message.id == mid and json.loads(message.conversation_metadata) == {
             "source": "client",
             "business_harness": {"label": "kept"},

@@ -67,7 +67,7 @@ def read_conversation_history(action: str, params: dict, context: dict) -> dict:
                 func.substr(AIConversation.content, offset + 1, fragment_size).label("fragment"),
                 func.length(AIConversation.content).label("total_chars"),
             ).filter(
-                AIConversation.session_id == conversation_id,
+                AIConversation.session_id == session.session_id,
                 AIConversation.user_id == str(actor.id),
                 public_messages(db),
             )
