@@ -441,6 +441,24 @@ class TestBuildChunksBranches:
         assert matching[0].content.endswith(f"{labels[0]}: alpha | {labels[1]}: beta")
         assert matching[0].metadata["columns"] == labels
 
+    @pytest.mark.parametrize("chunk_type", ["row", "window"])
+    @pytest.mark.parametrize("identifier", [123, 9007199254740993])
+    def test_mixed_numeric_columns_preserve_integer_identity(self, svc, chunk_type, identifier):
+        frame = pd.DataFrame({"id": [identifier], "rate": [0.5]})
+        chunks = svc._build_chunks({"Sheet1": frame}, "numeric.xlsx")
+        matching = [chunk for chunk in chunks if chunk.metadata["chunk_type"] == chunk_type]
+        assert len(matching) == 1
+        assert matching[0].content.endswith(f"id: {identifier} | rate: 0.5")
+
+    @pytest.mark.parametrize("chunk_type", ["row", "window"])
+    def test_numeric_workbook_row_and_window_agree(self, svc, tmp_path, chunk_type):
+        path = tmp_path / "numeric.xlsx"
+        pd.DataFrame({"id": [123], "rate": [0.5]}).to_excel(path, index=False)
+        chunks = svc._build_chunks(pd.read_excel(path, sheet_name=None), path.name)
+        matching = [chunk for chunk in chunks if chunk.metadata["chunk_type"] == chunk_type]
+        assert len(matching) == 1
+        assert matching[0].content.endswith("id: 123 | rate: 0.5")
+
     def test_large_number_of_rows_multiple_windows(self, tmp_path):
         store = MagicMock()
         store.replace_index.side_effect = lambda **kwargs: len(kwargs["chunks"])

@@ -1014,6 +1014,26 @@ describe('useChatOrchestration coverage – sendMessage 各分支', () => {
     resetMockState()
   })
 
+  it('原轮次为空时不将模型重试当成新指令', async () => {
+    const api = createApi()
+    await api.retryModelOnly('修改发货单', '  ')
+    expect(mockHandleShipmentModify).not.toHaveBeenCalled()
+    expect(mockRequestChatByModeWithTimeout).not.toHaveBeenCalled()
+  })
+
+  it.each(['开始打印', '修改发货单', '普通问题'])('模型重试不触发本地操作或合并到另一轮 %s', async text => {
+    state.lastShipmentExecution!.value = { filePath: '/tmp/doc.pdf', labelPaths: [], purchaseUnit: '甲公司' }
+    mockHandleShipmentModify.mockResolvedValue(text === '修改发货单')
+    mockGetChatBatchDebounceMs.mockReturnValue(300)
+    const api = createApi()
+    await api.retryModelOnly(text, 'failed-turn')
+    expect(mockExecutePrintTask).not.toHaveBeenCalled()
+    expect(mockHandleShipmentModify).not.toHaveBeenCalled()
+    expect(mockEnqueueChatBatchMessage).not.toHaveBeenCalled()
+    expect(mockRequestChatByModeWithTimeout).toHaveBeenCalledWith(text, expect.any(Number),
+      { retryOf: 'failed-turn', idempotencyKey: 'failed-turn' }, expect.any(Object))
+  })
+
   it('handleShipmentModify 返回 true 时跳过后续', async () => {
     mockHandleShipmentModify.mockResolvedValue(true)
     const api = createApi()

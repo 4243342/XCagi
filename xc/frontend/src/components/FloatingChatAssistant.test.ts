@@ -1,3 +1,4 @@
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref, type Ref } from 'vue'
@@ -259,6 +260,44 @@ describe('FloatingChatAssistant', () => {
     } finally {
       voiceChatBridge.value = previous
     }
+  })
+
+  it('keeps unsent drafts with their linked conversation and retires them on account switch', async () => {
+    const previous = voiceChatBridge.value
+    const sessionId = ref('first')
+    const sendMessage = vi.fn()
+    try {
+      voiceChatBridge.value = {
+        conversationKey: sessionId, messages: ref([]), sendMessage, isLoading: ref(false),
+        isStreamingReply: ref(false), loadingProgressText: ref(''),
+      }
+      const wrapper = await openAssistant()
+      const input = () => wrapper.get('.floating-chat-input')
+      await input().setValue('原工单方案')
+      sessionId.value = 'second'
+      await nextTick()
+      await wrapper.get('form').trigger('submit')
+      expect(sendMessage).not.toHaveBeenCalled()
+      await input().setValue('第二份草稿')
+      sessionId.value = 'first'
+      await nextTick()
+      expect(input().element).toHaveProperty('value', '原工单方案')
+      productReadAccountEpoch.value++
+      await nextTick()
+      expect(input().element).toHaveProperty('value', '')
+      sessionId.value = 'second'
+      await nextTick()
+      expect(input().element).toHaveProperty('value', '')
+    } finally { voiceChatBridge.value = previous }
+  })
+
+  it('does not send an enterprise draft under the next account even with the same session ID', async () => {
+    const wrapper = await openAssistant()
+    await wrapper.get('.floating-chat-input').setValue('原企业方案')
+    productReadAccountEpoch.value++
+    await wrapper.get('form').trigger('submit')
+    expect(sendMessageMock).not.toHaveBeenCalled()
+    expect(wrapper.get('.floating-chat-input').element).toHaveProperty('value', '')
   })
 
   it('submitMessage sends message and clears draft', async () => {

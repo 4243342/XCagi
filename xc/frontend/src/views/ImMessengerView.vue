@@ -10,6 +10,7 @@
       <ConversationSidebar
         :is-admin-customer-service-console="isAdminCustomerServiceConsole"
         :busy="busy"
+        :group-busy="groupBusy"
         :group-load-error="groupLoadError"
         :im-connection-class="imConnectionClass"
         :im-connection-label="imConnectionLabel"
@@ -37,7 +38,7 @@
         <KellaiCustomerInbox />
       </main>
       <main v-else-if="activeGroupChat" class="im-chat im-chat--group-chat">
-        <AiGroupChatView v-if="activeAiGroup" :key="activeAiGroup.id" :group="activeAiGroup" @group-updated="updateGroupConversation" />
+        <AiGroupChatView v-if="activeAiGroup" :key="activeAiGroup.id" :group="activeAiGroup" :recovery="groupRecovery" @group-updated="updateGroupConversation" />
       </main>
       <SystemEmployeeChat
         v-else-if="activeSystemEntry"
@@ -113,7 +114,7 @@
 <script setup lang="ts">
 import { readWithDeadline } from '@/utils/readDeadline'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   createDirectConversation,
   fetchCsInbox,
@@ -164,6 +165,7 @@ import ConversationChat from '@/views/im/ConversationChat.vue'
 
 import { fetchAiGroups, createAiGroup, type AiGroup } from '@/api/aiGroups'
 
+import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery'
 import AiGroupChatView from '@/views/AiGroupChatView.vue'
 
 type CurrentUserPayload = {
@@ -183,24 +185,78 @@ const groups = ref<AiGroup[]>([])
 const activeAiGroupId = ref<string | null>(null)
 const groupLoadError = ref('')
 const activeAiGroup = computed(() => groups.value.find(group => group.id === activeAiGroupId.value))
+const groupRecovery = createGroupChatRecovery()
+let chatRevision = 0
+watch([activeConversationId, activeSystemEntry, activeExternalEntry, activeAiGroupId, activeGroupChat, mobileShowList],
+  () => { chatRevision++ }, { flush: 'sync' })
+const groupBusy = ref(false)
+let groupRequest: AbortController | undefined
+let creationUnconfirmed = false
+function retireGroups() {
+  groupRecovery.clear()
+  groupRequest?.abort()
+  groupRequest = undefined
+  groupBusy.value = false
+  creationUnconfirmed = false
+  groupLoadError.value = ''
+  groups.value = []
+  activeAiGroupId.value = null
+  activeGroupChat.value = false
+}
+watch(productReadAccountEpoch, retireGroups, { flush: 'sync' })
+onUnmounted(retireGroups)
+
+function validGroup(group: AiGroup) {
+  return typeof group?.id === 'string' && !!group.id.trim() && typeof group.name === 'string'
+    && !!group.name.trim() && Array.isArray(group.members)
+    && group.members.every(member => typeof member?.employee_id === 'string' && member.employee_id.trim())
+}
 async function loadGroupConversations() {
-  try { groups.value = await fetchAiGroups('admin'); groupLoadError.value = '' }
-  catch { groupLoadError.value = '群聊读取失败' }
+  if (groupBusy.value) return
+  const request = new AbortController()
+  groupRequest = request
+  groupBusy.value = true
+  try {
+    const rows = await readWithDeadline(signal => fetchAiGroups('admin', signal), 15_000, '群聊读取超时', request)
+    if (groupRequest !== request) return
+    groups.value = rows.filter(validGroup)
+    if (groups.value.length !== rows.length) throw new Error('群聊记录不完整')
+    creationUnconfirmed = false
+    groupLoadError.value = ''
+  } catch {
+    if (groupRequest === request) groupLoadError.value = creationUnconfirmed
+      ? '建群结果未确认，请先核对群列表，避免重复创建' : '群聊读取失败，请重新核对群列表'
+  } finally {
+    if (groupRequest === request) groupBusy.value = false
+  }
 }
 function updateGroupConversation(group: AiGroup) {
   groups.value = groups.value.map(row => row.id === group.id ? group : row)
 }
 async function createGroupConversation() {
+  if (groupBusy.value || groupLoadError.value) return
   const name = window.prompt('群名称')?.trim()
   if (!name) return
+  const started = chatRevision
+  const request = new AbortController()
+  groupRequest = request
+  groupBusy.value = true
   try {
-    const group = await createAiGroup(name, 'admin')
-    if (!group) throw new Error('创建群聊未确认成功')
-    groups.value = [group, ...groups.value]
+    const group = await readWithDeadline(signal => createAiGroup(name, 'admin', signal), 15_000, '建群超时', request)
+    if (groupRequest !== request) return
+    if (!group || !validGroup(group)) throw new Error('创建群聊未确认成功')
+    groups.value = [group, ...groups.value.filter(row => row.id !== group.id)]
+    if (started !== chatRevision) return
+    mobileShowList.value = false
     await activatePinnedEntry({ id: `ai-group-${group.id}`, username: group.id, display_name: group.name,
       subtitle: `${group.member_count} 个 AI 成员`, group_id: group.id, is_ai_group_chat_entry: true })
-    mobileShowList.value = false
-  } catch { showAppToast('创建群聊失败，请重试', 'warning') }
+  } catch {
+    if (groupRequest !== request) return
+    creationUnconfirmed = true
+    groupLoadError.value = '建群结果未确认，请先核对群列表，避免重复创建'
+  } finally {
+    if (groupRequest === request) groupBusy.value = false
+  }
 }
 const dutyEmployees = ref<DutyEmployeeEntry[]>([])
 const messages = ref<ImMessage[]>([])

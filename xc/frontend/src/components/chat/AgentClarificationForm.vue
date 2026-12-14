@@ -62,15 +62,16 @@ export interface ClarificationQuestion {
   step_id: string
   question: string
   fields: ClarificationField[]
-  input_deadline?: { at: string; wait_event: string }
+  input_deadline?: { at: string; wait_event: string; binding?: string }
   input_status?: string
 }
-const props = defineProps<{ runId: string; question: ClarificationQuestion }>()
+const props = defineProps<{ runId: string; question: ClarificationQuestion; suspended?: boolean }>()
+const emit = defineEmits<{ refresh: [] }>()
 const answers = reactive<Record<string, string | number>>({})
 const busy = ref(false)
 const submitted = ref(false)
 const uncertain = ref(false)
-const locked = computed(() => busy.value || submitted.value || uncertain.value)
+const locked = computed(() => props.suspended || busy.value || submitted.value || uncertain.value)
 const currentAccount = captureAuthSession()
 const uploads: Array<AbortController | undefined> = []
 let statusRead: AbortController | undefined
@@ -102,7 +103,14 @@ function updateClock() {
   if (Number.isFinite(remaining) && remaining > 0) timer = setTimeout(updateClock, Math.min(remaining, 2147483647))
 }
 watch(deadlineMs, updateClock, { immediate: true })
-const supported = computed(() => pair.value || props.question.fields?.length > 0 && props.question.fields.every(field => ['string', 'number', 'integer'].includes(field.type)))
+const supported = computed(() => {
+  const { fields, step_id } = props.question
+  if (typeof step_id !== 'string' || !step_id.trim() || !Array.isArray(fields) || !fields.length) return false
+  if (!fields.every(field => typeof field?.key === 'string' && field.key.trim() &&
+    (field.options == null || (Array.isArray(field.options) && field.options.every(value => typeof value === 'string'))))) return false
+  if (new Set(fields.map(field => field.key)).size !== fields.length) return false
+  return pair.value || fields.every(field => ['string', 'number', 'integer'].includes(field.type))
+})
 const questionIdentity = computed(() => JSON.stringify([props.runId, props.question.step_id, props.question.question, props.question.fields, props.question.input_deadline]))
 let revision = 0
 watch([questionIdentity, currentAccount], () => {
@@ -162,20 +170,35 @@ async function selectWorkbook(event: Event, field: ClarificationField, index = 0
 }
 function checkReceipt(response: AgentRunResponse, readback = false) {
   const run = response?.data
-  const step = response?.success === true && run?.run_id === props.runId && Array.isArray(run.steps)
-    ? run.steps.find(item => item.step_id === props.question.step_id && item.tool_id === 'clarify')
-    : undefined
+  const matches = response?.success === true && run?.run_id === props.runId && Array.isArray(run.steps)
+    ? run.steps.filter(item => item?.step_id === props.question.step_id)
+    : []
+  const step = matches.length === 1 && matches[0].tool_id === 'clarify' ? matches[0] : undefined
   if (step?.status === 'completed' && step.output?.answer_confirmed === true) {
     submitted.value = true
     uncertain.value = false
     error.value = ''
+    emit('refresh')
     return
   }
+  const question = run?.final_output?.clarification as ClarificationQuestion | undefined
+  if (readback && step && run) {
+    const stopped = run.status === 'paused' ? '原任务已暂停，请恢复原任务后再核对。'
+      : run.status === 'cancelled' ? '原任务已取消，请查看原任务记录。'
+        : question?.step_id === props.question.step_id && question.input_status === 'input_expired'
+          ? '补答已到期，请重新核对原任务。' : ''
+    if (stopped) {
+      uncertain.value = true
+      error.value = stopped
+      emit('refresh')
+      return
+    }
+  }
   if (readback && step?.status === 'waiting_user' && run?.status === 'waiting_user') {
-    const question = run.final_output?.clarification as ClarificationQuestion | undefined
     if (question?.step_id === props.question.step_id && question.input_status !== 'input_expired'
         && question.question === props.question.question && JSON.stringify(question.fields) === JSON.stringify(props.question.fields)
         && question.input_deadline?.wait_event === props.question.input_deadline?.wait_event
+        && question.input_deadline?.binding === props.question.input_deadline?.binding
         && question.input_deadline?.at === props.question.input_deadline?.at) {
       uncertain.value = false
       error.value = '原任务仍在等待此问题，请核对内容后再提交。'
@@ -201,7 +224,7 @@ async function recheck() {
 }
 async function submit() {
   updateClock()
-  if (!currentAccount() || expired.value || locked.value || uploading.value || !canSubmit.value || !supported.value) return
+  if (!currentAccount() || expired.value || locked.value || uploading.value || !supported.value || !canSubmit.value) return
   const parameters: Record<string, unknown> = {}
   for (const field of props.question.fields) {
     if (pair.value) {

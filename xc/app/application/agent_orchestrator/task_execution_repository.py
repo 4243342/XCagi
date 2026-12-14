@@ -28,6 +28,7 @@ from app.application.agent_orchestrator.task_execution_models import (
     approval_request_time,
     cancellation_preserves_unknown,
     require_execution_identity,
+    resumed_execution_state,
     same_execution_run,
 )
 from app.application.agent_orchestrator.task_execution_sql_repository import (
@@ -190,7 +191,7 @@ class InMemoryTaskExecutionRepository:
                         run.run_id, "cancelled", error_code="cancelled", expected_run=run
                     )
                 elif row is not None:
-                    target = "waiting_approval" if run.status == "waiting_user" else run.status
+                    target = resumed_execution_state(run)
                     if self.transition(run.run_id, target) is None:
                         raise LegacyTransitionError("原队列不能恢复为等待状态")
                 yield
@@ -442,7 +443,8 @@ class InMemoryTaskExecutionRepository:
             body["effects"] = []
         if visible in APPROVAL_STATES:
             body["approver"] = body.get("approver") or row.user_id
-            body["approval_requested_at"] = now
+            if previous != "paused" or "approval_requested_at" not in body:
+                body["approval_requested_at"] = now
         remember(
             body,
             at=now,

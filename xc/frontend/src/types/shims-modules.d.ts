@@ -25,6 +25,12 @@ declare module '@dagrejs/dagre' {
 
 declare module '@vue-flow/core' {
   import type { Component, Ref } from 'vue'
+  export enum Position {
+    Left = 'left',
+    Top = 'top',
+    Right = 'right',
+    Bottom = 'bottom',
+  }
   export interface Node {
     id: string
     type?: string

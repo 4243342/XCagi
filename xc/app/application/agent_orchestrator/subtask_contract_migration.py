@@ -12,6 +12,10 @@ import json
 import logging
 from typing import Any
 
+from app.application.agent_orchestrator.queue_claim_filters import (
+    claimable_fields,
+    unleased_queue_row,
+)
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.subtask_contracts import (
     CONTRACT_KEY,
@@ -298,7 +302,7 @@ def migrate_queued_subtasks(
     This neither claims nor schedules work. Failures retain the original row;
     the ordinary claim predicate must still reject an uncontracted child.
     """
-    from sqlalchemy import inspect, or_
+    from sqlalchemy import inspect
     from sqlalchemy.exc import SQLAlchemyError
 
     from app.application.agent_orchestrator.run_models import utc_now_iso
@@ -319,13 +323,10 @@ def migrate_queued_subtasks(
                 AgentRunRecord, AgentRunRecord.run_id == AgentTaskExecutionRecord.run_id
             )
             .filter(
-                AgentTaskExecutionRecord.state == "queued",
+                claimable_fields(db),
+                unleased_queue_row(),
                 AgentTaskExecutionRecord.execution_count == 0,
                 AgentTaskExecutionRecord.recovery_count == 0,
-                or_(
-                    AgentTaskExecutionRecord.lease_owner.is_(None),
-                    AgentTaskExecutionRecord.lease_owner == "",
-                ),
                 AgentTaskExecutionRecord.available_at <= current,
             )
         )

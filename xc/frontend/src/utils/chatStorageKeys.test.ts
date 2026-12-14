@@ -9,7 +9,7 @@ import {
 import { writeActiveExtensionModIdToStorage, readAiSessionIdFromStorage, writeAiSessionIdToStorage } from './xcagiStorageKeys'
 import { setTenantStorageScopeCache } from './tenantStorageScope'
 import { setRuntimeTenantStorageScopeInput } from './tenantStorageScopeRuntime'
-import { persistExcelAnalysisContext, readPersistedExcelAnalysisContext } from '@/composables/useChatPersistence'
+import { persistExcelAnalysisContext, readPersistedExcelAnalysisContext, persistTaskPanelState, readPersistedTaskPanelState } from '@/composables/useChatPersistence'
 
 describe('chatStorageKeys tenant isolation', () => {
   beforeEach(() => {
@@ -177,4 +177,20 @@ it('does not reopen the previous owner history during a same-tenant identity gap
   setRuntimeTenantStorageScopeInput({ tenantId: 9, localUserId: 1 })
   expect(readAiSessionIdFromStorage()).toBe('owner-a-session')
   expect(readPersistedExcelAnalysisContext('same-session')).toEqual({ file_path: '/owner-a/private.xlsx' })
+})
+
+it('does not cache task cards under a temporary unresolved account', () => {
+  sessionStorage.clear()
+  const panel = { taskList: [], activeTaskId: '', expandedTaskIds: [], taskFilter: 'all' as const,
+    currentTask: { type: 'shipment_generate', title: '发货预览' }, savedAt: 1 }
+  setRuntimeTenantStorageScopeInput({ tenantId: 9, localUserId: 1 })
+  persistTaskPanelState('shared', panel)
+  setRuntimeTenantStorageScopeInput({ tenantId: 9 })
+  persistTaskPanelState('shared', panel)
+  expect(readPersistedTaskPanelState('shared')).toBeNull()
+  expect(sessionStorage.length).toBe(1)
+  setRuntimeTenantStorageScopeInput({ tenantId: 9, localUserId: 2 })
+  expect(readPersistedTaskPanelState('shared')).toBeNull()
+  setRuntimeTenantStorageScopeInput({ tenantId: 9, localUserId: 1 })
+  expect(readPersistedTaskPanelState('shared')).toEqual(panel)
 })

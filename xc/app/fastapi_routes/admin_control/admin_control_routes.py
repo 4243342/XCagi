@@ -199,6 +199,11 @@ def register_routes(
                 "POST",
                 employees.local_employee_cron_job_run,
             ),
+            (
+                "/local/employees/execution-coverage",
+                "GET",
+                employee_execution.local_management_coverage,
+            ),
             ("/local/employees/{employee_id}/status", "GET", employees.local_employee_status),
             (
                 "/local/employees/{employee_id}/execute",

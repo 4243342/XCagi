@@ -573,7 +573,7 @@ describe('AgentTaskRuntimePanel', () => {
     const wrapper = mountTask({ ...source, payload: { ...source.payload,
       attentionState: 'result_unread', resultReadVersion: 'seen-a', finalOutput: { message: '核对完毕' } } })
     const markRead = vi.spyOn(agentRunsApi, 'markTaskRead').mockResolvedValue({
-      success: true, data: { task_id: 'task-1', active_run_id: 'run-1', result_read_version: matches ? 'seen-a' : 'new-b',
+      success: true, data: { task_id: 'task-1', active_run_id: 'run-1', status: 'completed', result_read_version: matches ? 'seen-a' : 'new-b',
         attention_state: '' } as AgentTaskSummary,
     })
     const button = wrapper.get('[data-read-version]')

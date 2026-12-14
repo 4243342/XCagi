@@ -149,3 +149,54 @@ describe('approval wait budget', () => {
     }
   })
 })
+
+describe('keeping a decision on its original waiting event', () => {
+  const approval = { run_id: 'run_1', step_id: 'step-1', grant: 'initial', tool_id: 'report', action: 'save' }
+  const event = { event_id: 'wait-1', run_id: 'run_1', event_type: 'step.waiting_user', data: { step_id: 'step-1' } }
+  const snapshot = { success: true, data: { run_id: 'run_1', status: 'waiting_user', events: [event] }, approval }
+  beforeEach(() => {
+    getRun.mockReset()
+    continueRun.mockReset().mockResolvedValue({ success: true })
+  })
+
+  it.each([{ events: [] }, { events: [{ ...event, run_id: 'unrelated' }] }, { events: [{ ...event, data: { step_id: 'later' } }] }])(
+    'does not continue a card after its waiting event disappears %#', async ({ events }) => {
+      getRun.mockResolvedValue({ ...snapshot, data: { ...snapshot.data, events } })
+      await expect(approveRunWithFreshGrant('run_1', { expectedEventId: event.event_id })).resolves.toBeNull()
+      expect(continueRun).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['missing-event', 'tool', 'action'])('stops the second submission when a refresh changes %s', async change => {
+    getRun.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({
+      ...snapshot,
+      data: { ...snapshot.data, events: change === 'missing-event' ? [] : [event] },
+      approval: { ...approval, grant: 'new', ...(change === 'tool' ? { tool_id: 'other' } : change === 'action' ? { action: 'other' } : {}) },
+    })
+    continueRun.mockRejectedValueOnce(forbidden())
+    await expect(approveRunWithFreshGrant('run_1')).resolves.toBeNull()
+    expect(continueRun).toHaveBeenCalledOnce()
+  })
+
+  it('does not search past a newer waiting step to find an old card', async () => {
+    const later = { ...event, event_id: 'wait-2', data: { step_id: 'step-2' } }
+    getRun.mockResolvedValue({ ...snapshot, data: { ...snapshot.data, events: [event, later] } })
+    await expect(approveRunWithFreshGrant('run_1', { expectedEventId: event.event_id })).resolves.toBeNull()
+    expect(continueRun).not.toHaveBeenCalled()
+  })
+
+  it('allows a refreshed grant for the same decision and action', async () => {
+    getRun.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({ ...snapshot, approval: { ...approval, grant: 'renewed' } })
+    continueRun.mockRejectedValueOnce(forbidden())
+    await expect(approveRunWithFreshGrant('run_1', { expectedEventId: event.event_id })).resolves.toEqual({ success: true })
+    expect(continueRun).toHaveBeenNthCalledWith(2, 'run_1', { approval_grant: 'renewed' })
+  })
+
+  it('does not retry an inaccessible detail as an expired approval', async () => {
+    const denied = Object.assign(new Error('detail forbidden'), { status: 403 })
+    getRun.mockRejectedValueOnce(denied).mockResolvedValueOnce(snapshot)
+    await expect(approveRunWithFreshGrant('run_1')).rejects.toBe(denied)
+    expect(getRun).toHaveBeenCalledOnce()
+    expect(continueRun).not.toHaveBeenCalled()
+  })
+})

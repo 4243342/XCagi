@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet
+from filelock import FileLock, Timeout
 
 from app.application.group_chat import message_transport
 from app.application.group_chat.catalog import GroupCatalog
@@ -109,7 +111,6 @@ from app.application.group_chat.protocols import (
     MessageFactory,
     MessageStore,
     MobileRelay,
-    ProgressSources,
     SuperEmployee,
 )
 from app.application.group_chat.replies import ChatReplies
@@ -118,7 +119,9 @@ from app.application.group_chat.work_dispatch import WorkDispatch
 from app.application.group_chat.work_reports import WorkReports
 from app.infrastructure.tenant_scope import current_tenant_id, tenant_scope
 from app.mod_sdk.assistant_ssot import assistant_display_for_side, xiaoc_display_name
-from app.utils.path_io.json_records import encode_json_line as _safe_json_line
+from app.utils.path_io.json_records import encode_json_line
+
+_safe_json_line = encode_json_line
 
 
 def _with_bound_tenant(func: Callable):
@@ -191,6 +194,7 @@ class AiGroupChatService:
             lambda rows: self._rewrite_groups(rows),
             lambda **kw: self._resolve_group_id(**kw),
             lambda: self._compact_groups_file_if_needed(),
+            edit=lambda: self._storage.catalog_lock,
         )
         messages = MessageStore(
             lambda: self._read_messages(),
@@ -201,10 +205,6 @@ class AiGroupChatService:
         providers = EmployeeProviders(
             lambda: self._mobile_relay_service(),
             lambda employee_id: self._super_employee_service(employee_id),
-        )
-        progress_sources = ProgressSources(
-            lambda **kw: self._sync_relay_progress_for_group(**kw),
-            lambda **kw: self._sync_super_employee_progress_for_group(**kw),
         )
         make_row: MessageFactory = lambda **kw: self._message_row(**kw)
         self._directory = GroupDirectory(
@@ -237,7 +237,7 @@ class AiGroupChatService:
             messages, providers, lambda **kw: self.append_relay_work_report(**kw), make_row
         )
         self._work_reports = WorkReports(
-            groups, messages, progress_sources, make_row, assistant_name
+            groups, messages, self._refresh_group_progress, make_row, self._root, assistant_name
         )
         self._work_dispatch = WorkDispatch(
             messages, make_row, runtime_context=runtime_context, assistant_name=assistant_name
@@ -263,8 +263,9 @@ class AiGroupChatService:
                 discuss=lambda **kw: self._run_super_discussion_then_route(**kw),
                 dispatch=lambda **kw: self._dispatch_work(**kw),
                 followup=lambda **kw: self._append_acceptance_followup(**kw),
+                recover_acceptances=self._work_reports.recover_acceptances,
             ),
-            progress_sources,
+            self._refresh_group_progress,
             make_row,
             assistant_name,
         )
@@ -379,6 +380,21 @@ class AiGroupChatService:
         if self._deny_unscoped():
             return []
         return self._conversation.get_messages(user_id=user_id, group_id=group_id, limit=limit)
+
+    def _refresh_group_progress(self, *, user_id: int, group_id: str) -> None:
+        # Only create locks for known groups in this tenant's store.
+        if GroupChatRepository.find(self._user_groups(user_id), group_id) is None:
+            return
+        key = hashlib.sha256(f"{user_id}:{group_id}".encode()).hexdigest()
+        lock = FileLock(self._root / f".progress-{key}.lock")
+        try:
+            guard = lock.acquire(timeout=0)
+        except Timeout:
+            # Another poll is already projecting this group. Serve saved history now.
+            return
+        with guard:
+            self._sync_relay_progress_for_group(user_id=user_id, group_id=group_id)
+            self._sync_super_employee_progress_for_group(user_id=user_id, group_id=group_id)
 
     def _sync_relay_progress_for_group(self, *, user_id: int, group_id: str) -> None:
         self._work_dispatch.sync_contract_progress_for_group(user_id=user_id, group_id=group_id)

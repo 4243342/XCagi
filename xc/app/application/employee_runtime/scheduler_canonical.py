@@ -718,7 +718,7 @@ def _registration_payload(row) -> dict[str, Any]:
     try:
         item = json.loads(row.preference_value) if row is not None else {}
         return item if isinstance(item, dict) else {}
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
 
 
@@ -857,9 +857,12 @@ def registered_contexts(
                         }
                     )
         records = (
-            db.query(AgentRunRecord)
+            db.query(AgentRunRecord, AgentTaskRecord.tenant_id)
             .join(AgentTaskRecord, AgentTaskRecord.active_run_id == AgentRunRecord.run_id)
-            .filter(AgentTaskRecord.source == SOURCE)
+            .filter(
+                AgentTaskRecord.source == SOURCE,
+                AgentTaskRecord.user_id == AgentRunRecord.user_id,
+            )
         )
         legacy = []
         recheck_legacy = False
@@ -871,10 +874,10 @@ def registered_contexts(
             records, AgentTaskRecord.id, candidates.tasks if candidates else None
         ):
             if candidates:
-                record, has_enrollments = row
+                record, tenant_id, has_enrollments = row
                 recheck_legacy |= has_enrollments
             else:
-                record = row
+                record, tenant_id = row
             run = repository._record_to_run(
                 record,
                 metadata_match=(
@@ -884,16 +887,23 @@ def registered_contexts(
             )
             if run is None:
                 continue
-            occurrence = run.metadata.get("cron_occurrence") or {}
-            if (occurrence.get("job_id"), occurrence.get("employee_id")) == (
-                job.job_id,
-                job.employee_id,
+            occurrence = run.metadata.get("cron_occurrence")
+            context = run.metadata.get("runtime_context")
+            if (
+                not isinstance(occurrence, dict)
+                or occurrence.get("job_id") != job.job_id
+                or occurrence.get("employee_id") != job.employee_id
+                or not isinstance(context, dict)
+                or not run.user_id
+                or run.user_id != record.user_id
+                or str(context.get("user_id") or "") != run.user_id
+                or str(context.get("tenant_id") or "") != tenant_id
+                or not _legacy_daily_run(run, job)
             ):
-                context = run.metadata["runtime_context"]
-                if _legacy_daily_run(run, job):
-                    owner = _REGISTRATION_PREFIX + task_id(job, context)
-                    if owner not in registrations:
-                        legacy.append((owner, context))
+                continue
+            owner = _REGISTRATION_PREFIX + task_id(job, context)
+            if owner not in registrations:
+                legacy.append((owner, context))
         if recheck_legacy and legacy:
             # A new opt-out after discovery must suppress the old run. Check the
             # current owner keys in batches rather than opening a query per owner.

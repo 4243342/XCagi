@@ -50,6 +50,7 @@ export interface XiaoCPortfolioTemplate {
 export interface XiaoCLifePolicy {
   daily_token_limit: number
   daily_token_unlimited?: boolean
+  management_planning_unlimited?: boolean
   authorization_indefinite?: boolean
   daily_cycle_limit: number
   exploration_percent: number
@@ -91,6 +92,8 @@ export interface XiaoCLifeState {
   level: number
   paused: boolean
   stopped?: boolean
+  unknown_usage?: boolean
+  isolated_planning_hold?: { reserved_tokens: number; replacement: string }
   state_version?: number
   status: string
   mission: string
@@ -118,7 +121,7 @@ export interface XiaoCLifeChange {
   paused?: boolean
   stopped?: boolean
   mission?: string
-  policy?: XiaoCLifePolicy
+  policy?: XiaoCLifePolicy | { management_planning_unlimited: false }
 }
 
 export const xiaocLifeApi = {

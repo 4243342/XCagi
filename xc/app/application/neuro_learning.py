@@ -7,11 +7,12 @@ import json
 import logging
 import math
 import time
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Float, cast, exists, func, select, update
+from sqlalchemy import and_, exists, select, update
 
 from app.application.agent_orchestrator.task_context import (
     SourceTaskIdentityError as _SourceTaskIdentityError,
@@ -768,26 +769,53 @@ def record_verified_run_feedback(*, run_id: str, user_id: str) -> dict[str, Any]
             }
 
 
+_SOURCE_ERROR = "neuro.learning.source-error.v1"
+
+
+def _source_error_fields(body: str) -> tuple[str, int, float] | None:
+    """A damaged retry receipt is neither permission to retry nor an ACK."""
+
+    def unique(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("duplicate source error field")
+        return value
+
+    if not isinstance(body, str):
+        return None
+    try:
+        data = json.loads(body, object_pairs_hook=unique)
+        if not isinstance(data, dict):
+            return None
+        version = data.get("source_version")
+        attempts = data.get("attempts")
+        retry = data.get("retry_after")
+        if (
+            not isinstance(version, str)
+            or not version.strip()
+            or version != version.strip()
+            or len(version) > 48
+            or type(attempts) is not int
+            or not 1 <= attempts < 2**63
+            or type(retry) not in (float, int)
+            or not math.isfinite(retry)
+            or retry < 0
+        ):
+            return None
+        # The version is AgentRunRecord.updated_at. Compare the original
+        # string, so a changed source bypasses the previous backoff.
+        if len(version) < 19 or version[10] not in ("T", " "):
+            return None
+        datetime.fromisoformat(version)
+        return version, attempts, retry
+    except (ValueError, RecursionError, OverflowError):
+        return None
+
+
 def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
     """Recover a crash after task commit, with sample and source ACK in one UoW."""
     store = get_learning_store()
     with store.transaction() as db:
-        failure_body = TaskLifecycleRecord.body_json
-        if db.get_bind().dialect.name == "sqlite":
-            source_version = func.json_extract(failure_body, "$.source_version")
-            retry_after = func.json_extract(failure_body, "$.retry_after")
-        else:
-            source_version = func.json_extract_path_text(cast(failure_body, JSON), "source_version")
-            retry_after = func.json_extract_path_text(cast(failure_body, JSON), "retry_after")
-        deferred = exists(
-            select(TaskLifecycleRecord.task_id).where(
-                TaskLifecycleRecord.module == "neuro.learning.source-error.v1",
-                TaskLifecycleRecord.tenant_id == AgentRunRecord.user_id,
-                TaskLifecycleRecord.task_id == AgentRunRecord.run_id,
-                source_version == AgentRunRecord.updated_at,
-                cast(retry_after, Float) > time.time(),
-            )
-        )
         acknowledged = exists(
             select(TaskLifecycleIdempotency.idem_key).where(
                 TaskLifecycleIdempotency.module == _feedback_ack_module(db),
@@ -796,28 +824,51 @@ def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
                 TaskLifecycleIdempotency.fingerprint == AgentRunRecord.updated_at,
             )
         )
-        records = list(
-            db.scalars(
-                select(AgentRunRecord)
-                .where(
-                    AgentRunRecord.status.in_(AGENT_TERMINAL_STATES),
-                    ~acknowledged,
-                    ~deferred,
-                )
-                .order_by(AgentRunRecord.updated_at, AgentRunRecord.run_id)
-                .limit(max(1, min(limit, 500)))
+        # Stream in order without interpreting untrusted TEXT in SQL. Only
+        # actionable sources count towards the batch, even across fetch pages.
+        candidates = (
+            select(AgentRunRecord, TaskLifecycleRecord)
+            .outerjoin(
+                TaskLifecycleRecord,
+                and_(
+                    TaskLifecycleRecord.module == _SOURCE_ERROR,
+                    TaskLifecycleRecord.tenant_id == AgentRunRecord.user_id,
+                    TaskLifecycleRecord.task_id == AgentRunRecord.run_id,
+                ),
             )
+            .where(AgentRunRecord.status.in_(AGENT_TERMINAL_STATES), ~acknowledged)
+            .order_by(AgentRunRecord.updated_at, AgentRunRecord.run_id)
+            .execution_options(yield_per=64)
         )
+        records = []
+        invalid_source_errors = 0
+        batch_size = max(1, min(limit, 500))
+        now = time.time()
+        cursor = db.execute(candidates)
+        try:
+            for row, failure in cursor:
+                previous_attempts = 0
+                if failure is not None:
+                    fields = _source_error_fields(failure.body_json)
+                    if fields is None:
+                        invalid_source_errors += 1
+                        continue
+                    version, previous_attempts, retry = fields
+                    if version == row.updated_at and retry > now:
+                        continue
+                records.append((row, failure, previous_attempts))
+                if len(records) >= batch_size:
+                    break
+        finally:
+            cursor.close()
+
         results = []
         source_errors = 0
-        for row in records:
+        for row, failure, previous_attempts in records:
             try:
                 with db.begin_nested():
                     result = _record_committed_run(store, db, row)
                 results.append(result)
-                failure = db.get(
-                    TaskLifecycleRecord, ("neuro.learning.source-error.v1", row.user_id, row.run_id)
-                )
                 if failure is not None:
                     db.delete(failure)
             except (ValueError, UnicodeDecodeError) as exc:
@@ -825,11 +876,7 @@ def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
                 # still aborts the batch. A bad historic receipt cannot starve
                 # unrelated tenants or acquire a successful source ACK.
                 source_errors += 1
-                failure = db.get(
-                    TaskLifecycleRecord, ("neuro.learning.source-error.v1", row.user_id, row.run_id)
-                )
-                previous = json.loads(failure.body_json) if failure else {}
-                attempts = int(previous.get("attempts") or 0) + 1
+                attempts = previous_attempts + 1
                 body = canonical(
                     {
                         "source_version": row.updated_at,
@@ -845,7 +892,7 @@ def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
                         db,
                         TaskLifecycleRecord,
                         {
-                            "module": "neuro.learning.source-error.v1",
+                            "module": _SOURCE_ERROR,
                             "tenant_id": row.user_id,
                             "task_id": row.run_id,
                             "body_json": body,
@@ -860,6 +907,7 @@ def reconcile_verified_run_feedback(*, limit: int = 50) -> dict[str, Any]:
                 r.get("reason") == "missing_routing_decision" for r in results
             ),
             "source_errors": source_errors,
+            "invalid_source_errors": invalid_source_errors,
         }
 
 

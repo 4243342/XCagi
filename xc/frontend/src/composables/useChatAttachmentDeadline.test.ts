@@ -112,3 +112,34 @@ it('registers retained attachments when the receipt arrives before send', async 
   await vi.advanceTimersByTimeAsync(0)
   expect(ctx.captureChatArtifacts().ids).toEqual(['original-id'])
 })
+
+it('does not submit a workbook until the whole visible batch is staged', async () => {
+  fetchFile.mockResolvedValue({ ok: true, json: async () => result })
+  word.mockReturnValue(new Promise(() => {}))
+  const { ctx, select } = composer()
+  void select('a.xlsx', 'b.docx')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ctx.artifactStaging.value).toEqual([])
+  expect(ctx.captureChatArtifacts().ids).toEqual([])
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(ctx.captureChatArtifacts().ids).toEqual(['original-id'])
+})
+
+it('only sends receipts for the 50 document chips still displayed', async () => {
+  word.mockImplementation(async file => ({ name: file.name, uploadId: file.name }))
+  const { ctx, select } = composer()
+  await select(...Array.from({ length: 51 }, (_, i) => i + '.docx'))
+  expect(ctx.artifactStaging.value).toHaveLength(50)
+  expect(ctx.captureChatArtifacts().uploadIds).toEqual(ctx.artifactStaging.value.map(row => row.artifact_id))
+})
+
+it('drops a previously registered image receipt when its chip is evicted', async () => {
+  fetchFile.mockResolvedValueOnce({ ok: true, json: async () => result }).mockResolvedValue({ ok: false })
+  parse.mockResolvedValueOnce({ ok: true, rows: [{ filename: 'a.png' }] })
+    .mockResolvedValueOnce({ ok: true, rows: Array.from({ length: 50 }, (_, i) => ({ filename: i + '.png' })) })
+  const { ctx, select } = composer()
+  await select('a.png')
+  await vi.advanceTimersByTimeAsync(0)
+  await select(...Array.from({ length: 50 }, (_, i) => i + '.png'))
+  expect(ctx.captureChatArtifacts().ids).toEqual([])
+})

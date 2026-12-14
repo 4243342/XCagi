@@ -98,7 +98,11 @@
         </li>
       </ul>
     </details>
-    <AgentClarificationForm v-if="clarification && runId" :run-id="runId" :question="clarification" />
+    <AgentClarificationForm
+      v-if="clarification && runId" :run-id="runId" :question="clarification"
+      :suspended="!!controlState?.pending || !!controlState?.needsVerification || !canAnswer"
+      @refresh="emit('refresh')"
+    />
     <p v-if="controlState?.pending || controlState?.error || controlState?.message" role="status" aria-live="polite" class="task-control-status">
       {{ controlState?.pending ? `正在${controlLabels[controlState.pending]}…` : controlState?.error || controlState?.message }}
       <button v-if="controlState?.error" type="button" class="btn btn-secondary btn-sm" :disabled="!!controlState.pending" @click="$emit('refresh')">重新核对状态</button>
@@ -195,6 +199,11 @@ const verification = computed(() => {
   return report && typeof report === 'object' && !Array.isArray(report) ? report as AgentVerificationReport : null
 })
 const rawRunStatus = computed(() => String(payload.value.rawRunStatus || props.task.status))
+const canAnswer = computed(() => {
+  if (!['waiting_user', 'waiting_input'].includes(rawRunStatus.value)) return false
+  const matching = steps.value.filter(step => step.step_id === clarification.value?.step_id)
+  return matching.length === 1 && matching[0].tool_id === 'clarify' && matching[0].status === 'waiting_user'
+})
 const canReviewDelivery = computed(() => Boolean(payload.value.taskId && runId.value && rawRunStatus.value === 'completed'))
 const delivery = ref<AgentDeliveryReview | null>(null)
 const deliveryNotes = ref('')

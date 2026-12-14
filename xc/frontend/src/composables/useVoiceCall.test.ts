@@ -38,7 +38,7 @@ interface VadInstance {
   }
 }
 
-const vadState: { throwOnNew: boolean; startReject: boolean; instance: VadInstance | null } = {
+const vadState: { loading?: Promise<void>; throwOnNew: boolean; startReject: boolean; instance: VadInstance | null } = {
   throwOnNew: false,
   startReject: false,
   instance: null,
@@ -59,6 +59,7 @@ vi.mock('@ricky0123/vad-web', () => ({
         destroy: vi.fn(async () => {}),
       }
       vadState.instance = instance
+      if (vadState.loading) await vadState.loading
       return instance
     }),
   },
@@ -270,6 +271,7 @@ describe('useVoiceCall', () => {
     turnComplete = true
     turnDetectOk = true
     transcribeHandler = null
+    vadState.loading = undefined
     vadState.throwOnNew = false
     vadState.startReject = false
     vadState.instance = null
@@ -821,6 +823,49 @@ describe('useVoiceCall', () => {
     expect(call!.noticeText.value).toContain('不支持朗读')
   })
 
+  it('麦克风授权超时后重拨，迟到的旧设备立即释放', async () => {
+    const old = createStream(), current = createStream()
+    let grant!: (media: MediaStream) => void
+    const request = vi.fn(async () => current).mockReturnValueOnce(new Promise(resolve => { grant = resolve }))
+    const phone = await startCall(request)
+    await vi.advanceTimersByTimeAsync(30_001)
+    expect(phone.stage.value).toBe('ended')
+    expect(phone.errorText.value).toContain('超时')
+    phone.hangUp()
+    phone.start()
+    await vi.advanceTimersByTimeAsync(400)
+    grant(old)
+    await flush()
+    expect(old.getTracks()[0].stop).toHaveBeenCalledOnce()
+    expect(current.getTracks()[0].stop).not.toHaveBeenCalled()
+    expect(MockMediaRecorder.instances).toHaveLength(1)
+    expect(phone.stage.value).toBe('listening')
+  })
+
+  it('设备停止事件丢失时释放麦克风，不发送残缺语音', async () => {
+    const media = createStream()
+    const phone = await startCall(async () => media)
+    const active = MockMediaRecorder.instances[0]
+    vi.spyOn(active, 'stop').mockImplementationOnce(() => { active.state = 'inactive' })
+    await speakAndStop()
+    await vi.advanceTimersByTimeAsync(5_001)
+    expect(phone.stage.value).toBe('ended')
+    expect(phone.errorText.value).toContain('录音停止超时')
+    expect(media.getTracks()[0].stop).toHaveBeenCalledOnce()
+    expect(sendMessageMock).not.toHaveBeenCalled()
+  })
+
+  it('录音器启动失败时立即释放已获取的设备', async () => {
+    const media = createStream()
+    const start = vi.spyOn(MockMediaRecorder.prototype, 'start').mockImplementationOnce(() => { throw new Error('设备异常') })
+    try {
+      const phone = await startCall(async () => media)
+      expect(phone.stage.value).toBe('ended')
+      expect(media.getTracks()[0].stop).toHaveBeenCalledOnce()
+      expect(phone.errorText.value).toContain('设备异常')
+    } finally { start.mockRestore() }
+  })
+
   it('麦克风权限被拒绝时提示检查系统设置', async () => {
     await startCall(async () => {
       throw Object.assign(new Error('denied'), { name: 'NotAllowedError' })
@@ -994,6 +1039,27 @@ describe('useVoiceCall', () => {
     await vi.advanceTimersByTimeAsync(400)
     await flush()
     expect(sendMessageMock).toHaveBeenCalledWith('帮我查库存')
+  })
+
+  it('重拨不等待旧的插话模型，旧模型迟到时销毁且不再启动', async () => {
+    let finish!: () => void
+    vadState.loading = new Promise(resolve => { finish = resolve })
+    const phone = await startCall()
+    const old = vadState.instance!
+    phone.hangUp()
+    vadState.loading = undefined
+    phone.start()
+    await vi.advanceTimersByTimeAsync(400)
+    const current = vadState.instance!
+    finish()
+    await flush()
+    expect(old.start).not.toHaveBeenCalled()
+    expect(old.destroy).toHaveBeenCalledOnce()
+    expect(current.start).toHaveBeenCalledOnce()
+    old.opts.onSpeechStart()
+    expect((window as unknown as { __xcagiVoice: { speechStarts: number } }).__xcagiVoice.speechStarts).toBe(0)
+    phone.hangUp()
+    expect(current.destroy).toHaveBeenCalledOnce()
   })
 
   it('VAD 模型加载失败时通话仍然可用', async () => {

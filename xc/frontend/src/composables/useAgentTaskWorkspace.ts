@@ -7,7 +7,7 @@ import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
 import { activeRunIdOfTask, conversationIdOfTask, recoverTaskHistory, taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
-import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, isQueuedControlConflict } from '@/utils/agentRunExecution'
 import { completeFirstAiTaskFromRun } from '@/constants/productFlow'
 
 const chatWorkspaceHiders = new Set<() => void>()
@@ -39,8 +39,15 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let snapshotRevision = 0
   let navigationVersion = 0
 
+  const approvalReads = new Set<() => void>()
+
+  function dismissObsoleteReads() {
+    approvalReads.forEach(check => check())
+  }
+
   function invalidateSelection() {
     navigationVersion++
+    dismissObsoleteReads()
   }
 
   // A list already in flight when a control settles cannot verify its outcome.
@@ -68,8 +75,10 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         ...taskSyncState.value, checking: false, stale: true,
         error: '任务列表暂时不可用，当前显示运行历史和上次核实的任务。请重新核对状态后操作。',
       }
+      dismissObsoleteReads()
       return
     }
+    dismissObsoleteReads()
     if (!partial) taskSyncState.value = { checking: false, stale: false, lastVerifiedAt: Date.now(), error: '' }
     for (const task of serverTasks) {
       const check = verification.get(task.id)
@@ -92,7 +101,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   // Compare only server snapshots. Display timestamps can include Date.now()
   // placeholders or partial history and must not outrank a confirmed task.
-  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number }
+  type TaskVersion = { attempt: number; runId: string; updated: number; readId: number; approvalDenied: boolean }
   let verifiedTasks = new Map<string, TaskVersion>()
 
   function applyServerTasks(tasks: AgentTaskSummary[], readId: number): boolean {
@@ -129,7 +138,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
           if (Number.isFinite(previous.updated) && !(updated >= previous.updated)) continue
         }
       }
-      next.set(task.task_id, { attempt, runId, updated, readId })
+      next.set(task.task_id, { attempt, runId, updated, readId, approvalDenied: task.capabilities?.approve === false })
       fresh.push(task)
     }
     // A poll that started before a mixed stream update cannot remove a task
@@ -167,7 +176,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         // One wall-clock budget covers URL resolution, both reads and JSON decoding.
         const result = await readWithDeadline(async signal => {
           try {
-            const response = await agentRunsApi.listTasks({ limit: 200 }, signal)
+            const response = await agentRunsApi.listTasks({ limit: 200, compact: true }, signal)
             if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
             return { tasks: response.data }
           } catch (error) {
@@ -182,8 +191,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         if (result.tasks) {
           applyServerTasks(result.tasks, readId)
         } else {
-          const items = recoverTaskHistory(result.runs, options.taskList.value)
-          result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
+          const { items, recovered } = recoverTaskHistory(result.runs, options.taskList.value)
+          recovered.forEach((run) => completeFirstAiTaskFromRun(run))
           applyTaskItems(items)
         }
       } catch {
@@ -201,6 +210,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   function markStale(): void {
     taskSyncState.value.stale = true
+    dismissObsoleteReads()
     taskSyncState.value.error = taskSyncState.value.lastVerifiedAt
       ? '任务列表暂时无法更新，显示的是上次核实的状态。任务可能仍在执行，请勿重复提交。'
       : '暂时无法读取任务列表。已提交的任务可能仍在执行，请勿重复提交。'
@@ -266,6 +276,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   function stop(): void {
     lifecycleVersion += 1
+    dismissObsoleteReads()
     refreshInFlight = null
     verification.clear()
     verifiedTasks.clear()
@@ -316,7 +327,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   async function selectTask(task: TaskItem): Promise<void> {
     if (hiddenByLeave) return
     const requestedVersion = lifecycleVersion
-    const navigation = ++navigationVersion
+    invalidateSelection()
+    const navigation = navigationVersion
     const current = () => requestedVersion === lifecycleVersion && navigation === navigationVersion && !hiddenByLeave
     options.activeTaskId.value = task.id
     if (!options.expandedTaskIds.value.includes(task.id)) {
@@ -352,17 +364,35 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const check = { runId, attempt: Number(task.payload?.attempt) }
     const navigation = navigationVersion
     const selected = options.activeTaskId.value
+    const status = task.payload?.rawRunStatus
+    const serverId = String(task.payload?.taskId)
+    const controller = action === 'approve' ? new AbortController() : undefined
+    let dismissed = false
     const current = () => {
       if (requestedVersion !== lifecycleVersion || navigation !== navigationVersion || hiddenByLeave
           || selected !== options.activeTaskId.value || taskSyncState.value.stale) return false
       const latest = options.taskList.value.find(row => row.id === taskId && row.type === 'agent_task')
       return !!latest && activeRunIdOfTask(latest) === runId && Number(latest.payload?.attempt) === check.attempt
-        && latest.payload?.rawRunStatus !== 'unknown'
+        && status !== 'unknown' && latest.payload?.rawRunStatus === status
+        && !verifiedTasks.get(serverId)?.approvalDenied
+    }
+    const dismissIfObsolete = () => {
+      if (!controller || controller.signal.aborted || current()) return
+      dismissed = true
+      controller.abort()
     }
     let accepted = false
     try {
+      if (controller) {
+        if (!current()) return
+        approvalReads.add(dismissIfObsolete)
+      }
       const result = action === 'approve'
-        ? await approveTaskRun(runId, current)
+        ? await approveTaskRun(runId, current, {
+            controller,
+            // Navigation can dismiss a read, never a submitted command.
+            onGrant: () => { approvalReads.delete(dismissIfObsolete) },
+          })
         : await ({ pause: agentRunsApi.pauseRun, resume: agentRunsApi.resumeRun, cancel: agentRunsApi.cancelRun, retry: agentRunsApi.retryRun })[action](runId)
       if (requestedVersion !== lifecycleVersion) return
       if (result?.success !== true || (result.data && 'task_id' in result.data && result.data.task_id !== task.payload?.taskId)
@@ -377,14 +407,24 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       if (requestedVersion !== lifecycleVersion) return
       if (taskSyncState.value.stale || verification.has(taskId)) throw new Error('task readback failed')
       state.message ||= `${labels[action]}请求已提交，已重新核对任务状态。`
-    } catch {
-      if (requestedVersion !== lifecycleVersion) return
+    } catch (reason) {
+      if (dismissed || requestedVersion !== lifecycleVersion) return
+      if (!accepted && isQueuedControlConflict(reason, action, runId, serverId)) {
+        verification.set(taskId, { ...check, after: readSequence })
+        await refreshTasks(true)
+        if (requestedVersion !== lifecycleVersion) return
+        if (!taskSyncState.value.stale && !verification.has(taskId)) {
+          state.message ||= '未重复提交，已重新核对原任务状态。'
+          return
+        }
+      }
       state.error = `${labels[action]}${accepted ? '请求已提交，但当前结果无法核实' : '未确认成功'}。任务可能仍在执行，请先重新核对状态，勿重复提交。`
       state.message = undefined
       verification.set(taskId, { ...check, after: readSequence })
       state.needsVerification = true
       markStale()
     } finally {
+      approvalReads.delete(dismissIfObsolete)
       if (requestedVersion === lifecycleVersion) {
         delete state.pending
         taskControlStates.value[taskId] = { ...state }

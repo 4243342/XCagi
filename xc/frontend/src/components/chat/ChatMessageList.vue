@@ -411,7 +411,7 @@ function feedbackTarget(msg: ChatMessage) {
   if (props.sessionKey && props.sessionId && msg.role === 'ai' && !msg.streamingShell && msg.turnId
     && run?.sessionId === props.sessionId && ['queued', 'running'].includes(run.status)
     && run.runId && (!msg.workflowAction || ['queued', 'running'].includes(msg.workflowAction))) {
-    return { runId: run.runId, turnId: msg.turnId, scopeKey: props.sessionKey }
+    return { runId: run.runId, turnId: msg.turnId, sessionId: run.sessionId, scopeKey: props.sessionKey }
   }
 }
 
@@ -423,7 +423,7 @@ const emit = defineEmits<{
   'approval-confirm': [cardId: string]
   'approval-cancel': [cardId: string]
   'retry-save': [id: string]
-  'approve-run': [runId: string, expectedStepId?: string]
+  'approve-run': [runId: string, expectedStepId: string, expectedEventId: string]
   'recall-edit': [idx: number]
   'reconcile-turn': [idx: number]
   'open-original-task': [taskId: string]
@@ -537,6 +537,8 @@ function receiptStatus(message: ChatMessage): ReceiptStatus {
   if (state === 'cancelled' || state === 'interrupted' || state === 'rejected' || state === 'not_started') return state
   if (state === 'waiting_auth') return 'authorization'
   if (message.workflowAction === 'waiting_approval' || message.approvalCard?.status === 'pending' || message.agentRunTrace?.status === 'waiting') return 'waiting'
+  if (state === 'failed' && message.execution?.intent === 'business_read'
+    && message.execution.committed === false && message.execution.effect === 'none') return 'failed'
   if (hasUnreceiptedTools(message)) return 'unknown'
   if (outcome === 'partial' || message.execution?.effect === 'partial') return 'partial'
   const toolState = chainState(stepChainFor(message))
@@ -638,7 +640,8 @@ function approveMessage(message: ChatMessage) {
     emit('approval-confirm', approvalCardId(message.approvalCard))
   } else {
     const runId = waitingRunId(message)
-    if (runId) emit('approve-run', runId, message.agentRunTrace?.pending_approval?.stepId)
+    const approval = pendingTraceApproval(message.agentRunTrace)
+    if (runId && approval) emit('approve-run', runId, approval.stepId, approval.eventId)
   }
 }
 

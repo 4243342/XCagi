@@ -349,3 +349,51 @@ def test_feedback_projection_uses_committed_item_status_and_event_identity(setup
         assert trajectory["status"] == original.data["status"]
     assert published[1]["payload"]["item"]["status"] == "completed"
     assert "原任务已核对" not in repr(published)
+
+
+@pytest.mark.parametrize(
+    ("info", "code", "message"),
+    [
+        ("contextWindowExceeded", "xiaox_context_limit", "上下文"),
+        ("rateLimitExceeded", "xiaox_rate_limit", "限流"),
+        ("serverOverloaded", "xiaox_overloaded", "过载"),
+        ({"responseStreamDisconnected": {"httpStatusCode": 502}}, "xiaox_stream_lost", "断开"),
+        ({"httpConnectionFailed": {"httpStatusCode": 403}}, "xiaox_connection_failed", "连接"),
+    ],
+)
+def test_native_error_category_reaches_chat_without_raw_error_or_replay(
+    setup_runtime, info, code, message
+):
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.application.agent_runtime.public_result import public_runtime_result
+
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, _, end = completed()
+    end["payload"]["turn"].update(
+        status="failed", error={"codexErrorInfo": info, "message": "private-provider-detail"}
+    )
+    transport = Transport(store, [start, end])
+    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    assert not result["ok"] and result["execution_state"] == "failed"
+    assert result["failure_kind"] == store.run.metadata["runtime_failure_kind"] == code
+    assert message in runtime_chat_payload(public_runtime_result(result))["data"]["text"]
+    assert "private-provider-detail" not in repr((result, store.run.events))
+    assert len(transport.inputs) == 1
+
+
+def test_native_error_does_not_override_unsettled_usage(setup_runtime):
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    start, _, end = completed()
+    end["payload"]["turn"].update(status="failed", error={"codexErrorInfo": "rateLimitExceeded"})
+
+    def pending(_event):
+        store.run.metadata["xiaox_runtime"]["model_reconciliation_required"] = True
+
+    result = asyncio.run(
+        invoke(store, Transport(store, [start, end]), completion_mode="reply", on_event=pending)
+    )
+    assert result["reconciliation_required"] is True
+    assert result["failure_kind"] == "model_usage_unknown"
+    assert result["retryable"] is False

@@ -155,6 +155,27 @@ def load_employee_pack_from_disk(pack_id: str) -> dict[str, Any]:
     pdir = resolve_pack_dir(pack_id)
     if pdir is None:
         raise ValueError(f"员工包未安装：{pack_id}")
+    return _read_pack(pack_id, pdir)
+
+
+def company_duty_pack(pack_id: str, context: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve only the release-owned employee, without publishing a discovery root."""
+    from app.mod_sdk.product_plane import company_duty_session
+
+    if not company_duty_session(pack_id, context):
+        return None
+    layer = "mods" if pack_id == "user-customer-service-officer" else "mods_admin"
+    directory = Path(__file__).resolve().parents[3] / layer / "_employees" / pack_id
+    manifest = directory / "manifest.json"
+    if manifest.resolve() != manifest or not manifest.is_file():
+        raise ValueError("管理端岗位包不在正式发布目录")
+    pack = _read_pack(pack_id, directory)
+    if pack["manifest"].get("id") != pack_id:
+        raise ValueError("管理端岗位身份不匹配")
+    return pack
+
+
+def _read_pack(pack_id: str, pdir: Path) -> dict[str, Any]:
     from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
     manifest = json.loads((pdir / "manifest.json").read_text(encoding="utf-8"))
@@ -245,7 +266,7 @@ def _is_within(path: Path, parent: Path) -> bool:
 
 
 def verify_direct_python_pack_trust(
-    pack_dir: Path | str, *, allow_bundled: bool = True
+    pack_dir: Path | str, *, allow_bundled: bool = True, context: dict[str, Any] | None = None
 ) -> tuple[bool, str]:
     """Trust bundled/source packs, or verify signed-install receipt + current hash."""
     pdir = Path(pack_dir).resolve()
@@ -255,9 +276,11 @@ def verify_direct_python_pack_trust(
             return True, "source_bundled"
         admin_source_root = source_root.parents[1] / "mods_admin" / "_employees"
         if _is_within(pdir, admin_source_root):
-            from app.mod_sdk.product_plane import is_enterprise_client_plane
+            from app.mod_sdk.product_plane import company_duty_session, is_enterprise_client_plane
 
-            if is_enterprise_client_plane():
+            if is_enterprise_client_plane() and not (
+                pdir.parent == admin_source_root and company_duty_session(pdir.name, context)
+            ):
                 return False, "control_plane_employee"
             return True, "source_bundled"
         try:

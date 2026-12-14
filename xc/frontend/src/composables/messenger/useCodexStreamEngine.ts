@@ -34,6 +34,7 @@ export type CodexStreamEngineInput = {
   codexScrollEl: Ref<HTMLElement | null>
   activeSystemEntry: Ref<SystemEmployeeEntry | null>
   fetchActiveSuperMessages: () => Promise<CodexSuperEmployeeMessage[]>
+  onProgress?: (requestId: string, pending: boolean) => void
 }
 
 export function useCodexStreamEngine(input: CodexStreamEngineInput) {
@@ -150,6 +151,16 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
     const dispatcher = latestCodexDispatcherMessage(items, effectiveRequestId)
     const result = effectiveRequestId ? latestCodexResultMessage(items, effectiveRequestId) : null
     // Individual device replies stay visible in history. Only the parent can settle the group.
+    if (!dispatcher && result?.subtask_id && (typeof result.task_status !== 'string' || !result.task_status.trim())) {
+      input.onProgress?.(effectiveRequestId, true)
+      startCodexTypewriter({
+        body: '已收到单台设备的结果，原任务状态待核对。',
+        requestId: effectiveRequestId,
+        active: false,
+      })
+      progressUnconfirmed.value = true
+      return true
+    }
     const parent = dispatcher ?? (result?.subtask_id && result.task_status ? result : null)
     const state = parent ? dispatchProgressState(parent) : ''
     const pending = isCodexDispatchStillOpen(parent)
@@ -158,6 +169,7 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
     const partial = result?.subtask_id && parent && !['completed', 'merged'].includes(state)
     const uncertain = dispatchNeedsConfirmation(state)
     if (result && !partial && !uncertain && !cancelled) {
+      input.onProgress?.(effectiveRequestId, false)
       startCodexTypewriter({
         body: result.body,
         messageId: result.id,
@@ -169,6 +181,7 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
       return false
     }
     if (!parent) return false
+    input.onProgress?.(effectiveRequestId, pending)
     let body = codexReplyFromDispatcher(parent)
     if (!dispatcher && pending) body = '已收到部分设备结果，正在核对任务进度。'
     if (!dispatcher && ['failed', 'merge_conflict'].includes(state)) body = '任务未成功，请核对各设备结果。'
@@ -189,14 +202,14 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
     // Include network waits in the existing polling window, allowing one last read.
     const deadline = Date.now() + CODEX_POLL_INTERVAL_MS * CODEX_POLL_MAX_ROUNDS + 30_000
     isCodexPollingActive.value = true
+    function pause(body: string) {
+      stopCodexPolling()
+      startCodexTypewriter({ body, requestId, active: false })
+      progressUnconfirmed.value = true
+    }
     function schedule() {
       if (rounds >= CODEX_POLL_MAX_ROUNDS || Date.now() >= deadline) {
-        stopCodexPolling()
-        startCodexTypewriter({
-          body: '进度读取已暂停，任务结果待核对。请重新打开对话查看原任务，勿重复派工。',
-          requestId, active: false,
-        })
-        progressUnconfirmed.value = true
+        pause('进度读取已暂停，任务结果待核对。请重新打开对话查看原任务，勿重复派工。')
         return
       }
       codexPollTimer = setTimeout(poll, Math.min(CODEX_POLL_INTERVAL_MS, deadline - Date.now()))
@@ -228,8 +241,14 @@ export function useCodexStreamEngine(input: CodexStreamEngineInput) {
         follow()
         if (pending) schedule()
         else stopCodexPolling()
-      } catch {
-        if (pollRead === controller) schedule()
+      } catch (error) {
+        if (pollRead !== controller) return
+        const status = (error as { status?: number } | null)?.status
+        if (status === 401 || status === 403) {
+          pause('进度读取已暂停，请核对登录状态和访问权限后重新打开对话，勿重复派工。')
+          return
+        }
+        schedule()
       }
     }
     schedule()

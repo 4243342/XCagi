@@ -16,6 +16,11 @@ from modstore_server.customer_issue_delivery_contract import execution_requires_
 from modstore_server.employee_executor_policies import execution_blocks_redispatch
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.para_device_availability import maintenance_occupied_device
+from modstore_server.services.employee import (
+    ManagementDispatchRequired,
+    handoff_digest,
+    require_store_execution_id,
+)
 
 from . import config, para_client, results, review, store
 
@@ -93,6 +98,59 @@ def _execute_employee_task_with_retries(
         time.sleep(delay_sec)
     result["self_maintenance_retry_attempts"] = attempts
     return result
+
+
+def _run_store_step(
+    *,
+    employee_id: str,
+    step_name: str,
+    task_text: str,
+    extra: Dict[str, Any],
+    user_id: int,
+    run_id: str,
+) -> Tuple[Dict[str, Any], bool, str, Dict[str, Any], str, int, int]:
+    """Resolve the current roster before waking a device or attempting a dispatch."""
+    try:
+        require_store_execution_id(employee_id)
+    except ManagementDispatchRequired as exc:
+        # A refusal before dispatch is conclusive only for a fresh request.
+        # The store cannot settle an older accepted task on the host's behalf.
+        original = extra.get("para_task_id") or extra.get("task_id")
+        reason = exc.detail["code"]
+        result = {
+            "ok": False,
+            "status": "blocked",
+            "error": reason,
+            "requires_reconciliation": bool(original),
+            "self_maintenance_retry_attempts": 0,
+        }
+        metadata = {
+            "task_id": original,
+            "management_dispatch": {
+                **exc.detail,
+                "business_input_status": (
+                    "original_task_requires_reconciliation"
+                    if original
+                    else "review_source_before_submit"
+                ),
+                "source_record": {
+                    "kind": "self_maintenance",
+                    "run_id": run_id,
+                    "request_id": extra.get("request_id"),
+                    "step": step_name,
+                    "task_brief_sha256": handoff_digest(task_text),
+                },
+            },
+        }
+        return result, False, reason, metadata, "", 0, 0
+    return _run_step_with_inner_retries(
+        employee_id=employee_id,
+        step_name=step_name,
+        task_text=task_text,
+        extra=extra,
+        user_id=user_id,
+        run_id=run_id,
+    )
 
 
 def _run_step_with_inner_retries(

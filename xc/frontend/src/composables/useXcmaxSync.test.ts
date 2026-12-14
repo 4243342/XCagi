@@ -12,6 +12,22 @@ import {
 } from './useXcmaxSync'
 
 describe('useXcmaxSync', () => {
+  it('uses the authenticated admin stream and stops on denied access', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const sync = useXcmaxSync()
+    const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 403 }))
+    try {
+      sync.start()
+      await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+      expect(new Headers(request.mock.calls[0][1]?.headers).get('X-XCMAX-Client-Shell')).toBe('admin')
+      expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    } finally {
+      sync.stop()
+      request.mockRestore()
+      vi.unstubAllEnvs()
+    }
+  })
+
   const storedCursorKey = `xcmax_sync_cursor:${JSON.stringify([new URL(apiUrl('/api/xcmax/sync/stream'), window.location.href).href, 7, 11, null, null])}`
   beforeEach(() => {
     setRuntimeTenantStorageScopeInput({ localUserId: 7, tenantId: 11 })
