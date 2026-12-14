@@ -567,3 +567,30 @@ def test_manual_final_guard_preserves_authority_and_recovers_sqlite_projection(
         "chunks"
     ]
     assert _projection_rows(tmp_path) == original_rows
+
+@pytest.mark.parametrize("error_kind", ["allowed", "revoked", "value_error", "runtime_error"])
+def test_refresh_actor_adapter_preserves_exact_denial_boundary(error_kind):
+    from app.application import dataset_rag_app_service as adapter
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    context = {"actor": "alice"}
+    expected = _ctx()
+    errors = {
+        "allowed": None,
+        "revoked": AgentModAuthorizationError("revoked"),
+        "value_error": ValueError("unexpected"),
+        "runtime_error": RuntimeError("unexpected"),
+    }
+    error = errors[error_kind]
+    with patch.object(
+        adapter, "get_agent_dataset_access_context", return_value=expected, side_effect=error
+    ) as resolve:
+        if error_kind == "allowed":
+            assert adapter.refresh_agent_dataset_access_context(context) is expected
+        elif error_kind == "revoked":
+            assert adapter.refresh_agent_dataset_access_context(context) is None
+        else:
+            with pytest.raises(type(error)) as raised:
+                adapter.refresh_agent_dataset_access_context(context)
+            assert raised.value is error
+        resolve.assert_called_once_with(context)
