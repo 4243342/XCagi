@@ -1,9 +1,11 @@
 """Malformed gateway capability details must not erase native failure facts."""
 
+import copy
 import json
 
 import pytest
 
+from app.application.agent_runtime.runtime_error_surface import apply_native_capability_rejection
 from app.infrastructure.llm import response_completion
 from app.infrastructure.xiaox.lifecycle import _native_error_facts
 
@@ -91,3 +93,32 @@ def test_unverified_http_status_cannot_establish_qualification(status):
     assert _facts(_message(["schema"]), status) == {
         "native_error_kind": "xiaox_connection_failed",
     }
+
+@pytest.mark.parametrize(
+    "code",
+    ["model_call_budget_exhausted", "tool_call_budget_exhausted", "tool_loop_detected"],
+)
+def test_native_capability_rejection_preserves_host_budget_stop(code):
+    result = {
+        "execution_state": "failed",
+        "turn_id": "t1",
+        "error_code": code,
+        "exit_status": code,
+        "planning_stop_reason": code,
+        "ok": False,
+        "business_completed": False,
+        "reply_completed": False,
+        "runtime_completed": False,
+        "trajectory": [
+            {
+                "event": "turn/completed",
+                "status": "failed",
+                "turn_id": "t1",
+                "native_error_code": "model_capability_unverified",
+                "native_required_capabilities": ["tools"],
+            }
+        ],
+    }
+    original = copy.deepcopy(result)
+    assert not apply_native_capability_rejection(result, pending_model=False)
+    assert result == original

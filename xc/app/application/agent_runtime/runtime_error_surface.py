@@ -231,6 +231,8 @@ def apply_native_capability_rejection(result: dict[str, Any], *, pending_model: 
         result.get("execution_state") != "failed"
         or result.get("reconciliation_required")
         or pending_model
+        or result.get("error_code")
+        in ("model_call_budget_exhausted", "tool_call_budget_exhausted", "tool_loop_detected")
     ):
         return False
     terminal = next(
