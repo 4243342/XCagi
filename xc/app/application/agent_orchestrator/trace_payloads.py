@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -30,6 +31,9 @@ _MAX_TRACE_DICT_ITEMS = 40
 
 
 def _trace_safe_value(value: Any, *, depth: int = 0) -> Any:
+    # Non-finite numbers are not JSON values; keep the display fact unknown.
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if depth >= 4:
         return str(value)[:_MAX_TRACE_STRING_CHARS]
     if isinstance(value, str):
