@@ -18,6 +18,8 @@ import time
 import uuid
 from pathlib import Path
 
+from filelock import FileLock, Timeout
+
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,8 @@ logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _TTL_SEC = 86400
 _MAX_ITEMS = 200
+_CONSUME_SLOTS = 64
+_CONSUME_V2 = re.compile(r"\.consume-v2\.([0-9]{1,20})\.[A-Za-z0-9_-]{1,128}\.([0-9a-f]{32})")
 
 _CACHED_BASE: Path | None = None
 
@@ -73,14 +77,39 @@ def _pickup_base_dir() -> Path:
     raise RuntimeError(f"kitten pickup: no writable directory ({last_err!r})")
 
 
+def _consume_lock(base: Path, nonce: str) -> FileLock:
+    # Fixed slots bound lock-only crash residue; never unlink a lock ourselves.
+    slot = int(nonce[:2], 16) % _CONSUME_SLOTS
+    return FileLock(str(base / f".consume-lock.{slot:02x}"))
+
+
+def _prune_consumed(base: Path, work: Path, nonce: str) -> bool:
+    try:
+        with _consume_lock(base, nonce).acquire(timeout=0):
+            if work.is_symlink():
+                return False
+            shutil.rmtree(work, ignore_errors=True)
+            return not work.exists()
+    except (Timeout, OSError):
+        return False  # Active consumer (or unavailable lock): preserve its data.
+
+
 def _prune_disk(base: Path) -> None:
     now = time.time()
     try:
-        entries: list[tuple[float, Path]] = []
+        entries: list[tuple[float, Path, str | None]] = []
         for child in base.iterdir():
             if not child.is_dir():
                 continue
             if child.name.startswith("."):
+                consumed = _CONSUME_V2.fullmatch(child.name)
+                if consumed and not child.is_symlink():
+                    ts = int(consumed.group(1)) / 1_000_000_000
+                    nonce = consumed.group(2)
+                    if now - ts > _TTL_SEC and _prune_consumed(base, child, nonce):
+                        continue
+                    entries.append((ts, child, nonce))
+                    continue
                 if re.fullmatch(r"\.writing\.[0-9a-f]{32}", child.name):
                     try:
                         if now - child.stat().st_mtime > _TTL_SEC:
@@ -96,13 +125,23 @@ def _prune_disk(base: Path) -> None:
             if now - ts > _TTL_SEC:
                 shutil.rmtree(child, ignore_errors=True)
                 continue
-            entries.append((ts, child))
+            entries.append((ts, child, None))
 
         overflow = len(entries) - _MAX_ITEMS
         if overflow > 0:
-            entries.sort(key=lambda x: x[0])
-            for _, path in entries[:overflow]:
-                shutil.rmtree(path, ignore_errors=True)
+            # Prefer already-consumed abandoned data over unclaimed documents.
+            entries.sort(key=lambda x: (x[2] is None, x[0]))
+            for _, path, nonce in entries:
+                if overflow <= 0:
+                    break
+                if nonce is not None:
+                    if not _prune_consumed(base, path, nonce):
+                        continue
+                else:
+                    shutil.rmtree(path, ignore_errors=True)
+                    if path.exists():
+                        continue
+                overflow -= 1
     except RECOVERABLE_ERRORS:
         logger.debug("kitten pickup prune skipped", exc_info=True)
 
@@ -153,26 +192,37 @@ def pop_document_pickup(token: str) -> tuple[bytes, str, str] | None:
 
     base = _pickup_base_dir()
     src = base / key
-    work = base / f".consume.{key}.{uuid.uuid4().hex}"
-
-    try:
-        src.rename(work)
-    except OSError:
+    if not src.is_dir():
         return None
-
+    nonce = uuid.uuid4().hex
+    claimed = False
     try:
-        meta = json.loads((work / "meta.json").read_text(encoding="utf-8"))
-        content = (work / "data.bin").read_bytes()
-        ts = float(meta.get("ts", 0))
-        if time.time() - ts > _TTL_SEC:
-            return None
-        fname = str(meta.get("file_name") or "download.bin")
-        mime = str(meta.get("mime") or "application/octet-stream")
-        return content, fname, mime
-    except RECOVERABLE_ERRORS:
-        logger.debug("kitten pickup read failed for token prefix=%s", key[:6], exc_info=True)
+        with _consume_lock(base, nonce):
+            work = base / f".consume-v2.{time.time_ns()}.{key}.{nonce}"
+            try:
+                src.rename(work)
+            except OSError:
+                return None
+            claimed = True
+            try:
+                meta = json.loads((work / "meta.json").read_text(encoding="utf-8"))
+                content = (work / "data.bin").read_bytes()
+                ts = float(meta.get("ts", 0))
+                if time.time() - ts > _TTL_SEC:
+                    return None
+                fname = str(meta.get("file_name") or "download.bin")
+                mime = str(meta.get("mime") or "application/octet-stream")
+                return content, fname, mime
+            except RECOVERABLE_ERRORS:
+                logger.debug("kitten pickup read failed for token prefix=%s", key[:6], exc_info=True)
+                return None
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+    except OSError:
+        logger.debug("kitten pickup consume lock unavailable", exc_info=True)
         return None
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-        with _LOCK:
-            _prune_disk(base)
+        if claimed:
+            # Release the slot before entering the in-process prune lock.
+            with _LOCK:
+                _prune_disk(base)
