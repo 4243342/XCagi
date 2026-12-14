@@ -123,6 +123,7 @@ class DocumentLifecycle:
         expected_source_version: int | None = None,
         expected_document_snapshot: dict[str, Any] | None = None,
         source_write_guard: Callable[[], None] | None = None,
+        preserve_source_authority: bool = True,
         allow_duplicate: bool = False,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -193,7 +194,11 @@ class DocumentLifecycle:
             tenant_id=tenant_key,
             access_context=access_context,
         )
-        if source_write_guard is not None and expected_document_snapshot is not None:
+        if (
+            preserve_source_authority
+            and source_write_guard is not None
+            and expected_document_snapshot is not None
+        ):
             from app.application.dataset_rag.source_authority import AUTHORITY_KEY
 
             if base_metadata.get(AUTHORITY_KEY) != expected_document_snapshot["metadata"].get(

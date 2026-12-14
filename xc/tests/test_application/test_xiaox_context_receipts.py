@@ -111,6 +111,7 @@ def test_incomplete_context_facts_never_invent_remaining_or_ratio(change):
     row = {
         "purpose": "execution",
         "started_at": 1,
+        "attempt": 1,
         "state": "completed",
         "gateway_kind": "responses",
         "model_identity_verified": True,

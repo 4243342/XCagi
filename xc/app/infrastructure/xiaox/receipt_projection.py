@@ -36,10 +36,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_verified,
     runtime_failure_diagnostics,
 )
-from app.domain.task_lifecycle.verification_schedule import (
-    readable_review_source,
-    valid_recovery_time,
-)
+from app.domain.task_lifecycle.verification_schedule import valid_recovery_time
 from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.xiaox.binding import (
     _KEY,
@@ -49,6 +46,7 @@ from app.infrastructure.xiaox.binding import (
     _identity,
     prepare_xiaox_resume,
 )
+from app.infrastructure.xiaox.receipt_projection_admission import projection_allowed
 from app.infrastructure.xiaox.receipts import project_child_calls
 
 logger = logging.getLogger(__name__)
@@ -281,23 +279,6 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         except receipt_errors:
             logger.warning("原模型请求回执尚未核对；保留未知状态，不重发", exc_info=False)
     return store.get(run.run_id).run
-
-
-def projection_allowed(run: AgentRun) -> bool:
-    metadata = run.metadata.get("xiaox_runtime") or {}
-    queued = run.metadata.get("_xiaox_queued_request") or {}
-    return bool(
-        run.metadata.get("runtime_type") == "xiaox"
-        and run.status in {"waiting_user", "running", "blocked", "unknown"}
-        and run.metadata.get("runtime_goal_contract")
-        and readable_review_source(run)
-        and metadata.get("calls")
-        and not metadata.get("coordinator_active")
-        and metadata.get("revoked") is True
-        and metadata.get("close_reason") not in {"cancelled", "paused"}
-        and not model_unsettled(metadata)
-        and queued.get("state") != "queued"
-    )
 
 
 def _continuation_ready(run: AgentRun, rows: list[dict[str, Any]]) -> bool:
