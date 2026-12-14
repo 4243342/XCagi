@@ -653,3 +653,42 @@ def test_missing_or_empty_text_metadata_keeps_legacy_defaults(tmp_path, front):
     write_skill(tmp_path, "fallback", front, "body")
     loaded = load_skills([tmp_path])
     assert [(skill.name, skill.description) for skill in loaded] == [("fallback", "")]
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        r'name: "\uD800"' + "\ntriggers: stock",
+        r'name: "\uDFFF"' + "\ntriggers: stock",
+        "name: good\n" + r'description: "\uD800"',
+        "name: good\n" + r'description: "\uDFFF"',
+        "name: good\n" + r'triggers: ["stock", "\uD800"]',
+        "name: good\n" + r'when: "\uDFFF"',
+        r'<<: {name: "\uD800", triggers: stock}',
+    ],
+)
+def test_invalid_unicode_metadata_does_not_disrupt_healthy_skills(tmp_path, monkeypatch, front):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    monkeypatch.delenv("XCAGI_AGENT_SKILL_OVERRIDES", raising=False)
+    write_skill(tmp_path, "a-bad", front, "invalid")
+    write_skill(tmp_path, "b-good", "name: good\ntriggers: stock", "healthy")
+    diagnostics = []
+    loaded = load_skills([tmp_path], diagnostics=diagnostics)
+    assert [skill.name for skill in loaded] == ["good"]
+    assert [row["status"] for row in diagnostics] == ["invalid_metadata", "loaded"]
+    rules, selection = skill_rule_selection("stock", loaded)
+    assert rules == ["技能「good」：healthy"]
+    assert json.dumps(selection, ensure_ascii=False).encode("utf-8")
+
+
+def test_valid_unicode_skill_metadata_preserves_selection(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    monkeypatch.delenv("XCAGI_AGENT_SKILL_OVERRIDES", raising=False)
+    write_skill(
+        tmp_path, "valid", r'name: "\U0001F600"' + "\ndescription: 库存\ntriggers: 库存", "正常"
+    )
+    loaded = load_skills([tmp_path])
+    assert [(skill.name, skill.description) for skill in loaded] == [("😀", "库存")]
+    rules, selection = skill_rule_selection("库存", loaded)
+    assert rules == ["技能「😀」：正常"]
+    assert json.dumps(selection, ensure_ascii=False).encode("utf-8")

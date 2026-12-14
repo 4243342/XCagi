@@ -21,6 +21,7 @@ from typing import Any, cast
 from app.application.agent_orchestrator.run_models import AgentRun, RunEvent, utc_now_iso
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime.verification_budget import (
+    INTERACTIVE_BUDGET_KEY,
     fold_runtime_time,
     reconcile_runtime_time,
     runtime_time_exhausted,
@@ -37,7 +38,9 @@ from app.infrastructure.xiaox.stuck_detection import (
 
 _KEY = "xiaox_runtime"
 _AUDIENCES = frozenset({"mcp", "model"})
-_MAX_TOOL_INVOCATIONS = 1024
+_MAX_TOOL_INVOCATIONS = 128
+# Distinct search results or varied execution errors are not business progress.
+_MAX_NO_BUSINESS_PROGRESS = 6
 # 10 条观测 = 20 个事件，与上游 StuckDetector 的扫描窗口一致。
 _TOOL_OBSERVATION_WINDOW = 10
 # 参数在变、结果却没有新业务事实时，连续这么多次即判定原地打转。
@@ -96,7 +99,7 @@ class XiaoxBindingError(ValueError):
 
 
 def _tool_observation(name: str, result: dict[str, Any]) -> dict[str, Any]:
-    if name != "execute_action":
+    if name not in {"execute_action", "execute_read"}:
         return result
     # Compare business facts in the full tool output, not fresh IDs or timestamps.
     return {
@@ -585,6 +588,12 @@ class XiaoxBindingStore:
             maximum = (
                 min(_MAX_TOOL_INVOCATIONS, patch_steps) if patch_steps else _MAX_TOOL_INVOCATIONS
             )
+            interactive = run.metadata.get(INTERACTIVE_BUDGET_KEY)
+            if interactive is not None:
+                query_limit = interactive.get("tool_calls") if isinstance(interactive, dict) else None
+                if type(query_limit) is not int or query_limit <= 0:
+                    raise XiaoxBindingError("invalid_budget", "交互查询工具预算无效")
+                maximum = min(maximum, query_limit)
             reason = (metadata.get("tool_call_limit") or {}).get("reason")
             if name == "task_plan_read" and (
                 count >= maximum or reason in _TOOL_STOP_MESSAGES
@@ -650,10 +659,12 @@ class XiaoxBindingStore:
             answers = canonical_digest(goal_answers(run))
             history = list(metadata.get("tool_observation_history") or [])
             stalled = int(metadata.get("tool_observation_stalled") or 0)
+            no_business_progress = int(metadata.get("tool_no_business_progress") or 0)
             if metadata.get("tool_observation_answers", answers) != answers:
                 history = []
                 metadata["tool_observation_seen"] = []
                 stalled = 0
+                no_business_progress = 0
             if polling:
                 # New async work or a changed receipt is progress; identical polls are not.
                 call = (metadata.get("calls") or {}).get(arguments.get("call_id")) or {}
@@ -665,7 +676,10 @@ class XiaoxBindingStore:
                     history = []
                     metadata["tool_observation_seen"] = []
                     stalled = 0
+                    if result.get("verified") is True and result.get("status") == "completed":
+                        no_business_progress = 0
                 metadata.update(
+                    tool_no_business_progress=no_business_progress,
                     tool_observation_history=history,
                     tool_observation_answers=answers,
                     tool_observation_stalled=stalled,
@@ -678,15 +692,37 @@ class XiaoxBindingStore:
                 return
             seen = list(metadata.get("tool_observation_seen") or [])
             stalled = stalled + 1 if outcome in seen else 0
+            execution = name in {"execute_action", "execute_read"}
+            verified_progress = (
+                execution
+                and result.get("success") is True
+                and result.get("verified") is True
+                and result.get("status") == "completed"
+                and outcome not in seen
+            )
+            if verified_progress:
+                no_business_progress = 0
+            elif execution or name in {"capability_search", "capability_describe"}:
+                no_business_progress += 1
             if outcome not in seen:
                 seen.append(outcome)
             metadata.update(
                 tool_observation_history=history,
                 tool_observation_answers=answers,
                 tool_observation_seen=seen[-_TOOL_OBSERVATION_SEEN:],
+                tool_no_business_progress=no_business_progress,
                 tool_observation_stalled=stalled,
             )
-            if stalled >= _TOOL_NO_PROGRESS_REPETITIONS:
+            if no_business_progress >= _MAX_NO_BUSINESS_PROGRESS:
+                record_loop_stop(
+                    run, metadata, history,
+                    {
+                        "signal": "no_progress",
+                        "consecutive_without_business_progress": no_business_progress,
+                    },
+                    stop_msg,
+                )
+            elif stalled >= _TOOL_NO_PROGRESS_REPETITIONS:
                 record_loop_stop(run, metadata, history, {"signal": "no_progress"}, stop_msg)
 
         # Unchanged polls keep admission accounting and the generation fence.
