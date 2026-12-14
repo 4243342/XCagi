@@ -48,15 +48,20 @@ def unreleased_range(changelog_text: str) -> tuple[int, int] | None:
 def added_line_numbers(diff_u0: str) -> list[int]:
     """从 `git diff -U0` 输出取新增的非空行在新文件中的行号。"""
     numbers: list[int] = []
-    current = 0
+    current: int | None = None
+    remaining = 0
     for ln in diff_u0.splitlines():
-        hunk = re.match(r"^@@ -\S+ \+(\d+)(?:,\d+)? @@", ln)
+        hunk = re.match(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", ln)
         if hunk:
             current = int(hunk.group(1))
-        elif ln.startswith("+") and not ln.startswith("+++"):
-            if ln[1:].strip():
+            remaining = int(hunk.group(2)) if hunk.group(2) is not None else 1
+        elif ln.startswith("diff --git "):
+            current, remaining = None, 0
+        elif current is not None and remaining > 0 and ln.startswith(("+", " ")):
+            if ln.startswith("+") and ln[1:].strip():
                 numbers.append(current)
             current += 1
+            remaining -= 1
     return numbers
 
 

@@ -65,3 +65,37 @@ def test_stale_event_base_cannot_borrow_main_changelog(tmp_path, monkeypatch):
     changelog.write_text("## Unreleased\n- Candidate change\n- Original\n", encoding="utf-8")
     git("commit", "-qam", "candidate changelog")
     assert pf.main(["--base", stale_base]) == 0
+
+
+def test_added_line_numbers_treat_plus_prefix_as_hunk_content():
+    diff = "--- a/x\n+++ b/x\n@@ -2,0 +3,2 @@\n+++ Current note\n+- Another current\n"
+    assert pf.added_line_numbers(diff) == [3, 4]
+
+
+def test_added_line_numbers_preserve_offsets_and_hunk_bounds():
+    diff = (
+        "diff --git a/x b/x\n--- a/x\n+++ b/x\n"
+        "@@ -3,2 +3,3 @@\n context\n-old\n+new\n context2\n"
+        "@@ -8 +9,0 @@\n-old\n"
+        "diff --git a/y b/y\n--- a/y\n+++ b/y\n"
+        "@@ -1,0 +2,3 @@\n+ \n+++ note\n+next\n"
+    )
+    assert pf.added_line_numbers(diff) == [4, 3, 4]
+
+
+def test_added_line_numbers_real_git_plus_prefix(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "probe@example.invalid")
+    git("config", "user.name", "probe")
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text("## Unreleased\n- Original\n## Released\n- Old\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    path.write_text(
+        "## Unreleased\n- Original\n++ Current note\n- Another current\n## Released\n- Old\n",
+        encoding="utf-8",
+    )
+    assert pf.added_line_numbers(git("diff", "-U0", "HEAD", "--", "CHANGELOG.md")) == [3, 4]
