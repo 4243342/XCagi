@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -168,7 +169,43 @@ def _native_error_facts(error: Any) -> dict[str, Any]:
     status = details.get("httpStatusCode")
     if type(status) is int and 400 <= status <= 599:
         fields["native_http_status"] = status
+    if fields.get("native_http_status") == 422:
+        fields.update(_native_gateway_rejection(error.get("message")))
     return fields
+
+
+def _native_gateway_rejection(message: Any) -> dict[str, Any]:
+    """Extract the host's safe rejection code; provider prose is never persisted."""
+    if not isinstance(message, str) or len(message) > 8192:
+        return {}
+    marker = '{"detail":'
+    start = message.find(marker)
+    if start < 0:
+        return {}
+    try:
+        from app.infrastructure.llm.response_completion import strict_json_loads
+
+        # The SDK may append transport text after the JSON envelope. Locate its
+        # boundary, then parse that exact slice with duplicate-key rejection.
+        envelope, end = json.JSONDecoder().raw_decode(message[start:])
+        envelope = strict_json_loads(message[start : start + end])
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return {}
+    detail = envelope.get("detail") if isinstance(envelope, dict) else None
+    if not isinstance(detail, dict) or detail.get("code") != "model_capability_unverified":
+        return {}
+    required = detail.get("required")
+    capabilities = sorted(
+        {
+            item
+            for item in (required if isinstance(required, list) else [])
+            if isinstance(item, str) and item in {"schema", "tools", "vision", "context"}
+        }
+    )
+    return {
+        "native_error_code": "model_capability_unverified",
+        **({"native_required_capabilities": capabilities} if capabilities else {}),
+    }
 
 
 def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
