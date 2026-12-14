@@ -41,7 +41,12 @@ from app.infrastructure.xiaox.policy import (
     qualification_host_identity,
     vision_observation_verified,
 )
-from app.infrastructure.xiaox.qualification_server import probe_app as _probe_app
+from app.infrastructure.xiaox.qualification_server import (
+    probe_app as _probe_app,
+)
+from app.infrastructure.xiaox.qualification_server import (
+    request_schema_probe,
+)
 from app.infrastructure.xiaox.transport import (
     XiaoxTransport,
     XiaoxTransportConfig,
@@ -478,43 +483,6 @@ async def _probe_vision(app: FastAPI, token: str, route: ModelRoute, probe: _Pro
         raise _QualificationError("runtime_vision_evidence_missing")
 
 
-async def _probe_schema(
-    app: FastAPI, token: str, route: ModelRoute, probe: _Probe, schema: dict
-) -> None:
-    """Probe structured output without letting a schema end a tool-dependent turn."""
-    before, phase = len(probe.models), probe.phase
-    probe.phase = "schema"
-    try:
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
-        ) as client:
-            result = await client.post(
-                "/v1/responses",
-                headers={"Authorization": "Bearer " + token},
-                json={
-                    "model": route.model,
-                    "stream": True,
-                    "input": (
-                        "Return only the completed JSON object for the isolated probe "
-                        f"with nonce {probe.nonce}."
-                    ),
-                    "tools": [],
-                    "text": {
-                        "format": {
-                            "type": "json_schema",
-                            "name": "qualification_result",
-                            "schema": schema,
-                            "strict": True,
-                        }
-                    },
-                },
-            )
-    finally:
-        probe.phase = phase
-    if result.status_code != 200 or len(probe.models) != before + 1:
-        raise _QualificationError("runtime_schema_probe_failed")
-
-
 async def _completed_turn(runtime: XiaoxTransport, text: str) -> None:
     completed = False
     async for event in runtime.stream_turn(text):
@@ -609,7 +577,7 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
             and snapshot["row_verified"]
             and all(call[3] == 1 for call in snapshot["calls"])
         ):
-            await _probe_schema(
+            schema_ok = await request_schema_probe(
                 app,
                 model_token,
                 route,
@@ -624,6 +592,8 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                     "additionalProperties": False,
                 },
             )
+            if not schema_ok:
+                raise _QualificationError("runtime_schema_probe_failed")
 
 
 def _checks(probe: _Probe, route: ModelRoute) -> dict[str, str]:
