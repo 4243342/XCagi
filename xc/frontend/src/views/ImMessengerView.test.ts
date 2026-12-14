@@ -376,6 +376,32 @@ describe('ImMessengerView.vue', () => {
     )
   })
 
+  it('isolates duplicate group IDs in the messenger and recovers by reading the directory', async () => {
+    const { authApi } = await import('@/api/auth')
+    vi.mocked(authApi.getCurrentUser).mockResolvedValueOnce({
+      data: { user: { id: 1 }, account_kind: 'admin', market_is_admin: true },
+    } as Awaited<ReturnType<typeof authApi.getCurrentUser>>)
+    const group: AiGroup = { id: 'one', name: '正常群', member_count: 0, members: [],
+      last_message_at: '', last_message_preview: '', department_key: '' }
+    const other = { ...group, id: 'other', name: '待核对群' }
+    vi.mocked(fetchAiGroups).mockResolvedValueOnce([other, group, { ...other, name: '同号群' }])
+    const wrapper = mount(ImMessengerView, { global: { stubs: { RouterLink: true } } })
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain(group.name)
+      expect(wrapper.text()).not.toContain(other.name)
+      expect(wrapper.text()).not.toContain('同号群')
+      expect(wrapper.text()).toContain('群聊读取失败')
+      vi.mocked(fetchAiGroups).mockResolvedValueOnce([group, other])
+      await wrapper.get('[role="alert"] button').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain(other.name)
+      expect(createAiGroup).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it.each(['draft', 'send', 'members', 'new group', 'return', 'account'])('retains the selected group across %s changes', async mode => {
     const { authApi } = await import('@/api/auth')
     vi.mocked(authApi.getCurrentUser).mockResolvedValueOnce({

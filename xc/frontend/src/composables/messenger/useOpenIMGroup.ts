@@ -58,11 +58,16 @@ async function loadRuntime() {
   return runtime
 }
 
-function unread(items: ConversationItem[]) {
-  if (!owner) return
+const unreadVersions = new Map<string, number>()
+
+function unread(items: ConversationItem[], before?: Map<string, number>) {
+  if (!owner || !Array.isArray(items)) return
   for (const item of items) {
-    const id = groupIDs.get(item.groupID)
-    if (id) openimGroupUnread[id] = item.unreadCount
+    const id = groupIDs.get(item?.groupID)
+    if (!id || !Number.isSafeInteger(item.unreadCount) || item.unreadCount < 0) continue
+    if (before && before.get(id) !== unreadVersions.get(id)) continue
+    unreadVersions.set(id, (unreadVersions.get(id) ?? 0) + 1)
+    openimGroupUnread[id] = item.unreadCount
   }
 }
 
@@ -70,12 +75,13 @@ watch(productReadAccountEpoch, () => {
   owner = ''
   ownerToken = ''
   groupIDs.clear()
+  unreadVersions.clear()
   for (const key of Object.keys(openimGroupUnread)) delete openimGroupUnread[key]
   void queueLogout()
 })
 
 export function decodeGroupMessage(item: MessageItem, groupId: string, session: Session): AiGroupMessage | null {
-  if (item.groupID !== session.groupID || item.customElem?.extension !== 'xcagi-group-v1') return null
+  if (item?.groupID !== session.groupID || item.customElem?.extension !== 'xcagi-group-v1') return null
   try {
     const row = JSON.parse(item.customElem.data) as AiGroupMessage
     if (!row.id || typeof row.body !== 'string' || row.group_id !== groupId) return null
@@ -86,10 +92,12 @@ export function decodeGroupMessage(item: MessageItem, groupId: string, session: 
 }
 
 export async function markGroupRead(client: Pick<SDK, 'markConversationMessageAsRead'>, id: string) {
-  try { await client.markConversationMessageAsRead(id) }
-  catch (failure) {
+  try {
+    const result = await client.markConversationMessageAsRead(id)
+    if (result?.errCode && result.errCode !== 10303) throw result
+  } catch (failure) {
     // The pinned SDK reports an already-read conversation as 10303.
-    if ((failure as { errCode?: number }).errCode !== 10303) throw failure
+    if ((failure as { errCode?: number } | null)?.errCode !== 10303) throw failure
   }
 }
 
@@ -98,12 +106,20 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
   const interrupted = ref(false)
   const active = ref(false)
   const error = ref('')
+  const unreadError = ref('')
+  const readError = ref('')
   const connectionError = ref('')
   const hasOlder = ref(false)
   let session: Session | undefined
   let localGroup = ''
   let conversationID = ''
   let oldest = ''
+  const visitedCursors = new Set<string>()
+  let browsingHistory = false
+  let olderRead: Promise<void> | undefined
+  let latestRequest = 0
+  let acceptedLatest = 0
+  let readMarker = 0
   let generation = 0
   let unsubscribe = () => {}
   let connecting: AbortController | undefined
@@ -115,27 +131,76 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe = () => {}
     session = undefined
     localGroup = conversationID = oldest = ''
+    visitedCursors.clear()
+    browsingHistory = false
+    olderRead = undefined
     connected.value = interrupted.value = hasOlder.value = false
   }
 
+  async function acknowledge(client: SDK, current: () => boolean) {
+    const marker = ++readMarker
+    const id = conversationID
+    try {
+      await readWithDeadline(() => markGroupRead(client, id), 5000, '已读同步超时')
+      if (current() && marker === readMarker) readError.value = ''
+    } catch {
+      if (current() && marker === readMarker) readError.value = '已读状态同步失败，请重新连接'
+    }
+  }
+
   async function history(older = false) {
+    if (!older) return readPage(false)
+    if (olderRead) return olderRead
+    // Preserve the cursor before waiting. A reconnect may return an end page
+    // while the first older read is offline or still in flight.
+    if (oldest && hasOlder.value) browsingHistory = true
+    const pending = readPage(true)
+    olderRead = pending
+    try { await pending }
+    finally { if (olderRead === pending) olderRead = undefined }
+  }
+
+  async function readPage(older: boolean) {
     if (!sdk || !session || !conversationID) return
     const captured = generation
     const client = sdk
+    // A newer, validated latest page supersedes an earlier refresh, never
+    // a request for older history. Failed refreshes do not win this race.
+    const request = older ? 0 : ++latestRequest
+    const superseded = () => captured !== generation || (!older && request < acceptedLatest)
     const page = await readWithDeadline(() => client.getAdvancedHistoryMessageList({
       conversationID, startClientMsgID: older ? oldest : '', count: 100, viewType: 0,
-    }), 15_000, '历史消息读取超时')
-    if (captured !== generation) return
-    if (page.data.errCode) throw new Error('历史消息加载失败')
-    hasOlder.value = !page.data.isEnd
-    oldest = page.data.messageList[0]?.clientMsgID || ''
+    }), 15_000, '历史消息读取超时').catch(cause => {
+      if (!superseded()) throw cause
+    })
+    if (superseded()) return
+    if (page?.errCode || page?.data?.errCode || typeof page?.data?.isEnd !== 'boolean'
+      || !Array.isArray(page.data.messageList)
+      || (page.data.messageList.length && !page.data.messageList.some(item => item?.groupID === session?.groupID))) {
+      throw new Error('历史消息加载失败')
+    }
+    const cursor = page.data.messageList.find(item =>
+      item?.groupID === session?.groupID && typeof item.clientMsgID === 'string' && item.clientMsgID.trim(),
+    )?.clientMsgID
+    if (older && !page.data.isEnd && (!cursor || visitedCursors.has(cursor))) throw new Error('历史消息加载失败')
+    if (!older) acceptedLatest = request
     receive(page.data.messageList.map(item => decodeGroupMessage(item, localGroup, session!))
       .filter((row): row is AiGroupMessage => row !== null))
-    error.value = ''
-    if (document.visibilityState === 'visible') {
-      try { await readWithDeadline(() => markGroupRead(client, conversationID), 5000, '已读同步超时') }
-      catch { if (captured === generation) error.value = '已读状态同步失败，请重新连接' }
+    if (captured !== generation) return
+    // Reconnects refresh the newest messages independently of older pagination.
+    // With no usable first cursor, let the user retry from the newest page.
+    // Never discard an existing position when a refresh lacks a cursor.
+    if (older || (!browsingHistory && (!oldest || page.data.isEnd || cursor))) {
+      // A new latest page starts a chain. Background refreshes during pagination
+      // must never forget a previous position or a cycle can consume pages forever.
+      if (older) browsingHistory = true
+      else visitedCursors.clear()
+      if (cursor) visitedCursors.add(cursor)
+      hasOlder.value = !page.data.isEnd
+      oldest = cursor || ''
     }
+    error.value = ''
+    if (document.visibilityState === 'visible') await acknowledge(client, () => !superseded())
   }
 
   async function start(groupId: string): Promise<boolean> {
@@ -165,10 +230,13 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     unsubscribe()
     session = undefined
     localGroup = conversationID = oldest = ''
+    visitedCursors.clear()
+    browsingHistory = false
+    olderRead = undefined
     hasOlder.value = interrupted.value = false
     active.value = false
     connected.value = false
-    connectionError.value = error.value = ''
+    connectionError.value = readError.value = unreadError.value = error.value = ''
     const epoch = productReadAccountEpoch.value
     // Retire the old platform session before the host issues its replacement token.
     await waitForSession(queueLogout(), signal)
@@ -230,7 +298,8 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
       const row = decodeGroupMessage(event.data, groupId, data)
       if (!row) return
       receive([row])
-      if (document.visibilityState === 'visible') void markGroupRead(sdk!, conversationID).catch(() => { if (current()) error.value = '已读状态同步失败' })
+      if (!current() || !conversationID || document.visibilityState !== 'visible') return
+      void acknowledge(sdk!, current)
     }
     const current = () => captured === generation && epoch === productReadAccountEpoch.value
     const refresh = () => {
@@ -279,10 +348,23 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     }
     const conversation = await sdk.getOneConversation({ sourceID: data.groupID, sessionType: 3 })
     if (!current()) return true
-    conversationID = conversation.data.conversationID
-    const conversations = await sdk.getAllConversationList()
-    if (!current()) return true
-    unread(conversations.data)
+    const id = conversation.data?.conversationID
+    if (conversation.errCode || typeof id !== 'string' || !id.trim()) throw new Error('群会话读取失败，请重新连接')
+    conversationID = id
+    const before = new Map(unreadVersions)
+    const client = sdk
+    try {
+      const conversations = await readWithDeadline(() => client.getAllConversationList(), 5000, '未读数量同步超时')
+      if (!current()) return true
+      if (conversations?.errCode) throw Object.assign(new Error('未读数量读取失败'), { errCode: conversations.errCode })
+      if (!Array.isArray(conversations?.data)) throw new Error('未读数量不可用')
+      unread(conversations.data, before)
+    } catch (cause) {
+      if (!current()) return true
+      const failure = cause as { status?: number; errCode?: number } | null
+      if (failure?.status === 401 || failure?.status === 403 || failure?.errCode) throw cause
+      unreadError.value = '未读数量暂未同步，可重新连接'
+    }
     await history()
     if (!current()) return true
     connected.value = !connectionError.value
@@ -294,5 +376,5 @@ export function useOpenIMGroup(receive: (rows: AiGroupMessage[]) => void) {
     connectionError.value = '账号已切换，请重新打开会话'
   }, { flush: 'sync' })
   onUnmounted(retire)
-  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value), hasOlder }
+  return { start, history, retire, interrupted, connected, active, error: computed(() => connectionError.value || error.value || readError.value || unreadError.value), hasOlder }
 }

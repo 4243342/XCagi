@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -18,9 +19,13 @@ ROOT = Path("/opt/fhd-full")
 DEST = Path("/run/xcagi-operations/fhd.json")
 
 
-def identity(root: Path) -> str:
+def identity(root: Path) -> tuple[str, str, str]:
+    pending = root / ".deploy-identity-pending"
+    if os.path.lexists(pending):
+        raise ValueError("deployment identity transaction pending")
     sha = (root / ".deploy-git-sha").read_text().strip()
-    receipt = json.loads((root / ".deploy-receipt.json").read_text())
+    receipt_bytes = (root / ".deploy-receipt.json").read_bytes()
+    receipt = json.loads(receipt_bytes)
     artifact = (root / ".deploy-sha256").read_text().strip()
     if (
         not re.fullmatch("[0-9a-f]{40}", sha)
@@ -30,7 +35,9 @@ def identity(root: Path) -> str:
         or receipt.get("release_artifact_sha256") != artifact
     ):
         raise ValueError("deployment identity unavailable")
-    return sha
+    if os.path.lexists(pending):
+        raise ValueError("deployment identity transaction pending")
+    return sha, artifact, hashlib.sha256(receipt_bytes).hexdigest()
 
 
 def sample(connection, sidecar: Path) -> dict[str, int]:
@@ -59,7 +66,7 @@ def sample(connection, sidecar: Path) -> dict[str, int]:
 
 
 def publish() -> None:
-    sha = identity(ROOT)
+    binding = identity(ROOT)
     url = make_url(os.environ["DATABASE_URL"])
     if url.get_backend_name() != "postgresql":
         raise ValueError("expected the FHD PostgreSQL ledger")
@@ -71,11 +78,11 @@ def publish() -> None:
             counts = sample(conn, ROOT / "data/mod_dbs/xcmax_sync.db")
     finally:
         engine.dispose()
-    if identity(ROOT) != sha:
+    if identity(ROOT) != binding:
         raise ValueError("release changed during observation")
     payload = {
         "version": 1,
-        "source_sha": sha,
+        "source_sha": binding[0],
         "counts": counts,
         "observed_at": datetime.now(UTC).isoformat(),
     }

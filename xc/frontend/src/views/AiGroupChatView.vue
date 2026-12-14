@@ -27,7 +27,7 @@
           </div>
         </button>
         <div v-if="listFailed" class="aigc-empty" role="alert">
-          群列表加载失败 <button class="aigc-text-btn" @click="loadGroups()">重试</button>
+          {{ groups.length ? '部分群聊无法核对' : '群列表加载失败' }} <button class="aigc-text-btn" @click="loadGroups()">重试</button>
         </div>
         <div v-else-if="!groups.length" class="aigc-empty">{{ loadingGroups ? '加载中…' : '暂无群聊' }}</div>
       </div>
@@ -41,6 +41,7 @@
         <button v-if="reviewReady && sessionAvailable" class="aigc-text-btn aigc-reviewed" @click="acknowledgeReview">已核对，恢复编辑</button>
       </div>
 
+      <p v-if="olderFailed" class="aigc-error" role="status">历史消息加载失败，请再次加载更早消息。</p>
       <p v-if="receiptError" class="aigc-error" role="status">{{ receiptError }}</p>
       <div v-if="needsMemberCheck && !showMembers" class="aigc-error" role="alert">
         请先确认群成员，再发送消息。
@@ -134,8 +135,9 @@ import {
 import { resolveSuperEmployeeAvatarSrc } from '@/constants/superEmployeeAvatars';
 import { apiFetch } from '@/utils/apiBase';
 import { groupSendingLabel, resolveAiGroupMessageUi } from '@/utils/aiGroupMessageUi';
-import { useAiGroupResultRefresh } from '@/composables/messenger/useAiGroupResultRefresh';
-import { createGroupChatRecovery } from '@/composables/messenger/groupChatRecovery';
+import { checkedGroupMessages, useAiGroupResultRefresh, validGroupMessage } from '@/composables/messenger/useAiGroupResultRefresh';
+import { readableGroups, validGroup } from '@/composables/messenger/groupDirectory';
+import { createGroupChatRecovery, matchesGroupSend } from '@/composables/messenger/groupChatRecovery';
 import { useOpenIMGroup } from '@/composables/messenger/useOpenIMGroup';
 
 type PickEmployee = AiGroupMember;
@@ -158,10 +160,12 @@ const needsReview = computed(() => review.value !== 'none');
 const reviewReady = computed(() => review.value === 'check');
 const loading = ref(false);
 const sessionReady = ref(false);
+const recoveringHost = ref(false);
 let selection = 0;
 const showMembers = ref(false);
 const dispatchMode = ref(false);
 const chatError = ref('');
+const olderFailed = ref(false);
 const creating = ref(false);
 const createUnconfirmed = ref(false);
 const catalogBusy = ref(false);
@@ -182,6 +186,8 @@ function retireDirectory() {
 let pending: AbortController | undefined;
 function retireSelection() {
   selection++;
+  recoveringHost.value = false;
+  olderFailed.value = false;
   membership?.abort();
   membership = undefined;
   editing.value = false;
@@ -201,14 +207,10 @@ onBeforeUnmount(() => {
   listRead?.abort();
   listRead = undefined;
 });
-function validMessage(row: AiGroupMessage, groupId: string) {
-  return row?.group_id === groupId && typeof row.id === 'string' && !!row.id.trim()
-    && typeof row.body === 'string' && (row.created_at === undefined || typeof row.created_at === 'string');
-}
 function mergeMessages(incoming: AiGroupMessage[]) {
   const id = activeGroup.value?.id;
   if (!id) return;
-  const rows = incoming.filter(row => validMessage(row, id));
+  const rows = incoming.filter(row => validGroupMessage(row, id));
   const existing = messages.value.filter(m => !m.id.startsWith('local-') || !rows.some(row => row.role === 'user' && row.body === m.body));
   messages.value = [...new Map([...existing, ...rows].map(row => [row.id, row])).values()]
     .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''));
@@ -223,6 +225,7 @@ function accessDenied(error: unknown) {
 function pauseGroup() {
   if (!activeGroup.value) return;
   deniedGroups.add(activeGroup.value.id);
+  recoveringHost.value = false;
   sessionReady.value = false;
   transport.retire();
   if (sending.value) {
@@ -234,8 +237,15 @@ function pauseGroup() {
   chatError.value = '群聊已暂停，请核对登录状态和访问权限后重新连接';
 }
 const receiptError = useAiGroupResultRefresh(() => activeGroup.value?.id || '',
-  () => sessionReady.value && !loading.value
-    && (sessionAvailable.value || transport.interrupted.value), mergeMessages, pauseGroup);
+  () => !loading.value && (recoveringHost.value || (sessionReady.value
+    && (sessionAvailable.value || transport.interrupted.value))), rows => {
+    mergeMessages(rows);
+    if (recoveringHost.value) {
+      sessionReady.value = true;
+      recoveringHost.value = false;
+      chatError.value = '';
+    }
+  }, pauseGroup);
 watch(productReadAccountEpoch, () => {
   retireSelection();
   listRead?.abort();
@@ -252,8 +262,12 @@ const chatRows = computed(() => messages.value.map(m => ({ id: m.id, body: m.bod
 })));
 async function loadOlder() {
   const selected = selection;
-  try { await transport.history(true); }
-  catch { if (selected === selection) chatError.value = '历史消息加载失败，请重试'; }
+  try {
+    await transport.history(true);
+    if (selected === selection) olderFailed.value = false;
+  } catch {
+    if (selected === selection) olderFailed.value = true;
+  }
 }
 
 const addableEmployees = computed(() => {
@@ -305,9 +319,11 @@ async function loadGroups(): Promise<void> {
   try {
     const rows = await readWithDeadline(signal => fetchAiGroups('admin', signal), 15_000, '群列表加载超时', controller);
     if (!current()) return;
-    groups.value = rows;
-    createUnconfirmed.value = false;
-    if (!activeGroup.value && rows.length) void selectGroup(rows[0]);
+    const readable = readableGroups(rows);
+    groups.value = readable;
+    listFailed.value = readable.length !== rows.length;
+    if (!listFailed.value) createUnconfirmed.value = false;
+    if (!activeGroup.value && readable.length) void selectGroup(readable[0]);
   } catch {
     if (current()) listFailed.value = true;
   } finally {
@@ -338,7 +354,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
       const rows = await readWithDeadline(
         signal => fetchAiGroupMessages(g.id, 'admin', signal), 15_000, '群消息读取超时', pending,
       );
-      if (selected === selection) mergeMessages(rows);
+      if (selected === selection) mergeMessages(checkedGroupMessages(rows, g.id, interrupted.has(g.id)));
     };
     const checkHost = deniedGroups.has(g.id) || interrupted.has(g.id);
     if (checkHost) {
@@ -348,7 +364,19 @@ async function selectGroup(g: AiGroup): Promise<void> {
     }
     const enabled = await transport.start(g.id);
     if (selected !== selection) return;
-    if (!enabled && !checkHost) await readHost();
+    if (!enabled && !checkHost) {
+      // Only retry the initial host GET. Access checks and uncertain dispatches
+      // still require an explicit reconnect, never a replay of the original send.
+      try { await readHost(); }
+      catch (error) {
+        if (selected !== selection) return;
+        const status = (error as { status?: number } | null)?.status;
+        if (status && status < 500 && status !== 408) throw error;
+        recoveringHost.value = true;
+        chatError.value = '群消息加载失败，将自动重试。也可手动重新连接。';
+        return;
+      }
+    }
     if (selected !== selection) return;
     deniedGroups.delete(g.id);
     if (interrupted.has(g.id)) {
@@ -359,6 +387,7 @@ async function selectGroup(g: AiGroup): Promise<void> {
   } catch (error) {
     if (selected !== selection) return;
     if (accessDenied(error)) pauseGroup();
+    else if (interrupted.has(g.id)) chatError.value = '原派工结果无法核对，草稿已保留。请重新连接，避免重复派工';
     else chatError.value = '消息加载失败，请重新连接';
   } finally {
     if (selected === selection) loading.value = false;
@@ -377,6 +406,7 @@ async function send(): Promise<void> {
   const g = activeGroup.value;
   if (!text || !g || membersLocked.value || needsReview.value || !sessionAvailable.value) return;
   const selected = selection;
+  const previous = new Set(messages.value.map(row => row.id));
   drafts.set(g.id, { text, dispatch: dispatchMode.value });
   interrupted.add(g.id);
   input.value = '';
@@ -393,14 +423,16 @@ async function send(): Promise<void> {
       90_000, '发送结果等待超时', pending,
     );
     if (selected !== selection) return;
-    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validMessage(row, g.id))) {
+    if (!res.messages.length || (res.group && res.group.id !== g.id) || res.messages.some(row => !validGroupMessage(row, g.id))
+      || !matchesGroupSend(res.messages, text, previous, messages.value)) {
       throw new Error('缺少当前群消息回执');
     }
     interrupted.delete(g.id);
     drafts.delete(g.id);
     messages.value = messages.value.filter((m) => !m.id.startsWith('local-'));
     mergeMessages(res.messages);
-    if (res.group) {
+    // A confirmed message remains valid even if its optional directory snapshot is broken.
+    if (res.group && validGroup(res.group)) {
       emit('group-updated', res.group);
       activeGroup.value = res.group;
       groups.value = groups.value.map((x) => (x.id === res.group!.id ? res.group! : x));
@@ -451,14 +483,13 @@ async function updateMembers(change?: PickEmployee | string): Promise<void> {
   const action = typeof change === 'string' ? '移出' : change ? '添加' : '核对';
   try {
     const updated = await readWithDeadline(async signal => {
-      if (!change) return (await fetchAiGroups('admin', signal)).find(row => row.id === g.id);
+      if (!change) return readableGroups(await fetchAiGroups('admin', signal)).find(row => row.id === g.id);
       return typeof change === 'string'
         ? removeAiGroupMember(g.id, change, 'admin', signal)
         : addAiGroupMember(g.id, change, 'admin', signal);
     }, 15_000, '成员操作超时', controller);
     if (membership !== controller) return;
-    if (!updated || updated.id !== g.id || !Array.isArray(updated.members)
-      || updated.members.some(row => !row?.employee_id)) throw new Error('成员回执不完整');
+    if (!updated || updated.id !== g.id || !validGroup(updated)) throw new Error('成员回执不完整');
     uncertainGroups.delete(g.id);
     if (change) {
       const employee = typeof change === 'string' ? change : change.employee_id;
