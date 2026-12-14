@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -51,8 +50,7 @@ def test_direct_reply_eligibility_skips_offline(monkeypatch):
     assert lane.direct_reply_eligible(_body("正常", mode="offline"), _context()) is False
 
 
-def _patch_answer(monkeypatch, content: str):
-    from app.infrastructure.llm.model_admission import model_rate_limit_scope
+def _patch_answer(monkeypatch, content):
     from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 
     call = AsyncMock(return_value={"choices": [{"message": {"content": content}}]})
@@ -94,6 +92,55 @@ async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
 async def test_direct_reply_defers_without_a_reply_decision(monkeypatch, content):
     _patch_answer(monkeypatch, content)
     assert await lane.direct_reply(Mock(), _body(), _context()) is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"action":"enterprise","action":"reply","reply":"yes"}',
+        '{"action":"reply","reply":"one","reply":"two"}',
+        '{"action":"reply","reply":true}',
+        '{"action":"reply","reply":42}',
+        '{"action":"reply","reply":["yes"]}',
+        '{"action":"reply","reply":{"a":1}}',
+        'prefix {"action":"reply","reply":"yes"}',
+        '{"action":"reply","reply":"yes"} suffix',
+        '{"action":"reply","reply":"yes","extra":1}',
+        '{"action":"reply","reply":NaN}',
+        '{"action":"reply","reply":1e999}',
+        '{"action":"reply","reply":"\\ud800"}',
+        None,
+        {"action": "reply", "reply": "yes"},
+    ],
+)
+async def test_direct_reply_rejects_ambiguous_protocol(monkeypatch, content):
+    _patch_answer(monkeypatch, content)
+    assert await lane.direct_reply(Mock(), _body(), _context()) is None
+
+
+@pytest.mark.parametrize(
+    "content, expected",
+    [
+        ('{"action":"reply","reply":"你好 🌱"}', "你好 🌱"),
+        (' \n{"action":"reply","reply":"yes"}\t', "yes"),
+    ],
+)
+async def test_direct_reply_accepts_exact_protocol(monkeypatch, content, expected):
+    _patch_answer(monkeypatch, content)
+    payload = await lane.direct_reply(Mock(), _body(), _context())
+    assert payload is not None
+    assert payload["response"] == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["暂停流程", "中断流程", "停止流程", "取消流程", "/interrupt", " /INTERRUPT "],
+)
+async def test_workflow_interrupt_never_calls_direct_model(monkeypatch, message):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    context = _context(workflow_state={"step": "active"})
+    assert await lane.direct_reply(Mock(), _body(message), context) is None
+    call.assert_not_awaited()
 
 
 async def test_direct_reply_defers_when_model_call_fails(monkeypatch):
