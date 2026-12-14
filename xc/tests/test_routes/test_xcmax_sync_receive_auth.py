@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -48,6 +49,7 @@ def test_sync_receive_checks_shared_secret(monkeypatch) -> None:
 
 def test_scoped_transport_receipt_and_collision_survive_peer_retry(monkeypatch, tmp_path):
     from uuid import uuid4
+
     from app.db import xcmax_sync
 
     monkeypatch.setattr(xcmax_sync, "_db_path", tmp_path / "peer.db")
@@ -75,3 +77,40 @@ def test_scoped_transport_receipt_and_collision_survive_peer_retry(monkeypatch, 
     assert mismatch.status_code == 409 and "收件记录 1" in mismatch.json()["message"]
     assert invalid.status_code == 400
     assert xcmax_sync.SyncDb().get_conflict(1)["payload_json"] == '{"tenant_id": "tenant-a"}'
+
+
+@pytest.mark.parametrize("payload", [None, False, [], 0, "text"])
+def test_invalid_identified_push_is_not_acknowledged(monkeypatch, tmp_path, payload):
+    import sqlite3
+    from contextlib import closing
+    from uuid import uuid4
+
+    from app.db import xcmax_sync
+
+    path = tmp_path / "peer.db"
+    monkeypatch.setattr(xcmax_sync, "_db_path", path)
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic")
+    event = {
+        "delivery_id": str(uuid4()),
+        "origin_node": "peer",
+        "entity_type": "ecosystem",
+        "entity_id": "record",
+        "payload": {"enabled": True},
+    }
+    with (
+        patch("app.application.xcmax_sync_app.apply_inbox") as apply,
+        patch("app.mod_sdk.audit.write_audit_event") as audit,
+    ):
+        response = _client().post(
+            URL,
+            json=[event, {**event, "delivery_id": str(uuid4()), "payload": payload}],
+            headers={"X-XCMAX-Sync-Token": "synthetic"},
+        )
+    assert response.status_code == 400
+    assert response.json()["success"] is False
+    assert "delivery_ids" not in response.json()
+    apply.assert_not_called()
+    audit.assert_not_called()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT count(*) FROM sync_inbox").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (0,)

@@ -1,3 +1,5 @@
+import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
+import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { watch } from 'vue'
 import type { ImMessage } from '@/api/im'
 import { apiUrl } from '@/utils/apiBase'
@@ -37,7 +39,7 @@ type SsePayload = {
   status?: Record<string, unknown>
 }
 
-let eventSource: EventSource | null = null
+let eventSource: EventSource | AuthenticatedEventStream | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let reconnectDelayMs = 3000
 let reconnectAttempt = 0
@@ -194,22 +196,33 @@ function scheduleReconnect(): void {
 }
 
 function openEventSource(): void {
-  if (typeof window === 'undefined' || typeof EventSource === 'undefined' || eventSource) return
+  const admin = isAdminConsoleSpa()
+  if (typeof window === 'undefined' || (!admin && typeof EventSource === 'undefined') || eventSource) return
   const server = endpoint()
   if (server !== activeEndpoint) memoryCursor = 0
   activeEndpoint = server
   const cursor = readStoredCursor()
   const url = `${server}?since_cursor=${cursor}&view=account`
-  const source = new EventSource(url, { withCredentials: true })
+  const source = admin ? new AuthenticatedEventStream(url) : new EventSource(url, { withCredentials: true })
   eventSource = source
   streamCreatedAt = Date.now()
-  source.onmessage = (e) => {
+  const onMessage = (e: MessageEvent) => {
     if (eventSource !== source) return
     if (endpoint() !== activeEndpoint) {
       restartStream()
       return
     }
     handleSseData(String(e.data ?? ''))
+  }
+  if (source instanceof AuthenticatedEventStream) {
+    source.addEventListener('message', onMessage as EventListener)
+    source.addEventListener('stream.unauthorized', () => {
+      if (eventSource !== source) return
+      eventSource = null
+      source.close()
+    })
+  } else {
+    source.onmessage = onMessage
   }
   source.onerror = () => {
     if (eventSource !== source) return

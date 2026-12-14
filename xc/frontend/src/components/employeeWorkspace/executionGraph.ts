@@ -1,5 +1,5 @@
 import dagre from '@dagrejs/dagre'
-import type { Node, Edge } from '@vue-flow/core'
+import { Position, type Node, type Edge } from '@vue-flow/core'
 import type { AgentRunStep } from '@/api/agentRuns'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 
@@ -43,8 +43,8 @@ export function executionGraph(steps: AgentRunStep[]): { nodes: Node[]; edges: E
         id,
         type: 'default',
         position: { x: point.x - 126, y: point.y - 50 },
-        sourcePosition: 'right',
-        targetPosition: 'left',
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
         label: `${title.length > 42 ? `${title.slice(0, 42)}…` : title}\n${taskStatusLabel(step.status)}`,
         style: { borderColor: color },
         data: { step },

@@ -238,6 +238,65 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
   })
 
+  it('shows a leased turn before qualification without inventing model output', async () => {
+    const { reply, turnId } = await beginQueuedTurn('stream')
+    const type = 'runtime.worker.claimed'
+    const emit = (id: string, turn: string) => runStreams.at(-1)!.emit({
+      event_id: id, run_id: 'original-run', event_type: type, data: { harness: { turn_id: turn } },
+    }, type, id)
+    emit('foreign', 'other-turn')
+    await flushPromises()
+    expect(reply.workflowAction).toBe('queued')
+    emit('receipt', turnId)
+    emit('receipt', turnId)
+    await flushPromises()
+    await api.refreshTasks()
+    await flushPromises()
+    expect(reply.workflowAction).toBe('running')
+    expect(reply.content.match(/后台已接单/g)).toHaveLength(1)
+    expect(reply.content).not.toContain('模型正在分析')
+    expect(reply.toolProgressLabel).not.toContain('排队')
+  })
+
+  it('keeps the bound worker stage when a slower task list still reports queued', async () => {
+    const { reply, turnId, publishReceipt } = await beginQueuedTurn('stream')
+    const emit = (type: string, data: Record<string, unknown>, id: string) =>
+      runStreams.at(-1)!.emit({ event_id: id, run_id: 'original-run', event_type: type, data }, type, id)
+    emit('runtime.goal.bound', { harness: { turn_id: 'unrelated' } }, 'other')
+    await flushPromises()
+    expect(reply.content).not.toContain('已读取任务目标')
+    emit('runtime.goal.bound', { harness: { turn_id: turnId } }, 'goal')
+    await flushPromises()
+    expect(reply.content).toContain('已读取任务目标')
+    expect(reply.workflowAction).toBe('queued')
+    emit('runtime.xiaox.started', {}, 'started')
+    emit('run.state_changed', { to_status: 'running' }, 'running')
+    await flushPromises()
+    await api.refreshTasks()
+    await flushPromises()
+    expect(reply.workflowAction).toBe('running')
+    expect(reply.toolProgressLabel).not.toContain('排队')
+    expect(reply.content).toContain('后台已开始执行')
+    emit('run.state_changed', { from_status: 'running', to_status: 'queued' }, 'requeued')
+    await flushPromises()
+    expect(reply.workflowAction).toBe('queued')
+    await publishReceipt(terminalHistory('completed', 'fresh', turnId))
+    expect(reply.content).toContain('原文件交付已恢复')
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('uses an exact running receipt when task and run feeds are silent', async () => {
+    const { reply, turnId } = await beginQueuedTurn('stream')
+    readReceipt = async () => ({
+      success: true, id: 'fresh', revision: 1, durable: true, messages: [],
+      active_turn: { turn_id: turnId, run_id: 'original-run', status: 'running', stage_summary: '已读取进度' },
+    })
+    await vi.advanceTimersByTimeAsync(5100)
+    await flushPromises()
+    expect(reply.workflowAction).toBe('running')
+    expect(reply.content).toContain('已读取进度')
+  })
+
   it.each(['queued', 'stalled'])('recovers a saved answer when the run stream is silent and the task list is %s', async state => {
     const { turnId, reply } = await beginQueuedTurn('stream')
     if (state === 'stalled') {

@@ -1,6 +1,7 @@
 name: Agent Cross-module Contracts
 
 on:
+  workflow_call:
   pull_request:
     paths:
       - "xc/app/**"
@@ -20,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: agent-contracts-${{ github.event.pull_request.number || github.ref }}
+  group: agent-contracts-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   # A newer PR revision can replace its predecessor. Finish the active main run so it publishes a receipt.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

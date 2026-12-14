@@ -230,7 +230,7 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                     previous = conn.execute(
                         "SELECT r.fingerprint, r.inbox_id, r.origin_node AS receipt_origin, "
                         "r.delivery_id, i.entity_type, i.entity_id, i.operation, i.origin_node, "
-                        "i.payload_json FROM xcmax_push_receipts r "
+                        "i.payload_json, i.status FROM xcmax_push_receipts r "
                         "LEFT JOIN xcmax_inbox i ON i.id=r.inbox_id "
                         "WHERE r.origin_node=? AND r.delivery_id=?",
                         (origin, delivery_id),
@@ -241,6 +241,7 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                             previous["fingerprint"] != fingerprint
                             or previous["receipt_origin"] != origin
                             or previous["delivery_id"] != delivery_id
+                            or previous["status"] not in ("pending", "applied")
                             or previous["origin_node"] != origin_node
                             or previous["entity_type"] != entity_type
                             or previous["entity_id"] != entity_id
@@ -285,7 +286,10 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
             "success": True,
             "received": written + replayed,
             **({"delivery_ids": delivery_ids} if delivery_ids else {}),
-            "apply_result": {"applied": written, "conflicts": 0},
+            # This endpoint only commits inbox and change-log entries. A replay
+            # is not a new application, even if the original was later applied.
+            "inbox_result": {"inserted": written, "replayed": replayed},
+            "apply_result": {"applied": 0, "conflicts": 0, "verified": False},
         }
     except DeliveryConflict as exc:
         return _facade().JSONResponse({"success": False, "message": str(exc)}, status_code=409)

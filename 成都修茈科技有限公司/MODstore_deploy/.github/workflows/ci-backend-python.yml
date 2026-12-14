@@ -2,6 +2,7 @@ name: CI - Backend Python
 run-name: CI - Backend Python ${{ inputs.release_sha || github.sha }}${{ inputs.delivery_request_id && format(' [delivery:{0}]', inputs.delivery_request_id) || '' }}
 
 on:
+  workflow_call:
   push:
     branches: [main, develop, master]
     paths:

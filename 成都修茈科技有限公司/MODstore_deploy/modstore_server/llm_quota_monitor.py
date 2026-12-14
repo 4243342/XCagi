@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import os
 import re
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
@@ -400,6 +402,32 @@ def parse_litellm_proxy_budget(
     }
 
 
+def _gateway_cap_unconfigured(body: bytes) -> bool:
+    """Recognize the exact LiteLLM /global/spend shape, never infer available funds."""
+
+    def fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        row = dict(pairs)
+        if len(pairs) != 2 or row.keys() != {"max_budget", "spend"}:
+            raise ValueError("ambiguous gateway budget fields")
+        return row
+
+    try:
+        # A tiny positive cap must not become zero through float underflow.
+        data = json.loads(body, object_pairs_hook=fields, parse_int=Decimal, parse_float=Decimal)
+    except (ValueError, InvalidOperation, RecursionError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    cap, spend = data["max_budget"], data["spend"]
+    return (
+        type(cap) is Decimal
+        and cap.is_zero()
+        and type(spend) is Decimal
+        and math.isfinite(spend)
+        and spend >= 0
+    )
+
+
 async def fetch_litellm_proxy_budget(api_key: str, *, base_url: str) -> dict[str, Any]:
     """Read the configured gateway only; no generation or budget mutation."""
     unavailable: dict[str, Any] = {
@@ -425,7 +453,8 @@ async def fetch_litellm_proxy_budget(api_key: str, *, base_url: str) -> dict[str
             raise ValueError("missing LiteLLM budget endpoint")
         path = base.path.rstrip("/").removesuffix("/v1")
         root = urlunsplit((base.scheme, base.netloc, path, "", ""))
-        payloads = []
+        payloads: list[Any] = []
+        global_body = None
         for endpoint in ("/global/spend", "/user/info?user_id=litellm-proxy-budget"):
             async with llm_http_response(
                 root + endpoint,
@@ -437,13 +466,21 @@ async def fetch_litellm_proxy_budget(api_key: str, *, base_url: str) -> dict[str
                 method="GET",
             ) as response:
                 if not response.is_success:
+                    # Only the aggregate lookup failed. Its absence says nothing
+                    # about available funds. Do not copy a gateway error body.
+                    if global_body is not None and response.status_code == 404:
+                        unavailable["budget_record_not_found"] = True
+                        if _gateway_cap_unconfigured(global_body):
+                            unavailable["gateway_cap_unconfigured"] = True
                     return {
                         **unavailable,
                         "error": f"LiteLLM proxy budget http {response.status_code}",
                     }
+                if not payloads and response.status_code == 200:
+                    global_body = response.content
                 payloads.append(response.json())
         return parse_litellm_proxy_budget(payloads[1], payloads[0])
-    except (ValueError, TypeError, KeyError, OSError, httpx.HTTPError):
+    except (ValueError, TypeError, KeyError, OSError, RecursionError, httpx.HTTPError):
         return {**unavailable, "error": "LiteLLM proxy budget unavailable or incomplete"}
 
 
@@ -671,6 +708,16 @@ async def platform_quota_snapshot(
                 "error": scrub_llm_error(quota.get("error"))[:500],
                 "probe_model": probe_model,
                 "probe": safe_probe,
+                **(
+                    {"gateway_cap_unconfigured": True}
+                    if provider == "litellm" and quota.get("gateway_cap_unconfigured") is True
+                    else {}
+                ),
+                **(
+                    {"budget_record_not_found": True}
+                    if quota.get("budget_record_not_found") is True
+                    else {}
+                ),
                 "local_usage_24h": local_usage.get(provider)
                 or {
                     "window_hours": 24,
