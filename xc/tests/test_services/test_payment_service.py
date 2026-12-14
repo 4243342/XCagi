@@ -431,6 +431,7 @@ class TestFailureInjection:
 # 凭证与分配跨会话可见性受调用方事务控制。
 # ---------------------------------------------------------------------------
 
+
 def _owner_order(db, total: Decimal = Decimal("1000.00")) -> SalesOrder:
     with tenant_scope(1):
         for spec in asvc.DEFAULT_CHART_OF_ACCOUNTS:
@@ -520,3 +521,84 @@ class TestPaymentCallerOwnedSession:
         finally:
             db.close()
             fresh.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("amount", Decimal("NaN")),
+        ("allocated_amount", Decimal("Infinity")),
+        ("amount", None),
+        ("allocated_amount", "broken"),
+    ],
+)
+def test_invalid_original_payment_amount_is_unverified(db_session, field, value):
+    from app.application.sales.payment_verification import (
+        payment_receipt_journal,
+        verified_sales_payment_total,
+    )
+
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("100.00"))
+        result = psvc.payment(sales_order_id=order.id, amount=Decimal("40.00"))
+        assert result["success"] is True
+        receipt = db_session.query(ReceivableAllocation).filter_by(id=result["data"]["id"]).one()
+        with db_session.no_autoflush:
+            setattr(receipt, field, value)
+            assert payment_receipt_journal(db_session, 1, order, receipt) is None
+            assert verified_sales_payment_total(db_session, 1, order) is None
+        db_session.rollback()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("total_amount", Decimal("NaN")),
+        ("paid_amount", "broken"),
+        ("paid_amount", False),
+        ("paid_amount", ""),
+    ],
+)
+def test_invalid_order_amount_is_unverified(db_session, field, value):
+    from app.application.sales.payment_verification import verified_sales_payment_total
+
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("100.00"))
+        with db_session.no_autoflush:
+            setattr(order, field, value)
+            assert verified_sales_payment_total(db_session, 1, order) is None
+        db_session.rollback()
+
+
+@pytest.mark.parametrize("field", ["amount", "allocated_amount"])
+def test_invalid_refund_amount_is_unverified(db_session, field):
+    from app.application.sales.payment_verification import verified_sales_payment_total
+
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("100.00"))
+        result = psvc.payment(sales_order_id=order.id, amount=Decimal("40.00"))
+        assert result["success"] is True
+        reversed_result = psvc.refund(allocation_id=result["data"]["id"])
+        assert reversed_result["success"] is True
+        reversal = db_session.query(ReceivableAllocation).filter_by(reference_type="reversal").one()
+        with db_session.no_autoflush:
+            setattr(reversal, field, Decimal("NaN"))
+            assert verified_sales_payment_total(db_session, 1, order) is None
+        db_session.rollback()
+
+
+@pytest.mark.parametrize("kind", ["payment", "refund"])
+def test_invalid_posted_journal_amount_is_unverified(db_session, kind):
+    from app.application.sales.payment_verification import verified_sales_payment_total
+
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("100.00"))
+        result = psvc.payment(sales_order_id=order.id, amount=Decimal("40.00"))
+        assert result["success"] is True
+        if kind == "refund":
+            assert psvc.refund(allocation_id=result["data"]["id"])["success"] is True
+        journal = db_session.query(JournalEntry).filter_by(reference_type=kind).one()
+        with db_session.no_autoflush:
+            journal.debit_total = Decimal("NaN")
+            assert verified_sales_payment_total(db_session, 1, order) is None
+        db_session.rollback()
