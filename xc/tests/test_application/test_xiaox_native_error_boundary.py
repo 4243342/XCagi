@@ -84,3 +84,10 @@ def test_non_422_never_parses_capabilities():
         "native_error_kind": "xiaox_connection_failed",
         "native_http_status": 503,
     }
+
+
+@pytest.mark.parametrize("status", [422.0, "422", None, True, False, {}, [], 422.00001, 399, 600])
+def test_unverified_http_status_cannot_establish_qualification(status):
+    assert _facts(_message(["schema"]), status) == {
+        "native_error_kind": "xiaox_connection_failed",
+    }

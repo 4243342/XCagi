@@ -169,7 +169,7 @@ def _native_error_facts(error: Any) -> dict[str, Any]:
     status = details.get("httpStatusCode")
     if type(status) is int and 400 <= status <= 599:
         fields["native_http_status"] = status
-    if status == 422:
+    if fields.get("native_http_status") == 422:
         fields.update(_native_gateway_rejection(error.get("message")))
     return fields
 
