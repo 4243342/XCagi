@@ -129,7 +129,26 @@ import sys
 source, stage = map(Path, sys.argv[1:3])
 manifest = stage / "fhd-manifest.json"
 shutil.copyfile(source / manifest.name, manifest)
-doc = json.loads(manifest.read_bytes())
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous release identity")
+        result[key] = value
+    return result
+
+
+def reject_constant(_value):
+    raise ValueError("invalid JSON constant")
+
+
+try:
+    doc = json.loads(manifest.read_bytes(), object_pairs_hook=unique_object,
+                     parse_constant=reject_constant)
+except (ValueError, RecursionError):
+    raise SystemExit("Invalid FHD manifest JSON") from None
+if not isinstance(doc, dict):
+    raise SystemExit("FHD manifest must be an object")
 if doc.get("git_sha") != sys.argv[3]:
     raise SystemExit("FHD manifest commit does not match the requested release")
 artifact = doc.get("artifact")
