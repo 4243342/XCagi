@@ -91,7 +91,15 @@ def mobile_sync(tmp_path, monkeypatch):
                     quantity_tins=1,
                 )
             )
-            session.add(AIConversationSession(session_id=f"S{uid}", user_id=uid))
+            session.add(
+                AIConversationSession(
+                    session_id=f"S{uid}",
+                    public_session_id=f"S{uid}",
+                    scope_tenant_id=str(tenant),
+                    scope_mod_id="",
+                    user_id=uid,
+                )
+            )
             session.add(
                 AIConversation(
                     session_id=f"S{uid}", user_id=uid, role="user", content=f"transcript{uid}"

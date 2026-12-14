@@ -660,14 +660,14 @@ def committed_queued_chat_message_ids(
     with get_db() as db, queued_chat_source_guard(db, run, sweep=sweep) as current:
         if not current:
             return []
-        lock_conversation_session(
+        session = lock_conversation_session(
             db,
             session_id=scope["session_id"],
             user_id=owner,
             expected_revision=scope["conversation_revision"],
         )
         rows = db.query(AIConversation).filter(
-            AIConversation.session_id == scope["session_id"],
+            AIConversation.session_id == session.session_id,
             AIConversation.user_id == str(owner),
             AIConversation.role == "assistant",
             AIConversation.conversation_metadata.contains(marker, autoescape=True),

@@ -27,8 +27,8 @@ def store(monkeypatch) -> TaskConversationStore:
     with session_factory() as db:
         db.add_all(
             [
-                User(id=41, username="task-owner", password="test"),
-                User(id=42, username="other-owner", password="test"),
+                User(id=41, tenant_id=12, username="task-owner", password="test"),
+                User(id=42, tenant_id=12, username="other-owner", password="test"),
             ]
         )
         db.commit()
@@ -797,7 +797,7 @@ def test_client_message_retry_is_atomic_across_connections(tmp_path, monkeypatch
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine)
     with factory() as db:
-        db.add(User(id=41, username="retry-owner", password="test"))
+        db.add(User(id=41, tenant_id=12, username="retry-owner", password="test"))
         db.commit()
 
     @contextmanager

@@ -9,6 +9,7 @@ from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.db_base import Base
+from app.domain.conversation.builtin_sessions import BUILTIN_SESSION_IDS
 
 if TYPE_CHECKING:
     from app.db.models.user import User
@@ -97,6 +98,11 @@ class AIConversation(Base):
 
 class AIConversationSession(Base):
     __tablename__ = "ai_conversation_sessions"
+    # NULL means unclassified. Only a verified host conversation uses an empty Mod ID.
+    # The physical session_id remains the stable foreign key for messages and tombstones.
+    scope_tenant_id: Mapped[Optional[str]] = mapped_column(String)
+    scope_mod_id: Mapped[Optional[str]] = mapped_column(String)
+    public_session_id: Mapped[Optional[str]] = mapped_column(String)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     session_id: Mapped[str] = mapped_column(String, unique=True, nullable=False)
@@ -110,6 +116,26 @@ class AIConversationSession(Base):
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     last_message_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
+
+    __table_args__ = (
+        Index(
+            "uq_conversation_member_session",
+            "scope_tenant_id",
+            "scope_mod_id",
+            "public_session_id",
+            "user_id",
+            unique=True,
+        ),
+        Index(
+            "uq_conversation_ordinary_session",
+            "scope_tenant_id",
+            "scope_mod_id",
+            "public_session_id",
+            unique=True,
+            sqlite_where=public_session_id.not_in(BUILTIN_SESSION_IDS),
+            postgresql_where=public_session_id.not_in(BUILTIN_SESSION_IDS),
+        ),
+    )
 
     user: Mapped[Optional[User]] = relationship("User", back_populates="ai_conversation_sessions")
     conversations: Mapped[list[AIConversation]] = relationship(

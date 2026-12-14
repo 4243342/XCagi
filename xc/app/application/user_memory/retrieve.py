@@ -137,9 +137,8 @@ def filter_recalled_memories(
             continue
         if not allows_channel(metadata, channel):
             continue
-        try:
-            revision = int(metadata.get("source_revision") or 0)
-        except (TypeError, ValueError):
+        revision = metadata.get("source_revision")
+        if type(revision) is not int:
             continue
         if revision <= 0 or revision != int(record.get("revision") or 1):
             continue
@@ -156,6 +155,7 @@ def filter_recalled_memories(
                 if (
                     previous is None
                     or step.get("scope") != "owner"
+                    or type(step.get("revision")) is not int
                     or step.get("revision") != previous.get("revision")
                 ):
                     break
@@ -198,9 +198,7 @@ def _lexical_hit(user_id: str, record: dict[str, Any], text: str, score: float) 
     }
 
 
-def _direct_authoritative_hits(
-    user_id: str, query: str, authority: Any
-) -> list[dict[str, Any]]:
+def _direct_authoritative_hits(user_id: str, query: str, authority: Any) -> list[dict[str, Any]]:
     """Single lexical candidate implementation for compatibility and RAG recovery."""
     if not is_scoped_memory_owner(user_id):
         return []
@@ -236,9 +234,7 @@ def recall_authoritative_memories(
     return merge_relation_hits(ranked, related, limit=limit, min_score=min_score)
 
 
-def recall_scoped_memories(
-    user_id: str, query: str, limit: int = 5
-) -> list[dict[str, Any]]:
+def recall_scoped_memories(user_id: str, query: str, limit: int = 5) -> list[dict[str, Any]]:
     """Recall through the existing governed RAG service, not a surface-owned index.
 
     The caller must resolve the authorized owner before invoking this function.

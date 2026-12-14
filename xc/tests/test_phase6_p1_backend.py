@@ -511,7 +511,8 @@ class TestConversationSaveMessage:
             assert conversation is not None
             assert conversation.user_id == "123"
             assert conversation.content == "hello"
-            assert session.session_id == "sess-1"
+            assert session.public_session_id == "sess-1"
+            assert session.session_id == conversation.session_id
             assert session.user_id == 123
             assert session.message_count == 1
             assert session.revision == 0 and session.deleted_at is None
@@ -579,13 +580,14 @@ class TestConversationGetSessionMessages:
         mock_query.filter.return_value.order_by.return_value.limit.return_value.all.return_value = [
             msg
         ]
+        mock_query.filter.return_value.join.return_value = mock_query
         mock_db.query.return_value = mock_query
 
         with patch(
             "app.domain.shared_services.conversation_service.get_db",
             return_value=_mock_db_ctx(mock_db),
         ):
-            result = svc.get_session_messages("s1", limit=10)
+            result = svc.get_session_messages("s1", user_id="1", limit=10)
 
         assert len(result) == 1
         row = result[0]
@@ -609,13 +611,14 @@ class TestConversationGetSessionMessages:
         mock_query.filter.return_value.order_by.return_value.limit.return_value.all.return_value = [
             msg
         ]
+        mock_query.filter.return_value.join.return_value = mock_query
         mock_db.query.return_value = mock_query
 
         with patch(
             "app.domain.shared_services.conversation_service.get_db",
             return_value=_mock_db_ctx(mock_db),
         ):
-            result = svc.get_session_messages("s1")
+            result = svc.get_session_messages("s1", user_id="1")
 
         assert result[0][5] == ""
         assert result[0][6] == ""
@@ -648,21 +651,35 @@ class TestConversationGetSessionMessages:
 class TestConversationGetSessions:
     """``ConversationService.get_sessions``."""
 
-    def test_returns_sessions_without_user_id(self, conversation_storage) -> None:
+    def test_only_returns_sessions_with_user_id(self, conversation_storage) -> None:
         svc = ConversationService()
         with conversation_storage.begin() as db:
             db.add_all(
                 [
                     AIConversationSession(
-                        session_id="s1", user_id=1, title="T1", summary="S1", message_count=3
+                        session_id="s1",
+                        public_session_id="s1",
+                        scope_mod_id="",
+                        scope_tenant_id="7",
+                        user_id=1,
+                        title="T1",
+                        summary="S1",
+                        message_count=3,
                     ),
                     AIConversationSession(
-                        session_id="deleted", user_id=1, deleted_at=datetime.now(), revision=1
+                        session_id="deleted",
+                        public_session_id="deleted",
+                        scope_mod_id="",
+                        scope_tenant_id="7",
+                        user_id=1,
+                        deleted_at=datetime.now(),
+                        revision=1,
                     ),
                 ]
             )
 
-        result = svc.get_sessions(limit=5)
+        assert svc.get_sessions(limit=5) == []
+        result = svc.get_sessions(user_id="1", limit=5)
 
         assert len(result) == 1
         assert result[0][1] == "s1"
@@ -710,7 +727,7 @@ class TestConversationUpdateSessionTitle:
             "app.domain.shared_services.conversation_service.get_db",
             return_value=_mock_db_ctx(mock_db),
         ):
-            result = svc.update_session_title("s1", "New Title")
+            result = svc.update_session_title("s1", "New Title", user_id="1")
 
         assert result is True
         assert session.title == "New Title"
@@ -727,7 +744,7 @@ class TestConversationUpdateSessionTitle:
             "app.domain.shared_services.conversation_service.get_db",
             return_value=_mock_db_ctx(mock_db),
         ):
-            result = svc.update_session_title("missing", "Title")
+            result = svc.update_session_title("missing", "Title", user_id="1")
 
         assert result is False
         mock_db.commit.assert_not_called()
@@ -746,7 +763,7 @@ class TestConversationUpdateSessionTitle:
             return_value=_mock_db_ctx(mock_db),
         ):
             with pytest.raises(OSError, match="commit failed"):
-                svc.update_session_title("s1", "T")
+                svc.update_session_title("s1", "T", user_id="1")
         mock_db.rollback.assert_called_once()
 
 
@@ -765,7 +782,7 @@ class TestConversationDeleteSession:
 
         with conversation_storage() as db:
             assert [row.id for row in db.query(AIConversation)] == [other_id]
-            session = db.query(AIConversationSession).filter_by(session_id="s1").one()
+            session = db.query(AIConversationSession).filter_by(public_session_id="s1").one()
             assert session.user_id == 123
             assert session.deleted_at is not None and session.revision == 1
             assert session.title is None and session.summary is None

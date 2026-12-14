@@ -13,7 +13,7 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
 from app.application.agent_task_context import scoped_personal_memory_id
-from app.db.models import AIConversation
+from app.db.models import AIConversation, AIConversationSession
 from app.db.models.user import Session
 from app.domain.shared_services.conversation_service import ConversationService
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -21,6 +21,23 @@ from tests.test_application.test_agent_task_admission import (
     admission_sessions as admission_sessions,
 )
 from tests.test_application.test_terminal_memory_recall import _context, _open_memory_stores
+
+
+def _assert_host_messages(actor, public_id, expected):
+    # The public conversation ID is no longer the physical message foreign key.
+    # These isolated stores contain only this turn. Count every row as well so
+    # misplaced or duplicate deliveries cannot pass the zero-message cases.
+    with actor.factory() as db:
+        rows = db.query(AIConversation).all()
+        assert len(rows) == expected
+        for row in rows:
+            session = row.session
+            assert isinstance(session, AIConversationSession)
+            assert session.public_session_id == public_id
+            assert session.user_id == actor.user_id
+            assert session.scope_tenant_id == str(actor.tenant_id)
+            assert session.scope_mod_id == ""
+            assert row.user_id == str(actor.user_id)
 
 
 @pytest.mark.parametrize(
@@ -130,8 +147,7 @@ def _assert_restart_redelivery(
         assert receipt["memory_status"] == "unavailable"
         assert receipt["reason"] == "memory_authority_unavailable"
         assert not service.list_memories(scoped_personal_memory_id(context))
-        with actor.factory() as db:
-            assert db.query(AIConversation).filter_by(session_id="failed-operation").count() == 0
+        _assert_host_messages(actor, "failed-operation", 0)
     elif unavailable in {"delivery_before_write", "delivery_after_write"}:
         assert (receipt["memory_status"], receipt["conversation_status"]) == (
             "unavailable",
@@ -200,16 +216,12 @@ def _assert_restart_redelivery(
         assert (final["memory_status"], final["conversation_status"]) == ("pending", "written")
     else:
         assert not memories and final["memory_status"] == "skipped"
-    with actor.factory() as db:
-        expected_count = (
-            0
-            if unavailable in {"authority", "delivery_before_write"} and after_restart == "revoked"
-            else 2
-        )
-        assert (
-            db.query(AIConversation).filter_by(session_id="failed-operation").count()
-            == expected_count
-        )
+    expected_count = (
+        0
+        if unavailable in {"authority", "delivery_before_write"} and after_restart == "revoked"
+        else 2
+    )
+    _assert_host_messages(actor, "failed-operation", expected_count)
     assert "memory_feedback" not in restarted.get(historical.run_id).metadata
 
 
@@ -297,8 +309,7 @@ def test_terminal_memory_honors_conversation_revision(
     if not withdraw:
         assert (receipt["conversation_status"], receipt["memory_status"]) == ("written", "pending")
         assert len(service.list_memories(scoped_personal_memory_id(context))) == 1
-        with actor.factory() as db:
-            assert db.query(AIConversation).filter_by(session_id=session_id).count() == 3
+        _assert_host_messages(actor, session_id, 3)
         return
     assert receipt["conversation_status"] == "denied"
     assert receipt["reason"] == "conversation_binding_denied"

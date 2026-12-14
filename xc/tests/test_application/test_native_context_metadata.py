@@ -46,7 +46,7 @@ def test_native_context_binding_requires_integer_facts(generation, window, expec
 )
 def test_context_projection_rejects_unknown_gateway_shape(kind, verified, expected):
     row = {
-        "state": "completed", "model_identity_verified": True,
+        "state": "completed", "model_identity_verified": True, "attempt": 1,
         "gateway_kind": kind, "gateway_attempts_verified": verified,
         "route_identity": "a" * 64, "_context_window": 5000,
         "_context_input_kind": "text",
@@ -87,3 +87,43 @@ def test_context_input_part_type_is_classified_without_raising(kind, expected):
     assert facts["_context_input_kind"] == expected
     assert facts["_context_window"] == 5000
     assert facts["_context_compact_at"] is None
+
+
+
+@pytest.mark.parametrize("attempt", [None, False, True, 0, -1, 1.0, "1", [], {}, 1, 2, 3])
+@pytest.mark.parametrize(
+    ("kind", "verified"), [("responses", False), ("market", True), ("litellm", True)]
+)
+def test_context_observation_requires_original_positive_attempt(attempt, kind, verified):
+    from copy import deepcopy
+
+    row = {
+        "state": "completed",
+        "model_identity_verified": True,
+        "gateway_kind": kind,
+        "gateway_attempts_verified": verified,
+        "route_identity": "a" * 64,
+        "_context_window": 5000,
+        "_context_input_kind": "text",
+        "_context_input_receipt": {
+            "basis": "responses.usage.input_tokens",
+            "count": 12,
+            "observed_at": 2,
+        },
+        "usage": {"prompt_tokens": 12, "completion_tokens": 1, "total_tokens": 13},
+    }
+    if attempt is not None:
+        row["attempt"] = attempt
+    original = deepcopy(row)
+    valid = type(attempt) is int and attempt > 0
+    result = request_context_capacity("original", row)
+    assert row == original
+    assert result["request_id"] == "original"
+    assert result["window_capacity"] == 5000
+    assert result["current_remaining"] is None
+    assert result["attempt"] == (attempt if valid else None)
+    assert result["status"] == ("observed" if valid else "unknown")
+    assert result["recent_input"] == (12 if valid else None)
+    assert result["recent_input_ratio"] == (0.0024 if valid else None)
+    assert result["observed_at"] == (2 if valid else None)
+    assert result["usage_basis"] == ("responses.usage.input_tokens" if valid else None)

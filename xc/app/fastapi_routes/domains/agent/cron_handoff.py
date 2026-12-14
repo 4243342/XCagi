@@ -66,7 +66,11 @@ async def admitted_task_body(
             detail.status_code if detail.status_code >= 400 else 502, "无法读取定时任务原始回执"
         )
     order = original_cron_order(detail, record_id)
-    if not order or canonical_digest(order) != canonical_digest(body):
+    try:
+        body_digest = canonical_digest(body)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise HTTPException(422, "无效的定时任务请求") from None
+    if not order or canonical_digest(order) != body_digest:
         raise HTTPException(409, "定时任务已变更或需要人工核对")
     if not await asyncio.to_thread(claim_occurrence, order, principal.user_id, principal.tenant_id):
         raise HTTPException(409, "该时段已有接单记录，请核对原任务")

@@ -96,7 +96,15 @@ function readEnvironment(side) {
   for (const key of ['node', 'chromium', 'platform', 'architecture']) {
     if (typeof environment[key] !== 'string' || !environment[key]) throw new Error(side + ': missing ' + key)
   }
-  if (!('run_id' in environment && 'attempt' in environment)) throw new Error(side + ': missing run identity')
+  for (const key of ['run_id', 'attempt']) {
+    if (typeof environment[key] !== 'string' || !/^[1-9][0-9]*$/.test(environment[key])) {
+      throw new Error(side + ': invalid run identity ' + key)
+    }
+  }
+  const viewport = data[side].runner?.viewport
+  if (!['width', 'height'].every(key => Number.isSafeInteger(viewport?.[key]) && viewport[key] > 0)) {
+    throw new Error(side + ': invalid or missing viewport')
+  }
   return environment
 }
 let environments
@@ -104,6 +112,11 @@ if (expected) {
   environments = { baseline: readEnvironment('baseline'), candidate: readEnvironment('candidate') }
   for (const key of ['node', 'chromium', 'platform', 'architecture', 'run_id', 'attempt']) {
     if (environments.baseline[key] !== environments.candidate[key]) throw new Error('Different ' + key + ' across runs')
+  }
+  for (const key of ['width', 'height']) {
+    if (data.baseline.runner.viewport[key] !== data.candidate.runner.viewport[key]) {
+      throw new Error('Different viewport ' + key + ' across runs')
+    }
   }
 }
 const baseline = new Map(data.baseline.points.map(p => [p.label, p]))

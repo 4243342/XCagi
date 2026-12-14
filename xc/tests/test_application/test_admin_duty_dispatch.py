@@ -747,3 +747,37 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
     assert not scoped_occurrence("site-content-editor", child_context)
     assert state.client.post(url, json=order).status_code == 403
     assert len(state.repository.list_recent()) == 2
+
+
+def test_original_slot_rejects_unencodable_request_without_claim(runtime_entry, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from app import node_role
+    from app.application.admin_control.cron_handoff import original_cron_order
+    from app.fastapi_routes import xcmax_admin
+    from app.fastapi_routes.domains.agent import cron_handoff
+
+    state = runtime_entry
+    _platform_account(state)
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+    upstream = AsyncMock(return_value=_deferred_slot())
+    monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
+    claim = Mock()
+    monkeypatch.setattr(cron_handoff, "claim_occurrence", claim)
+    order = original_cron_order(_deferred_slot(), 77)
+    assert order is not None
+
+    for bad_value in (float("nan"), float("inf"), float("-inf"), "\ud800", "\udc00"):
+        body = {**order, "params": {**order["params"], "unexpected": bad_value}}
+        response = state.client.post(
+            "/api/agent/tasks",
+            content=json.dumps(body),
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"] == "无效的定时任务请求"
+        assert state.repository.list_recent() == []
+    claim.assert_not_called()
+    assert upstream.await_count == 5

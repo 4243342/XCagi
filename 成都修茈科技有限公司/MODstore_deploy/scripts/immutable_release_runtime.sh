@@ -166,6 +166,55 @@ EOF
   fi
 }
 
+verify_release_identity_payload() {
+  local kind="$1" payload="$2" expected_sha="$3" expected_artifact="$4"
+  local expected_release_id="${5:-}"
+  IDENTITY_PAYLOAD="$payload" EXPECTED_SHA="$expected_sha" \
+    EXPECTED_ARTIFACT="$expected_artifact" EXPECTED_RELEASE_ID="$expected_release_id" \
+    python3 - "$kind" <<'PY'
+import json
+import os
+import sys
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate release identity JSON member")
+        result[key] = value
+    return result
+
+
+payload = json.loads(os.environ["IDENTITY_PAYLOAD"], object_pairs_hook=unique_object)
+if not isinstance(payload, dict):
+    raise ValueError("release identity must be a JSON object")
+expected = os.environ["EXPECTED_SHA"]
+expected_artifact = os.environ["EXPECTED_ARTIFACT"]
+expected_release_id = os.environ["EXPECTED_RELEASE_ID"]
+if sys.argv[1] == "health":
+    valid = (
+        payload.get("ok") is True
+        and payload.get("deploy_tier") == "production"
+        and payload.get("git_sha") == expected
+        and payload.get("release_id") == expected_release_id
+        and payload.get("artifact_sha256") == expected_artifact
+    )
+elif sys.argv[1] == "payment":
+    identity = payload.get("xcmax")
+    valid = (
+        isinstance(identity, dict)
+        and identity.get("git-sha") == expected
+        and identity.get("release-id") == expected
+        and identity.get("artifact-sha256") == expected_artifact
+    )
+else:
+    valid = False
+if not valid:
+    raise ValueError("release identity mismatch")
+PY
+}
+
 verify_health_identity() {
   local url="$1"
   local expected_sha="$2"
@@ -179,22 +228,7 @@ verify_health_identity() {
     transport=(--retry 2 --retry-delay 2 --retry-max-time 35)
   fi
   payload="$(curl --noproxy '*' -fsS --max-time 10 "${transport[@]}" "$url")" || return 1
-  HEALTH_PAYLOAD="$payload" EXPECTED_SHA="$expected_sha" \
-    EXPECTED_RELEASE_ID="$expected_release_id" \
-    EXPECTED_ARTIFACT="$expected_artifact" python3 - <<'PY'
-import json
-import os
-
-payload = json.loads(os.environ["HEALTH_PAYLOAD"])
-expected = os.environ["EXPECTED_SHA"]
-expected_release_id = os.environ["EXPECTED_RELEASE_ID"]
-expected_artifact = os.environ["EXPECTED_ARTIFACT"]
-assert payload.get("ok") is True
-assert payload.get("deploy_tier") == "production"
-assert payload.get("git_sha") == expected
-assert payload.get("release_id") == expected_release_id
-assert payload.get("artifact_sha256") == expected_artifact
-PY
+  verify_release_identity_payload health "$payload" "$expected_sha" "$expected_artifact" "$expected_release_id"
 }
 
 verify_payment_identity() {
@@ -202,16 +236,7 @@ verify_payment_identity() {
   local expected_artifact="$2"
   local payload
   payload="$(curl --noproxy '*' -fsS --max-time 10 http://127.0.0.1:8080/actuator/info)" || return 1
-  PAYMENT_INFO_PAYLOAD="$payload" EXPECTED_SHA="$expected_sha" EXPECTED_ARTIFACT="$expected_artifact" python3 - <<'PY'
-import json
-import os
-
-payload = json.loads(os.environ["PAYMENT_INFO_PAYLOAD"])
-identity = payload.get("xcmax") if isinstance(payload.get("xcmax"), dict) else {}
-assert identity.get("git-sha") == os.environ["EXPECTED_SHA"]
-assert identity.get("release-id") == os.environ["EXPECTED_SHA"]
-assert identity.get("artifact-sha256") == os.environ["EXPECTED_ARTIFACT"]
-PY
+  verify_release_identity_payload payment "$payload" "$expected_sha" "$expected_artifact"
 }
 
 rollback() {

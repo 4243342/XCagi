@@ -17,7 +17,6 @@ from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
-from app.db.models import AIConversationSession
 from app.domain.shared_services.conversation_service import lock_conversation_session
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
 from app.infrastructure.billing import model_usage as ledger
@@ -26,6 +25,7 @@ from app.infrastructure.xiaox.model_gateway import MODEL_PATH, router
 from app.infrastructure.xiaox.policy import ModelRoute
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.conversation_scope import host_session
 from tests.fixtures.xiaox_goal_review import freeze_inventory
 
 
@@ -250,16 +250,23 @@ def assert_browser_execution_receipt(receipt):
     assert receipt["success"] is False
 
 
-def test_browser_single_action_receives_budget_after_actual_model_settlement(browser_model):
+def test_browser_parallel_read_reserves_only_declared_cost_after_settlement(browser_model):
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+
+
     state = browser_model
     assert state.post().status_code == 200
     receipt = state.observe()
     assert len(state.browser_requests) == 1, receipt
     assert_browser_execution_receipt(receipt)
     call = state.store.get(state.parent.run_id).metadata["calls"]["read-original-browser-page"]
-    assert call["budget_units"] == 98 - state.inventory_cost_units
+    cost = get_tool_action_spec("browser", "observe").cost_units
+    assert call["parallel_read"] is True
+    assert 0 < cost <= 98 - state.inventory_cost_units
+    assert call["budget_units"] == cost
+    assert call["reservation_units"] == 0
     child = state.repository.get(call["child_run_id"])
-    assert child.metadata["ai_cost_budget_units"] == 98 - state.inventory_cost_units
+    assert child.metadata["ai_cost_budget_units"] == cost
     assert len(child.steps) == 1 and child.steps[0].tool_id == "browser"
     assert child.steps[0].action == "observe"
 
@@ -334,9 +341,7 @@ def test_browser_rejects_conversation_revision_changed_across_model_io(browser_m
 
     def revise():
         with state.actor.factory.begin() as db:
-            db.query(AIConversationSession).filter_by(session_id="browser-budget-chat").update(
-                {"revision": 1}
-            )
+            host_session(db, state.actor, "browser-budget-chat").revision = 1
 
     if during == "before_request":
         revise()
@@ -388,7 +393,8 @@ def test_model_callback_rechecks_original_api_key_before_reservation(browser_mod
         # Simulate an operator update from another worker. Admission must reload
         # the authoritative shared registry instead of trusting the frozen scope.
         entries = json.loads(credential.path.read_text())
-        entries[credential.key]["scopes"] = ["capability.business_db.read"]
+        [entry] = entries["keys"].values()
+        entry["scopes"] = ["capability.business_db.read"]
         credential.path.write_text(json.dumps(entries))
 
     response = state.post()

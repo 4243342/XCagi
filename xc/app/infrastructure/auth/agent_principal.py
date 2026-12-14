@@ -66,6 +66,11 @@ def _bind_mod(
             status_code=403 if mod_id else 401,
             detail={"code": "MOD_NOT_ENTITLED" if mod_id else "UNAUTHORIZED", "message": str(exc)},
         ) from exc
+    request.state.verified_conversation_scope = (
+        principal.user_id,
+        actor["execution_tenant_id"],
+        mod_id,
+    )
     return replace(
         principal,
         tenant_id=actor["execution_tenant_id"],

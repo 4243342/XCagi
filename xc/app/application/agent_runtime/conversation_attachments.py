@@ -185,7 +185,7 @@ def _scoped_conversation_upload(
 def _preceding_source_matches(run: AgentRun, source: AgentRun, context: dict[str, Any]) -> bool:
     """Match the previous user message in this run's frozen SQL transcript."""
     from app.application.ai_chat.dialogue_memory import conversation_key
-    from app.db.models import AIConversation
+    from app.db.models import AIConversation, AIConversationSession
     from app.db.session import get_db
     from app.infrastructure.tenant_scope import tenant_scope
 
@@ -214,9 +214,17 @@ def _preceding_source_matches(run: AgentRun, source: AgentRun, context: dict[str
     with tenant_scope(int(scope.tenant_id)), get_db() as db:
         row = (
             db.query(AIConversation.conversation_metadata)
+            .join(
+                AIConversationSession, AIConversationSession.session_id == AIConversation.session_id
+            )
             .filter(
                 AIConversation.id == prior_user_id,
-                AIConversation.session_id == scope.session_id,
+                AIConversationSession.public_session_id == scope.session_id,
+                AIConversationSession.scope_tenant_id == scope.tenant_id,
+                AIConversationSession.scope_mod_id == scope.mod_id,
+                AIConversationSession.user_id == int(run.user_id),
+                AIConversationSession.revision == scope.revision,
+                AIConversationSession.deleted_at.is_(None),
                 AIConversation.user_id == run.user_id,
                 AIConversation.role == "user",
             )
