@@ -179,6 +179,22 @@ IMMUTABLE_REMOTE_DIR="${FHD_IMMUTABLE_REMOTE_DIR:-$IMMUTABLE_DEFAULT}"
   exit 1
 }
 
+# A successful build can finish after a newer fix has reached production.
+FORWARD_BASE=manual
+case "${FHD_PUSH_REQUIRE_FORWARD:-0}" in
+  0) ;;
+  1)
+    [[ "$CHANNEL" == stable ]] || exit 64
+    FORWARD_BASE="$("${SSH[@]}" "$REMOTE" 'cat /opt/fhd-full/.deploy-git-sha')"
+    if [[ ! "$FORWARD_BASE" =~ ^[0-9a-f]{40}$ ]] ||
+       ! git -C "$FHD_ROOT" merge-base --is-ancestor "$FORWARD_BASE" "$GIT_SHA"; then
+      echo "[err] automatic release cannot prove forward ancestry from the deployed revision" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "invalid automatic release policy flag" >&2; exit 64 ;;
+esac
+
 deploy_emit push started "artifact=$ARTIFACT version=$VERSION sha=$GIT_SHA immutable_dir=$IMMUTABLE_REMOTE_DIR"
 
 "${SSH[@]}" "$REMOTE" "mkdir -p '$REMOTE_DIR' '$IMMUTABLE_REMOTE_DIR'"
@@ -346,7 +362,7 @@ fi
   "$IMMUTABLE_REMOTE_DIR" "$REMOTE_DIR" "$ARTIFACT" "$IMMUTABLE_MANIFEST_NAME" "$PUSH_IMAGE_TAR" \
   "$CHANNEL" "${FHD_PUSH_REMOTE_DEPLOY_ROOT:-/opt/fhd-full}" "$GIT_SHA" "$SHA256" \
   "$CONTROLLER_HASHES_B64" "${FHD_PUSH_APPLY_LOCK_WAIT_SECONDS:-360}" \
-  "$ARCHIVE_VERIFY_SOURCE_B64" <<'REMOTE_PROMOTE'
+  "$ARCHIVE_VERIFY_SOURCE_B64" "$FORWARD_BASE" <<'REMOTE_PROMOTE'
 set -euo pipefail
 python3 - "$@" <<'PY_BOOTSTRAP'
 import base64
@@ -410,7 +426,7 @@ def wait_legacy_exit(controller, deadline):
 
 
 def bootstrap_promote(args):
-    immutable, channel_dir, artifact, manifest_name, image, channel, root, sha, digest, encoded, wait, verifier_b64 = args
+    immutable, channel_dir, artifact, manifest_name, image, channel, root, sha, digest, encoded, wait, verifier_b64, forward_base = args
     immutable, channel_dir, root = Path(immutable), Path(channel_dir), Path(root)
     if not all(path.is_absolute() for path in (immutable, channel_dir, root)):
         raise RuntimeError("release paths must be absolute")
@@ -457,6 +473,16 @@ def bootstrap_promote(args):
                     if time.monotonic() >= deadline:
                         raise RuntimeError("legacy updater lock timeout; manifest stays unchanged")
                     time.sleep(0.1)
+        if forward_base != "manual":
+            if channel != "stable" or not re.fullmatch(r"[0-9a-f]{40}", forward_base):
+                raise RuntimeError("invalid automatic release base")
+            live = (root / ".deploy-git-sha").read_text().strip()
+            pointer = (channel_dir / "fhd-manifest.json").read_bytes()
+            if live != forward_base or (root / ".deploy-identity-pending").exists():
+                raise RuntimeError("deployment changed during upload; manifest stays unchanged")
+            # An interrupted handoff can already have published these exact bytes.
+            if pointer != manifest_bytes and json.loads(pointer).get("git_sha") != live:
+                raise RuntimeError("another release is pending; manifest stays unchanged")
         with (immutable / artifact).open("rb") as stream:
             h = hashlib.sha256()
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):

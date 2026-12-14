@@ -19,6 +19,9 @@ from app.fastapi_routes.admin_control import market_gateway
         ("POST", "/api/admin/duty-graph/runs", 870),
         ("POST", "/api/employees/order-agent/execute", 870),
         ("GET", "/api/admin/duty-graph/runs/12", 10),
+        ("GET", "/api/admin/duty-graph/handoffs?kind=cron&limit=20", 10),
+        ("GET", "/api/admin/duty-graph/handoffs/cron/12", 10),
+        ("GET", "/api/admin/duty-graph/handoffs/incident/23", 10),
     ],
 )
 def test_duty_handoff(monkeypatch, allowed, method, path, timeout):
@@ -42,9 +45,7 @@ def test_duty_handoff(monkeypatch, allowed, method, path, timeout):
     }
     if method == "GET":
         body = None
-    result = asyncio.run(
-        gateway._market_admin_proxy(request, method, path, json_body=body)
-    )
+    result = asyncio.run(gateway._market_admin_proxy(request, method, path, json_body=body))
     gate.assert_called_once_with(request)
     if allowed:
         bound.assert_awaited_once_with(request)
@@ -62,3 +63,27 @@ def test_duty_handoff(monkeypatch, allowed, method, path, timeout):
         assert result.status_code == 403
         bound.assert_not_awaited()
         upstream.assert_not_awaited()
+
+
+def test_handoff_index_forwards_paging_and_kind_only():
+    request = Request(
+        {
+            "type": "http",
+            "path": "/",
+            "method": "GET",
+            "headers": [],
+            "query_string": b"kind=cron&before_id=72&tenant_id=other&limit=10&user_id=99",
+        }
+    )
+    proxy = AsyncMock(return_value={"kind": "cron", "records": [70]})
+    gateway = market_gateway.MarketGateway(
+        errors=Mock(), gate=Mock(), proxy=proxy, maintenance=None, transport=Mock()
+    )
+    result = asyncio.run(gateway._xcmax_market_proxy_impl(request, "admin/duty-graph/handoffs"))
+    assert result == proxy.return_value
+    proxy.assert_awaited_once_with(
+        request,
+        "GET",
+        "/api/admin/duty-graph/handoffs?kind=cron&before_id=72&limit=10",
+        json_body=None,
+    )

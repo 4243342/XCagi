@@ -110,27 +110,21 @@ def test_worker_resumes_only_after_original_checkpoint_response(
     posted = []
     lost = {}
 
-    def provider(upstream):
-        def respond(request):
-            phase = json.loads(json.loads(request.content)["input"][1]["content"])["task"]
-            key = request.headers["idempotency-key"]
-            posted.append((phase, key))
-            payload = upstream(request).json()
-            payload.update(
-                model=route.response_model, xcagi=_original_billing_receipt(key, payload["usage"])
-            )
-            headers = {"X-XCMax-Upstream-Attempts": "1", "X-XCMax-Upstream-Fallbacks": "0"}
-            if phase == lost_phase:
-                assert not lost, "the worker submitted the original checkpoint twice"
-                lost.update(
-                    client_request_id=key, state="completed", response=payload, headers=headers
-                )
-                raise httpx.ReadTimeout("original response lost", request=request)
-            return httpx.Response(200, json=payload, headers=headers)
+    def decorate(request, phase, payload):
+        # Attach the original receipt before the fixture encodes JSON or a Responses stream.
+        key = request.headers["idempotency-key"]
+        posted.append((phase, key))
+        payload.update(
+            model=route.response_model, xcagi=_original_billing_receipt(key, payload["usage"])
+        )
+        headers = {"X-XCMax-Upstream-Attempts": "1", "X-XCMax-Upstream-Fallbacks": "0"}
+        if phase == lost_phase:
+            assert not lost, "the worker submitted the original checkpoint twice"
+            lost.update(client_request_id=key, state="completed", response=payload, headers=headers)
+            raise httpx.ReadTimeout("original response lost", request=request)
+        return headers
 
-        return respond
-
-    state.wrap_model_provider = provider
+    state.decorate_model_response = decorate
     response = state.client.post(
         "/api/agent/runs",
         json={"message": "请解释库存的含义", "request_id": f"host-model-{lost_phase}-{outcome}"},

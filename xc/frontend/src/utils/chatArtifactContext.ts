@@ -28,6 +28,11 @@ export function createChatArtifactContext() {
   function removeChatArtifactId(id: string | null | undefined) {
     if (pending.delete(String(id || '').trim())) revision += 1
   }
+  function retainChatArtifacts(visible: Set<string>) {
+    for (const id of pending.keys()) {
+      if (!visible.has(id)) removeChatArtifactId(id)
+    }
+  }
   function captureChatArtifacts() {
     // Only the original turn snapshot may reuse a submitted attachment.
     if (consumed) clearChatArtifactIds()
@@ -36,7 +41,7 @@ export function createChatArtifactContext() {
     const uploadIds = [...new Set([...pending.values()].flatMap(({ uploadId }) => uploadId ? [uploadId] : []))]
     return { ids: listChatArtifactIds(), uploadIds, complete: () => { if (submittedRevision === revision) clearChatArtifactIds() } }
   }
-  return { addChatArtifacts, listChatArtifactIds, removeChatArtifactId, clearChatArtifactIds, captureChatArtifacts }
+  return { addChatArtifacts, retainChatArtifacts, listChatArtifactIds, removeChatArtifactId, clearChatArtifactIds, captureChatArtifacts }
 }
 
 export const {

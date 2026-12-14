@@ -101,6 +101,7 @@ def setup(tmp_path):
         base64.b64encode(json.dumps(expected).encode()).decode(),
         "0",
         base64.b64encode(verifier_source).decode(),
+        "manual",
     ]
 
     def pack(identity=SHA, changed=None, link=None):
@@ -144,6 +145,27 @@ def unchanged(setup):
         (root / name).read_bytes() == b"untouched-user-state"
         for name in [".build-identity.json", ".env", "XCAGI/mods/customer/data.db"]
     )
+
+
+@pytest.mark.parametrize("situation", ["moved", "pending", "different_pointer", "forward", "retry"])
+def test_automatic_handoff_rechecks_live_revision_before_modifying_controllers(setup, situation):
+    m, args, root, deploy, channel, old, _, _ = setup
+    args[-1] = base = "b" * 40
+    (root / ".deploy-git-sha").write_text("c" * 40 if situation == "moved" else base)
+    if situation == "pending":
+        (root / ".deploy-identity-pending").touch()
+    pointer = channel / "fhd-manifest.json"
+    original = json.dumps({"git_sha": "d" * 40 if situation == "different_pointer" else base}).encode()
+    target = (Path(args[0]) / args[3]).read_bytes()
+    pointer.write_bytes(target if situation == "retry" else original)
+    if situation in {"forward", "retry"}:
+        m.bootstrap_promote(args)
+        assert pointer.read_bytes() == target
+    else:
+        with pytest.raises(RuntimeError, match="manifest stays unchanged"):
+            m.bootstrap_promote(args)
+        assert pointer.read_bytes() == original
+        assert all((deploy / name).read_bytes() == data for name, data in old.items())
 
 
 def test_upgrades_controllers_under_same_lock_before_manifest_and_never_runs_them(
@@ -347,3 +369,27 @@ def test_stable_cannot_upgrade_a_different_root_then_promote_for_old_cron(setup)
     with pytest.raises(RuntimeError, match="legacy cron target"):
         m.bootstrap_promote(args)
     unchanged(setup)
+
+
+def test_automatic_release_rejects_an_older_build_before_transfer(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), "-c", "user.name=Test",
+             "-c", "user.email=test@example.invalid", *args], text=True
+        ).strip()
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "slow nightly")
+    old = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "production hotfix")
+    new = git("rev-parse", "HEAD")
+    source = SCRIPT.read_text()
+    gate = source[source.index("FORWARD_BASE=manual"):source.index("deploy_emit push started")]
+    for live, candidate, allowed in [(old, new, True), (new, old, False), ("", new, False)]:
+        result = subprocess.run(
+            ["bash", "-c", 'set -eu; SSH=(echo_live); echo_live() { echo "$LIVE"; }; ' + gate],
+            env={**os.environ, "FHD_PUSH_REQUIRE_FORWARD": "1", "CHANNEL": "stable", "LIVE": live,
+                 "GIT_SHA": candidate, "REMOTE": "test", "FHD_ROOT": str(tmp_path)},
+            capture_output=True,
+        )
+        assert (result.returncode == 0) is allowed, result.stderr

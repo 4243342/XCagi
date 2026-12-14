@@ -1,0 +1,20 @@
+[Unit]
+Description=Read FHD duty and sync counts for colocated XiaoC
+After=fhd-full.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/fhd-full
+EnvironmentFile=/root/fhd-full.env
+ExecStart=/opt/fhd-full/.venv/bin/python -IB /opt/xcmax/current/ops/autonomy/fhd_operations.py
+RuntimeDirectory=xcagi-operations
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+TimeoutStartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# SQLite may need to create its WAL shared memory during a read-only open.
+ReadWritePaths=/run/xcagi-operations /opt/fhd-full/data/mod_dbs

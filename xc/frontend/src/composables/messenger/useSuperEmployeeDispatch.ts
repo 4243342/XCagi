@@ -15,7 +15,7 @@
 import { createTraceId } from '@/utils/networkStability'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
-import { watch, computed, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
+import { watch, computed, shallowReactive, getCurrentScope, nextTick, onScopeDispose, ref, type Ref } from 'vue'
 import api from '@/api'
 import { showAppToast } from '@/composables/useAppToast'
 import { productErrorMessage } from '@/utils/productErrorMessage'
@@ -36,6 +36,8 @@ import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import {
   CODEX_STREAM_PLACEHOLDER_ID,
   curatedDutyEmployees,
+  dispatchNeedsConfirmation,
+  dispatchProgressState,
   dutyEmployeeReplyFromExecution,
   fallbackDutyEmployees,
   isAiGroupChatEntry,
@@ -47,6 +49,7 @@ import {
   isDutyEmployeeEntry,
   isExternalAppEntry,
   latestCodexDispatcherMessage,
+  latestCodexResultMessage,
   normalizeDutyEmployee,
   uniqueDutyEmployees,
   type ActiveSuperTool,
@@ -110,14 +113,49 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   } = params
 
   const codexMessages = ref<CodexSuperEmployeeMessage[]>([])
-  const codexDraft = ref('')
+  const toolDrafts = ref(new Map<ActiveSuperTool, string>())
+  const codexDraft = computed({
+    get: () => {
+      const tool = activeSuperTool(activeSystemEntry.value)
+      return tool ? toolDrafts.value.get(tool) ?? '' : ''
+    },
+    set: (value: string) => {
+      const tool = activeSuperTool(activeSystemEntry.value)
+      if (!tool) return
+      if (value) toolDrafts.value.set(tool, value)
+      else toolDrafts.value.delete(tool)
+    },
+  })
   const codexBusy = ref(false)
   const codexDispatch = ref<CodexSuperEmployeeDispatch | null>(null)
   const dutyEmployeeMessages = ref<Record<string, DutyEmployeeChatMessage[]>>({})
-  const dutyEmployeeDraft = ref('')
-  const dutyEmployeeBusy = ref(false)
+  const dutyDrafts = ref(new Map<string, string>())
+  const dutySubmissions = ref(new Set<string>())
+  const dutyId = computed(() => {
+    const entry = activeSystemEntry.value
+    return entry && isDutyEmployeeEntry(entry) ? entry.id : ''
+  })
+  const dutyEmployeeDraft = computed({
+    get: () => dutyDrafts.value.get(dutyId.value) ?? '',
+    set: (value: string) => {
+      if (value && dutyId.value) dutyDrafts.value.set(dutyId.value, value)
+      else dutyDrafts.value.delete(dutyId.value)
+    },
+  })
+  const dutyEmployeeBusy = computed({
+    get: () => dutySubmissions.value.has(dutyId.value),
+    set: (busy: boolean) => {
+      if (busy && dutyId.value) dutySubmissions.value.add(dutyId.value)
+      else dutySubmissions.value.delete(dutyId.value)
+    },
+  })
+  let dutyOwner = 0
+  let rosterStarted = false
+  let rosterVersion = 0
+  let rosterRead: AbortController | undefined
   let dutyReceiptTimer: ReturnType<typeof setTimeout> | null = null
   let dutyReceiptGeneration = 0
+  let dutyRead: AbortController | undefined
   const employeeTransport = {
     post: (path: string, body: Record<string, unknown>, signal: AbortSignal) => api.post(path, body, { retry: false, signal }),
     get: (path: string, signal: AbortSignal) => api.get(path, {}, { retry: false, quiet: true, signal }),
@@ -147,6 +185,9 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     return fetchCodexSuperEmployeeMessages({ scope: codexApiScope.value })
   }
 
+  // A history page may not include the dispatch whose receipt was lost.
+  // Keep the last unresolved identity for each tool, never the request body.
+  const unresolved = new Map<ActiveSuperTool, string>()
   const {
     codexStreamBody,
     codexStreamMessageId,
@@ -166,11 +207,17 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     codexScrollEl,
     activeSystemEntry,
     fetchActiveSuperMessages,
+    onProgress(requestId, pending) {
+      const tool = activeSuperTool(activeSystemEntry.value)
+      if (!tool || !requestId) return
+      if (pending) unresolved.set(tool, requestId)
+      else if (unresolved.get(tool) === requestId) unresolved.delete(tool)
+    },
   })
 
   let historyRead: AbortController | undefined
   let conversationVersion = 0
-  const submitting = new Set<ActiveSuperTool>()
+  const submitting = shallowReactive(new Map<ActiveSuperTool, AbortController>())
 
   function stopCodexPolling() {
     historyRead?.abort()
@@ -206,11 +253,22 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   const codexContextSource = computed(() => (codexApiScope.value === 'mobile' ? 'mobile_im' : 'admin_im'))
 
   const codexLastStatus = computed(() => {
-    const status = String(codexDispatch.value?.status || '').trim()
+    if (progressUnconfirmed.value) return '待核对'
+    const request = codexStreamRequestId.value || codexDispatch.value?.request_id
+    const parent = request && latestCodexDispatcherMessage(codexMessages.value, request)
+    const result = request && latestCodexResultMessage(codexMessages.value, request)
+    const status = (parent && dispatchProgressState(parent)) ||
+      (result && dispatchProgressState(result)) || String(codexDispatch.value?.status || '').trim()
+    if (dispatchNeedsConfirmation(status)) return '待核对'
+    if (status === 'cancelled') return '已取消'
+    if (['failed', 'merge_conflict', 'dispatch_failed', 'dispatch_error'].includes(status)) return '未成功'
+    if (result && !result.subtask_id && !parent) return '已回复'
+    if (status === 'completed' || status === 'merged') return '已完成'
+    if (status === 'running') return '执行中'
     if (!status) return '等待派工'
+    if (status === 'waiting_approval') return '等待审批'
     if (status === 'accepted') return '已分发'
     if (status === 'queued') return '已入队'
-    if (status === 'dispatch_failed' || status === 'dispatch_error') return '待重试'
     return status
   })
 
@@ -232,7 +290,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         role: 'assistant',
         body: codexStreamBody.value,
         created_at: codexStreamCreatedAt.value || new Date().toISOString(),
-        status: progressUnconfirmed.value ? 'unconfirmed' : 'running',
+        status: progressUnconfirmed.value ? 'unconfirmed' : codexDispatch.value?.status === 'waiting_approval' ? 'waiting_approval' : 'running',
         kind: 'codex_stream',
         dispatch_request_id: codexStreamRequestId.value,
         streaming: codexStreamActive.value,
@@ -250,14 +308,18 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
 
   function systemEntryRuntimeStatus(entry: SystemEmployeeEntry): string {
     if (isSuperEmployeeEntry(entry)) {
+      if (entry.id !== activeSystemEntry.value?.id) {
+        const tool = activeSuperTool(entry)
+        return tool && submitting.has(tool) ? '提交中' : '可派工'
+      }
       return codexBusy.value ? '提交中' : codexStreamActive.value ? '回复中' : '可派工'
     }
     if (isDutyEmployeeEntry(entry) && entry.status === 'planned') return '未安装'
-    return dutyEmployeeBusy.value && activeSystemEntry.value?.id === entry.id ? '执行中' : '可对话'
+    return dutySubmissions.value.has(entry.id) ? '执行中' : '可对话'
   }
 
   function systemEntryLastStatus(entry: SystemEmployeeEntry): string {
-    if (isSuperEmployeeEntry(entry)) return codexLastStatus.value
+    if (isSuperEmployeeEntry(entry)) return entry.id === activeSystemEntry.value?.id ? codexLastStatus.value : '等待派工'
     const last = (dutyEmployeeMessages.value[entry.id] || []).slice(-1)[0]
     if (!last) return '等待任务'
     return last.role === 'assistant' ? last.status || '已回复' : '已发送'
@@ -269,6 +331,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       [employeeId]: [...(dutyEmployeeMessages.value[employeeId] || []), message],
     }
     void nextTick(() => {
+      if (dutyId.value !== employeeId) return
       const el = dutyEmployeeScrollEl.value
       if (el) el.scrollTop = el.scrollHeight
     })
@@ -279,6 +342,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     const requestKey = String(result.idempotency_key || '')
     const rows = dutyEmployeeMessages.value[entry.id] || []
     const previous = requestKey ? rows.find(row => row.role === 'assistant' && row.request_key === requestKey) : undefined
+    if (previous && (previous.status === '已回复' || previous.status === '失败')) return false
     const message: DutyEmployeeChatMessage = {
       id: previous?.id || id || `duty-receipt-${requestKey}`,
       role: 'assistant',
@@ -296,13 +360,27 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   async function refreshDutyEmployeeReceipts(): Promise<boolean> {
     const entry = activeSystemEntry.value
     if (!entry || !isDutyEmployeeEntry(entry)) return false
-    const receipts = await readPendingAdminEmployeeReceipts(entry.id, employeeTransport, localUserId.value)
-    if (activeSystemEntry.value?.id !== entry.id) return false
-    return receipts.map(result => applyDutyReceipt(entry, result)).some(Boolean)
+    dutyRead?.abort()
+    const controller = new AbortController()
+    dutyRead = controller
+    let pending = false
+    try {
+      await readPendingAdminEmployeeReceipts(entry.id, employeeTransport, localUserId.value, undefined, {
+        signal: controller.signal,
+        onReceipt(result) {
+          if (applyDutyReceipt(entry, result)) pending = true
+        },
+      })
+      return !controller.signal.aborted && pending
+    } finally {
+      if (dutyRead === controller) dutyRead = undefined
+    }
   }
 
   function stopDutyReceiptPolling(): void {
     dutyReceiptGeneration += 1
+    dutyRead?.abort()
+    dutyRead = undefined
     if (dutyReceiptTimer !== null) clearTimeout(dutyReceiptTimer)
     dutyReceiptTimer = null
   }
@@ -318,7 +396,32 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     }
     dutyReceiptTimer = setTimeout(() => { void poll() }, 3000)
   }
-  if (getCurrentScope()) onScopeDispose(stopDutyReceiptPolling)
+  function retireEmployeeOwner() {
+    dutyOwner++
+    rosterVersion++
+    rosterRead?.abort()
+    rosterRead = undefined
+    dutyEmployees.value = []
+    for (const wait of submitting.values()) wait.abort()
+    submitting.clear()
+    unresolved.clear()
+    codexBusy.value = false
+    toolDrafts.value.clear()
+    stopDutyReceiptPolling()
+    dutyEmployeeMessages.value = {}
+    dutyDrafts.value.clear()
+    dutySubmissions.value.clear()
+  }
+  watch(dutyId, stopDutyReceiptPolling, { flush: 'sync' })
+  watch([localUserId, productReadAccountEpoch, isAdminCustomerServiceConsole], () => {
+    retireEmployeeOwner()
+    if (rosterStarted && dutyId.value) activeSystemEntry.value = null
+    const version = rosterVersion
+    if (rosterStarted) void nextTick(() => {
+      if (version === rosterVersion && localUserId.value) void loadDutyEmployees()
+    })
+  }, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(retireEmployeeOwner)
 
   function codexMessageRoleLabel(message: CodexSuperEmployeeMessage): string {
     if (message.role === 'user') return codexSenderLabel.value
@@ -429,7 +532,13 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       if (controller !== historyRead) return
       codexMessages.value = next
       if (options.syncStream !== false) {
-        const shouldContinue = syncCodexStreamFromMessages(next, codexStreamRequestId.value)
+        const tool = activeSuperTool(activeSystemEntry.value)
+        const original = tool && unresolved.get(tool)
+        if (original && !latestCodexDispatcherMessage(next, original) && !latestCodexResultMessage(next, original)) {
+          if (!isCodexPollingActive.value) reconcileDispatch(original)
+          return
+        }
+        const shouldContinue = syncCodexStreamFromMessages(next, original || codexStreamRequestId.value)
         if (shouldContinue && !isCodexPollingActive.value) {
           const dispatcher = latestCodexDispatcherMessage(next, codexStreamRequestId.value)
           startCodexPolling(String(dispatcher?.dispatch_request_id || codexStreamRequestId.value || ''))
@@ -454,7 +563,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       id: row.pack_id,
       display_name: label,
       username: row.pack_id,
-      subtitle: `${department || 'AI 员工'} · 可执行`,
+      subtitle: `${department || 'AI 员工'} · ${row.runtime_ok === true ? '可执行' : row.prompt_only ? '仅对话' : '不可执行'}`,
       description: String(row.description || ''),
       area: department,
       status: 'on_duty',
@@ -466,14 +575,24 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   }
 
   async function loadDutyEmployees(): Promise<void> {
+    rosterStarted = true
+    const version = ++rosterVersion
+    rosterRead?.abort()
+    const current = () => version === rosterVersion
+    function read<T>(operation: (signal: AbortSignal) => Promise<T>) {
+      rosterRead = new AbortController()
+      return readWithDeadline(operation, 10_000, '员工通讯录读取超时，请稍后重试', rosterRead)
+    }
     if (!isAdminCustomerServiceConsole.value) {
       // 企业端员工通讯录与智能对话/员工工作台同源：统一员工目录。
       try {
-        const rows = await fetchEmployeeDirectory({ force: true })
+        const rows = await read(() => fetchEmployeeDirectory({ force: true }))
+        if (!current()) return
         dutyEmployees.value = uniqueDutyEmployees(rows.map(directoryEmployeeToDutyEntry))
         imApiReachable.value = true
         return
       } catch (e) {
+        if (!current()) return
         console.warn('[im] employee-directory failed:', e)
       }
     }
@@ -484,7 +603,8 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       dutyEmployees.value = uniqueDutyEmployees(fallbackDutyEmployees())
     }
     try {
-      const ssot = (await fetchEmployeeSsot()) as EmployeeSsotPayload
+      const ssot = (await read(signal => fetchEmployeeSsot(false, signal))) as EmployeeSsotPayload
+      if (!current()) return
       const fromSsot = dutyEmployeesFromEmployeeSsot(ssot)
       if (fromSsot.length) {
         const normalized = uniqueDutyEmployees(fromSsot as DutyEmployeeEntry[])
@@ -496,8 +616,11 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       /* fallback to mobile admin employees */
     }
     try {
-      if (!isAdminCustomerServiceConsole.value) return
-      const response = await api.get<MobileApiResponse<AdminEmployeesPayload>>('/api/mobile/v1/admin/employees')
+      if (!current() || !isAdminCustomerServiceConsole.value) return
+      const response = await read(signal => api.get<MobileApiResponse<AdminEmployeesPayload>>(
+        '/api/mobile/v1/admin/employees', {}, { signal, retry: false, quiet: true },
+      ))
+      if (!current()) return
       imApiReachable.value = true
       const payload = response.data || {}
       const rawItems = payload.items || payload.employees || []
@@ -506,8 +629,18 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         dutyEmployees.value = uniqueDutyEmployees(normalized)
       }
     } catch (error) {
-      showAppToast(productErrorMessage(error, '员工通讯录暂时不可用，已使用本地编制兜底'), 'warning')
+      if (!current()) return
+      showAppToast(productErrorMessage(error, '员工通讯录暂时不可用，请稍后重试'), 'warning')
     }
+  }
+
+  function reconcileDispatch(requestId: string) {
+    startCodexTypewriter({
+      body: `派工回执待核对，正在查询原请求 ${requestId}，请勿重复派工。`,
+      requestId, active: false,
+    })
+    progressUnconfirmed.value = true
+    startCodexPolling(requestId)
   }
 
   async function onCodexSend(): Promise<void> {
@@ -517,10 +650,13 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     const text = codexDraft.value.trim()
     if (!text) return
     closeOverlappingAssistantFloat()
-    submitting.add(tool)
+    const wait = new AbortController()
+    submitting.set(tool, wait)
     codexBusy.value = true
     stopCodexPolling()
+    codexDispatch.value = null
     const localRequestId = createTraceId()
+    unresolved.set(tool, localRequestId)
     const now = new Date().toISOString()
     codexDraft.value = ''
     codexMessages.value = [
@@ -543,7 +679,6 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     })
     // Dispatch to the selected tool before yielding to a navigation event.
     void nextTick(() => { if (version === conversationVersion) scrollCodexToBottom() })
-    const wait = new AbortController()
     try {
       const receipt = sendActiveSuperMessage(text, {
         request_id: localRequestId,
@@ -554,34 +689,62 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
       // Bound only the wait for the receipt. The remote operation may already be running.
       const result = await readWithDeadline(() => receipt, 30_000, '派工回执超时', wait)
       if (version !== conversationVersion) return
-      codexDispatch.value = result.dispatch ?? null
-      codexMessages.value = result.messages
-      const requestId = String(
-        result.message?.dispatch_request_id ||
-          result.assistant_message?.dispatch_request_id ||
-          result.dispatch?.request_id ||
-          localRequestId,
-      )
-      const shouldContinue = syncCodexStreamFromMessages(result.messages, requestId)
-      if (shouldContinue) startCodexPolling(requestId)
-      await nextTick()
-      if (version === conversationVersion) scrollCodexToBottom()
-    } catch (error) {
-      if (version !== conversationVersion) return
-      if (wait.signal.aborted) {
+      const ids = [result.message?.dispatch_request_id, result.assistant_message?.dispatch_request_id, result.dispatch?.request_id]
+      if (ids.some(id => id !== undefined && id !== localRequestId)) return reconcileDispatch(localRequestId)
+      const dispatch = result.dispatch
+      const task = dispatch?.agent_task_id
+      if (task && dispatch.request_id === localRequestId && dispatch.status === 'waiting_approval') {
+        unresolved.delete(tool)
+        codexDispatch.value = dispatch
         startCodexTypewriter({
-          body: `派工回执待核对，正在查询原请求 ${localRequestId}，请勿重复派工。`,
+          body: `任务 ${task} 等待审批，尚未执行。请在任务中心核对原任务。`,
           requestId: localRequestId, active: false,
         })
-        progressUnconfirmed.value = true
+        return
+      }
+      const rows = result.messages
+      if (!latestCodexDispatcherMessage(rows, localRequestId) && !latestCodexResultMessage(rows, localRequestId)) {
+        if (dispatch?.request_id !== localRequestId || !['accepted', 'queued', 'running'].includes(dispatch.status)) {
+          return reconcileDispatch(localRequestId)
+        }
+        codexDispatch.value = dispatch
+        startCodexTypewriter({
+          body: (dispatch.status === 'queued' ? '任务正在排队。' : '已收到派工回执，正在核对进度。') + (task ? `任务号 ${task}` : ''),
+          requestId: localRequestId, active: true,
+        })
         startCodexPolling(localRequestId)
         return
       }
+      codexDispatch.value = dispatch ?? null
+      codexMessages.value = rows
+      if (syncCodexStreamFromMessages(rows, localRequestId)) startCodexPolling(localRequestId)
+      await nextTick()
+      if (version === conversationVersion) scrollCodexToBottom()
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      if (version !== conversationVersion) {
+        // Only a definite refusal retires a pending ID after navigation.
+        if (submitting.get(tool) !== wait || unresolved.get(tool) !== localRequestId
+          || typeof status !== 'number' || status < 400 || status >= 500 || status === 408) return
+        unresolved.delete(tool)
+        if (activeSuperTool(activeSystemEntry.value) !== tool || codexStreamRequestId.value !== localRequestId) return
+        stopStreamPolling()
+        stopCodexTypewriter(true)
+        showAppToast('派工请求被拒绝，请核对权限和任务内容。', 'error')
+        return
+      }
+      if (wait.signal.aborted || error instanceof TypeError || error instanceof SyntaxError
+        || status === 408 || (typeof status === 'number' && status >= 500 && status < 600)) {
+        return reconcileDispatch(localRequestId)
+      }
+      unresolved.delete(tool)
       stopCodexTypewriter(true)
       showAppToast(error instanceof Error ? error.message : 'Codex 调用失败', 'error')
     } finally {
-      submitting.delete(tool)
-      if (activeSuperTool(activeSystemEntry.value) === tool) codexBusy.value = false
+      if (submitting.get(tool) === wait) {
+        submitting.delete(tool)
+        if (activeSuperTool(activeSystemEntry.value) === tool) codexBusy.value = false
+      }
       if (version === conversationVersion) focusCodexInput()
     }
   }
@@ -596,6 +759,8 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
     if (dutyEmployeeBusy.value) return
     const text = dutyEmployeeDraft.value.trim()
     if (!text) return
+    const owner = dutyOwner
+    const version = conversationVersion
     const localId = `duty-${entry.id}-${Date.now()}`
     const now = new Date().toISOString()
     dutyEmployeeDraft.value = ''
@@ -619,9 +784,14 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
           employee_id: entry.id,
           employee_name: entry.display_name,
         },
-      }, employeeTransport, localUserId.value)
-      if (applyDutyReceipt(entry, result, `${localId}-assistant`)) startDutyReceiptPolling()
+      }, {
+        ...employeeTransport,
+        canSubmit: () => owner === dutyOwner && version === conversationVersion && dutyId.value === entry.id,
+      }, localUserId.value)
+      if (owner !== dutyOwner) return
+      if (applyDutyReceipt(entry, result, `${localId}-assistant`) && dutyId.value === entry.id) startDutyReceiptPolling()
     } catch (error) {
+      if (owner !== dutyOwner) return
       appendDutyEmployeeMessage(entry.id, {
         id: `${localId}-error`,
         role: 'assistant',
@@ -630,7 +800,7 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
         status: '失败',
       })
     } finally {
-      dutyEmployeeBusy.value = false
+      if (owner === dutyOwner) dutySubmissions.value.delete(entry.id)
     }
   }
 

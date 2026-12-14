@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
+from filelock import FileLock
 
 from app.infrastructure.tenant_scope import current_tenant_id
 from app.utils.path_io.json_records import encode_json_line as _safe_json_line
@@ -45,12 +46,29 @@ def group_row_visible(row: dict[str, Any]) -> bool:
     if tid is None:
         return True
     raw = row.get("tenant_id") if isinstance(row, dict) else None
-    if raw is None:
-        return False
-    try:
-        return int(raw) == int(tid)
-    except (TypeError, ValueError):
-        return False
+    return type(raw) in (int, str) and str(raw) == str(tid)
+
+
+def group_owner(group: dict[str, Any]) -> int | None:
+    """Only intact rooms in this tenant participate in reads and catalog rewrites."""
+    if not isinstance(group, dict) or not group_row_visible(group):
+        return None
+    owner = group.get("user_id")
+    if type(owner) is str and owner.isascii() and owner.isdecimal() and len(owner) <= 19:
+        owner = int(owner)
+    if type(owner) is not int or owner <= 0:
+        return None
+    if not isinstance(group.get("id"), str) or not group["id"].strip():
+        return None
+    if not isinstance(group.get("members", []), list):
+        return None
+    return owner
+
+
+def message_owned_by(row: dict[str, Any], user_id: int) -> bool:
+    """Keep unidentifiable rows in storage, outside history and progress calculations."""
+    owner = row.get("user_id")
+    return type(owner) in (int, str) and str(owner) == str(user_id) and group_row_visible(row)
 
 
 def stamp_group_chat_tenant(row: dict[str, Any]) -> dict[str, Any]:
@@ -70,14 +88,11 @@ class GroupChatRepository:
         self.root = root / "ai_group_chat"
         self.root.mkdir(parents=True, exist_ok=True)
         self._groups_path = self.root / "groups.jsonl"
+        self.catalog_lock = FileLock(self.root / ".groups.lock", timeout=3)
         self._messages_path = self.root / "messages.jsonl"
 
     def user_groups(self, user_id: int) -> list[dict[str, Any]]:
-        rows = [
-            g
-            for g in self.all_groups()
-            if int(g.get("user_id") or 0) == int(user_id) and group_row_visible(g)
-        ]
+        rows = [g for g in self.all_groups() if group_owner(g) == int(user_id)]
         return GroupChatRepository.dedupe_groups_by_id(rows)
 
     @staticmethod
@@ -101,54 +116,38 @@ class GroupChatRepository:
                 index[gid] = len(out)
                 out.append(g)
                 continue
-            keep = out[index[gid]]
-            seen_m = {
-                str(m.get("employee_id") or "")
-                for m in keep.get("members", [])
-                if isinstance(m, dict)
-            }
-            for m in g.get("members", []) or []:
-                if isinstance(m, dict) and str(m.get("employee_id") or "") not in seen_m:
-                    keep.setdefault("members", []).append(m)
-                    seen_m.add(str(m.get("employee_id") or ""))
-            if g.get("is_pinned"):
-                keep["is_pinned"] = True
-            if g.get("is_followed"):
-                keep["is_followed"] = True
+            GroupChatRepository._merge_group(out[index[gid]], g)
         return out
 
+    @staticmethod
+    def _merge_group(keep: dict[str, Any], g: dict[str, Any]) -> None:
+        seen_m = {
+            str(m.get("employee_id") or "") for m in keep.get("members", []) if isinstance(m, dict)
+        }
+        for m in g.get("members", []) or []:
+            if isinstance(m, dict) and str(m.get("employee_id") or "") not in seen_m:
+                keep.setdefault("members", []).append(m)
+                seen_m.add(str(m.get("employee_id") or ""))
+        if g.get("is_pinned"):
+            keep["is_pinned"] = True
+        if g.get("is_followed"):
+            keep["is_followed"] = True
+
     def compact_groups_file_if_needed(self) -> None:
-        """groups 存储出现同 (user_id, id) 重复条目时,去重重写文件(自愈历史脏数据)。"""
-        all_groups = self.all_groups()
-        seen: set[tuple[int, str]] = set()
-        has_dup = False
-        for g in all_groups:
-            if not isinstance(g, dict):
-                continue
-            gid = str(g.get("id") or "")
-            if not gid:
-                continue
-            key = (int(g.get("user_id") or 0), gid)
-            if key in seen:
-                has_dup = True
-                break
-            seen.add(key)
-        if not has_dup:
-            return
-        by_user: dict[int, list[dict[str, Any]]] = {}
-        order: list[int] = []
-        for g in all_groups:
-            if not isinstance(g, dict):
-                continue
-            uid = int(g.get("user_id") or 0)
-            if uid not in by_user:
-                by_user[uid] = []
-                order.append(uid)
-            by_user[uid].append(g)
-        compacted: list[dict[str, Any]] = []
-        for uid in order:
-            compacted.extend(GroupChatRepository.dedupe_groups_by_id(by_user[uid]))
-        self.rewrite_groups(compacted)
+        """Merge only matching valid groups, leaving unknown records in place."""
+        rows = self.all_groups()
+        first: dict[tuple[int, str], dict[str, Any]] = {}
+        compacted = []
+        for row in rows:
+            key = self.group_key(row)
+            if key is not None:
+                if key in first:
+                    self._merge_group(first[key], row)
+                    continue
+                first[key] = row
+            compacted.append(row)
+        if len(compacted) < len(rows):
+            self.rewrite_groups(compacted)
 
     def all_groups(self) -> list[dict[str, Any]]:
         return self.read_jsonl(self._groups_path)
@@ -300,29 +299,52 @@ class GroupChatRepository:
         token = self.message_cipher().encrypt(payload).decode("ascii")
         return f"{self._ENCRYPTED_MESSAGE_PREFIX}{token}\n"
 
+    @staticmethod
+    def _parse_record(line: bytes) -> dict[str, Any] | None:
+        try:
+            item = json.loads(line.decode("utf-8"))
+            if not isinstance(item, dict):
+                return None
+            if b"\\u" in line:
+                json.dumps(item, ensure_ascii=False).encode("utf-8")
+            return item
+        except (ValueError, RecursionError):
+            return None
+
     def read_jsonl(self, path: Path) -> list[dict[str, Any]]:
         if not path.exists():
             return []
-        rows: list[dict[str, Any]] = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(item, dict):
-                rows.append(item)
-        return rows
+        with path.open("rb") as stream:
+            return [
+                item
+                for line in stream
+                if line.strip() and (item := self._parse_record(line)) is not None
+            ]
 
     def append_group(self, group: dict[str, Any]) -> None:
-        with self._groups_path.open("a", encoding="utf-8") as fh:
-            fh.write(_safe_json_line(stamp_group_chat_tenant(group)))
+        data = _safe_json_line(stamp_group_chat_tenant(group)).encode("utf-8")
+        with self.catalog_lock, self._groups_path.open("a+b") as fh:
+            if fh.tell():
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    data = b"\n" + data
+            fh.write(data)
 
     def rewrite_groups(self, groups: list[dict[str, Any]]) -> None:
-        with self._groups_path.open("w", encoding="utf-8") as fh:
-            for g in groups:
-                fh.write(_safe_json_line(g))
+        # Keep unreadable lines for reconciliation. Never truncate the live catalog.
+        with self.catalog_lock, tempfile.TemporaryDirectory(dir=self.root) as directory:
+            staged = Path(directory) / self._groups_path.name
+            with staged.open("wb") as fh:
+                for group in groups:
+                    fh.write(_safe_json_line(group).encode("utf-8"))
+                if self._groups_path.exists():
+                    with self._groups_path.open("rb") as source:
+                        for line in source:
+                            if line.strip() and self._parse_record(line) is None:
+                                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(staged, self._groups_path)
 
     def append_messages(self, messages: list[dict[str, Any]]) -> None:
         with self._messages_path.open("a", encoding="utf-8") as fh:
@@ -352,9 +374,12 @@ class GroupChatRepository:
     @staticmethod
     def replace(groups: list[dict[str, Any]], updated: dict[str, Any]) -> list[dict[str, Any]]:
         key = GroupChatRepository.group_key(updated)
+        if key is None:
+            return groups
         return [updated if GroupChatRepository.group_key(g) == key else g for g in groups]
 
     @staticmethod
-    def group_key(group: dict[str, Any]) -> tuple[int, str]:
+    def group_key(group: dict[str, Any]) -> tuple[int, str] | None:
         """Department IDs are shared across users; every mutation needs the owner."""
-        return int(group.get("user_id") or 0), str(group.get("id"))
+        owner = group_owner(group)
+        return (owner, group["id"]) if owner is not None else None

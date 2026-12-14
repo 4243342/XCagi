@@ -1,10 +1,12 @@
 import { ref, computed, watch, getCurrentScope, onScopeDispose, type Ref } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch } from '@/utils/apiBase'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 const MIN_RECORD_MS = 300
 const MAX_RECORD_MS = 60_000
+const RECORDER_STOP_TIMEOUT_MS = 5_000
 const TRANSCRIPTION_TIMEOUT_MS = 90_000
 const VOICE_PREFERRED_MIME_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg', 'audio/mp4', 'audio/wav']
 type VoiceState = 'idle' | 'requesting' | 'recording' | 'transcribing' | 'error'
@@ -117,7 +119,6 @@ export function useChatVoiceInput({ messageInput, isLoading, sessionId, focusInp
   async function submitVoiceBlob(blob: Blob, isCurrent: () => boolean) {
     const controller = new AbortController()
     transcription = controller
-    const timeout = window.setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS)
     voiceColdHint.value = !voiceModelWarm.value
     voiceState.value = 'transcribing'
     try {
@@ -125,8 +126,10 @@ export function useChatVoiceInput({ messageInput, isLoading, sessionId, focusInp
       const ext = mime.includes('webm') ? 'webm' : mime.includes('ogg') ? 'ogg' : /mp4|m4a/.test(mime) ? 'm4a' : /wav|wave/.test(mime) ? 'wav' : 'bin'
       const form = new FormData()
       form.append('file', blob, `chat-voice.${ext}`)
-      const response = await apiFetch('/api/voice/transcribe', { method: 'POST', body: form, signal: controller.signal })
-      const raw = await response.text()
+      const { response, raw } = await readWithDeadline(async signal => {
+        const response = await apiFetch('/api/voice/transcribe', { method: 'POST', body: form, signal })
+        return { response, raw: await response.text() }
+      }, TRANSCRIPTION_TIMEOUT_MS, '语音识别超时', controller)
       if (!isCurrent()) return
       if (controller.signal.aborted) throw new DOMException('请求已中断', 'AbortError')
       let data: { success?: boolean; detail?: string; message?: string; error?: string; data?: { text?: string; elapsed_ms?: number; cold_start?: boolean; model_loaded?: boolean } } | null = null
@@ -157,7 +160,6 @@ export function useChatVoiceInput({ messageInput, isLoading, sessionId, focusInp
       const message = controller.signal.aborted ? '语音识别超时，结果可能仍在处理，请稍后核对' : error instanceof Error ? error.message : '语音识别失败'
       setVoiceError(message.length > 48 ? `${message.slice(0, 48)}...` : message)
     } finally {
-      window.clearTimeout(timeout)
       if (transcription === controller) transcription = null
     }
   }
@@ -229,6 +231,12 @@ export function useChatVoiceInput({ messageInput, isLoading, sessionId, focusInp
     if (cancel) { cleanupVoiceInput(); return }
     voiceColdHint.value = !voiceModelWarm.value
     voiceState.value = 'transcribing'
+    resetTimers()
+    // Some devices become inactive without delivering the final data and stop events.
+    maxTimer = window.setTimeout(() => {
+      cleanupVoiceInput()
+      setVoiceError('录音停止超时，请重试')
+    }, RECORDER_STOP_TIMEOUT_MS)
     try { if (recorder.state !== 'inactive') recorder.stop() } catch {
       cleanupVoiceInput()
       setVoiceError('录音停止失败，请重试')
@@ -241,9 +249,11 @@ export function useChatVoiceInput({ messageInput, isLoading, sessionId, focusInp
     const controller = new AbortController()
     warmRequest = controller
     try {
-      const response = await apiFetch('/api/voice/warm', { method: 'POST', signal: controller.signal, timeoutMs: 120_000 })
-      if (response.ok) {
-        const result = await response.json()
+      const result = await readWithDeadline(async signal => {
+        const response = await apiFetch('/api/voice/warm', { method: 'POST', signal, timeoutMs: 120_000 })
+        return response.ok ? response.json() : null
+      }, 120_000, '语音预热超时', controller)
+      if (result) {
         if (token !== generation || scope !== scopeKey() || controller.signal.aborted) return
         voiceModelWarm.value = result?.success === true && result?.data?.model_loaded === true
         notifyApiReachable('voice-warm')

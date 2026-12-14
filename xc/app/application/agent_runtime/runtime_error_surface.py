@@ -8,6 +8,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from app.application.agent_runtime.configuration import RuntimeSetupError
 
+RUNTIME_SETUP_BLOCKED = (
+    "运行配置未通过检查，请在模型设置中核对当前版本的运行验收和入口配置，勿重复提交原任务。"
+)
+
 _QUALIFICATION_ERRORS = {
     "runtime_qualification_required": "当前路由的运行验收尚未完成。",
     "runtime_qualification_failed": "当前模型尚未通过独立运行验收。",
@@ -138,7 +142,30 @@ def gateway_failure_message(
     result: dict[str, Any], *, reconciling: bool, not_started: bool, fallback: str
 ) -> str:
     """Describe the host stage without exposing exceptions or inferring task effects."""
-    if result.get("ok") is not False or result.get("error_code") != "runtime_unavailable":
+    if result.get("ok") is not False:
+        return fallback
+    if result.get("error_code") == "runtime_policy_blocked":
+        if (
+            result.get("failure_stage") == "runtime_setup"
+            and result.get("execution_state") == "blocked"
+            and not reconciling
+            and not any(
+                result.get(key)
+                for key in (
+                    "pending_approval",
+                    "needs_user_input",
+                    "business_receipts",
+                    "business_completed",
+                    "verified_operations",
+                    "tool_calls",
+                    "output",
+                    "execution_started",
+                )
+            )
+        ):
+            return RUNTIME_SETUP_BLOCKED
+        return fallback
+    if result.get("error_code") != "runtime_unavailable":
         return fallback
     stage = result.get("failure_stage")
     labels = {
@@ -172,6 +199,30 @@ def gateway_failure_message(
     else:
         guidance = "请先核对任务状态和回执，勿重复提交。"
     return f"{labels[stage]}，{reason}。{guidance}"
+
+
+def apply_setup_failure(
+    result: dict[str, Any],
+    error: Exception,
+    *,
+    stage: str,
+    admitted: bool,
+    resuming: bool,
+    has_parent: bool,
+) -> None:
+    """Keep specific setup receipts and avoid inferring the outcome of a previous attempt."""
+    from app.application.agent_runtime.configuration import RuntimeSetupError
+
+    if isinstance(error, RuntimeSetupError):
+        result.update(
+            failure_stage="runtime_setup", resume_required=resuming, execution_state="blocked"
+        )
+        if error.receipt_problem:
+            result["receipt_problem"] = error.receipt_problem
+        if stage == "runtime_setup" and not resuming and not has_parent and not admitted:
+            result["execution_started"] = False
+    elif stage == "runtime_setup" and not admitted and result["error_code"] == "runtime_policy_blocked":
+        result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
 
 
 def public_runtime_failure(error: Exception) -> dict[str, Any]:
@@ -231,6 +282,19 @@ _REVIEW_FAILURE_MESSAGES = {
     "goal_verification_context_exhausted": "目标核验内容超过上下文容量，尚不能确认任务完成。",
 }
 _EXECUTION_FAILURE_MESSAGES = {
+    "xiaox_context_limit": "小 X 的上下文达到上限，本轮未完成。",
+    "xiaox_session_budget": "小 X 的会话预算已用尽，本轮未完成。",
+    "xiaox_usage_limit": "模型服务报告用量已达上限，本轮未完成。",
+    "xiaox_rate_limit": "模型服务触发限流，本轮未完成。",
+    "xiaox_overloaded": "模型服务暂时过载，本轮未完成。",
+    "xiaox_model_missing": "模型服务找不到指定模型，请核对模型配置。",
+    "xiaox_unauthorized": "模型请求未获授权，请核对原任务的模型授权。",
+    "xiaox_bad_request": "模型服务未接受请求格式，本轮未完成。",
+    "xiaox_service_error": "模型服务内部出错，本轮未完成。",
+    "xiaox_connection_failed": "小 X 的请求连接失败，请核对原任务回执。",
+    "xiaox_stream_connection": "小 X 无法建立响应流，请核对原任务回执。",
+    "xiaox_stream_lost": "小 X 的响应流已断开，请核对原任务回执，勿重复提交。",
+    "xiaox_attempt_limit": "小 X 的请求已达到重试上限，请核对原任务回执。",
     "model_request_timeout": "模型请求超时，本轮未确认任务完成。",
     "llm_timeout": "模型请求超时，本轮未确认任务完成。",
     "model_request_failed": "模型请求失败，本轮未确认任务完成。",
