@@ -15,7 +15,12 @@ from app.application.ai_chat.chat_recovery_write import (
     queued_chat_source_guard,
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.domain.task_lifecycle.chat_delivery_receipt import (
+    delivered_receipt,
+    valid_message_ids,
+    valid_revision,
+)
+from app.utils.operational_errors import RECOVERABLE_ERRORS, is_database_lock_error
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
@@ -450,18 +455,9 @@ def _delivery_receipt_matches(
     return bool(
         receipt.get("run_id") == run.run_id
         and receipt.get("turn_id") == turn_id
+        and valid_revision(receipt.get("scope"))
         and receipt.get("scope") == _delivery_scope(run)
         and receipt.get("result_digest") == result_digest
-    )
-
-
-def _delivered_receipt(receipt: dict[str, Any]) -> bool:
-    ids = receipt.get("message_ids")
-    return bool(
-        receipt.get("state") == "delivered"
-        and isinstance(ids, list)
-        and ids
-        and all(type(item) is int and item > 0 for item in ids)
     )
 
 
@@ -503,7 +499,7 @@ def queued_delivery_status(run: AgentRun) -> str | None:
         receipt = _mapping(receipts.get(key))
         if not _delivery_receipt_matches(receipt, run, candidate, digest):
             continue
-        if _delivered_receipt(receipt):
+        if delivered_receipt(receipt):
             return "delivered"
         if receipt.get("state") in ("failed", "pending"):
             states.append(receipt["state"])
@@ -585,7 +581,7 @@ def record_queued_chat_delivery(
         return
     key = canonical_digest({"turn_id": turn_id, "owner": observed.user_id})
     digest = canonical_digest(result)
-    ids = [item for item in message_ids if type(item) is int and item > 0]
+    ids = message_ids if valid_message_ids(message_ids) else []
     delivery = {
         "state": "delivered" if ids else "failed",
         "turn_id": turn_id,
@@ -595,7 +591,7 @@ def record_queued_chat_delivery(
         **({"message_ids": ids} if ids else {}),
     }
     try:
-        for _ in range(2):
+        for attempt in range(2):
             current = repository.get(observed.run_id)
             if current is None or _delivery_scope(current) != scope:
                 return
@@ -604,18 +600,35 @@ def record_queued_chat_delivery(
                 return
             receipts = _mapping(current.metadata.get("delivery_receipts"))
             prior = _mapping(receipts.get(key))
-            if prior == delivery or (
+            if (not ids and prior == delivery) or (
                 _delivery_receipt_matches(prior, current, turn_id, digest)
-                and _delivered_receipt(prior)
+                and delivered_receipt(prior)
             ):
                 return
             updated = copy.deepcopy(current)
             updated.metadata["delivery_receipts"] = {**receipts, key: delivery}
             if sweep is not None and isinstance(repository, SQLAlchemyAgentRunRepository):
-                with repository.transaction() as db:
-                    begin_reply_write(db, sweep=sweep)
-                    if repository.save_if_unchanged_in_session(db, updated, current):
-                        return
+                acquiring = False
+                try:
+                    with repository.transaction() as db:
+                        acquiring = True
+                        begin_reply_write(db, sweep=sweep)
+                        acquiring = False
+                        if repository.save_if_unchanged_in_session(db, updated, current):
+                            return
+                except RECOVERABLE_ERRORS as exc:
+                    # Only the ledger lock failed. Re-read the original run in the
+                    # remaining sweep budget, never replay a write or a commit.
+                    if (
+                        not acquiring
+                        or attempt
+                        or not ids
+                        or sweep.sqlite_wait_seconds < 0.001
+                        or getattr(exc, "connection_invalidated", False)
+                        or not is_database_lock_error(exc)
+                    ):
+                        raise
+                    continue
             elif repository.save_if_unchanged(updated, current):
                 return
     except RECOVERABLE_ERRORS:
@@ -755,8 +768,14 @@ def reconcile_queued_chat_reply(
         result, repair_retry = queued_delivery_result(run, turn_id)
         if not publish or result is None or not chat_result_consistent(run, key, result):
             return False
-        payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         result_digest = canonical_digest(result)
+        if sweep is not None:
+            prior = _mapping(_mapping(run.metadata.get("delivery_receipts")).get(key))
+            if delivered_receipt(prior) and _delivery_receipt_matches(
+                prior, run, turn_id, result_digest
+            ):
+                return False
+        payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         delivery_attempt = (repository, run, turn_id, result)
         token = set_request_active_mod_id(mod)
         try:

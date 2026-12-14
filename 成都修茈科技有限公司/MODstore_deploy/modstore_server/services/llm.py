@@ -394,6 +394,7 @@ async def chat_dispatch_via_platform_only(
         prepare_platform_call,
     )
 
+    format_kwargs: dict[str, Any] = {}
     model = normalize_model(provider, model, base_url)
     reservation = prepare_platform_call(provider, model, messages, max_tokens)
     if reservation is not None:
@@ -401,6 +402,18 @@ async def chat_dispatch_via_platform_only(
         # A hidden second provider call has no separate budget reservation.
         # The strategic runtime may select another approved route on a new call.
         fallback_kwargs = {}
+        # Opt in only on the management route whose JSON support was verified.
+        if (
+            provider == "litellm"
+            and model == "xcmax-xiaomi-fast"
+            and reservation.get("kind") == "strategic_planning"
+            and reservation.get("admission", {}).get("budget_source")
+            == "xiaoc_management_planning_unlimited"
+        ):
+            format_kwargs = {
+                "response_format": {"type": "json_object"},
+                "forbid_reasoning_fallback": True,
+            }
     result = None
     try:
         call = chat_dispatch(
@@ -410,6 +423,7 @@ async def chat_dispatch_via_platform_only(
             model=model,
             messages=messages,
             max_tokens=max_tokens,
+            **format_kwargs,
             **fallback_kwargs,
         )
         if reservation is not None:

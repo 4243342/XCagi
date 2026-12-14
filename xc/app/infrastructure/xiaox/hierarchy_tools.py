@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_orchestrator.run_model_support import readable_plan_history
 from app.infrastructure.xiaox.binding import XiaoxBinding, XiaoxBindingError
 
 if TYPE_CHECKING:
@@ -280,6 +281,8 @@ def _task_workspace_parent_context(
     from app.application.agent_orchestrator.unified_task import _request_fingerprint
     from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
+    if not readable_plan_history(child, require_plan=True):
+        return context
     original = child.metadata.get("runtime_context") or {}
     ancestor = parent.metadata.get("runtime_context") or {}
     plan = child.metadata.get("plan") or {}
@@ -438,6 +441,8 @@ def narrow_hierarchy_actions(
             raise XiaoxBindingError("parent_missing", "原员工祖先任务不存在")
         plan = parent.metadata.get("runtime_hierarchy")
         if plan:
+            if not readable_plan_history(current):
+                raise XiaoxBindingError("hierarchy_authority_changed", "原层级业务计划无法核验")
             runtime = parent.metadata.get("xiaox_runtime") or {}
             XiaoxBindingStore._validate_goal(parent, runtime)
             task_id = (current.metadata.get("task_context") or {}).get("task_id")

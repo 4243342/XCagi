@@ -23,12 +23,16 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
   page.on('pageerror', error => { if (errors.length < 20) errors.push(error.message) })
   await page.goto('/list-perf/index.html', { waitUntil: 'domcontentloaded' })
   await expect(page.locator('#list-perf-fixture')).toBeVisible({ timeout: 30000 })
+  const viewport = page.viewportSize()
+  if (!viewport) throw new Error('Missing measured viewport')
+  const assertViewport = () => expect(page.viewportSize(), 'viewport must remain unchanged during sampling').toEqual(viewport)
   const session = await context.newCDPSession(page)
   await session.send('Performance.enable')
   await session.send('HeapProfiler.enable')
 
   async function snapshot(label: string, mountMs: number | null = null) {
     await paint(page)
+    assertViewport()
     await session.send('HeapProfiler.collectGarbage')
     const heap = await session.send('Runtime.getHeapUsage')
     const perf = await session.send('Performance.getMetrics')
@@ -105,6 +109,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       expect(await page.locator('tbody tr[data-row-id]').count()).toBe(0)
     }
     expect(errors, 'page errors invalidate measurements').toEqual([])
+    assertViewport()
     completed = true
   } finally {
     writeFileSync(info.outputPath('memory-curve.json'), JSON.stringify({
@@ -113,7 +118,7 @@ test('1k/10k business rows: DOM, mount latency and Chromium heap trajectory', as
       source_sha: process.env.SOURCE_SHA || '',
       baseline_or_candidate: strict ? 'candidate' : 'baseline',
       scope: 'synthetic real Vue DataTable in Chromium on CI; not native Electron/Flutter or production ERP network',
-      runner: { node: process.version, browser: 'chromium', viewport: { width: 1440, height: 900 } },
+      runner: { node: process.version, browser: 'chromium', viewport },
       point_count: points.length, points, page_errors: errors,
     }, null, 2))
     await session.detach()

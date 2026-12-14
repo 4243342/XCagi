@@ -92,9 +92,13 @@ class CrossEncoderReranker:
             if pending is None:
                 pending = Future()
                 self._load_deadline = time.monotonic() + _MODEL_LOAD_WAIT
-                threading.Thread(
-                    target=self._initialize, args=(pending,), name="rag-reranker-load", daemon=True
-                ).start()
+                try:
+                    threading.Thread(
+                        target=self._initialize, args=(pending,), name="rag-reranker-load", daemon=True
+                    ).start()
+                except RuntimeError:
+                    logger.warning("精排模型加载线程启动失败", exc_info=True)
+                    return None
                 self._loading = pending
             remaining = self._load_deadline - time.monotonic()
 

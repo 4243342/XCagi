@@ -12,7 +12,7 @@ from app.application.agent_runtime.verification_budget import (
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
 if TYPE_CHECKING:
-    from app.application.agent_orchestrator.run_models import RunEvent
+    from app.application.agent_orchestrator.run_models import AgentRun, RunEvent
 
 PROTOCOL = "xiaox.lifecycle.v1"
 METHODS = frozenset({"turn/started", "turn/completed", "item/started", "item/completed"})
@@ -134,6 +134,43 @@ def _identity(value: Any) -> str:
     return value
 
 
+# SDK error messages and additionalDetails may contain private request data.
+# Keep only known discriminants from the authenticated terminal event.
+_NATIVE_ERRORS = {
+    "contextWindowExceeded": "xiaox_context_limit",
+    "sessionBudgetExceeded": "xiaox_session_budget",
+    "usageLimitExceeded": "xiaox_usage_limit",
+    "rateLimitExceeded": "xiaox_rate_limit",
+    "serverOverloaded": "xiaox_overloaded",
+    "modelNotFound": "xiaox_model_missing",
+    "unauthorized": "xiaox_unauthorized",
+    "badRequest": "xiaox_bad_request",
+    "internalServerError": "xiaox_service_error",
+}
+_NATIVE_TRANSPORT_ERRORS = {
+    "httpConnectionFailed": "xiaox_connection_failed",
+    "responseStreamConnectionFailed": "xiaox_stream_connection",
+    "responseStreamDisconnected": "xiaox_stream_lost",
+    "responseTooManyFailedAttempts": "xiaox_attempt_limit",
+}
+
+
+def _native_error_facts(error: Any) -> dict[str, Any]:
+    info = error.get("codexErrorInfo") if isinstance(error, dict) else None
+    if isinstance(info, str) and info in _NATIVE_ERRORS:
+        return {"native_error_kind": _NATIVE_ERRORS[info]}
+    if not isinstance(info, dict) or len(info) != 1:
+        return {}
+    variant, details = next(iter(info.items()))
+    if variant not in _NATIVE_TRANSPORT_ERRORS or not isinstance(details, dict):
+        return {}
+    fields: dict[str, Any] = {"native_error_kind": _NATIVE_TRANSPORT_ERRORS[variant]}
+    status = details.get("httpStatusCode")
+    if type(status) is int and 400 <= status <= 599:
+        fields["native_http_status"] = status
+    return fields
+
+
 def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     method = event.get("method")
     if method not in METHODS:
@@ -180,6 +217,8 @@ def _event_fact(event: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         "status": native_status,
         "receipt_digest": canonical_digest(native),
     }
+    if method == "turn/completed" and native_status == "failed":
+        fact.update(_native_error_facts(native.get("error")))
     if event.get("observation_source") == "native_snapshot":
         fact["observation_source"] = "native_snapshot"
     if kind == "mcpToolCall":
@@ -430,7 +469,7 @@ def _stage_summary(fact: dict[str, Any], target: dict[str, Any]) -> str:
 
 
 def reduce_runtime_event(
-    run: Any, metadata: dict[str, Any], event: dict[str, Any], *, generation: int, host_attempt: int
+    run: AgentRun, metadata: dict[str, Any], event: dict[str, Any], *, generation: int, host_attempt: int
 ) -> RunEvent:
     """Pure mutation retried only by the existing SQL run CAS boundary."""
     fact, native = _event_fact(event)

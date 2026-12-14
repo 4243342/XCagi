@@ -565,3 +565,49 @@ def test_outcome_append_readback_rejects_different_or_partial_original_record(or
         handle.write('{"run_id":')
     with pytest.raises(ValueError, match="incomplete"):
         store._has_recorded_outcome(final)
+
+
+@pytest.mark.parametrize("throttle", [None, "cooldown", "below_threshold"])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "completed_failed",
+        "success_invalid",
+        "skipped_invalid",
+        "heartbeat_invalid",
+        "completedx",
+        [],
+        None,
+        {},
+    ],
+)
+def test_invalid_finalized_status_preserves_checkpoint_under_admission(original, throttle, status):
+    harness, calls, *_ = original
+    assert harness.runtime.run()["status"] == "waiting_reconciliation"
+    write = harness.runtime.state.write_memory
+
+    def interrupt(memory):
+        write(memory)
+        if (memory.get("pending_execution") or {}).get("state") == "finalized":
+            raise KeyboardInterrupt("lost process after final checkpoint")
+
+    harness.runtime.state = replace(harness.runtime.state, write_memory=interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        harness.runtime.run()
+    harness.runtime.state = replace(harness.runtime.state, write_memory=write)
+    memory = store._load_loop_memory()
+    memory["pending_execution"]["final_outcome"]["status"] = status
+    store._write_loop_memory(memory)
+    pending = copy.deepcopy(memory["pending_execution"])
+    effects = copy.deepcopy(calls)
+    if throttle:
+        harness.runtime.policy = replace(
+            harness.runtime.policy, admit=lambda **_: {"should_run": False, "reason": throttle}
+        )
+    result = harness.runtime.run()
+    assert result["status"] == "waiting_reconciliation"
+    assert result["reconciliation_reason"] == "pending_finalization_requires_reconciliation"
+    assert result["requires_reconciliation"] is True
+    assert store._load_loop_memory()["pending_execution"] == pending
+    assert calls == effects
+    assert len(harness.calls) == 3 and harness.outcomes == []

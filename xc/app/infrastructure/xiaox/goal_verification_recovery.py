@@ -383,16 +383,28 @@ def recover_abandoned_goal_verification(
     else:
         previous = binding.run
         current = copy.deepcopy(previous)
+        from app.application.aiopen.service import api_key_execution_publication_scope
         from app.db.models.agent import AgentRunRecord
 
-        with time_budget_write(run_id), store.repository.transaction() as db:
+        with (
+            time_budget_write(run_id),
+            api_key_execution_publication_scope(
+                previous.metadata.get("runtime_context") or {}
+            ) as credential_current,
+            store.repository.transaction() as db,
+        ):
             recover(current, current.metadata["xiaox_runtime"])
             if not fence_time_observations(db, current):
                 raise XiaoxBindingError("goal_verification_changed", "原活动时间证据已变化")
-            db.query(AgentRunRecord).filter_by(run_id=run_id).update(
+            locked = db.query(AgentRunRecord).filter_by(run_id=run_id).update(
                 {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
             )
+            if locked != 1:
+                raise XiaoxBindingError("binding_missing", "原核验任务已不存在")
             store._validate_control(previous)
+            # Recover modifies only the candidate; recheck the original authority
+            # under the same transaction before publishing that candidate.
+            publication_guard(db, previous, previous.metadata["xiaox_runtime"], credential_current)
             if not store.repository.save_if_unchanged_in_session(db, current, previous):
                 raise XiaoxBindingError("goal_verification_changed", "原核验检查点已变化")
     return True

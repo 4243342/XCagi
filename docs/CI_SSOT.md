@@ -46,3 +46,11 @@ Mod 宿主独立回归保留全部 12 个原测试选择器，并单独保存 `h
 ## 发布后自动回执对账
 
 根级 [Release acceptance closeout](../.github/workflows/release-acceptance-closeout.yml) 每小时第 7、37 分钟自动读取真实公开版本指针及同版本/同 SHA 的管理员安装回执。沿用 `xc/scripts/dev/release_acceptance_closeout.py` 的独立业务验收、持久化与原工单关闭/重开机制；不以候选配置、单平台成功或 CI 结果替代客户验收。手动派发默认只读，缺 `MARKET_ADMIN_TOKEN` 明确失败，公开日志和工单不写入设备 ID、原始错误或客户数据。原 `xc/.github/workflows/release-acceptance-closeout.yml` 已迁入并退役。此对账不是发布前真机安装执行器，不自动生成验收或批准记录。
+
+## MODstore 主线发布证据
+
+在 main 手动运行 [发布 CI](../.github/workflows/fhd-ci-cd.yml)，固定调度当时的 SHA。工程检查、Agent 跨模块合约和商店 Python / Java 工作流均成功后，才生成本次 attempt 的业务回执。发布审批也要核验同 SHA 运行的原始制品。
+
+[安全证据入口](../.github/workflows/fhd-security-full-scan.yml) 只接收安全负责人已有的全量签名报告，不执行扫描。受保护环境 security-evidence-main 通过变量 MODSTORE_EVIDENCE_PUBLIC_KEY 提供 PEM 公钥，通过机密 MODSTORE_SIGNED_RELEASE_REPORTS 提供 JSON。其 payload 是原始 UTF-8 文档的 Base64，signature 是对原始字节的 SHA-256 签名的 Base64。文档包含 repository 和按现行 REQUIRED_SCANNERS 索引的 reports，每份包含 release_sha、source_sha、available、scanned_at 和 findings。每个发现须明确给出 id、severity、status、secret 和 applicable。仅发布去标识化结果，保留全部发现的等级与状态。缺件、身份不符、过期或未通过原门禁会停止，不能用日报代替，重试需重新派发。两次调度须对应同一 main SHA。
+
+生产调度继续使用审批文件、签名制品、不可变切换和独立读回。发布前在主机使用数据库容器的匹配客户端生成独立快照，验证目录和整份数据流。夜间备份、异地复制与恢复演练各自保留。工作流注册不代表已有通过回执。

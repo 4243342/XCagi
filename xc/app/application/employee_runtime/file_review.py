@@ -186,13 +186,27 @@ def revoke_file_review(db, grant):
         row.preference_value = json.dumps({**duty, "enabled": False, "generation": uuid4().hex})
 
 
+def _active_budget(duty):
+    """An exhausted budget still allows review of already admitted tasks."""
+    if not isinstance(duty, dict) or duty.get("enabled") is not True:
+        return False
+    limit = duty.get("review_limit")
+    admitted = duty.get("reviews_admitted")
+    return (
+        type(limit) is int
+        and type(admitted) is int
+        and 1 <= limit <= 2147483647
+        and 0 <= admitted <= limit
+    )
+
+
 def review_generation(db, grant):
     row = _record(db, _storage(grant.tenant_id, grant.owner_user_id, grant.id))
     if row:
         try:
             duty = json.loads(row.preference_value)
             if (
-                duty["enabled"] is True
+                _active_budget(duty)
                 and duty["device_id"] == grant.device_id
                 and duty["reviews_admitted"] < duty["review_limit"]
                 and utc_now_naive() < datetime.fromisoformat(duty["expires_at"])
@@ -245,7 +259,7 @@ def _live(db, context, receipt_id, *, lock=False):
     duty = json.loads(row.preference_value) if row else {}
     marker = context.get("_file_review_duty", {})
     if (
-        not duty.get("enabled")
+        not _active_budget(duty)
         or duty["generation"] != data["file_review_generation"]
         or marker
         != {
@@ -351,7 +365,7 @@ def consider_file_source(receipt_id, *, stopped=None):
         row = _record(db, _storage(tenant, owner, grant))
         duty = json.loads(row.preference_value) if row else {}
         if (
-            not duty.get("enabled")
+            not _active_budget(duty)
             or duty["generation"] != data["file_review_generation"]
             or duty["reviews_admitted"] >= duty["review_limit"]
             or duty["device_id"] != _device()

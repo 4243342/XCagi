@@ -741,10 +741,7 @@ def test_peer_authorization_failure_preserves_batch_until_recovery(status, tmp_p
             "SELECT status, retry_count FROM sync_outbox ORDER BY id"
         ).fetchall() == [("pending", 1), ("pending", 0)]
 
-    response = MagicMock()
-    response.read.return_value = b'{"success": true, "received": 1}'
-    response.__enter__.return_value = response
-    accepted = _mock_http_opener(response)
+    accepted = _mock_http_opener(side_effect=_echo_delivery)
     with _shared_scope_push_0(accepted, db):
         result = push_outbox(remote_host="127.0.0.1", remote_port=9999)
     assert result == {"sent": 2, "failed": 0, "total_pending": 2}
@@ -956,10 +953,7 @@ def test_invalid_outbox_payload_preserves_original_and_entity_order(tmp_path, mo
 
     blocked = next(item for item in db.get_pending_outbox() if item["id"] == 1)
     assert blocked["payload"] is None
-    response = MagicMock()
-    response.read.return_value = b'{"success": true, "received": 1}'
-    response.__enter__.return_value = response
-    opener = _mock_http_opener(response)
+    opener = _mock_http_opener(side_effect=_echo_delivery)
     with _shared_scope_push_0(opener, db):
         assert push_outbox("127.0.0.1", 9999) == {
             "sent": 1,
@@ -983,3 +977,12 @@ def test_invalid_outbox_payload_preserves_original_and_entity_order(tmp_path, mo
         assert conn.execute(
             "SELECT status FROM sync_outbox ORDER BY id"
         ).fetchall() == [("pending",), ("pending",), ("sent",)]
+
+
+def _echo_delivery(request, **kwargs):
+    from io import BytesIO
+
+    delivery_id = json.loads(request.data)["delivery_id"]
+    return BytesIO(
+        json.dumps({"success": True, "received": 1, "delivery_ids": [delivery_id]}).encode()
+    )

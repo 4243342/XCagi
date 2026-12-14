@@ -330,15 +330,15 @@ def main():
         if not run_id.isdecimal():
             raise ValueError("numeric evidence run ID required")
         runs[key] = _api(f"/repos/{repo}/actions/runs/{run_id}")
-        if runs[key].get("head_sha") != sha:
-            source_evidence[key] = read_source_evidence(
-                repo,
-                key,
-                runs[key],
-                sha,
-                api=_api,
-                read_archive=lambda artifact: _archive(repo, artifact),
-            )
+        # Even an exact-head controller must produce its own immutable artifact.
+        source_evidence[key] = read_source_evidence(
+            repo,
+            key,
+            runs[key],
+            sha,
+            api=_api,
+            read_archive=lambda artifact: _archive(repo, artifact),
+        )
     verify(
         approval,
         sha,

@@ -520,7 +520,8 @@ def _actions_fhd(
                 )
             else:
                 trust_error = direct_python_pack_trust_error(
-                    skill_owner_root or pack_root, verifier=verify_direct_python_pack_trust
+                    skill_owner_root or pack_root,
+                    verifier=lambda path: verify_direct_python_pack_trust(path, context=runtime_context),
                 )
                 from app.mod_sdk.data_key_audit import employee_audit_runner, is_audit_employee
 
