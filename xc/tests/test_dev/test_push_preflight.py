@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
@@ -99,3 +101,42 @@ def test_added_line_numbers_real_git_plus_prefix(tmp_path):
         encoding="utf-8",
     )
     assert pf.added_line_numbers(git("diff", "-U0", "HEAD", "--", "CHANGELOG.md")) == [3, 4]
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85", "\r", "\v", "\f", "\x1c"])
+@pytest.mark.parametrize("current", [False, True])
+def test_changelog_uses_git_lf_lines(tmp_path, monkeypatch, separator, current):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args])
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "probe@example.invalid")
+    git("config", "user.name", "probe")
+    app = tmp_path / "xc/app/feature.py"
+    app.parent.mkdir(parents=True)
+    app.write_text("value = 0\n", encoding="utf-8")
+    changelog = tmp_path / "xc/CHANGELOG.md"
+    before = f"## Unreleased\n- Current{separator}part{separator}part\n## Released\n- Old\n"
+    changelog.write_bytes(before.encode("utf-8"))
+    gate = tmp_path / "gate.yml"
+    gate.write_text('      - "xc/app/**"\n', encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    app.write_text("value = 1\n", encoding="utf-8")
+    after = (
+        before.replace("## Released", "- New\n## Released")
+        if current
+        else before.replace("- Old", "- Changed old")
+    )
+    changelog.write_bytes(after.encode("utf-8"))
+    monkeypatch.setattr(pf, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(pf, "GATE_WORKFLOW", gate)
+    assert pf.check_changelog("HEAD", "candidate")[0] is current
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_unreleased_range_counts_final_git_line(ending):
+    assert pf.unreleased_range("## Unreleased\n- Current" + ending) == (1, 2)
+
+
+def test_added_line_numbers_unicode_separator_is_not_diff_structure():
+    assert pf.added_line_numbers("@@ -2,0 +3,2 @@\n+note\u2028+not a separate line\n+next\n") == [3, 4]
