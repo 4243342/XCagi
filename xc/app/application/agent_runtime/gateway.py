@@ -36,6 +36,10 @@ from app.application.agent_runtime.public_result import (
     request_persistence_uncertain,
 )
 from app.application.agent_runtime.runtime_error_surface import apply_setup_failure
+from app.application.agent_runtime.verification_budget import (
+    INTERACTIVE_BUDGET_KEY,
+    interactive_query_budget,
+)
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
 from app.domain.task_lifecycle.agent_runtime_contract import (
@@ -227,6 +231,7 @@ async def run_runtime_task_async(
     _repository: SQLAlchemyAgentRunRepository | None = None,
     _task_id: str | None = None,
     _management_dispatch: bool = False,
+    _interactive_chat: bool = False,
 ) -> dict[str, Any]:
     """Create or explicitly resume a durable host-owned runtime parent."""
     resolved_id = str(run_id or "")
@@ -246,6 +251,7 @@ async def run_runtime_task_async(
             or type(answer_to_waiting_input) is not bool
             or type(start_paused) is not bool
             or type(start_queued) is not bool
+            or type(_interactive_chat) is not bool
             or (start_paused and start_queued)
             or (start_paused and run_id)
             or (
@@ -610,7 +616,14 @@ async def run_runtime_task_async(
                 parent.add_event("runtime.staged", "任务已保存，等待显式恢复")
             elif start_queued:
                 stage_queued_request(parent, request_key, queued_payload)
-            apply_ai_budget_metadata(parent, context)
+            if _interactive_chat:
+                budget = interactive_query_budget(route.context_window)
+                parent.metadata[INTERACTIVE_BUDGET_KEY] = budget
+                apply_ai_budget_metadata(
+                    parent, context, {"ai_cost_budget_units": budget["cost_units"]}
+                )
+            else:
+                apply_ai_budget_metadata(parent, context)
             if error := continuation_conversation_error(parent, context):
                 raise XiaoxBindingError("conversation_changed", error)
             from app.domain.task_lifecycle.control import TaskLifecycleError
@@ -730,6 +743,16 @@ async def run_runtime_task_async(
         ].require_capabilities(required)
         app.include_router(model_router)
         app.include_router(mcp_router)
+        # Read the original host-issued budget after queue handoff or resume.
+        # A subsequent user message cannot replenish the same run allowance.
+        interactive = parent.metadata.get(INTERACTIVE_BUDGET_KEY)
+        turn_seconds = settings.turn_timeout_seconds
+        model_config = route.runtime_identity()
+        if interactive is not None:
+            turn_seconds = min(turn_seconds, interactive["active_seconds"])
+            model_config["max_model_calls"] = min(
+                route.max_model_calls, interactive["model_calls"]
+            )
         with LocalRuntimeServer(app) as server:
             config = XiaoxTransportConfig(
                 runtime_root=settings.runtime_root,
@@ -742,7 +765,7 @@ async def run_runtime_task_async(
                 context_window=route.context_window,
                 auto_compact_token_limit=route.context_window - route.max_output_tokens,
                 codex_bin=settings.codex_bin,
-                turn_timeout_seconds=settings.turn_timeout_seconds,
+                turn_timeout_seconds=turn_seconds,
             )
             failure_stage = "runtime_execution"
             runtime_invoked = True
@@ -757,7 +780,7 @@ async def run_runtime_task_async(
                 completion_mode=completion_mode,
                 allowed_actions=actions,
                 runtime_config={
-                    **route.runtime_identity(),
+                    **model_config,
                     "gate_required": gate is not None,
                     "authorized_model_routes": authorized_routes,
                 },
