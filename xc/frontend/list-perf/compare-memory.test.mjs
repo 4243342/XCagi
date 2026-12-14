@@ -30,7 +30,7 @@ function fixture(side, selection = side === 'candidate') {
     add('soak-cleared-' + i, 0)
   }
   return { evidence_type: 'measured', completed: true,
-    runner: { node: process.version, browser: 'chromium' },
+    runner: { node: process.version, browser: 'chromium', viewport: { width: 1440, height: 900 } },
     source_sha: (side === 'baseline' ? 'a' : 'b').repeat(40),
     baseline_or_candidate: side, point_count: points.length, points, page_errors: [] }
 }
@@ -52,6 +52,7 @@ function run(t, mutate, expected, mutateBaseline = () => {}, options = {}) {
     if (options.shas) {
       const environment = { source_sha: data.source_sha, node: process.version, chromium: '123.0.0.0',
         platform: 'linux', architecture: 'x64', lock_sha256: 'a'.repeat(64), run_id: '123', attempt: '1' }
+      Object.assign(environment, options.sharedEnvironment)
       if (side === 'candidate') Object.assign(environment, options.environment)
       fs.writeFileSync(path.join(root, side, 'environment.json'), JSON.stringify(environment))
     }
@@ -126,4 +127,31 @@ for (const [key, value] of Object.entries({ source_sha: referenceShas[0], chromi
   node: 'v18', run_id: '124', attempt: '2', platform: 'darwin', architecture: 'arm64', lock_sha256: 'x' })) {
   test('reject mismatched or invalid environment ' + key, t =>
     run(t, () => {}, 1, undefined, { shas: referenceShas, environment: { [key]: value } }))
+}
+
+test('accept different valid lock digests', t =>
+  run(t, () => {}, 0, undefined, { shas: referenceShas, environment: { lock_sha256: 'b'.repeat(64) } }))
+test('keep legacy offline comparisons without viewport', t =>
+  run(t, d => { delete d.runner.viewport }, 0, d => { delete d.runner.viewport }))
+test('reject missing baseline viewport with requested SHAs', t =>
+  run(t, () => {}, 1, d => { delete d.runner.viewport }, { shas: referenceShas }))
+for (const [name, mutate] of Object.entries({
+  'different viewport width': d => { d.runner.viewport.width = 320 },
+  'different viewport height': d => { d.runner.viewport.height = 480 },
+  'missing viewport': d => { delete d.runner.viewport },
+  'missing width': d => { delete d.runner.viewport.width },
+  'zero width': d => { d.runner.viewport.width = 0 },
+  'negative height': d => { d.runner.viewport.height = -1 },
+  'fractional width': d => { d.runner.viewport.width = 1.5 },
+  'string width': d => { d.runner.viewport.width = '1440' },
+  'unsafe integer width': d => { d.runner.viewport.width = Number.MAX_SAFE_INTEGER + 1 },
+})) {
+  test('reject ' + name, t => run(t, mutate, 1, undefined, { shas: referenceShas }))
+}
+for (const [key, value] of [
+  ['run_id', null], ['run_id', ''], ['run_id', 123], ['run_id', '0'],
+  ['attempt', null], ['attempt', ''], ['attempt', '0'], ['attempt', 'x'], ['attempt', '1\n'],
+]) {
+  test('reject shared invalid run identity ' + key + ' ' + JSON.stringify(value), t =>
+    run(t, () => {}, 1, undefined, { shas: referenceShas, sharedEnvironment: { [key]: value } }))
 }
