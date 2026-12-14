@@ -275,6 +275,10 @@ async function promote(goalId: string) {
         </dd>
         <dt>今日自主轮次</dt>
         <dd>{{ life.state.budget.cycles }} / {{ planningCurrent ? '不限额' : life.state.policy.daily_cycle_limit }}</dd>
+        <template v-if="life.state.isolated_planning_hold">
+          <dt>历史拒绝请求</dt>
+          <dd>{{ life.state.isolated_planning_hold.reserved_tokens }} tokens 单独预留待核对，未结算</dd>
+        </template>
         <dt>管理端规划</dt>
         <dd>{{ planningCurrent ? '不限额，可能产生费用' : life.state.policy.management_planning_unlimited === true ? '请核对授权与有效期' : '按原预算核验' }}</dd>
         <dt>自主探索</dt>

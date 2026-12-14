@@ -121,6 +121,10 @@ def gateway_life(database, monkeypatch, tmp_path):
         assert request.method == "POST" and request.url.path == "/v1/chat/completions"
         body = json.loads(request.content)
         assert body["model"] == MODEL
+        if MODEL == "xcmax-xiaomi-fast" and gateway.get("management_grant"):
+            assert body["response_format"] == {"type": "json_object"}
+        else:
+            assert "response_format" not in body
         observations = json.loads(body["messages"][1]["content"])["observations"]
         asset_refs = [
             item["ref"] for item in observations if item["ref"].startswith("company:assets:")
@@ -131,7 +135,8 @@ def gateway_life(database, monkeypatch, tmp_path):
         with database() as session:
             pending = session.scalars(
                 select(LlmClientRequest).where(
-                    LlmClientRequest.client_request_id.startswith("strategy-discovery-")
+                    LlmClientRequest.client_request_id.startswith("strategy-discovery-"),
+                    LlmClientRequest.state == "processing",
                 )
             ).one()
             assert pending.state == "processing"
@@ -158,6 +163,8 @@ def gateway_life(database, monkeypatch, tmp_path):
                 step.get("request_id") == pending.client_request_id for step in active["steps"]
             )
             gateway["request_id"] = pending.client_request_id
+        if gateway.get("denied"):
+            return httpx.Response(403)
         decision = {
             "action": "propose",
             "summary": "根据已读取的模型目录提出验证任务。",
@@ -452,3 +459,216 @@ def test_management_grant_does_not_authorize_non_life_portfolio(gateway_life):
     gateway_life.update(max_budget=0, record_error=404)
     assert asyncio.run(planning_admission("litellm", MODEL, owner_user_id=7)) is None
     assert all(req.method == "GET" for req in gateway_life["calls"])
+
+
+def test_explicit_denial_isolated_without_replay_or_synthetic_settlement(
+    gateway_life, database, monkeypatch
+):
+    from scripts import hold_rejected_planning as ops
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True, denied=True)
+    state = asyncio.run(runtime.tick_async())
+    assert state["unknown_usage"]
+    request = gateway_life["request_id"]
+    with database() as session:
+        entry = session.scalar(
+            select(LlmClientRequest).where(LlmClientRequest.client_request_id == request)
+        )
+        previous = entry.done_json
+        binding = json.loads(previous)["transport_binding"]
+    rejection = {
+        "request": request,
+        "model": MODEL,
+        "start": binding["started_at"],
+        "end": binding["started_at"],
+        "denied": False,
+    }
+    replacement = "xcmax-xiaomi-fast"
+    monkeypatch.setattr(ops, "denial", lambda _: rejection)
+    with pytest.raises(ValueError):
+        ops.isolate(request, replacement, apply=True)
+    rejection["denied"] = True
+    with pytest.raises(ValueError):
+        ops.isolate(request, replacement, apply=True)
+    with monkeypatch.context() as patch:
+        future = life.utcnow() + timedelta(minutes=2)
+        patch.setattr(life, "utcnow", lambda: future)
+        with pytest.raises(ValueError):
+            ops.isolate(request, MODEL, apply=True)
+        assert ops.isolate(request, replacement) == "verified"
+        assert life.read_state()["unknown_usage"]
+        assert ops.isolate(request, replacement, apply=True) == "held_rejection"
+        with pytest.raises(ValueError):
+            ops.isolate(request, replacement, apply=True)
+    held = life.read_state()
+    assert held["isolated_planning_hold"]["reserved_tokens"] == state["budget"]["reserved_tokens"]
+    assert not held["goals"] and held["budget"]["used_tokens"] == 0
+    with database() as session:
+        entry = session.scalar(
+            select(LlmClientRequest).where(LlmClientRequest.client_request_id == request)
+        )
+        assert entry.state == "held_rejection" and entry.done_json == previous
+    gateway_life["denied"] = False
+    monkeypatch.setitem(globals(), "MODEL", replacement)
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    life._mutate(lambda data, _: data.update(next_wake_at=None))
+    result = asyncio.run(runtime.tick_async())
+    assert result["budget"]["used_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert gateway_life["request_id"] != request
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
+    assert result["isolated_planning_hold"] == held["isolated_planning_hold"]
+    assert (
+        next(e for e in result["events"] if e["model"] == f"litellm/{replacement}")["status"]
+        == "completed"
+    )
+    body = json.loads(gateway_life["calls"][-1].content)
+    assert "1-3 exact refs" in json.loads(body["messages"][1]["content"])["output_contract"]
+
+
+def test_invalid_decision_diagnostics_exclude_model_content_and_extra_names(gateway_life):
+    _management_mode(gateway_life)
+    invalid = {
+        "action": "wait",
+        "summary": "sensitive-sample",
+        "evidence_refs": ["x"] * 9,
+        "untrusted-name": "sensitive-sample",
+    }
+    gateway_life.update(
+        max_budget=0,
+        record_error=404,
+        management_grant=True,
+        response_overrides={
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(invalid)}}]
+        },
+    )
+    state = asyncio.run(runtime.tick_async())
+    cycle = next(row for row in state["events"] if row["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["actual_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert sorted(cycle["details"]["decision_validation"], key=lambda issue: issue["field"]) == [
+        {"field": "decision", "type": "extra_forbidden"},
+        {"field": "evidence_refs", "type": "too_long"},
+    ]
+    assert "sensitive-sample" not in json.dumps(cycle)
+    assert "untrusted-name" not in json.dumps(cycle)
+    assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
+
+
+def test_uncited_alternative_is_not_adopted_or_retried(gateway_life):
+    _management_mode(gateway_life)
+    invalid = {
+        "action": "propose",
+        "summary": "sensitive-proposal",
+        "evidence_refs": ["a"],
+        "goal": {"title": "primary", "description": "read", "evidence_refs": ["a"]},
+        "alternatives": [{"title": "alternative", "tradeoff": "cost", "evidence_refs": []}],
+    }
+    gateway_life.update(
+        max_budget=0,
+        record_error=404,
+        management_grant=True,
+        response_overrides={
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(invalid)}}]
+        },
+    )
+    state = asyncio.run(runtime.tick_async())
+    cycle = next(row for row in state["events"] if row["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["details"]["decision_validation"] == [
+        {"field": "alternatives.evidence_refs", "type": "too_short"}
+    ]
+    posts = [r for r in gateway_life["calls"] if r.method == "POST"]
+    assert len(posts) == 1
+    assert "1-4 observed evidence_refs" in json.loads(posts[0].content)["messages"][0]["content"]
+    assert cycle["actual_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert not state["goals"] and state["budget"]["reserved_tokens"] == 0
+    assert "sensitive-proposal" not in json.dumps(cycle)
+
+
+def test_management_reserves_response_before_selecting_observations(gateway_life, monkeypatch):
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True)
+    original = runtime.cognition_messages
+    budget_limits = []
+
+    def crowded(state, domain, facts, *, max_prompt_tokens):
+        budget_limits.append(max_prompt_tokens)
+        extra = [{"ref": f"extra:{i}", "text": "证据" * 150} for i in range(12)]
+        return original(state, domain, facts + extra, max_prompt_tokens=max_prompt_tokens)
+
+    monkeypatch.setattr(runtime, "cognition_messages", crowded)
+    state = asyncio.run(runtime.tick_async())
+    event = next(e for e in state["events"] if e["kind"] == "enterprise")
+    assert event["status"] == "completed"
+    assert budget_limits == [32768 - 1600]
+    budget = event["details"]["decision_budget"]
+    assert budget["output_limit"] == 1600
+    assert budget["prompt_bound"] + 1600 <= budget["total_limit"] == 32768
+    receipt = event["details"]["model_receipts"][0]
+    assert receipt["max_tokens"] == 1600
+    assert receipt["reserved_tokens"] == budget["prompt_bound"] + 1600
+
+
+@pytest.mark.parametrize("finish", ["length", "max_tokens", "MAX_TOKENS"])
+def test_truncated_valid_json_fails_once_then_recovers_on_next_wake(
+    gateway_life, monkeypatch, finish
+):
+    from modstore_server import scheduler_runtime
+
+    _management_mode(gateway_life)
+    gateway_life.update(max_budget=0, record_error=404, management_grant=True)
+    recorded = []
+    monkeypatch.setattr(scheduler_runtime, "record_job_run", lambda **kw: recorded.append(kw))
+    # Return a syntactically valid proposal with an explicit truncation signal.
+    original = httpx.AsyncClient.send
+
+    async def truncated(self, request, **kwargs):
+        response = await original(self, request, **kwargs)
+        if request.method == "POST":
+            payload = response.json()
+            payload["choices"][0]["finish_reason"] = finish
+            return httpx.Response(200, json=payload, headers=response.headers, request=request)
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx.AsyncClient, "send", truncated)
+        state = asyncio.run(runtime.tick_async())
+    cycle = next(e for e in state["events"] if e["kind"] == "enterprise")
+    assert cycle["status"] == "failed"
+    assert cycle["details"]["reason"] == "model_decision_truncated"
+    assert cycle["details"]["failure_classification"]["category"] == "model"
+    assert not state["goals"] and not state["unknown_usage"]
+    assert state["budget"]["used_tokens"] == PROMPT_TOKENS + COMPLETION_TOKENS
+    assert state["budget"]["reserved_tokens"] == 0
+    first_request = gateway_life["request_id"]
+    assert asyncio.run(runtime.tick_async())["status"] == "idle"
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 1
+    assert [(row["job_id"], row["status"], row["error"]) for row in recorded] == [
+        ("xiaoc_model_decision", "failed", "model_decision_truncated")
+    ]
+    life._mutate(lambda data, _: data.update(next_wake_at=None))
+    after = asyncio.run(runtime.tick_async())
+    assert gateway_life["request_id"] != first_request
+    assert len([r for r in gateway_life["calls"] if r.method == "POST"]) == 2
+    assert after["budget"]["used_tokens"] == 2 * (PROMPT_TOKENS + COMPLETION_TOKENS)
+    assert len(after["goals"]) == 1
+    assert [row["status"] for row in recorded] == ["failed", "success"]
+
+
+def test_denial_requires_exact_call_bounds_and_original_receipt():
+    from scripts.hold_rejected_planning import _reservation_matches
+
+    receipt = {
+        "max_tokens": 1600,
+        "reserved_tokens": 31504,
+        "admission": {"max_total_tokens": 32768, "max_output_tokens": 1600},
+    }
+    budget = {"total_limit": 32768, "output_limit": 1600, "prompt_bound": 29904}
+    details = {"reservation": 32768, "decision_budget": budget, "model_receipts": [receipt]}
+    assert _reservation_matches(details, receipt)
+    assert not _reservation_matches({"reservation": 32768}, receipt)
+    assert not _reservation_matches({**details, "model_receipts": []}, receipt)
+    for key in budget:
+        changed = {**budget, key: budget[key] + 1}
+        assert not _reservation_matches({**details, "decision_budget": changed}, receipt)

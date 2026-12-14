@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, TypeVar
 
+from pydantic import ValidationError
+
 from modstore_server.operational_errors import BOUNDARY_ERRORS
 from modstore_server.xiaoc_goal_management import (
     candidate_gate,
@@ -49,6 +51,8 @@ class LifeBlocked(ValueError):
 
 
 BLOCKED_SUMMARIES = {
+    "model_decision_truncated": "模型回复达到输出上限，未采用不完整的决策。已记账，下轮按原授权重新观察。",
+    "model_decision_invalid": "模型回复未通过决策校验，未采纳建议。已记账，下轮按原授权重新观察。",
     "life_cycle_prompt_budget_exhausted": "本轮预算不足以容纳观察上下文，尚未调用模型；请核对每日额度与本轮可用预算。",
     "platform_model_not_configured": "尚未配置可用的平台模型，本轮未调用模型。",
     "platform_quota_unknown_or_exhausted": "平台模型额度未知或已耗尽，本轮未调用模型。",
@@ -56,6 +60,7 @@ BLOCKED_SUMMARIES = {
     "litellm_budget_below_minimum": "LiteLLM 网关当前周期的预算余量低于准入下限，本轮未调用模型。",
     "litellm_budget_unknown": "暂时无法核实 LiteLLM 网关当前周期的预算余量，本轮未调用模型。",
     "research_not_configured": "尚未配置自托管 SearXNG，兴趣探索等待研究来源配置。",
+    "planning_hold_requires_review": "原拒绝请求仍单独预留，请核对替代线路与授权。",
     "model_usage_unknown": "模型调用用量尚未核实，已保留预算等待原回执，本轮不采纳模型建议。",
     "portfolio_task_exceeds_life_cycle_budget": "原批准任务所需令牌超过本轮可用预算，尚未执行该任务。",
     "life_policy_changed_or_lease_lost": "全局授权已改变或本轮租约已失效，已停止后续行动并保留已有回执。",
@@ -295,9 +300,10 @@ class CyclePorts:
                 )
             ):
                 continue
-            if status["status"] in {"approved", "executing"} and not portfolio_goal_closed(
-                status, now=datetime.now(UTC)
-            ):
+            if status["status"] in {
+                "approved",
+                "executing",
+            } and not portfolio_goal_closed(status, now=datetime.now(UTC)):
                 return {"goal": goal, "snapshot": status}
         return None
 
@@ -322,6 +328,25 @@ class CyclePorts:
         pending = evolution.pending_budget(self.state, self.domain)
         if pending is not None:
             return {"evolution": pending, "facts": []}
+        observations = {}
+        if self.domain == "enterprise":
+            from modstore_server import xiaoc_operations as operations
+
+            observations = await asyncio.to_thread(operations.observe)
+            self.active()
+            diagnostics = operations.discover(self.state, observations)
+            if diagnostics:
+                facts = [
+                    {
+                        "ref": goal["evidence_refs"][0],
+                        "text": json.dumps(goal["observation"], ensure_ascii=False),
+                    }
+                    for goal in diagnostics
+                ]
+                self.evidence = [fact["ref"] for fact in facts]
+                self.details["sources"] = facts
+                return {"facts": facts, "discovered_goals": diagnostics}
+
         from modstore_server.strategy_planner import collect_context
 
         context = await self.write_in_thread(collect_context)
@@ -364,6 +389,8 @@ class CyclePorts:
             for metric, item in projection.items():
                 forecast = {"metric_id": metric, **item}
                 facts.append(_fact("world-review", forecast, world_forecast=forecast))
+        if observations:
+            facts.append(_fact("company:operations", observations))
         for key in ("customer_value", "assets", "repo", "domains"):
             value = context.get(key)
             if isinstance(value, dict):
@@ -468,7 +495,10 @@ class CyclePorts:
         if not facts:
             raise LifeBlocked("no_observed_context")
         from modstore_server.xiaoc_self_metrics import with_cycle_receipts
-        from modstore_server.xiaoc_self_model import cognition_projection, employee_preflight
+        from modstore_server.xiaoc_self_model import (
+            cognition_projection,
+            employee_preflight,
+        )
 
         self_snapshot = await asyncio.to_thread(with_cycle_receipts, self.state)
         self.active()
@@ -553,25 +583,61 @@ class CyclePorts:
         except HTTPException as exc:
             raise LifeBlocked("platform_model_not_configured") from exc
         provider, model = route["provider"], route["model"]
+        hold = self.state.get("isolated_planning_hold")
+        if hold:
+            from modstore_server.llm_catalog import get_models_for_credentials
+            from modstore_server.llm_key_resolver import platform_credentials
+
+            if (
+                provider != "litellm"
+                or not self.state["policy"].get("management_planning_unlimited")
+                or hold["owner_user_id"] != self.claim["owner_user_id"]
+                or hold["grant_revision"] != self.state.get("management_planning_grant_revision")
+            ):
+                raise LifeBlocked("planning_hold_requires_review")
+            key, base = platform_credentials(provider)
+            catalog = await get_models_for_credentials(
+                hold["owner_user_id"],
+                provider,
+                api_key=key,
+                base_url=base,
+                force_refresh=False,
+            )
+            model = hold["replacement"]
+            if (
+                model not in (catalog.get("runtime_models") or [])
+                or model == hold["denial"]["model"]
+            ):
+                raise LifeBlocked("planning_hold_requires_review")
         diagnostics: dict[str, str] = {}
         admission = await planning_admission(
-            provider, model, owner_user_id=self.claim["owner_user_id"], diagnostics=diagnostics
+            provider,
+            model,
+            owner_user_id=self.claim["owner_user_id"],
+            diagnostics=diagnostics,
         )
         if admission is None:
             diagnostic = diagnostics.get("quota_diagnostic")
             if diagnostic in BLOCKED_SUMMARIES:
                 self.details["quota_diagnostic"] = diagnostic
             raise LifeBlocked("platform_quota_unknown_or_exhausted")
+        if hold and admission.get("budget_source") != "xiaoc_management_planning_unlimited":
+            raise LifeBlocked("planning_hold_requires_review")
         admission = dict(admission)
         admission["max_total_tokens"] = min(
             admission["max_total_tokens"], self.claim["reserved_tokens"]
         )
+        # Budget for a complete management decision BEFORE selecting observations.
+        # The gateway charges the same conservative prompt bound in its reservation.
+        # A full context used to leave only 128-280 tokens for the JSON object.
+        management = admission.get("budget_source") == "xiaoc_management_planning_unlimited"
+        output_reserve = min(1600, admission["max_output_tokens"]) if management else 128
         try:
             messages, refs = cognition_messages(
                 self.state,
                 self.domain,
                 state["facts"],
-                max_prompt_tokens=admission["max_total_tokens"] - 128,
+                max_prompt_tokens=admission["max_total_tokens"] - output_reserve,
             )
         except CognitionContextError as exc:
             raise LifeBlocked(str(exc)) from exc
@@ -588,6 +654,11 @@ class CyclePorts:
         )
         if output_bound < 128:
             raise LifeBlocked("life_cycle_prompt_budget_exhausted")
+        self.details["decision_budget"] = {
+            "prompt_bound": prompt_bound,
+            "output_limit": output_bound,
+            "total_limit": admission["max_total_tokens"],
+        }
         admission["max_output_tokens"] = output_bound
         self.active()
         self.model = f"{provider}/{model}"
@@ -609,15 +680,39 @@ class CyclePorts:
                     self.actual_tokens = sum(int(row["actual_tokens"]) for row in receipts)
         if self.actual_tokens is None:
             raise LifeBlocked("model_usage_unknown")
+        # Never parse a cut-off answer, even when its prefix happens to be valid JSON.
+        # Do not retain provider text or retry a paid call inside this reservation.
+        if result.get("finish_reason") in ("length", "max_tokens", "MAX_TOKENS"):
+            self.details["decision_validation"] = [{"field": "decision", "type": "truncated"}]
+            raise ValueError("model_decision_truncated")
         if not result.get("ok"):
             raise LifeBlocked("model_returned_no_usable_result")
         self.active()
-        decision = parse_decision(
-            str(result.get("content") or ""),
-            refs=refs,
-            level=self.state["level"],
-            domain=self.domain,
-        )
+        try:
+            decision = parse_decision(
+                str(result.get("content") or ""),
+                refs=refs,
+                level=self.state["level"],
+                domain=self.domain,
+            )
+        except ValidationError as exc:
+            # No model text or arbitrary extra field names in persistent diagnostics.
+            from modstore_server.xiaoc_life_cognition import LifeDecision
+
+            issues = exc.errors(include_url=False, include_context=False, include_input=False)
+            self.details["decision_validation"] = [
+                {
+                    "field": (
+                        "alternatives.evidence_refs"
+                        if field == "alternatives" and issue["loc"][-1:] == ("evidence_refs",)
+                        else field if field in LifeDecision.model_fields else "decision"
+                    ),
+                    "type": issue["type"],
+                }
+                for issue in issues[:5]
+                for field in [next(iter(issue["loc"]), None)]
+            ]
+            raise
         # Reusing a human-confirmed case is a scoped citation in a NEW proposal,
         # not a task approval, a causal result or an executable strategy.
         if decision.goal is not None:
@@ -686,7 +781,30 @@ class CyclePorts:
                 "summary": "已将原改进批准接入公司工程预算提案，等待原审批。",
             }
         if state.get("discovered_goals"):
+            from modstore_server import xiaoc_operations as operations
+
             goal = dict(state["discovered_goals"][0])
+            if goal.get("candidate_origin") == operations.ORIGIN:
+                current = await asyncio.to_thread(operations.observe)
+                self.active()
+                verified = [
+                    item
+                    for item in state["discovered_goals"]
+                    if operations.still_current(item, current, self.claim["owner_user_id"])
+                ]
+                self.details["operations_readback"] = [item["id"] for item in verified]
+                if not verified:
+                    return {
+                        "status": "blocked",
+                        "summary": "复核时原故障证据已变化，未生成调查任务。",
+                    }
+                return {
+                    "goals": verified,
+                    "status": "completed",
+                    "summary": "已复核并登记待审批调查目标，未重派原任务："
+                    + "、".join(item["title"] for item in verified),
+                }
+
             policy = self.state.get("policy", {})
             limits = policy.get("portfolio_limits")
             employee = policy.get("employee_id")
@@ -1234,7 +1352,10 @@ class CyclePorts:
             and state.get("decision")
             and self.details.get("model_note_status") == "unverified_suggestion"
         ):
-            receipt = {"status": "model_suggestion_only", "evidence_refs": list(self.evidence)}
+            receipt = {
+                "status": "model_suggestion_only",
+                "evidence_refs": list(self.evidence),
+            }
         self.details["reflection_receipt"] = receipt
         return state
 
@@ -1339,7 +1460,9 @@ async def _continue_at_act(
 
             with life_operation("reconcile"):
                 usage = await asyncio.to_thread(
-                    _verified_usage, ports.claim.get("steps", []), ports.claim["owner_user_id"]
+                    _verified_usage,
+                    ports.claim.get("steps", []),
+                    ports.claim["owner_user_id"],
                 )
         else:
             # The original platform scope completed inside THIS live process.
@@ -1481,7 +1604,10 @@ async def _closeout_at_act(
 
     source_config = {
         **config,
-        "configurable": {**config["configurable"], "checkpoint_id": marker["source_checkpoint_id"]},
+        "configurable": {
+            **config["configurable"],
+            "checkpoint_id": marker["source_checkpoint_id"],
+        },
     }
     source = await graph.aget_state(source_config)
     source_step = source.metadata.get("step") if source.metadata else None
@@ -1629,6 +1755,12 @@ async def _run_locked_cycle(claim: dict[str, Any]) -> dict[str, Any]:
         raise
     except BOUNDARY_ERRORS as exc:
         ports.details["reason"] = str(exc) if isinstance(exc, LifeBlocked) else type(exc).__name__
+        if issues := ports.details.get("decision_validation"):
+            ports.details["reason"] = (
+                "model_decision_truncated"
+                if issues[0]["type"] == "truncated"
+                else "model_decision_invalid"
+            )
         summary_key = ports.details["reason"]
         if summary_key == "platform_quota_unknown_or_exhausted":
             summary_key = ports.details.get("quota_diagnostic", summary_key)
@@ -1642,6 +1774,43 @@ async def _run_locked_cycle(claim: dict[str, Any]) -> dict[str, Any]:
         await ports.drain_writes()
     with life_operation("settle"):
         return ports.finish(result)
+
+
+def _record_decision_health(claim: dict[str, Any], settled: dict[str, Any]) -> None:
+    """Separate actual planning results from the scheduler's minute heartbeat."""
+    from modstore_server.scheduler_runtime import record_job_run
+
+    event = next(
+        (row for row in settled.get("events", []) if row.get("id") == "cycle:" + claim["cycle_id"]),
+        None,
+    )
+    if not event or not event.get("model") or event.get("kind") != claim["domain"]:
+        return
+    details = event.get("details") or {}
+    if not details.get("decision_budget") or details.get("to_phase") != "settled":
+        return
+    reason = details.get("reason")
+    if reason in (
+        "model_decision_truncated",
+        "model_decision_invalid",
+        "model_returned_no_usable_result",
+        "model_usage_unknown",
+    ):
+        error = reason
+    elif details.get("model_note_status") == "unverified_suggestion":
+        error = ""
+    else:
+        error = "model_decision_unverified"
+    start = datetime.fromisoformat(claim["started_at"]).astimezone(UTC).replace(tzinfo=None)
+    end = datetime.fromisoformat(event["created_at"]).astimezone(UTC).replace(tzinfo=None)
+    record_job_run(
+        job_id="xiaoc_model_decision",
+        status="failed" if error else "success",
+        started_at=start,
+        finished_at=end,
+        duration_ms=max(0.0, (end - start).total_seconds() * 1000),
+        error=error,
+    )
 
 
 async def tick_async() -> dict[str, Any]:
@@ -1685,7 +1854,9 @@ async def tick_async() -> dict[str, Any]:
                     state.get("self_identity_checks", []) if same_revision else []
                 )
                 claim["state"]["self_promptfoo_checks"] = state.get("self_promptfoo_checks", [])
-                return await run_claimed_cycle(claim)
+                result = await run_claimed_cycle(claim)
+                _record_decision_health(claim, result)
+                return result
         return {"status": "idle", "identity_id": state["identity_id"]}
 
 

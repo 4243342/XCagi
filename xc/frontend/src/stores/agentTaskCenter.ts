@@ -5,8 +5,8 @@ import { defineStore } from 'pinia'
 import agentRunsApi from '@/api/agentRuns'
 import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
-import { buildFullApiUrl } from '@/api/core'
-import { AGENT_TERMINAL_STATES, isQueuedControlConflict, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
+import { buildFullApiUrl, shouldRetryRead } from '@/api/core'
+import { AGENT_TERMINAL_STATES, isQueuedControlConflict, pendingTaskAction, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
@@ -53,17 +53,41 @@ function validTaskSnapshot(task: AgentTaskSummary): boolean {
 }
 
 function validSummaries(rows: AgentTaskSummary[]): AgentTaskSummary[] {
+  // Count before validation so a broken copy cannot select a conflicting run.
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    if (typeof row?.task_id === 'string') counts.set(row.task_id, (counts.get(row.task_id) ?? 0) + 1)
+  }
   // A lightweight update can advance the run ID before replacing the embedded
   // run. Keep the new summary without attributing the old run to this attempt.
   return rows.map(row => row?.active_run_id && row.active_run?.run_id && row.active_run.run_id !== row.active_run_id
     ? { ...row, active_run: undefined }
-    : row).filter(validTaskSnapshot)
+    : row).filter(row => validTaskSnapshot(row) && counts.get(row.task_id) === 1)
 }
 
 function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
   const task = response?.data
   return response?.success === true && task?.task_id === id && validTaskSnapshot(task) &&
     !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0
+}
+
+function taskStatusBehind(detail: AgentTaskSummary, latest: AgentTaskSummary | null, verifyDetail = false): boolean {
+  if (!latest || latest.task_id !== detail.task_id || latest.user_id !== detail.user_id || latest.tenant_id !== detail.tenant_id
+    || latest.attempt !== detail.attempt || !controlRunId(detail) || controlRunId(latest) !== controlRunId(detail)
+    || latest.status === detail.status) return false
+  const summaryAt = Date.parse(latest.updated_at || '')
+  const detailAt = Date.parse(detail.updated_at || '')
+  // An equal-timestamp detail that disagrees with the observed state is not verified.
+  // For list merging alone, retain the existing terminal-state precedence.
+  return summaryAt > detailAt || (summaryAt === detailAt && (verifyDetail
+    || (AGENT_TERMINAL_STATES.has(latest.status) && !AGENT_TERMINAL_STATES.has(detail.status))))
+}
+
+function mergeListSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary | null): AgentTaskSummary {
+  // A reconnect may replay the last progress tick after the terminal event.
+  // Explicit reconciliation evidence must still reach the task controls.
+  if (known && taskStatusBehind(incoming, known) && !taskHasUncertainReceipt(incoming)) return known
+  return mergeTaskSnapshot(incoming, known)
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
@@ -117,7 +141,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const stale = ref(true)
   const lastVerifiedAt = ref(0)
   const error = ref('')
-  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'refreshing' | 'ready' | 'failed'; message: string }
+  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'refreshing' | 'ready' | 'failed'; message: string; retryOutsideList?: boolean }
   const detailRead = ref<DetailRead>({ taskId: '', status: 'idle', message: '' })
   const selectedDetailRead = computed<DetailRead>(() => detailRead.value.taskId === selectedTaskId.value
     ? detailRead.value
@@ -180,7 +204,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (!stale.value) lastVerifiedAt.value = Date.now()
     const previous = new Map(tasks.value.map((task) => [task.task_id, task]))
     tasks.value = valid.map((task) => {
-      const merged = mergeTaskSnapshot(mergeTaskSnapshot(task, previous.get(task.task_id)), selectedTask.value)
+      const merged = mergeListSnapshot(mergeListSnapshot(task, previous.get(task.task_id)), selectedTask.value)
       // A list without a newer revision cannot undo the post-command read.
       if (confirmed && merged.task_id === confirmed.task_id && merged.attempt === confirmed.attempt
           && controlRunId(merged) === controlRunId(confirmed)
@@ -249,7 +273,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     listController = controller
     const request = (async () => {
       try {
-        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200 }, signal), controller)
+        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200, compact: true }, signal), controller)
         if (requestedScopeVersion !== scopeVersion) return
         if (taskResponse.success === false || !Array.isArray(taskResponse.data)) {
           throw new Error('任务状态读取失败，保留上次记录，请刷新核对')
@@ -286,15 +310,25 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function refreshDetail(): Promise<void> {
+    return startDetailRead(false)
+  }
+
+  function refreshOutsideList(): Promise<void> {
+    // Only a failed heartbeat on a previously verified detail earns one retry.
+    // A second failure leaves the manual retry control in place.
+    return startDetailRead(selectedDetailRead.value.status === 'ready')
+  }
+
+  function startDetailRead(heartbeat: boolean): Promise<void> {
     if (detailInFlight && ['loading', 'refreshing'].includes(selectedDetailRead.value.status)) return detailInFlight
-    const request = readSelectedDetail()
+    const request = readSelectedDetail(heartbeat)
     detailInFlight = request
     return request.finally(() => {
       if (detailInFlight === request) detailInFlight = null
     })
   }
 
-  async function readSelectedDetail(): Promise<void> {
+  async function readSelectedDetail(heartbeat: boolean): Promise<void> {
     if (!selectedTaskId.value) return
     const requestedTaskId = selectedTaskId.value
     const requestedScopeVersion = scopeVersion
@@ -311,24 +345,29 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         && !tasks.value.some(task => task.task_id === requestedTaskId)
       const response = await readTaskState('任务详情', async signal => {
         const first = await agentRunsApi.getTask(requestedTaskId, undefined, signal)
-        if (!noBaseline || signal.aborted || !isCurrent() || !hasRequestedDetail(first, requestedTaskId)) return first
-        // A deep link can start before the first list snapshot. If that snapshot
-        // already shows a newer attempt, re-read once within the original budget.
+        if (signal.aborted || !isCurrent() || !hasRequestedDetail(first, requestedTaskId)) return first
+        // A list update can overtake an in-flight detail read even within one run.
+        // Share the original deadline and allow at most one additional GET.
         const latest = selectedTask.value
-        if (latest?.task_id !== requestedTaskId || latest.user_id !== first.data.user_id
-          || latest.tenant_id !== first.data.tenant_id || !Number.isSafeInteger(latest.attempt)
-          || latest.attempt <= first.data.attempt) return first
+        const newerAttempt = noBaseline && latest?.task_id === requestedTaskId
+          && latest.user_id === first.data.user_id && latest.tenant_id === first.data.tenant_id
+          && Number.isSafeInteger(latest.attempt) && latest.attempt > first.data.attempt
+        if (!newerAttempt && !taskStatusBehind(first.data, latest, true)) return first
         return agentRunsApi.getTask(requestedTaskId, undefined, signal)
       }, controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
       }
+      if (taskStatusBehind(response.data, selectedTask.value, true)) {
+        throw new Error('任务状态已更新，详情尚未同步，请重新读取')
+      }
       publishDetail(response.data)
     } catch (reason) {
       if (!isCurrent()) return
       const message = reason instanceof Error && reason.message ? reason.message : '任务详情读取失败，请刷新核对'
-      detailRead.value = { taskId: requestedTaskId, status: 'failed', message }
+      const retryOutsideList = heartbeat && (controller.signal.aborted || shouldRetryRead(reason, {}))
+      detailRead.value = { taskId: requestedTaskId, status: 'failed', message, ...(retryOutsideList && { retryOutsideList }) }
       error.value = errorMessage(reason)
     } finally {
       if (controller === detailController) detailController = null
@@ -492,11 +531,21 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       }
       if (taskHasUncertainReceipt(detail)) throw new Error('当前任务结果待核对，勿重复提交')
       pendingRetries.delete(id)
+      // A worker may still be applying this exact request even when the run
+      // status permits a new command. Keep other actions available.
+      const latestTask = () => selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
+      if (pendingTaskAction(latestTask()) === action) return
+      if (pendingTaskAction(detail) === action) {
+        if (selected) publishDetail(detail)
+        else void refresh(true)
+        return
+      }
       const sameTarget = () => {
         if (!currentSelection() || approval?.dismissed) return false
-        const latest = selected ? selectedTask.value : tasks.value.find(row => row.task_id === id)
-        if (action === 'approve' && (detail.capabilities?.approve === false || latest?.capabilities?.approve === false
-          || (latest && taskHasUncertainReceipt(latest)))) return false
+        const latest = latestTask()
+        if (latest && taskHasUncertainReceipt(latest)) return false
+        // A button can be withdrawn while the pre-command GET is pending.
+        if (detail.capabilities?.[action] === false || latest?.capabilities?.[action] === false) return false
         return !latest || (latest.task_id === id && controlRunId(latest) === controlRunId(detail)
           && latest.attempt === detail.attempt)
       }
@@ -770,6 +819,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     pendingEmployeeSubmission,
     refresh,
     refreshDetail,
+    refreshOutsideList,
     restartForScope,
     resumeAfterLogin,
     showTaskList,

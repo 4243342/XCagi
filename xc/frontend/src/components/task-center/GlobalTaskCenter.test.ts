@@ -150,7 +150,7 @@ describe('GlobalTaskCenter', () => {
 
     await wrapper.get('.task-center-trigger').trigger('click')
     await flushPromises()
-    expect(apiMock.listTasks).toHaveBeenCalled()
+    expect(apiMock.listTasks).toHaveBeenCalledWith({ limit: 200, compact: true }, expect.any(AbortSignal))
     expect(wrapper.text()).toContain('任务')
     expect(wrapper.text()).toContain('2 个任务')
     expect(wrapper.text()).toContain('客户B销售开票')

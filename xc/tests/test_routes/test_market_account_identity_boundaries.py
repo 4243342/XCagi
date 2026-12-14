@@ -407,3 +407,24 @@ async def test_fast_probe_never_revokes_on_ambiguous_success_status(monkeypatch,
     )
     remote.assert_awaited_once()
     clear.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "shell,cookies,expected",
+    [
+        ("admin", "admin_session_id=a; session_id=e", "a"),
+        ("admin", "session_id=e", ""),
+        ("enterprise", "admin_session_id=a; session_id=e", "e"),
+        ("enterprise", "admin_session_id=a", ""),
+    ],
+)
+def test_market_request_uses_only_current_shell(monkeypatch, shell, cookies, expected):
+    monkeypatch.delenv("ADMIN_SESSION_COOKIE_NAME", raising=False)
+    monkeypatch.delenv("SESSION_COOKIE_NAME", raising=False)
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(b"x-xcmax-client-shell", shell.encode()), (b"cookie", cookies.encode())],
+        }
+    )
+    assert market.session_id_from_request(request) == expected
