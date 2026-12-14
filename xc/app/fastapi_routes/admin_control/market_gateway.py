@@ -31,7 +31,9 @@ _DASHBOARD_MARKET_PATHS = {
 # Keep the host's complete read below the view's 12-second deadline. Only
 # these GET routes accept the corresponding MODstore filter parameters.
 _AUTONOMY_READ_SECONDS = 10.0
+_HANDOFFS = "/api/admin/duty-graph/handoffs"
 _AUTONOMY_READ_FILTERS = {
+    _HANDOFFS: {"kind", "before_id", "limit"},
     "/api/scheduler/runtime": {"stale_after_seconds"},
     "/api/admin/employee-autonomy/execution-coverage": {"window_hours", "production_window_hours"},
     "/api/admin/employee-autonomy/suggestions": {"status", "risk_level", "limit", "offset"},
@@ -113,9 +115,12 @@ class MarketGateway:
             route in {"/api/agent/butler/chat/analysis", "/api/admin/duty-graph/runs"}
             or re.fullmatch(r"/api/employees/[^/]+/execute", route) is not None
         )
-        duty_read = (
-            method.upper() == "GET"
-            and re.fullmatch(r"/api/admin/duty-graph/runs/[0-9]+", route) is not None
+        duty_read = method.upper() == "GET" and (
+            route == _HANDOFFS
+            or re.fullmatch(
+                r"/api/admin/duty-graph/(?:runs|handoffs/(?:cron|incident))/[0-9]+", route
+            )
+            is not None
         )
         session_bound = (
             duty_command
@@ -227,6 +232,8 @@ class MarketGateway:
                 and (path.startswith("/api/ops/self-maintenance/") or dashboard_market)
             )
         )
+        if single_attempt:
+            options["retries"] = 1
         payload = await transport.request(
             method,
             path,
@@ -234,7 +241,6 @@ class MarketGateway:
             authorization=authorization,
             return_error_payload=True,
             **options,
-            **({"retries": 1} if single_attempt else {}),
         )
         if isinstance(payload, JSONResponse):
             if require_admin_session and payload.status_code == 401:
@@ -311,4 +317,15 @@ class MarketGateway:
             api_path == "/api/admin/catalog" or api_path in _DASHBOARD_MARKET_PATHS
         ):
             api_path += "?" + request.url.query
-        return await self._proxy(request, method, api_path, json_body=json_body)
+        payload = await self._proxy(request, method, api_path, json_body=json_body)
+        match = re.fullmatch(r"/api/admin/duty-graph/handoffs/cron/([0-9]{1,19})", api_path)
+        if method == "GET" and match and isinstance(payload, dict):
+            from app.application.admin_control.cron_handoff import original_cron_order
+            from app.fastapi_routes.domains.agent.cron_handoff import preview_authorized
+
+            order = original_cron_order(payload, int(match[1]))
+            can_accept = order is not None and await asyncio.to_thread(
+                preview_authorized, request, order
+            )
+            return {**payload, "original_order": order, "can_accept": can_accept}
+        return payload

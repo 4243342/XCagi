@@ -18,6 +18,7 @@ from app.application.employee_runtime.chat_results import (
 )
 from app.application.employee_runtime.loader import (
     build_employee_context,
+    company_duty_pack,
     load_employee_pack_from_disk,
     parse_employee_config_v2,
     resolve_pack_dir,
@@ -330,7 +331,9 @@ class EmployeeAgent:
             )
             trusted_context = scoped_hierarchy_data(trusted_context, context_keys) or {}
             payload = scoped_hierarchy_data(payload, context_keys) or {}
-            pack = load_employee_pack_from_disk(employee_id)
+            pack = company_duty_pack(employee_id, trusted_context) or load_employee_pack_from_disk(
+                employee_id
+            )
             from app.application.employee_runtime.tool_scope import store_employee_denial
 
             if denial := store_employee_denial(
@@ -346,7 +349,7 @@ class EmployeeAgent:
             manifest = pack.get("manifest") or {}
             from app.mod_sdk.product_plane import employee_execution_block_reason
 
-            boundary_reason = employee_execution_block_reason(employee_id, manifest)
+            boundary_reason = employee_execution_block_reason(employee_id, manifest, trusted_context)
             if boundary_reason:
                 return {
                     "employee_id": employee_id,
@@ -877,9 +880,11 @@ def restore_xiaox_employee_gate(
     expected = original_runtime_context.get("_employee_gate_contract")
     if not isinstance(expected, str) or not expected:
         raise ValueError("原员工工具授权契约缺失，不能恢复")
-    pack = load_employee_pack_from_disk(employee_id)
+    pack = company_duty_pack(employee_id, original_runtime_context) or load_employee_pack_from_disk(
+        employee_id
+    )
     manifest = pack.get("manifest") or {}
-    if employee_execution_block_reason(employee_id, manifest):
+    if employee_execution_block_reason(employee_id, manifest, original_runtime_context):
         raise ValueError("原员工当前不可执行")
     if skill_id := original_runtime_context.get("_management_skill_id"):
         from app.application.employee_runtime.management_skills import load_management_skill

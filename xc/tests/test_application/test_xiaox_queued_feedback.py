@@ -512,3 +512,55 @@ def test_original_feedback_receipt_is_read_only_and_bound_to_live_target(
     assert state.client.get(url).json()["feedback_target"] == missing["feedback_target"]
     assert state.repository.get(run_id).to_dict() == before
     assert state.calls == [] and state.queue.get(run_id).execution_count == 0
+
+
+@pytest.mark.parametrize("collision", ["answer", "observation", "shared"])
+def test_feedback_event_identity_must_be_unique_on_lookup_and_retry(
+    runtime_entry, monkeypatch, collision
+):
+    import json
+
+    from app.db.models.agent import AgentRunRecord
+    from tests.test_application.test_xiaox_chat_delivery import queue_chat
+
+    state = runtime_entry
+    context, queued, _ = queue_chat(state, monkeypatch)
+    run_id = queued["run_id"]
+    url = f"/api/agent/runs/{run_id}"
+    body = {
+        "request_id": "feedback_identity",
+        "runtime_context": {"queued_feedback_for_turn": context["turn_id"]},
+        "message": "保留原有顺序",
+    }
+    receipt = state.client.post(url + "/resume", json=body).json()["feedback_receipt"]
+    params = {"feedback_request_id": body["request_id"]}
+    with state.actor.factory.begin() as db:
+        record = db.get(AgentRunRecord, run_id)
+        original = record.payload_json
+        payload = json.loads(original)
+        events = payload["events"]
+        observation = next(e for e in events if e["data"].get("source_id") == receipt["event_id"])
+        other = next(
+            e for e in events if e["event_id"] not in (observation["event_id"], receipt["event_id"])
+        )
+        if collision == "shared":
+            observation["event_id"] = receipt["event_id"]
+        else:
+            other["event_id"] = (receipt if collision == "answer" else observation)["event_id"]
+        damaged = record.payload_json = json.dumps(payload)
+    state.actor.factory.kw["bind"].dispose()
+    for _ in range(2):
+        status = state.client.get(url, params=params).json()
+        assert status.get("feedback_reconciliation_required") is True
+        assert "feedback_receipt" not in status and "feedback_target" not in status
+        retry = state.client.post(url + "/resume", json=body)
+        assert retry.status_code == 409
+        assert retry.json()["error_code"] == "reconciliation_required"
+        assert "feedback_receipt" not in retry.json()
+    with state.actor.factory.begin() as db:
+        record = db.get(AgentRunRecord, run_id)
+        assert record.payload_json == damaged
+        record.payload_json = original
+    assert state.client.get(url, params=params).json()["feedback_receipt"] == receipt
+    assert state.client.post(url + "/resume", json=body).json()["feedback_receipt"] == receipt
+    assert state.calls == [] and state.queue.get(run_id).execution_count == 0

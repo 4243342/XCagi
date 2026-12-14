@@ -458,7 +458,7 @@ def read_call_receipt(
         raise XiaoxBindingError("owner_changed", "业务回执不属于当前运行范围")
     # Contract matching itself reads the original revision. Until it can be
     # checked, expose only the existing call identity and adopt no new child.
-    if read_result_history(child) is None:
+    if read_result_history(child, require_plan=True) is None:
         return {**_unknown(call), "error_code": "child_history_unreadable"}
     if child.metadata.get("subtask_contract"):
         from app.application.agent_orchestrator.subtask_contracts import validate_subtask_binding
@@ -520,7 +520,7 @@ def read_call_receipt(
             or node.get("node_id") != step.node_id
             or node.get("tool_id") != step.tool_id
             or node.get("action") != step.action
-            or node.get("params") != step.params
+            or canonical_digest(node.get("params")) != canonical_digest(step.params)
             or list(node.get("depends_on") or []) != step.depends_on
         ):
             raise XiaoxBindingError("evidence_mismatch", "业务任务已偏离原调用动作")

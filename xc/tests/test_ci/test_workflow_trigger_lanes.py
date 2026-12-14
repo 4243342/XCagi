@@ -24,6 +24,7 @@ def test_root_engineering_checks_cover_every_pr_and_main_push():
         "pull_request": "",
         "push": {"branches": ["main"]},
         "workflow_dispatch": "",
+        "workflow_call": "",
     }
     assert doc["permissions"] == {"contents": "read"}
     for name in ("source-of-truth", "runtime-contracts", "web-builds"):
