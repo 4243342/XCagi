@@ -47,7 +47,7 @@
       <span>{{ verificationLabels[verificationStatus] }}</span>
       <small>独立通过 {{ verificationCount(verification.independently_verified_steps) }} 步 · 仅契约检查 {{ verificationCount(verification.contract_only_steps) }} 步</small>
       <p v-if="includesArtifactIntegrity">文件核验涵盖完整性与可读结构；业务语义仍需按任务要求验收。</p>
-      <button v-if="canReverify" type="button" class="btn btn-secondary btn-sm agent-verification-action" :disabled="verificationPending || !!controlState?.pending" @click="reverify">
+      <button v-if="canReverify" type="button" class="btn btn-secondary btn-sm agent-verification-action" :disabled="verificationPending || controlsBlocked" @click="reverify">
         {{ verificationPending ? '正在核验…' : '重新核验结果' }}
       </button>
       <p v-if="verificationMessage" role="status" aria-live="polite">{{ verificationMessage }}</p>
@@ -59,7 +59,7 @@
     </div>
     <AgentArtifactDownloadList :files="downloadableArtifacts" :scope="task.id" />
     <div v-if="runId && payload.taskId && (resultSummary || downloadableArtifacts.length) && payload.attentionState === 'result_unread' && payload.resultReadVersion" class="task-actions">
-      <button type="button" class="btn btn-secondary btn-sm" :disabled="readPending || readReceipt === payload.resultReadVersion"
+      <button type="button" class="btn btn-secondary btn-sm" :disabled="controlsBlocked || readPending || readReceipt === payload.resultReadVersion"
         :data-read-version="payload.resultReadVersion" :data-read-task="payload.taskId" @click="markObservedResult">
         {{ readReceipt === payload.resultReadVersion ? '已读' : '标记此成果已读' }}
       </button>
@@ -80,8 +80,8 @@
           <label :for="`delivery-notes-${task.id}`">验收意见（拒收时必填）</label>
           <textarea :id="`delivery-notes-${task.id}`" v-model="deliveryNotes" maxlength="4000" rows="2" :disabled="deliveryPending" />
           <div class="task-actions">
-            <button type="button" class="btn btn-success btn-sm" :disabled="deliveryPending || deliveryNeedsRefresh || !!controlState?.pending" @click="decideDelivery('accept')">签收此版本</button>
-            <button type="button" class="btn btn-secondary btn-sm" :disabled="deliveryPending || deliveryNeedsRefresh || !deliveryNotes.trim() || !!controlState?.pending" @click="decideDelivery('reject')">拒收并反馈问题</button>
+            <button type="button" class="btn btn-success btn-sm" :disabled="deliveryPending || deliveryNeedsRefresh || controlsBlocked" @click="decideDelivery('accept')">签收此版本</button>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="deliveryPending || deliveryNeedsRefresh || !deliveryNotes.trim() || controlsBlocked" @click="decideDelivery('reject')">拒收并反馈问题</button>
           </div>
         </template>
       </template>
@@ -100,7 +100,7 @@
     </details>
     <AgentClarificationForm
       v-if="clarification && runId" :run-id="runId" :question="clarification"
-      :suspended="!!controlState?.pending || !!controlState?.needsVerification || !canAnswer"
+      :suspended="controlsBlocked || !canAnswer"
       @refresh="emit('refresh')"
     />
     <p v-if="controlState?.pending || controlState?.error || controlState?.message" role="status" aria-live="polite" class="task-control-status">
@@ -111,17 +111,17 @@
       <button class="btn btn-primary btn-sm" @click="$emit('open')">
         {{ $t('chat.openTask') }}
       </button>
-      <button v-if="can('approve')" class="btn btn-success btn-sm" :disabled="!!controlState?.pending || !!controlState?.needsVerification" @click="$emit('approve')">审批并执行</button>
-      <button v-if="isRetryable" class="btn btn-primary btn-sm" :disabled="!!controlState?.pending || !!controlState?.needsVerification" @click="$emit('retry')">
+      <button v-if="can('approve')" class="btn btn-success btn-sm" :disabled="controlsBlocked" @click="$emit('approve')">审批并执行</button>
+      <button v-if="isRetryable" class="btn btn-primary btn-sm" :disabled="controlsBlocked" @click="$emit('retry')">
         {{ $t('chat.retryTask') }}
       </button>
-      <button v-if="isPausable" class="btn btn-secondary btn-sm" :disabled="!!controlState?.pending || !!controlState?.needsVerification" @click="$emit('pause')">
+      <button v-if="isPausable" class="btn btn-secondary btn-sm" :disabled="controlsBlocked" @click="$emit('pause')">
         {{ $t('chat.pauseTask') }}
       </button>
-      <button v-if="task.status === 'paused'" class="btn btn-primary btn-sm" :disabled="!!controlState?.pending || !!controlState?.needsVerification" @click="$emit('resume')">
+      <button v-if="task.status === 'paused'" class="btn btn-primary btn-sm" :disabled="controlsBlocked" @click="$emit('resume')">
         {{ $t('chat.resumeTask') }}
       </button>
-      <button v-if="isCancellable" class="btn btn-secondary btn-sm" :disabled="!!controlState?.pending || !!controlState?.needsVerification" @click="$emit('cancel')">
+      <button v-if="isCancellable" class="btn btn-secondary btn-sm" :disabled="controlsBlocked" @click="$emit('cancel')">
         {{ $t('chat.cancel') }}
       </button>
     </div>
@@ -172,6 +172,7 @@ type AgentTaskPayload = {
 }
 
 const props = defineProps<{ task: TaskItem; controlState?: TaskControlState }>()
+const controlsBlocked = computed(() => !!props.controlState?.pending || !!props.controlState?.needsVerification)
 const emit = defineEmits<{ refresh: []; open: []; approve: []; retry: []; pause: []; resume: []; cancel: [] }>()
 
 const controlLabels = { pause: '暂停', resume: '恢复', cancel: '取消', retry: '重试', approve: '审批' }
@@ -230,7 +231,7 @@ watch(taskReceiptScope, retireRead, { flush: 'sync' })
 onBeforeUnmount(retireRead)
 async function markObservedResult(event: MouseEvent): Promise<void> {
   const { readVersion, readTask } = (event.currentTarget as HTMLButtonElement).dataset
-  if (!runId.value || !readTask || !readVersion || readPending.value || document.hidden ||
+  if (controlsBlocked.value || !runId.value || !readTask || !readVersion || readPending.value || document.hidden ||
       readTask !== payload.value.taskId || readVersion !== payload.value.resultReadVersion) return
   const scope = taskReceiptScope()
   const epoch = ++readEpoch
@@ -302,7 +303,7 @@ async function loadDelivery(): Promise<void> {
   }
 }
 async function decideDelivery(decision: 'accept' | 'reject'): Promise<void> {
-  if (!delivery.value || delivery.value.acceptance || deliveryPending.value || deliveryNeedsRefresh.value || props.controlState?.pending ||
+  if (!delivery.value || delivery.value.acceptance || deliveryPending.value || deliveryNeedsRefresh.value || controlsBlocked.value ||
       (decision === 'reject' && !deliveryNotes.value.trim())) return
   if (deliveryReviewScope !== taskReceiptScope()) { retireDelivery(); return }
   const taskId = payload.value.taskId!
@@ -369,7 +370,7 @@ function verificationCount(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
 }
 async function reverify(): Promise<void> {
-  if (!canReverify.value || verificationPending.value || props.controlState?.pending) return
+  if (!canReverify.value || verificationPending.value || controlsBlocked.value) return
   const original = verification.value
   const requestedRun = runId.value
   const requestedScope = taskReceiptScope()

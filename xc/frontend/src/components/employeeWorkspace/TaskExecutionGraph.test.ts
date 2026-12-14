@@ -15,6 +15,7 @@ it('renders persisted graph, reveals selected failures and fits changed topology
   const wrapper = mount(TaskExecutionGraph, { props: { runId: 'run', steps: [step] } })
   const flow = wrapper.findComponent({ name: 'VueFlow' })
   expect(flow.props('nodes')).toHaveLength(1)
+  expect(flow.props('nodes')[0]).toMatchObject({ sourcePosition: 'right', targetPosition: 'left' })
   expect(wrapper.find('.execution-node-detail').exists()).toBe(false)
   flow.vm.$emit('node-click', { node: { id: 'one' } })
   await flushPromises()
