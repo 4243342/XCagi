@@ -202,7 +202,9 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     if result.get("pending_approval"):
         text = "任务已进入审批，请通过审批入口处理；原任务及参数已保留。"
     if result.get("reconciliation_required"):
-        text = "本次执行结果尚需核对，原任务和回执已保留，请勿重复提交业务操作。"
+        text = "本次执行结果尚需核对，请查看原任务和回执。如涉及写入，请勿重复提交。"
+        if result.get("native_failure_code") == "runtime_budget_exhausted":
+            text = "本轮执行超时，未收到完整的结束回执。" + text
     if not (waiting or queued or result.get("pending_approval") or result.get("needs_user_input")):
         text = gateway_failure_message(
             result, reconciling=reconciling, not_started=explicitly_not_started, fallback=text

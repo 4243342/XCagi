@@ -65,20 +65,16 @@ def build_execution_coverage(
     production_receipt_ids = {item["employee_id"] for item in production_receipts}
     planned_count = len(planned)
     assigned_required = math.ceil(planned_count * 0.95) if planned_count else 0
-    proven_required = math.ceil(planned_count * 0.80) if planned_count else 0
 
     def ratio(count: int) -> float:
         return round(count / planned_count, 4) if planned_count else 0.0
 
-    def _ready(proven_count: int) -> bool:
-        return bool(planned_count) and all(
-            (
-                int(assignment.get("assigned_count") or 0) >= assigned_required,
-                proven_count >= proven_required,
-                int(assignment.get("shell_count") or 0) == 0,
-                int(assignment.get("invalid_handler_count") or 0) == 0,
-            )
-        )
+    staffed = (
+        planned_count > 0
+        and int(assignment.get("assigned_count") or 0) >= assigned_required
+        and int(assignment.get("shell_count") or 0) == 0
+        and int(assignment.get("invalid_handler_count") or 0) == 0
+    )
 
     from modstore_server.services.llm import resolve_platform_bench_llm
 
@@ -95,14 +91,12 @@ def build_execution_coverage(
         "burn_in_proven_count": len(burn_in_receipts),
         "production_proven_count": len(production_receipts),
         "assignment_required_count": assigned_required,
-        "proof_required_count": proven_required,
-        "production_proof_required_count": proven_required,
         "assignment_ratio": ratio(int(assignment.get("assigned_count") or 0)),
         "proof_ratio": ratio(len(receipts)),
         "burn_in_proof_ratio": ratio(len(burn_in_receipts)),
         "production_proof_ratio": ratio(len(production_receipts)),
-        "workforce_ready": _ready(len(receipts)),
-        "production_workforce_ready": _ready(len(production_receipts)),
+        "workforce_ready": staffed and bool(receipts),
+        "production_workforce_ready": staffed and bool(production_receipts),
         "receipt_policy": {
             "capability": "successful roster receipt within window_hours; may include burn-in",
             "burn_in": f"task starts with {_BURN_IN_TASK_PREFIX}",

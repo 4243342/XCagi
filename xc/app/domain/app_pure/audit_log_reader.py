@@ -6,6 +6,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import stat
 import struct
@@ -110,6 +111,17 @@ def _unique_audit_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _reject_audit_constant(_value: str) -> Any:
+    raise ValueError("non-JSON constant in audit receipt source")
+
+
+def _finite_audit_float(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError("audit number exceeds finite float range")
+    return parsed
+
+
 def _scan_source(
     visit: Callable[[dict[str, Any]], None] | None = None,
     *,
@@ -156,6 +168,8 @@ def _scan_source(
                     obj = json.loads(
                         line.decode("utf-8", "surrogatepass") if line[:2] == b'{"' else line,
                         object_pairs_hook=_unique_audit_object if reject_duplicate_keys else None,
+                        parse_constant=_reject_audit_constant if reject_duplicate_keys else None,
+                        parse_float=_finite_audit_float if reject_duplicate_keys else None,
                     )
                     if not isinstance(obj, dict):
                         incomplete = True

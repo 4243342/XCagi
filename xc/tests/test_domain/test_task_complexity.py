@@ -265,15 +265,11 @@ def test_conflicts_budget_and_host_structure_override_model_claims():
 
 def test_prerequisites_use_original_sources_and_cyclic_dependencies_are_not_executable():
     raw = report()
-    raw["implicit_prerequisites"] = [
-        {
-            "goal_id": "g1",
-            "source_id": "request",
-            "source_excerpt": "原目标",
-            "text": "先读取原记录",
-            "reason": "原目标需要读取现状",
-        }
-    ]
+    prerequisite = {**raw["explicit_goals"][0], "goal_id": "P1", "text": "先读取原记录", "reason": "原目标需要读取现状"}
+    raw["implicit_prerequisites"] = [prerequisite]
+    rejected = evaluate_complexity(raw, contract())
+    assert rejected["strategy"] == "safe_pause" and rejected["reasons"] == ["prerequisite_goal_not_declared"]
+    prerequisite["goal_id"] = "g1"
     assert evaluate_complexity(raw, contract())["level"] == "C2"
     raw["explicit_goals"].append({**raw["explicit_goals"][0], "goal_id": "g2"})
     raw["dependency_edges"] = [{"before": "g1", "after": "g2"}, {"before": "g2", "after": "g1"}]

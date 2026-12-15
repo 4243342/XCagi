@@ -140,17 +140,23 @@ def _assert_unknown_capacity(facts):
     assert facts["capacity"] == {"status": "unknown", "limit": None, "available_slots": None}
 
 
-def test_actions_are_the_live_account_and_installed_employee_intersection(catalog_ledger):
+def test_actions_are_the_live_account_and_installed_employee_intersection(catalog_ledger, monkeypatch):
+    from unittest.mock import Mock
+
     from app.db.models.permission import Role
 
     actor = catalog_ledger.actor
+    registry = Mock(wraps=capability_catalog.workflow_registry)
+    monkeypatch.setattr(capability_catalog, "workflow_registry", registry)
     row = _employee(actor.context)
+    assert registry.call_count == 1
     assert row["actions_status"] == "observed"
     assert set(row["allowed_actions"]) == {"customers.query", "business_db.read"}
     with actor.factory.begin() as db:
         role = db.query(Role).filter_by(name="user").one()
         role.permissions = [p for p in role.permissions if p.code != "customer.view"]
     refreshed = _employee(actor.context)
+    assert registry.call_count == 2
     assert refreshed["actions_status"] == "observed"
     assert refreshed["allowed_actions"] == []
     assert row["allowed_actions"]  # Discovery returns a fresh projection, not a mutable cache.

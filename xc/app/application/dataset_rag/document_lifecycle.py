@@ -263,6 +263,13 @@ class DocumentLifecycle:
             version_text = version_label.strip() or f"v{document_version}"
             base_metadata["document_version"] = document_version
             base_metadata["version_label"] = version_text
+            # Keep the original idempotency fingerprint above, but never persist
+            # caller values as authoritative chunk coordinates or model vectors.
+            for key, value in (("dataset_id", dataset_key), ("source", source_label)):
+                if key in base_metadata:
+                    base_metadata[key] = value
+            base_metadata.pop("_embedding", None)
+            base_metadata.pop("_embedding_fingerprint", None)
             doc_id = document_id.strip() or _stable_document_id(
                 dataset_key, tenant_key, source_label, document_version, extracted_text
             )

@@ -359,7 +359,7 @@ bootstrap_vendored_langgraph() {
   deploy_emit pip started "scope=vendored_langgraph python=$service_python"
   PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore \
     "$service_python" -m pip install --quiet --no-cache-dir -r "$requirements"
-  "$service_python" -m pip install --quiet --no-cache-dir \
+  PIP_DISABLE_PIP_VERSION_CHECK=1 "$service_python" -m pip install --quiet --no-cache-dir \
     -r "$DEPLOY_ROOT/requirements-memory-runtime.txt"
   "$service_python" "$DEPLOY_ROOT/scripts/dev/provision_memory_model.py" --verify-only \
     --output "$DEPLOY_ROOT/resources/models/fastembed"

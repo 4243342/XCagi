@@ -23,6 +23,8 @@ from typing import Any
 
 from filelock import FileLock
 
+from app.infrastructure.llm.response_completion import strict_json_loads
+
 __all__ = [
     "build_unified_diff",
     "read_snapshot",
@@ -76,7 +78,7 @@ def _scope_limits(root: Path) -> dict[str, int]:
     if not raw:
         return {}
     try:
-        config = json.loads(raw)
+        config = strict_json_loads(raw)
         if not isinstance(config, dict):
             raise ValueError
         limits = config.get(root.name, {})
@@ -169,7 +171,7 @@ def _snapshot_usage(root: Path, limits: dict[str, int], *, now: datetime) -> dic
             if path.stat().st_size > 65536:
                 raise ValueError
             raw = path.read_bytes()
-            meta = json.loads(raw)
+            meta = strict_json_loads(raw)
             created = _snapshot_created_at(meta, snapshot_id)
             data = _verified_backup(backup, meta)
             if created > now:
@@ -397,7 +399,7 @@ def _snapshot_pair(
             return None
         if meta_path.stat().st_size > 65536:
             return None
-        data = json.loads(meta_path.read_bytes())
+        data = strict_json_loads(meta_path.read_bytes())
         created = _snapshot_created_at(data, snapshot_id)
     except (OSError, TypeError, ValueError, KeyError, RecursionError):
         return None

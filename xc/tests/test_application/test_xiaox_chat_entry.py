@@ -626,6 +626,7 @@ def test_generic_chat_failure_reports_safe_specific_reason(code, expected):
         ({"ok": True, "execution_state": "completed"}, "本轮执行未完成"),
         ({"pending_approval": True}, "任务已进入审批"),
         ({"reconciliation_required": True}, "本次执行结果尚需核对"),
+        ({"reconciliation_required": True, "native_failure_code": "runtime_budget_exhausted"}, "本轮执行超时"),
         ({"needs_user_input": True}, "本轮执行未完成"),
         ({"business_receipts": [{"receipt": {"success": True}}]}, "本轮执行未完成"),
         ({"verified_operations": True}, "本轮执行未完成"),

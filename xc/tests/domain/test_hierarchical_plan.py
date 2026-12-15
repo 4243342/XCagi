@@ -352,6 +352,15 @@ def test_model_declared_resource_conflict_requires_execution_order():
     assert revise(nodes)["execution_dependencies"]["b"] == ["a"]
 
 
+def test_inherited_exclusive_resource_requires_a_chain_even_after_a_fork():
+    plan = revise([node("group", kind="composite", exclusive_resources=["inventory"])])
+    children = [node("first"), node("second", depends_on=["first"])]
+    fork = [*children, node("third", depends_on=["first"])]
+    assert_error("hierarchy_resource_conflict", lambda: revise(fork, plan, parent="group"))
+    fork[-1]["depends_on"] = ["second"]
+    assert revise(fork[::-1], plan, parent="group")["version"] == 2
+
+
 def test_quote_bound_frozen_requirements_and_full_declared_coverage():
     requirements = [
         {"requirement_id": "inventory", "source": "Inspect inventory"},
@@ -454,7 +463,11 @@ def test_three_level_completion_requires_every_original_receipt_then_original_go
 )
 def test_self_report_unknown_misbound_or_unversioned_receipts_never_complete(change):
     plan = revise([node("a")])
-    assert not hierarchy_snapshot(plan, {"c": receipt("a", **change)})["completed"]
+    calls = {"c": receipt("a", **change)}
+    assert not hierarchy_snapshot(plan, calls)["completed"]
+    calls["alias"] = receipt("a")
+    assert not hierarchy_snapshot(plan, calls)["completed"]
+    assert not hierarchy_snapshot(plan, dict(reversed(calls.items())))["completed"]
 
 
 def test_matching_aliases_dedupe_but_disagreeing_observations_block():

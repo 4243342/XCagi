@@ -12,6 +12,7 @@ from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic_core import PydanticCustomError
 
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
@@ -76,8 +77,8 @@ class ComplexityDimensions(_StrictModel):
 
 
 class SourceConstraint(_StrictModel):
-    source_id: Identity
-    source_excerpt: Text
+    source_id: Identity = Field(description="当前请求用 request，其他来源必须用原目录中的 source_id")
+    source_excerpt: Text = Field(description="对应来源中连续的逐字原文")
     text: Text
 
 
@@ -86,7 +87,7 @@ class ExplicitGoal(SourceConstraint):
 
 
 class ImplicitPrerequisite(SourceConstraint):
-    goal_id: Identity
+    goal_id: Identity = Field(description="引用 explicit_goals 中已有的 goal_id，不能新建前置条件编号")
     reason: Text
 
 
@@ -146,18 +147,13 @@ class ComplexityAssessment(_StrictModel):
         if len(identities) != len(self.explicit_goals):
             raise ValueError("duplicate goal identity")
         if any(item.goal_id not in identities for item in self.implicit_prerequisites):
-            raise ValueError("prerequisite expands original goals")
+            raise PydanticCustomError("prerequisite_goal_not_declared", "prerequisite expands original goals")
         if any(set(conflict.goal_ids) - identities for conflict in self.conflicts):
             raise ValueError("unknown conflict goal")
-        for edge in self.dependency_edges:
-            if (
-                edge.before not in identities
-                or edge.after not in identities
-                or edge.before == edge.after
-            ):
-                raise ValueError("invalid goal dependency")
         dependencies: dict[str, set[str]] = {identity: set() for identity in identities}
         for edge in self.dependency_edges:
+            if edge.before not in identities or edge.after not in identities or edge.before == edge.after:
+                raise ValueError("invalid goal dependency")
             dependencies[edge.after].add(edge.before)
         try:
             TopologicalSorter(dependencies).prepare()
@@ -453,8 +449,12 @@ def evaluate_complexity(
             result["reasons"] = ["semantic_model_unavailable"]
             return result
         assessment = ComplexityAssessment.model_validate(raw)
-    except (ValidationError, TypeError, ValueError):
+    except (ValidationError, TypeError, ValueError) as exc:
         result["reasons"] = ["invalid_assessment_or_host_facts"]
+        if isinstance(exc, ValidationError) and any(
+            error["type"] == "prerequisite_goal_not_declared" for error in exc.errors(include_input=False)
+        ):
+            result["reasons"] = ["prerequisite_goal_not_declared"]
         return result
     report = assessment.model_dump(mode="json")
     result.update(
