@@ -10,13 +10,13 @@ guessing, so business answers never originate here.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import Any
 
 from fastapi import Request
 
 from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+from app.infrastructure.llm.response_completion import strict_json_loads
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .protocols import Context, Payload
@@ -59,8 +59,11 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
         return False
     if any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
         return False
+    from app.domain.context.session_context import planner_workflow_interrupt_reply
     from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
 
+    if planner_workflow_interrupt_reply(text) is not None:
+        return False
     normalized = text.casefold().rstrip(" \t。.!！?？,，")
     if normalized in CANCEL_WORDS or normalized in CONFIRM_WORDS:
         return False
@@ -95,15 +98,26 @@ def _decision(response: Any) -> dict[str, Any] | None:
         content = response["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
         return None
-    text = str(content or "").strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
+    if not isinstance(content, str):
         return None
     try:
-        parsed = json.loads(text[start : end + 1])
-    except ValueError:
+        parsed = strict_json_loads(content)
+    except (ValueError, RecursionError):
         return None
-    return parsed if isinstance(parsed, dict) else None
+    if not isinstance(parsed, dict):
+        return None
+    if parsed.get("action") == "enterprise" and set(parsed) == {"action"}:
+        return parsed
+    if parsed.get("action") != "reply" or set(parsed) != {"action", "reply"}:
+        return None
+    reply = parsed.get("reply")
+    if not isinstance(reply, str) or not reply.strip():
+        return None
+    try:
+        reply.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return parsed
 
 
 def _payload(reply: str) -> Payload:
@@ -147,12 +161,10 @@ async def direct_reply(
         logger.warning("direct reply skipped: %s", exc)
         return None
     decision = _decision(response)
-    if decision is None or str(decision.get("action") or "") != "reply":
+    if decision is None or decision.get("action") != "reply":
         logger.info("direct reply declined action=%r", (decision or {}).get("action"))
         return None
-    reply = str(decision.get("reply") or "").strip()
-    if not reply:
-        return None
+    reply = decision["reply"].strip()
     from app.application.agent_orchestrator.chat_trace import attach_chat_trace_run
 
     return attach_chat_trace_run(
