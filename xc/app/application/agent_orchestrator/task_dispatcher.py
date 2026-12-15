@@ -922,17 +922,18 @@ class AgentTaskDispatcher:
                 continue
             next_heartbeat_at = time.monotonic() + self._heartbeat_seconds
             try:
-                self._execution_repo.heartbeat(
+                renewed = self._execution_repo.heartbeat(
                     run_id,
                     item.owner_id,
                     execution_count=item.execution.execution_count,
                     lease_seconds=self._lease_seconds,
                 )
             except _HEARTBEAT_ERRORS:
-                # Retry the same fenced claim before the normal interval. A
-                # failed renewal must not suppress heartbeats for its peers.
-                next_heartbeat_at = time.monotonic() + min(1.0, self._heartbeat_seconds / 2)
                 logger.warning("worker heartbeat unavailable for %s", run_id, exc_info=True)
+                renewed = False
+            if not renewed:
+                # A locked row is skipped, never treated as a renewed or transferable lease.
+                next_heartbeat_at = time.monotonic() + min(1.0, self._heartbeat_seconds / 2)
             with self._active_lock:
                 if self._active.get(run_id) is item:
                     item.next_heartbeat_at = next_heartbeat_at

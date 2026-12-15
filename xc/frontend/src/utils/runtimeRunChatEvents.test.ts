@@ -105,7 +105,7 @@ describe('incremental active chat body', () => {
     expect(first).toContain('1. 小C正在分析任务')
     expect(next).toContain('已收到 3 条')
     expect(next).toContain('2. 模型响应已完成')
-    expect(next).toContain('3. 工具调用结束，正在核对回执')
+    expect(next).toContain('3. 工具调用结束，等待后续响应')
     expect(next).not.toContain('private draft')
     expect(next).not.toContain('工具执行成功')
   })

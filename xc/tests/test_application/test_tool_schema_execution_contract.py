@@ -15,6 +15,7 @@ from app.application.agent_orchestrator.run_models import AgentStep
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.workflow.planning_graph_policy import validate_required_params
 from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
+from resources.config.risk_actions_loader import get_autonomy_guard
 
 
 def test_tool_schema_uses_domain_value_predicates():
@@ -66,18 +67,21 @@ def test_cold_action_contract_does_not_load_execution_backends():
 
 
 def test_contract_owns_nested_input_schema_after_provider_updates(monkeypatch):
+    tool_spec.invalidate_tool_specs_cache()
     schema = {"properties": {"payload": {"enum": ["read"]}}}
     catalog = {"test_provider": {"actions": {"execute": {"input_schema": schema}}}}
-    monkeypatch.setattr(
-        "resources.config.risk_actions_loader.get_workflow_tools_from_registry", lambda: catalog
-    )
+    monkeypatch.setitem(get_autonomy_guard()._registry, "tools", catalog)
     spec = tool_spec.get_tool_action_spec("test_provider", "execute")
     spec.input_schema["properties"]["payload"]["enum"].append("local")
     assert schema["properties"]["payload"]["enum"] == ["read"]
+    assert tool_spec.validate_schema_object(schema, {"payload": "read"})[0]
     schema["properties"]["payload"]["enum"] = ["updated"]
     assert spec.input_schema["properties"]["payload"]["enum"] == ["read", "local"]
+    assert not tool_spec.validate_schema_object(schema, {"payload": "read"})[0]
     refreshed = tool_spec.get_tool_action_spec("test_provider", "execute")
     assert refreshed.input_schema["properties"]["payload"]["enum"] == ["updated"]
+    catalog.clear()
+    assert tool_spec.get_tool_action_spec("test_provider", "execute") is None
 
 
 @pytest.mark.parametrize(
@@ -345,17 +349,12 @@ def test_explicit_nullable_schema_survives_legacy_required_metadata(monkeypatch)
         "type": "object",
         "properties": {"value": {"type": ["string", "null"]}},
     }
-    monkeypatch.setattr(
-        "resources.config.risk_actions_loader.get_workflow_tools_from_registry",
-        lambda: {
-            "nullable_fixture": {
-                "actions": {"execute": {"required_params": ["value"], "input_schema": schema}}
-            }
-        },
+    action = {"required_params": ["value"], "input_schema": schema}
+    monkeypatch.setitem(
+        get_autonomy_guard()._registry,
+        "tools",
+        {"nullable_fixture": {"actions": {"execute": action}}},
     )
-    monkeypatch.setattr("app.application.tools.mcp.registry.merge_mcp_tools", lambda tools: tools)
-    monkeypatch.setattr(tool_spec, "_add_aiopen_tool_specs", lambda specs: None)
-    monkeypatch.setattr(tool_spec, "_SPEC_CACHE", {})
     assert tool_spec.validate_tool_call("nullable_fixture", "execute", {"value": None}).ok
     assert not tool_spec.validate_tool_call("nullable_fixture", "execute", {}).ok
 
@@ -540,11 +539,11 @@ def test_reference_does_not_hide_known_object_or_conditional_constraints(
 def test_missing_or_unknown_format_checker_fails_closed(monkeypatch, declared):
     from jsonschema import FormatChecker
 
+    schema = {"properties": {"value": {"type": "string", "format": declared}}}
+    if declared == "date-time":
+        assert tool_spec.validate_schema_object(schema, {"value": "2026-01-01T00:00:00Z"})[0]
     monkeypatch.delitem(FormatChecker.checkers, declared, raising=False)
-    valid, message = tool_spec.validate_schema_object(
-        {"type": "object", "properties": {"value": {"type": "string", "format": declared}}},
-        {"value": "arbitrary"},
-    )
+    valid, message = tool_spec.validate_schema_object(schema, {"value": "arbitrary"})
     assert not valid and "校验器未安装或不受支持" in message
 
 

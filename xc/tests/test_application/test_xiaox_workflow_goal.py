@@ -159,6 +159,26 @@ def test_keyword_discovery_authorizes_only_matching_contracts(dynamic_runtime, m
         assert checks == []
 
 
+def test_catalog_rechecks_login_before_returning_any_actions(dynamic_runtime, monkeypatch):
+    from app.db.models.user import Session
+
+    state = dynamic_runtime
+    binding = state.store.get(state.parent.run_id)
+    allowed = state.bridge._allowed
+
+    def revoke(*args, **kwargs):
+        result = allowed(*args, **kwargs)
+        if result:
+            with state.actor.factory.begin() as db:
+                db.delete(db.get(Session, state.actor.session_row_id))
+        return result
+
+    monkeypatch.setattr(XiaoxToolBridge, "_allowed", staticmethod(revoke))
+    with pytest.raises(XiaoxBindingError) as error:
+        next(state.bridge.visible_actions(binding, ["products.query"], exact_lookup=True))
+    assert error.value.code == "permission_denied"
+
+
 def test_mcp_thread_reads_current_sql_parent_budget_before_running_action(
     dynamic_runtime, monkeypatch
 ):

@@ -17,7 +17,7 @@ def invalidate_risk_registry_cache() -> None:
 
 
 def get_workflow_tools_from_registry() -> dict[str, Any]:
-    return cast("dict[str, Any]", json.loads(json.dumps(load_risk_registry().get("tools") or {})))
+    return cast("dict[str, Any]", json.loads(get_autonomy_guard().workflow_tools_json()))
 
 
 def _resolve_action_spec(tool_id: str, action: str) -> dict[str, Any] | None:
