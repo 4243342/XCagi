@@ -292,3 +292,70 @@ def test_new_file_identity_failure_retains_pending_receipt(tmp_path, monkeypatch
         assert (root / f"{snapshot_id}.bak").read_bytes() == b""
         saved = preview.read_snapshot(snapshot_id, target=target, context=ctx)
         assert saved["pending"] and not saved["existed"]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '{"SCOPE":{"max_count":0},"SCOPE":{"max_count":10}}',
+        '{"SCOPE":{"max_count":0,"max_count":10}}',
+        r'{"SCOPE":{"max_count":0,"max_\u0063ount":10}}',
+        '{"SCOPE":{"max_count":10},"other":{"max_count":NaN}}',
+    ],
+)
+def test_ambiguous_snapshot_budget_is_rejected(tmp_path, monkeypatch, config):
+    target = tmp_path.resolve() / "budget.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(target.parent), "tenant_id": "a"}
+    root = preview.snapshot_root(target, ctx)
+    monkeypatch.setenv("XCAGI_WRITE_SNAPSHOT_LIMITS", config.replace("SCOPE", root.name))
+
+    with pytest.raises(preview.SnapshotBudgetBlocked) as exc:
+        preview.prepare_snapshot(target.name, b"original", target=target, context=ctx)
+
+    assert exc.value.receipt["snapshot_reason"] == "invalid_host_snapshot_budget"
+    assert not list(root.glob("*.json"))
+    assert not list(root.glob("*.bak"))
+    assert target.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        '"pending":true,',
+        '"pending":false,',
+        r'"pend\u0069ng":true,',
+        '"extra":NaN,',
+        '"extra":1e999,',
+    ],
+)
+def test_ambiguous_snapshot_metadata_is_rejected(tmp_path, monkeypatch, prefix):
+    from datetime import UTC, datetime
+
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path.resolve() / "record.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(target.parent), "tenant_id": "a"}
+    root = preview.snapshot_root(target, ctx)
+    prepared = preview.prepare_snapshot(target.name, b"original", target=target, context=ctx)
+    target.write_bytes(b"changed")
+    receipt = preview.snapshot_payload(
+        target.name, b"original", b"changed", target=target, context=ctx, prepared=prepared
+    )
+    snapshot_id = receipt["snapshot_id"]
+    assert preview.read_snapshot(snapshot_id, target=target, context=ctx)["pending"] is False
+
+    metadata = root / f"{snapshot_id}.json"
+    original = metadata.read_text(encoding="utf-8")
+    assert original.startswith("{")
+    damaged = "{" + prefix + original[1:]
+    metadata.write_text(damaged, encoding="utf-8")
+
+    assert preview.read_snapshot(snapshot_id, target=target, context=ctx) is None
+    assert not preview.restore_snapshot(snapshot_id, target, context=ctx)["ok"]
+    with pytest.raises(preview.SnapshotBudgetBlocked) as exc:
+        preview._snapshot_usage(root, {"max_count": 10}, now=datetime.now(UTC))
+    assert exc.value.receipt["snapshot_reason"] == "unverifiable_snapshot_scope"
+    assert metadata.read_text(encoding="utf-8") == damaged
+    assert (root / f"{snapshot_id}.bak").read_bytes() == b"original"
+    assert target.read_bytes() == b"changed"

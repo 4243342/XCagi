@@ -512,8 +512,14 @@ def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatc
 @pytest.mark.parametrize(
     "payload",
     [
-        None, False, [], 0, "text",
-        {"x": float("nan")}, {"x": float("inf")}, {"x": "\ud800"},
+        None,
+        False,
+        [],
+        0,
+        "text",
+        {"x": float("nan")},
+        {"x": float("inf")},
+        {"x": "\ud800"},
     ],
 )
 def test_identified_push_rejects_unreplayable_payload_before_ack(store, payload):
@@ -529,10 +535,12 @@ def test_identified_push_rejects_unreplayable_payload_before_ack(store, payload)
     }
     assert db.enqueue_inbox([event]) == 1
     with pytest.raises(xcmax_sync.InvalidDeliveryPayload, match="invalid sync change payload"):
-        db.enqueue_inbox([
-            {**event, "delivery_id": str(uuid4()), "entity_id": "valid-first"},
-            {**event, "delivery_id": str(uuid4()), "payload": payload},
-        ])
+        db.enqueue_inbox(
+            [
+                {**event, "delivery_id": str(uuid4()), "entity_id": "valid-first"},
+                {**event, "delivery_id": str(uuid4()), "payload": payload},
+            ]
+        )
     assert _physical_state(path) == (["sample"], 0)
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (1,)
