@@ -189,15 +189,11 @@ class EmployeeExecution:
     async def local_management_coverage(self, request: Request):
         from app.application.admin_control.duty_dispatch import management_execution_coverage
         from app.application.auth_permission_resolver import require_allowed
-        from app.infrastructure.auth.tenant_context import is_platform_admin
 
         principal = self._identity(request)
         if isinstance(principal, JSONResponse):
             return principal
-        if (
-            not is_platform_admin(principal.user)
-            or principal.metadata.get("account_kind") != "admin"
-        ):
+        if principal.metadata.get("account_kind") != "admin":
             raise HTTPException(status_code=403, detail="需要平台管理员身份")
         require_allowed(
             user=principal.user,
@@ -205,7 +201,7 @@ class EmployeeExecution:
             session_meta=principal.metadata,
             route="/local/employees/execution-coverage",
         )
-        context = _trusted_context(request, int(principal.user.id), None)
+        context = _trusted_context(request, int(principal.user.id), principal.user.tenant_id)
         try:
             data = await run_in_threadpool(management_execution_coverage, context)
         except PermissionError as exc:

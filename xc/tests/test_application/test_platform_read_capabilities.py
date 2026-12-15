@@ -43,7 +43,7 @@ async def test_market_summary_uses_original_counts(monkeypatch):
 @pytest.mark.asyncio
 async def test_delivery_rejects_legacy_paginated_counts(monkeypatch):
     monkeypatch.setattr(platform_read, "_read", AsyncMock(return_value={
-        "total": 1, "summary": {key: 1 for key in platform_read._DELIVERY_KEYS},
+        "total": 1, "summary": dict.fromkeys(platform_read._DELIVERY_KEYS, 1),
     }))
     with pytest.raises(platform_read.ReadFailure, match="全量统计"):
         await platform_read._delivery("standard", "bound-token")
@@ -57,15 +57,15 @@ async def test_custom_sample_not_reported_as_complete(monkeypatch):
     assert result["total"] == 200 and not result["stage_counts_complete"]
     read.assert_awaited_once_with("/api/customer-service/custom-deliveries/statistics?limit=100", "bound-token")
 
-def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch):
-    from app.application.capability_catalog import authorized_tool_specs
+def _market_admin(trusted_actor, monkeypatch, tenant):
     from app.db.models.user import Session as UserSession
     from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
 
     monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: False)
-    actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
+    actor = trusted_actor(tenant_id=tenant, role="admin", tier="admin")
     with actor.factory.begin() as db:
         row = db.get(UserSession, actor.session_row_id)
+        row.tenant_id = tenant
         row.account_kind = "admin"
         row.market_is_admin = True
         row.market_user_id = 41
@@ -73,6 +73,34 @@ def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch)
     context["_actor_authorization"] = bind_agent_actor_scope(
         session_id=actor.session_id, user_id=str(actor.user_id),
     )
+    return actor, context
+
+
+@pytest.mark.parametrize("tenant", [None, 7])
+def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch, tenant):
+    from types import SimpleNamespace
+
+    from app.application.capability_catalog import authorized_tool_specs
+    from app.db.models.user import Session as UserSession
+    from app.infrastructure.xiaox.binding import XiaoxBinding
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    actor, context = _market_admin(trusted_actor, monkeypatch, tenant)
+    if tenant:
+        monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+        monkeypatch.setattr("app.node_role.company_platform_host", lambda: True)
+        monkeypatch.setattr("app.node_role.passive_node_enabled", lambda: False)
+        monkeypatch.setenv("XCAGI_COMPANY_CRON_OPERATOR", f"7:{actor.user_id}")
+        monkeypatch.setenv("XCAGI_COMPANY_READ_OPERATOR", f"9:{actor.user_id}")
+        assert not platform_read.platform_read_allowed(context)
+        monkeypatch.setenv("XCAGI_COMPANY_READ_OPERATOR", f"7:{actor.user_id}")
+        assert not platform_read.platform_read_allowed({**context, "active_mod_id": "other"})
+    binding = XiaoxBinding(SimpleNamespace(
+        message="查询商品总数、在架、企业客户和交付数",
+        metadata={"runtime_context": context, "xiaox_runtime": {}},
+    ))
+    reads = {(spec.tool_id, spec.action) for spec in XiaoxToolBridge._task_specs(binding)}
+    assert {("market", "overview"), ("delivery", "overview")} <= reads
     specs = authorized_tool_specs(context)
     assert ("market", "overview") in specs
     assert ("delivery", "overview") in specs
@@ -126,20 +154,7 @@ def health_ledgers(monkeypatch):
 def test_operations_health_projected_from_bound_admin_session(
     health_ledgers, trusted_actor, monkeypatch
 ):
-    from app.db.models.user import Session as UserSession
-    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
-
-    monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: False)
-    actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
-    with actor.factory.begin() as db:
-        row = db.get(UserSession, actor.session_row_id)
-        row.account_kind = "admin"
-        row.market_is_admin = True
-        row.market_user_id = 41
-    context = dict(actor.context)
-    context["_actor_authorization"] = bind_agent_actor_scope(
-        session_id=actor.session_id, user_id=str(actor.user_id),
-    )
+    actor, context = _market_admin(trusted_actor, monkeypatch, None)
     resolve = AsyncMock(return_value="fixture")
     monkeypatch.setattr("app.fastapi_routes.market_account.resolve_valid_market_access_token", resolve)
     from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool

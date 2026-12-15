@@ -5,7 +5,8 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from modstore_server import models, xiaoc_operations as ops
+from modstore_server import models
+from modstore_server import xiaoc_operations as ops
 from modstore_server.db.scheduler_ops import JobHealth, JobRun
 from modstore_server.maintenance_loop import schedule, store
 
