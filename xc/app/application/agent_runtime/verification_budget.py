@@ -9,7 +9,13 @@ import math
 from typing import Any
 
 from app.domain.task_lifecycle.goal_review_models import VERIFIER_VERSION as VERIFIER_VERSION
-from app.domain.task_lifecycle.queue_time_records import queue_activity, queue_time_calls
+from app.domain.task_lifecycle.queue_time_records import (
+    active_time_totals,
+    interval_union,
+    queue_activity,
+    queue_time_calls,
+)
+from app.domain.task_lifecycle.queue_time_records import time_seconds as _seconds
 
 JOB_KEY = "runtime_goal_verification_task"
 JOB_HEADER = "x-xcagi-verification-job"
@@ -122,7 +128,7 @@ def initialize_verification_budget(
             source_batches=batches,
             seconds=min(float(total_seconds) * 0.75, max(90.0, batches * 15.0)),
         )
-    # Preserve the verification time frozen at first admission across resumes.
+    # Resumes retain the original reserve.
     frozen_seconds = (metadata.get("active_budget") or {}).get("verification_seconds")
     if frozen_seconds is not None:
         budget["seconds"] = float(frozen_seconds)
@@ -187,20 +193,12 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from app.domain.task_lifecycle.budget import (
-    AI_COST_BUDGET_KEYS as AI_COST_BUDGET_KEYS,
-)
-from app.domain.task_lifecycle.budget import (
-    apply_ai_budget_metadata as apply_ai_budget_metadata,
-)
-from app.domain.task_lifecycle.budget import (
-    budget_exceeded_payload as budget_exceeded_payload,
-)
-from app.domain.task_lifecycle.budget import (
-    extract_ai_cost_budget_units as extract_ai_cost_budget_units,
-)
-from app.domain.task_lifecycle.budget import (
-    refresh_ai_budget_metadata as refresh_ai_budget_metadata,
+from app.domain.task_lifecycle.budget import (  # noqa: F401
+    AI_COST_BUDGET_KEYS,
+    apply_ai_budget_metadata,
+    budget_exceeded_payload,
+    extract_ai_cost_budget_units,
+    refresh_ai_budget_metadata,
 )
 
 if TYPE_CHECKING:
@@ -276,32 +274,8 @@ def time_budget_write(run_id: str):
         _TIME_WRITERS.reset(token)
 
 
-def _seconds(value: Any) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-        raise ValueError("original active time budget is invalid")
-    return float(value)
-
-
 def _stamp(value: Any) -> float:
     return _seconds(datetime.fromisoformat(str(value)).timestamp())
-
-
-def _union(intervals) -> list[list[float]]:
-    merged: list[list[float]] = []
-    for start, stop in sorted((_seconds(a), _seconds(b)) for a, b in intervals):
-        if stop < start:
-            raise ValueError("active time interval ends before it starts")
-        if stop == start:
-            continue
-        if merged and start <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], stop)
-        else:
-            merged.append([start, stop])
-    return merged
-
-
-def _duration(intervals) -> float:
-    return sum(stop - start for start, stop in _union(intervals))
 
 
 def _time_state(metadata):
@@ -323,43 +297,35 @@ def _time_state(metadata):
     return state
 
 
-def _time_totals(metadata) -> None:
+def _time_totals(metadata, extra=()) -> None:
     state = _time_state(metadata)
-    state["measured"] = _union(state["measured"])
-    measured = _duration(state["measured"])
-    pending = [[row["start"], row["end"]] for row in state["unconfirmed"].values()]
-    metadata["active_seconds"] = _seconds(state["initial_seconds"]) + measured
-    metadata["active_reserved_seconds"] = max(
-        0.0, _duration([*state["measured"], *pending]) - measured
-    ) + _seconds(state.get("legacy_reserved_seconds", 0))
+    measured, elapsed, reserved = active_time_totals(state, extra)
+    state["measured"] = measured
+    metadata["active_seconds"] = elapsed
+    metadata["active_reserved_seconds"] = reserved
 
 
 def validate_runtime_time_totals(runtime: dict[str, Any]) -> None:
     if runtime.get("active_budget") is None:
         return
-    expected = copy.deepcopy(runtime)
-    _time_totals(expected)
-    if any(
-        expected.get(key) != runtime.get(key)
-        for key in ("active_seconds", "active_reserved_seconds")
-    ):
+    _, elapsed, reserved = active_time_totals(_time_state(runtime))
+    if (runtime.get("active_seconds"), runtime.get("active_reserved_seconds")) != (elapsed, reserved):
         raise ValueError("active time totals differ from original interval evidence")
 
 
 def record_runtime_time(metadata, start: float, stop: float) -> None:
     """Charge an observed parent/child interval once, including overlapping work."""
-    state = _time_state(metadata)
-    state["measured"] = _union([*state["measured"], [start, max(start, stop)]])
-    _time_totals(metadata)
+    _time_totals(metadata, [(start, max(start, stop))])
 
 
 def runtime_time_remaining(run, metadata, *, now=None, verification=False) -> float:
     current = time.time() if now is None else _seconds(now)
-    projected = copy.deepcopy(metadata)
-    state = _time_state(projected)
-    if projected.get("active_started_at") is not None:
-        record_runtime_time(projected, _seconds(projected["active_started_at"]), current)
-    _time_totals(projected)
+    state = _time_state(dict(metadata))
+    extra = []
+    if metadata.get("active_started_at") is not None:
+        start = _seconds(metadata["active_started_at"])
+        extra.append((start, max(start, current)))
+    _, elapsed, reserved = active_time_totals(state, extra)
     limit = _seconds(
         (metadata.get("runtime_config") or {}).get("max_active_seconds", state["limit"])
     )
@@ -371,12 +337,7 @@ def runtime_time_remaining(run, metadata, *, now=None, verification=False) -> fl
             _seconds((metadata.get("verification_budget") or {}).get("seconds", 0)),
         )
     )
-    remaining = (
-        limit
-        - _seconds(projected["active_seconds"])
-        - _seconds(projected["active_reserved_seconds"])
-        - reserve
-    )
+    remaining = limit - _seconds(elapsed) - _seconds(reserved) - reserve
     return min(0.0, remaining) if state.get("legacy_unresolved") and not verification else remaining
 
 
@@ -417,8 +378,7 @@ def runtime_time_exhausted(run, metadata, *, now=None) -> bool:
         from app.infrastructure.xiaox.binding import XiaoxBindingError
 
         raise XiaoxBindingError("time_reconciliation_required", "原任务活动时间待原事实对账")
-    # After the model has returned, draining its original read-only response
-    # and checking it share the remaining wall time. No new invocation can use it.
+    # Only draining settled reads can share the remaining review time.
     deadline = phase_deadline(run, metadata)
     observing = current >= deadline and _settled_read(run, metadata)
     if observing:
@@ -509,7 +469,7 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
 
     original = metadata
     if not initialize and "active_budget" not in metadata:
-        metadata = copy.deepcopy(metadata)
+        metadata = dict(metadata)
     current = time.time() if now is None else _seconds(now)
     state = _time_state(metadata)
     seen = set()
@@ -920,7 +880,7 @@ def preserve_time_budget(run, previous) -> None:
             old.get("legacy_reserved_seconds", 0)
         ):
             raise ValueError("legacy time uncertainty cannot be erased or refunded")
-        if _union([*old["measured"], *new["measured"]]) != _union(new["measured"]):
+        if interval_union([*old["measured"], *new["measured"]]) != interval_union(new["measured"]):
             raise ValueError("measured active time cannot decrease")
         validate_runtime_time_totals(new_runtime)
         if (

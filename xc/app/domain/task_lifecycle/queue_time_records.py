@@ -56,3 +56,39 @@ def queue_activity(run):
         ):
             raise InvalidQueueTimeRecord("invalid active lease timing")
     return activity
+
+
+def time_seconds(value: object) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("original active time budget is invalid")
+    return float(value)
+
+
+def interval_union(intervals) -> list[list[float]]:
+    merged: list[list[float]] = []
+    for start, stop in sorted((time_seconds(a), time_seconds(b)) for a, b in intervals):
+        if stop < start:
+            raise ValueError("active time interval ends before it starts")
+        if stop == start:
+            continue
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], stop)
+        else:
+            merged.append([start, stop])
+    return merged
+
+
+def active_time_totals(state, extra=()):
+    """Count overlapping activity once and reserve only uncovered pending time."""
+    measured = interval_union([*state["measured"], *extra])
+    elapsed = sum(end - start for start, end in measured)
+    pending = [(row["start"], row["end"]) for row in state["unconfirmed"].values()]
+    reserved = 0.0
+    if pending:
+        combined = interval_union([*measured, *pending])
+        reserved = max(0.0, sum(end - start for start, end in combined) - elapsed)
+    return (
+        measured,
+        time_seconds(state["initial_seconds"]) + elapsed,
+        reserved + time_seconds(state.get("legacy_reserved_seconds", 0)),
+    )
