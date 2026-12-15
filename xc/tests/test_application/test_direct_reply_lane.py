@@ -1,0 +1,159 @@
+"""Direct reply lane: eligibility, model decision and stream dispatch."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from app.application.ai_chat.compat import direct_reply as lane
+from app.application.ai_chat.compat.streaming import CompatStream
+from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+
+
+def _body(message: str = "正常", mode: str = "online") -> XcagiCompatChatBody:
+    return XcagiCompatChatBody(message=message, mode=mode, context={})
+
+
+def _context(**overrides):
+    return {"conversation_id": "direct-session", **overrides}
+
+
+@pytest.fixture(autouse=True)
+def _offline_flag(monkeypatch):
+    monkeypatch.setattr("app.application.agent_runtime.chat.is_offline", lambda mode: False)
+
+
+@pytest.mark.parametrize(
+    "message, context, expected",
+    [
+        ("正常", {}, True),
+        ("你好", {}, True),
+        ("谢谢你的帮助", {}, True),
+        ("正常", {"agent_runtime_run_id": "run_x"}, False),
+        ("正常", {"attachment_upload_ids": ["u1"]}, False),
+        ("正常", {"artifact_ids": ["a1"]}, False),
+        ("帮我查一下本月销售额是多少", {}, True),  # prefilter only; the model declines
+        ("发货单 12345 查一下", {}, False),
+        ("继续", {}, False),
+        ("x" * (lane.MAX_DIRECT_CHARS + 1), {}, False),
+        (" ", {}, False),
+    ],
+)
+def test_direct_reply_eligibility(message, context, expected):
+    assert lane.direct_reply_eligible(_body(message), _context(**context)) is expected
+
+
+def test_direct_reply_eligibility_skips_offline(monkeypatch):
+    monkeypatch.setattr("app.application.agent_runtime.chat.is_offline", lambda mode: True)
+    assert lane.direct_reply_eligible(_body("正常", mode="offline"), _context()) is False
+
+
+def _patch_answer(monkeypatch, content: str):
+    from app.infrastructure.llm.model_admission import model_rate_limit_scope
+    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+    call = AsyncMock(return_value={"choices": [{"message": {"content": content}}]})
+    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    monkeypatch.setattr(
+        "app.infrastructure.llm.model_admission.model_rate_limit_scope",
+        lambda context: __import__("contextlib").nullcontext(),
+    )
+    monkeypatch.setattr(
+        "app.infrastructure.tenant_scope.tenant_scope",
+        lambda tenant: __import__("contextlib").nullcontext(),
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.chat_trace.attach_chat_trace_run",
+        lambda payload, **kwargs: {**payload, "run_id": "direct-run"},
+    )
+    return call
+
+
+async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
+    _patch_answer(monkeypatch, '{"action":"reply","reply":"我运行正常，随时可以开始。"}')
+    payload = await lane.direct_reply(Mock(), _body(), _context())
+    assert payload is not None
+    assert payload["success"] is True
+    assert payload["response"] == "我运行正常，随时可以开始。"
+    assert payload["data"]["lane"] == "direct"
+    assert payload["run_id"] == "direct-run"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"action":"enterprise"}',
+        "不是 JSON",
+        '{"action":"reply","reply":"   "}',
+        "{}",
+    ],
+)
+async def test_direct_reply_defers_without_a_reply_decision(monkeypatch, content):
+    _patch_answer(monkeypatch, content)
+    assert await lane.direct_reply(Mock(), _body(), _context()) is None
+
+
+async def test_direct_reply_defers_when_model_call_fails(monkeypatch):
+    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+    monkeypatch.setattr(
+        PersonaLlmClient,
+        "chat_completion",
+        AsyncMock(side_effect=ConnectionError("upstream unavailable")),
+    )
+    monkeypatch.setattr(
+        "app.infrastructure.llm.model_admission.model_rate_limit_scope",
+        lambda context: __import__("contextlib").nullcontext(),
+    )
+    monkeypatch.setattr(
+        "app.infrastructure.tenant_scope.tenant_scope",
+        lambda tenant: __import__("contextlib").nullcontext(),
+    )
+    assert await lane.direct_reply(Mock(), _body(), _context()) is None
+
+
+def _stream(direct_payload):
+    async def backend(request, body, *, ai_tier):  # pragma: no cover - asserted via spy
+        backend.calls += 1
+        yield b"backend"
+        return
+
+    backend.calls = 0
+    stream = CompatStream(
+        admission=SimpleNamespace(context=lambda request, context, message: dict(context or {})),
+        fast_paths=SimpleNamespace(prepare_online=AsyncMock(side_effect=AssertionError)),
+        persona=SimpleNamespace(enrich=AsyncMock()),
+        trace=lambda payload, **kwargs: payload,
+        encode_event=lambda payload: payload,
+        resolve_tier=lambda request: "standard",
+        backend=backend,
+        logger=__import__("logging").getLogger(__name__),
+    )
+    return stream, backend
+
+
+async def test_stream_answers_directly_without_invoking_the_runtime(monkeypatch):
+    monkeypatch.setattr(
+        "app.application.ai_chat.compat.direct_reply.direct_reply",
+        AsyncMock(return_value={"success": True, "response": "我在，正常。", "run_id": "r1"}),
+    )
+    stream, backend = _stream(None)
+    events = [event async for event in stream.run(Mock(), _body(), ai_tier="standard")]
+    assert backend.calls == 0
+    assert "".join(event["text"] for event in events if event["type"] == "token") == "我在，正常。"
+    assert events[-1]["type"] == "done"
+    assert events[-1]["result"]["run_id"] == "r1"
+
+
+async def test_stream_falls_back_to_the_runtime(monkeypatch):
+    monkeypatch.setattr(
+        "app.application.ai_chat.compat.direct_reply.direct_reply",
+        AsyncMock(return_value=None),
+    )
+    stream, backend = _stream(None)
+    events = [event async for event in stream.run(Mock(), _body(), ai_tier="standard")]
+    assert backend.calls == 1
+    assert events == [b"backend"]
