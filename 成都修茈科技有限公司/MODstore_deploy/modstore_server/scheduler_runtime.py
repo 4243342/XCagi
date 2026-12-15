@@ -235,7 +235,8 @@ def public_error_code(job_id: str, error: object) -> str | None:
     if job_id == "storage_pressure_self_heal":
         storage = re.fullmatch(
             r"RuntimeError\('(storage_self_heal_unresolved:(?:no_safe_candidates|pressure_persists|"
-            r"repair_failed|observation_failed|audit_failed|operator_veto|lease_busy|pressure_cooldown))'\)", text,
+            r"repair_failed|observation_failed|audit_failed|operator_veto|lease_busy|pressure_cooldown))'\)",
+            text,
         )
         if storage:
             return storage.group(1)
