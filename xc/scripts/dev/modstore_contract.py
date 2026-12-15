@@ -25,7 +25,7 @@ def contract_root() -> Path:
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
     # #3021: scope original duty handoffs by employee and share named-work coverage filters.
-    "modstore_server": "024f2eddc2dd42800fe66ce79f835ab0de90461b",
+    "modstore_server": "bf561a04dd964c65a1d9acc984dfb21e804e8183",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

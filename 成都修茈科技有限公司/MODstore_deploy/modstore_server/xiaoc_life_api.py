@@ -228,9 +228,7 @@ def experiences(
 def review_experience(
     candidate_id: str, body: ReviewExperience, admin: User = Depends(require_admin)
 ) -> dict[str, Any]:
-    from modstore_server.xiaoc_life_experience_review import (
-        review_experience as apply_review,
-    )
+    from modstore_server.xiaoc_life_experience_review import review_experience as apply_review
 
     return cast_state(
         _call(
