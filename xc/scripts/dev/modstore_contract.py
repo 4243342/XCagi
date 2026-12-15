@@ -24,8 +24,8 @@ def contract_root() -> Path:
 # checkout and public advisor). The modman package has its own independent pin.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # #3021: scope original duty handoffs by employee and share named-work coverage filters.
-    "modstore_server": "7b458fc41d612e73e112d9ab0d22166d3a6de9b6",
+    # Owner reviewed #3030 and #3034 under P098/P099 on 2026-12-15.
+    "modstore_server": "54cc6ff4bd0ac5c04d1253ee2d08aaa63615dc5d",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
