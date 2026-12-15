@@ -387,6 +387,12 @@ def verify_cognition_result(run, step, output: dict, context: dict) -> dict:
         return _report(
             "inconclusive", "enterprise_receipt_identity_missing", "enterprise_authority"
         )
+    if step.action == "query":
+        # A scoped projection read has no independent enterprise authority to
+        # re-read here. Report the missing verifier so the read-only control
+        # contract records a schema-checked observation instead of failing the
+        # whole turn: the result still states whether any fact was verified.
+        return _report("inconclusive", "result_verifier_unavailable", "host_registry")
     with _scope(context):
         evidence = None
         if step.action == "evaluate":
