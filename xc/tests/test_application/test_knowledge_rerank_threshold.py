@@ -503,3 +503,74 @@ def test_stream_matches_authoritative_tag_scope(
     if threshold is not None:
         assert len(model._model.batches) == len(expected)
         assert all("EQUAL" in text for batch in model._model.batches for text in batch)
+
+@pytest.mark.parametrize("path", ["single", "multi"])
+@pytest.mark.parametrize(
+    "case, accepted",
+    [
+        ("metadata_source", False),
+        ("source_url", False),
+        ("ranking_channel", True),
+        ("renumbered", True),
+        ("document_id", True),
+        ("qa_id", True),
+        ("tenant", False),
+        ("body", False),
+        ("version", False),
+        ("empty_url", True),
+    ],
+)
+def test_legacy_anchor_source_identity(service, monkeypatch, path, case, accepted):
+    from dataclasses import replace
+
+    from app.application.dataset_rag.models import _chunk_to_dict
+    from app.application.dataset_rag.retrieval import _current_hits
+    from app.infrastructure.rag import RetrievedChunk
+
+    old = RetrievedChunk(
+        text="same",
+        score=0.75,
+        source="bm25",
+        char_end=4,
+        metadata={"tenant_id": "7", "source": "a", "document_version": 1},
+        source_url="https://a.invalid",
+    )
+    current = replace(old, source="a", score=0, metadata=dict(old.metadata))
+    if case == "metadata_source":
+        current.metadata["source"] = "b"
+    elif case == "source_url":
+        current.source_url = "https://b.invalid"
+    elif case == "renumbered":
+        current.chunk_index = 9
+    elif case in ("document_id", "qa_id"):
+        old.metadata[case] = current.metadata[case] = "known"
+        current.metadata["source"] = "renamed"
+        current.source_url = "https://b.invalid"
+    elif case == "tenant":
+        current.metadata["tenant_id"] = "8"
+    elif case == "body":
+        current.text = "new!"
+    elif case == "version":
+        current.metadata["document_version"] = 2
+    elif case == "empty_url":
+        old.source_url = current.source_url = ""
+
+    if path == "single":
+        hits = _current_hits([old], [current])
+        assert bool(hits) == accepted
+        if accepted:
+            assert hits[0].score == 0.75 and hits[0].source == "a"
+    else:
+        row = _chunk_to_dict(old, public=True)
+        row["dataset_id"] = "a"
+        monkeypatch.setattr(service._retrieval, "_current_scope", lambda *args: ([current], []))
+        rows = service._retrieval.recheck_anchors(
+            [row],
+            tenants={"a": "7"},
+            version="",
+            metadata_filter=None,
+            access_context=None,
+        )
+        assert bool(rows) == accepted
+        if accepted:
+            assert rows[0]["score"] == 0.75 and rows[0]["source"] == "a"

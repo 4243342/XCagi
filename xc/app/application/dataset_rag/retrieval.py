@@ -92,11 +92,19 @@ class RetrieverFactory(Protocol):
 
 def _hit_identity(chunk: RetrievedChunk) -> tuple[Any, ...]:
     meta = chunk.metadata or {}
+    # Legacy chunks without a stable document/QA ID need source provenance.
+    # The outer source field can be replaced by the hybrid ranking channel.
+    legacy_source = (
+        (str(meta.get("source") or ""), chunk.source_url or "")
+        if not (meta.get("document_id") or meta.get("qa_id"))
+        else None
+    )
     return (
         meta.get("tenant_id"),
         meta.get("document_id"),
         meta.get("qa_id"),
         meta.get("document_version"),
+        legacy_source,
         chunk.char_start,
         chunk.char_end,
         chunk.text,
