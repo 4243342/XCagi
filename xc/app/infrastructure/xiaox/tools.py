@@ -433,7 +433,7 @@ class XiaoxToolBridge:
             authorized_tool_specs,
             capability_history_rates,
         )
-        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
         allowed_actions = binding.metadata.get("allowed_actions")
         preferred_actions = preferred_actions or set()
@@ -487,22 +487,20 @@ class XiaoxToolBridge:
             )
         else:
             batches = iter((candidates,))
+        def within_scope(spec, actor):
+            return (not inline_only or inline_contract_supported(spec)) and cls._allowed(
+                spec, binding, resolved_actor=actor if resolved_actor is None else resolved_actor
+            )
+
         remaining = candidate_limit
         try:
             for batch in batches:
                 specs = authorized_tool_specs(
-                    binding.context, include_aiopen=True, specs=batch, raise_on_unavailable=True
+                    binding.context, include_aiopen=True, specs=batch,
+                    raise_on_unavailable=True, within_scope=within_scope,
                 )
-                # Bind once for this synchronous catalog batch. Recheck before exposing
-                # any entries. Dispatch independently binds the live actor and parameters.
-                actor = resolved_actor if resolved_actor is not None else _bound_actor(binding.context)
-                visible = [
-                    spec for _, spec in sorted(specs.items(), key=rank)
-                    if (not inline_only or inline_contract_supported(spec))
-                    and cls._allowed(spec, binding, resolved_actor=actor)
-                ]
-                _bound_actor(binding.context)
-                yield from visible[:remaining]
+                visible = sorted(specs.items(), key=rank)
+                yield from (spec for _, spec in visible[:remaining])
                 if remaining is not None:
                     remaining -= len(visible)
                     if remaining <= 0:

@@ -10,7 +10,7 @@ import math
 import re
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
 from dataclasses import replace
 from threading import Lock
@@ -71,21 +71,18 @@ def _approval_required_actions(registry: dict[str, Any]) -> set[tuple[str, str]]
         for tool_id, tool in registry.items()
         for action, spec in tool["actions"].items()
     ]
-    approvals = set(
-        capability_approval_node_ids(
-            PlanGraph(
-                plan_id="capability_discovery",
-                intent="Read current capability admission policy",
-                nodes=nodes,
-            )
-        )
+    plan = PlanGraph(
+        plan_id="capability_discovery",
+        intent="Read current capability admission policy",
+        nodes=nodes,
     )
+    approvals = set(capability_approval_node_ids(plan))
     return {(node.tool_id, node.action) for node in nodes if node.node_id in approvals}
 
 
 def _authorized_registry(
     registry: dict[str, Any], context: dict[str, Any], *, specs
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Any]:
     """Narrow the detached metadata owned by this projection, never the cached specs."""
     from app.application.agent_orchestrator.tool_permission import (
         actor_tool_denial,
@@ -181,7 +178,7 @@ def _authorized_registry(
             }
             if not visible[tool_id]["actions"]:
                 del visible[tool_id]
-    return visible
+    return visible, actor
 
 
 def workflow_registry(
@@ -193,7 +190,7 @@ def workflow_registry(
     if runtime_context is None:
         return registry
     try:
-        return _authorized_registry(registry, dict(runtime_context), specs=specs)
+        return _authorized_registry(registry, dict(runtime_context), specs=specs)[0]
     except RECOVERABLE_ERRORS:
         return {}
 
@@ -204,27 +201,30 @@ def authorized_tool_specs(
     include_aiopen: bool = False,
     specs: dict[tuple[str, str], ToolActionSpecV2] | None = None,
     raise_on_unavailable: bool = False,
+    within_scope: Callable[[ToolActionSpecV2, Any], bool] | None = None,
 ) -> dict[tuple[str, str], ToolActionSpecV2]:
-    """Use the same live authority projection for Codex discovery and dispatch.
+    """Project live actor restrictions into each digest and recheck on dispatch."""
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
-    Actor-dependent schema restrictions, such as readable business entities,
-    are part of the described digest and are rechecked before every dispatch.
-    A worker passes the exact contract it validated for the current action.
-    """
     specs = build_tool_specs_v2() if specs is None else specs
     try:
-        registry = _authorized_registry(
+        registry, actor = _authorized_registry(
             _project_registry(include_aiopen=include_aiopen, specs=specs), context, specs=specs
         )
+        projected = {
+            (tool_id, action): replace(specs[tool_id, action], input_schema=metadata["input_schema"])
+            for tool_id, tool in registry.items()
+            for action, metadata in tool["actions"].items()
+        }
+        if within_scope is not None:
+            # Only narrow an already authorized batch. Never publish it after login revocation.
+            projected = {k: spec for k, spec in projected.items() if within_scope(spec, actor)}
+            _bound_actor(context)
+        return projected
     except RECOVERABLE_ERRORS:
         if raise_on_unavailable:
             raise
         return {}
-    return {
-        (tool_id, action): replace(specs[tool_id, action], input_schema=metadata["input_schema"])
-        for tool_id, tool in registry.items()
-        for action, metadata in tool["actions"].items()
-    }
 
 
 def available_employees(
