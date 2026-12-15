@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import os
 import subprocess
@@ -11,6 +10,7 @@ import time
 from copy import deepcopy
 from pathlib import Path
 
+from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.neuro_learning import canonical, digest
 
 
@@ -23,12 +23,19 @@ def _configured_protocol():
     path = Path(configured)
     if path.stat().st_size > 2_000_000:
         raise ValueError("Retort protocol exceeds the bounded input size")
-    protocol = json.loads(path.read_bytes())
-    if not isinstance(protocol, dict):
-        raise ValueError("Retort protocol must be an object")
-    if protocol.get("surface") != "replanning_strategy":
-        return None
-    return digest(protocol), deepcopy(protocol)
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(2_000_001)
+        if len(raw) > 2_000_000:
+            raise ValueError("Retort protocol exceeds the bounded input size")
+        protocol = strict_json_loads(raw)
+        if not isinstance(protocol, dict):
+            raise ValueError("Retort protocol must be an object")
+        if protocol.get("surface") != "replanning_strategy":
+            return None
+        return digest(protocol), deepcopy(protocol)
+    except RecursionError as exc:
+        raise ValueError("Retort protocol exceeds JSON nesting limit") from exc
 
 
 def verify_replanning_protocol_sources(protocol):

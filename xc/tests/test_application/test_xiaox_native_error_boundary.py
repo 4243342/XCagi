@@ -14,16 +14,20 @@ _QUALIFICATION = {**_TRANSPORT, "native_error_code": "model_capability_unverifie
 
 
 def _message(required):
-    return "unexpected 422: " + json.dumps(
-        {
-            "detail": {
-                "code": "model_capability_unverified",
-                "required": required,
-                "message": "private-detail",
-            }
-        },
-        separators=(",", ":"),
-    ) + " trailing transport"
+    return (
+        "unexpected 422: "
+        + json.dumps(
+            {
+                "detail": {
+                    "code": "model_capability_unverified",
+                    "required": required,
+                    "message": "private-detail",
+                }
+            },
+            separators=(",", ":"),
+        )
+        + " trailing transport"
+    )
 
 
 def _facts(message, status=422):

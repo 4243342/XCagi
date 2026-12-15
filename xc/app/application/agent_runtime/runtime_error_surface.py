@@ -221,7 +221,11 @@ def apply_setup_failure(
             result["receipt_problem"] = error.receipt_problem
         if stage == "runtime_setup" and not resuming and not has_parent and not admitted:
             result["execution_started"] = False
-    elif stage == "runtime_setup" and not admitted and result["error_code"] == "runtime_policy_blocked":
+    elif (
+        stage == "runtime_setup"
+        and not admitted
+        and result["error_code"] == "runtime_policy_blocked"
+    ):
         result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
 
 

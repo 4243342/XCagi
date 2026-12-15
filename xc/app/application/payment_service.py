@@ -179,7 +179,6 @@ def payment(
         # historical keyed receipt stay unchanged; missing evidence is not replayed.
         resolved_partner_id = order.customer_id
         resolved_partner_name = partner_name if partner_name is not None else order.customer_name
-        receivable = _to_decimal(order.total_amount)
         current_allocated = verified_sales_payment_total(ctx, order.tenant_id, order)
         if current_allocated is None:
             return {
@@ -188,6 +187,7 @@ def payment(
                 "retryable": False,
                 "message": "原收款与冲销账本无法核对，拒绝继续收款",
             }
+        receivable = _to_decimal(order.total_amount)
         new_total = current_allocated + amount_dec
         if new_total > receivable + _MONEY_EPSILON:
             return {
