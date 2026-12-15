@@ -618,7 +618,10 @@ class XiaoxToolBridge:
                     self._remember_contracts(binding, [spec], task_projection=True)
                     tools = project_task_tool_definitions(definitions, [])
                     action = next(tool for tool in tools if tool.name == "execute_action")
-                    action.description = _EMPLOYEE_DISPATCH_HINT
+                    action.description = (
+                        _EMPLOYEE_DISPATCH_HINT + "如评估为 plan_graph，先 task_plan_read，再 task_plan_revise。"
+                        f"原单派工节点使用 employee.execute 的 schema_digest={spec.schema_digest}，执行时带 goal_node_id。"
+                    )
                     action.input_schema["properties"].update({
                         "tool_id": {"type": "string", "const": "employee"},
                         "action": {"type": "string", "const": "execute"},
