@@ -154,7 +154,7 @@ def get_agent_dataset_access_context(runtime_context: dict[str, Any]) -> Dataset
 def refresh_agent_dataset_access_context(
     runtime_context: dict[str, Any],
 ) -> DatasetAccessContext | None:
-    """Resolve the current actor again; only an authorization denial becomes unavailable."""
+    """Return no write authority when the original actor grant has been revoked."""
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
     try:

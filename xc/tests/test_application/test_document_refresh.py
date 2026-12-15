@@ -23,7 +23,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.application.dataset_rag.models import DatasetAccessContext
-from app.application.dataset_rag_app_service import DatasetRagApplicationService
+from app.application.dataset_rag_app_service import (
+    DatasetRagApplicationService,
+    refresh_agent_dataset_access_context,
+)
+from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
 _ORIGINAL = "退款政策：签收后七天内可以申请退款。" * 10
 _UPDATED = "退款政策：签收后十五天内可以申请退款，并支持换货。" * 10
@@ -383,6 +387,39 @@ def test_refresh_route_dispatches_and_ingest_records_source_coordinates() -> Non
     assert calls[1]["params"] == {"dataset_id": "kb", "document_id": "doc_1"}
 
 
+def test_agent_refresh_only_suppresses_revocation_error() -> None:
+    with patch(
+        "app.application.dataset_rag_app_service.get_agent_dataset_access_context",
+        side_effect=AgentModAuthorizationError("revoked"),
+    ):
+        assert refresh_agent_dataset_access_context({}) is None
+    with patch(
+        "app.application.dataset_rag_app_service.get_agent_dataset_access_context",
+        side_effect=ValueError("malformed runtime context"),
+    ), pytest.raises(ValueError, match="malformed"):
+        refresh_agent_dataset_access_context({})
+
+
+@pytest.mark.parametrize("error_kind", ["allowed", "runtime_error"])
+def test_refresh_actor_adapter_preserves_original_context_and_result(error_kind) -> None:
+    context = {"actor": "alice"}
+    expected = _ctx()
+    error = RuntimeError("unexpected") if error_kind == "runtime_error" else None
+    with patch(
+        "app.application.dataset_rag_app_service.get_agent_dataset_access_context",
+        return_value=expected,
+        side_effect=error,
+    ) as resolve:
+        if error is None:
+            assert refresh_agent_dataset_access_context(context) is expected
+        else:
+            with pytest.raises(RuntimeError) as raised:
+                refresh_agent_dataset_access_context(context)
+            assert raised.value is error
+        resolve.assert_called_once_with(context)
+        assert resolve.call_args.args[0] is context
+
+
 @pytest.mark.parametrize("text", [_ORIGINAL, _UPDATED])
 @pytest.mark.parametrize("phase", ["before_fetch", "after_fetch", "locked", "allowed"])
 def test_manual_refresh_rechecks_current_actor(tmp_path, text, phase) -> None:
@@ -567,31 +604,3 @@ def test_manual_final_guard_preserves_authority_and_recovers_sqlite_projection(
         "chunks"
     ]
     assert _projection_rows(tmp_path) == original_rows
-
-
-@pytest.mark.parametrize("error_kind", ["allowed", "revoked", "value_error", "runtime_error"])
-def test_refresh_actor_adapter_preserves_exact_denial_boundary(error_kind):
-    from app.application import dataset_rag_app_service as adapter
-    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
-
-    context = {"actor": "alice"}
-    expected = _ctx()
-    errors = {
-        "allowed": None,
-        "revoked": AgentModAuthorizationError("revoked"),
-        "value_error": ValueError("unexpected"),
-        "runtime_error": RuntimeError("unexpected"),
-    }
-    error = errors[error_kind]
-    with patch.object(
-        adapter, "get_agent_dataset_access_context", return_value=expected, side_effect=error
-    ) as resolve:
-        if error_kind == "allowed":
-            assert adapter.refresh_agent_dataset_access_context(context) is expected
-        elif error_kind == "revoked":
-            assert adapter.refresh_agent_dataset_access_context(context) is None
-        else:
-            with pytest.raises(type(error)) as raised:
-                adapter.refresh_agent_dataset_access_context(context)
-            assert raised.value is error
-        resolve.assert_called_once_with(context)
