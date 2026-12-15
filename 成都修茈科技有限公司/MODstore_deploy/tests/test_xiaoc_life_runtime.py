@@ -102,6 +102,7 @@ def ports(monkeypatch):
         strategic_portfolio_usage,
         strategy_planner,
         xiaoc_life_reconciliation,
+        xiaoc_operations,
     )
     from modstore_server.services import llm
 
@@ -109,6 +110,8 @@ def ports(monkeypatch):
     calls = []
     current = {}
     monkeypatch.setattr(runtime, "_store", lambda: store)
+    # Other suites' scheduler rows must not preempt this fixture's model decisions.
+    monkeypatch.setattr(xiaoc_operations, "observe", dict)
 
     from langgraph.checkpoint.memory import InMemorySaver
 

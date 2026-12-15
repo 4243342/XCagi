@@ -380,6 +380,7 @@ def create_unified_task(
     runtime_context: dict[str, Any] | None = None,
     approval_preview: str = "",
     dispatch_ready: bool = False,
+    bind_task_conversation: bool = True,
 ) -> UnifiedTaskResult:
     normalized_task_id = str(task_id or "").strip()
     if not normalized_task_id or len(normalized_task_id) > 160 or "/" in normalized_task_id:
@@ -398,10 +399,9 @@ def create_unified_task(
     context = dict(runtime_context or {})
     # Use the same server defaults before both creation and idempotent lookup.
     if not str(context.get("conversation_id") or context.get("session_id") or "").strip():
-        # A platform event owns a durable task without a chat history revision.
-        # The next native dispatch preserves this original absence of a conversation.
+        # Platform events and original duty handoffs have task ids, not chat history.
         event = context.get("_employee_event_binding") or {}
-        if not (
+        if bind_task_conversation and not (
             context.get("source") == "employee_trigger"
             and not context.get("tenant_id")
             and isinstance(event, dict)

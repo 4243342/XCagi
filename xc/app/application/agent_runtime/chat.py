@@ -178,26 +178,13 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     if not reconciling and not waiting:
         text = actionable_execution_failure(result, state=state, text=text)
     qualification_blocked = (
-        result.get("ok") is False
-        and state == "blocked"
-        and result.get("failure_stage") == "runtime_setup"
-        and result.get("error_code") == "runtime_qualification_evidence_missing"
-        and not any(
-            result.get(key) is True
-            for key in (
-                "reconciliation_required",
-                "business_completed",
-                "verified_operations",
-                "execution_started",
-            )
-        )
-        and not result.get("business_receipts")
-        and not result.get("tool_calls")
+        state == "blocked" and result.get("failure_stage") == "runtime_setup"
+        and result.get("error_code") in ("runtime_qualification_evidence_missing", "runtime_qualification_required")
     )
     explicitly_not_started = runtime_explicitly_not_started(
-        result, state=state, reconciling=reconciling
+        result, state=state, reconciling=reconciling, setup_blocked=qualification_blocked,
     )
-    if qualification_blocked:
+    if explicitly_not_started and qualification_blocked and result["error_code"] == "runtime_qualification_evidence_missing":
         text = "当前模型未通过运行验收，请在模型服务中查看。"
     qualification_trace = ""
     if (
@@ -215,7 +202,9 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     if result.get("pending_approval"):
         text = "任务已进入审批，请通过审批入口处理；原任务及参数已保留。"
     if result.get("reconciliation_required"):
-        text = "本次执行结果尚需核对，原任务和回执已保留，请勿重复提交业务操作。"
+        text = "本次执行结果尚需核对，请查看原任务和回执。如涉及写入，请勿重复提交。"
+        if result.get("native_failure_code") == "runtime_budget_exhausted":
+            text = "本轮执行超时，未收到完整的结束回执。" + text
     if not (waiting or queued or result.get("pending_approval") or result.get("needs_user_input")):
         text = gateway_failure_message(
             result, reconciling=reconciling, not_started=explicitly_not_started, fallback=text
@@ -260,7 +249,7 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         "agent_run_id": result.get("run_id"),
         "execution_state": state,
         "state_dimensions": dimensions,
-        **({"execution_started": False} if qualification_blocked or explicitly_not_started else {}),
+        **({"execution_started": False} if explicitly_not_started else {}),
         "business_completed": result.get("business_completed") is True,
         "verified_operations": result.get("verified_operations") is True,
         "retryable": result.get("retryable") is True,

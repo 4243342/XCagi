@@ -120,16 +120,24 @@ def _validate_hierarchy_capabilities(
         validate_plan_graph,
     )
 
-    issued = {call.get("goal_node_id") for call in binding.metadata.get("calls", {}).values()}
+    calls = binding.run.metadata["xiaox_runtime"].get("calls", {})
+    issued = {call.get("goal_node_id") for call in calls.values()}
+    contracts = {}
     for node_id, node in plan["nodes"].items():
-        if node_id not in issued and node.get("context_keys") is not None:
-            if set(node["context_keys"]) - CHILD_DATA_FIELDS:
-                raise XiaoxBindingError(
-                    "hierarchy_context_invalid", "只能选择任务数据，不能移除宿主身份或授权上下文"
-                )
+        if node_id in issued:
+            continue
+        if set(node.get("context_keys") or ()) - CHILD_DATA_FIELDS:
+            raise XiaoxBindingError(
+                "hierarchy_context_invalid", "只能选择任务数据，不能移除宿主身份或授权上下文"
+            )
         capability = node.get("capability")
-        if capability and node_id not in issued:
-            bridge._check_schema(bridge.authorized_action_spec(binding, capability), capability)
+        if capability:
+            # One proposal, no business parameters or execution grant. Each
+            # node still has to match the live contract, including duplicates.
+            key = capability["tool_id"], capability["action"]
+            if key not in contracts:
+                contracts[key] = bridge.authorized_action_spec(binding, capability)
+            bridge._check_schema(contracts[key], capability)
     edges = plan.get("execution_dependencies", {})
     if edges and all(plan["nodes"][key].get("capability") for key in edges):
         nodes = [

@@ -312,7 +312,6 @@ def test_catalog_archive_changed_after_approval_blocks_real_executor(
 
 def test_portfolio_approval_cannot_replace_formal_qa_management_dispatch(database, monkeypatch):
     from modstore_server import employee_executor
-    from modstore_server.services.employee import ManagementDispatchRequired
 
     _decision, task = claim_proposal(database)
     monkeypatch.setattr(
@@ -325,10 +324,13 @@ def test_portfolio_approval_cannot_replace_formal_qa_management_dispatch(databas
         "_perception_real",
         lambda *_a, **_k: pytest.fail("unapproved perception"),
     )
-    with pytest.raises(ManagementDispatchRequired) as denied:
-        runtime._execute(task)
-    assert denied.value.detail["employee_id"] == "test-qa-runner"
-    assert denied.value.detail["management_endpoint"] == "/api/agent/tasks"
+    receipt = runtime._execute(task)
+    assert receipt["status"] == "rejected" and receipt["accepted"] is False
+    assert receipt["status_code"] == 409
+    detail = receipt["detail"]
+    assert detail["code"] == "management_dispatch_required"
+    assert detail["employee_id"] == "test-qa-runner"
+    assert detail["management_endpoint"] == "/api/agent/tasks"
 
 
 @pytest.fixture
