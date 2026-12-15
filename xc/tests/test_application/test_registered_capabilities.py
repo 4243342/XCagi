@@ -49,8 +49,20 @@ def test_registry_retry_grant_agrees_with_tool_execution(monkeypatch, declared, 
     from app.application.tools import registered_capabilities as capabilities
     from resources.config import risk_actions_loader
 
-    registry = {"business_db": {"actions": {"read": {"risk": "low", "idempotent": declared}}}}
-    monkeypatch.setattr(risk_actions_loader, "get_workflow_tools_from_registry", lambda: registry)
+    action = {"risk": "low", "idempotent": True}
+    registry = {"business_db": {"actions": {"read": action}}}
+    monkeypatch.setitem(risk_actions_loader.get_autonomy_guard()._registry, "tools", registry)
+    # A numeric 1 must revoke a previous explicit true even though Python compares them equal.
+    granted = tool_spec.get_tool_action_spec("business_db", "read")
+    assert granted.idempotent
+    assert tool_spec.build_tool_specs_v2(include_mcp=False)["business_db", "read"].idempotent
+    registry["other"] = {"actions": {"read": {}}}
+    assert tool_spec.get_tool_action_spec("other", "read")
+    assert tool_spec.get_tool_action_spec("business_db", "read") is granted
+    del registry["other"]
+    action["idempotent"] = declared
+    refreshed = tool_spec.build_tool_specs_v2(include_mcp=False)["business_db", "read"]
+    assert refreshed.idempotent is expected
     monkeypatch.setattr(capabilities, "_workflow_registry", lambda *args: registry)
     spec = tool_spec.get_tool_action_spec("business_db", "read")
     assert spec is not None and spec.idempotent is expected

@@ -3,41 +3,22 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any, Literal, cast
 
 # Preserve the existing schema adapter entry points for callers.
-from app.application.agent_orchestrator.tool_schema import (
-    _deferred_input_error as _deferred_input_error,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _is_empty as _is_empty,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _nonempty_required as _nonempty_required,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _numeric_bound_error as _numeric_bound_error,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _reference_paths as _reference_paths,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _string_constraint_error as _string_constraint_error,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _supported_format as _supported_format,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _type_matches as _type_matches,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _validate_input_payload as _validate_input_payload,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    _validate_schema_payload as _validate_schema_payload,
-)
-from app.application.agent_orchestrator.tool_schema import (
-    validate_schema_object as validate_schema_object,
+from app.application.agent_orchestrator.tool_schema import (  # noqa: F401
+    _deferred_input_error,
+    _is_empty,
+    _nonempty_required,
+    _numeric_bound_error,
+    _reference_paths,
+    _string_constraint_error,
+    _supported_format,
+    _type_matches,
+    _validate_input_payload,
+    _validate_schema_payload,
+    validate_schema_object,
 )
 
 # Re-export tool data for existing callers.
@@ -187,6 +168,16 @@ class ToolValidationResult:
     normalized_params: dict[str, Any] | None = None
 
 
+def _unknown_action(tool_id: str, action: str) -> ToolValidationResult:
+    return ToolValidationResult(
+        False,
+        tool_id,
+        action,
+        error_code="unknown_tool_action",
+        message=f"未注册的工具动作: {tool_id}.{action}",
+    )
+
+
 def _risk_value(value: Any) -> RiskLevel:
     text = str(value or "medium").strip().lower()
     if text in {"low", "medium", "high"}:
@@ -215,12 +206,7 @@ def _special_permission(tool_id: str, action: str) -> str:
         return "material.edit"
     if (tool_id, action) == ("customers", "query"):
         return "customer.view"
-    if tool_id == "customers" and action in {
-        "ensure_exists",
-        "delete",
-        "batch_delete",
-        "clear",
-    }:
+    if tool_id == "customers" and action in {"ensure_exists", "delete", "batch_delete", "clear"}:
         return "customer.edit"
     if tool_id == "products" and action == "clear":
         return "product.edit"
@@ -243,10 +229,7 @@ def _special_permission(tool_id: str, action: str) -> str:
         and action in {"read", "structure", "query", "aggregate", "statistics"}
     ) or tool_id == "excel_join_compare":
         return "tool.excel_analysis.read"
-    fixed = PERMISSION_OVERRIDES.get(tool_id)
-    if fixed is not None:
-        return fixed
-    return f"tool.{tool_id}.{action}"
+    return PERMISSION_OVERRIDES.get(tool_id, f"tool.{tool_id}.{action}")
 
 
 def _cost_units(tool_id: str, action: str, risk: RiskLevel) -> int:
@@ -392,45 +375,55 @@ def _add_aiopen_tool_specs(specs: dict[tuple[str, str], ToolActionSpecV2]) -> No
 
 
 _SpecMap = dict[tuple[str, str], ToolActionSpecV2]
-# Bounded projections of the same authority. Each slot publishes its source and contracts together.
-_SPEC_CACHE: dict[str, tuple[dict[str, Any], _SpecMap]] = {}
+_SPEC_CACHE: dict[bool, tuple[str, _SpecMap]] = {}
+
+
+@lru_cache(maxsize=128)
+def _native_specs(source: str, aiopen: bool) -> _SpecMap:
+    specs = _compile_tool_specs(json.loads(source))
+    if aiopen:
+        _add_aiopen_tool_specs(specs)
+    return specs
 
 
 def invalidate_tool_specs_cache() -> None:
     global _SPEC_CACHE
     _SPEC_CACHE = {}
+    _native_specs.cache_clear()
 
 
 def build_tool_specs_v2(*, include_mcp: bool = True, tool_id: str | None = None) -> _SpecMap:
     """Compile the full catalog, native catalog, or contracts for one tool identity."""
+    from resources.config.risk_actions_loader import (
+        get_autonomy_guard,
+        get_workflow_tools_from_registry,
+    )
+
+    if tool_id is not None:
+        include_mcp = tool_id.startswith("mcp__")
+        if not include_mcp:
+            source = get_autonomy_guard().workflow_tools_json(tool_id)
+            if source == "{}" and tool_id != "aiopen":
+                return {}
+            return _native_specs(source, tool_id == "aiopen").copy()
+
     from app.application.tools.mcp.registry import merge_mcp_tools
-    from resources.config.risk_actions_loader import get_workflow_tools_from_registry
 
     cache = _SPEC_CACHE
     registry = get_workflow_tools_from_registry()
-    if tool_id is not None:
-        include_mcp = tool_id.startswith("mcp__")
     if include_mcp:
-        # Every external lookup revalidates the configured providers before a cache hit.
+        # External providers must be revalidated even on a catalog cache hit.
         registry = merge_mcp_tools(registry)
-        scope = "catalog"
-    elif tool_id is None:
-        registry = {key: value for key, value in registry.items() if not key.startswith("mcp__")}
-        scope = "native_catalog"
     else:
-        registry = {tool_id: registry[tool_id]} if tool_id in registry else {}
-        # AIOPEN also contributes wire definitions when its policy entry is absent.
-        if not registry and tool_id != "aiopen":
-            return {}
-        scope = "native_tool"
-
-    cached = cache.get(scope)
-    if cached is None or cached[0] != registry:
+        registry = {key: value for key, value in registry.items() if not key.startswith("mcp__")}
+    # Dict equality treats true and 1 as identical, but only true grants retries.
+    source = json.dumps(registry, ensure_ascii=False)
+    cached = cache.get(include_mcp)
+    if cached is None or cached[0] != source:
         specs = _compile_tool_specs(registry)
-        if scope != "native_tool" or tool_id == "aiopen":
-            _add_aiopen_tool_specs(specs)
-        cached = cache[scope] = (deepcopy(registry), specs)
-    if tool_id is not None and include_mcp:
+        _add_aiopen_tool_specs(specs)
+        cached = cache[include_mcp] = (source, specs)
+    if tool_id is not None:
         return {key: spec for key, spec in cached[1].items() if key[0] == tool_id}
     return cached[1]
 
@@ -452,53 +445,48 @@ def _compile_tool_specs(registry: dict[str, Any]) -> _SpecMap:
                 continue
             normalized_action = (
                 str(action).strip()
-                if str(tool_id).startswith("mcp__")
+                if tool_id.startswith("mcp__")
                 else _normalize_tool_action(str(action or "view"))
             )
-            if (str(tool_id), normalized_action) in specs:
+            identity = (tool_id, normalized_action)
+            if identity in specs:
                 raise ValueError(f"Duplicate capability identity: {tool_id}.{normalized_action}")
             required = action_meta.get("required_params")
             required_params = [str(x) for x in required] if isinstance(required, list) else []
             risk = _risk_value(action_meta.get("risk"))
             declared_input = action_meta.get("input_schema")
             declared_output = action_meta.get("output_schema")
-            input_schema = input_schemas.get(
-                (str(tool_id), normalized_action),
-                declared_input
-                if isinstance(declared_input, dict)
-                else _schema_from_required(required_params),
-            )
+            input_schema = input_schemas.get(identity, declared_input)
+            if not isinstance(input_schema, dict):
+                input_schema = _schema_from_required(required_params)
             output_schema = _SPECIAL_OUTPUT_SCHEMAS.get(
-                (str(tool_id), normalized_action),
+                identity,
                 declared_output if isinstance(declared_output, dict) else _DEFAULT_OUTPUT_SCHEMA,
             )
             input_schema = deepcopy(input_schema)
-            required_params = list(
-                dict.fromkeys(
-                    [*required_params, *(str(x) for x in input_schema.get("required") or [])]
-                )
-            )
+            required_params.extend(str(x) for x in input_schema.get("required") or [])
+            required_params = list(dict.fromkeys(required_params))
             input_schema["required"] = list(required_params)
             contract_samples = (
-                _SPECIAL_TOOL_CONTRACTS.get((str(tool_id), normalized_action))
+                _SPECIAL_TOOL_CONTRACTS.get(identity)
                 or action_meta.get("contract_samples")
-                or _default_fixture(str(tool_id), normalized_action, input_schema, output_schema)
+                or _default_fixture(tool_id, normalized_action, input_schema, output_schema)
             )
             conditional_reads = action_meta.get("read_only_if_unset")
             description = str(action_meta.get("description") or tool_description)
-            if str(tool_id) in {"excel_analysis", "excel_join_compare"}:
+            if tool_id in {"excel_analysis", "excel_join_compare"}:
                 description += (
                     " file_path 可直接使用当前账号的上传 ID/文件名或同原任务已核验产物 URI；"
                     "宿主按账号、租户和原文件哈希读取。read 返回 has_more 时用 next_offset 继续读取。"
                 )
-            if (str(tool_id), normalized_action) == ("excel_analysis", "read"):
+            if identity == ("excel_analysis", "read"):
                 description += (
                     " 多个文件需要同时预览或盘点时，一次传 file_paths（最多 50 个），"
                     "返回每个文件的行数、列名与样本行；不要逐文件逐个调用。"
                 )
-            if (str(tool_id), normalized_action) == ("excel_analysis", "structure"):
+            if identity == ("excel_analysis", "structure"):
                 description += " 返回 sheet_names 工作表名列表及当前表的结构。按各表名传 sheet_name 获取完整工作簿结构。"
-            if (str(tool_id), normalized_action) == ("employee", "execute"):
+            if identity == ("employee", "execute"):
                 from app.domain.workbook_write_contract import WORKBOOK_WRITER
 
                 description += (
@@ -508,26 +496,20 @@ def _compile_tool_specs(registry: dict[str, Any]) -> _SpecMap:
                     "公式按文本保存，不能宣称数值已重算。先用 employee.list 查看可用员工。"
                 )
             spec = ToolActionSpecV2(
-                tool_id=str(tool_id),
+                tool_id=tool_id,
                 action=normalized_action,
                 description=description,
                 input_schema=input_schema,
                 output_schema=deepcopy(output_schema),
                 risk=risk,
-                permission=str(
-                    action_meta.get("permission")
-                    or _special_permission(str(tool_id), normalized_action)
-                ),
-                cost_units=_cost_units(str(tool_id), normalized_action, risk),
+                permission=str(action_meta.get("permission") or _special_permission(*identity)),
+                cost_units=_cost_units(tool_id, normalized_action, risk),
                 timeout_seconds=int(action_meta.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS),
                 retry=dict(action_meta.get("retry") or DEFAULT_RETRY),
                 idempotent=action_meta.get("idempotent") is True,
                 read_only=(
                     action_meta.get("read_only") is True
-                    or (
-                        str(tool_id) == "dataset_rag"
-                        and normalized_action in DATASET_RAG_READ_ACTIONS
-                    )
+                    or (tool_id == "dataset_rag" and normalized_action in DATASET_RAG_READ_ACTIONS)
                 ),
                 read_only_if_unset=(
                     list(conditional_reads)
@@ -560,7 +542,7 @@ def _compile_tool_specs(registry: dict[str, Any]) -> _SpecMap:
                     if key in action_meta
                 },
             )
-            specs[(spec.tool_id, spec.action)] = spec
+            specs[identity] = spec
     return specs
 
 
@@ -695,30 +677,17 @@ def validate_tool_result(
     )
     spec = get_tool_action_spec(normalized_tool_id, normalized_action)
     if spec is None:
-        return ToolValidationResult(
-            ok=False,
-            tool_id=normalized_tool_id,
-            action=normalized_action,
-            error_code="unknown_tool_action",
-            message=f"未注册的工具动作: {normalized_tool_id}.{normalized_action}",
-        )
+        return _unknown_action(normalized_tool_id, normalized_action)
 
     payload = dict(result or {})
     ok, message = _validate_schema_payload(spec.output_schema or {}, payload, subject="工具输出")
-    if not ok:
-        return ToolValidationResult(
-            ok=False,
-            tool_id=normalized_tool_id,
-            action=normalized_action,
-            spec=spec,
-            error_code="output_schema_validation_failed",
-            message=message,
-        )
     return ToolValidationResult(
-        ok=True,
-        tool_id=normalized_tool_id,
-        action=normalized_action,
-        spec=spec,
+        ok,
+        normalized_tool_id,
+        normalized_action,
+        spec,
+        error_code="" if ok else "output_schema_validation_failed",
+        message="" if ok else message,
     )
 
 
@@ -778,13 +747,7 @@ def validate_tool_call(
     )
     spec = resolved_spec or get_tool_action_spec(normalized_tool_id, normalized_action)
     if spec is None or (spec.tool_id, spec.action) != (normalized_tool_id, normalized_action):
-        return ToolValidationResult(
-            ok=False,
-            tool_id=normalized_tool_id,
-            action=normalized_action,
-            error_code="unknown_tool_action",
-            message=f"未注册的工具动作: {normalized_tool_id}.{normalized_action}",
-        )
+        return _unknown_action(normalized_tool_id, normalized_action)
 
     payload = deepcopy(params or {})
     if spec.tool_id == "business_db" and any(k in payload for k in ("sql", "raw_sql", "query_sql")):
@@ -809,19 +772,12 @@ def validate_tool_call(
             exact_payload=exact_payload,
         )
     )
-    if not ok:
-        return ToolValidationResult(
-            ok=False,
-            tool_id=normalized_tool_id,
-            action=normalized_action,
-            spec=spec,
-            error_code="schema_validation_failed",
-            message=message,
-        )
     return ToolValidationResult(
-        ok=True,
-        tool_id=normalized_tool_id,
-        action=normalized_action,
-        spec=spec,
-        normalized_params=exact_payload if exact_payload is not None else payload,
+        ok,
+        normalized_tool_id,
+        normalized_action,
+        spec,
+        error_code="" if ok else "schema_validation_failed",
+        message="" if ok else message,
+        normalized_params=(exact_payload if exact_payload is not None else payload) if ok else None,
     )
