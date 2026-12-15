@@ -6,12 +6,15 @@ import json
 import logging
 import re
 from concurrent.futures import wait
+from contextlib import ExitStack
+from time import monotonic
 from typing import Any
 
 from fastapi import HTTPException, Request
 from langchain_core.messages import convert_to_openai_messages, trim_messages
 
 from app.application.dataset_rag.automatic_recall import (
+    _QUERY_TIMEOUT_SECONDS,
     dataset_selection,
     is_knowledge_question,
     require_unchanged_recall_access,
@@ -20,6 +23,7 @@ from app.application.dataset_rag.automatic_recall import (
 )
 from app.application.tool_execution_deadline import (
     check_invocation_deadline,
+    invocation_deadline,
     remaining_invocation_seconds,
 )
 from app.infrastructure.rag import is_rag_enabled
@@ -317,6 +321,7 @@ def prepare_chat_evidence(
         logger.warning("chat personal memory recall unavailable", exc_info=True)
     if not tenant:
         return result
+    recall_scope = ExitStack()
     try:
         access = dataset_access_context_from_request(request)
         if (
@@ -384,11 +389,20 @@ def prepare_chat_evidence(
         from app.application.dataset_rag_app_service import get_dataset_rag_app_service
 
         service = get_dataset_rag_app_service()
+        if knowledge_query:
+            result["chat_knowledge_evidence"] = []
+        # Keep directory discovery and retrieval inside the same trusted budget,
+        # without charging unrelated history or personal memory preparation.
+        recall_scope.enter_context(invocation_deadline(monotonic() + _QUERY_TIMEOUT_SECONDS))
+        check_invocation_deadline()
         catalog = service.status(
             tenant_id=tenant,
             access_context=access,
             include_documents=False,
         )
+        check_invocation_deadline()
+        require_unchanged_recall_access(access, dataset_access_context_from_request(request))
+        check_invocation_deadline()
         raw_datasets = catalog.get("datasets") if catalog.get("success") else {}
         eligible = visible_dataset_ids(raw_datasets)
         result["chat_knowledge_dataset_ids"] = eligible
@@ -442,11 +456,12 @@ def prepare_chat_evidence(
             check_invocation_deadline()
             return dataset, response, revision
 
-        result["chat_knowledge_evidence"] = []
         check_invocation_deadline()
         futures = [submit_dataset_query(query_dataset, dataset) for dataset in eligible]
         received = []
-        completed, pending = wait(futures, timeout=remaining_invocation_seconds(4.0))
+        completed, pending = wait(
+            futures, timeout=remaining_invocation_seconds(_QUERY_TIMEOUT_SECONDS)
+        )
         for future in pending:
             future.cancel()
         for future in completed:
@@ -527,6 +542,8 @@ def prepare_chat_evidence(
         if result.get("_chat_evidence_authorized") is True:
             result["chat_knowledge_incomplete"] = True
         logger.warning("chat knowledge recall unavailable", exc_info=True)
+    finally:
+        recall_scope.close()
     result["_chat_evidence_prepared_marker"] = _PREPARED_EVIDENCE
     return result
 
