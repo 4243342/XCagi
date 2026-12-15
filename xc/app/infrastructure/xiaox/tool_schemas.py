@@ -151,7 +151,7 @@ def mcp_tool_definitions() -> list[Tool]:
         ),
         (
             "execute_read",
-            "调用本轮按任务投影的已授权低风险只读能力，宿主生成调用标识及契约摘要；需要刷新同一事实时可提供新的 call_id。",
+            "按本轮授权读取。tool_id 只填工具名，动作单独填入 action。宿主生成调用标识和摘要，刷新同一事实时才传新 call_id。",
             {
                 "tool_id": {"type": "string", "minLength": 1},
                 "action": {"type": "string", "minLength": 1},
@@ -309,13 +309,7 @@ def project_task_tool_definitions(
     reads = [spec for spec in selected if host_read_eligible(spec)]
 
     def pair(spec: ToolActionSpecV2) -> dict[str, Any]:
-        return {
-            "required": ["tool_id", "action"],
-            "properties": {
-                "tool_id": {"const": spec.tool_id},
-                "action": {"const": spec.action},
-            },
-        }
+        return {"tool_id": {"const": spec.tool_id}, "action": {"const": spec.action}}
 
     projected = []
     for original in definitions:
@@ -329,7 +323,7 @@ def project_task_tool_definitions(
             if tool.name == "execute_action" and selected:
                 tool.input_schema["allOf"] = [
                     {
-                        "if": pair(spec),
+                        "if": {"required": ["tool_id", "action"], "properties": pair(spec)},
                         "then": {
                             "properties": {
                                 "params": copy.deepcopy(spec.input_schema),
@@ -347,18 +341,14 @@ def project_task_tool_definitions(
                 continue
             tool.input_schema["oneOf"] = [
                 {
-                    "title": f"{spec.tool_id}.{spec.action}",
                     "description": spec.description[:300],
                     "required": ["tool_id", "action", "params"],
-                    "properties": {
-                        **pair(spec)["properties"],
-                        "params": copy.deepcopy(spec.input_schema),
-                    },
+                    "properties": {**pair(spec), "params": copy.deepcopy(spec.input_schema)},
                 }
                 for spec in reads
             ]
             tool.description += " 当前可直接读取：" + "、".join(
-                f"{spec.tool_id}.{spec.action}（{spec.description[:100]}）" for spec in reads
+                f"tool_id={spec.tool_id}, action={spec.action}（{spec.description[:100]}）" for spec in reads
             )
         projected.append(tool)
     return sorted(projected, key=lambda tool: tool.name != "execute_read")
