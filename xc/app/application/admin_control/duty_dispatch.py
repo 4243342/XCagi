@@ -230,12 +230,8 @@ def _completed_run(record: Any, user_id: str) -> Any:
     if record is None or record.status != "completed" or record.user_id != user_id:
         return None
     run = _record_to_run(record, require_object_metadata=True)
-    if run is None or (
-        run.status != record.status
-        or run.user_id != record.user_id
-        or run.intent != record.intent
-        or run.updated_at != record.updated_at
-    ):
+    fields = ("status", "user_id", "intent", "updated_at")
+    if run is None or any(getattr(run, key) != getattr(record, key) for key in fields):
         return None
     return run
 

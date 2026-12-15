@@ -216,7 +216,7 @@ def discover(
         return []
     existing = {goal["id"] for goal in state["goals"]}
     owner = state["owner_user_id"]
-    goals = []
+    goals: list[dict[str, Any]] = []
     for kind in TITLES:
         item = observations.get(kind)
         if not item or len(existing) + len(goals) >= 100:
