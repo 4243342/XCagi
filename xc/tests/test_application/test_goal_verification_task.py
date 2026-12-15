@@ -203,20 +203,12 @@ def test_late_progress_cannot_change_a_canonical_terminal_review_checkpoint(
 
 @pytest.mark.parametrize("review_task", ["conversation"], indirect=True)
 def test_conversation_revision_fences_a_late_semantic_verdict(review_task):
-    from app.db.models.ai import AIConversationSession
+    from tests.fixtures.conversation_scope import host_session
 
     state = review_task
     report = _review(state)
     with state.actor.factory.begin() as db:
-        conversation = (
-            db.query(AIConversationSession)
-            .filter_by(
-                session_id="verification-conversation",
-                user_id=state.actor.user_id,
-            )
-            .one()
-        )
-        conversation.revision += 1
+        host_session(db, state.actor, "verification-conversation").revision += 1
     with pytest.raises(XiaoxBindingError, match="会话"):
         _finish(state, report)
     parent = state.repository.get(state.run_id)

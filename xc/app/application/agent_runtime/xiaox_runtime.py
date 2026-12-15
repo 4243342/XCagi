@@ -335,8 +335,7 @@ async def run_xiaox_agent(
             if consumed:
                 metadata["goal_format_retry_used"] = True
 
-        # Persist before another metered request. CAS retries only this metadata
-        # reservation; later turns and restarted coordinators retain its use.
+        # Reserve before the next request. CAS retries only the durable reservation.
         mutate(reserve)
         return consumed
 
@@ -415,9 +414,7 @@ async def run_xiaox_agent(
             state = metadata[CONTROL_KEY]
             plan_digest = hierarchy_identity(run.metadata.get("runtime_hierarchy"))
             if hierarchy and state.get("last_hierarchy_feedback") != plan_digest:
-                # A committed refinement permits another original execution turn.
-                # An alias of an original call is not a refinement. Neither is a
-                # business fact, and this observation replenishes no budget.
+                # A committed refinement permits a turn. Aliases, evidence and budgets stay unchanged.
                 state["last_hierarchy_feedback"] = plan_digest
                 decision = "hierarchy_progress"
                 run.add_event(
@@ -431,8 +428,7 @@ async def run_xiaox_agent(
             else:
                 decision = note_no_progress(run, metadata, rows, channel)
             if channel not in {"reply", "hierarchy_incomplete"}:
-                # Keep evidence of the rejected envelope without exposing it as
-                # a user reply or accepting it as a second business tool channel.
+                # Record rejection without exposing a reply or accepting another tool channel.
                 outputs = metadata[CONTROL_KEY].setdefault("quarantined_outputs", [])
                 outputs.append(
                     {
@@ -454,8 +450,7 @@ async def run_xiaox_agent(
                 "react_no_progress_exhausted", "原任务没有新的已核验进展，已停止重复恢复"
             )
         if decision == "context_repair" and (compact := getattr(active, "compact_thread", None)):
-            # Reuse the SDK operation on this original thread, under the same
-            # model gateway and task deadline. A failed/unknown operation is not retried.
+            # Reuse this thread and deadline. Never retry failed or unknown SDK operations.
             receipt = await compact()
             if isinstance(receipt, dict) and receipt.get("item_id"):
                 from app.infrastructure.xiaox.lifecycle import record_recovery_compaction
@@ -466,9 +461,7 @@ async def run_xiaox_agent(
 
                 mutate(save_compaction)
         current = store.get(run_id)
-        # New receipts invalidate the old gap's exact evidence snapshot. Ask for
-        # a candidate reply to review those receipts before reusing missing-goal
-        # instructions; do not repeat a write that may now be satisfied.
+        # Review new receipts before repeating gap instructions or any potentially satisfied write.
         new_facts = decision == "progress"
         feedback = None if new_facts or hierarchy else _compensation_feedback(current, rows)
         payload = hierarchy or (json.loads(feedback) if feedback else {})
@@ -516,8 +509,7 @@ async def run_xiaox_agent(
             )
 
     async def stop(reason: str) -> None:
-        # Attempt durable revocation first, but a storage failure must not keep
-        # the native runtime alive. Existing receipts still own unknown effects.
+        # Try durable revocation first. Still stop the runtime if storage fails.
         try:
             revoke(reason)
         finally:
@@ -526,8 +518,7 @@ async def run_xiaox_agent(
                     async with asyncio.timeout(min(float(config.timeout_seconds), 5.0)):
                         await transport.interrupt()
                 except BOUNDARY_ERRORS as exc:
-                    # Preserve the original cancellation/failure across a secondary
-                    # shutdown bug. Without one, unexpected errors still propagate.
+                    # Keep the original failure or cancellation ahead of a shutdown error.
                     if (
                         cancelled is None
                         and fatal_error is None
@@ -592,9 +583,7 @@ async def run_xiaox_agent(
                     error_code="runtime_event_reconciliation_required",
                 )
             if result.get("error_code") == "runtime_event_reconciliation_required":
-                # A settled model HTTP request cannot prove that the original
-                # native turn terminated. Its dispatch intent and all receipts
-                # survive, while this precise resend fence remains unknown.
+                # HTTP settlement leaves native termination unknown. Preserve dispatch and receipts.
                 status = "blocked"
                 result.update(
                     ok=False,
@@ -650,8 +639,7 @@ async def run_xiaox_agent(
                             error_code="goal_inventory_interrupted",
                             error="执行前目标核验中断，原任务和已结算响应已保留",
                         )
-            # A unique host-only model request can wait for its exact platform response.
-            # Native and business uncertainty retain the normal manual reconciliation fence.
+            # Only an isolated model request can await its exact platform response.
             from app.infrastructure.xiaox.model_checkpoint import (
                 checkpoint_recovery_exhausted,
                 pending_model_checkpoint,
@@ -699,8 +687,7 @@ async def run_xiaox_agent(
                 and not result.get("reconciliation_required")
                 and status not in {"running", "waiting_user"}
             ):
-                # A planning stop cannot erase unknown effects or terminate a
-                # child that is still working/waiting under the parent's authority.
+                # Planning stops preserve unknown effects and active or waiting children.
                 message = {
                     "model_call_budget_exhausted": "本轮模型调用次数已达上限，任务未完成。",
                     "tool_call_budget_exhausted": "本轮工具调用次数已达上限，任务未完成。",
@@ -796,8 +783,7 @@ async def run_xiaox_agent(
                 if verification.get("state") in {"running", "pending", "needs_work"} and float(
                     metadata.get("active_seconds") or 0
                 ) >= float(config.turn_timeout_seconds):
-                    # Only active time consumes the original task allowance.
-                    # A previous wall-clock deadline cannot charge a blocked wait.
+                    # A blocked wait never counts against the active time budget.
                     verification.update(state="blocked", terminal_code="runtime_budget_exhausted")
                 if verification:
                     result["verification_state"] = verification.get("state")
@@ -815,8 +801,7 @@ async def run_xiaox_agent(
                 if result.get("error_code") == budget_stop and not result.get(
                     "reconciliation_required"
                 ):
-                    # The host budget fact is the stop reason; an earlier attempt's
-                    # business-verification wording must not mask it.
+                    # Report the budget stop even after an earlier verification failure.
                     run.metadata.pop("runtime_failure_kind", None)
                     run.metadata.pop("runtime_failure_stage", None)
                     run.metadata.pop("runtime_failure_reason", None)
