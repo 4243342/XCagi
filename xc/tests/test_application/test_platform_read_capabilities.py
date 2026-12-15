@@ -1,5 +1,5 @@
 """Regression for platform-only read contracts; market calls use test doubles."""
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -80,9 +80,15 @@ def _market_admin(trusted_actor, monkeypatch, tenant):
 def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch, tenant):
     from types import SimpleNamespace
 
+    from jsonschema import Draft202012Validator
+
     from app.application.capability_catalog import authorized_tool_specs
     from app.db.models.user import Session as UserSession
     from app.infrastructure.xiaox.binding import XiaoxBinding
+    from app.infrastructure.xiaox.tool_schemas import (
+        mcp_tool_definitions,
+        project_task_tool_definitions,
+    )
     from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
     actor, context = _market_admin(trusted_actor, monkeypatch, tenant)
@@ -95,32 +101,34 @@ def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch,
         assert not platform_read.platform_read_allowed(context)
         monkeypatch.setenv("XCAGI_COMPANY_READ_OPERATOR", f"7:{actor.user_id}")
         assert not platform_read.platform_read_allowed({**context, "active_mod_id": "other"})
-    binding = XiaoxBinding(SimpleNamespace(
-        message="查询商品总数、在架、企业客户和交付数",
-        metadata={"runtime_context": context, "xiaox_runtime": {}},
-    ))
-    reads = {(spec.tool_id, spec.action) for spec in XiaoxToolBridge._task_specs(binding)}
-    assert {("market", "overview"), ("delivery", "overview")} <= reads
-    specs = authorized_tool_specs(context)
-    assert ("market", "overview") in specs
-    assert ("delivery", "overview") in specs
-    assert ("market", "operations_health") in specs
+        assert platform_read.platform_read_allowed(context)
+        context["tenant_id"] = tenant  # chat persists the SQL integer, unlike the admin route
+        assert not platform_read.platform_read_allowed({**context, "tenant_id": tenant + 1})
+
+    def reads(message):
+        binding = XiaoxBinding(SimpleNamespace(
+            message=message, metadata={"runtime_context": context, "xiaox_runtime": {}},
+        ))
+        tools = project_task_tool_definitions(mcp_tool_definitions(), XiaoxToolBridge._task_specs(binding))
+        return Draft202012Validator(next(t.input_schema for t in tools if t.name == "execute_read"))
+
+    stats = reads("请查询当前的市场商品总数、在架数量、企业客户数和交付订单数，并直接列出数字。")
+    for tool in ("market", "delivery"):
+        stats.validate({"tool_id": tool, "action": "overview", "params": {}})
+    ops = reads("请只读检查当前的服务器状态、自治调度状态和失败任务清单，分析失败原因并提出修复方案"
+                "（仅做只读检查和分析，不要修改任何配置或执行写操作）。")
+    request = {"tool_id": "market", "action": "operations_health", "params": {}}
+    ops.validate(request)
+    assert not ops.is_valid({**request, "params": {"tenant_id": "other"}})
+    required = {("market", "overview"), ("delivery", "overview"), ("market", "operations_health")}
+    assert required <= authorized_tool_specs(context).keys()
     with actor.factory.begin() as db:
-        row = db.get(UserSession, actor.session_row_id)
-        row.market_is_admin = False
-    after = authorized_tool_specs(context)
-    assert ("market", "overview") not in after
-    assert ("market", "operations_health") not in after
+        db.get(UserSession, actor.session_row_id).market_is_admin = False
+    assert required.isdisjoint(authorized_tool_specs(context))
 
 
 def test_operations_question_discovers_original_read_contract():
-    from jsonschema import Draft202012Validator
-
     from app.application.capability_catalog import capability_search_score
-    from app.infrastructure.xiaox.tool_schemas import (
-        mcp_tool_definitions,
-        project_task_tool_definitions,
-    )
 
     question = "请帮我检查当前服务器运行状态、自治健康和待审变更申请，并说明你能帮我执行哪些核心操作"
     spec = get_tool_action_spec("market", "operations_health")
@@ -128,18 +136,16 @@ def test_operations_question_discovers_original_read_contract():
     assert capability_search_score(
         question, "market.operations_health", spec.description
     ) > capability_search_score(question, "market.overview", market.description)
-    tools = project_task_tool_definitions(mcp_tool_definitions(), [spec])
-    validator = Draft202012Validator(next(t.input_schema for t in tools if t.name == "execute_read"))
-    call = {"tool_id": "market", "action": "operations_health", "params": {}}
-    assert validator.is_valid(call)
-    assert not validator.is_valid({**call, "params": {"tenant_id": "other"}})
 
 
 @pytest.fixture
 def health_ledgers(monkeypatch):
     runtime = {
-        "ok": False, "status": "degraded", "jobs": [{"raw": "private"}],
-        "summary": {"actionable_failing": 2, "actionable_stale": 1, "actionable_never_run": 0},
+        "ok": False, "status": "degraded", "jobs": [
+            {"job_id": scope, "state": "failing", "diagnostic_scope": scope, "last_error_code": "RuntimeError",
+             "raw": "private"} for scope in ("current", "policy_held", "historical", "retired")
+        ],
+        "summary": {"actionable_failing": 1, "actionable_stale": 1, "actionable_never_run": 0},
     }
     duty = {"ok": True, "change_requests": {"pending": 3, "failed": 1}, "staffing": {"raw": "private"}}
 
@@ -163,6 +169,7 @@ def test_operations_health_projected_from_bound_admin_session(
     assert result["success"], result
     resolve.assert_awaited_once_with(actor.session_id, allow_latest=False)
     data = result["data"]
+    assert data["failed_jobs"] == [{"job_id": "current", "last_error_code": "RuntimeError"}]
     assert data["change_requests"] == {"source": "duty_graph_health", "pending": 3, "failed": 1}
     assert data["autonomy"] == {
         "source": "scheduler_runtime", "status": "degraded", **health_ledgers[0]["summary"]
@@ -190,25 +197,10 @@ async def test_operations_health_never_interprets_unknown_as_zero(health_ledgers
         await platform_read._operations_health("Bearer fixture")
 
 
-@pytest.mark.parametrize(
-    "sections",
-    [
-        None,
-        ["enterprise_customers", "standard"],
-        ["enterprise_customers"],
-        ["standard"],
-    ],
-)
+@pytest.mark.parametrize("sections", [None, ["enterprise_customers", "standard"], ["enterprise_customers"], ["standard"]])
 @pytest.mark.asyncio
 async def test_delivery_overview_reads_only_requested_sections(monkeypatch, sections):
-    async def delivery(kind, authorization):
-        assert authorization == "Bearer fixture"
-        if sections is not None:
-            assert kind in sections
-        return {"source": kind}
-
-    enterprise = AsyncMock(return_value=42)
-    delivery_mock = AsyncMock(side_effect=delivery)
+    enterprise, delivery_mock = AsyncMock(return_value=42), AsyncMock(return_value={})
     monkeypatch.setattr(platform_read, "_enterprise_count", enterprise)
     monkeypatch.setattr(platform_read, "_delivery", delivery_mock)
     result = await platform_read._delivery_overview(
@@ -217,9 +209,7 @@ async def test_delivery_overview_reads_only_requested_sections(monkeypatch, sect
     expected = sections if sections is not None else list(platform_read._DELIVERY_SECTIONS)
     assert list(result) == expected
     assert enterprise.await_count == int("enterprise_customers" in expected)
-    assert {call.args[0] for call in delivery_mock.await_args_list} == (
-        set(expected) - {"enterprise_customers"}
-    )
+    assert delivery_mock.await_args_list == [call(k, "Bearer fixture") for k in expected if k != "enterprise_customers"]
     if "enterprise_customers" in expected:
         assert result["enterprise_customers"] == 42
 
