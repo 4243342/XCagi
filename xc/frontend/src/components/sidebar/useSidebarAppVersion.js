@@ -26,6 +26,7 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
   let stopped = false
   let lifecycle = 0
   let failureCount = 0
+  let startupTimeouts = 0
   let nextRetryAt = 0
   let retryTimer = null
   let lastApiReachableAt = null
@@ -100,27 +101,28 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
         lastSuccessAt = Date.now()
         lastCheckedAt.value = Date.now()
       } catch {
-        if (!stopped && epoch === lifecycle) {
-          const recentlyHealthy = lastSuccessAt !== null && Date.now() - lastSuccessAt < HEALTH_GRACE_MS
-          // One blip while the shell is navigating or the chat stream is busy is not an outage.
-          if (recentlyHealthy && failureCount === 0) {
-            failureCount = 1
-            nextRetryAt = Date.now() + 8_000
-            scheduleHealthRetry()
+        if (stopped || epoch !== lifecycle) return
+        const recentlyHealthy = lastSuccessAt !== null && Date.now() - lastSuccessAt < HEALTH_GRACE_MS
+        if (recentlyHealthy && failureCount === 0) {
+          failureCount = 1
+          nextRetryAt = Date.now() + 8_000
+        } else {
+          connection.value = recentlyReachable() ? 'reachable' : 'offline'
+          lastCheckedAt.value = Date.now()
+          const timedOut = requestController.signal.aborted
+          if (connection.value === 'offline' && lastSuccessAt === null && timedOut && startupTimeouts < 2) {
+            // A cold timeout has no healthy state to retain. Retry twice before normal backoff.
+            nextRetryAt = Date.now() + (startupTimeouts++ === 0 ? 8_000 : 15_000)
           } else {
-            connection.value = recentlyReachable() ? 'reachable' : 'offline'
-            lastCheckedAt.value = Date.now()
             failureCount = Math.min(failureCount + 1, 4)
-            // When business requests are succeeding, recheck promptly. Only
-            // the health response itself can certify recovery.
-            if (connection.value === 'reachable' && (lastSuccessAt !== null || requestController.signal.aborted)) {
-              nextRetryAt = Date.now() + 15_000
-              scheduleHealthRetry()
-            } else {
+            if (connection.value !== 'reachable' || (lastSuccessAt === null && !timedOut)) {
               nextRetryAt = Date.now() + Math.min(30_000 * 2 ** failureCount, 300_000)
+              return
             }
+            nextRetryAt = Date.now() + 15_000
           }
         }
+        scheduleHealthRetry()
       } finally {
         if (epoch === lifecycle) {
           controller = null
@@ -170,6 +172,7 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
     stopped = false
     if (pollTimer !== null) return
     failureCount = 0
+    startupTimeouts = 0
     nextRetryAt = 0
     void refreshHealthAppVersion()
     pollTimer = setInterval(refreshWhenVisible, 30_000)
