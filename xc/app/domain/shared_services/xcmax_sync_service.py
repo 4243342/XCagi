@@ -126,9 +126,12 @@ def _open_sync_request(
     timeout: float,
 ) -> Any:
     """Open requests through direct opener, unless a test monkeypatches urlopen."""
-    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
-        return urllib.request.urlopen(req, timeout=timeout)
-    return opener.open(req, timeout=timeout)
+    try:
+        if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+            return urllib.request.urlopen(req, timeout=timeout)
+        return opener.open(req, timeout=timeout)
+    except (http.client.BadStatusLine, http.client.LineTooLong, http.client.UnknownProtocol) as exc:
+        raise ConnectionError("invalid sync HTTP response") from exc
 
 
 def _prime_csrf_cookie(

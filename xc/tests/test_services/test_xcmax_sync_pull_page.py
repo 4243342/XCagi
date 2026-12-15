@@ -645,3 +645,70 @@ def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatc
     assert service.push_outbox("127.0.0.1", 9999) == {"sent": 0, "failed": 1, "total_pending": 1}
     assert request.call_count == 2
     assert db.get_pending_outbox()[0]["delivery_id"] == original
+
+
+@pytest.mark.parametrize("direction", ["push", "pull"])
+@pytest.mark.parametrize("framing", ["status", "version", "header"])
+def test_invalid_http_response_preserves_sync_state(store, monkeypatch, direction, framing):
+    from app.domain.shared_services.xcmax_sync_service import pull_from_remote, push_outbox
+
+    monkeypatch.delenv("XCMAX_SYNC_SHARED_SECRET", raising=False)
+    db, path = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    db.append_change("stock", "2", "insert", {"qty": 8})
+    original = [row["delivery_id"] for row in db.get_pending_outbox()]
+    assert len(original) == 2
+    invalid = {
+        "status": b"NOT HTTP\r\n\r\n",
+        "version": b"HTTP/9.9 200 OK\r\n\r\n",
+        "header": b"HTTP/1.1 200 OK\r\nX-Fill: " + b"x" * 66000 + b"\r\n\r\n",
+    }[framing]
+    broken = True
+    deliveries = []
+
+    class Peer(BaseHTTPRequestHandler):
+        def respond(self, obj):
+            if broken:
+                self.wfile.write(invalid)
+                return
+            raw = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path == "/api/health":
+                self.send_response(204)
+                self.end_headers()
+                return
+            self.respond({"success": True, "data": [_change(3)]})
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            deliveries.append(data["delivery_id"])
+            self.respond({"success": True, "received": 1, "delivery_ids": deliveries[-1:]})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        worker = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+        worker.start()
+        peer = ("127.0.0.1", server.server_port)
+        try:
+            if direction == "push":
+                assert push_outbox(*peer) == {"sent": 0, "failed": 1, "total_pending": 2}
+                assert deliveries == original[:1]
+                assert {row["delivery_id"] for row in db.get_pending_outbox()} == set(original)
+                broken = False
+                assert push_outbox(*peer)["sent"] == 2
+                assert sorted(deliveries[-2:]) == sorted(original)
+                assert not db.get_pending_outbox()
+            else:
+                result = pull_from_remote(*peer)
+                assert result == {"pulled": 0, "error": "invalid sync HTTP response"}
+                assert _physical_state(path) == ([], 0)
+                broken = False
+                assert pull_from_remote(*peer)["pulled"] == 1
+                assert _physical_state(path) == (["3"], 3)
+        finally:
+            server.shutdown()
+            worker.join()
