@@ -22,7 +22,7 @@ from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
-def _task_row(task: Any, orchestrator: AgentOrchestrator, executions: dict, principal) -> dict:
+def _task_row(task: Any, active: Any, executions: dict, principal) -> dict:
     payload = task.to_dict()
     # Whitelist the observation; task/run metadata may contain sealed grants or
     # business arguments and is never part of this model-facing read contract.
@@ -47,7 +47,6 @@ def _task_row(task: Any, orchestrator: AgentOrchestrator, executions: dict, prin
         if key in {"percent", "completed_units", "settled_units", "total_units", "indeterminate"}
         and isinstance(value, (int, bool))
     }
-    active = orchestrator.get_run(task.active_run_id) if task.active_run_id else None
     active = (
         active
         if active is not None
@@ -94,7 +93,8 @@ def query_tasks(action: str, params: dict, context: dict) -> dict:
             tenant_id=str(context["tenant_id"]),
             mod_authorization=context.get("_mod_authorization"),
         )
-        orchestrator = AgentOrchestrator(repository=get_agent_run_repository())
+        repository = get_agent_run_repository()
+        orchestrator = AgentOrchestrator(repository=repository)
         if params.get("task_id"):
             task = orchestrator.get_task(
                 user_id=principal.user_id,
@@ -111,10 +111,10 @@ def query_tasks(action: str, params: dict, context: dict) -> dict:
                 limit=int(params.get("limit", 50)),
                 include_archived=params.get("include_archived") is True,
             )
-        executions = get_task_execution_repository().list_for_run_ids(
-            [task.active_run_id for task in tasks if task.active_run_id]
-        )
-        rows = [_task_row(task, orchestrator, executions, principal) for task in tasks]
+        ids = [task.active_run_id for task in tasks if task.active_run_id]
+        executions = get_task_execution_repository().list_for_run_ids(ids)
+        runs = repository.get_many(ids)
+        rows = [_task_row(task, runs.get(task.active_run_id), executions, principal) for task in tasks]
         return {"success": True, "data": rows, "count": len(rows)}
     except AgentModAuthorizationError:
         return {"success": False, "error_code": "task_read_not_authorized", "data": [], "count": 0}

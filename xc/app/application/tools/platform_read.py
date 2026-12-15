@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -231,6 +232,112 @@ async def _delivery_overview(params: dict, authorization: str) -> dict:
 
     values = await asyncio.gather(*(read_section(section) for section in sections))
     return dict(zip(sections, values, strict=True))
+
+
+def valid_observation(tool: str, action: str, params: dict, output: dict) -> bool:
+    """Check a host-bound read against its original sources without another RPC."""
+    data = output.get("data")
+    if output.get("success") is not True:
+        return False
+    if (tool, action) == ("tasks", "query"):
+        return (
+            isinstance(data, list) and len(data) == output.get("count")
+            and all(isinstance(row, dict) and row.get("task_id") and row.get("status") for row in data)
+        )
+    if not isinstance(data, dict):
+        return False
+    try:
+        if (tool, action) == ("market", "overview"):
+            _counts(data.get("counts"), _MARKET_KEYS)
+            return data.get("source") == "market_admin_catalog"
+        if (tool, action) == ("market", "operations_health"):
+            autonomy = data["autonomy"]
+            _counts(autonomy, ("actionable_failing", "actionable_stale", "actionable_never_run"))
+            _counts(data["change_requests"], ("failed", "pending"))
+            return (
+                data["server"]["source"] == "execution_host"
+                and autonomy["source"] == "scheduler_runtime"
+                and autonomy["status"] in ("healthy", "degraded")
+                and data["change_requests"]["source"] == "duty_graph_health"
+                and bool(data.get("observed_at"))
+            )
+        if (tool, action) == ("delivery", "overview"):
+            if not data or set(data) != set(params.get("sections", _DELIVERY_SECTIONS)):
+                return False
+            for key, value in data.items():
+                if key == "enterprise_customers":
+                    _count(value)
+                else:
+                    _count(value["total"])
+                    source = "custom_delivery_tickets" if key == "custom" else f"{key}_delivery_accounts"
+                    if value["source"] != source:
+                        return False
+            return True
+    except (KeyError, TypeError, ReadFailure):
+        return False
+    return False
+
+
+def dashboard_count_goals(request: str, rows: list[dict], output: str, span_id: str) -> list[dict]:
+    """Only compare a complete list of counters. Free prose needs semantic review."""
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+
+    match = re.fullmatch(
+        r"(?:请)?(?:帮我)?(?:查询|查一下|查下|列出|查看)?(?:当前|现在|实时)?(?:的)?"
+        r"(?P<fields>[^。！？；\n]{1,100}?)(?:[，,]?(?:并)?(?:请)?(?:直接|只需|仅)?(?:列出|返回|给出)数字)?[。？?]?",
+        request.strip(),
+    )
+    if not match or not 1 <= len(rows) <= 2:
+        return []
+    labels = re.split(r"[、，,和及/]", match["fields"])
+    if len(labels) != len(set(labels)):
+        return []
+    values: dict[str, tuple[int, str]] = {}
+    seen = set()
+    for row in rows:
+        tool = row.get("tool_id")
+        if (
+            tool not in ("market", "delivery") or tool in seen or row.get("action") != "overview"
+            or row.get("read_only") is not True or not receipt_verified(row)
+        ):
+            return []
+        seen.add(tool)
+        calls = row["receipt"].get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+            return []
+        call = calls[0]
+        result = call.get("output")
+        if (
+            (call.get("tool_id"), call.get("action"), call.get("status")) != (tool, "overview", "completed")
+            or call.get("params") != row.get("params") or not isinstance(result, dict)
+            or not valid_observation(tool, "overview", row["params"], result)
+        ):
+            return []
+        data = result["data"]
+        child = row["child_run_id"]
+        if tool == "market":
+            for label in ("市场商品总数", "商品总数"):
+                values[label] = (data["counts"]["total"], child)
+            for label in ("在架数量", "在架商品数", "在架数"):
+                values[label] = (data["counts"]["listed"], child)
+        else:
+            if "enterprise_customers" in data:
+                values["企业客户数"] = (data["enterprise_customers"], child)
+            kinds = ("standard", "trial", "custom")
+            if all(kind in data for kind in kinds):
+                values["交付订单数"] = (sum(data[kind]["total"] for kind in kinds), child)
+    if not all(name in values for name in labels):
+        return []
+    if output.strip() != "\n".join(f"{name}：{values[name][0]}" for name in labels):
+        return []
+    return [
+        {
+            "goal_id": f"counter_{i}", "source_id": "request", "source": name,
+            "source_span_ids": [span_id], "kind": "read", "status": "satisfied",
+            "reason": f"{name}与原始统计回执一致。", "evidence_ids": [values[name][1]],
+        }
+        for i, name in enumerate(labels, 1)
+    ]
 
 
 async def execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
