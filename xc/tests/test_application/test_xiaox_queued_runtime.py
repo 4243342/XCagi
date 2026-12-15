@@ -12,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
 from app.application.agent_runtime import gateway
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-from app.infrastructure.xiaox.binding import XiaoxBindingStore
+from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from app.infrastructure.xiaox.queued_runtime import execute_queued_runtime
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -343,7 +343,6 @@ def test_control_after_claim_does_not_let_generation_zero_start(runtime_entry, a
 @pytest.mark.parametrize("status", ["succeeded", "failed", "timed_out"])
 def test_late_queue_failure_preserves_original_terminal_receipt(runtime_entry, monkeypatch, status):
     from app.infrastructure.xiaox import queued_runtime
-    from app.infrastructure.xiaox.binding import XiaoxBindingError
 
     state = runtime_entry
     run_id = create(state)
@@ -557,7 +556,6 @@ def _stage_continuation(run, _metadata):
 def test_yielded_queue_wait_is_persisted_before_the_same_parent_is_requeued(
     runtime_entry, monkeypatch, active_status
 ):
-    from app.infrastructure.xiaox.binding import XiaoxBindingError
     from app.infrastructure.xiaox.queued_runtime import enqueue_resume
 
     state = runtime_entry
@@ -602,7 +600,6 @@ def test_active_parent_requeue_requires_its_original_yielded_queue(
 ):
     from app.db.models.agent import AgentTaskExecutionRecord
     from app.domain.task_lifecycle.control import SessionBook
-    from app.infrastructure.xiaox.binding import XiaoxBindingError
     from app.infrastructure.xiaox.queued_runtime import enqueue_resume
 
     state = runtime_entry
