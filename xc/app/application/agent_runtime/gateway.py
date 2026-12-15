@@ -42,9 +42,7 @@ from app.application.agent_runtime.verification_budget import (
 )
 from app.application.agent_runtime.xiaox_runtime import run_xiaox_agent
 from app.application.agent_task_context import publish_admitted_chat_run
-from app.domain.task_lifecycle.agent_runtime_contract import (
-    canonical_digest,
-)
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import base_runtime_result
 from app.domain.task_lifecycle.budget import apply_ai_budget_metadata, extract_ai_cost_budget_units
 from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
@@ -91,33 +89,12 @@ def _log_gateway_failure(stage: str, error: Exception, *, run_id: str, admitted:
 
 
 _CONTEXT_COMPARISON = (
-    "user_id",
-    "actor_id",
-    "tenant_id",
-    "local_user_id",
-    "mod_id",
-    "active_mod_id",
-    "_actor_authorization",
-    "_credential_authorization",
-    "_mod_authorization",
-    "session_id",
-    "conversation_id",
-    "_conversation_revision",
-    "workspace_id",
-    "employee_id",
-    "employee_tool_allowlist",
-    "_employee_gate_contract",
-    "_employee_event_binding",
-    "workspace_root",
+    "user_id", "actor_id", "tenant_id", "local_user_id", "mod_id", "active_mod_id",
+    "_actor_authorization", "_credential_authorization", "_mod_authorization",
+    "session_id", "conversation_id", "_conversation_revision", "workspace_id",
+    "employee_id", "employee_tool_allowlist", "_employee_gate_contract", "_employee_event_binding", "workspace_root",
 )
-_EMPLOYEE_CONTEXT = frozenset(
-    {
-        "employee_id",
-        "employee_tool_allowlist",
-        "_employee_gate_contract",
-        "workspace_root",
-    }
-)
+_EMPLOYEE_CONTEXT = frozenset({"employee_id", "employee_tool_allowlist", "_employee_gate_contract", "workspace_root"})
 
 
 def _actions(value: list[str] | None) -> list[str] | None:
@@ -617,7 +594,13 @@ async def run_runtime_task_async(
             elif start_queued:
                 stage_queued_request(parent, request_key, queued_payload)
             if _interactive_chat:
+                from app.application.tools.platform_read import dashboard_count_labels, platform_read_allowed
+
                 budget = interactive_query_budget(route.context_window)
+                # Freeze once at admission. Allow the model to consume the parallel reads
+                # before the review reserve starts, even across a market worker restart.
+                if (mode == "plan" or dashboard_count_labels(task)) and platform_read_allowed(context):
+                    budget["active_seconds"] = 180
                 parent.metadata[INTERACTIVE_BUDGET_KEY] = budget
                 apply_ai_budget_metadata(
                     parent, context, {"ai_cost_budget_units": budget["cost_units"]}
