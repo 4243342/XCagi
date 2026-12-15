@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from copy import deepcopy
+from functools import cache, lru_cache
 from typing import Any
 
 from app.domain.task_lifecycle.tool_schema_values import (
@@ -334,6 +335,31 @@ def _supported_format(validator, declared, instance, schema):
         yield from Draft202012Validator.VALIDATORS["format"](validator, declared, instance, schema)
 
 
+@cache
+def _validator_class():
+    from jsonschema import Draft202012Validator, validators
+
+    return validators.extend(
+        Draft202012Validator, {"required": _nonempty_required, "format": _supported_format}
+    )
+
+
+@lru_cache(maxsize=256)
+def _input_validator(source: str, formats: tuple):
+    """Reuse only compiled contracts. Format availability can change at runtime."""
+    from jsonschema import Draft202012Validator, FormatChecker
+    from referencing import Registry
+
+    schema = json.loads(source)
+    Draft202012Validator.check_schema(schema)
+    checker = FormatChecker()
+    checker.checkers = dict(formats)
+    checker.checks("phone")(
+        lambda value: not isinstance(value, str) or re.fullmatch(r"1\d{10}", value) is not None
+    )
+    return _validator_class()(schema, registry=Registry(), format_checker=checker)
+
+
 def _validate_input_payload(
     schema: dict[str, Any],
     payload: dict[str, Any],
@@ -341,8 +367,7 @@ def _validate_input_payload(
     allow_references_from: set[str] | frozenset[str] | None = None,
     allow_missing_fields: set[str] | frozenset[str] | None = None,
 ) -> tuple[bool, str]:
-    from jsonschema import Draft202012Validator, FormatChecker, SchemaError, validators
-    from referencing import Registry
+    from jsonschema import FormatChecker, SchemaError
     from referencing.exceptions import Unresolvable
 
     from app.application.agent_orchestrator.param_references import validate_plan_references
@@ -352,8 +377,9 @@ def _validate_input_payload(
     try:
         # JSON numeric values must be finite; Python's NaN evades numeric bounds.
         json.dumps(payload, allow_nan=False)
-        Draft202012Validator.check_schema(schema)
-    except (SchemaError, TypeError, ValueError, RecursionError):
+        source = json.dumps(schema, ensure_ascii=False, allow_nan=False)
+        validator = _input_validator(source, tuple(FormatChecker.checkers.items()))
+    except (SchemaError, TypeError, ValueError, RecursionError, Unresolvable):
         return False, "工具契约或参数不是有效的 JSON Schema/JSON 对象"
     references: set[tuple] = set()
     if allow_references_from is not None:
@@ -364,20 +390,13 @@ def _validate_input_payload(
     # Retain established array/reference-id normalization. Structural acceptance
     # belongs to jsonschema, including nullable values and const-based oneOf.
     _validate_schema_payload(
-        schema,
+        validator.schema,
         payload,
         subject="参数",
         allow_references_from=allow_references_from,
         allow_missing_fields=allow_missing_fields,
     )
     try:
-        checker = FormatChecker()
-        checker.checks("phone")(
-            lambda value: not isinstance(value, str) or re.fullmatch(r"1\d{10}", value) is not None
-        )
-        validator = validators.extend(
-            Draft202012Validator, {"required": _nonempty_required, "format": _supported_format}
-        )(schema, registry=Registry(), format_checker=checker)
         missing = {re.sub(r"\[(\d+)\]", r".\1", key) for key in allow_missing_fields or ()}
         error = next(
             (

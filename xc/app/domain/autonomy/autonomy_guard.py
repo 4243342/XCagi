@@ -7,6 +7,7 @@ handling, approval validation, hard boundaries and audit writes live here.
 from __future__ import annotations
 
 import copy
+import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -94,6 +95,13 @@ class AutonomyGuard:
 
     def registry_snapshot(self) -> dict[str, Any]:
         return self._policy.registry_snapshot()
+
+    def workflow_tools_json(self, tool_id: str | None = None) -> str:
+        """Snapshot only the requested policy subtree, preserving JSON value types."""
+        tools = self._policy.registry.get("tools") or {}
+        if tool_id is not None:
+            tools = {tool_id: tools[tool_id]} if tool_id in tools else {}
+        return json.dumps(tools, ensure_ascii=False)
 
     def boundaries_snapshot(self) -> dict[str, str]:
         return self._policy.boundaries_snapshot()
