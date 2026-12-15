@@ -39,8 +39,28 @@ def execute_enterprise_cognition(action: str, params: dict, context: dict) -> di
                 "message": "方案已进入原任务链；实际执行和指标变化以该任务审批及回执为准。",
                 "data": {**identity, "status": result.status},
             }
+        verified = cognition_result_verified(action, params, result)
+        # An authorized scope that holds no visible record is a completed read
+        # with unknown knowledge, not an execution failure. A stale or invalid
+        # guarded fact stays a failure so reuse is never implied.
+        empty_authorized_scope = (
+            action == "query"
+            and result.get("reason_code") == "no_visible_source_records"
+            and result.get("reference_status") == "fresh"
+            and result.get("snapshots") == []
+            and all(
+                params.get(key) is None
+                for key in (
+                    "expected_source_version",
+                    "expected_fact_token",
+                    "as_of",
+                    "scenario_delivery_quantity",
+                )
+            )
+        )
         return {
-            "success": cognition_result_verified(action, params, result),
+            "success": verified or empty_authorized_scope,
+            "verified": verified,
             "data": result,
         }
     except (AgentModAuthorizationError, PermissionError):
