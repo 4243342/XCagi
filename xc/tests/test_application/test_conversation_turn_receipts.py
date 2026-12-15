@@ -88,6 +88,64 @@ def test_history_reads_original_text_turn_with_scoped_sql_recovery(store, turn_h
         )
 
 
+
+_READ_FAILURE_EXECUTION = {
+    "intent": "business_read",
+    "committed": False,
+    "effect": "none",
+    "outcome": "not_executed",
+}
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        (
+            {"execution": {**_READ_FAILURE_EXECUTION, "extra": "omit"}},
+            _READ_FAILURE_EXECUTION,
+        ),
+        ({"execution": {**_READ_FAILURE_EXECUTION, "committed": True}}, None),
+        ({"execution": {**_READ_FAILURE_EXECUTION, "committed": 0}}, None),
+        (
+            {
+                "execution": _READ_FAILURE_EXECUTION,
+                "data": {"execution": {"committed": True, "outcome": "completed"}},
+            },
+            None,
+        ),
+        (
+            {"execution": _READ_FAILURE_EXECUTION, "requires_reconciliation": True},
+            {"effect": "unknown", "outcome": "unknown"},
+        ),
+        ({}, None),
+        (
+            {"execution_started": False},
+            {"committed": False, "effect": "none", "outcome": "not_executed"},
+        ),
+    ],
+)
+def test_history_preserves_only_proven_read_failure_receipt(store, turn_history, extra, expected):
+    from app.application.ai_chat import dialogue_memory as memory
+    from app.application.ai_chat.conversation_history import persist_chat_turn
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    assert memory.prepare_chat_turn("查询", turn_history) is None
+    payload = {
+        "success": False,
+        "runtime": "xiaox",
+        "execution_state": "failed",
+        "response": "查询失败",
+        **extra,
+    }
+    assert persist_chat_turn("41", "查询", turn_history, payload)["status"] == "saved"
+    with tenant_scope(12):
+        history = store.get_history(
+            session_id="employee-history", user_id=41, mod_id="employee-mod"
+        )
+        assistant = next(row for row in history["messages"] if row["role"] == "assistant")
+        assert json.loads(assistant["metadata"])["ui"].get("execution") == expected
+
+
 def test_history_reads_unfinished_turn_without_settling_or_reexecuting(store, turn_history):
     from app.application.ai_chat import dialogue_memory as memory
     from app.infrastructure.tenant_scope import tenant_scope

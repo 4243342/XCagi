@@ -1056,8 +1056,13 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       if (requestScope.turnId && isOwnerCurrent() && (!Number.isFinite(status) || status === 0 || status === 408 || status >= 500)) {
         const original = await readDroppedRoundOutcome(String(requestScope.sessionId || ''), requestScope.turnId, '', isOwnerCurrent)
         if (!isOwnerCurrent()) return
+        const saved = original.status === 'failed' && original.savedMessage && !original.activeTurn
+          ? chatMessageExtrasFromServerRow(original.savedMessage).execution : undefined
         data = { ...data, success: original.status === 'completed', execution_state: original.status,
           response: original.text, message: original.text,
+          ...(saved?.intent === 'business_read' && saved.committed === false && saved.effect === 'none'
+            && saved.outcome === 'not_executed' && !requiresTurnReconciliation(errorData) && !readChatExecution(errorData)
+            ? { execution: saved } : {}),
           ...(original.activeTurn ? { active_turn: {
             turn_id: original.activeTurn.turnId, run_id: original.activeTurn.runId,
             task_id: original.activeTurn.taskId, status: original.activeTurn.status, message: original.activeTurn.message,

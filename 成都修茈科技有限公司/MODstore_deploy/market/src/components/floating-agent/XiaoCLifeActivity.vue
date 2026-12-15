@@ -120,14 +120,37 @@ function editPolicy() {
   editing.value = true
 }
 
-function setPolicyNumber(
-  key: 'daily_token_limit' | 'daily_cycle_limit' | 'exploration_percent' | 'wake_interval_seconds',
-  value: number | undefined,
-) {
+const limitFields = [
+  { key: 'daily_token_limit', label: '每日模型 token 上限', min: 0, max: 1_000_000, step: 1000 },
+  { key: 'daily_cycle_limit', label: '每日自主轮次上限', min: 1, max: 96, step: 1 },
+  { key: 'exploration_percent', label: '自主探索预算占比（%）', ariaLabel: '自主探索预算占比', min: 0, max: 50, step: 1 },
+  { key: 'wake_interval_seconds', label: '唤醒间隔（秒）', ariaLabel: '唤醒间隔秒数', min: 60, max: 86400, step: 60 },
+] as const
+
+function setPolicyNumber({ key, min }: typeof limitFields[number], value: number | undefined) {
   if (!draft.value) return
-  const minimum = { daily_token_limit: 0, daily_cycle_limit: 1, exploration_percent: 0, wake_interval_seconds: 60 }
   if (key === 'daily_token_limit') needsDailyLimit.value = value === undefined || !validLimit(value)
-  draft.value[key] = value ?? minimum[key]
+  draft.value[key] = value ?? min
+}
+
+const canReview = computed(() => {
+  const s = life.state
+  if (!s || s.owner_user_id !== props.owner || life.error || life.saving) return false
+  if (s.reviewed_planning_hold) return true
+  const remaining = Date.parse(s.policy.authorization_expires_at ?? '') - Date.now()
+  return !!s.planning_hold_sha256 && s.level === 4 && !s.activity && !s.unknown_usage && !s.paused && !s.stopped &&
+    !s.policy.management_planning_unlimited && s.policy.daily_token_unlimited && remaining > 0 && remaining <= 86_400_000
+})
+
+async function reviewRoute() {
+  const s = life.state
+  if (!s || !canReview.value) return
+  const review = s.reviewed_planning_hold ? '' : s.planning_hold_sha256
+  if (review === undefined || review === null) return
+  notice.value = ''
+  if (await life.save({ review_planning_hold: review }, s.revision)) {
+    notice.value = review ? '已确认新周期的替代线路，原轮次上限和到期时间不变。' : '已撤销替代线路授权。'
+  }
 }
 
 async function savePolicy() {
@@ -278,6 +301,16 @@ async function promote(goalId: string) {
         <template v-if="life.state.isolated_planning_hold">
           <dt>历史拒绝请求</dt>
           <dd>{{ life.state.isolated_planning_hold.reserved_tokens }} tokens 单独预留待核对，未结算</dd>
+          <dt>新周期替代线路</dt>
+          <dd>
+            {{ life.state.isolated_planning_hold.replacement }} · 仅限新周期，原请求不重发。
+            <template v-if="!life.state.policy.management_planning_unlimited">
+              <p>每天最多 {{ life.state.policy.daily_cycle_limit }} 轮，每 {{ life.state.policy.wake_interval_seconds }} 秒唤醒。需 L4、每日 token 不限额且授权在 24 小时内到期。使用平台额度可能产生费用，修改预算需重新确认。</p>
+              <button v-if="life.state.planning_hold_sha256 || life.state.reviewed_planning_hold" type="button" :disabled="!canReview" @click="reviewRoute">
+                {{ life.state.reviewed_planning_hold ? '撤销替代线路授权' : '按现有每日轮次上限授权此线路' }}
+              </button>
+            </template>
+          </dd>
         </template>
         <dt>管理端规划</dt>
         <dd>{{ planningCurrent ? '不限额，可能产生费用' : life.state.policy.management_planning_unlimited === true ? '请核对授权与有效期' : '按原预算核验' }}</dd>
@@ -311,50 +344,13 @@ async function promote(goalId: string) {
               <input v-model="draft.daily_token_unlimited" type="checkbox" :disabled="life.saving || planningEnabled || revokingPlanning" aria-label="每日 token 不限额" />
               每日 token 不限额
             </label>
-            <ElFormItem label="每日模型 token 上限">
+            <ElFormItem v-for="field in limitFields" :key="field.key" :label="field.label">
               <ElInputNumber
-                :model-value="needsDailyLimit ? undefined : draft.daily_token_limit"
-                @update:model-value="setPolicyNumber('daily_token_limit', $event)"
-                :min="0"
-                :max="1000000"
-                :step="1000"
-                :precision="0"
-                :disabled="life.saving || draft.daily_token_unlimited || revokingPlanning"
-                v-bind="{ ariaLabel: '每日模型 token 上限' }"
-              />
-            </ElFormItem>
-            <ElFormItem label="每日自主轮次上限">
-              <ElInputNumber
-                :model-value="draft.daily_cycle_limit"
-                @update:model-value="setPolicyNumber('daily_cycle_limit', $event)"
-                :min="1"
-                :max="96"
-                :precision="0"
-                :disabled="life.saving || planningEnabled || revokingPlanning"
-                v-bind="{ ariaLabel: '每日自主轮次上限' }"
-              />
-            </ElFormItem>
-            <ElFormItem label="自主探索预算占比（%）">
-              <ElInputNumber
-                :model-value="draft.exploration_percent"
-                @update:model-value="setPolicyNumber('exploration_percent', $event)"
-                :min="0"
-                :max="50"
-                :precision="0"
-                :disabled="life.saving || revokingPlanning"
-                v-bind="{ ariaLabel: '自主探索预算占比' }"
-              />
-            </ElFormItem>
-            <ElFormItem label="唤醒间隔（秒）">
-              <ElInputNumber
-                :model-value="draft.wake_interval_seconds"
-                @update:model-value="setPolicyNumber('wake_interval_seconds', $event)"
-                :min="60"
-                :max="86400"
-                :step="60"
-                :precision="0"
-                :disabled="life.saving || revokingPlanning"
-                v-bind="{ ariaLabel: '唤醒间隔秒数' }"
+                :model-value="field.key === 'daily_token_limit' && needsDailyLimit ? undefined : draft[field.key]"
+                @update:model-value="setPolicyNumber(field, $event)"
+                :min="field.min" :max="field.max" :step="field.step" :precision="0"
+                :disabled="life.saving || revokingPlanning || (field.key === 'daily_token_limit' && draft.daily_token_unlimited) || (field.key === 'daily_cycle_limit' && planningEnabled)"
+                v-bind="{ ariaLabel: 'ariaLabel' in field ? field.ariaLabel : field.label }"
               />
             </ElFormItem>
             <ElFormItem label="L6 自身改进验收方案">
