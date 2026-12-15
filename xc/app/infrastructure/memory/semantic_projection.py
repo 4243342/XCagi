@@ -66,14 +66,18 @@ def query_semantic_projection(
         embedder = get_default_embedding_service()
         if embedder is None or embedder.mode not in {"local", "fastembed"}:
             return None
+        fingerprint = embedder.embedding_fingerprint
+        if not isinstance(fingerprint, str) or not fingerprint:
+            return None
+        rows = snapshot(store, owner, fingerprint, cutoff, governed_only, limit)
+        if not rows:
+            return []
         dimension = embedder.dim()
         if not 0 < dimension <= 8192:
             return None
         query_vector = _vector(embedder.embed_query(query), dimension)
         if query_vector is None:
             return None
-        fingerprint = embedder.embedding_fingerprint
-        rows = snapshot(store, owner, fingerprint, cutoff, governed_only, limit)
         vectors: dict[str, list[float]] = {}
         missing = []
         for row in rows:

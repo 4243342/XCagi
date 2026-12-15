@@ -255,13 +255,17 @@ class DatasetAnswers:
         )
         if fused is None:
             return rerank_failure(dataset_ids=keys)
-        if floor and fused:
+        if fused:
             fused = self._recheck_anchors(
                 fused,
                 tenants={key: str(result.get("tenant_id") or "") for key, result in results},
                 version=version,
                 metadata_filter=metadata_filter,
                 access_context=access_context,
+                query_text=None if floor else query.strip(),
+                anchors_only=floor is not None,
+                context_window=context_window,
+                expand_section=expand_section,
             )
         grounding = evidence_grounding(query, [_dict_to_retrieved_chunk(row) for row in fused])
         threshold = resolve_min_relevance(min_relevance)

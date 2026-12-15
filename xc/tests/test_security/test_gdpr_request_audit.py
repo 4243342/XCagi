@@ -189,3 +189,102 @@ def test_receipt_duplicate_guard_preserves_normal_read_and_admin_projection(tmp_
     assert list_audit_log_entries()["items"] == [{"audit_id": 42}]
     assert "42" in export_audit_log_csv()
     assert path.read_bytes() == legacy
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"audit_id":42,"x":NaN}\n',
+        b'{"audit_id":42,"x":Infinity}\n',
+        b'{"audit_id":42,"x":-Infinity}\n',
+        b'{"audit_id":42,"details":{"x":[NaN]}}\n',
+        b'{"audit_id":42}\n{"audit_id":11,"x":Infinity}\n',
+    ],
+)
+def test_non_json_constants_make_receipt_source_unverified(tmp_path, monkeypatch, raw):
+    from app.domain.app_pure.audit_log_reader import AuditSourceUnavailable, read_audit_receipt
+
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    with pytest.raises(AuditSourceUnavailable, match="partial"):
+        read_audit_receipt(42)
+    assert path.read_bytes() == raw
+
+
+def test_receipt_constant_guard_preserves_normal_read_and_admin_projection(tmp_path, monkeypatch):
+    import math
+
+    from app.domain.app_pure.audit_log_reader import (
+        export_audit_log_csv,
+        list_audit_log_entries,
+        read_audit_receipt,
+    )
+
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    valid = b'{"audit_id":42,"text":"NaN","score":1.25,"empty":null}\n'
+    path.write_bytes(valid)
+    assert read_audit_receipt(42) == json.loads(valid)
+    assert read_audit_receipt(43) is None
+    legacy = b'{"audit_id":42,"score":NaN}\n'
+    path.write_bytes(legacy)
+    assert math.isnan(list_audit_log_entries()["items"][0]["score"])
+    assert "42" in export_audit_log_csv()
+    assert path.read_bytes() == legacy
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"audit_id":42,"x":1e999}\n',
+        b'{"audit_id":42,"x":-1e999}\n',
+        b'{"audit_id":42,"details":{"x":[1e309]}}\n',
+        b'{"audit_id":42}\n{"audit_id":11,"x":1e999}\n',
+    ],
+)
+def test_float_overflow_makes_receipt_source_unverified(tmp_path, monkeypatch, raw):
+    from app.domain.app_pure.audit_log_reader import AuditSourceUnavailable, read_audit_receipt
+
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    with pytest.raises(AuditSourceUnavailable, match="partial"):
+        read_audit_receipt(42)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("1.7976931348623157e308", 1.7976931348623157e308),
+        ("-1e308", -1e308),
+        ("1e-999", 0.0),
+        ('"1e999"', "1e999"),
+        ("123", 123),
+    ],
+)
+def test_receipt_float_guard_preserves_finite_values(tmp_path, monkeypatch, literal, expected):
+    from app.domain.app_pure.audit_log_reader import read_audit_receipt
+
+    path = tmp_path / "audit.jsonl"
+    raw = ('{"audit_id":42,"x":' + literal + "}\n").encode("utf-8")
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    assert read_audit_receipt(42)["x"] == expected
+    assert read_audit_receipt(43) is None
+    assert path.read_bytes() == raw
+
+
+def test_receipt_float_guard_preserves_admin_projection(tmp_path, monkeypatch):
+    import math
+
+    from app.domain.app_pure.audit_log_reader import export_audit_log_csv, list_audit_log_entries
+
+    path = tmp_path / "audit.jsonl"
+    raw = b'{"audit_id":42,"x":1e999}\n'
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    assert math.isinf(list_audit_log_entries()["items"][0]["x"])
+    assert "42" in export_audit_log_csv()
+    assert path.read_bytes() == raw
