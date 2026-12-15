@@ -628,7 +628,7 @@ jobs:
             tests/test_application/test_cross_module_execution_transactions.py \
             tests/test_application/test_agent_resume_state_machine.py tests/test_db \
             tests/test_application/test_payment_service_authority.py \
-            tests/test_services/test_payment_service.py::test_first_payment_invalid_order_total_is_unverified \
+            tests/test_services/test_payment_service.py \
             tests/test_application/test_monthly_report_pipeline.py \
             tests/test_application/test_monthly_report_scheduler_contract.py
           python - <<'PY'
