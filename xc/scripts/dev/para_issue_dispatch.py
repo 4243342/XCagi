@@ -126,7 +126,9 @@ class DispatchClient:
             },
         )
         with repair.publication.read_management(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            payload = json.loads(
+                resp.read().decode("utf-8"), object_pairs_hook=_unique_report_object
+            )
         if not isinstance(payload, dict):
             raise ValueError("invalid dispatch response")
         return payload
@@ -201,6 +203,15 @@ def build_message(
     )
 
 
+def _unique_report_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate member in Para execution report")
+        result[key] = value
+    return result
+
+
 def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
     """Return (branch, head_sha) from Para's execution snapshot."""
     branch, head = "", ""
@@ -209,12 +220,19 @@ def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
             (report.get("report") or report.get("content")) if isinstance(report, dict) else None
         )
         try:
-            data = json.loads(content) if isinstance(content, str) else (content or {})
-        except ValueError:
+            data = (
+                json.loads(content, object_pairs_hook=_unique_report_object)
+                if isinstance(content, str)
+                else (content or {})
+            )
+        except json.JSONDecodeError:
             continue
         if isinstance(data, dict) and data.get("pushed") is True and data.get("branch"):
             branch = str(data["branch"])
-            head = str(data.get("commit_sha") or data.get("head_sha") or "")
+            commit_sha, head_sha = data.get("commit_sha"), data.get("head_sha")
+            if commit_sha and head_sha and commit_sha != head_sha:
+                raise ValueError("conflicting SHA aliases in Para execution report")
+            head = str(commit_sha or head_sha or "")
     if not branch:
         for sub in execution.get("subtasks") or []:
             if isinstance(sub, dict) and sub.get("branch_name"):
