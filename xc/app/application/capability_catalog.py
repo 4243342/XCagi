@@ -252,7 +252,7 @@ def available_employees(
         verify_direct_python_pack_trust,
     )
     from app.application.employee_runtime.tool_scope import (
-        employee_tool_names,
+        catalog_action_names,
         host_employee_denial,
     )
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
@@ -260,7 +260,8 @@ def available_employees(
     from app.mod_sdk.employee_directory import build_employee_directory
 
     platform = is_platform_admin(_bound_actor(context)) and not context.get("_mod_authorization")
-    employee_actions = (workflow_registry(context).get("employee") or {}).get("actions") or {}
+    registry = workflow_registry(context)
+    employee_actions = (registry.get("employee") or {}).get("actions") or {}
     if "list" not in employee_actions or actor_tool_denial("employee", "list", context):
         return []
     directory = build_employee_directory(include_management=True, include_admin=bool(platform))
@@ -286,13 +287,7 @@ def available_employees(
             if not isinstance(resolve_pack_dir(row["employee_id"]), Path):
                 continue
             manifest = load_employee_pack_from_disk(row["employee_id"])["manifest"]
-            row["allowed_actions"] = sorted(
-                set(
-                    employee_tool_names(
-                        row["employee_id"], manifest, parse_employee_config_v2(manifest), context
-                    )
-                )
-            )
+            row["allowed_actions"] = catalog_action_names(registry, manifest, parse_employee_config_v2(manifest))
             row["actions_status"] = "observed"
         except RECOVERABLE_ERRORS:
             pass
