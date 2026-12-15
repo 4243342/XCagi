@@ -135,7 +135,9 @@ def _register_scheduler_phase_01():
         nonlocal first_reconciliation
         if not _env_bool("MODSTORE_CUSTOMER_VALUE_RECONCILE_ENABLED", True):
             return
-        from modstore_server.customer_value_scheduler_job import reconcile_customer_value_with_escalation
+        from modstore_server.customer_value_scheduler_job import (
+            reconcile_customer_value_with_escalation,
+        )
 
         startup, first_reconciliation = first_reconciliation, False
         result = _facade()._run_authoritative_customer_value_job(
@@ -144,14 +146,19 @@ def _register_scheduler_phase_01():
         if result.get("created"):
             logger.info(
                 "customer-value reconciliation source=%s checked=%s created=%s existing=%s skipped=%s",
-                result.get("source_owner"), result.get("checked"), result["created"],
-                result.get("existing"), result.get("skipped"),
+                result.get("source_owner"),
+                result.get("checked"),
+                result["created"],
+                result.get("existing"),
+                result.get("skipped"),
             )
 
     # Run startup in the same single-instance job, without blocking registration.
     _scheduler.add_job(
         _customer_value_reconcile_job,
-        IntervalTrigger(minutes=max(1, _facade()._env_int("MODSTORE_CUSTOMER_VALUE_RECONCILE_MINUTES", 15))),
+        IntervalTrigger(
+            minutes=max(1, _facade()._env_int("MODSTORE_CUSTOMER_VALUE_RECONCILE_MINUTES", 15))
+        ),
         id="customer_value_reconciler",
         next_run_time=_facade().datetime.now(_facade().timezone.utc),
         replace_existing=True,
