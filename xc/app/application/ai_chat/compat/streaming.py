@@ -53,7 +53,9 @@ class CompatStream:
     async def run(
         self, request: Request, body: XcagiCompatChatBody, *, ai_tier: str | None = None
     ) -> AsyncGenerator[bytes, None]:
-        context = await asyncio.to_thread(self.admission.context, request, body.context, body.message)
+        context = await asyncio.to_thread(
+            self.admission.context, request, body.context, body.message
+        )
         body.context = context
 
         from app.application.agent_runtime.chat import is_offline
@@ -88,6 +90,19 @@ class CompatStream:
             await self.fast_paths.prepare_online(request, body, context)
         await self.persona.enrich(request, body)
         tier = ai_tier or self.resolve_tier(request)
+        from .direct_reply import direct_reply
+
+        direct = await direct_reply(request, body, context)
+        if direct is not None:
+            self.logger.info(
+                "chat dispatch decision: dispatch_path=direct channel=compat_chat_stream tier=%s",
+                tier,
+            )
+            reply = str(direct.get("response") or "")
+            for start in range(0, len(reply), 80):
+                yield self.encode_event({"type": "token", "text": reply[start : start + 80]})
+            yield self.encode_event({"type": "done", "result": direct})
+            return
         self.logger.info(
             "chat dispatch decision: dispatch_path=xiaox channel=compat_chat_stream_xiaox tier=%s",
             tier,
