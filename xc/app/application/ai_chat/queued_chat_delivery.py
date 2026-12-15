@@ -711,13 +711,14 @@ def reconcile_queued_chat_reply(
     from app.application.ai_chat.conversation_history import persist_chat_turn
     from app.application.task_conversation_store import durable_user_id
     from app.domain.shared_services.conversation_service import ConversationRevisionError
+    from app.infrastructure.auth.agent_mod_scope import agent_mod_execution_scope
     from app.infrastructure.tenant_scope import tenant_scope
-    from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
+    from app.request_active_mod_ctx import without_request_active_mod
 
     owner = durable_user_id(context.get("local_user_id") or context.get("actor_id"))
     tenant_id = context.get("tenant_id")
     tenant = durable_user_id(tenant_id)
-    mod = str(context.get("mod_id") or "")
+    mod = str(context.get("mod_id") or context.get("active_mod_id") or "")
     session = str(context.get("conversation_id") or context.get("session_id") or "")
     revision = context.get("_conversation_revision")
     if not owner or (tenant_id and tenant is None) or not session or type(revision) is not int:
@@ -731,6 +732,16 @@ def reconcile_queued_chat_reply(
         if not isinstance(repository, SQLAlchemyAgentRunRepository):
             return False
         observed = run
+        key = canonical_digest({"turn_id": turn_id, "owner": str(owner)})
+        # A page snapshot may skip a settled turn, never authorize a write.
+        if sweep is not None and run is not None:
+            prior = _mapping(_mapping(run.metadata.get("delivery_receipts")).get(key))
+            if delivered_receipt(prior):
+                returned, _ = queued_delivery_result(run, turn_id)
+                if returned is not None and _delivery_receipt_matches(
+                    prior, run, turn_id, canonical_digest(returned)
+                ):
+                    return False
         run = repository.get(run_id)
         if (
             run is None
@@ -746,13 +757,10 @@ def reconcile_queued_chat_reply(
             return False
         if not RunContextScope(str(tenant or saved_tenant), mod, session, revision).matches(run):
             return False
-        key = canonical_digest({"turn_id": turn_id, "owner": run.user_id})
-        receipt = (run.metadata.get("runtime_requests") or {}).get(key) or {}
-        if not isinstance(receipt, dict) or receipt.get("turn_id") != turn_id:
+        receipt = _mapping((run.metadata.get("runtime_requests") or {}).get(key))
+        if receipt.get("turn_id") != turn_id:
             return False
-        if receipt.get("state") == "returned":
-            result = receipt.get("result")
-        else:
+        if receipt.get("state") != "returned":
             from app.infrastructure.xiaox.queued_runtime import recover_interrupted_queue_request
 
             result = recover_interrupted_queue_request(repository, run, key)
@@ -769,33 +777,32 @@ def reconcile_queued_chat_reply(
         if not publish or result is None or not chat_result_consistent(run, key, result):
             return False
         result_digest = canonical_digest(result)
-        if sweep is not None:
-            prior = _mapping(_mapping(run.metadata.get("delivery_receipts")).get(key))
-            if delivered_receipt(prior) and _delivery_receipt_matches(
-                prior, run, turn_id, result_digest
-            ):
-                return False
         payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
         delivery_attempt = (repository, run, turn_id, result)
-        token = set_request_active_mod_id(mod)
-        try:
-            with tenant_scope(tenant):
-                ack = persist_chat_turn(
-                    str(owner),
-                    "",
-                    {**context, "turn_id": turn_id},
-                    payload,
-                    _settle_queued=True,
-                    _repair_retry=repair_retry,
-                    _source_guard=lambda db: queued_chat_source_guard(db, run, sweep=sweep),
-                    _delivery_result_digest=result_digest,
-                )
-                message_ids = ack["message_ids"] or committed_queued_chat_message_ids(
-                    run, turn_id, result_digest, sweep=sweep
-                )
-                return bool(ack["message_ids"])
-        finally:
-            reset_request_active_mod_id(token)
+        saved = _mapping(run.metadata.get("runtime_context"))
+        binding = _mapping(saved.get("_mod_authorization")) if mod else None
+        if mod and (
+            not binding
+            or binding.get("mod_id") != mod
+            or binding.get("user_id") != str(owner)
+            or binding.get("account_tenant_id") != str(tenant or "")
+        ):
+            return False
+        with without_request_active_mod(), agent_mod_execution_scope(binding), tenant_scope(tenant):
+            ack = persist_chat_turn(
+                str(owner),
+                "",
+                {**context, "turn_id": turn_id},
+                payload,
+                _settle_queued=True,
+                _repair_retry=repair_retry,
+                _source_guard=lambda db: queued_chat_source_guard(db, run, sweep=sweep),
+                _delivery_result_digest=result_digest,
+            )
+            message_ids = ack["message_ids"] or committed_queued_chat_message_ids(
+                run, turn_id, result_digest, sweep=sweep
+            )
+            return bool(ack["message_ids"])
     except ConversationRevisionError:
         return False
     except RECOVERABLE_ERRORS:
@@ -820,6 +827,8 @@ def reconcile_pending_chat_replies(
     receipts without letting historical volume delay newly completed work.
     Conversation revision and original queue bindings fence every actual write.
     """
+    from itertools import chain
+
     from sqlalchemy import and_, or_
 
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -832,27 +841,12 @@ def reconcile_pending_chat_replies(
         query = db.query(AgentRunRecord).filter(
             AgentRunRecord.intent == "xiaox.runtime",
             AgentRunRecord.status.in_(
-                (
-                    "completed",
-                    "failed",
-                    "blocked",
-                    "cancelled",
-                    "unknown",
-                    "waiting_user",
-                    "paused",
-                    "running",
-                )
+                ("completed", "failed", "blocked", "cancelled", "unknown", "waiting_user", "paused", "running")
             ),
         )
         page_size = max(0, min(limit, 200))
-        recent = [
-            repository._record_to_run(row)
-            for row in query.order_by(
-                AgentRunRecord.updated_at.desc(), AgentRunRecord.run_id.desc()
-            )
-            .limit(page_size)
-            .all()
-        ]
+        newest = query.order_by(AgentRunRecord.updated_at.desc(), AgentRunRecord.run_id.desc())
+        recent = {row.run_id: repository._record_to_run(row) for row in newest.limit(page_size)}
         if cursor:
             query = query.filter(
                 or_(
@@ -863,24 +857,22 @@ def reconcile_pending_chat_replies(
                     ),
                 )
             )
+        history = query.order_by(AgentRunRecord.updated_at, AgentRunRecord.run_id)
         candidates = [
-            (repository._record_to_run(row), row.updated_at, row.run_id)
-            for row in query.order_by(AgentRunRecord.updated_at, AgentRunRecord.run_id)
-            .limit(page_size)
-            .all()
+            (
+                None if row.run_id in recent else repository._record_to_run(row),
+                row.updated_at,
+                row.run_id,
+            )
+            for row in history.limit(page_size)
         ]
     if not candidates and cursor is not None:
         cursor.clear()
     delivered = 0
     sweep = ReplySweep()
-    scanned: set[str] = set()
-    # Recent rows do not move the historical cursor; permanently unavailable
-    # messages cannot starve a recoverable receipt farther back in the ledger.
-    ordered: list[tuple[AgentRun | None, str | None, str | None]] = [
-        (run, None, None) for run in recent
-    ]
-    ordered.extend(candidates)
-    for run, updated_at, candidate_id in ordered:
+    # Advance the historical cursor even for overlaps already decoded in the recent page.
+    newest_runs = ((r, None, None) for r in recent.values())
+    for run, updated_at, candidate_id in chain(newest_runs, candidates):
         if stopped():
             break
         if cursor is not None and updated_at is not None and candidate_id is not None:
@@ -888,9 +880,6 @@ def reconcile_pending_chat_replies(
         if run is None or run.metadata.get("runtime_type") != "xiaox":
             continue
         run_id = run.run_id
-        if run_id in scanned:
-            continue
-        scanned.add(run_id)
         if not valid_chat_queue_metadata(run):
             continue
         context = run.metadata.get("runtime_context") or {}

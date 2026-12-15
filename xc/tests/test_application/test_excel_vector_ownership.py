@@ -443,8 +443,18 @@ def test_native_legacy_schema_migration_preserves_unbound_originals(native_store
 @pytest.mark.parametrize(
     "defect", ["none", "baseline", "owner", "target", "content", "count", "missing"]
 )
+@pytest.mark.parametrize(
+    "workbook",
+    [
+        {"item": ["original content"]},
+        {"item": ["00123", "00045"]},
+        {"item": ["NA", "N/A", "NULL"]},
+        {"id": [123, None], "item": ["a", "b"]},
+    ],
+    ids=["plain", "leading-zero", "literal-na", "numeric-with-blank"],
+)
 def test_independent_readback_rejects_changed_or_unavailable_evidence(
-    tmp_path, owners, monkeypatch, defect
+    tmp_path, owners, monkeypatch, defect, workbook
 ):
     from types import SimpleNamespace
 
@@ -457,7 +467,7 @@ def test_independent_readback_rejects_changed_or_unavailable_evidence(
     monkeypatch.setattr(services, "_excel_vector_ingest_service_instance", ingest)
     monkeypatch.setattr(services, "_excel_vector_search_service_instance", search)
     file = tmp_path / "original.xlsx"
-    pd.DataFrame({"item": ["original content"]}).to_excel(file, index=False)
+    pd.DataFrame(workbook).to_excel(file, index=False)
     context = owners[0].context
     step = SimpleNamespace(
         action="execute", params={"file_path": str(file), "index_id": "original"}

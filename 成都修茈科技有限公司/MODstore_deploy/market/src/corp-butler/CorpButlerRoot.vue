@@ -44,7 +44,7 @@
           <div class="career-advisor-identity">
             <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
               :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
-              @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
+              @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
             <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
           <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">{{ publicRole === 'x' ? '清空咨询和业务草稿' : '清空咨询' }}</button>
@@ -180,7 +180,7 @@
     <CustomerServiceWorkspace v-if="supportOpened && hasMarketToken" v-show="activeRole === 'c'" embedded :login-href="loginHref">
       <template #role-switch>
         <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
-          :disabled="agentStore.isLoading" aria-label="小C，切换小X咨询" @click="selectRole('x')">小C <span aria-hidden="true">⌄</span></button>
+          :disabled="agentStore.isLoading" aria-label="小C，切换小X咨询" @click="selectRole('x')">小C <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
       </template>
     </CustomerServiceWorkspace>
   </Teleport>
@@ -935,6 +935,7 @@ onBeforeUnmount(() => {
 .career-advisor-identity { display: grid; gap: 3px; min-width: 0; }
 .career-advisor-identity strong { font-size: 17px; }
 .career-role-switch { border: 0; background: transparent; padding: 0; cursor: pointer; color: inherit; font: inherit; font-weight: 700; font-size: 17px; text-align: left; }
+.career-role-switch svg { vertical-align: middle; }
 .career-role-switch:disabled { cursor: wait; opacity: .65; }
 .career-role-switch:focus-visible { outline: 2px solid #4d7194; outline-offset: 3px; }
 .career-advisor-solution-body > a.career-advisor-send { display: inline-block; text-decoration: none; }

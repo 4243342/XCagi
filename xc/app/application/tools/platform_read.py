@@ -6,6 +6,7 @@ session may discover or execute these fixed read contracts.
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -21,6 +22,7 @@ _PRODUCT_FIELDS = ("id", "pkg_id", "name", "version", "artifact", "is_public", "
 
 
 def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None) -> bool:
+    from app.application.admin_control.cron_authority import company_operator
     from app.application.desktop_admin_gate import is_desktop_runtime
     from app.infrastructure.auth.agent_mod_scope import (
         AgentModAuthorizationError,
@@ -30,22 +32,30 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
     from app.infrastructure.auth.tenant_context import is_platform_admin
 
     try:
-        if is_desktop_runtime() or context.get("tenant_id") or context.get("_mod_authorization"):
+        if is_desktop_runtime() or context.get("_mod_authorization"):
             return False
         actor = resolved_actor if resolved_actor is not None else _bound_actor(context)
         binding = context.get("_actor_authorization")
-        if not isinstance(binding, dict) or not is_platform_admin(actor):
-            return False
-        if not company_control_session(binding):
+        if not isinstance(binding, dict) or not company_control_session(binding):
             return False
         market = binding["market_authorization"]
+        tenant = binding.get("execution_tenant_id")
+        if tenant:
+            # Chat persists a numeric tenant. Keep the original identity for revalidation.
+            if type(local := context.get("tenant_id")) is int:
+                context = {**context, "tenant_id": str(local)}
+            if str(market.get("session_tenant_id")) != tenant or not company_operator(
+                context, os.environ.get("XCAGI_COMPANY_READ_OPERATOR")
+            ):
+                return False
+        elif context.get("tenant_id") or not is_platform_admin(actor):
+            return False
         owner = market.get("session_owner_id")
         return (
             market.get("account_kind") == "admin"
             and type(owner) is int and owner > 0
             and market.get("account_owner_id") in (None, owner)
             and not binding.get("mod_id")
-            and not binding.get("execution_tenant_id")
         )
     except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
         return False
@@ -129,7 +139,13 @@ async def _operations_health(authorization: str) -> dict:
     counts = _counts(summary, ("actionable_failing", "actionable_stale", "actionable_never_run"))
     if runtime["ok"] and any(counts.values()):
         raise ReadFailure("platform_read_invalid_receipt", "自治健康标记与调度账本不一致。")
+    failures = [
+        {key: job.get(key) for key in ("job_id", "last_error_code")}
+        for job in runtime["jobs"] if isinstance(job, dict) and job.get("diagnostic_scope") == "current"
+        and job.get("state") == "failing" and isinstance(job.get("job_id"), str) and job["job_id"]
+    ]
     return {
+        "failed_jobs": failures if len(failures) == counts["actionable_failing"] else None,
         "observed_at": datetime.now(UTC).isoformat(),
         "server": host,
         "autonomy": {"source": "scheduler_runtime", "status": status, **counts},
@@ -187,13 +203,13 @@ async def _enterprise_count(authorization: str) -> int:
     return _count(result.get("total"))
 
 
-_DELIVERY_SECTIONS = ("enterprise_customers", "standard", "trial", "custom")
 _DELIVERY_SECTION_LABELS = {
     "enterprise_customers": "企业客户数量",
     "standard": "买断交付",
     "trial": "体验交付",
     "custom": "定制交付",
 }
+_DELIVERY_SECTIONS = tuple(_DELIVERY_SECTION_LABELS)
 
 
 async def _delivery_overview(params: dict, authorization: str) -> dict:
@@ -204,20 +220,14 @@ async def _delivery_overview(params: dict, authorization: str) -> dict:
             if section == "enterprise_customers":
                 return await _enterprise_count(authorization)
             return await _delivery(section, authorization)
-        except ReadFailure as exc:
-            raise ReadFailure(
-                exc.code, f"{_DELIVERY_SECTION_LABELS[section]}：{exc.message}"
-            ) from exc
-        except PermissionError as exc:
-            raise ReadFailure(
-                "platform_read_permission_denied",
-                f"{_DELIVERY_SECTION_LABELS[section]}：当前平台管理员登录已失效。",
-            ) from exc
-        except RECOVERABLE_ERRORS as exc:
-            raise ReadFailure(
-                "platform_read_unavailable",
-                f"{_DELIVERY_SECTION_LABELS[section]}：未取得可信统计。",
-            ) from exc
+        except (ReadFailure, PermissionError, *RECOVERABLE_ERRORS) as exc:
+            if isinstance(exc, ReadFailure):
+                code, message = exc.code, exc.message
+            elif isinstance(exc, PermissionError):
+                code, message = "platform_read_permission_denied", "当前平台管理员登录已失效。"
+            else:
+                code, message = "platform_read_unavailable", "未取得可信统计。"
+            raise ReadFailure(code, f"{_DELIVERY_SECTION_LABELS[section]}：{message}") from exc
 
     values = await asyncio.gather(*(read_section(section) for section in sections))
     return dict(zip(sections, values, strict=True))

@@ -83,6 +83,7 @@ class LifePolicy(BaseModel):
 class LifeUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_revision: int = Field(ge=1)
+    review_planning_hold: str | None = Field(default=None, pattern=r"^([0-9a-f]{64})?$")
     level: int | None = Field(default=None, ge=1, le=6)
     paused: bool | None = None
     stopped: bool | None = None
