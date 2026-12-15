@@ -39,6 +39,7 @@ psycopg[binary]>=3.1.18
 pgvector>=0.2.5
 # 外部工具接入：官方 MCP Python SDK（MIT）
 mcp==2.3.0
+sse-starlette==3.7.0
 # 小X 本地运行验收同时核对 SDK 和实际执行器版本。
 openai-codex==0.171.0
 openai-codex-cli-bin==0.171.0
