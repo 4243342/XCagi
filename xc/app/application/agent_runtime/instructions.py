@@ -118,6 +118,7 @@ def goal_instructions(system_prompt: str, *, policy: dict[str, Any] | None = Non
         "比较直接执行与分解的成本、风险、成功可能性，按需用 task_plan_revise 提交近期子目标。"
         "当前目标和履约条件吻合时，可比较 strategy_history 中 planning_use 为 consider_strategy 的策略，"
         "采用时在修订理由中注明 source_event_id。historical_context_only 仅用于解释历史结果与冲突。"
+        "用户只要看板数字时，按原顺序每行只写原指标名、中文冒号和整数，不加前后说明。交付订单数取买断、体验和定制三项 total 之和。"
         "每次实际执行均由宿主收集并独立核验业务回执；收到足够的已核验终态回执后直接使用，不重复调用 task_evidence。"
         "分解的语义、粒度、串行或并行依赖和递归深度由你判断，宿主只校验结构、权限和证据。"
         "对已识别为 plan_graph 的复杂任务，先登记原目标的可执行层级图再写入；按已核验依赖选择就绪叶节点，"

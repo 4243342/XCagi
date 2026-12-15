@@ -43,6 +43,7 @@ from app.application.agent_runtime.instructions import _input_text, _split_conve
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     initialize_verification_budget,
+    observe_read_completion,
     verification_reserve,
 )
 from app.application.tool_execution_deadline import remaining_invocation_seconds
@@ -1558,6 +1559,7 @@ async def run_xiaox_agent(
                         pending = asyncio.ensure_future(anext(iterator))
                         turn_id = ""
                         terminal_readback_pending = False
+                        next_control_poll = 0.0
                         try:
                             # The outer asyncio.timeout(remaining) keeps the original task deadline.
                             # Each 0.5s poll rechecks revocation without renewing that deadline.
@@ -1566,8 +1568,10 @@ async def run_xiaox_agent(
                                 done, _ = await asyncio.wait(
                                     {pending}, timeout=_CONTROL_POLL_SECONDS
                                 )
-                                store.authenticate(grant.model_token, "model")
                                 if not done:
+                                    with observe_read_completion(run_id):
+                                        store.authenticate(grant.model_token, "model")
+                                    next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
                                     continue
                                 try:
                                     event = pending.result()
@@ -1589,6 +1593,16 @@ async def run_xiaox_agent(
                                         "原生事件传输中断，原业务效果待核对",
                                         outcome_unknown=True,
                                     ) from None
+                                # Text deltas are private pending IDs only. Poll control on
+                                # the same cadence as an idle connection, and always check
+                                # before a durable lifecycle event or publication.
+                                if (
+                                    event.get("method") != "item/agentMessage/delta"
+                                    or time.monotonic() >= next_control_poll
+                                ):
+                                    with observe_read_completion(run_id):
+                                        store.authenticate(grant.model_token, "model")
+                                    next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
                                 if event.get("thread_id") != thread_id:
                                     raise XiaoxBindingError(
                                         "binding_conflict", "运行事件不属于当前会话"
@@ -1636,12 +1650,13 @@ async def run_xiaox_agent(
                                     # Commit native identity and monotonic lifecycle facts
                                     # before projecting text or progress to any consumer.
                                     # Host feedback attempts are not SDK turn identities.
-                                    committed = store.record_runtime_event(
-                                        run_id,
-                                        event,
-                                        generation=generation,
-                                        host_attempt=attempt + 1,
-                                    )
+                                    with observe_read_completion(run_id):
+                                        committed = store.record_runtime_event(
+                                            run_id,
+                                            event,
+                                            generation=generation,
+                                            host_attempt=attempt + 1,
+                                        )
                                     if committed is None:
                                         pending = asyncio.ensure_future(anext(iterator))
                                         continue
@@ -1816,13 +1831,14 @@ async def run_xiaox_agent(
                             break
                         output = "\n\n".join(value for value in texts.values() if value.strip())
                         rows = store.receipt_snapshot(run_id)
-                        store.update(
-                            run_id,
-                            lambda run, _metadata: record_runtime_progress(
-                                run, rows, turn_id=turn_id
-                            ),
-                            generation=generation,
-                        )
+                        with observe_read_completion(run_id):
+                            store.update(
+                                run_id,
+                                lambda run, _metadata: record_runtime_progress(
+                                    run, rows, turn_id=turn_id
+                                ),
+                                generation=generation,
+                            )
                         binding = store.get(run_id)
                         feedback_window = binding.metadata.get("user_feedback_window") or {}
                         received_feedback = feedback_window.get("received")

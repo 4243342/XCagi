@@ -380,6 +380,35 @@ def runtime_time_remaining(run, metadata, *, now=None, verification=False) -> fl
     return min(0.0, remaining) if state.get("legacy_unresolved") and not verification else remaining
 
 
+_OBSERVING_RUN: ContextVar[str | None] = ContextVar("observing_read_run", default=None)
+
+
+@contextmanager
+def observe_read_completion(run_id: str):
+    """Only for synchronous SDK event consumption, never model or tool admission."""
+    token = _OBSERVING_RUN.set(run_id)
+    try:
+        yield
+    finally:
+        _OBSERVING_RUN.reset(token)
+
+
+def _settled_read(run, metadata) -> bool:
+    if _OBSERVING_RUN.get() is None or _OBSERVING_RUN.get() != run.run_id:
+        return False
+    from app.domain.task_lifecycle.agent_runtime_results import model_unsettled, receipt_verified
+
+    calls = metadata.get("calls") or {}
+    requests = metadata.get("model_requests") or {}
+    return bool(
+        metadata.get("active_phase") == "execution"
+        and calls and requests and not model_unsettled(metadata)
+        and not metadata.get("waiting_input")
+        and all(request.get("state") == "completed" for request in requests.values())
+        and all(row.get("read_only") is True and receipt_verified(row) for row in calls.values())
+    )
+
+
 def runtime_time_exhausted(run, metadata, *, now=None) -> bool:
     current = time.time() if now is None else _seconds(now)
     if (metadata.get("active_budget") or {}).get(
@@ -388,8 +417,14 @@ def runtime_time_exhausted(run, metadata, *, now=None) -> bool:
         from app.infrastructure.xiaox.binding import XiaoxBindingError
 
         raise XiaoxBindingError("time_reconciliation_required", "原任务活动时间待原事实对账")
+    # After the model has returned, draining its original read-only response
+    # and checking it share the remaining wall time. No new invocation can use it.
+    deadline = phase_deadline(run, metadata)
+    observing = current >= deadline and _settled_read(run, metadata)
+    if observing:
+        deadline = _seconds(metadata.get("deadline_at", 0))
     return bool(
-        (metadata.get("active_started_at") is not None and phase_deadline(run, metadata) <= current)
+        (metadata.get("active_started_at") is not None and deadline <= current)
         or (
             (
                 metadata.get("active_budget")
@@ -399,7 +434,7 @@ def runtime_time_exhausted(run, metadata, *, now=None) -> bool:
                 run,
                 metadata,
                 now=current,
-                verification=bool(active_verification_job_id(run, metadata)),
+                verification=observing or bool(active_verification_job_id(run, metadata)),
             )
             <= 0
         )
@@ -479,12 +514,15 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
     state = _time_state(metadata)
     seen = set()
     legacy_found = False
-    for call_id, call in (metadata.get("calls") or {}).items():
+    calls = metadata.get("calls") or {}
+    ids = {row["child_run_id"] for row in calls.values() if row.get("child_run_id")}
+    children = repository.get_many(sorted(ids)) if len(ids) > 1 and hasattr(repository, "get_many") else None
+    for call_id, call in calls.items():
         child_id = call.get("child_run_id")
         if not child_id or child_id in seen:
             continue
         seen.add(child_id)
-        child = repository.get(child_id)
+        child = children.get(child_id) if children is not None else repository.get(child_id)
         if child is None or not _owned_time_child(run, child, call):
             raise XiaoxBindingError("evidence_mismatch", "原子任务时间账的归属或调用绑定已变化")
         if reads := _time_reads(run.run_id):
