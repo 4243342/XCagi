@@ -418,6 +418,9 @@ def test_legacy_history_never_clears_an_existing_sql_stop(trusted_actor, reason)
     with pytest.raises(XiaoxBindingError) as error:
         _observe(reopened, run, grant, 0)
     assert error.value.code == reason
+    with pytest.raises(XiaoxBindingError) as poll:
+        reopened.observe_model_turn(grant.model_token)
+    assert poll.value.code == reason
     saved = reopened.get(run.run_id)
     assert saved.metadata["tool_observation_history"] == legacy
     assert saved.metadata["tool_call_limit"] == limit
