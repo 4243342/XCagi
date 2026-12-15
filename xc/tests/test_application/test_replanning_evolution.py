@@ -197,7 +197,7 @@ def test_source_revoked_during_measurement_cannot_enter_review(configured, monke
         b'{"surface":"other","surface":"replanning_strategy"}',
         b'{"surface":"replanning_strategy","surface":"replanning_strategy"}',
         b'{"surface":"replanning_strategy","frozen":{"scope":"a","scope":"b"}}',
-        br'{"surface":"replanning_strategy","frozen":{"scope":"a","\u0073cope":"b"}}',
+        rb'{"surface":"replanning_strategy","frozen":{"scope":"a","\u0073cope":"b"}}',
         b'{"surface":"replanning_strategy","trainset":[{"id":"a","id":"b"}]}',
         b'{"surface":"other","x":NaN}',
         b'{"surface":"other","x":1e999}',
@@ -240,6 +240,7 @@ def test_valid_operator_protocol_preserves_identity(tmp_path, monkeypatch, surfa
     monkeypatch.setenv("MODSTORE_RETORT_RSI_PROTOCOL", str(path))
     expected = (digest(payload), payload) if surface == "replanning_strategy" else None
     assert evolution._configured_protocol() == expected
+
 
 @pytest.mark.parametrize("change", ["append", "replace"])
 def test_operator_protocol_growth_after_stat_is_rejected(tmp_path, monkeypatch, change):

@@ -90,7 +90,7 @@ def build_primary_gate_sets(
                 f"{production_proven_employees}/{planned}，能力回执 "
                 f"{proven_employees}/{planned}，空壳 {shell_employees}"
             ),
-            "让至少 80% 编制产生非 burn-in 的生产履职回执，并清零空壳/无效 handler",
+            "补齐岗位排工和有效执行入口，取得真实业务任务的成功回执",
             "local_runtime",
         ),
         ScoreGate(

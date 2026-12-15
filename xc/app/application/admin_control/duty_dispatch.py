@@ -122,11 +122,11 @@ def reserved_employee_child(run: Any, parent: Any) -> bool:
             and (run.metadata.get("_xiaox_input_data") or {}).get("employee_call") == selected
             and run.metadata["management_dispatch_sha256"] == canonical_digest(selected)
         )
-    if (
-        len(run.steps) != 1
-        or parent.metadata.get("runtime_type") != "xiaox"
-        or context.get("source") != "xiaox_runtime"
-    ):
+    return platform_employee_actor(context) and _matches_reservation(run, parent, context, original)
+
+
+def _matches_reservation(run: Any, parent: Any, context: dict, original: dict) -> bool:
+    if len(run.steps) != 1 or parent.metadata.get("runtime_type") != "xiaox":
         return False
     step = run.steps[0]
     if (step.tool_id, step.action) != ("employee", "execute") or not management_dispatch_target(
@@ -135,8 +135,8 @@ def reserved_employee_child(run: Any, parent: Any) -> bool:
         return False
     calls = (parent.metadata.get("xiaox_runtime") or {}).get("calls") or {}
     return (
-        context.get("_actor_authorization") == original.get("_actor_authorization")
-        and platform_employee_actor(context)
+        context.get("source") == "xiaox_runtime"
+        and context.get("_actor_authorization") == original.get("_actor_authorization")
         and any(
             row.get("child_task_id") == context.get("task_id")
             and row.get("child_run_id") in (None, "", run.run_id)
@@ -230,12 +230,8 @@ def _completed_run(record: Any, user_id: str) -> Any:
     if record is None or record.status != "completed" or record.user_id != user_id:
         return None
     run = _record_to_run(record, require_object_metadata=True)
-    if run is None or (
-        run.status != record.status
-        or run.user_id != record.user_id
-        or run.intent != record.intent
-        or run.updated_at != record.updated_at
-    ):
+    fields = ("status", "user_id", "intent", "updated_at")
+    if run is None or any(getattr(run, key) != getattr(record, key) for key in fields):
         return None
     return run
 
@@ -244,6 +240,7 @@ def _verified_management_employee(
     parent: Any, context: dict[str, Any], db: Any, now: datetime
 ) -> str | None:
     """Recheck one sealed dispatch, its actual employee effect and the original goal."""
+    from app.application.admin_control.cron_authority import scoped_occurrence
     from app.application.agent_orchestrator.result_verification import verified_effect_receipt
     from app.application.agent_orchestrator.subtask_contracts import native_child_result_verified
     from app.application.agent_orchestrator.task_models import run_outcome_uncertain
@@ -257,7 +254,7 @@ def _verified_management_employee(
         or parent.status != "completed"
         or parent.user_id != str(context["user_id"])
         or original.get("_actor_authorization") != context["_actor_authorization"]
-        or original.get("tenant_id")
+        or (original.get("tenant_id") or "") != (context.get("tenant_id") or "")
         or original.get("_mod_authorization")
         or run_outcome_uncertain(parent)
     ):
@@ -292,16 +289,24 @@ def _verified_management_employee(
     if not isinstance(child_id, str) or not child_id or child_id == parent.run_id:
         return None
     child = _completed_run(db.get(AgentRunRecord, child_id), parent.user_id)
+    if child is None:
+        return None
+    bound = child.metadata["runtime_context"]
     if (
-        child is None
-        or child.metadata["runtime_context"].get("tenant_id")
-        or child.metadata["runtime_context"].get("parent_run_id") != parent.run_id
+        (bound.get("tenant_id") or "") != (context.get("tenant_id") or "")
+        or bound.get("_mod_authorization")
+        or str(bound.get("user_id")) != parent.user_id
+        or bound.get("parent_run_id") != parent.run_id
         or child.metadata["task_context"].get("task_id") != row["child_task_id"]
-        or not reserved_employee_child(child, parent)
+        or not _matches_reservation(child, parent, bound, original)
         or canonical_digest(child.steps[0].params) != parent.metadata["management_dispatch_sha256"]
         or len(child.tool_calls) != 1
         or not verified_effect_receipt(child, child.steps[0])
         or run_outcome_uncertain(child)
+    ):
+        return None
+    if context.get("tenant_id") and not scoped_occurrence(
+        employee, {**bound, "run_id": child_id}, params=params
     ):
         return None
     finished = datetime.fromisoformat(child.tool_calls[0].finished_at)
@@ -315,11 +320,13 @@ def _verified_management_employee(
 
 def management_execution_coverage(context: dict[str, Any]) -> dict[str, Any]:
     """Bounded read of the current platform operator's dispatches, separate from store metrics."""
+    from app.application.admin_control.cron_authority import designated_operator
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.db.models.agent import AgentRunRecord
 
-    if not platform_employee_actor(context) or context.get("tenant_id"):
+    allowed = designated_operator if context.get("tenant_id") else platform_employee_actor
+    if not allowed(context):
         raise PermissionError("管理端派工核验需要平台管理员身份")
     repository = get_agent_run_repository()
     planned = all_planned_duty_employee_ids()

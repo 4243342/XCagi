@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Excel → AI 上传工具 | 成都修茈科技有限公司 | XCAGI</title>
+<title>Excel 出货单转文本工具｜免费提取表格内容 | XCAGI</title>
 <link rel="stylesheet" href="/styles.css?v=20260723j">
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
@@ -14,7 +14,7 @@
     --accent: #3b82f6;
     --accent-hover: #60a5fa;
     --text: #e5e5e5;
-    --muted: #6b7280;
+    --muted: #abb6c8;
     --success: #22c55e;
     --radius: 12px;
   }
@@ -181,11 +181,21 @@
   }
 
   .hidden { display: none; }
+  .hint { font-size: 15px; line-height: 1.7; }
+  .next-step { width: 100%; max-width: 640px; border-top: 1px solid var(--border); padding: 20px 0 72px; }
+  .next-step h2 { font-size: 19px; color: var(--text); }
+  .next-step p { color: var(--muted); line-height: 1.7; margin: 10px 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .actions a, .sample { color: #93c5fd; font-size: 15px; }
+  .sample, .actions .primary { padding: 11px 16px; border-radius: 8px; cursor: pointer; }
+  .sample { background: var(--surface); border: 1px solid #486799; }
+  .actions .primary { background: #1d4ed8; color: white; text-decoration: none; }
+  .drop-zone:focus-within { outline: 2px solid var(--accent-hover); }
 </style>
-  <meta name="description" content="XCAGI Excel 转 AI 上传工具：将 Excel 单据上传并转换为可自动化的业务结构，成都修茈科技有限公司官网提供。" />
+  <meta name="description" content="在浏览器中将 Excel 出货单、收货单转成可复制的文本，支持 XLSX、XLS 和 CSV。用示例试一下，或选择自己的脱敏表格，切换工作表后复制到 AI 对话。" />
 <meta property="og:site_name" content="XCAGI" />
-<meta property="og:title" content="Excel → AI 上传工具 | 成都修茈科技有限公司 | XCAGI" />
-<meta property="og:description" content="XCAGI 企业业务自动化平台：围绕考勤、销售、客服、ERP、Excel 单据和企业流程开展自动化。" />
+<meta property="og:title" content="Excel 出货单转文本工具｜免费提取表格内容 | XCAGI" />
+<meta property="og:description" content="在浏览器中将 Excel 出货单、收货单转成可复制的文本，支持 XLSX、XLS 和 CSV。用示例试一下，或选择自己的脱敏表格，切换工作表后复制到 AI 对话。" />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://xiu-ci.com/excel-to-ai.html" />
 <meta property="og:image" content="https://xiu-ci.com/assets/brand-logo.jpg" />
@@ -210,7 +220,7 @@
         {
           "@type": "ListItem",
           "position": 2,
-          "name": "Excel 转 AI",
+          "name": "Excel 出货单转文本",
           "item": "https://xiu-ci.com/excel-to-ai.html"
         }
       ]
@@ -219,8 +229,8 @@
       "@type": "WebPage",
       "@id": "https://xiu-ci.com/excel-to-ai.html#webpage",
       "url": "https://xiu-ci.com/excel-to-ai.html",
-      "name": "Excel → AI 上传工具 | 成都修茈科技有限公司 | XCAGI",
-      "description": "XCAGI Excel 转 AI 上传工具：将 Excel 单据上传并转换为可自动化的业务结构，成都修茈科技有限公司官网提供。",
+      "name": "Excel 出货单转文本工具｜免费提取表格内容 | XCAGI",
+      "description": "在浏览器中将 Excel 出货单、收货单转成可复制的文本，支持 XLSX、XLS 和 CSV。用示例试一下，或选择自己的脱敏表格，切换工作表后复制到 AI 对话。",
       "isPartOf": {
         "@id": "https://xiu-ci.com/#website"
       },
@@ -238,11 +248,12 @@
 </head>
 <body>
 
-<h1>Excel → <span>AI</span> 上传工具</h1>
-<p class="hint">快速体验修茈科技 AI Excel 单据识别能力：拖入出货单、收货单等 .xlsx / .xls / .csv，自动提取表格内容。完整识别、标签打印与流程联动见 <a href="/services.html" style="color:var(--accent)">产品中心</a>，预约方案见 <a href="/contact.html" style="color:var(--accent)">联系我们</a>。</p>
+<h1>Excel 出货单<span>转文本</span></h1>
+<p class="hint">免费提取出货单、收货单里的表格内容，复制后可粘贴到 AI 对话。文件在浏览器内解析，请先去掉客户姓名、电话等敏感信息。</p>
+<button class="sample" id="sample" type="button">没有表格？用示例出货单试一下</button>
 
 <div class="drop-zone" id="dropZone">
-  <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" />
+  <input type="file" aria-label="选择 Excel 或 CSV 文件" id="fileInput" accept=".xlsx,.xls,.csv" />
   <div class="drop-icon">📊</div>
   <div class="drop-label"><strong>点击或拖入 Excel 文件</strong><br>支持 .xlsx · .xls · .csv</div>
 </div>
@@ -256,8 +267,18 @@
       <span>📋</span> 复制全部内容
     </button>
   </div>
-  <textarea id="output" readonly></textarea>
+  <textarea aria-label="提取的表格文本" id="output" readonly></textarea>
 </div>
+
+<section class="next-step">
+  <h2>每天都要把出货单录进系统？</h2>
+  <p>这个工具只提取文本。想核对商品、数量和订单，可以先体验 XCAGI 企业功能。需要对接现有 ERP 或沿用单据格式，请在咨询时写明系统名称、每天单量和最费时的一步。</p>
+  <div class="actions">
+    <a class="primary" href="/market/account-plans?plan=saas-trial-30&amp;source=excel-to-ai">查看企业体验方案</a>
+    <a href="/solutions.html?campaign=excel-shipment&amp;content=excel-to-ai#online-consultation">咨询出货单定制</a>
+    <a href="/pricing.html">查看买断与 AI 费用</a>
+  </div>
+</section>
 
 <script>
   let workbook = null;
@@ -286,6 +307,20 @@
   fileInput.addEventListener('change', e => {
     const file = e.target.files[0];
     if (file) processFile(file);
+  });
+
+  document.getElementById('sample').addEventListener('click', () => {
+    fileInput.value = '';
+    workbook = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['出货单号', '商品', '数量', '单位'],
+      ['DEMO-001', '纸箱', 20, '个'],
+      ['DEMO-001', '封箱胶带', 6, '卷'],
+    ]);
+    XLSX.utils.book_append_sheet(workbook, sheet, '示例出货单');
+    renderSheetTabs();
+    renderSheet(workbook.SheetNames[0]);
+    outputBox.scrollIntoView({ block: 'nearest' });
   });
 
   function processFile(file) {

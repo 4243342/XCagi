@@ -98,43 +98,44 @@ def _explicit_allowlist(config: dict[str, Any], manifest: dict[str, Any]) -> lis
 
 
 def _capability_text(manifest: dict[str, Any], config: dict[str, Any]) -> str:
-    parts: list[str] = []
+    def descriptions(rows, *keys):
+        for row in rows or ():
+            if isinstance(row, dict):
+                yield from (str(row.get(key) or "") for key in keys)
+            else:
+                yield str(row)
+
     emp = _as_dict(manifest.get("employee"))
-    for cap in emp.get("capabilities") or []:
-        if isinstance(cap, dict):
-            parts.append(str(cap.get("label") or ""))
-            parts.append(str(cap.get("description") or ""))
-        else:
-            parts.append(str(cap))
     cog = _as_dict(config.get("cognition"))
-    agent = _as_dict(cog.get("agent"))
-    role = _as_dict(agent.get("role"))
-    for exp in role.get("expertise") or []:
-        parts.append(str(exp))
-    for skill in cog.get("skills") or []:
-        if isinstance(skill, dict):
-            parts.append(str(skill.get("name") or ""))
-            parts.append(str(skill.get("brief") or ""))
-        else:
-            parts.append(str(skill))
+    role = _as_dict(_as_dict(cog.get("agent")).get("role"))
     identity = _as_dict(config.get("identity"))
-    for key in ("domain", "area", "description", "name"):
-        if not isinstance(identity, dict):
-            identity = {}
-        parts.append(str(identity.get(key) or ""))
+    parts = list(descriptions(emp.get("capabilities"), "label", "description"))
+    parts.extend(map(str, role.get("expertise") or ()))
+    parts.extend(descriptions(cog.get("skills"), "name", "brief"))
+    parts.extend(descriptions([identity], "domain", "area", "description", "name"))
     parts.append(str(manifest.get("description") or ""))
     return " ".join(p for p in parts if p).lower()
 
 
 def is_read_only(manifest: dict[str, Any], config: dict[str, Any]) -> bool:
-    actions = _as_dict(config.get("actions"))
-    agent = _as_dict(actions.get("agent"))
-    ws = _as_dict(agent.get("workspace"))
-    if bool(ws.get("read_only")) or bool(_as_dict(config.get("workspace_policy")).get("read_only")):
-        return True
+    agent = _as_dict(_as_dict(config.get("actions")).get("agent"))
     v2 = _as_dict(manifest.get("employee_config_v2"))
-    wp = _as_dict(v2.get("workspace_policy"))
-    return bool(wp.get("read_only"))
+    policies = agent.get("workspace"), config.get("workspace_policy"), v2.get("workspace_policy")
+    return any(_as_dict(policy).get("read_only") for policy in policies)
+
+
+def _employee_scope(manifest: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    allow = _explicit_allowlist(config, manifest)
+    if allow is None:
+        text = _capability_text(manifest, config)
+        scopes = (
+            ((*_EXCEL_KW, *_CHART_KW), READ_TOOLS),
+            (_DOC_KW, DOC_TOOLS),
+            (_IMPORT_KW, ("elt_import", "excel_import")),
+        )
+        allow = [name for words, names in scopes if any(w in text for w in words) for name in names]
+        allow = allow or [*READ_TOOLS, *DOC_TOOLS]
+    return {"allowed_tools": allow, "read_only": is_read_only(manifest, config), "exclude_tools": {"employee"}}
 
 
 def resolve_employee_tools(
@@ -145,24 +146,14 @@ def resolve_employee_tools(
 ) -> list[dict[str, Any]]:
     from app.application.tools.workflow import get_workflow_tool_registry
 
-    allow = _explicit_allowlist(config, manifest)
-    if allow is None:
-        text = _capability_text(manifest, config)
-        allow = []
-        if any(word in text for word in (*_EXCEL_KW, *_CHART_KW)):
-            allow.extend(READ_TOOLS)
-        if any(word in text for word in _DOC_KW):
-            allow.extend(DOC_TOOLS)
-        if any(word in text for word in _IMPORT_KW):
-            allow.extend(("elt_import", "excel_import"))
-        if not allow:
-            allow = [*READ_TOOLS, *DOC_TOOLS]
-    return get_workflow_tool_registry(
-        runtime_context,
-        allowed_tools=allow,
-        read_only=is_read_only(manifest, config),
-        exclude_tools={"employee"},
-    )
+    return get_workflow_tool_registry(runtime_context, **_employee_scope(manifest, config))
+
+
+def catalog_action_names(registry, manifest, config) -> list[str]:
+    from app.application.tools.registered_capabilities import scoped_registry
+
+    visible = scoped_registry(registry, **_employee_scope(manifest, config))
+    return sorted(f"{tool}.{action}" for tool, spec in visible.items() for action in spec["actions"])
 
 
 def employee_tool_names(
@@ -171,12 +162,9 @@ def employee_tool_names(
     config: dict[str, Any],
     runtime_context: dict[str, Any] | None = None,
 ) -> list[str]:
-    """返回实际已投影的能力动作，而不是统一传输工具名。"""
-    return [
-        f"{branch['properties']['tool_id']['enum'][0]}.{branch['properties']['action']['enum'][0]}"
-        for spec in resolve_employee_tools(employee_id, manifest, config, runtime_context)
-        for branch in spec["function"]["parameters"]["anyOf"]
-    ]
+    from app.application.capability_catalog import workflow_registry
+
+    return catalog_action_names(workflow_registry(dict(runtime_context or {})), manifest, config)
 
 
 __all__ = ["employee_tool_names", "is_read_only", "resolve_employee_tools"]

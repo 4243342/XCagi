@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.application.tool_execution_deadline import (
+    check_invocation_deadline,
+    invocation_deadline,
+    remaining_invocation_seconds,
+)
 from app.domain.task_lifecycle.agent_runtime_contract import (
     AgentRuntimeContractError,
     build_goal_contract,
@@ -960,6 +967,33 @@ def _context_evidence(
             {"source": "host_skill", "rules": rules, "selection": selection, "status": "completed"}
         )
     return evidence
+
+
+async def prepare_runtime_goal_with_deadline(
+    binding: Any,
+    *,
+    timeout: float,
+    history: list[dict[str, Any]] | None = None,
+    repository: Any = None,
+) -> RuntimeGoal:
+    """Carry the original host deadline into the blocking admission worker."""
+    remaining = min(
+        remaining_invocation_seconds(timeout),
+        float(binding.metadata["deadline_at"]) - time.time(),
+    )
+
+    def prepare() -> RuntimeGoal:
+        check_invocation_deadline()
+        return prepare_runtime_goal(binding, history=history, repository=repository)
+
+    # asyncio.to_thread copies the ContextVar; asyncio.timeout alone only
+    # cancels the waiter and cannot stop a worker that is already running.
+    with invocation_deadline(time.monotonic() + remaining):
+        check_invocation_deadline()
+        async with asyncio.timeout(remaining_invocation_seconds(remaining)):
+            goal = await asyncio.to_thread(prepare)
+        check_invocation_deadline()
+        return goal
 
 
 def prepare_runtime_goal(
