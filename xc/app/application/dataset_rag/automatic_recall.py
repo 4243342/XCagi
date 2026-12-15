@@ -15,6 +15,11 @@ from app.application.dataset_rag.access_policy import (
     _has_dataset_permission,
 )
 from app.application.dataset_rag.models import DatasetAccessContext
+from app.application.tool_execution_deadline import (
+    check_invocation_deadline,
+    invocation_deadline,
+    remaining_invocation_seconds,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -54,10 +59,13 @@ _EXPLICIT_LOOKUP = re.compile(r"查阅|检索|搜索|查找|查询|查一下|查
 def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
     """Keep cancelled work charged until its wrapper actually leaves the queue."""
     future: Future[Any] = Future()
+    deadline = monotonic() + remaining_invocation_seconds(_QUERY_TIMEOUT_SECONDS)
+    if monotonic() >= deadline:
+        future.set_exception(TimeoutError("dataset query expired before execution"))
+        return future
     if not _DATASET_QUERY_SLOTS.acquire(blocking=False):
         future.set_exception(TimeoutError("dataset query pool busy"))
         return future
-    deadline = monotonic() + _QUERY_TIMEOUT_SECONDS
 
     def run() -> None:
         try:
@@ -68,7 +76,9 @@ def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> F
                 return
             # Executor boundary: future.result() must re-raise every worker failure.
             try:
-                result = fn(*args, **kwargs)
+                with invocation_deadline(deadline):
+                    check_invocation_deadline()
+                    result = fn(*args, **kwargs)
             except BaseException as exc:
                 future.set_exception(exc)
                 raise
