@@ -185,15 +185,16 @@ def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(
         ("completed", "failed", "failed"),
     ],
 )
+@pytest.mark.parametrize("stop_event", ["turn/started", "turn/completed"])
 def test_planning_stops_preserve_business_receipts_and_control_state(
-    setup_runtime, reason, business_state, parent_state, execution_state
+    setup_runtime, stop_event, reason, business_state, parent_state, execution_state
 ):
     invoke, _ = setup_runtime
     store = Store()
     transport = Transport(store)
 
     def stop_after_admission(notification):
-        if notification["method"] != "turn/started":
+        if notification["method"] != stop_event:
             return
         metadata = store.run.metadata["xiaox_runtime"]
         key = "model_call_limit" if reason.startswith("model_") else "tool_call_limit"
@@ -203,16 +204,15 @@ def test_planning_stops_preserve_business_receipts_and_control_state(
         elif business_state == "waiting_input":
             metadata["waiting_input"] = {"question": "哪个月份？"}
         else:
-            store.rows = [
-                receipt(
-                    status=business_state,
-                    success=business_state == "completed",
-                    verified=business_state == "completed",
-                )
-            ]
+            done = business_state == "completed"
+            store.rows = [receipt(status=business_state, success=done, verified=done)]
 
     result = asyncio.run(invoke(store, transport, on_event=stop_after_admission))
     assert result["planning_stop_reason"] == reason
+    if stop_event == "turn/started" and reason.startswith("tool_") and business_state != "cancelled":
+        assert result["native_failure_code"] == reason
+        assert result["reconciliation_required"] and not result["retryable"]
+        parent_state, execution_state = "blocked", "unknown"
     assert result["execution_state"] == execution_state
     assert store.run.status == parent_state
     assert result["business_receipts"] == store.rows
@@ -222,7 +222,7 @@ def test_planning_stops_preserve_business_receipts_and_control_state(
     if business_state == "unknown":
         assert result["reconciliation_required"] is True
         assert store.run.metadata["non_retryable"] is True
-    elif business_state == "completed":
+    elif execution_state == "failed":
         assert result["exit_status"] == reason
         assert result["verified_operations"] is True
         assert not result.get("reconciliation_required")

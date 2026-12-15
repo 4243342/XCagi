@@ -525,6 +525,7 @@ def test_parent_child_overlap_is_one_active_interval(trusted_actor, monkeypatch,
     from app.application.agent_runtime.verification_budget import (
         record_runtime_time,
         runtime_time_remaining,
+        validate_runtime_time_totals,
     )
 
     clock = _controlled_runtime_clock(monkeypatch)
@@ -562,7 +563,16 @@ def test_parent_child_overlap_is_one_active_interval(trusted_actor, monkeypatch,
     )
     assert receipt["verified"] is True
     current = setup.store.get(setup.run.run_id)
-    assert runtime_time_remaining(current.run, current.metadata) == 20.0
+
+    class History(dict):
+        def __deepcopy__(self, memo):
+            raise AssertionError("Timing reads must not copy the task history")
+
+    snapshot = current.metadata
+    snapshot["calls"] = History(snapshot["calls"])
+    assert runtime_time_remaining(current.run, snapshot) == 20.0
+    validate_runtime_time_totals(snapshot)
+    assert snapshot == current.metadata
 
     def finish(_run, metadata):
         record_runtime_time(metadata, metadata.pop("active_started_at"), clock[0])
