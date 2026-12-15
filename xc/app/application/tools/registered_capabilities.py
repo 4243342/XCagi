@@ -93,17 +93,12 @@ def registered_capability_catalog(
     }
 
 
-def build_registered_capability_tool_definition(
-    runtime_context: dict[str, Any] | None = None,
-    *,
-    allowed_tools: Collection[str] | None = None,
-    read_only: bool = False,
-    exclude_tools: Collection[str] = (),
+def scoped_registry(
+    registry: dict[str, Any], *, allowed_tools: Collection[str] | None,
+    read_only: bool, exclude_tools: Collection[str],
 ) -> dict[str, Any]:
-    """Build the single model tool which covers all registered ERP functions."""
-
-    registry = _workflow_registry(runtime_context)
-    registry = {
+    """Narrow one authorized catalog for both discovery and the model schema."""
+    return {
         tool_id: {**tool, "actions": actions}
         for tool_id, tool in registry.items()
         if tool_id not in exclude_tools
@@ -120,8 +115,22 @@ def build_registered_capability_tool_definition(
             }
         )
     }
-    catalog = _capability_catalog_lines(registry)
-    catalog_text = "\n".join(catalog)
+
+
+def build_registered_capability_tool_definition(
+    runtime_context: dict[str, Any] | None = None,
+    *,
+    allowed_tools: Collection[str] | None = None,
+    read_only: bool = False,
+    exclude_tools: Collection[str] = (),
+) -> dict[str, Any]:
+    """Build the single model tool which covers all registered ERP functions."""
+
+    registry = scoped_registry(
+        _workflow_registry(runtime_context), allowed_tools=allowed_tools,
+        read_only=read_only, exclude_tools=exclude_tools,
+    )
+    catalog_text = "\n".join(_capability_catalog_lines(registry))
     return {
         "type": "function",
         "function": {
