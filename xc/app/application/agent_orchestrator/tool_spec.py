@@ -168,6 +168,16 @@ class ToolValidationResult:
     normalized_params: dict[str, Any] | None = None
 
 
+def _unknown_action(tool_id: str, action: str) -> ToolValidationResult:
+    return ToolValidationResult(
+        False,
+        tool_id,
+        action,
+        error_code="unknown_tool_action",
+        message=f"未注册的工具动作: {tool_id}.{action}",
+    )
+
+
 def _risk_value(value: Any) -> RiskLevel:
     text = str(value or "medium").strip().lower()
     if text in {"low", "medium", "high"}:
@@ -667,13 +677,7 @@ def validate_tool_result(
     )
     spec = get_tool_action_spec(normalized_tool_id, normalized_action)
     if spec is None:
-        return ToolValidationResult(
-            False,
-            normalized_tool_id,
-            normalized_action,
-            error_code="unknown_tool_action",
-            message=f"未注册的工具动作: {normalized_tool_id}.{normalized_action}",
-        )
+        return _unknown_action(normalized_tool_id, normalized_action)
 
     payload = dict(result or {})
     ok, message = _validate_schema_payload(spec.output_schema or {}, payload, subject="工具输出")
@@ -743,13 +747,7 @@ def validate_tool_call(
     )
     spec = resolved_spec or get_tool_action_spec(normalized_tool_id, normalized_action)
     if spec is None or (spec.tool_id, spec.action) != (normalized_tool_id, normalized_action):
-        return ToolValidationResult(
-            False,
-            normalized_tool_id,
-            normalized_action,
-            error_code="unknown_tool_action",
-            message=f"未注册的工具动作: {normalized_tool_id}.{normalized_action}",
-        )
+        return _unknown_action(normalized_tool_id, normalized_action)
 
     payload = deepcopy(params or {})
     if spec.tool_id == "business_db" and any(k in payload for k in ("sql", "raw_sql", "query_sql")):

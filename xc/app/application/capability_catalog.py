@@ -27,8 +27,7 @@ _EMPLOYEE_OBSERVATION_LIMIT = 100
 def _project_registry(
     *, include_aiopen: bool = False, specs: dict[tuple[str, str], ToolActionSpecV2] | None = None
 ) -> dict[str, Any]:
-    if specs is None:
-        specs = build_tool_specs_v2()
+    specs = build_tool_specs_v2() if specs is None else specs
     result: dict[str, Any] = {}
     for (tool_id, action), spec in sorted(specs.items()):
         if tool_id in RETIRED_PLANNER_TOOLS or (
@@ -85,8 +84,9 @@ def _approval_required_actions(registry: dict[str, Any]) -> set[tuple[str, str]]
 
 
 def _authorized_registry(
-    registry: dict[str, Any], context: dict[str, Any], *, specs=None
+    registry: dict[str, Any], context: dict[str, Any], *, specs
 ) -> dict[str, Any]:
+    """Narrow the detached metadata owned by this projection, never the cached specs."""
     from app.application.agent_orchestrator.tool_permission import (
         actor_tool_denial,
         catalog_listing,
@@ -97,7 +97,6 @@ def _authorized_registry(
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
     actor = _bound_actor(context)
-    specs = build_tool_specs_v2() if specs is None else specs
     trusted = {key: value for key, value in context.items() if key != "_tool_approval_scope"}
 
     # One bound actor and one synchronous projection. Never retain decisions
@@ -123,17 +122,16 @@ def _authorized_registry(
         registry, resolve_tool_execution_profile(context)
     ).items():
         actions: dict[str, Any] = {}
-        for action, metadata in tool["actions"].items():
+        for action, projected in tool["actions"].items():
             if tool_id == "kellai":
                 from app.application.tools.kellai import connection_scope
 
                 if connection_scope(trusted, action).get("available") is not True:
                     continue
-            owner_mod = metadata.get("owner_mod_id")
+            owner_mod = projected.get("owner_mod_id")
             if owner_mod and owner_mod != (context.get("_mod_authorization") or {}).get("mod_id"):
                 continue
             params: dict[str, Any] = {}
-            projected = deepcopy(metadata)
             event = trusted.get("_employee_event_binding")
             if (tool_id, action) == ("employee", "execute") and isinstance(event, dict):
                 params["employee_id"] = event.get("employee_id")
@@ -164,15 +162,10 @@ def _authorized_registry(
         from app.infrastructure.auth.tenant_context import is_platform_admin
         from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
 
-        platform_employee_dispatch = is_platform_admin(actor) and not trusted.get(
-            "_mod_authorization"
-        )
-        if platform_employee_dispatch and "execute" in visible.get("employee", {}).get(
-            "actions", {}
-        ):
-            employee_schema = visible["employee"]["actions"]["execute"]["input_schema"][
-                "properties"
-            ]["employee_id"]
+        platform_employee_dispatch = is_platform_admin(actor) and not trusted.get("_mod_authorization")
+        employees = visible.get("employee", {}).get("actions", {})
+        if platform_employee_dispatch and "execute" in employees:
+            employee_schema = employees["execute"]["input_schema"]["properties"]["employee_id"]
             formal = all_planned_duty_employee_ids()
             employee_schema["enum"] = sorted(formal.intersection(employee_schema.get("enum", formal)))
         approvals = _approval_required_actions(visible)
@@ -218,8 +211,7 @@ def authorized_tool_specs(
     are part of the described digest and are rechecked before every dispatch.
     A worker passes the exact contract it validated for the current action.
     """
-    if specs is None:
-        specs = build_tool_specs_v2()
+    specs = build_tool_specs_v2() if specs is None else specs
     try:
         registry = _authorized_registry(
             _project_registry(include_aiopen=include_aiopen, specs=specs), context, specs=specs
@@ -229,9 +221,7 @@ def authorized_tool_specs(
             raise
         return {}
     return {
-        (tool_id, action): replace(
-            specs[(tool_id, action)], input_schema=deepcopy(metadata["input_schema"])
-        )
+        (tool_id, action): replace(specs[tool_id, action], input_schema=metadata["input_schema"])
         for tool_id, tool in registry.items()
         for action, metadata in tool["actions"].items()
     }
