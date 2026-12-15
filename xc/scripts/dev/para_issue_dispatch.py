@@ -126,9 +126,7 @@ class DispatchClient:
             },
         )
         with repair.publication.read_management(req, timeout=30) as resp:
-            payload = json.loads(
-                resp.read().decode("utf-8"), object_pairs_hook=_unique_report_object
-            )
+            payload = _decode_report_json(resp.read().decode("utf-8"))
         if not isinstance(payload, dict):
             raise ValueError("invalid dispatch response")
         return payload
@@ -212,6 +210,13 @@ def _unique_report_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _decode_report_json(raw: str) -> Any:
+    try:
+        return json.loads(raw, object_pairs_hook=_unique_report_object)
+    except RecursionError as exc:
+        raise ValueError("Para execution report JSON nesting too deep") from exc
+
+
 def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
     """Return (branch, head_sha) from Para's execution snapshot."""
     branch, head = "", ""
@@ -221,7 +226,7 @@ def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
         )
         try:
             data = (
-                json.loads(content, object_pairs_hook=_unique_report_object)
+                _decode_report_json(content)
                 if isinstance(content, str)
                 else (content or {})
             )
