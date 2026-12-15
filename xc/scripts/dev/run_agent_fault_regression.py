@@ -90,6 +90,10 @@ CONTRACT_CASES = {
     ),
     "C03": (
         APP
+        + "test_result_verification_engine.py::test_unavailable_code_cannot_override_explicit_verdict",
+        APP
+        + "test_result_verification_negative_checks.py::test_unavailable_verifier_preserves_negative_checks",
+        APP
         + "test_goal_verification_task.py::test_late_review_cannot_override_original_control_or_authority",
         APP
         + "test_goal_verification_task.py::test_receipt_committed_between_snapshot_and_cas_invalidates_old_verdict",

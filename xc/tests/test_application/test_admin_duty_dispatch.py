@@ -713,6 +713,7 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
     child = state.repository.get(state.receipts[0]["run_id"])
     assert child.metadata["runtime_context"]["tenant_id"] == "7"
     assert child.steps[0].params == order["params"]
+    assert not child.metadata["runtime_context"].get("conversation_id")
     from app.application.admin_control.cron_authority import scoped_occurrence
     from app.application.agent_orchestrator.approval_grant import issue_approval_grant
     from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
@@ -743,7 +744,12 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
     assert "employee_host_admin_required" not in str(output), output
     assert "seo-sitemap-curator" in str(output), output
     assert observed.tool_calls[0].metadata.get("verification"), output
+    coverage = "/api/xcmax/local/employees/execution-coverage"
+    pending = state.client.get(coverage)
+    assert pending.status_code == 200, pending.text
+    assert pending.json()["verified_employee_ids"] == []
     monkeypatch.delenv("XCAGI_COMPANY_CRON_OPERATOR")
+    assert state.client.get(coverage).status_code == 403
     assert not scoped_occurrence("site-content-editor", child_context)
     assert state.client.post(url, json=order).status_code == 403
     assert len(state.repository.list_recent()) == 2

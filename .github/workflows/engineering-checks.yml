@@ -718,6 +718,7 @@ jobs:
             tests/test_neuro_bus/test_replanning_experience.py::test_native_cached_windows_revalidate_original_inventory_and_receipts \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential \
+            tests/test_neuro_bus/test_learning_sql_recovery.py::test_legacy_recursive_row_is_quarantined_and_sql_continues \
             tests/test_neuro_bus/test_learning_checkpoint_isolation.py
           python - <<'PY'
           import os
@@ -735,6 +736,21 @@ jobs:
                   name = f"{node}[{backend}]"
                   assert name in cases, f"Missing original learning checkpoint evidence: {name}"
                   assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
+          expected_recursive = {
+              f"test_legacy_recursive_row_is_quarantined_and_sql_continues[{failure}]"
+              for failure in ("deep", "decode", "encode")
+          }
+          recursive_cases = [
+              case for case in report.iter("testcase")
+              if case.attrib.get("classname") == "tests.test_neuro_bus.test_learning_sql_recovery"
+              and case.attrib["name"] in expected_recursive
+          ]
+          assert len(recursive_cases) == len(expected_recursive)
+          assert {case.attrib["name"] for case in recursive_cases} == expected_recursive
+          assert all(
+              case.find(tag) is None
+              for case in recursive_cases for tag in ("skipped", "failure", "error")
+          )
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/knowledge-original-acl.xml" \
             tests/test_routes/test_knowledge_standalone_approval.py

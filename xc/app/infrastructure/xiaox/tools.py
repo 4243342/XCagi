@@ -300,7 +300,6 @@ class XiaoxToolBridge:
     def _host_call_id(
         binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict[str, Any], goal_node_id: str
     ) -> str:
-        # The existing durable SQL claim remains the owner of business idempotency.
         prefix = "read_" if host_read_eligible(spec) else "action_"
         return prefix + canonical_digest([
             binding.run_id, spec.tool_id, spec.action, params, goal_node_id,
@@ -404,11 +403,8 @@ class XiaoxToolBridge:
                 return False
         return (
             actor_tool_denial(
-                spec.tool_id,
-                spec.action,
-                binding.context,
-                check_params,
-                resolved_actor=resolved_actor,
+                spec.tool_id, spec.action, binding.context, check_params,
+                resolved_actor=resolved_actor, resolved_spec=spec,
             )
             is None
         )
@@ -495,9 +491,7 @@ class XiaoxToolBridge:
                 -scores.get(identity, 0), -history.get(identity, 0.5), key,
             )
 
-        # Limit the number of authorized candidates, not the number of
-        # untrusted matches examined. Denied or oversized actions must not
-        # crowd out the caller's actual capability.
+        # Count only eligible actions against the visible limit.
         batches: Iterator[dict[tuple[str, str], ToolActionSpecV2] | None]
         if candidates is not None and candidate_limit is not None:
             if candidate_limit <= 0:
@@ -619,7 +613,10 @@ class XiaoxToolBridge:
                     self._remember_contracts(binding, [spec], task_projection=True)
                     tools = project_task_tool_definitions(definitions, [])
                     action = next(tool for tool in tools if tool.name == "execute_action")
-                    action.description = _EMPLOYEE_DISPATCH_HINT
+                    action.description = (
+                        _EMPLOYEE_DISPATCH_HINT + "如评估为 plan_graph，先 task_plan_read，再 task_plan_revise。"
+                        f"原单派工节点使用 employee.execute 的 schema_digest={spec.schema_digest}，执行时带 goal_node_id。"
+                    )
                     action.input_schema["properties"].update({
                         "tool_id": {"type": "string", "const": "employee"},
                         "action": {"type": "string", "const": "execute"},
@@ -1271,9 +1268,9 @@ class XiaoxToolBridge:
                 params=copy.deepcopy(params),
                 runtime_context=context,
                 approval_preview=approval_preview,
+                bind_task_conversation=self._original_employee_call(binding) is None,
             ).run
-        # The child id is durable before dispatch. A lost response can only read
-        # this task; it cannot mint a new approved operation and execute twice.
+        # Persist before dispatch so a lost response cannot mint another approved action.
         self.store.record_call(binding.run_id, call_id, child_run_id=child.run_id)
         try:
             self.store.check_current(binding.run_id, generation=binding.metadata["generation"])

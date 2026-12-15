@@ -85,7 +85,7 @@ def test_only_real_exact_route_qualification_can_enable_runtime(tmp_path):
 
 @pytest.mark.parametrize(
     "defect",
-    [None, "declaration", "wrong_response", "wrong_usage", "duplicate", "schema", "external_ref"],
+    [None, "declaration", "wrong_response", "wrong_usage", "duplicate", "schema", "external_ref", "reasoning_only"],
 )
 def test_capability_matrix_requires_original_schema_and_matching_response(tmp_path, defect):
     route = _route()
@@ -117,6 +117,11 @@ def test_capability_matrix_requires_original_schema_and_matching_response(tmp_pa
             ],
         },
     }
+    output = original["schema_response"]["output"]
+    if defect == "reasoning_only":
+        output[0]["type"] = "reasoning"
+    elif defect is None:
+        output.insert(0, {"type": "reasoning", "content": [{"type": "output_text", "text": "notes"}]})
     if defect == "wrong_response":
         original["schema_response"]["id"] = "foreign-response"
     elif defect == "wrong_usage":
