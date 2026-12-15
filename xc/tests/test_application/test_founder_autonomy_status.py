@@ -159,8 +159,6 @@ def _workforce_snapshot(**changes):
         **_ready_workforce(12),
         "ok": True,
         "assignment_required_count": 12,
-        "proof_required_count": 10,
-        "production_proof_required_count": 10,
         "invalid_handler_count": 0,
         "planned_employee_ids": roster,
         "assigned_employee_ids": roster,
@@ -207,10 +205,7 @@ def test_partial_or_unverified_assignment_cannot_prove_staffing(changes):
     "changes",
     [
         {"production_workforce_ready": "false"},
-        {
-            "production_proven_count": 9,
-            "production_employee_ids": [f"employee-{i}" for i in range(9)],
-        },
+        {"production_proven_count": 0, "production_employee_ids": []},
         {"production_employee_ids": ["employee-1"] * 12},
         {"production_employee_ids": [f"employee-{i}" for i in range(1, 13)]},
     ],

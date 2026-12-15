@@ -492,7 +492,7 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
             "verified": False,
             "status": "not_started",
             "error_code": "complexity_plan_required",
-            "message": "复杂任务先读取原目标并登记可执行层级计划，再执行已就绪的原子目标",
+            "message": "先用 task_plan_read 读取原目标和版本，再用 task_plan_revise 登记计划。按返回的拒绝原因修订，计划通过后才执行就绪节点。",
             "complexity": complexity_view(binding.run),
         }
     return None
