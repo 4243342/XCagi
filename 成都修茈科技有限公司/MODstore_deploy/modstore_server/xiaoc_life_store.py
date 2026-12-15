@@ -166,6 +166,38 @@ def _policy_blockers(data: dict[str, Any]) -> list[str]:
     return ["自主活动策略状态无效，请管理员核对原授权与预算"]
 
 
+def _hold_digest(data: dict, session: Session) -> str | None:
+    """Bind a fresh decision to the original isolated rejection, never settle or replay it."""
+    hold = data.get("isolated_planning_hold")
+    if not isinstance(hold, dict) or hold.get("owner_user_id") != data.get("owner_user_id"):
+        return None
+    receipt = session.get(XiaoCLifeEvent, f"held:{hold.get('cycle')}")
+    if (
+        not receipt
+        or receipt.identity_id != IDENTITY_ID
+        or receipt.kind != "planning_hold"
+        or receipt.status != "held_rejection"
+        or receipt.actual_tokens is not None
+        or receipt.details_json != _json(hold)
+        or not hold.get("replacement")
+        or receipt.evidence_json != _json([hold.get("cycle"), hold.get("request_id")])
+        or type(hold.get("reserved_tokens")) is not int
+        or hold["reserved_tokens"] <= 0
+        or not isinstance(hold.get("denial"), dict)
+        or hold["denial"].get("denied") is not True
+        or hold["denial"].get("request") != hold.get("request_id")
+        or hold["replacement"] == hold["denial"].get("model")
+    ):
+        return None
+    return hashlib.sha256(receipt.details_json.encode()).hexdigest()
+
+
+def _management_enabled(data: dict) -> bool:
+    return data["policy"].get("management_planning_unlimited") is True or bool(
+        data.get("reviewed_planning_hold")
+    )
+
+
 def _verified_management_grant(data: dict[str, Any], session: Session) -> bool:
     """Check the owner's policy receipt, including its original expiry and cadence."""
     owner = data.get("owner_user_id")
@@ -186,14 +218,20 @@ def _verified_management_grant(data: dict[str, Any], session: Session) -> bool:
         return False
     details = _cycle_details(event) or {}
     grant = details.get("budget_authorization")
+    review = data.get("reviewed_planning_hold")
+    if review and (
+        policy.get("management_planning_unlimited") or review != _hold_digest(data, session)
+    ):
+        return False
     return (
         type(owner) is int
         and event.evidence_json == _json([f"admin:{owner}", event.id])
         and details.get("owner_user_id") == owner
         and isinstance(grant, dict)
-        and grant.get("management_planning_unlimited") is True
-        and grant.get("daily_token_unlimited") is True
-        and grant.get("authorization_indefinite") is False
+        and details.get("reviewed_planning_hold") == review
+        and grant.get("management_planning_unlimited") is (not review)
+        and grant.get("daily_token_unlimited") is policy.get("daily_token_unlimited") is True
+        and grant.get("authorization_indefinite") is policy.get("authorization_indefinite") is False
         and grant.get("daily_cycle_limit") == policy.get("daily_cycle_limit")
         and grant.get("authorization_expires_at") == policy.get("authorization_expires_at")
         and grant.get("wake_interval_seconds") == policy.get("wake_interval_seconds")
@@ -211,9 +249,7 @@ def _blockers(data: dict[str, Any], session: Session) -> list[str]:
     if not _active_principal(session, data.get("owner_user_id")):
         blocked.append("自主活动尚未绑定有效的管理员授权")
     policy = data["policy"]
-    if policy.get("management_planning_unlimited") and not _verified_management_grant(
-        data, session
-    ):
+    if _management_enabled(data) and not _verified_management_grant(data, session):
         blocked.append("管理端规划授权与原管理员回执不一致")
     if not policy.get("daily_token_unlimited") and policy["daily_token_limit"] <= 0:
         blocked.append("自主活动每日模型预算为零")
@@ -363,97 +399,40 @@ def read_state() -> dict[str, Any]:
         if active and active["policy_revision"] != data["revision"]:
             blockers.append("原运行授权已改变，等待原回执结算")
         data["self_authority_active"] = _active_principal(session, data.get("owner_user_id"))
-        data["self_promptfoo_checks"] = [
-            _event_dict(event)
-            for event in session.scalars(
-                select(XiaoCLifeEvent)
-                .where(
-                    XiaoCLifeEvent.identity_id == IDENTITY_ID,
-                    XiaoCLifeEvent.kind == "self_promptfoo_check",
-                )
-                .order_by(XiaoCLifeEvent.created_at.desc(), XiaoCLifeEvent.id.desc())
-                .limit(20)
-            )
-        ]
-        data["self_identity_checks"] = [
-            _event_dict(event)
-            for event in session.scalars(
-                select(XiaoCLifeEvent)
-                .where(
-                    XiaoCLifeEvent.identity_id == IDENTITY_ID,
-                    XiaoCLifeEvent.kind == "self_identity_check",
-                )
-                .order_by(XiaoCLifeEvent.created_at.desc(), XiaoCLifeEvent.id.desc())
-                .limit(20)
-            )
-        ]
-        data["self_fixture_checks"] = [
-            _event_dict(event)
-            for event in session.scalars(
-                select(XiaoCLifeEvent)
-                .where(
-                    XiaoCLifeEvent.identity_id == IDENTITY_ID,
-                    XiaoCLifeEvent.kind == "self_fixture_check",
-                )
-                .order_by(XiaoCLifeEvent.created_at.desc(), XiaoCLifeEvent.id.desc())
-                .limit(20)
-            )
-        ]
-        # Keep execution telemetry out of the cognition/experience event feed.
-        # The immutable transitions remain independently queryable by SQL and API.
-        data["events"] = [
-            _event_dict(event)
-            for event in session.scalars(
-                select(XiaoCLifeEvent)
-                .where(
-                    XiaoCLifeEvent.identity_id == IDENTITY_ID,
-                    XiaoCLifeEvent.kind != "life_transition",
-                )
-                .order_by(XiaoCLifeEvent.created_at.desc(), XiaoCLifeEvent.id.desc())
-                .limit(20)
-            )
-        ]
-        data["lifecycle_events"] = [
-            _event_dict(event)
-            for event in session.scalars(
-                select(XiaoCLifeEvent)
-                .where(
-                    XiaoCLifeEvent.identity_id == IDENTITY_ID,
-                    XiaoCLifeEvent.kind == "life_transition",
-                )
-                .order_by(XiaoCLifeEvent.created_at.desc(), XiaoCLifeEvent.id.desc())
-                .limit(40)
-            )
-        ]
+        if data.get("isolated_planning_hold"):
+            data["planning_hold_sha256"] = _hold_digest(data, session)
+        # Keep immutable lifecycle transitions separate from cognition events.
+        kind = XiaoCLifeEvent.kind
+        recent = (
+            select(XiaoCLifeEvent)
+            .where(XiaoCLifeEvent.identity_id == IDENTITY_ID)
+            .order_by(XiaoCLifeEvent.created_at.desc(), XiaoCLifeEvent.id.desc())
+        )
+        for key, predicate, limit in (
+            ("self_promptfoo_checks", kind == "self_promptfoo_check", 20),
+            ("self_identity_checks", kind == "self_identity_check", 20),
+            ("self_fixture_checks", kind == "self_fixture_check", 20),
+            ("events", kind != "life_transition", 20),
+            ("lifecycle_events", kind == "life_transition", 40),
+        ):
+            data[key] = [
+                _event_dict(e) for e in session.scalars(recent.where(predicate).limit(limit))
+            ]
         from modstore_server.xiaoc_life_experience_review import review_facts
 
         data["experience_review_facts"] = review_facts(session, data)
-        data["status"] = (
-            "stopped"
-            if data["stopped"]
-            else (
-                "paused"
-                if data["paused"]
-                else (
-                    "blocked"
-                    if blockers
-                    else (
-                        (
-                            "waiting"
-                            if active.get("awaiting_worker")
-                            else {
-                                "observe": "thinking",
-                                "decide": "thinking",
-                                "act": "acting",
-                                "reflect": "reflecting",
-                            }.get(active.get("phase"), "thinking")
-                        )
-                        if active
-                        else "idle" if data["level"] < 4 else data["last_status"]
-                    )
-                )
+        if data["stopped"] or data["paused"]:
+            data["status"] = "stopped" if data["stopped"] else "paused"
+        elif blockers:
+            data["status"] = "blocked"
+        elif not active:
+            data["status"] = "idle" if data["level"] < 4 else data["last_status"]
+        elif active.get("awaiting_worker"):
+            data["status"] = "waiting"
+        else:
+            data["status"] = {"act": "acting", "reflect": "reflecting"}.get(
+                active.get("phase"), "thinking"
             )
-        )
         data["activity"] = (
             {
                 "id": active["cycle_id"],
@@ -584,6 +563,39 @@ def update_settings(
             _intelligence_snapshot(data)
         previous_owner = data.get("owner_user_id")
         was_unlimited = data["policy"].get("management_planning_unlimited") is True
+        review = body.review_planning_hold
+        if review is not None:
+            if (
+                previous_owner != actor_user_id
+                or intelligence_only
+                or body.model_fields_set != {"expected_revision", "review_planning_hold"}
+            ):
+                raise LifePolicyError("仅原授权管理员可单独确认或撤销替代线路")
+            if review:
+                policy = LifePolicy.model_validate(data["policy"])
+                expiry = policy.authorization_expires_at
+                if (
+                    was_unlimited
+                    or data["level"] != 4
+                    or data["paused"]
+                    or data.get("stopped")
+                    or data.get("active_cycle")
+                    or data.get("unknown_usage")
+                    or data.get("reviewed_planning_hold")
+                    or not policy.daily_token_unlimited
+                    or policy.daily_token_limit != 0
+                    or not expiry
+                    or not utcnow() < parse_time(expiry) <= utcnow() + timedelta(days=1)
+                    or review != _hold_digest(data, session)
+                ):
+                    raise LifePolicyError(
+                        "请核对原预留、L4 状态及 24 小时内到期的每日 token 不限额授权"
+                    )
+                data["reviewed_planning_hold"] = review
+            elif not data.pop("reviewed_planning_hold", None):
+                raise LifePolicyError("没有可撤销的替代线路授权")
+        elif body.policy is not None or body.level not in (None, 4):
+            data.pop("reviewed_planning_hold", None)
         if body.policy is not None:
             policy = LifePolicy.model_validate({**data["policy"], **body.policy})
             expiry = policy.authorization_expires_at
@@ -684,22 +696,37 @@ def update_settings(
         data["revision"] += 1
         # Goal/experience reviews also advance revision, without issuing a new
         # policy. Keep the policy receipt separate from the live cycle CAS.
-        if (body.policy or {}).get("management_planning_unlimited") is True:
+        if review or (body.policy or {}).get("management_planning_unlimited") is True:
             data["management_planning_grant_revision"] = data["revision"]
-        elif not data["policy"].get("management_planning_unlimited"):
+        elif not _management_enabled(data):
             data.pop("management_planning_grant_revision", None)
-        data["next_wake_at"] = utcnow().isoformat()
+        if review is None:
+            data["next_wake_at"] = utcnow().isoformat()
         data["last_status"] = "idle"
+        fields = [
+            "daily_token_limit",
+            "daily_token_unlimited",
+            "authorization_expires_at",
+            "authorization_indefinite",
+        ]
+        if was_unlimited or _management_enabled(data) or review is not None:
+            fields.extend(
+                ("management_planning_unlimited", "daily_cycle_limit", "wake_interval_seconds")
+            )
         _event(
             session,
             f"policy:{data['revision']}",
             kind="policy",
             status="applied",
-            summary=f"全企业小 C 自主模式更新为 L{data['level']}"
-            + (
-                "，自主活动已停止"
-                if data.get("stopped")
-                else "，自主活动已暂停" if data["paused"] else ""
+            summary=(
+                ("已按原轮次上限授权新周期替代线路" if review else "已撤销替代线路授权")
+                if review is not None
+                else f"全企业小 C 自主模式更新为 L{data['level']}"
+                + (
+                    "，自主活动已停止"
+                    if data.get("stopped")
+                    else "，自主活动已暂停" if data["paused"] else ""
+                )
             ),
             evidence_refs=[f"admin:{actor_user_id}", f"policy:{data['revision']}"],
             details={
@@ -709,24 +736,8 @@ def update_settings(
                 "before_paused": was_paused,
                 "stopped": data.get("stopped", False),
                 "paused": data["paused"],
-                "budget_authorization": {
-                    key: data["policy"].get(key)
-                    for key in (
-                        "daily_token_limit",
-                        "daily_token_unlimited",
-                        "authorization_expires_at",
-                        "authorization_indefinite",
-                        *(
-                            (
-                                "management_planning_unlimited",
-                                "daily_cycle_limit",
-                                "wake_interval_seconds",
-                            )
-                            if was_unlimited or data["policy"].get("management_planning_unlimited")
-                            else ()
-                        ),
-                    )
-                },
+                **({"reviewed_planning_hold": review} if review is not None else {}),
+                "budget_authorization": {key: data["policy"].get(key) for key in fields},
             },
         )
 
@@ -1047,7 +1058,7 @@ def management_planning_grant(
         if (
             data.get("owner_user_id") != owner_user_id
             or data.get("stopped")
-            or data["policy"].get("management_planning_unlimited") is not True
+            or not _management_enabled(data)
             or active.get("domain") != "enterprise"
             or active.get("phase") != "decide"
             or (request_id is not None and active.get("outbound_attempted") is not True)
@@ -1061,13 +1072,20 @@ def management_planning_grant(
         ]
         if requests != ([] if request_id is None else [request_id]):
             return None
-        return {
+        grant = {
             "grant_revision": data["management_planning_grant_revision"],
             "cycle_id": active["cycle_id"],
             "policy_revision": active["policy_revision"],
             "owner_user_id": active["owner_user_id"],
             "deadline": active["deadline"],
         }
+        if review := data.get("reviewed_planning_hold"):
+            grant.update(
+                replacement=data["isolated_planning_hold"]["replacement"],
+                reviewed_planning_hold=review,
+                daily_cycle_limit=data["policy"]["daily_cycle_limit"],
+            )
+        return grant
 
 
 def _merge(
@@ -1616,7 +1634,7 @@ def record_cycle_step(claim: dict[str, Any], *, kind: str, details: dict[str, An
         step = {"kind": kind, **details}
         if (
             kind == "model"
-            and data["policy"].get("management_planning_unlimited")
+            and _management_enabled(data)
             and active.get("phase") == "decide"
             and any(item.get("kind") == "model" and item != step for item in steps)
         ):

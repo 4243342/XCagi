@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -939,6 +940,64 @@ def test_legacy_nonfinite_or_bad_metadata_is_quarantined_and_does_not_stop_sql(l
     result = service.run_learning_tick(log_path=path, update_threshold=100)
     assert result["legacy_import"]["status"] == "blocked"
     assert result["scopes"] and result["status"] == "degraded"
+
+
+@pytest.mark.parametrize("failure", ["deep", "decode", "encode"])
+def test_legacy_recursive_row_is_quarantined_and_sql_continues(
+    ledger, tmp_path, monkeypatch, failure
+):
+    store, factory = ledger
+    scope = seed_attested(store, 5)
+    path = tmp_path / "recursive.jsonl"
+    before = (storage.canonical(observation(98)) + "\n").encode()
+    after = (storage.canonical(observation(99)) + "\n").encode()
+    bad = b'{"extra":{},"outcome":"recursive"}\n'
+    if failure == "deep":
+        bad = b'{"extra":{},"payload":' + b"[" * 20000 + b"0" + b"]" * 20000 + b"}\n"
+    elif failure == "decode":
+        original_loads = service.json.loads
+
+        def recursive_loads(value, *args, **kwargs):
+            if value == bad:
+                raise RecursionError("legacy decoder depth")
+            return original_loads(value, *args, **kwargs)
+
+        monkeypatch.setattr(service.json, "loads", recursive_loads)
+    else:
+        original_canonical = service.canonical
+
+        def recursive_canonical(value):
+            if value.get("outcome") == "recursive":
+                raise RecursionError("legacy encoder depth")
+            return original_canonical(value)
+
+        monkeypatch.setattr(service, "canonical", recursive_canonical)
+
+    raw = before + bad + after
+    path.write_bytes(raw)
+    result = service.run_learning_tick(log_path=path, update_threshold=100)
+    assert result["legacy_import"]["imported"] == 3
+    assert result["legacy_import"]["offset"] == len(raw)
+    assert not result["legacy_import"]["pending"]
+    assert "replanning_optimization" in result
+    assert storage.LearningStore(factory).state(scope)["offset"] > 0
+    imported = [
+        row
+        for row in rows(factory)
+        if row.get("trace_id") in {"trace-98", "trace-99", hashlib.sha256(bad).hexdigest()}
+    ]
+    assert [row["trace_id"] for row in imported] == [
+        "trace-98",
+        hashlib.sha256(bad).hexdigest(),
+        "trace-99",
+    ]
+    assert imported[1]["outcome"] == "legacy.invalid"
+    assert imported[1]["extra"]["parse_error"] is True
+    assert all(not row["eligible"] for row in imported)
+    count = len(rows(factory))
+    assert service.migrate_legacy_feedback(path)["imported"] == 0
+    assert len(rows(factory)) == count
+    assert path.read_bytes() == raw
 
 
 @pytest.mark.parametrize("canary", [False, True])

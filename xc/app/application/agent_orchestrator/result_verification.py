@@ -443,6 +443,7 @@ def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
         and evidence["code"] == "result_verifier_unavailable"
         and contract["read_only"]
         and not pending
+        and not any(check["status"] == "failed" for check in checks)
     ):
         # Only a missing adapter/scope may yield a contract-checked read.
         # Explicit failures, factual reads and files still require evidence.

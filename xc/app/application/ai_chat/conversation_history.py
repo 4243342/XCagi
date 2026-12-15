@@ -577,12 +577,8 @@ def persist_chat_turn(
         and execution.get("effect") == "none"
         and execution_result_proven_not_executed(original_response)
     ):
-        # Preserve only the host-proven read receipt, never arbitrary execution metadata.
         ui_payload["execution"] = {
-            "intent": "business_read",
-            "committed": False,
-            "effect": "none",
-            "outcome": "not_executed",
+            key: execution[key] for key in ("intent", "committed", "effect", "outcome")
         }
     elif response_data.get("execution_started") is False:
         ui_payload["execution"] = {"committed": False, "effect": "none", "outcome": "not_executed"}
