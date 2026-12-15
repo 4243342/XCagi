@@ -93,6 +93,7 @@ def _authorized_registry(
     )
     from app.application.workflow.planning_graph_policy import filter_registry_for_profile
     from app.application.workflow.tool_profile import resolve_tool_execution_profile
+    from app.domain.shared_services.auth_service import get_auth_service
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
     actor = _bound_actor(context)
@@ -101,7 +102,9 @@ def _authorized_registry(
 
     # One bound actor and one synchronous projection. Never retain decisions
     # on the actor, in the request context or in a subsequent dispatch.
-    permission_results: dict[str, bool] = {}
+    permissions = (
+        None if actor.role == "admin" else frozenset(get_auth_service().get_user_permissions(actor))
+    )
 
     def denied(tool_id, action, params):
         with catalog_listing():
@@ -112,7 +115,7 @@ def _authorized_registry(
                 params,
                 resolved_actor=actor,
                 resolved_spec=specs.get((tool_id, action)),
-                catalog_permission_results=permission_results,
+                catalog_permissions=permissions,
             )
 
     visible: dict[str, Any] = {}

@@ -378,11 +378,12 @@ class XiaoxToolBridge:
 
             if not supports_aiopen_step(spec.action):
                 return False
-        allowlist = binding.metadata.get("allowed_actions")
+        allowlist = binding.run.metadata["xiaox_runtime"].get("allowed_actions")
         if allowlist is not None and f"{spec.tool_id}.{spec.action}" not in allowlist:
             return False
         check_params = params or {}
-        event = binding.context.get("_employee_event_binding")
+        context = binding.context
+        event = context.get("_employee_event_binding")
         if params is None and (spec.tool_id, spec.action) == ("employee", "execute") and isinstance(event, dict):
             check_params = {"employee_id": event.get("employee_id")}
         if (spec.tool_id, spec.action) == ("employee", "execute") and params is not None:
@@ -403,7 +404,7 @@ class XiaoxToolBridge:
                 return False
         return (
             actor_tool_denial(
-                spec.tool_id, spec.action, binding.context, check_params,
+                spec.tool_id, spec.action, context, check_params,
                 resolved_actor=resolved_actor, resolved_spec=spec,
             )
             is None
