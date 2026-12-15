@@ -361,4 +361,4 @@ def project_task_tool_definitions(
                 f"{spec.tool_id}.{spec.action}（{spec.description[:100]}）" for spec in reads
             )
         projected.append(tool)
-    return projected
+    return sorted(projected, key=lambda tool: tool.name != "execute_read")
