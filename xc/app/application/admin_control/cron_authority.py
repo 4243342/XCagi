@@ -27,6 +27,10 @@ def occurrence_scope(body: dict):
 
 
 def designated_operator(context: dict[str, Any]) -> bool:
+    return company_operator(context, os.environ.get("XCAGI_COMPANY_CRON_OPERATOR"))
+
+
+def company_operator(context: dict[str, Any], designation: str | None) -> bool:
     from app.infrastructure.auth.agent_mod_scope import (
         AgentModAuthorizationError,
         _bound_actor,
@@ -43,7 +47,7 @@ def designated_operator(context: dict[str, Any]) -> bool:
         or not is_enterprise_client_plane()
         or not company_platform_host()
         or passive_node_enabled()
-        or os.environ.get("XCAGI_COMPANY_CRON_OPERATOR") != f"{tenant}:{user}"
+        or designation != f"{tenant}:{user}"
         or context.get("_mod_authorization")
         or context.get("_credential_authorization")
         or context.get("mod_id")

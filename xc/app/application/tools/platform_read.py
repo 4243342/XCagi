@@ -6,6 +6,7 @@ session may discover or execute these fixed read contracts.
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
@@ -21,6 +22,7 @@ _PRODUCT_FIELDS = ("id", "pkg_id", "name", "version", "artifact", "is_public", "
 
 
 def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None) -> bool:
+    from app.application.admin_control.cron_authority import company_operator
     from app.application.desktop_admin_gate import is_desktop_runtime
     from app.infrastructure.auth.agent_mod_scope import (
         AgentModAuthorizationError,
@@ -30,22 +32,27 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
     from app.infrastructure.auth.tenant_context import is_platform_admin
 
     try:
-        if is_desktop_runtime() or context.get("tenant_id") or context.get("_mod_authorization"):
+        if is_desktop_runtime() or context.get("_mod_authorization"):
             return False
         actor = resolved_actor if resolved_actor is not None else _bound_actor(context)
         binding = context.get("_actor_authorization")
-        if not isinstance(binding, dict) or not is_platform_admin(actor):
-            return False
-        if not company_control_session(binding):
+        if not isinstance(binding, dict) or not company_control_session(binding):
             return False
         market = binding["market_authorization"]
+        tenant = binding.get("execution_tenant_id")
+        if tenant:
+            if str(market.get("session_tenant_id")) != tenant or not company_operator(
+                context, os.environ.get("XCAGI_COMPANY_READ_OPERATOR")
+            ):
+                return False
+        elif context.get("tenant_id") or not is_platform_admin(actor):
+            return False
         owner = market.get("session_owner_id")
         return (
             market.get("account_kind") == "admin"
             and type(owner) is int and owner > 0
             and market.get("account_owner_id") in (None, owner)
             and not binding.get("mod_id")
-            and not binding.get("execution_tenant_id")
         )
     except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
         return False

@@ -44,7 +44,7 @@
           <div class="career-advisor-identity">
             <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
               :disabled="agentStore.isLoading" :aria-label="publicRole === 'x' ? '小X，切换小C客服' : '小C，切换小X咨询'"
-              @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <span aria-hidden="true">⌄</span></button>
+              @click="selectRole(publicRole === 'x' ? 'c' : 'x')">{{ publicRole === 'x' ? '小X' : '小C' }} <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
             <span>{{ publicRole === 'x' ? 'AI 企业解决方案架构师' : 'AI 客服 · 公开产品咨询' }}</span>
           </div>
           <button v-if="advisorMessages.length" type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="clearAdvisor">{{ publicRole === 'x' ? '清空咨询和业务草稿' : '清空咨询' }}</button>
@@ -180,7 +180,7 @@
     <CustomerServiceWorkspace v-if="supportOpened && hasMarketToken" v-show="activeRole === 'c'" embedded :login-href="loginHref">
       <template #role-switch>
         <button type="button" class="career-role-switch" v-bind="roleSwitchMarker"
-          :disabled="agentStore.isLoading" aria-label="小C，切换小X咨询" @click="selectRole('x')">小C <span aria-hidden="true">⌄</span></button>
+          :disabled="agentStore.isLoading" aria-label="小C，切换小X咨询" @click="selectRole('x')">小C <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="m2 4 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
       </template>
     </CustomerServiceWorkspace>
   </Teleport>

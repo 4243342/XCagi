@@ -40,7 +40,7 @@
         <article class="metric-card" :class="coverageKnown && typeof coverage.workforce_ready === 'boolean' ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>能力证明</span>
           <strong>{{ coverageKnown ? `${numberValue(coverage.proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
-          <small v-if="coverageKnown">门槛 {{ numberValue(coverage.proof_required_count) }} · {{ formatPercent(coverage.proof_ratio) }}</small>
+          <small v-if="coverageKnown">门槛 {{ numberValue(coverage.proof_required_count) }} 岗 · {{ formatPercent(coverage.proof_ratio) }}</small>
         </article>
         <article class="metric-card" :class="productionKnown && typeof coverage.production_workforce_ready === 'boolean' ? coverage.production_workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>生产履职</span>
@@ -103,9 +103,14 @@
         <article class="card consistency-card">
           <h3>未完成能力证明</h3>
           <div v-if="unprovenEmployeeIds.length" class="employee-tags">
-            <span v-for="employeeId in unprovenEmployeeIds" :key="employeeId" :title="employeeId">{{ employeeLabel(employeeId) }}</span>
+            <button v-for="id in unprovenEmployeeIds" :key="id" :title="id" :aria-pressed="selectedDuty === id"
+              @click="selectedDuty = selectedDuty === id ? '' : id">{{ employeeLabel(id) }}</button>
           </div>
           <div v-else class="empty compact">{{ coverageKnown && coverage.planned_count > 0 ? '全部员工均有有效能力回执' : '能力回执尚待核实' }}</div>
+          <template v-if="selectedDuty && unprovenEmployeeIds.includes(selectedDuty)">
+            <small>{{ employeeLabel(selectedDuty) }} · 先核对原任务。接单后仍需取得实际执行回执。</small>
+            <DutyCronHandoffs :key="selectedDuty" :employee-id="selectedDuty" />
+          </template>
         </article>
 
         <article class="card consistency-card">
@@ -211,6 +216,7 @@ export default { name: 'EmployeeAutonomyView' }
 </script>
 <script setup lang="ts">
 import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import DutyCronHandoffs from '../components/workflow/dutyRoster/DutyCronHandoffs.vue'
 import { useRoute } from 'vue-router'
 import { xcmaxEmployeeAutonomyApi } from '../api/xcmaxEmployeeAutonomy'
 import { appAlert, appPrompt } from '@/utils/appDialog'
@@ -233,6 +239,7 @@ const suggestions = ref<Row[]>([])
 const questions = ref<Row[]>([])
 const scorecard = ref<Row[]>([])
 const runtime = ref<Row>({})
+const selectedDuty = ref('')
 const coverage = ref<Row>({})
 const selectedIds = ref<Array<string | number>>([])
 const answers = reactive<Record<string, string>>({})
@@ -473,6 +480,7 @@ async function refresh() {
   loading.value = true
   error.value = ''
   runtime.value = {}
+  selectedDuty.value = ''
   coverage.value = {}
   suggestions.value = []
   selectedIds.value = []

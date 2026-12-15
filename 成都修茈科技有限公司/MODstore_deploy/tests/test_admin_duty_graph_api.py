@@ -307,6 +307,11 @@ def test_admin_can_read_original_handoffs_and_host_task_fields(tmp_path, monkeyp
         )
         db.commit()
     try:
+        for employee, expected in (("doc-knowledge-curator", [124]), ("doc-knowledge", [])):
+            result = client.get(
+                "/api/admin/duty-graph/handoffs", params={"kind": "cron", "employee_id": employee}
+            )
+            assert result.json()["records"] == expected
         for kind, identity in (("incident", 123), ("cron", 124)):
             assert client.get("/api/admin/duty-graph/handoffs", params={"kind": kind}).json()[
                 "records"

@@ -42,7 +42,8 @@ def expire(state, run_id):
 
 
 @pytest.mark.parametrize("uncertain", [False, True])
-def test_qualification_receipt_only_claims_not_started_when_certain(uncertain):
+@pytest.mark.parametrize("code", ["runtime_qualification_evidence_missing", "runtime_qualification_required"])
+def test_qualification_receipt_only_claims_not_started_when_certain(uncertain, code):
     from app.application.agent_runtime.chat import runtime_chat_payload
 
     payload = runtime_chat_payload(
@@ -50,12 +51,13 @@ def test_qualification_receipt_only_claims_not_started_when_certain(uncertain):
             "ok": False,
             "execution_state": "blocked",
             "failure_stage": "runtime_setup",
-            "error_code": "runtime_qualification_evidence_missing",
+            "error_code": code,
+            "error": "尚未完成独立验收",
             "reconciliation_required": uncertain,
         }
     )
     assert payload.get("execution_started") is (None if uncertain else False)
-    assert ("未通过运行验收" in payload["response"]) is not uncertain
+    assert ("验收" in payload["response"]) is not uncertain
     assert payload["requires_reconciliation"] is uncertain
 
 
