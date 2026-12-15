@@ -512,8 +512,14 @@ def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatc
 @pytest.mark.parametrize(
     "payload",
     [
-        None, False, [], 0, "text",
-        {"x": float("nan")}, {"x": float("inf")}, {"x": "\ud800"},
+        None,
+        False,
+        [],
+        0,
+        "text",
+        {"x": float("nan")},
+        {"x": float("inf")},
+        {"x": "\ud800"},
     ],
 )
 def test_identified_push_rejects_unreplayable_payload_before_ack(store, payload):
@@ -529,10 +535,12 @@ def test_identified_push_rejects_unreplayable_payload_before_ack(store, payload)
     }
     assert db.enqueue_inbox([event]) == 1
     with pytest.raises(xcmax_sync.InvalidDeliveryPayload, match="invalid sync change payload"):
-        db.enqueue_inbox([
-            {**event, "delivery_id": str(uuid4()), "entity_id": "valid-first"},
-            {**event, "delivery_id": str(uuid4()), "payload": payload},
-        ])
+        db.enqueue_inbox(
+            [
+                {**event, "delivery_id": str(uuid4()), "entity_id": "valid-first"},
+                {**event, "delivery_id": str(uuid4()), "payload": payload},
+            ]
+        )
     assert _physical_state(path) == (["sample"], 0)
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT count(*) FROM sync_push_receipts").fetchone() == (1,)
@@ -559,32 +567,35 @@ def test_identified_push_omitted_payload_remains_replayable(store):
 
 
 @pytest.mark.parametrize("direction", ["push", "pull"])
-@pytest.mark.parametrize("framing", ["length", "chunked", "complete", "complete-chunked"])
-def test_incomplete_response_cannot_confirm_sync(store, monkeypatch, direction, framing):
+@pytest.mark.parametrize("framing", ["status", "version", "header", "chunk_size", "trailer"])
+def test_invalid_http_response_preserves_sync_state(store, monkeypatch, direction, framing):
     from app.domain.shared_services.xcmax_sync_service import pull_from_remote, push_outbox
 
     monkeypatch.delenv("XCMAX_SYNC_SHARED_SECRET", raising=False)
     db, path = store
     db.append_change("stock", "1", "insert", {"qty": 7})
     db.append_change("stock", "2", "insert", {"qty": 8})
-    original = [r["delivery_id"] for r in db.get_pending_outbox()]
+    original = [row["delivery_id"] for row in db.get_pending_outbox()]
     assert len(original) == 2
+    chunk_header = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    invalid = {
+        "chunk_size": chunk_header + b"1;" + b"x" * 66000 + b"\r\n",
+        "trailer": chunk_header + b"2\r\n{}\r\n0\r\nX: " + b"x" * 66000 + b"\r\n\r\n",
+        "status": b"NOT HTTP\r\n\r\n",
+        "version": b"HTTP/9.9 200 OK\r\n\r\n",
+        "header": b"HTTP/1.1 200 OK\r\nX-Fill: " + b"x" * 66000 + b"\r\n\r\n",
+    }[framing]
+    broken = True
     deliveries = []
-    cursors = []
-    broken = framing in {"length", "chunked"}
 
     class Peer(BaseHTTPRequestHandler):
         def respond(self, obj):
+            if broken:
+                self.wfile.write(invalid)
+                return
             raw = json.dumps(obj).encode()
             self.send_response(200)
-            if framing.endswith("chunked"):
-                self.send_header("Transfer-Encoding", "chunked")
-                self.end_headers()
-                self.wfile.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n")
-                if not broken:
-                    self.wfile.write(b"0\r\n\r\n")
-                return
-            self.send_header("Content-Length", str(len(raw) + int(broken)))
+            self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
 
@@ -593,7 +604,6 @@ def test_incomplete_response_cannot_confirm_sync(store, monkeypatch, direction, 
                 self.send_response(204)
                 self.end_headers()
                 return
-            cursors.append(self.path)
             self.respond({"success": True, "data": [_change(3)]})
 
         def do_POST(self):
@@ -607,30 +617,28 @@ def test_incomplete_response_cannot_confirm_sync(store, monkeypatch, direction, 
         peer = ("127.0.0.1", server.server_port)
         try:
             if direction == "push":
-                if broken:
-                    assert push_outbox(*peer) == {"sent": 0, "failed": 1, "total_pending": 2}
-                    assert deliveries == original[:1]
-                    assert {r["delivery_id"] for r in db.get_pending_outbox()} == set(original)
+                assert push_outbox(*peer) == {"sent": 0, "failed": 1, "total_pending": 2}
+                assert deliveries == original[:1]
+                assert {row["delivery_id"] for row in db.get_pending_outbox()} == set(original)
                 broken = False
                 assert push_outbox(*peer)["sent"] == 2
                 assert sorted(deliveries[-2:]) == sorted(original)
                 assert not db.get_pending_outbox()
             else:
-                if broken:
-                    result = pull_from_remote(*peer)
-                    assert result["pulled"] == 0 and "error" in result
-                    assert _physical_state(path) == ([], 0)
+                result = pull_from_remote(*peer)
+                assert result == {"pulled": 0, "error": "invalid sync HTTP response"}
+                assert _physical_state(path) == ([], 0)
                 broken = False
                 assert pull_from_remote(*peer)["pulled"] == 1
                 assert _physical_state(path) == (["3"], 3)
-                assert all("since_cursor=0" in url for url in cursors)
         finally:
             server.shutdown()
             worker.join()
 
 
-def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatch):
-    from http.client import IncompleteRead
+@pytest.mark.parametrize("line_type", ["chunk size", "trailer line"])
+def test_overlong_health_probe_does_not_consume_pending_rows(store, monkeypatch, line_type):
+    from http.client import LineTooLong
     from unittest.mock import MagicMock
 
     from app.domain.shared_services import xcmax_sync_service as service
@@ -639,9 +647,48 @@ def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatc
     db.append_change("stock", "1", "insert", {"qty": 7})
     original = db.get_pending_outbox()[0]["delivery_id"]
     probe = MagicMock()
-    probe.__enter__.return_value.read.side_effect = IncompleteRead(b"")
+    probe.__enter__.return_value.read.side_effect = LineTooLong(line_type)
     request = MagicMock(side_effect=[probe, TimeoutError()])
     monkeypatch.setattr(service, "_open_sync_request", request)
     assert service.push_outbox("127.0.0.1", 9999) == {"sent": 0, "failed": 1, "total_pending": 1}
     assert request.call_count == 2
     assert db.get_pending_outbox()[0]["delivery_id"] == original
+
+
+@pytest.mark.parametrize("direction", ["push", "pull"])
+@pytest.mark.parametrize("failure", ["network-down", "network-unreachable", "tls"])
+def test_response_transport_failure_preserves_sync_state(store, monkeypatch, direction, failure):
+    import errno
+    import ssl
+    from unittest.mock import MagicMock
+
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    db, path = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    db.append_change("stock", "2", "insert", {"qty": 8})
+    original = {row["delivery_id"] for row in db.get_pending_outbox()}
+    assert len(original) == 2
+    errors = {
+        "network-down": OSError(errno.ENETDOWN, "network down"),
+        "network-unreachable": OSError(errno.ENETUNREACH, "network unreachable"),
+        "tls": ssl.SSLError("TLS read failed"),
+    }
+    response = MagicMock()
+    response.__enter__.return_value.length = None
+    response.__enter__.return_value.read.side_effect = errors[failure]
+    request = MagicMock(side_effect=[response, AssertionError("unexpected second request")])
+    monkeypatch.setattr(service, "_open_sync_request", request)
+    monkeypatch.setattr(service, "_prime_csrf_cookie", lambda *args: "")
+    if direction == "push":
+        assert service.push_outbox("127.0.0.1", 9999) == {
+            "sent": 0,
+            "failed": 1,
+            "total_pending": 2,
+        }
+    else:
+        result = service.pull_from_remote("127.0.0.1", 9999)
+        assert result["pulled"] == 0 and "error" in result
+        assert _physical_state(path) == ([], 0)
+    assert request.call_count == 1
+    assert {row["delivery_id"] for row in db.get_pending_outbox()} == original

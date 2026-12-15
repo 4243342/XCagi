@@ -95,6 +95,12 @@ def _read_sync_object(response: Any, limit: int) -> dict[str, Any]:
         raw = response.read(limit + 1)
     except http.client.IncompleteRead as exc:
         raise ConnectionError("incomplete sync response") from exc
+    except http.client.LineTooLong as exc:
+        raise ConnectionError("invalid sync HTTP response") from exc
+    except (ConnectionError, TimeoutError):
+        raise
+    except OSError as exc:
+        raise ConnectionError("sync response transport failed") from exc
     if len(raw) > limit:
         raise ValueError("sync response exceeds byte limit")
     if isinstance(expected, int) and len(raw) < expected:
@@ -126,9 +132,12 @@ def _open_sync_request(
     timeout: float,
 ) -> Any:
     """Open requests through direct opener, unless a test monkeypatches urlopen."""
-    if urllib.request.urlopen is not _DEFAULT_URLOPEN:
-        return urllib.request.urlopen(req, timeout=timeout)
-    return opener.open(req, timeout=timeout)
+    try:
+        if urllib.request.urlopen is not _DEFAULT_URLOPEN:
+            return urllib.request.urlopen(req, timeout=timeout)
+        return opener.open(req, timeout=timeout)
+    except (http.client.BadStatusLine, http.client.LineTooLong, http.client.UnknownProtocol) as exc:
+        raise ConnectionError("invalid sync HTTP response") from exc
 
 
 def _prime_csrf_cookie(
@@ -138,7 +147,7 @@ def _prime_csrf_cookie(
         req = urllib.request.Request(f"{base_url}/api/health", method="GET")
         with _open_sync_request(opener, req, timeout=10) as resp:
             resp.read(4096)
-    except (*RECOVERABLE_ERRORS, http.client.IncompleteRead) as exc:
+    except (*RECOVERABLE_ERRORS, http.client.IncompleteRead, http.client.LineTooLong) as exc:
         logger.debug("prime sync csrf cookie failed: %s", exc)
     return _csrf_token_from_jar(jar)
 
