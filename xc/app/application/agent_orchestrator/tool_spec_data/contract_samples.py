@@ -43,7 +43,7 @@ def _sample_value_for_property(key: str, prop: dict[str, Any]) -> Any:
         raw_items = prop.get("items")
         items = raw_items if isinstance(raw_items, dict) else {}
         if str(items.get("type") or "").strip() == "string":
-            return [f"sample_{key}"]
+            return [_sample_value_for_property(key, items)]
         if items.get("properties"):
             return [_sample_payload_from_schema(items)]
         return [{"sample": True}]

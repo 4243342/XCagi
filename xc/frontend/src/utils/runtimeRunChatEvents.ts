@@ -3,6 +3,23 @@ import type { PlannerSseEvent } from '@/utils/chatSseStream'
 import { asRecord, asString } from '@/utils/typeGuards'
 import { actionDisplayName, executionActorLabel, toolDisplayName } from '@/utils/toolLabels'
 
+const progressByEvent = new Map([
+  ['runtime.queued', '任务已入队，等待执行。'],
+  ['runtime.worker.claimed', '后台已接单，正在检查运行条件。'],
+  ['runtime.goal.bound', '已读取任务目标，正在准备执行。'],
+  ['runtime.planning_policy.bound', '已确认执行策略，正在启动任务。'],
+  ['runtime.xiaox.started', '后台已开始执行本轮任务。'],
+  ['runtime.admission.failed', '任务未能启动，正在读取失败回执。'],
+  ['runtime.execution.uncertain', '后台执行结果尚未确认，正在核对原任务。'],
+  ['runtime.model.completed', '模型响应已完成，任务仍在执行…'],
+  ['runtime.model.admission_deferred', '模型暂时无法准入，小C正在等待重试…'],
+  ['runtime.model.admission_denied', '模型准入重试未获放行，尚未发送模型请求。'],
+  ['runtime.model.reconciled', '已核对原模型请求的终态和用量，本次核对未重发请求。'],
+  ['runtime.model.failed', '原模型请求已记录为失败。'],
+  ['runtime.model.failure', '模型请求未完成，正在核对原请求状态…'],
+  ['runtime.goal.verification.started', '正在独立核对任务目标与操作回执…'],
+])
+
 /** Project durable SDK observations into the existing chat event vocabulary. */
 export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): PlannerSseEvent[] {
   const data = asRecord(event.data)
@@ -10,44 +27,18 @@ export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): Pla
   const eventTurn = asRecord(data.harness).turn_id
   if (turnId !== undefined && eventTurn && eventTurn !== turnId) return []
   const type = asString(event.event_type)
-  if (type === 'runtime.queued')
-    return [{ type: 'thinking', delta: '任务已入队，等待执行。' }]
-  if (type === 'runtime.worker.claimed')
-    return [{ type: 'thinking', delta: '后台已接单，正在检查运行条件。' }]
-  if (type === 'runtime.goal.bound')
-    return [{ type: 'thinking', delta: '已读取任务目标，正在准备执行。' }]
-  if (type === 'runtime.planning_policy.bound')
-    return [{ type: 'thinking', delta: '已确认执行策略，正在启动任务。' }]
-  if (type === 'runtime.xiaox.started')
-    return [{ type: 'thinking', delta: '后台已开始执行本轮任务。' }]
-  if (type === 'runtime.admission.failed')
-    return [{ type: 'thinking', delta: '任务未能启动，正在读取失败回执。' }]
-  if (type === 'runtime.execution.uncertain')
-    return [{ type: 'thinking', delta: '后台执行结果尚未确认，正在核对原任务。' }]
-  if (type === 'runtime.model.started' || type === 'runtime.xiaox.turn.started')
-    return [{ type: 'model_activity' }]
-  if (type === 'runtime.model.completed')
-    return [{ type: 'thinking', delta: '模型响应已完成，正在核对执行结果…' }]
-  if (type === 'runtime.model.admission_deferred')
-    return [{ type: 'thinking', delta: '模型暂时无法准入，小C正在等待重试…' }]
-  if (type === 'runtime.model.admission_denied')
-    return [{ type: 'thinking', delta: '模型准入重试未获放行，尚未发送模型请求。' }]
   if (type === 'runtime.model.failure' && data.failure_kind === 'model_stream_interrupted')
     return [{ type: 'thinking', delta: '上游模型连接中断，原请求的结果待核对。' }]
+  const progress = progressByEvent.get(type)
+  if (progress) return [{ type: 'thinking', delta: progress }]
+  if (type === 'runtime.model.started' || type === 'runtime.xiaox.turn.started')
+    return [{ type: 'model_activity' }]
   if (type === 'runtime.model.receipt_pending') {
     const note = data.gateway_state === 'settling' ? '上游正在结算，原模型请求的回执待核对。'
       : data.gateway_state === 'processing' ? '上游仍在处理原模型请求，正在等待回执。'
       : '原模型请求的终态回执尚未核实。'
     return [{ type: 'thinking', delta: note }]
   }
-  if (type === 'runtime.model.reconciled')
-    return [{ type: 'thinking', delta: '已核对原模型请求的终态和用量，本次核对未重发请求。' }]
-  if (type === 'runtime.model.failed')
-    return [{ type: 'thinking', delta: '原模型请求已记录为失败。' }]
-  if (type === 'runtime.model.failure')
-    return [{ type: 'thinking', delta: '模型请求未完成，正在核对原请求状态…' }]
-  if (type === 'runtime.goal.verification.started')
-    return [{ type: 'thinking', delta: '正在独立核对任务目标与操作回执…' }]
   if (type === 'runtime.goal.verified' && data.status === 'unavailable'
     && data.failure_kind === 'goal_verification_context_exhausted')
     return [{ type: 'thinking', delta: '目标核验内容超过上下文容量，尚不能确认任务完成。请核对原任务，勿重复提交。' }]
@@ -66,7 +57,7 @@ export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): Pla
     type: 'tool_call', phase: started ? 'started' : 'progress',
     node_id: asString(nativeTool ? data.item_id : data.node_id || data.step_id),
     tool_id: asString(data.tool_id || data.tool), action: asString(data.action || data.name),
-    label: started ? '正在调用授权工具…' : failed ? '工具调用失败，正在核对回执…' : '工具调用结束，正在核对回执…',
+    label: started ? '正在调用授权工具…' : failed ? '工具调用失败，等待任务处理…' : '工具调用结束，等待后续响应…',
   }]
 }
 
@@ -92,7 +83,7 @@ export function runtimeRunFeedbackText(events: AgentRunEvent[], runId: string, s
           const safeAction = action === (projected.action || '').trim().toLowerCase().replace(/[_-]+/g, ' ') ? '执行' : action
           notes.push(`正在使用${safeTool}${safeAction}…`)
         } else {
-          notes.push(projected.label || '工具调用结束，正在核对回执…')
+          notes.push(projected.label || '工具调用结束，等待后续响应…')
         }
       }
     }

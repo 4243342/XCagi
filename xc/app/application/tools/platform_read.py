@@ -84,9 +84,10 @@ def _counts(value: Any, keys: tuple[str, ...]) -> dict[str, int]:
 async def _read(path: str, authorization: str) -> dict[str, Any]:
     from app.fastapi_routes.market_account import _proxy_json
 
+    health = path in {"/api/scheduler/runtime", "/api/admin/duty-graph/health"}
     result = await _proxy_json(
         "GET", path, authorization=authorization, return_error_payload=True,
-        sensitive=True, timeout=15.0, retries=1,
+        sensitive=True, timeout=22.0 if health else 15.0, retries=2 if health else 1,
     )
     if not isinstance(result, dict) or result.get("__proxy_error__") or result.get("success") is False:
         status = result.get("status_code") if isinstance(result, dict) else getattr(result, "status_code", None)
@@ -117,13 +118,15 @@ def _execution_host_status() -> dict:
 
 
 async def _operations_health(authorization: str) -> dict:
-    # These are the same two ledgers used by EmployeeAutonomyView and the
-    # operations tab. A failed ledger read can include placeholder zero counts.
-    host, runtime, duty = await asyncio.gather(
-        asyncio.to_thread(_execution_host_status),
-        _read("/api/scheduler/runtime", authorization),
-        _read("/api/admin/duty-graph/health", authorization),
-    )
+    from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+    # Include the single transport retry in the same deadline for both health ledgers.
+    async with asyncio.timeout(remaining_invocation_seconds(45.0)):
+        host, runtime, duty = await asyncio.gather(
+            asyncio.to_thread(_execution_host_status),
+            _read("/api/scheduler/runtime", authorization),
+            _read("/api/admin/duty-graph/health", authorization),
+        )
     summary = runtime.get("summary")
     changes = duty.get("change_requests")
     status = runtime.get("status")
@@ -205,10 +208,7 @@ async def _enterprise_count(authorization: str) -> int:
 
 
 _DELIVERY_SECTION_LABELS = {
-    "enterprise_customers": "企业客户数量",
-    "standard": "买断交付",
-    "trial": "体验交付",
-    "custom": "定制交付",
+    "enterprise_customers": "企业客户数量", "standard": "买断交付", "trial": "体验交付", "custom": "定制交付",
 }
 _DELIVERY_SECTIONS = tuple(_DELIVERY_SECTION_LABELS)
 
@@ -278,19 +278,33 @@ def valid_observation(tool: str, action: str, params: dict, output: dict) -> boo
     return False
 
 
-def dashboard_count_goals(request: str, rows: list[dict], output: str, span_id: str) -> list[dict]:
-    """Only compare a complete list of counters. Free prose needs semantic review."""
-    from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+_MARKET_COUNTERS = {
+    "市场商品总数": "total", "商品总数": "total", "在架数量": "listed",
+    "在架商品数": "listed", "在架数": "listed",
+}
+_DELIVERY_COUNTERS = {"企业客户数", "交付订单数", "购买交付", "购买交付数"}
 
+
+def dashboard_count_labels(request: str) -> list[str]:
     match = re.fullmatch(
         r"(?:请)?(?:帮我)?(?:查询|查一下|查下|列出|查看)?(?:当前|现在|实时)?(?:的)?"
         r"(?P<fields>[^。！？；\n]{1,100}?)(?:[，,]?(?:并)?(?:请)?(?:直接|只需|仅)?(?:列出|返回|给出)数字)?[。？?]?",
         request.strip(),
     )
-    if not match or not 1 <= len(rows) <= 2:
+    if not match:
         return []
-    labels = re.split(r"[、，,和及/]", match["fields"])
-    if len(labels) != len(set(labels)):
+    labels = [name.strip() for name in re.split(r"[、，,和及/]", match["fields"])]
+    fields = set(labels)
+    supported = _MARKET_COUNTERS.keys() | _DELIVERY_COUNTERS
+    return labels if len(fields) == len(labels) and fields <= supported else []
+
+
+def dashboard_count_goals(request: str, rows: list[dict], output: str, span_id: str) -> list[dict]:
+    """Only compare a complete list of counters. Free prose needs semantic review."""
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+
+    labels = dashboard_count_labels(request)
+    if not labels or not 1 <= len(rows) <= 2:
         return []
     values: dict[str, tuple[int, str]] = {}
     seen = set()
@@ -316,11 +330,11 @@ def dashboard_count_goals(request: str, rows: list[dict], output: str, span_id: 
         data = result["data"]
         child = row["child_run_id"]
         if tool == "market":
-            for label in ("市场商品总数", "商品总数"):
-                values[label] = (data["counts"]["total"], child)
-            for label in ("在架数量", "在架商品数", "在架数"):
-                values[label] = (data["counts"]["listed"], child)
+            for label, key in _MARKET_COUNTERS.items():
+                values[label] = (data["counts"][key], child)
         else:
+            if "standard" in data:
+                values["购买交付"] = values["购买交付数"] = (data["standard"]["total"], child)
             if "enterprise_customers" in data:
                 values["企业客户数"] = (data["enterprise_customers"], child)
             kinds = ("standard", "trial", "custom")

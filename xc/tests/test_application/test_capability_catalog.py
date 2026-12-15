@@ -323,7 +323,7 @@ def test_authorized_contract_projection_excludes_non_workflow_aiopen_actions(mon
     specs = tool_spec.build_tool_specs_v2()
     candidates = {key: spec for key, spec in specs.items() if key[0] == "aiopen"}
     # The shared projection, not a later caller-specific filter, must own this boundary.
-    monkeypatch.setattr(catalog, "_authorized_registry", lambda registry, *a, **kw: registry)
+    monkeypatch.setattr(catalog, "_authorized_registry", lambda registry, *a, **kw: (registry, None))
     projected = catalog.authorized_tool_specs({}, include_aiopen=True, specs=candidates)
     assert ("aiopen", "ui_snapshot") in projected
     assert not {("aiopen", action) for action in ("chat", "api_call", "operation_call")} & projected.keys()

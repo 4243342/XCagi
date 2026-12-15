@@ -20,12 +20,11 @@ def contract_root() -> Path:
     return root
 
 
-# Pin the reviewed market server (catalog publication, existing entitlements,
-# checkout and public advisor). The modman package has its own independent pin.
+# The reviewed server and modman package have independent pins.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # #3021: reviewed planning grant, roster receipts and bounded storage failure codes.
-    "modstore_server": "944fe16d2c71391265cd19e675bf74011839d05e",
+    # #3059: first reconciliation waits for the Java payment service.
+    "modstore_server": "6c60178f55a1567d5a57717f7bf5d117126c8b69",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
@@ -54,19 +53,11 @@ def verify_pinned_repo_contract(repo_root: Path) -> None:
                 f"expected Git tree {expected}. Supply a reviewed local migration "
                 "before enabling this gate; do not fetch the old repository."
             )
-        dirty = subprocess.run(
-            ["git", "diff", "--quiet", "HEAD", "--", relative],
-            cwd=repo_root,
-            check=False,
+        dirty = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", relative], cwd=repo_root)
+        extra = subprocess.check_output(
+            ["git", "ls-files", "--others", "--", relative], cwd=repo_root
         )
-        extra = subprocess.run(
-            ["git", "ls-files", "--others", "--", relative],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        if dirty.returncode or extra.stdout:
+        if dirty.returncode or extra:
             raise ValueError(f"MODstore contract working tree is not pristine: {relative}")
         print(f"Verified MODstore contract Git tree {expected}: {relative}")
 
