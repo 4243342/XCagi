@@ -209,3 +209,39 @@ def test_sha_aliases_compatible(fields, expected):
 def test_unconfirmed_conflicting_report_ignored():
     report = {**VALID, "pushed": False, "head_sha": "d" * 40}
     assert branch_from_execution({"reports": [{"report": report}]}) == ("", "")
+
+
+def _deep_json():
+    depth = 20_000
+    return "[" * depth + "0" + "]" * depth
+
+
+@pytest.mark.parametrize("method", ["get", "create", "find_issue", "publication"])
+def test_transport_deep_json(monkeypatch, method):
+    raw = (
+        '{"success":true,"accepted":true,"task":{"id":"'
+        + TASK_ID
+        + '","nested":'
+        + _deep_json()
+        + "}}"
+    )
+    client = _response(monkeypatch, raw)
+    args = {
+        "get": (TASK_ID,),
+        "create": ({},),
+        "find_issue": ("example/repo", 1, "main"),
+        "publication": (TASK_ID,),
+    }
+    with pytest.raises(ValueError, match="nesting too deep"):
+        getattr(client, method)(*args[method])
+
+
+@pytest.mark.parametrize("field", ["report", "content"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_string_report_deep_json(field, reverse):
+    bad = {field: '{"nested":' + _deep_json() + "}"}
+    reports = [{"report": VALID}, bad]
+    if reverse:
+        reports.reverse()
+    with pytest.raises(ValueError, match="nesting too deep"):
+        branch_from_execution({"reports": reports, "subtasks": [{"branch_name": "fallback"}]})
