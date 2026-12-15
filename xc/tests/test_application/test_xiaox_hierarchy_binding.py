@@ -253,13 +253,22 @@ def test_replay_cannot_change_original_goal_or_schema(hierarchy_actor, new_node,
     assert len(store.get(run.run_id).metadata["calls"]) == 1
 
 
-def test_unverified_dependency_cannot_be_skipped_or_forged_by_success_flags(hierarchy_actor):
+def test_unverified_dependency_cannot_be_skipped_or_forged_by_success_flags(hierarchy_actor, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.infrastructure.xiaox import receipts
+
     store, run, grant = make_binding(hierarchy_actor)
     revise(store, run, grant, revision(node(), node("report", depends_on=["query"])))
     first, _ = claim(store, run, grant)
-    with pytest.raises(XiaoxBindingError) as error:
-        claim(store, run, grant, call_id="second", goal_node_id="report")
-    assert error.value.code == "hierarchy_dependency_pending"
+    claim(store, run, grant, call_id="same-read")
+    read = Mock(wraps=receipts.read_call_receipt)
+    monkeypatch.setattr(receipts, "read_call_receipt", read)
+    for expected in (1, 2):
+        with pytest.raises(XiaoxBindingError) as error:
+            claim(store, run, grant, call_id="second", goal_node_id="report")
+        assert error.value.code == "hierarchy_dependency_pending"
+        assert read.call_count == expected
     with pytest.raises(XiaoxBindingError) as error:
         store.record_call(
             run.run_id,

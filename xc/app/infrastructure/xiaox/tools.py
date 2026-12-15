@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_orchestrator import tool_spec
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import utc_now_iso
 from app.application.agent_orchestrator.tool_permission import actor_tool_denial
@@ -61,9 +62,8 @@ if TYPE_CHECKING:
     from mcp.types import Tool
 
 _EMPLOYEE_DISPATCH_HINT = (
-    '原单已指定员工和技能。完成任务评估后，用 execute_action 提交 '
-    '{"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}。'
-    '宿主读取原始派工参数，按原权限和审批执行。无需查询员工列表或重写原单。'
+    '原单已指定员工和技能，无需重选。完成评估和必要计划后按原权限审批，执行时只用 '
+    '{"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}，已登记计划须带 goal_node_id。'
 )
 _CONTROL_TOOLS = frozenset({"conversation", "clarify"})
 logger = logging.getLogger(__name__)
@@ -300,7 +300,6 @@ class XiaoxToolBridge:
     def _host_call_id(
         binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict[str, Any], goal_node_id: str
     ) -> str:
-        # The existing durable SQL claim remains the owner of business idempotency.
         prefix = "read_" if host_read_eligible(spec) else "action_"
         return prefix + canonical_digest([
             binding.run_id, spec.tool_id, spec.action, params, goal_node_id,
@@ -379,11 +378,12 @@ class XiaoxToolBridge:
 
             if not supports_aiopen_step(spec.action):
                 return False
-        allowlist = binding.metadata.get("allowed_actions")
+        allowlist = binding.run.metadata["xiaox_runtime"].get("allowed_actions")
         if allowlist is not None and f"{spec.tool_id}.{spec.action}" not in allowlist:
             return False
         check_params = params or {}
-        event = binding.context.get("_employee_event_binding")
+        context = binding.context
+        event = context.get("_employee_event_binding")
         if params is None and (spec.tool_id, spec.action) == ("employee", "execute") and isinstance(event, dict):
             check_params = {"employee_id": event.get("employee_id")}
         if (spec.tool_id, spec.action) == ("employee", "execute") and params is not None:
@@ -404,11 +404,8 @@ class XiaoxToolBridge:
                 return False
         return (
             actor_tool_denial(
-                spec.tool_id,
-                spec.action,
-                binding.context,
-                check_params,
-                resolved_actor=resolved_actor,
+                spec.tool_id, spec.action, context, check_params,
+                resolved_actor=resolved_actor, resolved_spec=spec,
             )
             is None
         )
@@ -442,14 +439,12 @@ class XiaoxToolBridge:
         candidates = None
         scores: dict[str, int] = {}
         if allowed_actions is not None or words or preferred_actions:
-            from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
-
             # Search only static contract text before projecting live authority.
             # The projection changes input schemas, not the searchable text.
             # Never return a candidate without the original authorization checks.
             allowed = set(allowed_actions) if allowed_actions is not None else None
             candidates = {}
-            registry = build_tool_specs_v2()
+            registry = tool_spec.build_tool_specs_v2()
             query = " ".join(words)
             # An explicit registered ID is a lookup, not a request for substitutes.
             # Resolve it before scope filtering, then apply the same live authority.
@@ -495,9 +490,7 @@ class XiaoxToolBridge:
                 -scores.get(identity, 0), -history.get(identity, 0.5), key,
             )
 
-        # Limit the number of authorized candidates, not the number of
-        # untrusted matches examined. Denied or oversized actions must not
-        # crowd out the caller's actual capability.
+        # Count only eligible actions against the visible limit.
         batches: Iterator[dict[tuple[str, str], ToolActionSpecV2] | None]
         if candidates is not None and candidate_limit is not None:
             if candidate_limit <= 0:
@@ -614,12 +607,14 @@ class XiaoxToolBridge:
                     if exc.code not in {"permission_denied", "capability_catalog_unavailable", "capability_not_found"}:
                         raise
                 else:
-                    # Publish the actual authorized digest, without embedding the
-                    # general employee catalogue or asking the model to copy a receipt.
                     self._remember_contracts(binding, [spec], task_projection=True)
                     tools = project_task_tool_definitions(definitions, [])
                     action = next(tool for tool in tools if tool.name == "execute_action")
-                    action.description = _EMPLOYEE_DISPATCH_HINT
+                    action.description = (
+                        _EMPLOYEE_DISPATCH_HINT + "如评估为 plan_graph，先 task_plan_read，再 task_plan_revise。"
+                        '原单派工节点用 kind="atomic"，capability 只填 '
+                        f'{{"tool_id":"employee","action":"execute","schema_digest":"{spec.schema_digest}"}}。'
+                    )
                     action.input_schema["properties"].update({
                         "tool_id": {"type": "string", "const": "employee"},
                         "action": {"type": "string", "const": "execute"},
@@ -640,8 +635,17 @@ class XiaoxToolBridge:
         self, binding: XiaoxBinding, arguments: dict[str, Any],
     ) -> dict[str, Any]:
         params = self.action_parameters(arguments)
-        key = canonical_digest([arguments.get("tool_id"), arguments.get("action")])
-        digest = self._published_entries(binding.metadata, "read_entries").get(key)
+        reads = self._published_entries(binding.metadata, "read_entries")
+        tool, action = arguments.get("tool_id"), arguments.get("action")
+        key = canonical_digest([tool, action])
+        # Only collapse an echoed action for a projected read. Registered dotted IDs win.
+        if key not in reads and isinstance(tool, str) and isinstance(action, str) and action:
+            base = tool.removesuffix(f".{action}")
+            candidate = canonical_digest([base, action])
+            if base and candidate in reads and not tool_spec.build_tool_specs_v2(tool_id=tool):
+                arguments = {**arguments, "tool_id": base}
+                key = candidate
+        digest = reads.get(key)
         if not digest:
             raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
         spec = self.authorized_action_spec(binding, arguments, describe=True)
@@ -757,8 +761,9 @@ class XiaoxToolBridge:
             try:
                 result = self._invoke_bound(binding, name, arguments)
             except XiaoxBindingError as exc:
-                # Discovery cannot dispatch business work; execution can fail
-                # after dispatch. Never fabricate not_started for the latter.
+                if name == "task_plan_revise":
+                    logger.warning("task_plan_revise rejected run=%s code=%s", binding.run_id, exc.code)
+                # Execution errors can follow dispatch. Do not infer not_started.
                 if exc.before_dispatch or (
                     name in {"capability_search", "capability_describe"}
                     and exc.code in {
@@ -929,12 +934,10 @@ class XiaoxToolBridge:
             spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
             if spec is None:
                 raise XiaoxBindingError("capability_not_found", "该能力和动作组合未注册，请重新检索")
-            if spec is not None:
-                action_key = (spec.tool_id, spec.action)
-                spec = authorized_tool_specs(
-                    binding.context, include_aiopen=True, specs={action_key: spec},
-                    raise_on_unavailable=True,
-                ).get(action_key)
+            action_key = (spec.tool_id, spec.action)
+            spec = authorized_tool_specs(
+                binding.context, include_aiopen=True, specs={action_key: spec}, raise_on_unavailable=True,
+            ).get(action_key)
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
         except RECOVERABLE_ERRORS as exc:
@@ -1271,9 +1274,9 @@ class XiaoxToolBridge:
                 params=copy.deepcopy(params),
                 runtime_context=context,
                 approval_preview=approval_preview,
+                bind_task_conversation=self._original_employee_call(binding) is None,
             ).run
-        # The child id is durable before dispatch. A lost response can only read
-        # this task; it cannot mint a new approved operation and execute twice.
+        # Persist before dispatch so a lost response cannot mint another approved action.
         self.store.record_call(binding.run_id, call_id, child_run_id=child.run_id)
         try:
             self.store.check_current(binding.run_id, generation=binding.metadata["generation"])

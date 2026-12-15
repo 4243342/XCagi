@@ -1,5 +1,4 @@
 <script setup lang="ts">
-// 拆分自 HomeView.vue 模板（原第 383–424 行）；模板逐字迁移，行为不变。
 import type { RouteLocationRaw } from 'vue-router'
 
 defineProps<{
@@ -34,9 +33,9 @@ defineProps<{
       <div class="footer-bottom">
         <p class="footer-legal">© 2026 成都修茈科技有限公司 保留所有权利。</p>
         <p class="footer-contact">
-          地址：（请填写公司地址）
+          产品咨询：<a class="footer-mail" href="/solutions.html#human-consultation">预约回访</a>
           <span class="footer-contact-sep" aria-hidden="true">·</span>
-          邮箱：<a class="footer-mail" href="mailto:970882904@qq.com">970882904@qq.com</a>
+          <a class="footer-mail" href="/solutions.html#contact-channels">企业微信</a>
         </p>
         <p class="footer-beian">
           <a

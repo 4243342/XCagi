@@ -570,7 +570,7 @@ def validate_goal_review(
                         errors.append(f"目标 {goal.goal_id} 重用了 {owners[0]} 的同一写入回执")
             elif any(not verified.get(key, {}).get("read_only", True) for key in receipts):
                 errors.append(f"只读目标 {goal.goal_id} 包含额外写入")
-        elif goal.status != "satisfied" or selected - verified.keys():
+        elif goal.status != "satisfied" or (selected - {"response"}) - verified.keys():
             errors.append(f"约束 {goal.goal_id} 的核验无效")
     if deferred_preferences and not any(
         goal.kind == "reply"

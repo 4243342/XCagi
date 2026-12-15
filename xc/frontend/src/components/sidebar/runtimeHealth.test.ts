@@ -254,7 +254,7 @@ describe('health timestamps and bounded retries', () => {
   })
 })
 
-it('aligns retries after a nonzero-duration timeout to the next normal polling tick', async () => {
+it('retries a cold timeout twice before returning to normal polling backoff', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-21T01:00:00Z'))
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
@@ -266,11 +266,14 @@ it('aligns retries after a nonzero-duration timeout to the next normal polling t
   sidebar.startHealthPolling()
   await vi.advanceTimersByTimeAsync(8_000)
   expect(sidebar.runtimeHealthCheck.value.iso).toBe('2026-10-21T01:00:08.000Z')
-  // Earliest retry is 68s; the retained 30s clock actually attempts it at 90s.
-  await vi.advanceTimersByTimeAsync(81_999)
-  expect(fetchMock).toHaveBeenCalledTimes(1)
-  await vi.advanceTimersByTimeAsync(1)
-  expect(fetchMock).toHaveBeenCalledTimes(2)
+  // Timeouts at 8s, 24s and 47s. The next regular tick after 107s is 120s.
+  for (const delay of [8_000, 23_000, 81_000]) {
+    const before = fetchMock.mock.calls.length
+    await vi.advanceTimersByTimeAsync(delay - 1)
+    expect(fetchMock).toHaveBeenCalledTimes(before)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchMock).toHaveBeenCalledTimes(before + 1)
+  }
   sidebar.stopHealthPolling()
   expect(vi.getTimerCount()).toBe(0)
 })

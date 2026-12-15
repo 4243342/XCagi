@@ -98,7 +98,7 @@ export function chatFailureRecoveryText(execution?: ChatExecutionLike): string {
     case 'succeeded':
       return '请先核对上方错误和任务状态。重试只会重新请求模型，已提交的业务操作不会再次执行，也不会撤销。'
     default:
-      return '本轮执行结果未知，请先核对业务结果，不要重复提交。'
+      return '本轮结果未知，请先核对原任务。涉及写入时不要重复提交。'
   }
 }
 

@@ -5,12 +5,20 @@ from typing import Any
 from modstore_server.strategic_portfolio import PortfolioError
 
 _MANAGEMENT_PLANNING = "xiaoc_management_planning_unlimited"
+_REVIEWED_PLANNING = "xiaoc_management_planning_cycle_limited"
+MANAGEMENT_SOURCES = frozenset({_MANAGEMENT_PLANNING, _REVIEWED_PLANNING})
+
+
+def _management_source(grant: dict[str, Any], model: str) -> str | None:
+    if "reviewed_planning_hold" not in grant:
+        return _MANAGEMENT_PLANNING
+    return _REVIEWED_PLANNING if grant.get("replacement") == model else None
 
 
 def _check_management_grant(
     admission: dict[str, Any], owner_user_id: int, request_id: str | None = None
 ) -> None:
-    if admission.get("budget_source") != _MANAGEMENT_PLANNING:
+    if admission.get("budget_source") not in MANAGEMENT_SOURCES:
         return
     from modstore_server.xiaoc_life_store import management_planning_grant
 
@@ -18,6 +26,7 @@ def _check_management_grant(
     if (
         grant is None
         or grant != admission.get("management_grant")
+        or _management_source(grant, admission.get("model", "")) != admission["budget_source"]
         or admission.get("provider") != "litellm"
         or admission.get("max_calls") != 1
         or not 0 < admission["max_total_tokens"] <= 32768
@@ -81,13 +90,14 @@ def admit_snapshot(
         ):
             from modstore_server.xiaoc_life_store import management_planning_grant
 
-            if grant := management_planning_grant(owner_user_id):
+            grant = management_planning_grant(owner_user_id)
+            if grant and (source := _management_source(grant, model)):
                 return {
                     "provider": provider,
                     "model": model,
                     "source": row["source"],
                     "checked_at": snapshot.get("checked_at"),
-                    "budget_source": _MANAGEMENT_PLANNING,
+                    "budget_source": source,
                     "management_grant": grant,
                     "max_calls": 1,
                     "max_total_tokens": 32768,

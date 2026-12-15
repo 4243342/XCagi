@@ -122,10 +122,10 @@ def chat_database_exception_message(error: Exception) -> str:
 
 
 def runtime_explicitly_not_started(
-    result: dict[str, Any], *, state: str, reconciling: bool
+    result: dict[str, Any], *, state: str, reconciling: bool, setup_blocked: bool = False
 ) -> bool:
     return (
-        result.get("execution_started") is False
+        result.get("execution_started", not setup_blocked) is False
         and result.get("ok") is False
         and state in {"failed", "blocked"}
         and not reconciling
@@ -221,7 +221,11 @@ def apply_setup_failure(
             result["receipt_problem"] = error.receipt_problem
         if stage == "runtime_setup" and not resuming and not has_parent and not admitted:
             result["execution_started"] = False
-    elif stage == "runtime_setup" and not admitted and result["error_code"] == "runtime_policy_blocked":
+    elif (
+        stage == "runtime_setup"
+        and not admitted
+        and result["error_code"] == "runtime_policy_blocked"
+    ):
         result.update(failure_stage="runtime_setup", error=RUNTIME_SETUP_BLOCKED)
 
 
@@ -231,6 +235,8 @@ def apply_native_capability_rejection(result: dict[str, Any], *, pending_model: 
         result.get("execution_state") != "failed"
         or result.get("reconciliation_required")
         or pending_model
+        or result.get("error_code")
+        in ("model_call_budget_exhausted", "tool_call_budget_exhausted", "tool_loop_detected")
     ):
         return False
     terminal = next(
