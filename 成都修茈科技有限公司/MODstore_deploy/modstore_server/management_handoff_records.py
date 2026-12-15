@@ -56,6 +56,7 @@ def list_handoffs(
     kind: str,
     before_id: int | None = Query(None, ge=1),
     limit: int = Query(30, ge=1, le=100),
+    employee_id: str | None = Query(None, pattern=r"^[a-z0-9-]{1,100}$"),
 ):
     """List the newest original incident or scheduler receipts for admin inspection."""
     with get_session_factory()() as db:
@@ -70,6 +71,9 @@ def list_handoffs(
                 JobRun.job_id.startswith("employee_cron:"),
                 JobRun.error.contains('"management_dispatch_required"'),
             )
+            if employee_id:
+                job = f"employee_cron:{employee_id}"
+                query = query.filter((JobRun.job_id == job) | JobRun.job_id.startswith(job + ":"))
             ordinal = JobRun.id
         else:
             raise HTTPException(400, "kind 必须为 incident 或 cron")

@@ -300,7 +300,6 @@ class XiaoxToolBridge:
     def _host_call_id(
         binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict[str, Any], goal_node_id: str
     ) -> str:
-        # The existing durable SQL claim remains the owner of business idempotency.
         prefix = "read_" if host_read_eligible(spec) else "action_"
         return prefix + canonical_digest([
             binding.run_id, spec.tool_id, spec.action, params, goal_node_id,
@@ -1271,9 +1270,9 @@ class XiaoxToolBridge:
                 params=copy.deepcopy(params),
                 runtime_context=context,
                 approval_preview=approval_preview,
+                bind_task_conversation=self._original_employee_call(binding) is None,
             ).run
-        # The child id is durable before dispatch. A lost response can only read
-        # this task; it cannot mint a new approved operation and execute twice.
+        # Persist before dispatch so a lost response cannot mint another approved action.
         self.store.record_call(binding.run_id, call_id, child_run_id=child.run_id)
         try:
             self.store.check_current(binding.run_id, generation=binding.metadata["generation"])

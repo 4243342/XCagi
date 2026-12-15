@@ -33,7 +33,7 @@ _DASHBOARD_MARKET_PATHS = {
 _AUTONOMY_READ_SECONDS = 10.0
 _HANDOFFS = "/api/admin/duty-graph/handoffs"
 _AUTONOMY_READ_FILTERS = {
-    _HANDOFFS: {"kind", "before_id", "limit"},
+    _HANDOFFS: {"kind", "before_id", "limit", "employee_id"},
     "/api/scheduler/runtime": {"stale_after_seconds"},
     "/api/admin/employee-autonomy/execution-coverage": {"window_hours", "production_window_hours"},
     "/api/admin/employee-autonomy/suggestions": {"status", "risk_level", "limit", "offset"},

@@ -122,10 +122,10 @@ def chat_database_exception_message(error: Exception) -> str:
 
 
 def runtime_explicitly_not_started(
-    result: dict[str, Any], *, state: str, reconciling: bool
+    result: dict[str, Any], *, state: str, reconciling: bool, setup_blocked: bool = False
 ) -> bool:
     return (
-        result.get("execution_started") is False
+        result.get("execution_started", not setup_blocked) is False
         and result.get("ok") is False
         and state in {"failed", "blocked"}
         and not reconciling
