@@ -357,10 +357,8 @@ class DocumentLifecycle:
                         ):
                             return document_output(previous, state)
                         return {"success": False, "error_code": "dataset_document_conflict"}
-                # 内容级去重（护栏）：同一租户下不同来源若是完全相同的正文，
-                # 成熟知识库会复用已有文档而不是再存一份，避免重复片段挤占召回。
-                # 仅用于纯文本/外部抓取入库；文件上传保持指纹幂等语义，避免
-                # 显式换 source / 混入内联文本时被跨来源去重吞掉（见文件幂等契约）。
+                # 同租户的纯文本/外部抓取复用相同正文；文件上传保留原指纹幂等，
+                # 避免换 source 或混入内联文本时被跨来源去重吞掉。
                 if (
                     not allow_duplicate
                     and not requested_document_id
