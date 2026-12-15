@@ -97,6 +97,7 @@ server-api = [
     "pgvector>=0.2.5",
     # 外部工具接入：官方 MCP Python SDK（MIT）
     "mcp==2.3.0",
+    "sse-starlette==3.7.0",
     # 长期记忆（mem0 OSS，Apache-2.0；离线本地向量，不依赖 torch）
     "mem0ai==2.2.1",
     "bm25s==0.3.16",

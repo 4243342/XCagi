@@ -12,6 +12,7 @@ from concurrent.futures import Future, wait
 from dataclasses import asdict, replace
 from typing import Any, Callable, Generic, Literal, TypeVar, cast
 
+from anyio import Event
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -71,6 +72,7 @@ from app.fastapi_routes.domains.agent.route_support import (
     success,
     task_scope_matches,
 )
+from app.http.resumable_sse import ResumableEventStream
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
 from app.infrastructure.auth.agent_stream import StreamAuthorizer, require_stream_authorizer
@@ -903,11 +905,13 @@ async def stream_agent_tasks(
         key = _task_view_key(repository, principal)
         return _cached_task_snapshot(key, lambda: encode_snapshot(key[1]))
 
+    shutdown = Event()
+
     async def event_stream():
         previous = ""
         deadline = time.monotonic() + 60.0
         last_write = time.monotonic()
-        while time.monotonic() < deadline:
+        while not shutdown.is_set() and time.monotonic() < deadline:
             if not await authorize():
                 break
             # Blocking store reads must stay off the event loop that serves every other request.
@@ -929,11 +933,7 @@ async def stream_agent_tasks(
             await asyncio.sleep(_STREAM_INTERVAL_SECONDS)
         yield "event: stream.closed\ndata: {}\n\n"
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return ResumableEventStream(event_stream(), shutdown)
 
 
 @router.get("/api/agent/tasks/{task_id}/snapshot", response_model=None)

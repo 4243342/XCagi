@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 
+from anyio import Event, move_on_after
 from fastapi import Body, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
 from app.application.admin_control.protocols import AdminGate, ErrorPolicy, SyncStore
+from app.http.resumable_sse import ResumableEventStream
 
 
 class Synchronization:
@@ -85,9 +86,10 @@ class Synchronization:
     async def _sync_sse_generator(self, request: Request, since_cursor: int):
         """Resume a verified subscription and recheck the same session on every poll."""
         subscriber = request.state.sync_subscriber
+        shutdown = getattr(request.state, "sync_shutdown", None) or Event()
         cursor = since_cursor
         yield f"data: {json.dumps({'type': 'connected', 'cursor': cursor})}\n\n"
-        while not await request.is_disconnected():
+        while not shutdown.is_set() and not await request.is_disconnected():
             try:
                 if self._stream_subscriber(request) != subscriber:
                     return
@@ -99,7 +101,8 @@ class Synchronization:
                 self._errors.logger.warning("sync stream read failed: %s", exc)
                 frame = {"type": "error", "message": "同步数据暂时不可用"}
             yield f"data: {json.dumps(frame, ensure_ascii=False, default=str)}\n\n"
-            await asyncio.sleep(self._poll_interval())
+            with move_on_after(self._poll_interval()):
+                await shutdown.wait()
 
     async def sync_status(self):
         """获取双向同步健康状态。"""
@@ -281,22 +284,9 @@ class Synchronization:
             )
 
     async def sync_stream(self, request: Request, since_cursor: int = Query(0, ge=0)):
-        """专用 SSE 同步流：服务端实时推送本地变更（与 AI chat streaming 完全分离）。
-
-        客户端监听示例：
-            const es = new EventSource('/api/xcmax/sync/stream?since_cursor=0')
-            es.onmessage = e => { const d = JSON.parse(e.data); console.log(d) }
-        """
         try:
             request.state.sync_subscriber = self._stream_subscriber(request)
         except self._errors.recoverable() as exc:
             raise HTTPException(503, "同步服务暂不可用") from exc
-        return StreamingResponse(
-            self._stream(request, since_cursor),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
-        )
+        request.state.sync_shutdown = Event()
+        return ResumableEventStream(self._stream(request, since_cursor), request.state.sync_shutdown)

@@ -7,6 +7,7 @@ import json
 import time
 from typing import Any
 
+from anyio import Event
 from fastapi import Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -26,6 +27,7 @@ from app.fastapi_routes.domains.agent.route_support import (
     success as _success,
 )
 from app.fastapi_routes.domains.agent.task_routes import router
+from app.http.resumable_sse import ResumableEventStream
 from app.infrastructure.auth.agent_principal import AgentPrincipal, require_agent_principal
 from app.infrastructure.auth.agent_stream import StreamAuthorizer, require_stream_authorizer
 from app.utils.json_safe import json_safe
@@ -77,11 +79,13 @@ async def stream_agent_run_events(
     if error is not None:
         return error
 
+    shutdown = Event()
+
     async def event_stream():
         cursor = after_event_id
         deadline = time.monotonic() + 60.0
         last_write = time.monotonic()
-        while time.monotonic() < deadline:
+        while not shutdown.is_set() and time.monotonic() < deadline:
             if not await authorize():
                 break
             try:
@@ -105,8 +109,4 @@ async def stream_agent_run_events(
             await asyncio.sleep(0.25)
         yield "event: stream.closed\ndata: {}\n\n"
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return ResumableEventStream(event_stream(), shutdown)
