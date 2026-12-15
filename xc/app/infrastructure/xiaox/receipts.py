@@ -1094,6 +1094,30 @@ def sync_child_artifacts(store: XiaoxBindingStore, run_id: str, child_run_id: st
     store.update(run_id, attach, skip_unchanged=True)
 
 
+_CALL_IDENTITY = (
+    "child_task_id", "child_run_id", "fingerprint", "tool_id", "action", "params", "generation",
+    "goal_node_id", "hierarchy_plan_version", "hierarchy_parent_node_id", "narrowed_allowed_actions",
+    "draft_scope", "context_keys",
+)
+
+
+def receipt_groups(calls: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """One current read per original child, only after validating every alias."""
+    aliases: dict[str, list[str]] = {}
+    for call_id in sorted(calls, key=lambda key: (calls[key].get("created_at", ""), key)):
+        call = calls[call_id]
+        ids = aliases.setdefault(call["child_task_id"], [])
+        if ids:
+            prior = calls[ids[0]]
+            if any(
+                call.get(k) != prior.get(k) or type(call.get(k)) is not type(prior.get(k))
+                for k in _CALL_IDENTITY
+            ):
+                raise XiaoxBindingError("evidence_mismatch", "重复调用的原任务与成果身份冲突")
+        ids.append(call_id)
+    return aliases
+
+
 def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict[str, Any]]:
     """Collect the bound result tree and publish one observation against the original call set."""
     from app.application.agent_orchestrator.run_audit_scope import artifact_conflict_owners
@@ -1104,35 +1128,10 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
     original = binding.metadata
     store._validate_goal(binding.run, original)
     calls = original.get("calls", {})
-    identities = (
-        "child_task_id",
-        "child_run_id",
-        "fingerprint",
-        "tool_id",
-        "action",
-        "params",
-        "generation",
-        "goal_node_id",
-        "hierarchy_plan_version",
-        "hierarchy_parent_node_id",
-        "narrowed_allowed_actions",
-        "draft_scope",
-        "context_keys",
-    )
-    observed: dict[str, dict[str, Any]] = {}
-    representatives: dict[str, tuple[str, dict[str, Any]]] = {}
-    aliases: dict[str, list[str]] = {}
-    for call_id in sorted(calls, key=lambda key: (calls[key].get("created_at", ""), key)):
-        call = calls[call_id]
-        task_id = call["child_task_id"]
-        aliases.setdefault(task_id, []).append(call_id)
-        if task_id in representatives:
-            prior = representatives[task_id][1]
-            if any(call.get(key) != prior.get(key) for key in identities):
-                raise XiaoxBindingError("evidence_mismatch", "重复调用的原任务与成果身份冲突")
-        else:
-            representatives[task_id] = (call_id, call)
-            observed[task_id] = read_call_receipt(store, binding, call)
+    aliases = receipt_groups(calls)
+    observed = {
+        task_id: read_call_receipt(store, binding, calls[ids[0]]) for task_id, ids in aliases.items()
+    }
 
     # Different branches may not count the same original result twice or
     # publish different bytes under one artifact identity. Preserve both
@@ -1192,20 +1191,20 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
         if set(current) != set(calls):
             raise XiaoxBindingError("binding_conflict", "成果收集期间预期子任务集合已变化")
         for call_id, call in calls.items():
-            if any(current[call_id].get(key) != call.get(key) for key in identities):
+            if any(current[call_id].get(key) != call.get(key) for key in _CALL_IDENTITY):
                 raise XiaoxBindingError("evidence_mismatch", "成果收集期间原调用身份已变化")
         # One pure metadata CAS for the complete observation. It retains
         # newer receipts and settles each aliased original task only once.
-        for task_id, (call_id, _) in representatives.items():
+        for task_id, ids in aliases.items():
             receipt = observed[task_id]
             apply_record_call(
                 store,
                 run,
                 metadata,
-                call_id,
+                ids[0],
                 child_run_id=receipt.get("run_id", ""),
                 receipt=receipt,
-                observed_aliases=aliases[task_id],
+                observed_aliases=ids,
             )
         fold_runtime_time(store.repository, run, metadata)
         attach_verified_child_artifacts(store, run, current.values())

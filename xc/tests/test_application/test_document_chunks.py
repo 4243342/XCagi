@@ -374,3 +374,131 @@ def test_route_rejects_out_of_range(query: str) -> None:
     client = TestClient(app)
 
     assert client.get(f"/datasets/kb/documents/doc_1/chunks?{query}").status_code == 422
+
+
+@pytest.mark.parametrize("generated", [[], [1.0, 2.0]])
+def test_ingest_chunk_source_and_embedding_authority(tmp_path, generated) -> None:
+    from app.application.dataset_rag.retrieval_policy import _filter_chunks
+
+    class Embedder:
+        embedding_fingerprint = "trusted-model"
+
+        def __call__(self, text: str) -> list[float]:
+            return generated.copy()
+
+    def service():
+        return DatasetRagApplicationService(
+            storage_path=tmp_path / "authority.json",
+            embedder=Embedder(),
+            rebuild_workers_enabled=False,
+            vector_index_backend_name="none",
+        )
+
+    svc = service()
+    common = {
+        "dataset_id": "kb",
+        "tenant_id": "t1",
+        "access_context": _ctx(),
+        "chunk_strategy": "fixed",
+    }
+    old = svc.ingest_document(
+        **common, source="policy", text="old policy", version=1
+    )
+    notes = svc.ingest_document(
+        **common, source="notes", text="independent notes", version=1
+    )
+    kwargs = {
+        **common,
+        "source": "policy",
+        "text": "current policy",
+        "version": 2,
+        "document_id": "current-policy",
+        "idempotency_key": "authority-retry",
+        "metadata": {
+            "source": "notes",
+            "dataset_id": "different-dataset",
+            "_embedding": [9.0],
+            "_embedding_fingerprint": "caller-model",
+            "parser": "local-parser",
+            "tag": "legal",
+        },
+    }
+    current = svc.ingest_document(**kwargs)
+    assert old["success"] and notes["success"] and current["success"]
+    assert current["document_embedding_count"] == bool(generated)
+    assert current["document"]["metadata"]["source"] == "policy"
+    assert current["document"]["metadata"]["dataset_id"] == "kb"
+    assert "_embedding" not in current["document"]["metadata"]
+    assert "_embedding_fingerprint" not in current["document"]["metadata"]
+    assert svc.ingest_document(**kwargs)["document"] == current["document"]
+
+    reloaded = service()
+    chunks = reloaded._repository.datasets["kb"].chunks
+    latest = _filter_chunks(chunks, tenant_id="t1", version="latest", metadata_filter={})
+    assert {chunk.metadata["document_id"] for chunk in latest} == {
+        notes["document"]["document_id"],
+        current["document"]["document_id"],
+    }
+    (chunk,) = [item for item in chunks if item.metadata["document_id"] == "current-policy"]
+    assert chunk.source == chunk.metadata["source"] == "policy"
+    assert chunk.metadata["dataset_id"] == "kb"
+    assert chunk.metadata["parser"] == "local-parser"
+    assert chunk.metadata["tag"] == "legal"
+    if generated:
+        assert chunk.metadata["_embedding"] == generated
+        assert chunk.metadata["_embedding_fingerprint"] == "trusted-model"
+    else:
+        assert "_embedding" not in chunk.metadata
+        assert "_embedding_fingerprint" not in chunk.metadata
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        ("metadata.source", "policy", None),
+        ("metadata.source", "notes", "result_document_chunks_changed"),
+        ("metadata.source", "", "result_document_chunks_changed"),
+        ("metadata.source", None, "result_document_chunks_changed"),
+        ("metadata.source", ["policy"], "result_document_chunks_changed"),
+        ("metadata.source", {}, "result_document_chunks_changed"),
+        ("metadata.source", "MISSING", "result_document_chunks_changed"),
+        ("source", "notes", "result_document_chunks_changed"),
+        ("source_url", "notes", "result_document_chunks_changed"),
+        ("metadata.tenant_id", "other", "result_document_chunks_changed"),
+        ("metadata.dataset_id", "other", "result_document_chunks_changed"),
+        ("metadata.document_version", 0, "result_document_chunks_changed"),
+        ("text", "changed", "result_document_chunks_changed"),
+    ],
+)
+def test_document_readback_requires_authoritative_chunk_source(
+    tmp_path, field, value, expected
+) -> None:
+    from copy import deepcopy
+
+    from app.application.dataset_rag.document_readback import document_content_mismatch
+
+    service = _service(tmp_path)
+    text = "policy"
+    doc_id = _ingest(service, source="policy", text=text)
+    snapshot = service._repository.read_committed_dataset("kb")
+    assert snapshot is not None
+    document = snapshot["documents"][doc_id]
+    chunks = [
+        chunk for chunk in snapshot["chunks"] if chunk["metadata"]["document_id"] == doc_id
+    ]
+    assert len(chunks) == 1
+    assert document_content_mismatch(
+        document, chunks, text=text, access=_ctx(), dataset_id="kb"
+    ) is None
+    chunks = deepcopy(chunks)
+    target = chunks[0]["metadata"] if field.startswith("metadata.") else chunks[0]
+    key = field.split(".")[-1]
+    if value == "MISSING":
+        target.pop(key)
+    else:
+        target[key] = value
+    before = deepcopy((document, chunks))
+    assert document_content_mismatch(
+        document, chunks, text=text, access=_ctx(), dataset_id="kb"
+    ) == expected
+    assert (document, chunks) == before

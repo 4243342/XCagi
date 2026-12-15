@@ -102,18 +102,18 @@ def _response(monkeypatch, raw):
 @pytest.mark.parametrize(
     "raw",
     [
-        '{"success":false,"success":true,"task":{"id":"%s"}}' % TASK_ID,
-        '{"success":true,"task":null,"task":{"id":"%s"}}' % TASK_ID,
-        '{"success":true,"task":{"id":"other","id":"%s"}}' % TASK_ID,
-        '{"success":true,"task":{"id":"%s","state":"failed","state":"done"}}' % TASK_ID,
-        '{"success":true,"task":{"id":"%s","reports":[],"reports":[]}}' % TASK_ID,
-        '{"success":true,"task":{"id":"%s","reports":[{"report":null,"report":{}}]}}' % TASK_ID,
-        '{"success":true,"task":{"id":"%s","reports":['
-        '{"report":{"pushed":false,"pushed":true}}]}}' % TASK_ID,
-        r'{"success":true,"task":{"id":"%s","reports":['
-        r'{"report":{"\u0070ushed":false,"pushed":true}}]}}' % TASK_ID,
-        '{"success":true,"task":{"id":"%s","reports":['
-        '{"report":{"commit_sha":"a","commit_sha":"b"}}]}}' % TASK_ID,
+        f'{{"success":false,"success":true,"task":{{"id":"{TASK_ID}"}}}}',
+        f'{{"success":true,"task":null,"task":{{"id":"{TASK_ID}"}}}}',
+        f'{{"success":true,"task":{{"id":"other","id":"{TASK_ID}"}}}}',
+        f'{{"success":true,"task":{{"id":"{TASK_ID}","state":"failed","state":"done"}}}}',
+        f'{{"success":true,"task":{{"id":"{TASK_ID}","reports":[],"reports":[]}}}}',
+        f'{{"success":true,"task":{{"id":"{TASK_ID}","reports":[{{"report":null,"report":{{}}}}]}}}}',
+        f'{{"success":true,"task":{{"id":"{TASK_ID}","reports":['
+        '{"report":{"pushed":false,"pushed":true}}]}}',
+        rf'{{"success":true,"task":{{"id":"{TASK_ID}","reports":['
+        r'{"report":{"\u0070ushed":false,"pushed":true}}]}}',
+        f'{{"success":true,"task":{{"id":"{TASK_ID}","reports":['
+        '{"report":{"commit_sha":"a","commit_sha":"b"}}]}}',
     ],
 )
 def test_transport_duplicate_get(monkeypatch, raw):
@@ -122,7 +122,7 @@ def test_transport_duplicate_get(monkeypatch, raw):
 
 
 def test_transport_duplicate_create(monkeypatch):
-    raw = '{"accepted":false,"accepted":true,"success":true,"task":{"id":"%s"}}' % TASK_ID
+    raw = f'{{"accepted":false,"accepted":true,"success":true,"task":{{"id":"{TASK_ID}"}}}}'
     with pytest.raises(ValueError, match="duplicate member"):
         _response(monkeypatch, raw).create({})
 
@@ -152,9 +152,10 @@ def test_transport_valid_create(monkeypatch):
 
 
 def test_transport_empty_lookup(monkeypatch):
-    assert _response(monkeypatch, '{"success":true,"task":null}').find_issue(
-        "example/repo", 1, "main"
-    ) is None
+    assert (
+        _response(monkeypatch, '{"success":true,"task":null}').find_issue("example/repo", 1, "main")
+        is None
+    )
 
 
 def test_transport_valid_publication(monkeypatch):
@@ -168,7 +169,7 @@ def test_transport_invalid_identity(monkeypatch):
 
 def test_transport_invalid_json(monkeypatch):
     with pytest.raises(json.JSONDecodeError):
-        _response(monkeypatch, '{').get(TASK_ID)
+        _response(monkeypatch, "{").get(TASK_ID)
 
 
 def test_transport_string_report_still_checked(monkeypatch):

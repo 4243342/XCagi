@@ -87,11 +87,13 @@ def test_catalog_checks_repeated_permission_once_per_projection(trusted_actor, m
 
     actor = trusted_actor(permissions=["customer.view"])
     service = get_auth_service()
-    check = Mock(wraps=service.has_permission)
-    monkeypatch.setattr(service, "has_permission", check)
+    check = Mock(wraps=service.get_user_permissions)
+    monkeypatch.setattr(service, "get_user_permissions", check)
     visible = authorized_tool_specs(actor.context)
     assert ("customers", "query") in visible and ("business_db", "read") in visible
-    assert sum(call.args[1] == "customer.view" for call in check.call_args_list) == 1
+    # One role read plus the independent enterprise product ownership gate.
+    assert 1 <= check.call_count <= 2
+    assert ("customers", "create") not in visible
     with actor.factory.begin() as db:
         db.query(Role).filter_by(name="user").one().permissions = []
     assert actor_tool_denial("customers", "query", actor.context) is not None

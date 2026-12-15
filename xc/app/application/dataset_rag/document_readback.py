@@ -216,6 +216,7 @@ def document_content_mismatch(
             or str(chunk.get("text") or "").strip() != text[start:end].strip()
             or chunk.get("source") != document.get("source")
             or chunk.get("source_url") != document.get("source")
+            or chunk_meta.get("source") != document.get("source")
             or chunk_meta.get("document_id") != document.get("document_id")
             or chunk_meta.get("dataset_id") != dataset_id
             or chunk_meta.get("tenant_id") != tenant

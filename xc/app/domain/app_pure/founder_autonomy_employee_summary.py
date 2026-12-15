@@ -48,37 +48,32 @@ def employee_workforce_gates(
         ):
             return False, False, False
 
-    def meets(count_key: str, ids_key: str, required_key: str, percent: int) -> bool:
-        # Match the source's ceil thresholds, including 12 of 12 at 95%.
-        minimum = (planned * percent + 99) // 100
-        required = coverage.get(required_key, minimum)
+    def has_roster_entries(count_key: str, ids_key: str) -> bool:
         count = coverage.get(count_key)
-        if (
-            type(count) is not int
-            or type(required) is not int
-            or not minimum <= required <= count <= planned
-        ):
+        if type(count) is not int or not 0 < count <= planned:
             return False
         if roster is None:
             return True
         ids = _distinct_ids(coverage.get(ids_key), count)
         return ids is not None and ids <= roster
 
-    assigned = meets("assigned_count", "assigned_employee_ids", "assignment_required_count", 95)
+    # Staffing requirements are independent of the volume of work in either window.
+    minimum = (planned * 95 + 99) // 100
+    required = coverage.get("assignment_required_count", minimum)
+    assigned = (
+        type(required) is int
+        and has_roster_entries("assigned_count", "assigned_employee_ids")
+        and minimum <= required <= coverage["assigned_count"]
+    )
     capable = (
         assigned
         and coverage.get("workforce_ready") is True
-        and meets("proven_count", "employee_ids", "proof_required_count", 80)
+        and has_roster_entries("proven_count", "employee_ids")
     )
     production = (
         assigned
         and coverage.get("production_workforce_ready") is True
-        and meets(
-            "production_proven_count",
-            "production_employee_ids",
-            "production_proof_required_count",
-            80,
-        )
+        and has_roster_entries("production_proven_count", "production_employee_ids")
     )
     return assigned, capable, production
 

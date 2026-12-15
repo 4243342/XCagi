@@ -628,6 +628,7 @@ jobs:
             tests/test_application/test_cross_module_execution_transactions.py \
             tests/test_application/test_agent_resume_state_machine.py tests/test_db \
             tests/test_application/test_payment_service_authority.py \
+            tests/test_services/test_payment_service.py \
             tests/test_application/test_monthly_report_pipeline.py \
             tests/test_application/test_monthly_report_scheduler_contract.py
           python - <<'PY'
@@ -656,6 +657,19 @@ jobs:
           for case in cases:
               assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
               print(f"PASS {case.get('classname')}.{case.get('name')}")
+          expected_payment = {
+              f"test_first_payment_invalid_order_total_is_unverified[{backend}-{value}]"
+              for backend in ("sqlite", "postgres")
+              for value in ("broken", "false", "empty", "none", "nan", "infinity")
+          }
+          payment_cases = [
+              case for case in report.iter("testcase")
+              if case.get("classname") == "tests.test_services.test_payment_service"
+              and case.get("name") in expected_payment
+          ]
+          assert len(payment_cases) == len(expected_payment)
+          assert {case.get("name") for case in payment_cases} == expected_payment
+          assert all(case.find(tag) is None for case in payment_cases for tag in ("failure", "error", "skipped"))
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/task-scope-snapshot.xml" \
             tests/test_application/test_agent_state_snapshot.py \
@@ -718,6 +732,7 @@ jobs:
             tests/test_neuro_bus/test_replanning_experience.py::test_native_cached_windows_revalidate_original_inventory_and_receipts \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential \
+            tests/test_neuro_bus/test_learning_sql_recovery.py::test_legacy_recursive_row_is_quarantined_and_sql_continues \
             tests/test_neuro_bus/test_learning_checkpoint_isolation.py
           python - <<'PY'
           import os
@@ -735,6 +750,21 @@ jobs:
                   name = f"{node}[{backend}]"
                   assert name in cases, f"Missing original learning checkpoint evidence: {name}"
                   assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
+          expected_recursive = {
+              f"test_legacy_recursive_row_is_quarantined_and_sql_continues[{failure}]"
+              for failure in ("deep", "decode", "encode")
+          }
+          recursive_cases = [
+              case for case in report.iter("testcase")
+              if case.attrib.get("classname") == "tests.test_neuro_bus.test_learning_sql_recovery"
+              and case.attrib["name"] in expected_recursive
+          ]
+          assert len(recursive_cases) == len(expected_recursive)
+          assert {case.attrib["name"] for case in recursive_cases} == expected_recursive
+          assert all(
+              case.find(tag) is None
+              for case in recursive_cases for tag in ("skipped", "failure", "error")
+          )
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/knowledge-original-acl.xml" \
             tests/test_routes/test_knowledge_standalone_approval.py

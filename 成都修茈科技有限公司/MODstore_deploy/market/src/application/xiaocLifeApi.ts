@@ -93,6 +93,8 @@ export interface XiaoCLifeState {
   paused: boolean
   stopped?: boolean
   unknown_usage?: boolean
+  planning_hold_sha256?: string | null
+  reviewed_planning_hold?: string
   isolated_planning_hold?: { reserved_tokens: number; replacement: string }
   state_version?: number
   status: string
@@ -117,6 +119,7 @@ export interface XiaoCLifeState {
 }
 
 export interface XiaoCLifeChange {
+  review_planning_hold?: string
   level?: number
   paused?: boolean
   stopped?: boolean

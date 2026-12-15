@@ -315,6 +315,9 @@ def test_completed_retrieval_is_not_published_after_authority_changes(
             release.set()
         result = pending.result(timeout=5)
     assert_unavailable(result, caller)
+    if caller == "chat" and revoke != "document_acl":
+        assert "chat_knowledge_dataset_ids" not in result
+        assert "chat_clearable_dataset_ids" not in result
 
 
 def test_original_chat_bursts_keep_cancelled_work_bounded(recall_host, query_pool, monkeypatch):
@@ -336,3 +339,289 @@ def test_original_chat_bursts_keep_cancelled_work_bounded(recall_host, query_poo
     query_pool.submit(lambda: None).result(timeout=5)
     assert invoked == []
     assert invoke(recall_host, "chat")["chat_knowledge_incomplete"] is False
+
+
+@pytest.mark.parametrize("caller", ["goal", "goal_selected"])
+def test_goal_short_parent_deadline_discards_late_retrieval(
+    recall_host, query_pool, monkeypatch, caller
+):
+    from app.application.tool_execution_deadline import invocation_deadline
+
+    started, release, finished = Event(), Event(), Event()
+
+    def stalled(**kwargs):
+        started.set()
+        release.wait(timeout=5)
+        finished.set()
+        return {"success": True, "chunks": [{"text": "late answer"}]}
+
+    method = "multi_query" if caller == "goal" else "query"
+    monkeypatch.setattr(recall_host.service, method, stalled)
+    try:
+        with invocation_deadline(monotonic() + 1):
+            result = invoke(recall_host, caller)
+        assert started.is_set()
+        assert not finished.is_set()
+        assert_unavailable(result, caller)
+    finally:
+        release.set()
+    assert finished.wait(timeout=3)
+
+
+@pytest.mark.parametrize("caller", ["goal", "goal_selected"])
+def test_goal_deadline_expiring_during_final_revision_is_unavailable(
+    recall_host, query_pool, monkeypatch, caller
+):
+    from app.application.tool_execution_deadline import (
+        invocation_deadline,
+        remaining_invocation_seconds,
+    )
+
+    calls = 0
+
+    def revision():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            sleep(remaining_invocation_seconds(1) + 0.05)
+        return (1, 1, 1, 1)
+
+    method = "multi_query" if caller == "goal" else "query"
+    monkeypatch.setattr(recall_host.service, method, lambda **kw: {"success": True})
+    monkeypatch.setattr(recall_host.service, "recall_revision", revision)
+    with invocation_deadline(monotonic() + 1):
+        result = invoke(recall_host, caller)
+    assert calls == 2
+    assert_unavailable(result, caller)
+
+
+def test_chat_short_parent_deadline_discards_late_retrieval(
+    recall_host, query_pool, monkeypatch
+):
+    from app.application.tool_execution_deadline import invocation_deadline
+
+    recall_host.context["knowledge_dataset_id"] = recall_host.datasets[0]
+    started, release, finished = Event(), Event(), Event()
+
+    def stalled(**kwargs):
+        started.set()
+        release.wait(timeout=5)
+        finished.set()
+        return {"success": True, "chunks": [{"text": "late answer"}]}
+
+    monkeypatch.setattr(recall_host.service, "query", stalled)
+    try:
+        with invocation_deadline(monotonic() + 1):
+            result = invoke(recall_host, "chat")
+        assert started.is_set()
+        assert not finished.is_set()
+        assert_unavailable(result, "chat")
+        assert "chat_knowledge_dataset_ids" not in result
+        assert "chat_clearable_dataset_ids" not in result
+    finally:
+        release.set()
+    assert finished.wait(timeout=3)
+
+
+def test_chat_deadline_expiring_during_final_revision_is_unavailable(
+    recall_host, query_pool, monkeypatch
+):
+    from app.application.tool_execution_deadline import (
+        invocation_deadline,
+        remaining_invocation_seconds,
+    )
+
+    recall_host.context["knowledge_dataset_id"] = recall_host.datasets[0]
+    calls = 0
+
+    def revision():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            sleep(remaining_invocation_seconds(1) + 0.05)
+        return (1, 1, 1, 1)
+
+    monkeypatch.setattr(
+        recall_host.service,
+        "query",
+        lambda **kw: {"success": True, "chunks": [{"text": "late answer"}]},
+    )
+    monkeypatch.setattr(recall_host.service, "recall_revision", revision)
+    with invocation_deadline(monotonic() + 1):
+        result = invoke(recall_host, "chat")
+    assert calls == 2
+    assert_unavailable(result, "chat")
+    assert "chat_knowledge_dataset_ids" not in result
+    assert "chat_clearable_dataset_ids" not in result
+
+
+def test_goal_catalog_repository_lock_is_bounded(recall_host, query_pool, monkeypatch):
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    entered = Event()
+    status = recall_host.service.status
+
+    def observe_status(**kwargs):
+        entered.set()
+        return status(**kwargs)
+
+    monkeypatch.setattr(recall_host.service, "status", observe_status)
+    with ThreadPoolExecutor(max_workers=1) as callers:
+        with recall_host.service._repository.lock.thread_lock:
+            pending = callers.submit(invoke, recall_host, "goal")
+            assert entered.wait(timeout=3)
+            assert pending.result(timeout=3) == [
+                {"source": "dataset_catalog", "status": "unavailable"}
+            ]
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 4.0)
+    assert all(row["status"] == "completed" for row in invoke(recall_host, "goal"))
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_goal_expired_catalog_never_dispatches_query(
+    recall_host, query_pool, monkeypatch, empty
+):
+    from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    catalog = {} if empty else {recall_host.datasets[0]: {"document_count": 1}}
+    dispatched = []
+
+    def late_status(**kwargs):
+        sleep(remaining_invocation_seconds(1) + 0.1)
+        return {"success": True, "datasets": catalog}
+
+    monkeypatch.setattr(recall_host.service, "status", late_status)
+    monkeypatch.setattr(recall, "submit_dataset_query", dispatched.append)
+    assert invoke(recall_host, "goal") == [
+        {"source": "dataset_catalog", "status": "unavailable"}
+    ]
+    assert dispatched == []
+
+
+def test_goal_catalog_and_query_share_one_budget(recall_host, query_pool, monkeypatch):
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    dataset = recall_host.datasets[0]
+
+    def status(**kwargs):
+        sleep(0.6)
+        return {"success": True, "datasets": {dataset: {"document_count": 1}}}
+
+    def query(**kwargs):
+        sleep(0.6)
+        return {"success": True, "chunks": []}
+
+    monkeypatch.setattr(recall_host.service, "status", status)
+    monkeypatch.setattr(recall_host.service, "multi_query", query)
+    result = invoke(recall_host, "goal")
+    assert len(result) == 1 and result[0]["dataset_id"] == dataset
+    assert result[0]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("knowledge_query", [True, False])
+def test_chat_catalog_repository_lock_is_bounded(
+    recall_host, query_pool, monkeypatch, knowledge_query
+):
+    monkeypatch.setattr(chat_evidence, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    entered = Event()
+    status = recall_host.service.status
+
+    def observe_status(**kwargs):
+        entered.set()
+        return status(**kwargs)
+
+    monkeypatch.setattr(recall_host.service, "status", observe_status)
+    message = QUERY if knowledge_query else "你好"
+    with ThreadPoolExecutor(max_workers=1) as callers:
+        with recall_host.service._repository.lock.thread_lock:
+            pending = callers.submit(
+                chat_evidence.prepare_chat_evidence,
+                recall_host.actor.request,
+                recall_host.context,
+                message,
+            )
+            assert entered.wait(timeout=3)
+            result = pending.result(timeout=3)
+            assert result["chat_knowledge_incomplete"] is True
+            assert "chat_knowledge_dataset_ids" not in result
+            assert "chat_clearable_dataset_ids" not in result
+            if knowledge_query:
+                assert result["chat_knowledge_evidence"] == []
+    monkeypatch.setattr(chat_evidence, "_QUERY_TIMEOUT_SECONDS", 4.0)
+    recovered = chat_evidence.prepare_chat_evidence(
+        recall_host.actor.request, recall_host.context, message
+    )
+    assert recovered["chat_knowledge_dataset_ids"] == recall_host.datasets
+    assert "persy-knowledge" in recovered["chat_clearable_dataset_ids"]
+    if knowledge_query:
+        assert recovered["chat_knowledge_incomplete"] is False
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_chat_expired_catalog_never_dispatches_query(recall_host, query_pool, monkeypatch, empty):
+    from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+    monkeypatch.setattr(chat_evidence, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    catalog = {} if empty else {recall_host.datasets[0]: {"document_count": 1}}
+    dispatched = []
+    submit = chat_evidence.submit_dataset_query
+
+    def late_status(**kwargs):
+        sleep(remaining_invocation_seconds(1) + 0.1)
+        return {"success": True, "datasets": catalog}
+
+    def observe_submit(*args, **kwargs):
+        dispatched.append(args)
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(recall_host.service, "status", late_status)
+    monkeypatch.setattr(chat_evidence, "submit_dataset_query", observe_submit)
+    result = invoke(recall_host, "chat")
+    assert_unavailable(result, "chat")
+    assert "chat_knowledge_dataset_ids" not in result
+    assert dispatched == []
+
+
+def test_chat_catalog_and_query_share_one_budget(recall_host, query_pool, monkeypatch):
+    monkeypatch.setattr(chat_evidence, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    dataset = recall_host.datasets[0]
+    started = Event()
+
+    def status(**kwargs):
+        sleep(0.6)
+        return {"success": True, "datasets": {dataset: {"document_count": 1}}}
+
+    def query(**kwargs):
+        started.set()
+        sleep(0.6)
+        return {"success": True, "chunks": [{"text": "late answer"}]}
+
+    monkeypatch.setattr(recall_host.service, "status", status)
+    monkeypatch.setattr(recall_host.service, "query", query)
+    result = invoke(recall_host, "chat")
+    assert started.is_set()
+    assert_unavailable(result, "chat")
+    assert "chat_knowledge_dataset_ids" not in result
+    assert "chat_clearable_dataset_ids" not in result
+
+
+def test_chat_catalog_revocation_is_not_published(recall_host, query_pool, monkeypatch):
+    status = recall_host.service.status
+    dispatched = []
+    submit = chat_evidence.submit_dataset_query
+
+    def revoked_status(**kwargs):
+        catalog = status(**kwargs)
+        revoke_host(recall_host, "permission")
+        return catalog
+
+    def observe_submit(*args, **kwargs):
+        dispatched.append(args)
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(recall_host.service, "status", revoked_status)
+    monkeypatch.setattr(chat_evidence, "submit_dataset_query", observe_submit)
+    result = invoke(recall_host, "chat")
+    assert_unavailable(result, "chat")
+    assert "chat_knowledge_dataset_ids" not in result
+    assert "chat_clearable_dataset_ids" not in result
+    assert dispatched == []

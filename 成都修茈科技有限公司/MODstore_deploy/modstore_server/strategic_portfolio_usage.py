@@ -21,7 +21,7 @@ from sqlalchemy.engine import CursorResult
 
 from modstore_server.db.db_base import get_session_factory
 from modstore_server.strategic_planning_admission import (
-    _MANAGEMENT_PLANNING,
+    MANAGEMENT_SOURCES,
     _check_management_grant,
     admit_snapshot,
 )
@@ -599,7 +599,7 @@ def _settle_planning(
         "cost_basis": (
             "gateway_reported_token_usage_not_supplier_invoice"
             if admission.get("budget_source")
-            in {"existing_platform_gateway_budget", _MANAGEMENT_PLANNING}
+            in {"existing_platform_gateway_budget", *MANAGEMENT_SOURCES}
             else "existing_subscription_usage_not_supplier_invoice"
         ),
         "completed_at": (

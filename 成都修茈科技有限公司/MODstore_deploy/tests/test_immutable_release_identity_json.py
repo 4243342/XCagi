@@ -30,16 +30,9 @@ def duplicate_first(data, key):
     + [("health", duplicate_first(HEALTH, key), False) for key in HEALTH]
     + [
         ("payment", '{"xcmax":{},"xcmax":' + json.dumps(PAYMENT) + "}", False),
-        *[
-            ("payment", '{"xcmax":' + duplicate_first(PAYMENT, key) + "}", False)
-            for key in PAYMENT
-        ],
+        *[("payment", '{"xcmax":' + duplicate_first(PAYMENT, key) + "}", False) for key in PAYMENT],
     ]
-    + [
-        (kind, payload, False)
-        for kind in ("health", "payment")
-        for payload in ("[]", "null", "{")
-    ]
+    + [(kind, payload, False) for kind in ("health", "payment") for payload in ("[]", "null", "{")]
     + [
         ("health", json.dumps({**HEALTH, "git_sha": "wrong"}), False),
         ("payment", json.dumps({"xcmax": {**PAYMENT, "git-sha": "wrong"}}), False),
@@ -71,8 +64,9 @@ PRODUCT_VERSION=1
 PUBLIC_HEALTH_URL="$2"
 curl() {
     local -a args=("$@")
-    if [[ "${args[-1]}" == http://127.0.0.1:8080/actuator/info ]]; then
-        args[-1]="$IDENTITY_TEST_URL"
+    local last=$(($# - 1))
+    if [[ "${args[last]}" == http://127.0.0.1:8080/actuator/info ]]; then
+        args[last]="$IDENTITY_TEST_URL"
     fi
     command curl "${args[@]}"
 }
