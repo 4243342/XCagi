@@ -43,6 +43,7 @@ from app.application.agent_runtime.instructions import _input_text, _split_conve
 from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     initialize_verification_budget,
+    observe_read_completion,
     verification_reserve,
 )
 from app.application.tool_execution_deadline import remaining_invocation_seconds
@@ -322,9 +323,7 @@ async def run_xiaox_agent(
                 raise XiaoxBindingError("token_invalid", "原运行授权已被更新")
             fn(run, metadata)
 
-        if guard is not None:
-            return store.update(run_id, guarded, guard=guard)
-        return store.update(run_id, guarded)
+        return store.update(run_id, guarded, guard=guard)
 
     def consume_format_retry() -> bool:
         consumed = False
@@ -1214,7 +1213,7 @@ async def run_xiaox_agent(
             )
             metadata["active_phase"] = "execution"
 
-        mutate(begin_active)
+        binding = mutate(begin_active)
         actual_config = replace(
             config,
             provider_token=grant.model_token,
@@ -1229,7 +1228,6 @@ async def run_xiaox_agent(
             prepare_runtime_goal_with_deadline,
         )
 
-        binding = store.get(run_id)
         if not binding.run.metadata.get("runtime_goal_contract"):
             goal = await prepare_runtime_goal_with_deadline(
                 binding,
@@ -1269,8 +1267,7 @@ async def run_xiaox_agent(
                     {"goal_digest": goal.contract["digest"]},
                 )
 
-            mutate(bind_goal)
-        binding = store.get(run_id)
+            binding = mutate(bind_goal)
         if not verification_only and not binding.metadata.get("waiting_input"):
             from app.infrastructure.xiaox.lifecycle import require_settled_runtime_attempt
 
@@ -1294,23 +1291,12 @@ async def run_xiaox_agent(
                 "window": config.context_window,
                 "compact_at": config.auto_compact_token_limit,
             }
-            initialize_complexity(
-                run,
-                model_capacities={
-                    "context_window": config.context_window,
-                    **(
-                        {
-                            "max_output_tokens": config.context_window
-                            - config.auto_compact_token_limit
-                        }
-                        if config.auto_compact_token_limit is not None
-                        else {}
-                    ),
-                },
-            )
+            capacities = {"context_window": config.context_window}
+            if config.auto_compact_token_limit is not None:
+                capacities["max_output_tokens"] = config.context_window - config.auto_compact_token_limit
+            initialize_complexity(run, model_capacities=capacities)
 
-        mutate(record_native_configuration)
-        binding = store.get(run_id)
+        binding = mutate(record_native_configuration)
         skill_rules = [
             rule
             for evidence in (binding.run.metadata.get("runtime_goal_contract") or {})
@@ -1356,8 +1342,7 @@ async def run_xiaox_agent(
                 # Omit the override; do not label today's source as their old policy.
                 developer_instructions = None
             else:
-                mutate(pin_instructions)
-                binding = store.get(run_id)
+                binding = mutate(pin_instructions)
                 developer_instructions = binding.run.metadata[POLICY_KEY]["instructions"]
         if verification_only:
             # The same SQL worker lease/grant owns the review. No SDK thread,
@@ -1463,13 +1448,12 @@ async def run_xiaox_agent(
                             {"thread_id": thread_id, "source_sha": observed_source_sha()},
                         )
 
-                    mutate(started)
+                    binding = mutate(started)
                     from app.application.agent_runtime.conversation_attachments import (
                         recalled_attachment_view,
                     )
                     from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
 
-                    binding = store.get(run_id)
                     recalled_patterns, recall_status = await _recall_decomposition_context(binding)
                     store.authenticate(grant.model_token, "model")
 
@@ -1558,16 +1542,17 @@ async def run_xiaox_agent(
                         pending = asyncio.ensure_future(anext(iterator))
                         turn_id = ""
                         terminal_readback_pending = False
+                        next_control_poll = 0.0
                         try:
-                            # The outer asyncio.timeout(remaining) keeps the original task deadline.
-                            # Each 0.5s poll rechecks revocation without renewing that deadline.
-                            # Only explicitly pending original snapshot readback may follow a terminal.
+                            # Poll revocation without renewing the original deadline.
                             while True:
                                 done, _ = await asyncio.wait(
                                     {pending}, timeout=_CONTROL_POLL_SECONDS
                                 )
-                                store.authenticate(grant.model_token, "model")
                                 if not done:
+                                    with observe_read_completion(run_id):
+                                        store.observe_model_turn(grant.model_token)
+                                    next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
                                     continue
                                 try:
                                     event = pending.result()
@@ -1589,6 +1574,14 @@ async def run_xiaox_agent(
                                         "原生事件传输中断，原业务效果待核对",
                                         outcome_unknown=True,
                                     ) from None
+                                # Throttle only private text deltas, never lifecycle events.
+                                if (
+                                    event.get("method") != "item/agentMessage/delta"
+                                    or time.monotonic() >= next_control_poll
+                                ):
+                                    with observe_read_completion(run_id):
+                                        store.observe_model_turn(grant.model_token)
+                                    next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
                                 if event.get("thread_id") != thread_id:
                                     raise XiaoxBindingError(
                                         "binding_conflict", "运行事件不属于当前会话"
@@ -1636,12 +1629,13 @@ async def run_xiaox_agent(
                                     # Commit native identity and monotonic lifecycle facts
                                     # before projecting text or progress to any consumer.
                                     # Host feedback attempts are not SDK turn identities.
-                                    committed = store.record_runtime_event(
-                                        run_id,
-                                        event,
-                                        generation=generation,
-                                        host_attempt=attempt + 1,
-                                    )
+                                    with observe_read_completion(run_id):
+                                        committed = store.record_runtime_event(
+                                            run_id,
+                                            event,
+                                            generation=generation,
+                                            host_attempt=attempt + 1,
+                                        )
                                     if committed is None:
                                         pending = asyncio.ensure_future(anext(iterator))
                                         continue
@@ -1816,13 +1810,14 @@ async def run_xiaox_agent(
                             break
                         output = "\n\n".join(value for value in texts.values() if value.strip())
                         rows = store.receipt_snapshot(run_id)
-                        store.update(
-                            run_id,
-                            lambda run, _metadata: record_runtime_progress(
-                                run, rows, turn_id=turn_id
-                            ),
-                            generation=generation,
-                        )
+                        with observe_read_completion(run_id):
+                            store.update(
+                                run_id,
+                                lambda run, _metadata: record_runtime_progress(
+                                    run, rows, turn_id=turn_id
+                                ),
+                                generation=generation,
+                            )
                         binding = store.get(run_id)
                         feedback_window = binding.metadata.get("user_feedback_window") or {}
                         received_feedback = feedback_window.get("received")

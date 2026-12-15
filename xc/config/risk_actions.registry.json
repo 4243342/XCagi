@@ -263,6 +263,7 @@
         "overview": {
           "description": "市场总览、商品总数、在架、下架、待审核、受限数量；平台管理员只读统计。",
           "risk": "low",
+          "result_semantics": "observation",
           "read_only": true,
           "idempotent": true,
           "required_params": [],
@@ -297,6 +298,7 @@
         "operations_health": {
           "description": "平台管理员只读检查当前服务器运行状态、CPU、内存与磁盘、任务调度器、员工自治健康、失败与停摆数量、待审变更申请数量。",
           "risk": "low",
+          "result_semantics": "observation",
           "read_only": true,
           "idempotent": true,
           "required_params": [],
@@ -395,6 +397,7 @@
         "overview": {
           "description": "客户交付中心、企业客户数量、买断交付、体验交付和定制交付统计；平台管理员只读。按用户实际所问传入 sections：enterprise_customers 企业客户数量、standard 买断交付、trial 体验交付、custom 定制交付；省略时读取全量总览。",
           "risk": "low",
+          "result_semantics": "observation",
           "read_only": true,
           "idempotent": true,
           "required_params": [],
@@ -903,6 +906,7 @@
       "actions": {
         "query": {
           "risk": "low",
+          "result_semantics": "observation",
           "read_only": true,
           "idempotent": true,
           "required_params": [],

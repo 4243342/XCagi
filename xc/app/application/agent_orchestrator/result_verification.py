@@ -449,6 +449,16 @@ def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
         # Explicit failures, factual reads and files still require evidence.
         if _declared_files(call.output):
             return {"status": "inconclusive", "code": "artifact_verifier_unavailable", "checks": []}
+        if contract.get("result_semantics") == "observation":
+            # A point-in-time read proves the bound snapshot only. Re-running
+            # a live counter could yield a different answer or trigger more work.
+            from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+            from app.application.tools.platform_read import valid_observation
+
+            if actor_tool_denial(step.tool_id, step.action, context, call.params) is not None:
+                return {"status": "inconclusive", "code": "result_read_permission_unavailable", "checks": []}
+            if not valid_observation(step.tool_id, step.action, call.params, call.output):
+                return {"status": "failed", "code": "invalid_observation", "checks": []}
         if contract.get("result_semantics") == "factual":
             return {
                 "status": "inconclusive",

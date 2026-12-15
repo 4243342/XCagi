@@ -1038,7 +1038,7 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reply.agentRunTrace?.phases).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'tool', status: 'waiting', node_id: 'call-1' }),
     ]))
-    expect(reply.content).toContain('工具调用结束，正在核对回执')
+    expect(reply.content).toContain('工具调用结束，等待后续响应')
     expect(reply.content).not.toContain('工具执行成功')
     taskStatus = 'blocked'
     readReceipt = async () => ({ ...terminalHistory('blocked'), messages: [{

@@ -930,7 +930,7 @@ class SQLAlchemyTaskExecutionRepository:
             if connection.dialect.name == "sqlite":
                 _begin_poll_write(db)
             elif connection.dialect.name == "postgresql":
-                if owned.with_for_update(nowait=True).one_or_none() is None:
+                if owned.with_for_update(skip_locked=True).one_or_none() is None:
                     return False
 
             # Connection checkout and writer contention count against the lease.

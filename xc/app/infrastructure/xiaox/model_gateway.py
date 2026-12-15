@@ -876,6 +876,8 @@ async def forward_responses(request: Request):
             lambda: store.authenticate(token, audience="model")
         )
     except XiaoxBindingError as exc:
+        if exc.code == "runtime_budget_exhausted":
+            raise HTTPException(408, "Task model deadline is exhausted") from exc
         raise HTTPException(403, "Runtime model authorization is invalid") from exc
     if binding.run_id != getattr(request.app.state, "xiaox_run_id", None):
         raise HTTPException(403, "Runtime model authorization belongs to another task")

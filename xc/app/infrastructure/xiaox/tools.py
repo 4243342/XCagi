@@ -433,68 +433,53 @@ class XiaoxToolBridge:
             authorized_tool_specs,
             capability_history_rates,
         )
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
         allowed_actions = binding.metadata.get("allowed_actions")
         preferred_actions = preferred_actions or set()
         candidates = None
         scores: dict[str, int] = {}
         if allowed_actions is not None or words or preferred_actions:
-            # Search only static contract text before projecting live authority.
-            # The projection changes input schemas, not the searchable text.
-            # Never return a candidate without the original authorization checks.
+            # Filter static text first. Every candidate still passes live projection.
             allowed = set(allowed_actions) if allowed_actions is not None else None
-            candidates = {}
             registry = tool_spec.build_tool_specs_v2()
             query = " ".join(words)
-            # An explicit registered ID is a lookup, not a request for substitutes.
-            # Resolve it before scope filtering, then apply the same live authority.
-            exact_key = (
-                next((key for key in registry if f"{key[0]}.{key[1]}" == query), None)
-                if exact_lookup
-                else None
-            )
-            for key, spec in registry.items():
-                if exact_key is not None and key != exact_key:
-                    continue
-                if allowed is not None and f"{key[0]}.{key[1]}" not in allowed:
-                    continue
-                if inline_only and not inline_contract_supported(spec):
-                    continue
-                candidates[key] = spec
+            # Resolve exact identities before scope filtering to avoid substituting other actions.
+            exact_key = None
+            if exact_lookup:
+                exact_key = next((key for key in registry if ".".join(key) == query), None)
+            candidates = {
+                key: spec for key, spec in registry.items()
+                if (exact_key is None or key == exact_key)
+                and (allowed is None or ".".join(key) in allowed)
+                and (not inline_only or inline_contract_supported(spec))
+            }
             if words:
                 scores = capability_search_scores(
-                    " ".join(words),
-                    (
-                        (f"{key[0]}.{key[1]}", spec.description, spec.owner_mod_id or "")
-                        for key, spec in candidates.items()
-                    ),
+                    query,
+                    ((".".join(k), s.description, s.owner_mod_id or "") for k, s in candidates.items()),
                 )
                 candidates = {
                     key: spec for key, spec in candidates.items()
-                    if scores.get(f"{key[0]}.{key[1]}", 0) > 0
-                    or f"{key[0]}.{key[1]}" in preferred_actions
+                    if scores.get(".".join(key), 0) > 0 or ".".join(key) in preferred_actions
                 }
             if not candidates:
                 return
-        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
         history = capability_history_rates(
             binding.context, {identity for identity, score in scores.items() if score > 0}
         ) if words else {}
 
         def rank(item):
-            key, spec = item
-            identity = f"{key[0]}.{key[1]}"
-            return (
-                identity not in preferred_actions,
-                -scores.get(identity, 0), -history.get(identity, 0.5), key,
-            )
+            key = item[0]
+            identity = ".".join(key)
+            preferred = identity in preferred_actions
+            return not preferred, -scores.get(identity, 0), -history.get(identity, 0.5), key
 
-        # Count only eligible actions against the visible limit.
+        if candidate_limit is not None and candidate_limit <= 0:
+            return
         batches: Iterator[dict[tuple[str, str], ToolActionSpecV2] | None]
         if candidates is not None and candidate_limit is not None:
-            if candidate_limit <= 0:
-                return
             ordered = sorted(candidates.items(), key=rank)
             batches = (
                 dict(ordered[index:index + candidate_limit])
@@ -502,21 +487,24 @@ class XiaoxToolBridge:
             )
         else:
             batches = iter((candidates,))
+        def within_scope(spec, actor):
+            return (not inline_only or inline_contract_supported(spec)) and cls._allowed(
+                spec, binding, resolved_actor=actor if resolved_actor is None else resolved_actor
+            )
+
         remaining = candidate_limit
         try:
             for batch in batches:
                 specs = authorized_tool_specs(
-                    binding.context, include_aiopen=True, specs=batch, raise_on_unavailable=True
+                    binding.context, include_aiopen=True, specs=batch,
+                    raise_on_unavailable=True, within_scope=within_scope,
                 )
-                for _, spec in sorted(specs.items(), key=rank):
-                    if inline_only and not inline_contract_supported(spec):
-                        continue
-                    if cls._allowed(spec, binding, resolved_actor=resolved_actor):
-                        yield spec
-                        if remaining is not None:
-                            remaining -= 1
-                            if remaining <= 0:
-                                return
+                visible = sorted(specs.items(), key=rank)
+                yield from (spec for _, spec in visible[:remaining])
+                if remaining is not None:
+                    remaining -= len(visible)
+                    if remaining <= 0:
+                        return
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
         except RECOVERABLE_ERRORS as exc:
