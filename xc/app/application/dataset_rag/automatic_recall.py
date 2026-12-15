@@ -210,6 +210,7 @@ def goal_dataset_evidence(
                 access, agent_dataset_access_context(context)
             )
             revision = service.recall_revision()
+            check_invocation_deadline()
             if selected:
                 response = service.query(
                     dataset_id=selected, query=query, top_k=5,
@@ -223,17 +224,21 @@ def goal_dataset_evidence(
                     tenant_id=tenant,
                     access_context=current,
                 )
+            check_invocation_deadline()
             return response, revision
 
         future = submit_dataset_query(query_datasets)
         try:
-            result, source_revision = future.result(timeout=_QUERY_TIMEOUT_SECONDS)
+            result, source_revision = future.result(
+                timeout=remaining_invocation_seconds(_QUERY_TIMEOUT_SECONDS)
+            )
         except TimeoutError:
             future.cancel()
             raise
         require_unchanged_recall_access(access, agent_dataset_access_context(context))
         if service.recall_revision() != source_revision:
             raise PermissionError("dataset evidence changed before publication")
+        check_invocation_deadline()
     except RECOVERABLE_ERRORS:
         logger.warning("Xiaox original goal knowledge recall unavailable", exc_info=True)
         result = {}
