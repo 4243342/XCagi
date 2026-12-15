@@ -158,7 +158,7 @@ def test_execution_coverage_counts_only_fresh_successful_roster_receipts(
     )
     assert result["assigned_count"] == result["planned_count"] == 12
     assert result["assignment_required_count"] == 12
-    assert result["proof_required_count"] == result["production_proof_required_count"] == 10
+    assert "proof_required_count" not in result and "production_proof_required_count" not in result
     assert result["assignment_ratio"] == 1.0
     assert result["proof_ratio"] == round(2 / 12, 4)
     assert result["burn_in_proof_ratio"] == round(1 / 12, 4)
@@ -167,8 +167,8 @@ def test_execution_coverage_counts_only_fresh_successful_roster_receipts(
     assert result["shell_employee_ids"] == []
     assert result["invalid_handler_count"] == 0
     assert result["invalid_handler_employee_ids"] == []
-    assert result["workforce_ready"] is False
-    assert result["production_workforce_ready"] is False
+    assert result["workforce_ready"] is True
+    assert result["production_workforce_ready"] is True
     assert result["platform_llm"] == {
         "configured": True,
         "provider": "minimax",

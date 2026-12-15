@@ -37,15 +37,15 @@
           <strong>{{ cronKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : metricPlaceholder('运行态') }}</strong>
           <small v-if="cronKnown">仅统计已注册定时岗位 · 未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
         </article>
-        <article class="metric-card" :class="coverageKnown && typeof coverage.workforce_ready === 'boolean' ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
+        <article class="metric-card" :class="{ unknown: !coverageKnown }">
           <span>能力证明</span>
           <strong>{{ coverageKnown ? `${numberValue(coverage.proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
-          <small v-if="coverageKnown">门槛 {{ numberValue(coverage.proof_required_count) }} 岗 · {{ formatPercent(coverage.proof_ratio) }}</small>
+          <small v-if="coverageKnown">近 {{ coverage.window_hours ?? 24 }} 小时 · {{ formatPercent(coverage.proof_ratio) }}</small>
         </article>
-        <article class="metric-card" :class="productionKnown && typeof coverage.production_workforce_ready === 'boolean' ? coverage.production_workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
+        <article class="metric-card" :class="{ unknown: !productionKnown }">
           <span>生产履职</span>
           <strong>{{ productionKnown ? `${numberValue(coverage.production_proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
-          <small v-if="productionKnown">{{ formatPercent(coverage.production_proof_ratio) }} · {{ platformLlmLabel }}</small>
+          <small v-if="productionKnown">近 {{ coverage.production_window_hours ?? 720 }} 小时 · {{ formatPercent(coverage.production_proof_ratio) }} · {{ platformLlmLabel }}</small>
         </article>
       </div>
 
