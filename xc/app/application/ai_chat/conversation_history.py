@@ -506,6 +506,7 @@ def persist_chat_turn(
     ).strip()
     from app.application.agent_orchestrator.trace_payloads import _payload_status
     from app.domain.task_lifecycle.results import (
+        execution_result_proven_not_executed,
         execution_result_requires_reconciliation,
         execution_result_wait_reason,
     )
@@ -568,6 +569,21 @@ def persist_chat_turn(
     }
     if status == "unknown":
         ui_payload["execution"] = {"effect": "unknown", "outcome": "unknown"}
+    elif (
+        status == "failed"
+        and original_response.get("runtime") == "xiaox"
+        and isinstance(execution := original_response.get("execution"), dict)
+        and execution.get("intent") == "business_read"
+        and execution.get("effect") == "none"
+        and execution_result_proven_not_executed(original_response)
+    ):
+        # Preserve only the host-proven read receipt, never arbitrary execution metadata.
+        ui_payload["execution"] = {
+            "intent": "business_read",
+            "committed": False,
+            "effect": "none",
+            "outcome": "not_executed",
+        }
     elif response_data.get("execution_started") is False:
         ui_payload["execution"] = {"committed": False, "effect": "none", "outcome": "not_executed"}
     continuation = response_data.get("runtime_context_update")
