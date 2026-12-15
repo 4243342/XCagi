@@ -20,6 +20,7 @@ from app.application.agent_orchestrator.run_models import utc_now_iso
 from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 from app.application.agent_orchestrator.tool_spec import (
     ToolActionSpecV2,
+    build_tool_specs_v2,
     get_tool_action_spec,
     validate_tool_call,
 )
@@ -438,8 +439,6 @@ class XiaoxToolBridge:
         candidates = None
         scores: dict[str, int] = {}
         if allowed_actions is not None or words or preferred_actions:
-            from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
-
             # Search only static contract text before projecting live authority.
             # The projection changes input schemas, not the searchable text.
             # Never return a candidate without the original authorization checks.
@@ -637,8 +636,17 @@ class XiaoxToolBridge:
         self, binding: XiaoxBinding, arguments: dict[str, Any],
     ) -> dict[str, Any]:
         params = self.action_parameters(arguments)
-        key = canonical_digest([arguments.get("tool_id"), arguments.get("action")])
-        digest = self._published_entries(binding.metadata, "read_entries").get(key)
+        reads = self._published_entries(binding.metadata, "read_entries")
+        tool, action = arguments.get("tool_id"), arguments.get("action")
+        key = canonical_digest([tool, action])
+        # Only collapse an echoed action for a projected read. Registered dotted IDs win.
+        if key not in reads and isinstance(tool, str) and isinstance(action, str) and action:
+            base = tool.removesuffix(f".{action}")
+            candidate = canonical_digest([base, action])
+            if base and candidate in reads and not build_tool_specs_v2(tool_id=tool):
+                arguments = {**arguments, "tool_id": base}
+                key = candidate
+        digest = reads.get(key)
         if not digest:
             raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
         spec = self.authorized_action_spec(binding, arguments, describe=True)
@@ -926,12 +934,10 @@ class XiaoxToolBridge:
             spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
             if spec is None:
                 raise XiaoxBindingError("capability_not_found", "该能力和动作组合未注册，请重新检索")
-            if spec is not None:
-                action_key = (spec.tool_id, spec.action)
-                spec = authorized_tool_specs(
-                    binding.context, include_aiopen=True, specs={action_key: spec},
-                    raise_on_unavailable=True,
-                ).get(action_key)
+            action_key = (spec.tool_id, spec.action)
+            spec = authorized_tool_specs(
+                binding.context, include_aiopen=True, specs={action_key: spec}, raise_on_unavailable=True,
+            ).get(action_key)
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
         except RECOVERABLE_ERRORS as exc:
