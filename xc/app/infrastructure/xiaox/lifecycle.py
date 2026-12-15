@@ -896,7 +896,7 @@ def claim_call_in_store(
                 validate_hierarchy_call,
             )
             from app.infrastructure.xiaox.binding import XiaoxBinding
-            from app.infrastructure.xiaox.receipts import read_call_receipt
+            from app.infrastructure.xiaox.receipts import read_call_receipt, receipt_groups
 
             issued = [row for row in calls.values() if row.get("goal_node_id") == goal_node_id]
             if issued:
@@ -908,11 +908,13 @@ def claim_call_in_store(
                     raise XiaoxBindingError("call_limit", "原回执别名已达到上限")
                 calls[call_id] = copy.deepcopy(issued[0])
                 return
-            evidence = copy.deepcopy(calls)
-            for row in evidence.values():
+            evidence = {}
+            for ids in receipt_groups(calls).values():
+                row = calls[ids[0]]
                 if row.get("goal_node_id"):
                     receipt = read_call_receipt(store, XiaoxBinding(run), row)
-                    row.update(receipt=receipt, state=receipt["status"])
+                    for identity in ids:
+                        evidence[identity] = dict(calls[identity], receipt=receipt, state=receipt["status"])
             try:
                 node = validate_hierarchy_call(
                     plan,

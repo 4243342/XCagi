@@ -217,3 +217,61 @@ def test_flattened_release_provisioner_with_explicit_output(tmp_path, monkeypatc
     monkeypatch.setattr(sys, "argv", [script, "--output", str(output)])
     assert module.main() == 0
     assert seen == [output.resolve()]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "北辰科技未采用PostgreSQL",
+        "北辰科技不使用ERP",
+        "北辰科技从未使用ERP",
+        "北辰科技停止使用ERP",
+        "北辰科技不再采用ERP",
+        "北辰科技没有在使用ERP",
+        "北辰科技停止继续使用ERP",
+        "北辰科技不能使用ERP",
+        "北辰科技 暂停 使用 ERP",
+        "北辰科技未负责销售",
+        "北辰科技不属于集团",
+        "北辰科技不位于成都",
+        "北辰科技尚未正式使用ERP",
+        "北辰科技没有实际采用ERP",
+        "北辰科技不允许使用ERP",
+        "北辰科技停止日常使用ERP",
+        "北辰科技计划使用ERP",
+        "北辰科技拟采用ERP",
+        "北辰科技尚未开始采用ERP",
+        "北辰科技拒绝继续再使用ERP",
+    ],
+)
+def test_nonaffirmative_relation_is_not_an_entity_or_direct_fact(memory, message):
+    assert extract_explicit_memories(message) == []
+    proposed = {"memory_type": "entity", "value": {"statement": message}}
+    assert review_explicit_capture(proposed, message, "tenant") is None
+    result = memory.capture_conversation_turn(
+        access_context=access(), user_message=message, scope="tenant"
+    )
+    assert result["candidates"] == []
+    assert memory.list_memories(access_context=access())["summary"]["active"] == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "subject"),
+    [
+        ("北辰科技采用PostgreSQL", "北辰科技"),
+        ("不二科技使用ERP", "不二科技"),
+        ("未来科技采用ERP", "未来科技"),
+        ("不停止创新公司使用ERP", "不停止创新公司"),
+        ("北辰科技行业是制造业", "北辰科技"),
+    ],
+)
+def test_affirmative_relation_preserves_company_name(message, subject):
+    (candidate,) = extract_explicit_memories(message)
+    assert candidate["value"]["subject"] == subject
+    assert review_explicit_capture(candidate, message, "tenant") == candidate
+
+
+@pytest.mark.parametrize("message", ["我喜欢不加糖的咖啡", "请记住：我喜欢简洁报告"])
+def test_relation_modifier_guard_preserves_personal_preference(message):
+    (candidate,) = extract_explicit_memories(message, allow_user_reminder=True)
+    assert review_explicit_capture(candidate, message, "user") == candidate

@@ -693,17 +693,29 @@ class XiaoxBindingStore:
             seen = list(metadata.get("tool_observation_seen") or [])
             stalled = stalled + 1 if outcome in seen else 0
             execution = name in {"execute_action", "execute_read"}
-            verified_progress = (
+            verified = (
                 execution
                 and result.get("success") is True
                 and result.get("verified") is True
                 and result.get("status") == "completed"
-                and outcome not in seen
             )
-            if verified_progress:
+            if verified and outcome not in seen:
                 no_business_progress = 0
             elif execution or name in {"capability_search", "capability_describe"}:
-                no_business_progress += 1
+                # A matching describe + verified replay is one stalled attempt.
+                # Both calls still count against the budget and loop detector.
+                prior = history[-2] if len(history) > 1 and isinstance(history[-2], dict) else {}
+                observation = prior.get("observation")
+                described = observation.get("capability") if isinstance(observation, dict) else None
+                if not (
+                    verified and isinstance(described, dict)
+                    and (prior.get("action") or {}).get("tool") == "capability_describe"
+                    and described.get("schema_digest")
+                    and all(
+                        described.get(k) == arguments.get(k) for k in ("tool_id", "action", "schema_digest")
+                    )
+                ):
+                    no_business_progress += 1
             if outcome not in seen:
                 seen.append(outcome)
             metadata.update(

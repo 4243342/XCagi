@@ -35,20 +35,27 @@ def _proposal(setup, **node_fields):
     }
 
 
-def test_live_scope_before_plan_commit(bridge_setup):
+def test_live_scope_before_plan_commit(bridge_setup, monkeypatch):
+    from unittest.mock import Mock
+
     setup = bridge_setup
     valid = _proposal(setup)
+    valid["nodes"].append(dict(valid["nodes"][0], node_id="other", goal="Read another customer"))
+    check = Mock(wraps=setup.bridge.authorized_action_spec)
+    monkeypatch.setattr(setup.bridge, "authorized_action_spec", check)
     for field, value, code in [
         ("schema_digest", "0" * 64, "schema_changed"),
         ("tool_id", "unregistered", "capability_not_found"),
     ]:
         invalid = copy.deepcopy(valid)
-        invalid["nodes"][0]["capability"][field] = value
+        invalid["nodes"][-1]["capability"] = {**invalid["nodes"][-1]["capability"], field: value}
         with pytest.raises(XiaoxBindingError) as error:
             setup.bridge.invoke(setup.grant.mcp_token, "task_plan_revise", invalid)
         assert error.value.code == code
     assert "runtime_hierarchy" not in setup.store.get(setup.run.run_id).run.metadata
     result = setup.bridge.invoke(setup.grant.mcp_token, "task_plan_revise", valid)
+    # One lookup for a bad digest, two for different tools, one per prepare and commit.
+    assert check.call_count == 5
     assert result["success"] and not result["verified"] and result["planning_only"]
     assert result["hierarchy"]["version"] == 1 and not result["hierarchy"]["completed"]
 

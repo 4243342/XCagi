@@ -1226,18 +1226,17 @@ async def run_xiaox_agent(
             tool_bridge.plan_review_config = actual_config
         from app.application.agent_runtime.goal_admission import (
             attach_context_evidence,
-            prepare_runtime_goal,
+            prepare_runtime_goal_with_deadline,
         )
 
         binding = store.get(run_id)
         if not binding.run.metadata.get("runtime_goal_contract"):
-            async with asyncio.timeout(timeout):
-                goal = await asyncio.to_thread(
-                    prepare_runtime_goal,
-                    binding,
-                    history=history,
-                    repository=getattr(store, "repository", None),
-                )
+            goal = await prepare_runtime_goal_with_deadline(
+                binding,
+                timeout=timeout,
+                history=history,
+                repository=getattr(store, "repository", None),
+            )
 
             def bind_goal(run: AgentRun, metadata: dict[str, Any]) -> None:
                 store._validate_current(run, metadata, generation)
