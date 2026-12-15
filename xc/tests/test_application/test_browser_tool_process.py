@@ -178,6 +178,39 @@ def test_actual_executor_keeps_browser_across_steps_and_reaps_entire_tree(browse
     assert browser[2].read_bytes() == events
 
 
+@pytest.mark.parametrize("error", [PermissionError, OSError])
+def test_result_cleanup_error_retires_worker_and_releases_action_lock(browser, monkeypatch, error):
+    first = call(browser, "browser_snapshot")
+    pid = state(first)["pid"]
+    scope = registry.mcp_session_scope(browser[1])
+    worker = workers._WORKERS[(first["server"], scope)]
+    receipt = Path(worker.folder, "result")
+    assert not receipt.exists()
+    unlink = Path.unlink
+    denied = []
+
+    def deny_result_cleanup(path, *args, **kwargs):
+        if path == receipt and path.exists():
+            denied.append(path)
+            raise error("injected receipt cleanup failure")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny_result_cleanup)
+    failed = call(browser, "browser_snapshot")
+    assert denied == [receipt]
+    assert failed["success"] is False and failed["retryable"] is False
+    assert failed["outcome"] == "unknown"
+    assert failed["error_code"] == "mcp_session_lost"
+    assert worker.lost and worker.clean is True
+    assert worker.lock.acquire(blocking=False)
+    worker.lock.release()
+    assert not Path(worker.folder).exists()
+    assert not psutil.pid_exists(pid)
+    events = browser[2].read_bytes()
+    assert call(browser, "browser_snapshot")["error_code"] == "mcp_session_lost"
+    assert browser[2].read_bytes() == events
+
+
 def test_direct_unapproved_input_cannot_use_an_existing_browser_process(browser):
     state(call(browser, "browser_snapshot"))
     denied = call(

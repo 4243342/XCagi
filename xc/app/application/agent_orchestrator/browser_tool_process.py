@@ -349,6 +349,8 @@ class _BrowserWorker:
             output = result["output"]
             if not isinstance(output, dict):
                 raise ValueError("invalid browser tool result")
+            # A failed receipt-file cleanup must use the existing worker failure boundary.
+            Path(self.folder, "result").unlink(missing_ok=True)
             if output.get("outcome") == "unknown" or output.get("error_code") == "mcp_session_lost":
                 self.close()
             return output if self.clean is not False else _failure("tool_cleanup_unresolved")
@@ -362,7 +364,6 @@ class _BrowserWorker:
             return _failure(code if self.clean else "tool_cleanup_unresolved")
         finally:
             stopped.set()
-            Path(self.folder, "result").unlink(missing_ok=True)
             self.expires_at = time.monotonic() + self.config.session_idle_seconds
             self.lock.release()
 
