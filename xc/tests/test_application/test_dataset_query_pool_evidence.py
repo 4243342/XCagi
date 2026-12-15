@@ -315,6 +315,9 @@ def test_completed_retrieval_is_not_published_after_authority_changes(
             release.set()
         result = pending.result(timeout=5)
     assert_unavailable(result, caller)
+    if caller == "chat" and revoke != "document_acl":
+        assert "chat_knowledge_dataset_ids" not in result
+        assert "chat_clearable_dataset_ids" not in result
 
 
 def test_original_chat_bursts_keep_cancelled_work_bounded(recall_host, query_pool, monkeypatch):
@@ -413,6 +416,8 @@ def test_chat_short_parent_deadline_discards_late_retrieval(
         assert started.is_set()
         assert not finished.is_set()
         assert_unavailable(result, "chat")
+        assert "chat_knowledge_dataset_ids" not in result
+        assert "chat_clearable_dataset_ids" not in result
     finally:
         release.set()
     assert finished.wait(timeout=3)
@@ -446,6 +451,8 @@ def test_chat_deadline_expiring_during_final_revision_is_unavailable(
         result = invoke(recall_host, "chat")
     assert calls == 2
     assert_unavailable(result, "chat")
+    assert "chat_knowledge_dataset_ids" not in result
+    assert "chat_clearable_dataset_ids" not in result
 
 
 def test_goal_catalog_repository_lock_is_bounded(recall_host, query_pool, monkeypatch):
@@ -593,6 +600,8 @@ def test_chat_catalog_and_query_share_one_budget(recall_host, query_pool, monkey
     result = invoke(recall_host, "chat")
     assert started.is_set()
     assert_unavailable(result, "chat")
+    assert "chat_knowledge_dataset_ids" not in result
+    assert "chat_clearable_dataset_ids" not in result
 
 
 def test_chat_catalog_revocation_is_not_published(recall_host, query_pool, monkeypatch):

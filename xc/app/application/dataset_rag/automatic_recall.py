@@ -48,12 +48,14 @@ _REQUESTS_INFORMATION = re.compile(
 _DIRECT_ACTION = re.compile(r"(?:帮我|替我|为我|请|立即|马上|直接)\s*" + _WRITE_REQUEST.pattern)
 
 
-_KNOWLEDGE_TOPIC = re.compile(
-    r"知识|资料|文档|手册|指南|说明书|制度|政策|规范|流程|规则|报销|产品|客户|订单|账单|库存|报价|合同"
-    r"|\b(?:polic(?:y|ies)|procedures?|manuals?|documentation|knowledge base)\b",
-    re.I,
+_REFERENCE_TOPIC = re.compile(
+    r"知识|资料|文档|手册|指南|说明书|制度|政策|规范|流程|规则|报销"
+    r"|\b(?:polic(?:y|ies)|procedures?|manuals?|documentation|knowledge base)\b", re.I,
 )
-_EXPLICIT_LOOKUP = re.compile(r"查阅|检索|搜索|查找|查询|查一下|查下|找一下")
+_LOOKUP = re.compile(r"产品|客户|订单|账单|库存|报价|合同|查阅|检索|搜索|查找|查询|查一下|查下|找一下")
+_LIVE_COUNT = re.compile(
+    r"(?:当前|现在|实时|截至|截止|此刻).{0,120}?(?:总数|数量|多少|几[家个笔单]|客户数|订单数|交付数)"
+)
 
 
 def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Future[Any]:
@@ -111,8 +113,12 @@ def require_unchanged_recall_access(
 def is_knowledge_question(message: str, *, for_goal: bool = False) -> bool:
     if not _KNOWLEDGE_QUERY.search(message) or _CONVERSATION_FOLLOWUP.search(message):
         return False
-    if for_goal and not (_KNOWLEDGE_TOPIC.search(message) or _EXPLICIT_LOOKUP.search(message)):
-        return False
+    # Explicit datasets are resolved by goal admission before this implicit recall.
+    if for_goal and not _REFERENCE_TOPIC.search(message):
+        if not _LOOKUP.search(message):
+            return False
+        if _LIVE_COUNT.search(message) and not re.search(r"文件|表格|报表|口径|定义|如何|怎么", message):
+            return False
     if _REQUESTS_INFORMATION.search(message) and not _DIRECT_ACTION.search(message):
         message = _PROCEDURE_SUBJECT.sub("", message)
     return _WRITE_REQUEST.search(message) is None

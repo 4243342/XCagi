@@ -30,7 +30,7 @@
         </article>
         <article class="metric-tile">
           <span>生产履职员工</span><strong>{{ snapshot.live_summary?.production_proven_employees ?? '—' }}<small>/ {{ snapshot.live_summary?.planned_employees ?? '—' }}</small></strong>
-          <span class="metric-status">{{ snapshot.live_summary?.employee_production_workforce_ready === true ? '已达门槛' : snapshot.live_summary?.employee_production_workforce_ready === false ? '未达门槛' : '待核实' }}</span>
+          <span class="metric-status">仅统计实际履职，不含演练</span>
         </article>
         <article class="metric-tile">
           <span>客户验收</span><strong>{{ snapshot.live_summary?.paid_acceptance_count ?? '—' }}<small>项</small></strong>
@@ -179,7 +179,6 @@
             <div><dt>能力回执（含演练）</dt><dd>{{ snapshot.live_summary?.proven_employees || 0 }}/{{ snapshot.live_summary?.planned_employees || 0 }}</dd></div>
             <div><dt>burn-in 演练回执</dt><dd>{{ snapshot.live_summary?.burn_in_proven_employees || 0 }}/{{ snapshot.live_summary?.planned_employees || 0 }}</dd></div>
             <div><dt>生产履职回执（不含演练）</dt><dd>{{ snapshot.live_summary?.production_proven_employees || 0 }}/{{ snapshot.live_summary?.planned_employees || 0 }}</dd></div>
-            <div><dt>生产履职门槛</dt><dd>{{ snapshot.live_summary?.employee_production_workforce_ready ? '已达到 80%' : '未达到 80%' }}</dd></div>
             <div><dt>空壳/无效 handler</dt><dd>{{ snapshot.live_summary?.shell_employees || 0 }} 名</dd></div>
             <div><dt>AI 员工主模型</dt><dd>{{ platformLlmLabel }}</dd></div>
             <div><dt>未解决死信</dt><dd>{{ snapshot.live_summary?.unresolved_dead_letters || 0 }} 条</dd></div>

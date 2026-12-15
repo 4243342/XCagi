@@ -161,8 +161,8 @@ def test_duty_context_rejects_an_untrusted_owner(monkeypatch):
     source = _employees()["top-architect"]
     checked = []
 
-    def untrusted(root):
-        checked.append(root)
+    def untrusted(root, *, context):
+        checked.append((root, context))
         return False, "fixture: source trust denied"
 
     monkeypatch.setattr(management_skills, "verify_direct_python_pack_trust", untrusted)
@@ -179,7 +179,7 @@ def test_duty_context_rejects_an_untrusted_owner(monkeypatch):
         },
         {"employee_collaboration_run": True},
     )
-    assert checked == [source.root]
+    assert checked == [(source.root, {"employee_collaboration_run": True})]
     assert result == {"success": False, "error_code": "management_context_untrusted"}
 
 

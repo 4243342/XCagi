@@ -10,7 +10,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from typing import Any, cast
 
-from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_
+from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_, select
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -124,13 +124,8 @@ def _postgres_task_candidates(column, task_ids: set[str]):
     )
 
 
-def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str):
-    """Reject definite scope mismatches before transferring/hydrating full runs.
-
-    Keep nonstandard legacy payloads and ambiguous scalar conversions for the
-    ordinary mapper and Python predicates; no recent-history window is imposed.
-    PostgreSQL 16 is the supported server image in docker-compose.yml.
-    """
+def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str, query):
+    """Prefilter by owner and scope. Retain legacy and ambiguous rows for RunContextScope.matches."""
     if dialect == "sqlite":
         valid = func.json_valid(column) == 1
         sqlite_payload = case((valid, column), else_="{}")
@@ -149,14 +144,22 @@ def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str):
     elif dialect == "postgresql":
         from sqlalchemy.dialects.postgresql import JSONB
 
-        valid = func.pg_input_is_valid(column, "jsonb")
-        # Guard the cast itself: SQL planners may reorder WHERE expressions.
-        postgres_payload = sql_cast(case((valid, column), else_="{}"), JSON)
+        from app.db.models.agent import AgentRunRecord
+
+        # Parse the owner-filtered payload once. SQL NULL retains malformed legacy
+        # rows for the mapper. JSON preserves the original numeric spelling.
+        context = func.json_extract_path(sql_cast(column, JSON), "metadata", "runtime_context")
+        scoped = query.with_entities(
+            AgentRunRecord.run_id,
+            case(
+                (func.pg_input_is_valid(column, "jsonb"), func.coalesce(context, sql_cast(literal("{}"), JSON)))
+            ).label("ctx"),
+        ).cte().prefix_with("MATERIALIZED", dialect="postgresql")
+        valid = scoped.c.ctx.is_not(None)
 
         def field(key):
-            path = ("metadata", "runtime_context", key)
-            value = func.json_extract_path_text(postgres_payload, *path)
-            kind = func.json_typeof(func.json_extract_path(postgres_payload, *path))
+            value = func.json_extract_path_text(scoped.c.ctx, key)
+            kind = func.json_typeof(func.json_extract_path(scoped.c.ctx, key))
             return value, case(
                 (kind == "string", "text"),
                 (
@@ -167,18 +170,10 @@ def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str):
                 else_=kind,
             )
 
-        raw_revision = func.json_extract_path(
-            postgres_payload, "metadata", "runtime_context", "_conversation_revision"
-        )
-        revision = sql_cast(raw_revision, JSONB) == sql_cast(
-            literal(str(int(scope.revision))), JSONB
-        )
+        saved = sql_cast(func.json_extract_path(scoped.c.ctx, "_conversation_revision"), JSONB)
+        revision = saved == sql_cast(literal(str(int(scope.revision))), JSONB)
         if scope.revision in (0, 1):
-            revision = or_(
-                revision,
-                sql_cast(raw_revision, JSONB)
-                == sql_cast(literal("true" if scope.revision else "false"), JSONB),
-            )
+            revision = or_(revision, saved == sql_cast(literal("true" if scope.revision else "false"), JSONB))
     else:
         return True
 
@@ -216,7 +211,10 @@ def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str):
                 *(kind.not_in(("text", "integer", "true", "false", "null")) for _, kind in fields),
             )
         )
-    return case((valid, and_(*predicates)), else_=True)
+    matches = case((valid, and_(*predicates)), else_=True)
+    if dialect == "postgresql":
+        return AgentRunRecord.run_id.in_(select(scoped.c.run_id).where(matches))
+    return matches
 
 
 def _explicit_task_id(run: AgentRun) -> str:
@@ -1510,7 +1508,7 @@ class SQLAlchemyAgentRunRepository:
             if runtime_scope is not None:
                 query = query.filter(
                     _runtime_scope_candidates(
-                        AgentRunRecord.payload_json, runtime_scope, db.get_bind().dialect.name
+                        AgentRunRecord.payload_json, runtime_scope, db.get_bind().dialect.name, query
                     )
                 )
             query = query.order_by(AgentRunRecord.updated_at.desc())

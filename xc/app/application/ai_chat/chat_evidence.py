@@ -541,6 +541,8 @@ def prepare_chat_evidence(
     except _RECALL_ERRORS:
         if result.get("_chat_evidence_authorized") is True:
             result["chat_knowledge_incomplete"] = True
+        result.pop("chat_knowledge_dataset_ids", None)
+        result.pop("chat_clearable_dataset_ids", None)
         logger.warning("chat knowledge recall unavailable", exc_info=True)
     finally:
         recall_scope.close()
