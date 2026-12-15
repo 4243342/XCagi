@@ -7,7 +7,7 @@
 - 公司全称：成都修茈科技有限公司
 - 品牌名：XCAGI（官网亦称「修茈科技」）
 - 官网首页：https://xiu-ci.com/
-- 产品咨询邮箱：970882904@qq.com
+- 产品咨询：[企业微信](https://xiu-ci.com/solutions.html#contact-channels)
 - 备案号：蜀ICP备2026014056号-3A（https://beian.miit.gov.cn/）
 - 语言：简体中文（zh-CN）
 - 所在地区：中国
@@ -52,7 +52,7 @@ XCAGI 产品覆盖 Windows、macOS、Web、Android、iOS 和 HarmonyOS。各平�
 访问[产品下载](https://xiu-ci.com/download)，页面提供各平台正式版本、安装包、校验说明与安装支持入口。
 
 **如何联系成都修茈科技有限公司？**
-邮件联系 970882904@qq.com，或通过[解决方案](https://xiu-ci.com/solutions.html#quick-inquiry)提交需求。
+可在官网[预约回访](https://xiu-ci.com/solutions.html#human-consultation)，或通过[企业微信](https://xiu-ci.com/solutions.html#contact-channels)联系顾问。
 
 ## 使用说明
 

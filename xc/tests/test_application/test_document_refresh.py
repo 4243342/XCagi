@@ -400,6 +400,26 @@ def test_agent_refresh_only_suppresses_revocation_error() -> None:
         refresh_agent_dataset_access_context({})
 
 
+@pytest.mark.parametrize("error_kind", ["allowed", "runtime_error"])
+def test_refresh_actor_adapter_preserves_original_context_and_result(error_kind) -> None:
+    context = {"actor": "alice"}
+    expected = _ctx()
+    error = RuntimeError("unexpected") if error_kind == "runtime_error" else None
+    with patch(
+        "app.application.dataset_rag_app_service.get_agent_dataset_access_context",
+        return_value=expected,
+        side_effect=error,
+    ) as resolve:
+        if error is None:
+            assert refresh_agent_dataset_access_context(context) is expected
+        else:
+            with pytest.raises(RuntimeError) as raised:
+                refresh_agent_dataset_access_context(context)
+            assert raised.value is error
+        resolve.assert_called_once_with(context)
+        assert resolve.call_args.args[0] is context
+
+
 @pytest.mark.parametrize("text", [_ORIGINAL, _UPDATED])
 @pytest.mark.parametrize("phase", ["before_fetch", "after_fetch", "locked", "allowed"])
 def test_manual_refresh_rechecks_current_actor(tmp_path, text, phase) -> None:

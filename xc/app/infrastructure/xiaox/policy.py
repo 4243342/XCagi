@@ -379,6 +379,21 @@ def encode_vision_challenge() -> str:
     return base64.b64encode(raw.getvalue()).decode("ascii")
 
 
+def _message_text(response: dict, separator: str = "") -> str:
+    """Responses may also mark reasoning parts as output_text."""
+    return separator.join(
+        part["text"]
+        for message in response["output"]
+        if isinstance(message, dict)
+        and message.get("type") == "message"
+        and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict)
+        and part.get("type") == "output_text"
+        and isinstance(part.get("text"), str)
+    )
+
+
 def vision_observation_verified(observed: dict, route: ModelRoute) -> bool:
     from PIL import Image
 
@@ -412,17 +427,7 @@ def vision_observation_verified(observed: dict, route: ModelRoute) -> bool:
             ]
     except (OSError, ValueError, KeyError, Image.DecompressionBombError):
         return False
-    answer = " ".join(
-        part["text"]
-        for message in response["output"]
-        if isinstance(message, dict)
-        and message.get("type") == "message"
-        and isinstance(message.get("content"), list)
-        for part in message["content"]
-        if isinstance(part, dict)
-        and part.get("type") == "output_text"
-        and isinstance(part.get("text"), str)
-    )
+    answer = _message_text(response, " ")
     return answer.lower().split() == expected
 
 
@@ -625,17 +630,7 @@ class RuntimeSettings:
                 output = response.get("output")
                 if not isinstance(output, list):
                     continue
-                text = "".join(
-                    part["text"]
-                    for message in output
-                    if isinstance(message, dict)
-                    for part in (
-                        message["content"] if isinstance(message.get("content"), list) else []
-                    )
-                    if isinstance(part, dict)
-                    and part.get("type") == "output_text"
-                    and isinstance(part.get("text"), str)
-                )
+                text = _message_text(response)
                 try:
                     validator = validator_for(schema)
                     validator.check_schema(schema)

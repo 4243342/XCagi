@@ -199,6 +199,113 @@ def _review(*goals: dict) -> dict:
     return {"goals": list(goals), "violations": [], "uncovered_sources": [], "feedback": ""}
 
 
+def _read_row(child: str) -> dict:
+    operation = {
+        "tool_id": "sales",
+        "action": "query",
+        "params": {"start_date": "2026-12-09", "end_date": "2026-12-15", "per_page": 100},
+    }
+    return {
+        **operation,
+        "fingerprint": canonical_digest(operation),
+        "child_run_id": child,
+        "child_task_id": f"task-{child}",
+        "state": "completed",
+        "read_only": True,
+        "receipt": {
+            "status": "completed",
+            "success": True,
+            "verified": True,
+            "run_id": child,
+            "task_id": f"task-{child}",
+            "verification": {
+                "status": "verified",
+                "accepted": True,
+                "steps": [
+                    {
+                        "status": "verified",
+                        "accepted": True,
+                        "checks": [
+                            {
+                                "source": "business_readback",
+                                "status": "passed",
+                                "evidence": {"tenant_id": "1", "business_fact_verified": True},
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+    }
+
+
+def test_read_goal_can_cite_its_verified_receipt_and_the_delivered_reply():
+    """The advertised enum admits "response"; a read goal must not reject that citation."""
+    answer = "最近7天共 0 单，金额合计 0.00 元。"
+    run = AgentRun(user_id="71", message="最近7天有多少订单？金额合计是多少？", run_id="run-read")
+    contract = build_goal_contract(run)
+    snapshot = goal_evidence_snapshot(contract, [_read_row("run_child_read")], answer)
+    raw = _review(
+        {
+            "goal_id": "g1",
+            "source_id": "request",
+            "source": "最近7天有多少订单？",
+            "kind": "read",
+            "status": "satisfied",
+            "evidence_ids": ["run_child_read", "response"],
+            "reason": "已核验的查询返回 0 条订单，正文给出数量。",
+        }
+    )
+    reviewed, errors = validate_goal_review(raw, contract, snapshot, answer)
+    assert errors == []
+    assert reviewed["goals"][0]["evidence_ids"] == ["run_child_read", "response"]
+
+
+@pytest.mark.parametrize("kind", ["read", "write"])
+@pytest.mark.parametrize(
+    ("citations", "accepted"),
+    [
+        (["run_child", "response"], True),
+        (["run_child"], True),
+        (["response"], False),
+        (["run_child", "missing", "response"], False),
+    ],
+)
+def test_bound_objective_requires_real_receipt_but_allows_reply_citation(
+    kind, citations, accepted
+):
+    answer = "已核对经营目标。"
+    run = AgentRun(user_id="71", message="汇报结果", run_id="run-bound-objective")
+    run.metadata["runtime_context"] = {
+        "_runtime_goal_constraints": {"objective": "核对经营目标"}
+    }
+    contract = build_goal_contract(run)
+    row = _read_row("run_child") if kind == "read" else _batch_write_row("run_child", 1)
+    snapshot = goal_evidence_snapshot(contract, [row], answer)
+    raw = _review(
+        {
+            "goal_id": "report",
+            "source_id": "request",
+            "source": "汇报结果",
+            "kind": "reply",
+            "status": "satisfied",
+            "evidence_ids": ["response"],
+            "reason": "正文已交付。",
+        },
+        {
+            "goal_id": "bound",
+            "source_id": "objective",
+            "source": "核对经营目标",
+            "kind": kind,
+            "status": "satisfied",
+            "evidence_ids": citations,
+            "reason": "原任务回执及正文。",
+        },
+    )
+    _, errors = validate_goal_review(raw, contract, snapshot, answer)
+    assert (not errors) is accepted
+
+
 @pytest.mark.parametrize("revision", [1, 2, 3])
 def test_repeated_json_revisions_bind_inherited_user_terms_to_frozen_rows(revision):
     original = "Write in English; return JSON with subject and body keys."
@@ -499,3 +606,24 @@ def test_attachment_windows_join_exact_original_instead_of_certifying_preview():
     changed = copy.deepcopy(pages)
     changed["middle"]["coverage"]["start"] = 5
     assert aggregate_attachment_windows(changed) is None
+
+
+def test_constraint_scope_may_cite_its_verified_receipt_and_the_reply():
+    """A scope constraint is met by the verified receipt; "response" is not a receipt."""
+    answer = "最近7天共 0 单，金额合计 0.00 元。"
+    run = AgentRun(user_id="71", message="只看最近7天，回答订单数量。", run_id="run-constraint")
+    contract = build_goal_contract(run)
+    snapshot = goal_evidence_snapshot(contract, [_read_row("run_child_read")], answer)
+    raw = _review(
+        _reply_goal(run.message, goal_id="reply"),
+        {
+            **_reply_goal("只看最近7天", goal_id="scope"),
+            "kind": "constraint",
+            "status": "satisfied",
+            "evidence_ids": ["run_child_read", "response"],
+            "reason": "查询参数限定最近7天，正文按该范围回答。",
+        },
+    )
+    reviewed, errors = validate_goal_review(raw, contract, snapshot, answer)
+    assert errors == []
+    assert reviewed["goals"][1]["evidence_ids"] == ["run_child_read", "response"]
