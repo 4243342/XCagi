@@ -778,12 +778,16 @@ def test_discovery_alone_does_not_publish_task_read_projection(bridge_setup):
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_varying_discovery_and_failed_execution_cannot_replenish_progress(trusted_actor, mixed):
+@pytest.mark.parametrize("mixed,limit", [(False, 6), (True, 6), (False, 3)])
+def test_varying_discovery_and_failed_execution_cannot_replenish_progress(trusted_actor, mixed, limit):
+    from app.application.agent_runtime.verification_budget import INTERACTIVE_BUDGET_KEY
+
     actor = trusted_actor()
     store, run, grant = make_binding(actor)
     generation = grant.binding.metadata["generation"]
-    for index in range(6):
+    if limit == 3:
+        store.update(run.run_id, lambda parent, _: parent.metadata.update({INTERACTIVE_BUDGET_KEY: {"tool_calls": 12}}))
+    for index in range(limit):
         name = "execute_action" if mixed and index % 2 else "capability_search"
         arguments = {"query": f"variant-{index}", "call_id": f"call-{index}"}
         result = (
@@ -796,7 +800,7 @@ def test_varying_discovery_and_failed_execution_cannot_replenish_progress(truste
     reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=actor.factory))
     saved = reopened.get(run.run_id)
     assert saved.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
-    assert saved.metadata["tool_call_limit"]["consecutive_without_business_progress"] == 6
+    assert saved.metadata["tool_call_limit"]["consecutive_without_business_progress"] == limit
     assert saved.metadata["calls"] == {}
     with pytest.raises(XiaoxBindingError) as error:
         reopened.authenticate(grant.model_token, "model")

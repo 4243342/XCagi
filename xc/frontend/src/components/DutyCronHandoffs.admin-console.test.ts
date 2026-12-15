@@ -30,6 +30,18 @@ describe('scheduled handoff', () => {
   beforeEach(() => {
     vi.resetAllMocks()
   })
+  it('rejects another employee returned by a stale market service', async () => {
+    get.mockResolvedValueOnce({ kind: 'cron', records: [72] }).mockResolvedValueOnce({ original_order: order, can_accept: true })
+    const w = mount(DutyCronHandoffs, { props: { employeeId: 'other' } })
+    await w.get('button').trigger('click')
+    await flushPromises()
+    expect(get.mock.calls[0][1].employee_id).toBe('other')
+    await w.get('select').setValue('72')
+    await flushPromises()
+    expect(w.text()).not.toContain('交给小 X')
+    expect(post).not.toHaveBeenCalled()
+    w.unmount()
+  })
   it('keeps an inspection-only receipt readable without offering dispatch', async () => {
     const w = await choose(false)
     expect(w.text()).toContain(order.task_id)

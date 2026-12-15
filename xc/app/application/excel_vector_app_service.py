@@ -5,7 +5,7 @@ import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 import pandas as pd
 
@@ -46,6 +46,11 @@ def _get_default_embedder() -> EmbedderPort:
     return HashEmbedder()
 
 
+def read_excel_sheets(source: str | BinaryIO) -> dict[str, pd.DataFrame]:
+    """Use the same cell interpretation for ingestion and independent readback."""
+    return pd.read_excel(source, sheet_name=None, dtype=object, keep_default_na=False)
+
+
 class ExcelVectorIngestApplicationService:
     def __init__(
         self,
@@ -81,7 +86,7 @@ class ExcelVectorIngestApplicationService:
         target_index_id = index_id or uuid.uuid4().hex
         name = (index_name or path.stem or target_index_id).strip()
 
-        sheets = pd.read_excel(file_path, sheet_name=None, dtype=object, keep_default_na=False)
+        sheets = read_excel_sheets(file_path)
         chunks = self._build_chunks(sheets, source_file=path.name)
         if not chunks:
             return {"success": False, "message": "Excel 中没有可索引的有效数据"}

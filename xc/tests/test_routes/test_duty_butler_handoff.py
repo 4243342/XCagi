@@ -72,7 +72,7 @@ def test_handoff_index_forwards_paging_and_kind_only():
             "path": "/",
             "method": "GET",
             "headers": [],
-            "query_string": b"kind=cron&before_id=72&tenant_id=other&limit=10&user_id=99",
+            "query_string": b"kind=cron&employee_id=staff&before_id=72&tenant_id=other&limit=10&user_id=99",
         }
     )
     proxy = AsyncMock(return_value={"kind": "cron", "records": [70]})
@@ -84,6 +84,6 @@ def test_handoff_index_forwards_paging_and_kind_only():
     proxy.assert_awaited_once_with(
         request,
         "GET",
-        "/api/admin/duty-graph/handoffs?kind=cron&before_id=72&limit=10",
+        "/api/admin/duty-graph/handoffs?kind=cron&employee_id=staff&before_id=72&limit=10",
         json_body=None,
     )

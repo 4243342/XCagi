@@ -942,3 +942,19 @@ def test_terminal_evidence_reads_real_xlsx_and_rejects_corrupt_original(
     assert summarize_verification(run)["accepted"] is False
     # The original producer must never be invoked just to verify a file.
     assert step.attempt_count == len(run.tool_calls) == 1
+
+
+@pytest.mark.parametrize("status", ["failed", "verified"])
+@pytest.mark.parametrize("semantics", ["control", "factual"])
+def test_unavailable_code_cannot_override_explicit_verdict(monkeypatch, status, semantics):
+    evidence = {**_passed(), "status": status, "code": "result_verifier_unavailable"}
+    _adapter(monkeypatch, lambda **_: evidence)
+    run, step, call, context = _receipt(read_only=True, result_semantics=semantics)
+    report = verify_step_result(run=run, step=step, call=call, context=context)
+    assert not report["accepted"]
+    if status == "failed":
+        assert report["status"] == "failed"
+        assert report["checks"] == evidence["checks"]
+    else:
+        assert report["status"] == "inconclusive"
+        assert report["code"] == "verification_evidence_invalid"

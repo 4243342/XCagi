@@ -6,8 +6,8 @@ import hashlib
 import json
 import os
 import stat
-from pathlib import Path
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
@@ -101,10 +101,9 @@ def _scheduler(now: datetime) -> dict[str, dict[str, Any]]:
 
 
 def _coverage() -> dict[str, Any] | None:
+    from modstore_server.db.scheduler_ops import JobHealth
     from modstore_server.duty_roster import all_planned_employee_ids
     from modstore_server.employee_execution_coverage import build_execution_coverage
-
-    from modstore_server.db.scheduler_ops import JobHealth
     from modstore_server.models import get_session_factory
 
     # An empty database or an unconfigured employee scheduler isn't a measured gap.
@@ -217,7 +216,7 @@ def discover(
         return []
     existing = {goal["id"] for goal in state["goals"]}
     owner = state["owner_user_id"]
-    goals = []
+    goals: list[dict[str, Any]] = []
     for kind in TITLES:
         item = observations.get(kind)
         if not item or len(existing) + len(goals) >= 100:
