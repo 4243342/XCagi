@@ -713,7 +713,12 @@ class XiaoxBindingStore:
                 tool_no_business_progress=no_business_progress,
                 tool_observation_stalled=stalled,
             )
-            if no_business_progress >= _MAX_NO_BUSINESS_PROGRESS:
+            search_stalled = (
+                run.metadata.get(INTERACTIVE_BUDGET_KEY) is not None and len(history) >= 3
+                and all(isinstance(h, dict) and h.get("action", {}).get("tool") == "capability_search"
+                        for h in history[-3:])
+            )
+            if search_stalled or no_business_progress >= _MAX_NO_BUSINESS_PROGRESS:
                 record_loop_stop(
                     run, metadata, history,
                     {

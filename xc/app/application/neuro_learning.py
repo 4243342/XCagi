@@ -967,7 +967,7 @@ def migrate_legacy_feedback(path: Path, *, limit: int = 500) -> dict[str, Any]:
                     if not isinstance(row.get("extra", {}), dict):
                         raise ValueError("legacy feedback metadata is not an object")
                     canonical(row).encode("utf-8")
-                except (ValueError, UnicodeDecodeError, UnicodeEncodeError):
+                except (ValueError, UnicodeDecodeError, UnicodeEncodeError, RecursionError):
                     row = {
                         "outcome": "legacy.invalid",
                         "trace_id": hashlib.sha256(line).hexdigest(),

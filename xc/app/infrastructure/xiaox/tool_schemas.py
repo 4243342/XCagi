@@ -123,7 +123,7 @@ def mcp_tool_definitions() -> list[Tool]:
     definitions = [
         (
             "capability_search",
-            "检索当前账号获授权的企业工具，直接返回完整输入、输出契约和 schema_digest，可直接提交 execute_action；桌面页面仅供导航。query 留空可分页浏览。",
+            "优先使用 execute_read 已列出的只读契约。缺少所需能力时才检索，返回完整契约和 schema_digest，可直接提交 execute_action；桌面页面仅供导航。query 留空可分页浏览。",
             {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 30},
@@ -361,4 +361,4 @@ def project_task_tool_definitions(
                 f"{spec.tool_id}.{spec.action}（{spec.description[:100]}）" for spec in reads
             )
         projected.append(tool)
-    return projected
+    return sorted(projected, key=lambda tool: tool.name != "execute_read")

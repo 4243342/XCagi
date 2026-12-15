@@ -17,6 +17,7 @@ type Order = {
   }
 }
 const path = '/api/xcmax/market-proxy/admin/duty-graph/handoffs'
+const props = defineProps<{ employeeId?: string }>()
 const center = useAgentTaskCenterStore()
 const records = ref<number[]>([])
 const selected = ref<number>()
@@ -37,7 +38,7 @@ function reset() {
   records.value = []
   message.value = ''
 }
-watch([productReadAccountEpoch, getAuthSessionEpoch], reset, { flush: 'sync' })
+watch([() => props.employeeId, productReadAccountEpoch, getAuthSessionEpoch], reset, { flush: 'sync' })
 onScopeDispose(reset)
 
 async function list(append = false) {
@@ -48,7 +49,7 @@ async function list(append = false) {
   message.value = ''
   try {
     const page = await api.get<{ kind: string; records: number[] }>(path, {
-      kind: 'cron', limit: 30, before_id: records.value.at(-1),
+      kind: 'cron', ...(props.employeeId ? { employee_id: props.employeeId } : {}), limit: 30, before_id: records.value.at(-1),
     }, read)
     if (start !== epoch) return
     if (page.kind !== 'cron' || !Array.isArray(page.records)
@@ -75,7 +76,8 @@ async function preview() {
     const detail = await api.get<{ original_order?: Order; can_accept?: boolean }>(path + '/cron/' + id, {}, read)
     if (start !== epoch) return
     const item = detail.original_order
-    if (!item?.task_id || item.params.input.management_source_ref.job_run_id !== id) {
+    if (!item?.task_id || (props.employeeId && item.params.employee_id !== props.employeeId)
+      || item.params.input.management_source_ref.job_run_id !== id) {
       message.value = '原回执需要核对或审批，暂不能直接派工。'
       return
     }

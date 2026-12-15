@@ -139,9 +139,10 @@ const useLifeStore = defineStore('xiaoc-enterprise-life', () => {
     const owner = actor
     const epoch = generation
     return mutate(async (revision) => {
-      const requested = change.policy && current ? { ...current.policy, ...change.policy } : null
+      const review = change.review_planning_hold
+      const requested = current && (change.policy || review !== undefined) ? { ...current.policy, ...change.policy } : null
       const planning = requested?.management_planning_unlimited === true
-      const checkPlanning = !!requested && (planning || current?.policy.management_planning_unlimited === true)
+      const checkPlanning = !!requested && (review !== undefined || planning || current?.policy.management_planning_unlimited === true)
       if (checkPlanning && (current?.owner_user_id !== owner || current?.revision !== revision || (planning && current?.level !== 4))) {
         throw new Error('管理端规划授权已变更')
       }
@@ -152,7 +153,9 @@ const useLifeStore = defineStore('xiaoc-enterprise-life', () => {
         if (
           next.scope !== 'enterprise' || next.identity_id !== current?.identity_id ||
           next.owner_user_id !== owner || next.revision !== revision + 1 ||
-          (planning && (next.level !== 4 || actual.daily_token_unlimited !== true || actual.authorization_indefinite !== false)) ||
+          (review !== undefined && (next.reviewed_planning_hold ?? '') !== review) ||
+          (review && (review !== next.planning_hold_sha256 || actual.management_planning_unlimited !== false)) ||
+          ((planning || review) && (next.level !== 4 || actual.daily_token_unlimited !== true || actual.authorization_indefinite !== false)) ||
           (checkPlanning
             ? actual.management_planning_unlimited !== planning
             : (actual.management_planning_unlimited ?? false) !== false) ||
