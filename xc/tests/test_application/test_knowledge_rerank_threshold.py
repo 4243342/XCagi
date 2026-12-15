@@ -195,6 +195,67 @@ def test_revocation_while_scoring_drops_anchor(service, model, multi, monkeypatc
     assert [row["score"] for row in result["chunks"]] == [0.70]
 
 
+@pytest.mark.parametrize("method", ["multi_query", "multi_answer"])
+@pytest.mark.parametrize("stage", ["second_query", "global_ranking"])
+def test_multi_revocation_without_floor(service, method, stage, monkeypatch):
+    def revoke():
+        result = service.update_document_acl(
+            "a", "STRONG", acl={"deny_actors": ["7"]}, access_context=READER
+        )
+        assert result["success"], result
+
+    if stage == "second_query":
+        query = service._retrieval.query
+
+        def retrieve(**kwargs):
+            if kwargs["dataset_id"] == "b":
+                revoke()
+            return query(**kwargs)
+
+        monkeypatch.setattr(service._retrieval, "query", retrieve)
+    else:
+        rank = service._answers._pool_retrieve
+
+        def rank_then_revoke(*args, **kwargs):
+            rows = rank(*args, **kwargs)
+            assert any("STRONG" in row["text"] for row in rows)
+            revoke()
+            return rows
+
+        monkeypatch.setattr(service._answers, "_pool_retrieve", rank_then_revoke)
+
+    prompts = []
+
+    def answer(_question, prompt):
+        prompts.append(prompt)
+        return "退款 [1]"
+
+    kwargs = {"llm_call": answer} if method == "multi_answer" else {}
+    result = getattr(service, method)(**options(True, None), rerank=True, **kwargs)
+    assert result["success"], result
+    assert any("EQUAL" in row["text"] for row in result["chunks"])
+    assert "STRONG" not in str(result["chunks"])
+    assert "STRONG" not in str(result["citations"])
+    if method == "multi_answer":
+        assert prompts and "STRONG" not in prompts[0]
+
+
+def test_multi_ordinary_rebuilds_context_from_current_rows(service, monkeypatch):
+    rank = service._answers._pool_retrieve
+
+    def stale_projection(*args, **kwargs):
+        rows = rank(*args, **kwargs)
+        for row in rows:
+            row["metadata"]["context"] = "STALE_PROJECTION"
+        return rows
+
+    monkeypatch.setattr(service._answers, "_pool_retrieve", stale_projection)
+    result = service.multi_query(**options(True, None), rerank=True, context_window=1)
+    assert result["success"] and result["chunks"]
+    assert all(row["metadata"]["context"] == "EXTRA" for row in result["chunks"])
+    assert "STALE_PROJECTION" not in str(result)
+
+
 def test_mounted_routes_and_stream(
     service, model, trusted_actor, local_tools, monkeypatch, tmp_path
 ):
@@ -442,3 +503,74 @@ def test_stream_matches_authoritative_tag_scope(
     if threshold is not None:
         assert len(model._model.batches) == len(expected)
         assert all("EQUAL" in text for batch in model._model.batches for text in batch)
+
+@pytest.mark.parametrize("path", ["single", "multi"])
+@pytest.mark.parametrize(
+    "case, accepted",
+    [
+        ("metadata_source", False),
+        ("source_url", False),
+        ("ranking_channel", True),
+        ("renumbered", True),
+        ("document_id", True),
+        ("qa_id", True),
+        ("tenant", False),
+        ("body", False),
+        ("version", False),
+        ("empty_url", True),
+    ],
+)
+def test_legacy_anchor_source_identity(service, monkeypatch, path, case, accepted):
+    from dataclasses import replace
+
+    from app.application.dataset_rag.models import _chunk_to_dict
+    from app.application.dataset_rag.retrieval import _current_hits
+    from app.infrastructure.rag import RetrievedChunk
+
+    old = RetrievedChunk(
+        text="same",
+        score=0.75,
+        source="bm25",
+        char_end=4,
+        metadata={"tenant_id": "7", "source": "a", "document_version": 1},
+        source_url="https://a.invalid",
+    )
+    current = replace(old, source="a", score=0, metadata=dict(old.metadata))
+    if case == "metadata_source":
+        current.metadata["source"] = "b"
+    elif case == "source_url":
+        current.source_url = "https://b.invalid"
+    elif case == "renumbered":
+        current.chunk_index = 9
+    elif case in ("document_id", "qa_id"):
+        old.metadata[case] = current.metadata[case] = "known"
+        current.metadata["source"] = "renamed"
+        current.source_url = "https://b.invalid"
+    elif case == "tenant":
+        current.metadata["tenant_id"] = "8"
+    elif case == "body":
+        current.text = "new!"
+    elif case == "version":
+        current.metadata["document_version"] = 2
+    elif case == "empty_url":
+        old.source_url = current.source_url = ""
+
+    if path == "single":
+        hits = _current_hits([old], [current])
+        assert bool(hits) == accepted
+        if accepted:
+            assert hits[0].score == 0.75 and hits[0].source == "a"
+    else:
+        row = _chunk_to_dict(old, public=True)
+        row["dataset_id"] = "a"
+        monkeypatch.setattr(service._retrieval, "_current_scope", lambda *args: ([current], []))
+        rows = service._retrieval.recheck_anchors(
+            [row],
+            tenants={"a": "7"},
+            version="",
+            metadata_filter=None,
+            access_context=None,
+        )
+        assert bool(rows) == accepted
+        if accepted:
+            assert rows[0]["score"] == 0.75 and rows[0]["source"] == "a"

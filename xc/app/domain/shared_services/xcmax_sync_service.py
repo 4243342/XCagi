@@ -97,6 +97,10 @@ def _read_sync_object(response: Any, limit: int) -> dict[str, Any]:
         raise ConnectionError("incomplete sync response") from exc
     except http.client.LineTooLong as exc:
         raise ConnectionError("invalid sync HTTP response") from exc
+    except (ConnectionError, TimeoutError):
+        raise
+    except OSError as exc:
+        raise ConnectionError("sync response transport failed") from exc
     if len(raw) > limit:
         raise ValueError("sync response exceeds byte limit")
     if isinstance(expected, int) and len(raw) < expected:

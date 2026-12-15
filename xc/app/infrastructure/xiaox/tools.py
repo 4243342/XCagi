@@ -15,12 +15,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_orchestrator import tool_spec
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import utc_now_iso
 from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 from app.application.agent_orchestrator.tool_spec import (
     ToolActionSpecV2,
-    build_tool_specs_v2,
     get_tool_action_spec,
     validate_tool_call,
 )
@@ -378,11 +378,12 @@ class XiaoxToolBridge:
 
             if not supports_aiopen_step(spec.action):
                 return False
-        allowlist = binding.metadata.get("allowed_actions")
+        allowlist = binding.run.metadata["xiaox_runtime"].get("allowed_actions")
         if allowlist is not None and f"{spec.tool_id}.{spec.action}" not in allowlist:
             return False
         check_params = params or {}
-        event = binding.context.get("_employee_event_binding")
+        context = binding.context
+        event = context.get("_employee_event_binding")
         if params is None and (spec.tool_id, spec.action) == ("employee", "execute") and isinstance(event, dict):
             check_params = {"employee_id": event.get("employee_id")}
         if (spec.tool_id, spec.action) == ("employee", "execute") and params is not None:
@@ -403,7 +404,7 @@ class XiaoxToolBridge:
                 return False
         return (
             actor_tool_denial(
-                spec.tool_id, spec.action, binding.context, check_params,
+                spec.tool_id, spec.action, context, check_params,
                 resolved_actor=resolved_actor, resolved_spec=spec,
             )
             is None
@@ -443,7 +444,7 @@ class XiaoxToolBridge:
             # Never return a candidate without the original authorization checks.
             allowed = set(allowed_actions) if allowed_actions is not None else None
             candidates = {}
-            registry = build_tool_specs_v2()
+            registry = tool_spec.build_tool_specs_v2()
             query = " ".join(words)
             # An explicit registered ID is a lookup, not a request for substitutes.
             # Resolve it before scope filtering, then apply the same live authority.
@@ -641,7 +642,7 @@ class XiaoxToolBridge:
         if key not in reads and isinstance(tool, str) and isinstance(action, str) and action:
             base = tool.removesuffix(f".{action}")
             candidate = canonical_digest([base, action])
-            if base and candidate in reads and not build_tool_specs_v2(tool_id=tool):
+            if base and candidate in reads and not tool_spec.build_tool_specs_v2(tool_id=tool):
                 arguments = {**arguments, "tool_id": base}
                 key = candidate
         digest = reads.get(key)
