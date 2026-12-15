@@ -118,17 +118,24 @@ def conversation_upload_directory(run: AgentRun, context: dict[str, Any]) -> lis
     scope = conversation_upload_scope(context)
     if scope is None or not run.user_id.isdecimal():
         return []
+    tenant_id = int(scope.tenant_id)
+
+    def live_uploads(db):
+        return db.query(EltUpload.id, EltUpload.sha256).filter(
+            EltUpload.owner_user_id == int(run.user_id),
+            EltUpload.tenant_id == tenant_id,
+            EltUpload.expires_at > utc_now_naive(),
+        )
+
+    # An empty owner index rules out all history. Recheck expiry after the scan.
+    with tenant_scope(tenant_id), get_db() as db:
+        if live_uploads(db).first() is None:
+            return []
     originals = get_agent_run_repository().list_recent(
         user_id=run.user_id,
         runtime_scope=scope,
-        matches=lambda earlier: (
-            earlier.created_at < run.created_at
-            and bool(
-                (earlier.metadata.get("runtime_goal_contract") or {})
-                .get("request", {})
-                .get("attachments")
-            )
-        ),
+        matches=lambda earlier: earlier.created_at < run.created_at
+        and bool((earlier.metadata.get("runtime_goal_contract") or {}).get("request", {}).get("attachments")),
         limit=_MAX_SOURCE_RUNS,
     )
     uploads: dict[str, ConversationUpload] = {}
@@ -137,18 +144,8 @@ def conversation_upload_directory(run: AgentRun, context: dict[str, Any]) -> lis
             uploads.setdefault(ref.upload_id, ref)
     if not uploads:
         return []
-    with tenant_scope(int(scope.tenant_id)), get_db() as db:
-        rows = (
-            db.query(EltUpload.id, EltUpload.sha256)
-            .filter(
-                EltUpload.id.in_(uploads),
-                EltUpload.owner_user_id == int(run.user_id),
-                EltUpload.tenant_id == int(scope.tenant_id),
-                EltUpload.expires_at > utc_now_naive(),
-            )
-            .all()
-        )
-    available = dict(rows)
+    with tenant_scope(tenant_id), get_db() as db:
+        available = dict(live_uploads(db).filter(EltUpload.id.in_(uploads)).all())
     return [ref.descriptor() for key, ref in uploads.items() if available.get(key) == ref.sha256][
         :_MAX_REFERENCES
     ]

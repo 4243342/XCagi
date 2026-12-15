@@ -95,6 +95,8 @@ def _read_sync_object(response: Any, limit: int) -> dict[str, Any]:
         raw = response.read(limit + 1)
     except http.client.IncompleteRead as exc:
         raise ConnectionError("incomplete sync response") from exc
+    except http.client.LineTooLong as exc:
+        raise ConnectionError("invalid sync HTTP response") from exc
     if len(raw) > limit:
         raise ValueError("sync response exceeds byte limit")
     if isinstance(expected, int) and len(raw) < expected:
@@ -141,7 +143,7 @@ def _prime_csrf_cookie(
         req = urllib.request.Request(f"{base_url}/api/health", method="GET")
         with _open_sync_request(opener, req, timeout=10) as resp:
             resp.read(4096)
-    except (*RECOVERABLE_ERRORS, http.client.IncompleteRead) as exc:
+    except (*RECOVERABLE_ERRORS, http.client.IncompleteRead, http.client.LineTooLong) as exc:
         logger.debug("prime sync csrf cookie failed: %s", exc)
     return _csrf_token_from_jar(jar)
 

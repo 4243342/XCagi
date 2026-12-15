@@ -571,7 +571,10 @@ class CyclePorts:
         from modstore_server.models import get_session_factory
         from modstore_server.services.llm import chat_dispatch_via_platform_only
         from modstore_server.strategic_planning_admission import MANAGEMENT_SOURCES
-        from modstore_server.strategic_portfolio_usage import planning_admission, planning_usage_scope
+        from modstore_server.strategic_portfolio_usage import (
+            planning_admission,
+            planning_usage_scope,
+        )
 
         try:
             with get_session_factory()() as session:
@@ -589,9 +592,13 @@ class CyclePorts:
 
             grant = _store().management_planning_grant(self.claim["owner_user_id"])
             if (
-                provider != "litellm" or not grant or hold["owner_user_id"] != grant["owner_user_id"]
-                or (grant["grant_revision"] != hold["grant_revision"]
-                    and grant.get("replacement") != hold["replacement"])
+                provider != "litellm"
+                or not grant
+                or hold["owner_user_id"] != grant["owner_user_id"]
+                or (
+                    grant["grant_revision"] != hold["grant_revision"]
+                    and grant.get("replacement") != hold["replacement"]
+                )
             ):
                 raise LifeBlocked("planning_hold_requires_review")
             key, base = platform_credentials(provider)

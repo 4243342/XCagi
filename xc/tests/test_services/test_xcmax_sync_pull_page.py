@@ -648,7 +648,7 @@ def test_incomplete_health_probe_does_not_consume_pending_rows(store, monkeypatc
 
 
 @pytest.mark.parametrize("direction", ["push", "pull"])
-@pytest.mark.parametrize("framing", ["status", "version", "header"])
+@pytest.mark.parametrize("framing", ["status", "version", "header", "chunk_size", "trailer"])
 def test_invalid_http_response_preserves_sync_state(store, monkeypatch, direction, framing):
     from app.domain.shared_services.xcmax_sync_service import pull_from_remote, push_outbox
 
@@ -658,7 +658,10 @@ def test_invalid_http_response_preserves_sync_state(store, monkeypatch, directio
     db.append_change("stock", "2", "insert", {"qty": 8})
     original = [row["delivery_id"] for row in db.get_pending_outbox()]
     assert len(original) == 2
+    chunk_header = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
     invalid = {
+        "chunk_size": chunk_header + b"1;" + b"x" * 66000 + b"\r\n",
+        "trailer": chunk_header + b"2\r\n{}\r\n0\r\nX: " + b"x" * 66000 + b"\r\n\r\n",
         "status": b"NOT HTTP\r\n\r\n",
         "version": b"HTTP/9.9 200 OK\r\n\r\n",
         "header": b"HTTP/1.1 200 OK\r\nX-Fill: " + b"x" * 66000 + b"\r\n\r\n",
@@ -712,3 +715,22 @@ def test_invalid_http_response_preserves_sync_state(store, monkeypatch, directio
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize("line_type", ["chunk size", "trailer line"])
+def test_overlong_health_probe_does_not_consume_pending_rows(store, monkeypatch, line_type):
+    from http.client import LineTooLong
+    from unittest.mock import MagicMock
+
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    db, _ = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    original = db.get_pending_outbox()[0]["delivery_id"]
+    probe = MagicMock()
+    probe.__enter__.return_value.read.side_effect = LineTooLong(line_type)
+    request = MagicMock(side_effect=[probe, TimeoutError()])
+    monkeypatch.setattr(service, "_open_sync_request", request)
+    assert service.push_outbox("127.0.0.1", 9999) == {"sent": 0, "failed": 1, "total_pending": 1}
+    assert request.call_count == 2
+    assert db.get_pending_outbox()[0]["delivery_id"] == original
