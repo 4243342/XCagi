@@ -570,10 +570,8 @@ class CyclePorts:
         from modstore_server.llm_api import resolve_default_llm_route
         from modstore_server.models import get_session_factory
         from modstore_server.services.llm import chat_dispatch_via_platform_only
-        from modstore_server.strategic_portfolio_usage import (
-            planning_admission,
-            planning_usage_scope,
-        )
+        from modstore_server.strategic_planning_admission import MANAGEMENT_SOURCES
+        from modstore_server.strategic_portfolio_usage import planning_admission, planning_usage_scope
 
         try:
             with get_session_factory()() as session:
@@ -584,15 +582,16 @@ class CyclePorts:
             raise LifeBlocked("platform_model_not_configured") from exc
         provider, model = route["provider"], route["model"]
         hold = self.state.get("isolated_planning_hold")
+        grant = None
         if hold:
             from modstore_server.llm_catalog import get_models_for_credentials
             from modstore_server.llm_key_resolver import platform_credentials
 
+            grant = _store().management_planning_grant(self.claim["owner_user_id"])
             if (
-                provider != "litellm"
-                or not self.state["policy"].get("management_planning_unlimited")
-                or hold["owner_user_id"] != self.claim["owner_user_id"]
-                or hold["grant_revision"] != self.state.get("management_planning_grant_revision")
+                provider != "litellm" or not grant or hold["owner_user_id"] != grant["owner_user_id"]
+                or (grant["grant_revision"] != hold["grant_revision"]
+                    and grant.get("replacement") != hold["replacement"])
             ):
                 raise LifeBlocked("planning_hold_requires_review")
             key, base = platform_credentials(provider)
@@ -621,7 +620,8 @@ class CyclePorts:
             if diagnostic in BLOCKED_SUMMARIES:
                 self.details["quota_diagnostic"] = diagnostic
             raise LifeBlocked("platform_quota_unknown_or_exhausted")
-        if hold and admission.get("budget_source") != "xiaoc_management_planning_unlimited":
+        management = admission.get("budget_source") in MANAGEMENT_SOURCES
+        if hold and (not management or admission.get("management_grant") != grant):
             raise LifeBlocked("planning_hold_requires_review")
         admission = dict(admission)
         admission["max_total_tokens"] = min(
@@ -630,7 +630,6 @@ class CyclePorts:
         # Budget for a complete management decision BEFORE selecting observations.
         # The gateway charges the same conservative prompt bound in its reservation.
         # A full context used to leave only 128-280 tokens for the JSON object.
-        management = admission.get("budget_source") == "xiaoc_management_planning_unlimited"
         output_reserve = min(1600, admission["max_output_tokens"]) if management else 128
         try:
             messages, refs = cognition_messages(

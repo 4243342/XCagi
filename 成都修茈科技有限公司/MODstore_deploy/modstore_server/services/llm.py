@@ -388,6 +388,7 @@ async def chat_dispatch_via_platform_only(
         }
 
     from modstore_server.llm_chat_proxy import normalize_model
+    from modstore_server.strategic_planning_admission import MANAGEMENT_SOURCES
     from modstore_server.strategic_portfolio_usage import (
         complete_platform_call,
         platform_call_reservation,
@@ -407,8 +408,7 @@ async def chat_dispatch_via_platform_only(
             provider == "litellm"
             and model == "xcmax-xiaomi-fast"
             and reservation.get("kind") == "strategic_planning"
-            and reservation.get("admission", {}).get("budget_source")
-            == "xiaoc_management_planning_unlimited"
+            and reservation.get("admission", {}).get("budget_source") in MANAGEMENT_SOURCES
         ):
             format_kwargs = {
                 "response_format": {"type": "json_object"},
