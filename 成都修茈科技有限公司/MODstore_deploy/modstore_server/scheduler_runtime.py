@@ -226,18 +226,19 @@ def self_maintenance_failure_code(status: str, error: object) -> str:
 
 
 def public_error_code(job_id: str, error: object) -> str | None:
-    """Expose only reviewed scheduler codes, never raw exception text.
-
-    The runtime endpoint is public. Scheduler errors can include provider or
-    file-system details, so an error string is not a safe observability field.
-    Employee cron wrappers deliberately raise a small allowlisted vocabulary.
-    Any other job may expose only an allowlisted exception type, or a whole
-    string that is already a lowercase code.
+    """Expose only reviewed job codes, safe exception types or whole lowercase codes.
+    Public health must never include provider messages or file-system details.
     """
-
     text = str(error or "").strip()
     if not text:
         return None
+    if job_id == "storage_pressure_self_heal":
+        storage = re.fullmatch(
+            r"RuntimeError\('(storage_self_heal_unresolved:(?:no_safe_candidates|pressure_persists|"
+            r"repair_failed|observation_failed|audit_failed|operator_veto|lease_busy|pressure_cooldown))'\)", text,
+        )
+        if storage:
+            return storage.group(1)
     if job_id == _SELF_MAINTENANCE_JOB:
         maintenance = _SAFE_SELF_MAINTENANCE_FAILURE.fullmatch(text)
         if maintenance:
