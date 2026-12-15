@@ -446,3 +446,65 @@ def test_chat_deadline_expiring_during_final_revision_is_unavailable(
         result = invoke(recall_host, "chat")
     assert calls == 2
     assert_unavailable(result, "chat")
+
+
+def test_goal_catalog_repository_lock_is_bounded(recall_host, query_pool, monkeypatch):
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    entered = Event()
+    status = recall_host.service.status
+
+    def observe_status(**kwargs):
+        entered.set()
+        return status(**kwargs)
+
+    monkeypatch.setattr(recall_host.service, "status", observe_status)
+    with ThreadPoolExecutor(max_workers=1) as callers:
+        with recall_host.service._repository.lock.thread_lock:
+            pending = callers.submit(invoke, recall_host, "goal")
+            assert entered.wait(timeout=3)
+            assert pending.result(timeout=3) == [
+                {"source": "dataset_catalog", "status": "unavailable"}
+            ]
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 4.0)
+    assert all(row["status"] == "completed" for row in invoke(recall_host, "goal"))
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_goal_expired_catalog_never_dispatches_query(
+    recall_host, query_pool, monkeypatch, empty
+):
+    from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    catalog = {} if empty else {recall_host.datasets[0]: {"document_count": 1}}
+    dispatched = []
+
+    def late_status(**kwargs):
+        sleep(remaining_invocation_seconds(1) + 0.1)
+        return {"success": True, "datasets": catalog}
+
+    monkeypatch.setattr(recall_host.service, "status", late_status)
+    monkeypatch.setattr(recall, "submit_dataset_query", dispatched.append)
+    assert invoke(recall_host, "goal") == [
+        {"source": "dataset_catalog", "status": "unavailable"}
+    ]
+    assert dispatched == []
+
+
+def test_goal_catalog_and_query_share_one_budget(recall_host, query_pool, monkeypatch):
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 1.0)
+    dataset = recall_host.datasets[0]
+
+    def status(**kwargs):
+        sleep(0.6)
+        return {"success": True, "datasets": {dataset: {"document_count": 1}}}
+
+    def query(**kwargs):
+        sleep(0.6)
+        return {"success": True, "chunks": []}
+
+    monkeypatch.setattr(recall_host.service, "status", status)
+    monkeypatch.setattr(recall_host.service, "multi_query", query)
+    result = invoke(recall_host, "goal")
+    assert len(result) == 1 and result[0]["dataset_id"] == dataset
+    assert result[0]["status"] == "unavailable"

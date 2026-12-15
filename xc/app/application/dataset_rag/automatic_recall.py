@@ -181,6 +181,16 @@ def goal_dataset_evidence(
     selected: str,
 ) -> list[dict[str, Any]]:
     """Resolve live scope, retrieve source positions, and freeze only confirmed hits."""
+    # Directory discovery and query consume one original recall budget.
+    # The existing repository lock observes this cooperative deadline even
+    # before any work is submitted to the bounded query pool.
+    with invocation_deadline(monotonic() + _QUERY_TIMEOUT_SECONDS):
+        return _goal_dataset_evidence(context, query=query, selected=selected)
+
+
+def _goal_dataset_evidence(
+    context: dict[str, Any], *, query: str, selected: str
+) -> list[dict[str, Any]]:
     from app.application.dataset_rag_app_service import get_dataset_rag_app_service
     from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
 
@@ -196,7 +206,11 @@ def goal_dataset_evidence(
         scope: dict[str, Any] = {"tenant_id": tenant, "access_context": access}
         service = get_dataset_rag_app_service()
         if not selected:
+            check_invocation_deadline()
             catalog = service.status(include_documents=False, **scope)
+            check_invocation_deadline()
+            require_unchanged_recall_access(access, agent_dataset_access_context(context))
+            check_invocation_deadline()
             if not catalog.get("success"):
                 return [{"source": "dataset_catalog", "status": "unavailable"}]
             targets = visible_dataset_ids(catalog.get("datasets"))
@@ -227,6 +241,7 @@ def goal_dataset_evidence(
             check_invocation_deadline()
             return response, revision
 
+        check_invocation_deadline()
         future = submit_dataset_query(query_datasets)
         try:
             result, source_revision = future.result(
