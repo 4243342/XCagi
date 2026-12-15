@@ -606,3 +606,24 @@ def test_attachment_windows_join_exact_original_instead_of_certifying_preview():
     changed = copy.deepcopy(pages)
     changed["middle"]["coverage"]["start"] = 5
     assert aggregate_attachment_windows(changed) is None
+
+
+def test_constraint_scope_may_cite_its_verified_receipt_and_the_reply():
+    """A scope constraint is met by the verified receipt; "response" is not a receipt."""
+    answer = "最近7天共 0 单，金额合计 0.00 元。"
+    run = AgentRun(user_id="71", message="只看最近7天，回答订单数量。", run_id="run-constraint")
+    contract = build_goal_contract(run)
+    snapshot = goal_evidence_snapshot(contract, [_read_row("run_child_read")], answer)
+    raw = _review(
+        _reply_goal(run.message, goal_id="reply"),
+        {
+            **_reply_goal("只看最近7天", goal_id="scope"),
+            "kind": "constraint",
+            "status": "satisfied",
+            "evidence_ids": ["run_child_read", "response"],
+            "reason": "查询参数限定最近7天，正文按该范围回答。",
+        },
+    )
+    reviewed, errors = validate_goal_review(raw, contract, snapshot, answer)
+    assert errors == []
+    assert reviewed["goals"][1]["evidence_ids"] == ["run_child_read", "response"]
