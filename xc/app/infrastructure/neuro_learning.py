@@ -378,7 +378,7 @@ class LearningStore:
                 ):
                     raise ValueError("learning observation binding changed")
                 row = dict(row, sequence=record.id)
-            except (ValueError, UnicodeDecodeError, UnicodeEncodeError):
+            except (ValueError, UnicodeDecodeError, UnicodeEncodeError, RecursionError):
                 row = {
                     "event_id": record.correlation_id,
                     "scope": record.source,
@@ -454,7 +454,7 @@ class LearningStore:
                         == (extra.get("tenant_id"), extra.get("mod_id"))
                         and digest(payload) == extra.get("source_payload_sha256")
                     )
-                except (ValueError, UnicodeDecodeError, UnicodeEncodeError):
+                except (ValueError, UnicodeDecodeError, UnicodeEncodeError, RecursionError):
                     unchanged = False
                 if not unchanged:
                     reason = "source_changed_or_missing"
