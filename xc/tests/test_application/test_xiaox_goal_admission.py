@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import time
+from contextlib import nullcontext
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.application.agent_runtime import goal_admission
 from app.application.agent_runtime.goal_admission import prepare_runtime_goal
+from app.application.tool_execution_deadline import (
+    check_invocation_deadline,
+    invocation_deadline,
+    remaining_invocation_seconds,
+)
 from app.domain.task_lifecycle.agent_runtime_contract import (
     AgentRuntimeContractError,
     build_goal_contract,
@@ -552,3 +563,85 @@ def test_goal_memory_evidence_is_limited_to_second_authority_and_budget(
         assert prepare_runtime_goal(XiaoxBinding(run)).contract == contract
     finally:
         module.reset_user_memory_service()
+
+
+@pytest.mark.parametrize(
+    "parent_seconds,durable_seconds,expected", [(None, 10, 10), (2, 10, 2), (None, 60, 20)]
+)
+def test_bounded_goal_admission_inherits_original_deadline(
+    monkeypatch, parent_seconds, durable_seconds, expected
+):
+    binding = SimpleNamespace(metadata={"deadline_at": time.time() + durable_seconds})
+    seen = []
+    marker = object()
+    original_history = [{"role": "user", "content": "original"}]
+
+    def prepare(original, *, history, repository):
+        assert original is binding and history == original_history and repository is marker
+        seen.append(remaining_invocation_seconds(100))
+        return marker
+
+    monkeypatch.setattr(goal_admission, "prepare_runtime_goal", prepare)
+    scope = (
+        invocation_deadline(time.monotonic() + parent_seconds)
+        if parent_seconds is not None
+        else nullcontext()
+    )
+    with scope:
+        before = remaining_invocation_seconds(100)
+        result = asyncio.run(
+            goal_admission.prepare_runtime_goal_with_deadline(
+                binding, timeout=20, history=original_history, repository=marker
+            )
+        )
+        after = remaining_invocation_seconds(100)
+    assert result is marker
+    assert expected - 1 < seen[0] <= expected
+    assert before - 1 < after <= before
+
+
+@pytest.mark.parametrize("expired", ["durable", "parent"])
+def test_expired_goal_admission_does_not_dispatch(monkeypatch, expired):
+    binding = SimpleNamespace(
+        metadata={"deadline_at": time.time() + (-1 if expired == "durable" else 10)}
+    )
+    calls = []
+    monkeypatch.setattr(goal_admission, "prepare_runtime_goal", lambda *a, **kw: calls.append(True))
+    with invocation_deadline(time.monotonic() + (-1 if expired == "parent" else 10)):
+        with pytest.raises(TimeoutError):
+            asyncio.run(goal_admission.prepare_runtime_goal_with_deadline(binding, timeout=20))
+    assert not calls
+
+
+def test_goal_admission_timeout_prevents_late_cooperative_read(monkeypatch):
+    started, release, finished = Event(), Event(), Event()
+    late_calls = []
+    binding = SimpleNamespace(metadata={"deadline_at": time.time() + 10})
+
+    def prepare(*args, **kwargs):
+        started.set()
+        assert release.wait(5), "controlled admission worker was not released"
+        try:
+            check_invocation_deadline()
+            late_calls.append(True)
+        except TimeoutError:
+            pass
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(goal_admission, "prepare_runtime_goal", prepare)
+
+    async def scenario():
+        pending = asyncio.create_task(
+            goal_admission.prepare_runtime_goal_with_deadline(binding, timeout=0.5)
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            with pytest.raises(TimeoutError):
+                await pending
+        finally:
+            release.set()
+        assert await asyncio.to_thread(finished.wait, 2)
+
+    asyncio.run(scenario())
+    assert not late_calls
