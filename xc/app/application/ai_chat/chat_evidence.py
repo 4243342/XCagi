@@ -18,6 +18,10 @@ from app.application.dataset_rag.automatic_recall import (
     submit_dataset_query,
     visible_dataset_ids,
 )
+from app.application.tool_execution_deadline import (
+    check_invocation_deadline,
+    remaining_invocation_seconds,
+)
 from app.infrastructure.rag import is_rag_enabled
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -425,6 +429,7 @@ def prepare_chat_evidence(
                 access, dataset_access_context_from_request(request)
             )
             revision = service.recall_revision()
+            check_invocation_deadline()
             with embedding_memo.activate():
                 response = service.query(
                     dataset_id=dataset,
@@ -434,12 +439,14 @@ def prepare_chat_evidence(
                     access_context=current,
                     include_sheet_context=True,
                 )
+            check_invocation_deadline()
             return dataset, response, revision
 
         result["chat_knowledge_evidence"] = []
+        check_invocation_deadline()
         futures = [submit_dataset_query(query_dataset, dataset) for dataset in eligible]
         received = []
-        completed, pending = wait(futures, timeout=4.0)
+        completed, pending = wait(futures, timeout=remaining_invocation_seconds(4.0))
         for future in pending:
             future.cancel()
         for future in completed:
@@ -450,6 +457,7 @@ def prepare_chat_evidence(
                 continue
         require_unchanged_recall_access(access, dataset_access_context_from_request(request))
         revision = service.recall_revision()
+        check_invocation_deadline()
         responses = {
             dataset: response
             for dataset, response, source_revision in received
@@ -513,6 +521,7 @@ def prepare_chat_evidence(
             result["chat_independent_knowledge_query"] = not bool(
                 re.search(r"刚才|之前|上次|上面|那个|这个|它的|上述", message)
             )
+        check_invocation_deadline()
         result["chat_knowledge_evidence"] = (memory_evidence + evidence)[:8]
     except _RECALL_ERRORS:
         if result.get("_chat_evidence_authorized") is True:

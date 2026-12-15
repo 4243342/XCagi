@@ -390,3 +390,59 @@ def test_goal_deadline_expiring_during_final_revision_is_unavailable(
         result = invoke(recall_host, caller)
     assert calls == 2
     assert_unavailable(result, caller)
+
+
+def test_chat_short_parent_deadline_discards_late_retrieval(
+    recall_host, query_pool, monkeypatch
+):
+    from app.application.tool_execution_deadline import invocation_deadline
+
+    recall_host.context["knowledge_dataset_id"] = recall_host.datasets[0]
+    started, release, finished = Event(), Event(), Event()
+
+    def stalled(**kwargs):
+        started.set()
+        release.wait(timeout=5)
+        finished.set()
+        return {"success": True, "chunks": [{"text": "late answer"}]}
+
+    monkeypatch.setattr(recall_host.service, "query", stalled)
+    try:
+        with invocation_deadline(monotonic() + 1):
+            result = invoke(recall_host, "chat")
+        assert started.is_set()
+        assert not finished.is_set()
+        assert_unavailable(result, "chat")
+    finally:
+        release.set()
+    assert finished.wait(timeout=3)
+
+
+def test_chat_deadline_expiring_during_final_revision_is_unavailable(
+    recall_host, query_pool, monkeypatch
+):
+    from app.application.tool_execution_deadline import (
+        invocation_deadline,
+        remaining_invocation_seconds,
+    )
+
+    recall_host.context["knowledge_dataset_id"] = recall_host.datasets[0]
+    calls = 0
+
+    def revision():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            sleep(remaining_invocation_seconds(1) + 0.05)
+        return (1, 1, 1, 1)
+
+    monkeypatch.setattr(
+        recall_host.service,
+        "query",
+        lambda **kw: {"success": True, "chunks": [{"text": "late answer"}]},
+    )
+    monkeypatch.setattr(recall_host.service, "recall_revision", revision)
+    with invocation_deadline(monotonic() + 1):
+        result = invoke(recall_host, "chat")
+    assert calls == 2
+    assert_unavailable(result, "chat")
