@@ -607,6 +607,7 @@ def test_invalid_posted_journal_amount_is_unverified(db_session, kind):
 @pytest.mark.parametrize(
     "value",
     ["broken", False, "", None, Decimal("NaN"), Decimal("Infinity")],
+    ids=["broken", "false", "empty", "none", "nan", "infinity"],
 )
 def test_first_payment_invalid_order_total_is_unverified(db_session, monkeypatch, value):
     with tenant_scope(1):

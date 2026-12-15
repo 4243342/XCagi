@@ -628,6 +628,7 @@ jobs:
             tests/test_application/test_cross_module_execution_transactions.py \
             tests/test_application/test_agent_resume_state_machine.py tests/test_db \
             tests/test_application/test_payment_service_authority.py \
+            tests/test_services/test_payment_service.py::test_first_payment_invalid_order_total_is_unverified \
             tests/test_application/test_monthly_report_pipeline.py \
             tests/test_application/test_monthly_report_scheduler_contract.py
           python - <<'PY'
@@ -656,6 +657,19 @@ jobs:
           for case in cases:
               assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
               print(f"PASS {case.get('classname')}.{case.get('name')}")
+          expected_payment = {
+              f"test_first_payment_invalid_order_total_is_unverified[{backend}-{value}]"
+              for backend in ("sqlite", "postgres")
+              for value in ("broken", "false", "empty", "none", "nan", "infinity")
+          }
+          payment_cases = [
+              case for case in report.iter("testcase")
+              if case.get("classname") == "tests.test_services.test_payment_service"
+              and case.get("name") in expected_payment
+          ]
+          assert len(payment_cases) == len(expected_payment)
+          assert {case.get("name") for case in payment_cases} == expected_payment
+          assert all(case.find(tag) is None for case in payment_cases for tag in ("failure", "error", "skipped"))
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/task-scope-snapshot.xml" \
             tests/test_application/test_agent_state_snapshot.py \
