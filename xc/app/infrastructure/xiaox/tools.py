@@ -62,9 +62,8 @@ if TYPE_CHECKING:
     from mcp.types import Tool
 
 _EMPLOYEE_DISPATCH_HINT = (
-    '原单已指定员工和技能。完成任务评估后，用 execute_action 提交 '
-    '{"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}。'
-    '宿主读取原始派工参数，按原权限和审批执行。无需查询员工列表或重写原单。'
+    '原单已指定员工和技能，无需重选。完成评估和必要计划后按原权限审批，执行时只用 '
+    '{"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}，已登记计划须带 goal_node_id。'
 )
 _CONTROL_TOOLS = frozenset({"conversation", "clarify"})
 logger = logging.getLogger(__name__)
@@ -608,14 +607,13 @@ class XiaoxToolBridge:
                     if exc.code not in {"permission_denied", "capability_catalog_unavailable", "capability_not_found"}:
                         raise
                 else:
-                    # Publish the actual authorized digest, without embedding the
-                    # general employee catalogue or asking the model to copy a receipt.
                     self._remember_contracts(binding, [spec], task_projection=True)
                     tools = project_task_tool_definitions(definitions, [])
                     action = next(tool for tool in tools if tool.name == "execute_action")
                     action.description = (
                         _EMPLOYEE_DISPATCH_HINT + "如评估为 plan_graph，先 task_plan_read，再 task_plan_revise。"
-                        f"原单派工节点使用 employee.execute 的 schema_digest={spec.schema_digest}，执行时带 goal_node_id。"
+                        '原单派工节点用 kind="atomic"，capability 只填 '
+                        f'{{"tool_id":"employee","action":"execute","schema_digest":"{spec.schema_digest}"}}。'
                     )
                     action.input_schema["properties"].update({
                         "tool_id": {"type": "string", "const": "employee"},
@@ -763,8 +761,9 @@ class XiaoxToolBridge:
             try:
                 result = self._invoke_bound(binding, name, arguments)
             except XiaoxBindingError as exc:
-                # Discovery cannot dispatch business work; execution can fail
-                # after dispatch. Never fabricate not_started for the latter.
+                if name == "task_plan_revise":
+                    logger.warning("task_plan_revise rejected run=%s code=%s", binding.run_id, exc.code)
+                # Execution errors can follow dispatch. Do not infer not_started.
                 if exc.before_dispatch or (
                     name in {"capability_search", "capability_describe"}
                     and exc.code in {
