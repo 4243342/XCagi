@@ -403,11 +403,8 @@ class XiaoxToolBridge:
                 return False
         return (
             actor_tool_denial(
-                spec.tool_id,
-                spec.action,
-                binding.context,
-                check_params,
-                resolved_actor=resolved_actor,
+                spec.tool_id, spec.action, binding.context, check_params,
+                resolved_actor=resolved_actor, resolved_spec=spec,
             )
             is None
         )
@@ -494,9 +491,7 @@ class XiaoxToolBridge:
                 -scores.get(identity, 0), -history.get(identity, 0.5), key,
             )
 
-        # Limit the number of authorized candidates, not the number of
-        # untrusted matches examined. Denied or oversized actions must not
-        # crowd out the caller's actual capability.
+        # Count only eligible actions against the visible limit.
         batches: Iterator[dict[tuple[str, str], ToolActionSpecV2] | None]
         if candidates is not None and candidate_limit is not None:
             if candidate_limit <= 0:
