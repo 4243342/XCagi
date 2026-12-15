@@ -147,7 +147,10 @@ def _production_server(app: Any):
                 # A permanent denial is not a discovery retry. Do not instruct
                 # the model to repeat a search after a known authorization failure.
                 if params.name == "capability_describe" and exc.code == "capability_not_found":
-                    result["message"] = "能力未注册，本次未执行；如有其他业务能力，可按目标重新检索一次。"
+                    result["message"] = (
+                        "工具和动作组合未注册，本次未执行。若 execute_read 已列出所需契约，"
+                        "请分别照填 tool_id 和 action 直接读取。缺少契约时再检索一次。"
+                    )
             elif exc.before_dispatch:
                 # The current request was rejected before claiming a business
                 # child. This does not establish an earlier call_id's outcome.
