@@ -7,8 +7,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from app.application.excel_vector_access import excel_vector_owner
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -33,6 +31,7 @@ def capture_excel_vector(step, context) -> dict[str, Any]:
     from app.application.excel_vector_app_service import (
         get_excel_vector_ingest_app_service,
         get_excel_vector_search_app_service,
+        read_excel_sheets,
     )
 
     try:
@@ -53,9 +52,7 @@ def capture_excel_vector(step, context) -> dict[str, Any]:
         if len(data) > _MAX_FILE_BYTES:
             return {"unavailable": "excel_verification_input_limit"}
         service = get_excel_vector_ingest_app_service()
-        chunks = service._build_chunks(
-            pd.read_excel(io.BytesIO(data), sheet_name=None), source_file=path.name
-        )
+        chunks = service._build_chunks(read_excel_sheets(io.BytesIO(data)), source_file=path.name)
         return {
             **baseline,
             "index_id": requested,
