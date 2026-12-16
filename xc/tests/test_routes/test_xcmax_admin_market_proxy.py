@@ -27,7 +27,7 @@ async def assert_proxied_employee_path(
     with (
         authenticated_admin(),
         patch("app.application.modstore_local_client.prefer_local_modstore", return_value=True),
-        patch("app.application.market_account._authorization_from_request", return_value="tok"),
+        patch("app.application.market_account._authorization_from_request_resolved", return_value="tok"),
         patch(
             "app.application.market_account._proxy_json",
             new=AsyncMock(return_value={"ok": True}),
@@ -257,7 +257,7 @@ class TestMarketAdminProxyBranches:
                 return_value=False,
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 side_effect=fake_auth,
             ),
             patch(
@@ -287,7 +287,7 @@ class TestMarketAdminProxyBranches:
                 return_value=False,
             ),
             patch(
-                "app.application.market_account._authorization_from_request", return_value="tok"
+                "app.application.market_account._authorization_from_request_resolved", return_value="tok"
             ),
             patch(
                 "app.application.market_account._proxy_json",
@@ -311,7 +311,7 @@ class TestMarketAdminProxyBranches:
                 return_value=False,
             ),
             patch(
-                "app.application.market_account._authorization_from_request", return_value="tok"
+                "app.application.market_account._authorization_from_request_resolved", return_value="tok"
             ),
             patch(
                 "app.application.market_account._proxy_json",
@@ -340,7 +340,7 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value=None,
             ),
         ):
@@ -358,7 +358,7 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="Bearer tok",
             ),
             patch(
@@ -390,7 +390,7 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="Bearer tok",
             ),
             patch(
@@ -410,7 +410,7 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="Bearer tok",
             ),
             patch(
@@ -452,7 +452,7 @@ class TestMarketAdminProxyAdditional:
                 return_value=JSONResponse({"success": False}, status_code=401),
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="Bearer tok",
             ),
             patch(

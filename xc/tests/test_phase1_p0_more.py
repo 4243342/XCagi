@@ -249,41 +249,27 @@ def mobile_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-@patch("app.db.session.get_db")
-def test_mobile_customers_list(mock_get_db: MagicMock, mobile_client: TestClient) -> None:
-    mock_db = MagicMock()
-    cm = MagicMock()
-    cm.__enter__.return_value = mock_db
-    cm.__exit__.return_value = None
-    mock_get_db.return_value = cm
-    q = MagicMock()
-    q.count.return_value = 0
-    q.order_by.return_value = q
-    q.offset.return_value = q
-    q.limit.return_value = q
-    q.all.return_value = []
-    mock_db.query.return_value = q
-    r = mobile_client.get("/customers")
-    assert r.status_code == 200
+def test_mobile_customers_list(mobile_client: TestClient) -> None:
+    with (
+        patch.object(mobile_ext._read_models, "worklist_scope", return_value=(1, 7)) as scope,
+        patch("app.bootstrap.get_customer_app_service") as service,
+    ):
+        service.return_value.get_all.return_value = {"success": True, "data": [], "total": 0}
+        response = mobile_client.get("/customers")
+    assert response.status_code == 200 and response.json()["data"]["items"] == []
+    scope.assert_called_once_with(SimpleNamespace(id=1, username="m"), "customer.view")
+    service.return_value.get_all.assert_called_once_with(page=1, per_page=20)
 
 
-@patch("app.db.session.get_db")
-def test_mobile_shipments_list(mock_get_db: MagicMock, mobile_client: TestClient) -> None:
-    mock_db = MagicMock()
-    cm = MagicMock()
-    cm.__enter__.return_value = mock_db
-    cm.__exit__.return_value = None
-    mock_get_db.return_value = cm
-    q = MagicMock()
-    q.filter.return_value = q
-    q.count.return_value = 0
-    q.order_by.return_value = q
-    q.offset.return_value = q
-    q.limit.return_value = q
-    q.all.return_value = []
-    mock_db.query.return_value = q
-    r = mobile_client.get("/shipments")
-    assert r.status_code == 200
+def test_mobile_shipments_list(mobile_client: TestClient) -> None:
+    with (
+        patch.object(mobile_ext._read_models, "worklist_scope", return_value=(1, 7)) as scope,
+        patch.object(mobile_ext._read_models, "shipment_page", return_value=([], 0)) as shipments,
+    ):
+        response = mobile_client.get("/shipments")
+    assert response.status_code == 200 and response.json()["data"]["items"] == []
+    scope.assert_called_once_with(SimpleNamespace(id=1, username="m"), "shipment.view")
+    shipments.assert_called_once_with(7, 0, 20)
 
 
 def test_mobile_mods_list(mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

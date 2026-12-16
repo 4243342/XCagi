@@ -28,6 +28,7 @@ _SID = "host-owned-session"
 def host_and_mod(tmp_path, monkeypatch):
     host_url = f"sqlite:///{tmp_path / 'host.sqlite'}"
     mod_url = f"sqlite:///{tmp_path / 'mod.sqlite'}"
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     monkeypatch.setenv("DATABASE_URL", host_url)
     monkeypatch.setenv("XCAGI_MOD_DATABASE_URLS", json.dumps({_MOD: mod_url}))
     monkeypatch.setattr(databases, "_get_test_db_manager", lambda: None)
@@ -52,6 +53,7 @@ def host_and_mod(tmp_path, monkeypatch):
                     id=uid,
                     username=f"user-{uid}",
                     password="unused",
+                    tier="enterprise",
                     role="admin" if index else "user",
                 )
                 for uid in (71, 72)
@@ -92,7 +94,7 @@ def test_mobile_market_routes_use_host_credentials_under_active_mod(
         if credential == "cookie":
             client.cookies.set("session_id", _SID)
         queried = client.get("/api/mobile/v1/payment/query/test-order", headers=headers)
-        assert queried.status_code == 200
+        assert queried.status_code == 200, queried.text
         assert queried.json()["success"] is True
         wallet = client.get("/api/mobile/v1/wallet/balance", headers=headers)
         assert wallet.status_code == 200

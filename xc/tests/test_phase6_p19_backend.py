@@ -969,11 +969,18 @@ class TestExcelVectorIngest:
         assert (tmp_path / "uploads" / subdir / filename).read_bytes() == content
 
 
+def _vector_read_context(operation, actor):
+    context = operation.call_args.kwargs["runtime_context"]
+    assert context["user_id"] == str(actor.user_id)
+    assert context["_actor_authorization"]["session_row_id"] == actor.session_row_id
+    return context
+
+
 class TestExcelVectorQuery:
     """Cover ``query_excel_vector`` route."""
 
     def test_query_success(self, excel_vector_client):
-        client, _ = excel_vector_client
+        client, actor = excel_vector_client
         with patch(
             "app.fastapi_routes.excel_vector.get_excel_vector_search_app_service"
         ) as service:
@@ -985,11 +992,11 @@ class TestExcelVectorQuery:
             )
         assert r.status_code == 200, r.text
         assert r.json()["success"] is True and r.json()["hits"] == []
-        query.assert_called_once_with(index_id="idx1", query_text="test", top_k=3)
+        query.assert_called_once_with(runtime_context=_vector_read_context(query, actor), index_id="idx1", query_text="test", top_k=3)
 
     @pytest.mark.parametrize("raises", [False, True])
     def test_query_failure_returns_400(self, excel_vector_client, raises):
-        client, _ = excel_vector_client
+        client, actor = excel_vector_client
         with patch(
             "app.fastapi_routes.excel_vector.get_excel_vector_search_app_service"
         ) as service:
@@ -1003,24 +1010,24 @@ class TestExcelVectorQuery:
         if raises:
             assert r.json()["error_code"] == "excel_vector_exception"
             assert "db down" not in r.text
-        query.assert_called_once_with(index_id="bad", query_text="x", top_k=5)
+        query.assert_called_once_with(runtime_context=_vector_read_context(query, actor), index_id="bad", query_text="x", top_k=5)
 
 
 class TestExcelVectorIndexes:
     """Cover ``list_excel_vector_indexes`` and ``delete_excel_vector_index``."""
 
     def test_list_indexes_success(self, excel_vector_client):
-        client, _ = excel_vector_client
+        client, actor = excel_vector_client
         with patch("app.application.get_excel_vector_search_app_service") as service:
             list_indexes = service.return_value.list_indexes
             list_indexes.return_value = {"success": True, "indexes": []}
             r = client.get("/api/excel/vector/indexes")
         assert r.status_code == 200, r.text
         assert r.json()["success"] is True and r.json()["indexes"] == []
-        list_indexes.assert_called_once_with()
+        list_indexes.assert_called_once_with(runtime_context=_vector_read_context(list_indexes, actor))
 
     def test_list_indexes_exception_returns_failed_receipt(self, excel_vector_client):
-        client, _ = excel_vector_client
+        client, actor = excel_vector_client
         with patch("app.application.get_excel_vector_search_app_service") as service:
             list_indexes = service.return_value.list_indexes
             list_indexes.side_effect = RuntimeError("unexpected list failure")
@@ -1029,7 +1036,7 @@ class TestExcelVectorIndexes:
         assert r.json()["success"] is False
         assert r.json()["error_code"] == "tool_exception"
         assert "unexpected list failure" not in r.text
-        list_indexes.assert_called_once_with()
+        list_indexes.assert_called_once_with(runtime_context=_vector_read_context(list_indexes, actor))
 
     def test_delete_index_requires_approval_scope(self, excel_vector_client):
         client, _ = excel_vector_client
@@ -1049,7 +1056,7 @@ class TestExcelVectorIndexes:
 
     def test_delete_index_denies_tenant_actor(self, excel_vector_client, trusted_actor):
         client, _ = excel_vector_client
-        actor = trusted_actor(tenant_id=7, role="admin")
+        actor = trusted_actor(tenant_id=7, role="user", permissions=[])
         with patch("app.application.get_excel_vector_search_app_service") as service:
             r = client.delete(
                 "/api/excel/vector/indexes/idx1",
@@ -1057,6 +1064,21 @@ class TestExcelVectorIndexes:
             )
         assert r.status_code == 403, r.text
         assert r.json()["error_code"] == "tool_permission_denied"
+        service.assert_not_called()
+
+
+    def test_tenant_admin_delete_waits_for_approval(self, excel_vector_client, trusted_actor):
+        client, _ = excel_vector_client
+        actor = trusted_actor(tenant_id=7, role="admin")
+        with patch("app.application.get_excel_vector_search_app_service") as service:
+            response = client.delete(
+                "/api/excel/vector/indexes/idx1",
+                headers={**actor.headers, "Idempotency-Key": "tenant-vector-delete"},
+            )
+        assert response.status_code == 202, response.text
+        body = response.json()
+        assert body["execution_state"] == "waiting_approval"
+        assert body["success"] is False and body["run_id"]
         service.assert_not_called()
 
 
@@ -1868,7 +1890,11 @@ class TestNotifyUser:
 
         mock_row = SimpleNamespace(push_provider="fcm", push_token="tok1", fcm_token="tok1")
         mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.all.return_value = [mock_row]
+        from sqlalchemy import exists
+
+        filtered = mock_db.query.return_value.filter.return_value
+        filtered.exists.return_value = exists()
+        filtered.all.return_value = [mock_row]
 
         with (
             patch("app.db.session.get_host_db") as mock_get_db,

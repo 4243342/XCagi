@@ -543,11 +543,10 @@ def test_legacy_session_and_message_to_dict() -> None:
 def test_legacy_require_login_and_permission(monkeypatch: pytest.MonkeyPatch) -> None:
     request = SimpleNamespace(headers={}, cookies={})
     monkeypatch.setattr(
-        "app.infrastructure.auth.dependencies.resolve_session_user",
-        lambda req: None,
+        legacy_helpers, "resolve_session_user", lambda req: None,
     )
     monkeypatch.setattr(
-        "app.infrastructure.auth.dependencies.get_logged_in_user",
+        legacy_helpers, "get_logged_in_user",
         lambda req: (_ for _ in ()).throw(HTTPException(status_code=401, detail="login")),
     )
     user, err = legacy_helpers._require_login_user(request)

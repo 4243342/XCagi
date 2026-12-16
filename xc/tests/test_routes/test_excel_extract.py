@@ -15,7 +15,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.fastapi_routes.domains.excel.excel_extract import (
-    TEMP_EXCEL_DIR,
     _extract_attendance_detail_roster,
     _extract_from_excel,
     _generate_excel,
@@ -42,9 +41,9 @@ def _configured_elt_workspace(tmp_path, monkeypatch):
         return named_temporary_file(*args, **kwargs)
 
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", named_file_in_workspace)
-    managed_temp_root = Path(os.environ["XCAGI_DATA_DIR"]) / "temp_excel"
+    managed_temp_root = tmp_path / "temp_excel"
     managed_temp_root.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr("app.fastapi_routes.excel_extract.TEMP_EXCEL_DIR", str(managed_temp_root))
+    monkeypatch.setattr("app.fastapi_routes.domains.excel.excel_extract.TEMP_EXCEL_DIR", str(managed_temp_root))
 
 
 # ---------------------------------------------------------------------------

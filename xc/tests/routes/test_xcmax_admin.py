@@ -941,7 +941,7 @@ class TestSyncPull:
             ),
             patch(
                 "app.application.xcmax_sync_app.apply_inbox",
-                return_value={"applied": 5},
+                return_value={"applied": 5, "errors": 0},
             ),
         ):
             resp = client.post("/api/xcmax/sync/pull")
@@ -1553,7 +1553,7 @@ class TestMarketAdminProxy:
                 return_value={"account_kind": "admin", "market_is_admin": True},
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="",
             ),
         ):
@@ -1579,7 +1579,7 @@ class TestMarketAdminProxy:
                 return_value={"account_kind": "admin", "market_is_admin": True},
             ),
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="Bearer test-token",
             ),
             patch(
@@ -1610,7 +1610,7 @@ class TestMarketAdminProxy:
         request = MagicMock(spec=Request)
         with (
             patch(
-                "app.application.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request_resolved",
                 return_value="Bearer test-token",
             ),
             patch(

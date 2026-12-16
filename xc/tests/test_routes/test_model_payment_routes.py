@@ -117,17 +117,14 @@ class TestCheckout:
             "app.fastapi_routes.model_payment.require_local_payment_backend", lambda: None
         )
         # Business response contracts; real identity boundaries live in checkout_identity.
-        with (
-            patch(
-                "app.infrastructure.auth.dependencies.get_logged_in_user",
-                return_value=SimpleNamespace(id=71, tenant_id=None),
-            ),
-            patch(
-                "app.infrastructure.payment.modstore_payment_proxy.checkout_session_token",
-                return_value="synthetic-market-71",
-            ),
-        ):
-            yield
+        monkeypatch.setattr(
+            "app.infrastructure.auth.dependencies.get_logged_in_user",
+            lambda _: SimpleNamespace(id=71, tenant_id=None),
+        )
+        monkeypatch.setattr(
+            "app.infrastructure.payment.modstore_payment_proxy.checkout_session_token",
+            lambda *args, **kwargs: "synthetic-market-71",
+        )
 
     def test_checkout_modstore_sot_with_plan_success(self, client_mp):
         mock_proxy = MagicMock()

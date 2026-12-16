@@ -12,8 +12,12 @@ from app.db.models.elt import EltUpload
 from app.db.session import get_db
 from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import (
+    bind_reviewed_csv_spans,
+    fixture_goal_review,
+    seed_pre_receipt_job,
+)
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
-from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
@@ -50,32 +54,10 @@ def owned_runtime(dynamic_chat_runtime, tmp_path, monkeypatch):
             file_basis="passages",
             file_citations=[{"source_block_id": source_id, "response_block_id": response_id}],
         )
-        # Delivery review requires a distinct binding for each source span.
-        # Only the two known CSV lines and the explicit replacement reply are in scope.
-        attachment = f"attachment:{state.upload['upload_id']}"
-        for index, span in enumerate(prompt["source_batch"]):
-            if span["source_id"] == "request":
-                continue
-            excerpt = span["text"].strip()
-            if span["source_id"] == attachment:
-                assert excerpt in {"product,price", "paint,120"}
-                citation = next(k for k, v in document["blocks"].items() if excerpt in v)
-            else:
-                assert span["source_id"].startswith("answer:")
-                assert excerpt == "已重新上传价格文件"
-                citation = source_id
-            assessment["goals"].append(
-                {
-                    **goal,
-                    "goal_id": f"price-source-{index}",
-                    "source_id": span["source_id"],
-                    "source": excerpt,
-                    "source_span_ids": [span["span_id"]],
-                    "file_citations": [
-                        {"source_block_id": citation, "response_block_id": response_id}
-                    ],
-                }
-            )
+        bind_reviewed_csv_spans(
+            prompt, assessment, document, state.upload["upload_id"], {"product,price", "paint,120"},
+            response_id, replacement="已重新上传价格文件",
+        )
         assessment["feedback_disposition"] = "none"
         return assessment
 
@@ -152,8 +134,15 @@ def test_unusable_upload_waits_without_model_or_artifact(owned_runtime, invalid)
     assert state.model_requests == state.transports == []
 
 
-def test_authenticated_http_stages_upload_then_verifies_on_original_resume(owned_runtime):
-    state = owned_runtime
+@pytest.fixture
+def reviewed_upload(owned_runtime, monkeypatch):
+    """Exercise independent evidence review for in-flight pre-receipt jobs."""
+    seed_pre_receipt_job(monkeypatch)
+    return owned_runtime
+
+
+def test_authenticated_http_stages_upload_then_verifies_on_original_resume(reviewed_upload):
+    state = reviewed_upload
     payload = {
         "message": state.source,
         "auto_execute": False,
@@ -223,12 +212,12 @@ def test_authenticated_http_stages_upload_then_verifies_on_original_resume(owned
 
 @pytest.mark.parametrize("endpoint", ["/api/ai/chat", "/api/ai/chat/stream"])
 def test_real_chat_routes_resolve_owned_attachment_before_model(
-    owned_runtime, monkeypatch, endpoint
+    reviewed_upload, monkeypatch, endpoint
 ):
     from app.application.ai_chat_app_service import AIChatApplicationService
     from app.fastapi_routes.domains.conversation.chat_routes import router
 
-    state = owned_runtime
+    state = reviewed_upload
     state.source = "Summarize the attached file."
     service = AIChatApplicationService()
     monkeypatch.setattr("app.application.get_ai_chat_app_service", lambda: service)
@@ -265,8 +254,8 @@ def test_real_chat_routes_resolve_owned_attachment_before_model(
         assert len(state.runtime_inputs) == len(state.model_requests) == len(state.transports) == 1
 
 
-def test_correct_price_without_attachment_span_review_stays_blocked(owned_runtime):
-    state = owned_runtime
+def test_correct_price_without_attachment_span_review_stays_blocked(reviewed_upload):
+    state = reviewed_upload
     full_review = state.review
 
     def omit_attachment_review(prompt):
