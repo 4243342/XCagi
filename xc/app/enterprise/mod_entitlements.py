@@ -789,7 +789,7 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
             clear_session_entitlements(sid)
             return set()
     try:
-        from app.fastapi_routes.market_account import resolve_valid_market_access_token
+        from app.application.market_account import resolve_valid_market_access_token
 
         tok = await resolve_valid_market_access_token(sid)
         if not _session_sync_is_current():

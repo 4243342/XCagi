@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
+from app.application.ai_chat.compat.helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
 )

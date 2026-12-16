@@ -1,4 +1,4 @@
-"""Tests for app.fastapi_routes.market_account — coverage ramp.
+"""Tests for app.application.market_account — coverage ramp.
 
 Covers helper functions, route endpoints, token management, and error paths.
 """
@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
-import app.fastapi_routes.market_account as ma
+import app.application.market_account as ma
 from app.fastapi_routes.market_account import router
 
 
@@ -493,7 +493,7 @@ class TestMarketRegister:
 
     def test_registration_failure(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.register_market_user",
+            "app.application.market_account.register_market_user",
             new_callable=AsyncMock,
             return_value={"success": False, "message": "用户已存在"},
         ):
@@ -506,7 +506,7 @@ class TestMarketRegister:
     def test_registration_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account.register_market_user",
+                "app.application.market_account.register_market_user",
                 new_callable=AsyncMock,
                 return_value={
                     "success": True,
@@ -516,7 +516,7 @@ class TestMarketRegister:
                 },
             ),
             patch(
-                "app.fastapi_routes.market_account.bind_market_auth_to_session",
+                "app.application.market_account.bind_market_auth_to_session",
                 return_value=("tok123", "rt123"),
             ),
         ):
@@ -536,7 +536,7 @@ class TestMarketLogin:
 
     def test_login_failure(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.login_market_with_password",
+            "app.application.market_account.login_market_with_password",
             new_callable=AsyncMock,
             return_value={"success": False, "message": "密码错误"},
         ):
@@ -549,7 +549,7 @@ class TestMarketLogin:
     def test_login_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new_callable=AsyncMock,
                 return_value={
                     "success": True,
@@ -560,7 +560,7 @@ class TestMarketLogin:
                 },
             ),
             patch(
-                "app.fastapi_routes.market_account.bind_market_auth_to_session",
+                "app.application.market_account.bind_market_auth_to_session",
                 return_value=("tok123", "rt123"),
             ),
         ):
@@ -580,7 +580,7 @@ class TestMarketSendPhoneCode:
 
     def test_send_success(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.send_market_phone_code",
+            "app.application.market_account.send_market_phone_code",
             new_callable=AsyncMock,
             return_value={"success": True, "message": "验证码已发送"},
         ):
@@ -589,7 +589,7 @@ class TestMarketSendPhoneCode:
 
     def test_send_failure(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.send_market_phone_code",
+            "app.application.market_account.send_market_phone_code",
             new_callable=AsyncMock,
             return_value={"success": False, "status_code": 502, "message": "服务不可用"},
         ):
@@ -604,7 +604,7 @@ class TestMarketLoginWithPhoneCode:
 
     def test_login_failure(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.login_market_with_phone_code",
+            "app.application.market_account.login_market_with_phone_code",
             new_callable=AsyncMock,
             return_value={
                 "success": False,
@@ -620,7 +620,7 @@ class TestMarketLoginWithPhoneCode:
 
     def test_login_success(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.login_market_with_phone_code",
+            "app.application.market_account.login_market_with_phone_code",
             new_callable=AsyncMock,
             return_value={
                 "success": True,
@@ -639,7 +639,7 @@ class TestMarketLoginWithPhoneCode:
 class TestMarketAccountSync:
     def test_missing_authorization_returns_400(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account.session_id_from_request",
+            "app.application.market_account.session_id_from_request",
             return_value="",
         ):
             resp = client.post("/api/market/account-sync", json={})
@@ -648,15 +648,15 @@ class TestMarketAccountSync:
     def test_authorization_from_body(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"data": {"user": {"id": 1}}},
             ),
             patch(
-                "app.fastapi_routes.market_account.save_session_market_token",
+                "app.application.market_account.save_session_market_token",
             ),
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="sess1",
             ),
         ):
@@ -671,15 +671,15 @@ class TestMarketAccountSync:
     def test_authorization_from_header(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"data": {"user": {"id": 1}}},
             ),
             patch(
-                "app.fastapi_routes.market_account.save_session_market_token",
+                "app.application.market_account.save_session_market_token",
             ),
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="sess1",
             ),
         ):
@@ -694,7 +694,7 @@ class TestMarketAccountSync:
 class TestMarketStatus:
     def test_market_reachable(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"status": "ok"},
         ):
@@ -705,7 +705,7 @@ class TestMarketStatus:
 
     def test_market_unreachable(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value=JSONResponse(
                 {"success": False, "message": "unreachable"}, status_code=502
@@ -719,11 +719,11 @@ class TestMarketPaymentPlans:
     def test_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._market_auth_from_request",
+                "app.application.market_account._market_auth_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"plans": []},
             ),
@@ -734,11 +734,11 @@ class TestMarketPaymentPlans:
     def test_proxy_error(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._market_auth_from_request",
+                "app.application.market_account._market_auth_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={
                     "__proxy_error__": True,
@@ -747,7 +747,7 @@ class TestMarketPaymentPlans:
                 },
             ),
             patch(
-                "app.fastapi_routes.market_account._error_message",
+                "app.application.market_account._error_message",
                 return_value="市场服务返回 502",
             ),
         ):
@@ -759,11 +759,11 @@ class TestMarketPaymentOrders:
     def test_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._market_auth_from_request",
+                "app.application.market_account._market_auth_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"orders": []},
             ),
@@ -774,11 +774,11 @@ class TestMarketPaymentOrders:
     def test_with_status_filter(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._market_auth_from_request",
+                "app.application.market_account._market_auth_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"orders": []},
             ) as mock_proxy,
@@ -793,11 +793,11 @@ class TestMarketPaymentQuery:
     def test_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._market_auth_from_request",
+                "app.application.market_account._market_auth_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"status": "paid"},
             ),
@@ -810,11 +810,11 @@ class TestMarketWalletOverview:
     def test_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._market_auth_from_request",
+                "app.application.market_account._market_auth_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"wallet": {"balance": 100}},
             ),
@@ -826,7 +826,7 @@ class TestMarketWalletOverview:
 class TestMarketAccountOverview:
     def test_no_authorization_returns_401(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account._authorization_from_request_resolved",
+            "app.application.market_account._authorization_from_request_resolved",
             new_callable=AsyncMock,
             return_value="",
         ):
@@ -836,12 +836,12 @@ class TestMarketAccountOverview:
     def test_degraded_on_proxy_error(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request_resolved",
+                "app.application.market_account._authorization_from_request_resolved",
                 new_callable=AsyncMock,
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value=JSONResponse(
                     {"success": False, "message": "unreachable"}, status_code=502
@@ -857,7 +857,7 @@ class TestMarketAccountOverview:
 
     def test_authorization_resolve_error(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account._authorization_from_request_resolved",
+            "app.application.market_account._authorization_from_request_resolved",
             new_callable=AsyncMock,
             side_effect=sqlite3.OperationalError("resolve failed"),
         ):
@@ -870,7 +870,7 @@ class TestMarketAccountOverview:
 class TestMarketLlmCatalog:
     def test_no_authorization_returns_401(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account._authorization_from_request_resolved",
+            "app.application.market_account._authorization_from_request_resolved",
             new_callable=AsyncMock,
             return_value="",
         ):
@@ -880,12 +880,12 @@ class TestMarketLlmCatalog:
     def test_success(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request_resolved",
+                "app.application.market_account._authorization_from_request_resolved",
                 new_callable=AsyncMock,
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"providers": [{"name": "openai"}]},
             ),
@@ -898,12 +898,12 @@ class TestMarketLlmCatalog:
     def test_get_endpoint(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request_resolved",
+                "app.application.market_account._authorization_from_request_resolved",
                 new_callable=AsyncMock,
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"providers": []},
             ),
@@ -919,7 +919,7 @@ class TestMarketDevCreateAccount:
 
     def test_registration_proxy_error(self, client: TestClient) -> None:
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value=JSONResponse(
                 {"success": False, "message": "unreachable"}, status_code=502
@@ -948,11 +948,11 @@ class TestMarketDevCreateAccount:
 
         with (
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 side_effect=mock_proxy,
             ),
             patch(
-                "app.fastapi_routes.market_account._error_message",
+                "app.application.market_account._error_message",
                 return_value="用户名已存在",
             ),
         ):
@@ -964,7 +964,7 @@ class TestMarketSessionHandoff:
     def test_no_user_no_token_returns_401(self, client: TestClient) -> None:
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -972,7 +972,7 @@ class TestMarketSessionHandoff:
                 return_value=None,
             ),
             patch(
-                "app.fastapi_routes.market_account.latest_session_market_token",
+                "app.application.market_account.latest_session_market_token",
                 return_value="",
             ),
         ):

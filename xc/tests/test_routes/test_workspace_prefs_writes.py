@@ -69,7 +69,7 @@ async def test_patch_workspace_prefs_keeps_success_when_market_sync_fails(monkey
         return {"success": False, "message": "market failed"}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.grant_market_enterprise_entitlements_for_session",
+        "app.application.market_account.grant_market_enterprise_entitlements_for_session",
         fail_market_sync,
     )
 

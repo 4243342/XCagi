@@ -6,9 +6,14 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, Query, Request
 
+from app.application.mod_store.schemas import (
+    ModStoreInstallResult,
+    ModStoreSimpleResponse,
+    ModStoreUpdatesResponse,
+)
+
 from .commands import LocalCommands
 from .foundation import HostFoundation
-from .schemas import ModStoreInstallResult, ModStoreSimpleResponse, ModStoreUpdatesResponse
 from .updates import UpdateCoordinator
 
 

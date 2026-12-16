@@ -747,7 +747,7 @@ class TestAdminImpersonate:
                 "app.application.session_account_meta.persist_session_account_meta",
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 new_callable=AsyncMock,
                 return_value="",
             ),
@@ -806,7 +806,7 @@ class TestAdminEndImpersonate:
                 "app.application.session_account_meta.clear_impersonation",
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 new_callable=AsyncMock,
                 return_value="",
             ),
@@ -1488,7 +1488,7 @@ class TestDigestIdentity:
                 return_value=not_found_resp,
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="http://localhost",
             ),
         ):
@@ -1507,7 +1507,7 @@ class TestDigestIdentity:
                 return_value={"success": True, "data": {"code": "ABC123"}},
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="http://localhost",
             ),
         ):
@@ -1553,7 +1553,7 @@ class TestMarketAdminProxy:
                 return_value={"account_kind": "admin", "market_is_admin": True},
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="",
             ),
         ):
@@ -1579,11 +1579,11 @@ class TestMarketAdminProxy:
                 return_value={"account_kind": "admin", "market_is_admin": True},
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer test-token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={
                     "__proxy_error__": True,
@@ -1592,7 +1592,7 @@ class TestMarketAdminProxy:
                 },
             ),
             patch(
-                "app.fastapi_routes.market_account._error_message",
+                "app.application.market_account._error_message",
                 return_value="市场服务返回 502",
             ),
         ):
@@ -1610,11 +1610,11 @@ class TestMarketAdminProxy:
         request = MagicMock(spec=Request)
         with (
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer test-token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": True, "data": []},
             ),
@@ -1635,11 +1635,11 @@ class TestMarketAdminProxy:
         request = MagicMock(spec=Request)
         with (
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request_resolved",
+                "app.application.market_account._authorization_from_request_resolved",
                 new_callable=AsyncMock,
             ) as resolve_session_token,
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": True},
             ) as proxy,

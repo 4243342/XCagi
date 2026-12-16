@@ -57,12 +57,12 @@ def _sessions() -> SessionAccess:
     from app.application import (
         auth_app_service,
         desktop_admin_gate,
+        market_account,
         session_account_meta,
         tenant_rbac_policy,
         tenant_subscription_app_service,
     )
     from app.enterprise import mod_entitlements
-    from app.fastapi_routes import market_account
     from app.mod_sdk import product_skus
     from app.security import web_jwt
 
@@ -111,9 +111,8 @@ def _security() -> AccountSecurity:
 
 
 def _recovery() -> AccountRecovery:
-    from app.application import auth_app_service
+    from app.application import auth_app_service, market_account
     from app.db import session
-    from app.fastapi_routes import market_account
 
     return AccountRecovery(
         database=lambda: session.get_db(),
@@ -138,10 +137,10 @@ def _registration() -> Registration:
         account_registration,
         auth_app_service,
         enterprise_login_flow,
+        market_account,
         session_account_meta,
     )
     from app.db import session
-    from app.fastapi_routes import market_account
     from app.mod_sdk import product_skus
     from app.utils import time as utc_clock
     from app.utils.security import password_hash
@@ -200,8 +199,7 @@ def _registration() -> Registration:
 
 
 def _credentials() -> CredentialLogin:
-    from app.application import auth_app_service, enterprise_login_flow
-    from app.fastapi_routes import market_account
+    from app.application import auth_app_service, enterprise_login_flow, market_account
     from app.mod_sdk import product_skus
     from app.security import web_jwt
     from app.utils import metrics
@@ -260,12 +258,12 @@ def _federated() -> FederatedLogin:
 
 def _profile() -> AccountProfile:
     from app.application import (
+        market_account,
         session_account_meta,
         tenant_subscription_app_service,
         user_app_service,
     )
     from app.db import session
-    from app.fastapi_routes import market_account
     from app.utils.path_io import user_avatar_storage
     from app.utils.security.secure_filename import secure_filename
 

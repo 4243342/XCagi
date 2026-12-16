@@ -18,7 +18,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from modstore_server.db.db_base import Base
+from modstore_server.db.db_base import Base, get_session_factory
 
 
 class CustomerServiceSession(Base):
@@ -234,3 +234,68 @@ class XiaoCDeliveryFollowup(Base):
     last_observed: Mapped[str] = mapped_column(String(64), default="")
     next_check_at: Mapped[datetime]
     version: Mapped[int] = mapped_column(default=0)
+
+
+DEFAULT_CUSTOMER_SERVICE_STANDARDS = (
+    {
+        "name": "订单退款自动处理",
+        "scenario": "refund",
+        "description": "识别订单退款诉求，低风险且证据完整时自动创建退款工单。",
+        "rules_json": '{"required_fields":["order_no","reason"],"max_auto_amount":100,"deny_if":["order_not_paid","duplicate_refund"]}',
+        "action_policy_json": '{"auto_actions":["refund.apply"],"high_risk_actions":["refund.approve"],"requires_audit_log":true}',
+        "risk_level": "medium",
+        "priority": 10,
+    },
+    {
+        "name": "商品投诉与合规审核",
+        "scenario": "catalog_complaint",
+        "description": "处理抄袭、侵权、授权争议、无法下载等市场商品问题。",
+        "rules_json": '{"required_fields":["catalog_id","complaint_type","reason"],"evidence_recommended":true}',
+        "action_policy_json": '{"auto_actions":["catalog.complaint.create"],"high_risk_actions":["catalog.compliance.update"],"requires_audit_log":true}',
+        "risk_level": "medium",
+        "priority": 20,
+    },
+    {
+        "name": "上架合规审核",
+        "scenario": "catalog_review",
+        "description": "根据素材来源、授权范围、IP 风险与收费策略进行上架合规判断。",
+        "rules_json": '{"required_fields":["catalog_id"],"reject_if":["paid_without_commercial_license","high_ip_risk_paid"]}',
+        "action_policy_json": '{"auto_actions":["catalog.compliance.review"],"requires_audit_log":true}',
+        "risk_level": "high",
+        "priority": 30,
+    },
+    {
+        "name": "账号权益与使用咨询",
+        "scenario": "account_support",
+        "description": "回答账号、会员、下载、额度和权益问题，必要时生成客服工单。",
+        "rules_json": '{"required_fields":[],"knowledge_first":true}',
+        "action_policy_json": '{"auto_actions":["ticket.note"],"requires_audit_log":true}',
+        "risk_level": "low",
+        "priority": 40,
+    },
+)
+
+
+def init_default_customer_service_standards() -> None:
+    """初始化 AI 客服默认审核标准，管理员可在后台继续调整。"""
+
+    defaults = DEFAULT_CUSTOMER_SERVICE_STANDARDS
+    sf = get_session_factory()
+    with sf() as session:
+        for row in defaults:
+            exists = (
+                session.query(CustomerServiceStandard)
+                .filter(CustomerServiceStandard.scenario == row["scenario"])
+                .first()
+            )
+            if exists:
+                exists.name = row["name"]
+                exists.description = row["description"]
+                exists.rules_json = row["rules_json"]
+                exists.action_policy_json = row["action_policy_json"]
+                exists.risk_level = row["risk_level"]
+                exists.priority = row["priority"]
+                exists.auto_enabled = True
+                continue
+            session.add(CustomerServiceStandard(**row))
+        session.commit()

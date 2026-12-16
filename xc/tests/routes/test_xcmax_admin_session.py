@@ -41,7 +41,7 @@ def test_customer_ticket_list_requires_bound_market_admin(client, meta, sid, exp
     with (
         patch("app.fastapi_routes.domains.misc.helpers._session_id_from_request", return_value=sid),
         patch("app.application.session_account_meta.load_session_account_meta", return_value=meta),
-        patch("app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock) as proxy,
+        patch("app.application.market_account._proxy_json", new_callable=AsyncMock) as proxy,
     ):
         response = client.get(f"/api/xcmax/admin/customer-service/tickets{suffix}?search=290063")
     assert response.status_code == expected
@@ -52,10 +52,9 @@ def test_customer_ticket_list_requires_bound_market_admin(client, meta, sid, exp
 def customer_ticket_identity(monkeypatch):
     from types import SimpleNamespace
 
-    from app.application import desktop_admin_gate, session_account_meta
+    from app.application import desktop_admin_gate, market_account, session_account_meta
     from app.application.facades import session_facade
     from app.db import session as db_session
-    from app.fastapi_routes import market_account
 
     service = MagicMock()
     service.validate_session.return_value = SimpleNamespace(id=7, is_active=True)
@@ -113,7 +112,7 @@ def test_customer_ticket_proxy_preserves_search_and_market_identity(
     from urllib.parse import parse_qs, urlsplit
 
     with patch(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         new_callable=AsyncMock,
         return_value={"items": [], "total": 0},
     ) as proxy:
@@ -188,7 +187,7 @@ def test_customer_ticket_processing_uses_only_current_admin_market_identity(
             disposition=disposition,
         )
     with patch(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         new_callable=AsyncMock,
         return_value={"ticket": {"id": 42, "status": status}},
     ) as proxy:
@@ -208,7 +207,7 @@ def test_customer_ticket_reply_uses_bound_market_identity(client, customer_ticke
 
     body = {"request_id": "123e4567-e89b-12d3-a456-426614174000", "message": "已完成核验"}
     with patch(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         new_callable=AsyncMock,
         return_value={"ticket": {"id": 42, "status": "processing"}},
     ) as proxy:
@@ -239,7 +238,7 @@ def test_customer_ticket_identity_failures_never_use_another_session(
         service.validate_session.return_value = SimpleNamespace(id=7, is_active=False)
     else:
         monkeypatch.setattr(market, "session_market_token", lambda _sid: "")
-    with patch("app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock) as proxy:
+    with patch("app.application.market_account._proxy_json", new_callable=AsyncMock) as proxy:
         response = client.get(
             f"/api/xcmax/admin/customer-service/tickets{suffix}",
             headers={
@@ -258,7 +257,7 @@ def test_customer_ticket_proxy_preserves_upstream_failure(
     client, customer_ticket_identity, suffix, status
 ):
     with patch(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         new_callable=AsyncMock,
         return_value={
             "__proxy_error__": True,
@@ -285,7 +284,7 @@ def test_customer_ticket_expected_completion_update_uses_bound_market_identity(
 
     body = {"expected_completion_at": "2026-10-21T11:30:00+08:00"}
     with patch(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         new_callable=AsyncMock,
         return_value={"ticket": {"expected_completion_at": "2026-10-21T03:30:00+00:00"}},
     ) as proxy:

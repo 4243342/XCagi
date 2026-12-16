@@ -38,10 +38,10 @@ def test_payment_proxy_base_auth_and_redirect(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("MODSTORE_AUTH_TOKEN", "fallback")
     assert modstore_payment_proxy._auth_token() == "fallback"
     monkeypatch.delenv("MODSTORE_AUTH_TOKEN")
-    with patch("app.fastapi_routes.market_account.latest_session_market_token", return_value="s"):
+    with patch("app.application.market_account.latest_session_market_token", return_value="s"):
         assert modstore_payment_proxy._auth_token(7) == "s"
     with patch(
-        "app.fastapi_routes.market_account.latest_session_market_token",
+        "app.application.market_account.latest_session_market_token",
         side_effect=RuntimeError("down"),
     ):
         assert modstore_payment_proxy._auth_token() == ""

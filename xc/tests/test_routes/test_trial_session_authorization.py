@@ -412,7 +412,7 @@ async def test_active_market_trial_registration_binds_identity_before_certifying
 ):
     from starlette.requests import Request
 
-    from app.fastapi_routes import market_account
+    from app.application import market_account
     from app.fastapi_routes.domains.auth.auth_routes import auth_register
     from app.infrastructure.session.session_manager import SessionManager
 

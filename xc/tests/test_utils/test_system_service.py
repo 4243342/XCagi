@@ -1,4 +1,4 @@
-"""app/utils/system_service 测试。"""
+"""app/domain/shared_services/system_service 测试。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.utils.device_system.system_service import SystemService, get_system_service
+from app.domain.shared_services.system_service import SystemService, get_system_service
 
 
 @pytest.fixture
@@ -190,46 +190,34 @@ class TestGetSystemInfo:
 # ---------------------------------------------------------------------------
 
 
-class TestGetPrinterConfig:
-    def test_printer_adapter_not_available(self, service):
-        with patch.dict("sys.modules", {"app.infrastructure.printing.printer_adapter": None}):
-            result = service.get_printer_config()
-            assert result["success"] is False
+class TestPrinterService:
+    def test_printer_success(self, service):
+        with patch("app.domain.shared_services.printer_service.PrinterService") as factory:
+            printer = factory.return_value
+            printer.list_printers.return_value = ["Printer1", "Printer2"]
+            printer.get_default_printer.return_value = "Printer1"
+            assert service.get_printer_config() == {
+                "success": True,
+                "printers": ["Printer1", "Printer2"],
+                "default_printer": "Printer1",
+            }
+            assert service.set_default_printer("Printer2")["success"]
+            printer.set_default_printer.assert_called_once_with("Printer2")
 
-    def test_printer_adapter_success(self, service):
-        mock_adapter = MagicMock()
-        mock_adapter.list_printers.return_value = ["Printer1", "Printer2"]
-        mock_adapter.get_default_printer.return_value = "Printer1"
-        with (
-            patch.dict("sys.modules", {}),
-            patch(
-                "app.utils.device_system.system_service.SystemService.get_printer_config"
-            ) as mock,
-        ):
-            # Test the import path
-            pass
-
-    def test_printer_adapter_error(self, service):
-        with patch.dict("sys.modules", {"app.infrastructure.printing.printer_adapter": None}):
-            result = service.get_printer_config()
-            assert result["success"] is False
-
-
-# ---------------------------------------------------------------------------
-# set_default_printer
-# ---------------------------------------------------------------------------
-
-
-class TestSetDefaultPrinter:
-    def test_printer_adapter_not_available(self, service):
-        with patch.dict("sys.modules", {"app.infrastructure.printing.printer_adapter": None}):
-            result = service.set_default_printer("Printer1")
-            assert result["success"] is False
-
-
-# ---------------------------------------------------------------------------
-# get_system_service
-# ---------------------------------------------------------------------------
+    @pytest.mark.parametrize("missing", [True, False])
+    def test_unavailable_printer(self, service, missing):
+        name = "app.domain.shared_services.printer_service"
+        with patch.dict("sys.modules", {name: None} if missing else {}):
+            if missing:
+                assert not service.get_printer_config()["success"]
+                assert not service.set_default_printer("Printer1")["success"]
+                return
+            with patch(name + ".PrinterService") as factory:
+                printer = factory.return_value
+                printer.list_printers.side_effect = OSError("printer unavailable")
+                printer.set_default_printer.side_effect = OSError("printer unavailable")
+                assert service.get_printer_config()["printers"] == []
+                assert not service.set_default_printer("Printer1")["success"]
 
 
 class TestGetSystemService:

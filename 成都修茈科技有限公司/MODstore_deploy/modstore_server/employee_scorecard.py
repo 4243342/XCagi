@@ -62,7 +62,7 @@ def get_employee_scorecard(
     cutoff = datetime.now(UTC) - timedelta(days=days)
     sf = get_session_factory()
     with sf() as session:
-        from modstore_server.models_user import EmployeeExecutionMetric
+        from modstore_server.db.employee_ops import EmployeeExecutionMetric
 
         base_q = session.query(EmployeeExecutionMetric).filter(
             EmployeeExecutionMetric.employee_id == employee_id,
@@ -208,7 +208,7 @@ def list_all_employee_scorecards(
     cutoff = datetime.now(UTC) - timedelta(days=days)
     sf = get_session_factory()
     with sf() as session:
-        from modstore_server.models_user import EmployeeExecutionMetric
+        from modstore_server.db.employee_ops import EmployeeExecutionMetric
 
         # 直接拉原始行聚合（员工 < 100，量级可接受，跨方言兼容性更好）
         all_rows = (

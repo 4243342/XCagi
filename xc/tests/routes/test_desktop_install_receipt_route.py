@@ -27,7 +27,7 @@ from app.fastapi_routes.desktop_runtime import router as desktop_router
 
 _RECEIPT_PATH = "/api/desktop/update-install-receipts/report"
 _MARKET_PATH = "/api/update-installations/receipts"
-_MARKET_MODULE = "app.fastapi_routes.market_account"
+_MARKET_MODULE = "app.application.market_account"
 
 
 def _valid_body(**overrides: object) -> dict[str, object]:

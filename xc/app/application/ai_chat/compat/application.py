@@ -10,16 +10,16 @@ from typing import Protocol
 
 from fastapi import HTTPException, Request
 
+from app.application.ai_chat.compat.models import (
+    XcagiCompatChatBatchBody,
+    XcagiCompatChatBody,
+)
 from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
     execution_result_error,
     execution_result_requires_reconciliation,
     execution_result_states,
     execution_result_wait_reason,
-)
-from app.fastapi_routes.xcagi_compat_chat_models import (
-    XcagiCompatChatBatchBody,
-    XcagiCompatChatBody,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

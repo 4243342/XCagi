@@ -514,7 +514,7 @@ async def test_fetch_entitled_proxy_error_returns_empty(
         return {"__proxy_error__": True, "message": "down"}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     out = await fetch_entitled_client_mod_ids_from_market("tok")
@@ -540,7 +540,7 @@ async def test_fetch_entitled_dict_with_mod_ids_list(
         return {"mod_ids": ["taiyangniao-pro", "other", "", "../invalid"]}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     monkeypatch.setattr(
@@ -572,7 +572,7 @@ async def test_fetch_entitled_bearer_prefix_preserved(
         return {"data": {"mod_ids": ["sz-qsm-pro"]}}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     monkeypatch.setattr(
@@ -592,7 +592,7 @@ async def test_fetch_entitled_dict_with_data_mod_ids(
         return {"data": {"mod_ids": ["taiyangniao-pro"]}}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     monkeypatch.setattr(
@@ -613,7 +613,7 @@ async def test_fetch_entitled_falls_back_to_parse_payload(
         return {"data": {"mods": [{"id": "taiyangniao-pro"}, {"id": "other"}]}}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     monkeypatch.setattr(
@@ -634,7 +634,7 @@ async def test_fetch_entitled_non_dict_payload(
         return ["not", "a", "dict"]
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     out = await fetch_entitled_client_mod_ids_from_market("tok")
@@ -659,7 +659,7 @@ async def test_fetch_for_market_user_proxy_error_returns_empty(
         return {"__proxy_error__": True}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     out = await fetch_entitled_client_mod_ids_for_market_user("tok", 42)
@@ -685,7 +685,7 @@ async def test_fetch_for_market_user_happy_path(
         return {"mod_ids": ["taiyangniao-pro"]}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         _fake_proxy,
     )
     monkeypatch.setattr(
@@ -1100,7 +1100,7 @@ async def test_sync_with_token_refreshes(
         return {"taiyangniao-pro"}
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+        "app.application.market_account.resolve_valid_market_access_token",
         _resolve,
     )
     monkeypatch.setattr(
@@ -1147,7 +1147,7 @@ async def test_sync_no_token_falls_back_to_restore(
         return ""
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+        "app.application.market_account.resolve_valid_market_access_token",
         _resolve,
     )
     monkeypatch.setattr(
@@ -1185,7 +1185,7 @@ async def test_sync_resolve_raises_recoverable_falls_back(
         raise ConnectError("market down")
 
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+        "app.application.market_account.resolve_valid_market_access_token",
         _resolve,
     )
     monkeypatch.setattr(

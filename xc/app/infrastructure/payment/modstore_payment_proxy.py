@@ -50,7 +50,7 @@ def _auth_token(market_user_id: int = 0) -> str:
     if raw:
         return raw
     try:
-        from app.fastapi_routes.market_account import latest_session_market_token
+        from app.application.market_account import latest_session_market_token
 
         return str(latest_session_market_token(user_id=market_user_id or None) or "").strip()
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):

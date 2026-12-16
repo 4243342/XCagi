@@ -144,10 +144,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, onDeactivated, watch } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 import { useRecordFocusQuery } from '@/composables/useRecordFocusQuery';
 import { useProductsStore } from '@/stores/products';
-import { useProductsReadLifecycle, createProductListLoader, createProductUnitsLoader } from '@/composables/useProductsReadLifecycle';
+import { useProductsReadLifecycle, useProductListControls, createProductListLoader, createProductUnitsLoader } from '@/composables/useProductsReadLifecycle';
 import { storeToRefs } from 'pinia';
 import { api } from '@/api/index';
 import DataTable from '@/components/DataTable.vue';
@@ -228,43 +228,8 @@ const loadProducts = createProductListLoader({
   query: () => ({ per_page: perPage.value, ...(searchQuery.value ? { keyword: searchQuery.value } : {}), ...(selectedUnit.value ? { unit: selectedUnit.value } : {}) }),
 });
 
-let searchTimer = null;
-let searchRevision = 0;
-function cancelProductSearch() {
-  if (searchTimer !== null) clearTimeout(searchTimer);
-  searchTimer = null;
-  searchRevision++;
-  searchPending.value = false;
-}
-function scheduleProductSearch() {
-  cancelProductSearch();
-  selectedIds.value = [];
-  searchPending.value = true;
-  const revision = searchRevision;
-  searchTimer = setTimeout(async () => {
-    try { await loadProducts(); }
-    finally { if (revision === searchRevision) searchPending.value = false; }
-  }, 280);
-}
-function changeProductUnit() {
-  cancelProductSearch();
-  selectedIds.value = [];
-  void loadProducts();
-}
-onDeactivated(cancelProductSearch);
-onBeforeUnmount(cancelProductSearch);
-
-let isLoadingMore = false;
-
-const loadMoreProducts = async () => {
-  if (loading.value || !hasMore.value || isLoadingMore) return;
-  isLoadingMore = true;
-  try {
-    await loadProducts(false);
-  } finally {
-    isLoadingMore = false;
-  }
-};
+const { cancelProductSearch, scheduleProductSearch, changeProductUnit, loadMoreProducts } =
+  useProductListControls({ searchPending, selectedIds, loading, hasMore, loadProducts });
 
 const loadUnits = createProductUnitsLoader(store, units);
 

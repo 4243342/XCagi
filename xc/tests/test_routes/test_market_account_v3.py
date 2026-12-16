@@ -1,4 +1,4 @@
-"""Tests for app.fastapi_routes.market_account — uncovered branches (v3).
+"""Tests for app.application.market_account — uncovered branches (v3).
 
 Focus: bind_market_auth_to_session, save/clear with DB fallback,
 _authorization_from_request_resolved, _proxy_json retry/error branches,
@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-from app.fastapi_routes import market_account as ma
+from app.application import market_account as ma
 
 # ========================= bind_market_auth_to_session ======================
 

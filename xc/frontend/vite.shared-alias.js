@@ -125,7 +125,6 @@ export function createResolveAlias(frontendDir, opts = {}) {
       replacement: path.join(constantsDir, `modRouteGlob.${editionSuffix}.ts`),
     },
     { find: '@', replacement: path.resolve(frontendDir, './src') },
-    { find: '@amin', replacement: path.resolve(frontendDir, '../AMIN') },
     {
       find: '@mod-views/xcagi-lan-license-bridge',
       replacement: modViewsDir(frontendDir, 'xcagi-lan-license-bridge'),

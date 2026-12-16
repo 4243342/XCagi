@@ -23,7 +23,7 @@ def _runtime_path() -> Path:
     if raw:
         return Path(raw).expanduser().resolve()
     try:
-        from modstore_server.models_db import default_db_path
+        from modstore_server.db.db_base import default_db_path
 
         return default_db_path().parent / "time_rail_node_runtime.json"
     except RECOVERABLE_ERRORS:

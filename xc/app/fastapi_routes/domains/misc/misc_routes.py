@@ -487,4 +487,4 @@ def butler_profile_record_interaction(
         )
 
 
-# /api/market/llm-catalog 仅由 app.fastapi_routes.market_account 提供（见 register_all_routes 中优先挂载）。
+# /api/market/llm-catalog 仅由 app.application.market_account 提供（见 register_all_routes 中优先挂载）。

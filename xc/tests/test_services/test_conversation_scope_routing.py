@@ -233,8 +233,8 @@ def test_platform_worker_scope_keeps_model_and_credentials_out_of_environment(mo
 def test_resumed_worker_resolves_only_the_authenticated_tasks_account(monkeypatch):
     import httpx
 
+    from app.application import market_account
     from app.domain.shared_services.conversation import modstore_adapter
-    from app.fastapi_routes import market_account
     from app.infrastructure.llm import client as routing
 
     def resolved(request):

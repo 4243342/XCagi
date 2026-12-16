@@ -23,12 +23,12 @@ async def mobile_auth_qr_confirm(body: AuthQrConfirmBody, request: Request):
     """手机确认 PC 扫码登录。"""
     from app.application.auth_app_service import get_auth_app_service
     from app.application.enterprise_login_flow import run_market_first_login
+    from app.application.market_account import login_market_with_password
     from app.domain.auth import normalize_account_kind
     from app.fastapi_routes.domains.auth.auth_routes import (
         _jit_create_local_user_for_enterprise,
         _market_user_email_from_raw,
     )
-    from app.fastapi_routes.market_account import login_market_with_password
     from app.mod_sdk.product_skus import resolve_product_sku
     from app.security.auth_qr_login import confirm_auth_qr, get_auth_qr
 

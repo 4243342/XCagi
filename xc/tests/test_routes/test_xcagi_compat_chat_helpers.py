@@ -1,4 +1,4 @@
-"""Tests for app.fastapi_routes.xcagi_compat_chat_helpers — pure helper functions and models."""
+"""Tests for app.application.ai_chat.compat.helpers — pure helper functions and models."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.application.ai_chat.compat import helpers as ch
 from app.application.ai_chat_app_service import AIChatApplicationService
-from app.fastapi_routes import xcagi_compat_chat_helpers as ch
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 EXACT_SENTENCE = "把 A 产品卖给客户B，10 个，单价 100，开票收款"

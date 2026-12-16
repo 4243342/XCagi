@@ -13,6 +13,8 @@
 !xc/frontend/src/utils/
 !xc/frontend/src/utils/employeeAvatar.ts
 !xc/frontend/src/utils/systemModIcon.ts
+!xc/frontend/src/utils/dutyGraph.ts
+!xc/frontend/src/utils/mermaidSanitize.ts
 !xc/frontend/src/assets/
 !xc/frontend/src/assets/system-mod-icons/
 !xc/frontend/src/assets/system-mod-icons/*.svg

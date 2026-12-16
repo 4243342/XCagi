@@ -625,7 +625,7 @@ def update_catalog(monkeypatch):
         "app.infrastructure.mods.install_receipts.read_verified_install", lambda mid: None
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.private_mod_delivery_context._private_delivery_market_token",
+        "app.application.private_mod_delivery_context._private_delivery_market_token",
         market_token,
     )
     monkeypatch.setattr(
@@ -1281,7 +1281,7 @@ class TestPrivateDeliveryRequests:
             lambda **kw: client_type(transport=httpx.MockTransport(respond), **kw),
         )
         monkeypatch.setattr(
-            "app.fastapi_routes.market_account._market_api_base_url", lambda: "https://market.test"
+            "app.application.market_account._market_api_base_url", lambda: "https://market.test"
         )
         response = client.get("/private-delivery")
         assert len(sent) == 1

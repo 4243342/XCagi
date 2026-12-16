@@ -8,8 +8,8 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.fastapi_routes import market_account as market
-from app.fastapi_routes.market_bridge import token_lifecycle
+from app.application import market_account as market
+from app.application.market_bridge import token_lifecycle
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +110,8 @@ def test_direct_checkout_cannot_sign_or_submit_using_an_unresolved_sessions_fall
     )
     monkeypatch.setattr(market, "_proxy_json", remote)
     app = FastAPI()
-    app.include_router(market.router)
+    from app.fastapi_routes.market_account import router as market_router
+    app.include_router(market_router)
     with TestClient(app) as client:
         response = client.post(
             "/api/market/payment/direct-checkout",

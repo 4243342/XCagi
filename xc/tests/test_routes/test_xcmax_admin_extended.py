@@ -714,7 +714,7 @@ class TestMarketAdminProxyEdgeCases:
             ),
             patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": None},
+                {"app.application.market_account": None},
             ),
         ):
             result = await admin_routes._market_admin_proxy(req, "GET", "/api/test")

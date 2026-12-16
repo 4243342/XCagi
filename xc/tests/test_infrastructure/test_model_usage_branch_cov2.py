@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from app.infrastructure.billing import model_usage as mu
+from app.infrastructure.billing import model_usage_ledger as ledger
 
 
 def _shared_setup_case_0(case_value_1, case_value_2, case_value_3):
@@ -185,8 +187,8 @@ class TestModelUsageLedgerPath:
         monkeypatch.delenv("MODEL_USAGE_LEDGER_PATH", raising=False)
         bundle_root = tmp_path / "XCAGI.app" / "Contents" / "Resources" / "backend" / "_internal"
         user_data = tmp_path / "Application Support" / "XCAGI"
-        monkeypatch.setattr(mu.sys, "_MEIPASS", str(bundle_root), raising=False)
-        monkeypatch.setattr(mu, "get_app_data_dir", lambda: str(user_data))
+        monkeypatch.setattr(ledger.sys, "_MEIPASS", str(bundle_root), raising=False)
+        monkeypatch.setattr(ledger, "get_app_data_dir", lambda: str(user_data))
 
         assert mu.model_usage_ledger_path() == user_data / "data" / "model_usage_ledger.json"
 
@@ -485,19 +487,19 @@ class TestApplyWalletDebit:
 
 class TestMoney:
     def test_valid_string(self):
-        assert mu._money("10.005") == mu.Decimal("10.01")
+        assert mu._money("10.005") == Decimal("10.01")
 
     def test_valid_int(self):
-        assert mu._money(42) == mu.Decimal("42.00")
+        assert mu._money(42) == Decimal("42.00")
 
     def test_none(self):
-        assert mu._money(None) == mu.Decimal("0.00")
+        assert mu._money(None) == Decimal("0.00")
 
     def test_empty_string(self):
-        assert mu._money("") == mu.Decimal("0.00")
+        assert mu._money("") == Decimal("0.00")
 
     def test_invalid_string(self):
-        assert mu._money("abc") == mu.Decimal("0.00")
+        assert mu._money("abc") == Decimal("0.00")
 
     def test_money_str(self):
         assert mu._money_str("10.005") == "10.01"
@@ -512,26 +514,26 @@ class TestMarketAmountForCostUnits:
     def test_zero_cost(self, monkeypatch):
         monkeypatch.setenv("MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT", "0.01")
         result = mu._market_amount_for_cost_units(0)
-        assert result == mu.Decimal("0.00")
+        assert result == Decimal("0.00")
 
     def test_above_minimum(self, monkeypatch):
         monkeypatch.setenv("MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT", "0.10")
         monkeypatch.setenv("MODEL_USAGE_MARKET_MIN_CHARGE", "0.01")
         result = mu._market_amount_for_cost_units(100)
         # 100 * 0.10 = 10.00
-        assert result == mu.Decimal("10.00")
+        assert result == Decimal("10.00")
 
     def test_below_minimum_uses_minimum(self, monkeypatch):
         monkeypatch.setenv("MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT", "0.001")
         monkeypatch.setenv("MODEL_USAGE_MARKET_MIN_CHARGE", "0.50")
         result = mu._market_amount_for_cost_units(1)
         # 1 * 0.001 = 0.001 → below 0.50 minimum → 0.50
-        assert result == mu.Decimal("0.50")
+        assert result == Decimal("0.50")
 
     def test_default_unit_and_minimum(self):
         result = mu._market_amount_for_cost_units(10)
         # Default: 0.01 per unit, 0.01 minimum → 10 * 0.01 = 0.10
-        assert result == mu.Decimal("0.10")
+        assert result == Decimal("0.10")
 
 
 # ---------------------------------------------------------------------------
@@ -657,7 +659,7 @@ class TestMarketPostJson:
     def test_empty_base_url(self, monkeypatch):
         # _market_base_url always falls back to default; patch to return ""
         # to trigger the "if not base" branch
-        with patch("app.infrastructure.billing.model_usage._market_base_url", return_value=""):
+        with patch("app.infrastructure.billing.model_usage_market._market_base_url", return_value=""):
             data, err = mu._market_post_json("/path", token="tok", payload={})
         assert data is None
         assert err["status"] == "market_debit_failed"
@@ -780,7 +782,7 @@ class TestApplyMarketWalletDebit:
         assert status == "unmetered"
 
     def test_preauth_error(self):
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.return_value = (None, {"status": "market_debit_failed", "message": "err"})
             status, info = mu._apply_market_wallet_debit(
                 user_id="u1", provider="p", model="m", cost_units=10, usage_key="k1"
@@ -788,7 +790,7 @@ class TestApplyMarketWalletDebit:
         assert status == "market_debit_failed"
 
     def test_preauth_no_hold_no(self):
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.return_value = ({"hold": {}}, None)
             status, info = mu._apply_market_wallet_debit(
                 user_id="u1", provider="p", model="m", cost_units=10, usage_key="k1"
@@ -797,7 +799,7 @@ class TestApplyMarketWalletDebit:
         assert "market_preauthorize_missing_hold_no" in info["message"]
 
     def test_settle_error(self):
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.side_effect = [
                 (_test_hold("H123", "k1"), None),
                 (None, {"status": "market_debit_failed", "message": "settle fail"}),
@@ -814,7 +816,7 @@ class TestApplyMarketWalletDebit:
             "app.infrastructure.billing.model_usage_market._market_request_json",
             lambda *_args, **_kwargs: (_test_hold("H123", "k1", "settled"), None),
         )
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.side_effect = [
                 (_test_hold("H123", "k1"), None),
                 ({"ok": True, "hold": {"hold_no": "H123", "request_id": "k1", "settled_amount": "0.10", "status": "settled"}, "balance": "90.00"}, None),
@@ -832,7 +834,7 @@ class TestApplyMarketWalletDebit:
             "app.infrastructure.billing.model_usage_market._market_request_json",
             lambda *_args, **_kwargs: (_test_hold("H123", "k1", "settled"), None),
         )
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.side_effect = [
                 (_test_hold("H123", "k1"), None),
                 ({"ok": True, "hold": {"hold_no": "H123", "request_id": "k1", "settled_amount": "0.10", "status": "settled"}}, None),
@@ -863,7 +865,7 @@ class TestApplyMarketWalletRefund:
         assert status == "not_required"
 
     def test_refund_error(self):
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.return_value = (None, {"status": "market_debit_failed", "message": "err"})
             status, info = mu._apply_market_wallet_refund(
                 user_id="u1", hold_no="H1", amount_yuan="10.00", refund_key="rk", reason="r"
@@ -871,7 +873,7 @@ class TestApplyMarketWalletRefund:
         assert status == "refund_pending"
 
     def test_refund_success(self):
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             refund = {"hold_no": "H1", "amount": "10.00", "status": "refunded", "refund_transaction_id": 1}
             mock_post.return_value = ({"ok": True, "balance": "100.00", "refund": refund}, None)
             status, info = mu._apply_market_wallet_refund(
@@ -1069,7 +1071,7 @@ class TestRefundToolUsage:
             "app.infrastructure.billing.model_usage_market._market_request_json",
             lambda *_args, **_kwargs: (_test_hold("H1", "market-test", "settled"), None),
         )
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.side_effect = [
                 (_test_hold("H1", "market-test"), None),
                 ({"ok": True, "balance": "100.00", "hold": {"hold_no": "H1", "request_id": "market-test", "status": "settled", "settled_amount": "0.10"}}, None),
@@ -1168,7 +1170,7 @@ class TestRecordUsageEntryBackends:
             "app.infrastructure.billing.model_usage_market._market_request_json",
             lambda *_args, **_kwargs: (_test_hold("H1", "test-market", "settled"), None),
         )
-        with patch("app.infrastructure.billing.model_usage._market_post_json") as mock_post:
+        with patch("app.infrastructure.billing.model_usage_market._market_post_json") as mock_post:
             mock_post.side_effect = [
                 (_test_hold("H1", "test-market"), None),
                 ({"ok": True, "balance": "90.00", "hold": {"hold_no": "H1", "request_id": "test-market", "status": "settled", "settled_amount": "0.10"}}, None),
@@ -1185,7 +1187,7 @@ class TestRecordUsageEntryBackends:
         monkeypatch.delenv("MODEL_USAGE_MARKET_AUTH_TOKEN", raising=False)
         monkeypatch.delenv("XCAGI_MARKET_AUTH_TOKEN", raising=False)
         monkeypatch.delenv("MODSTORE_AUTH_TOKEN", raising=False)
-        with patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""):
+        with patch("app.application.market_account.latest_session_market_token", return_value=""):
             entry = _shared_setup_case_0(
                 case_value_1="test-auth-miss", case_value_2="test-auth-miss", case_value_3=10
             )

@@ -71,10 +71,10 @@ def auth_matrix_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.mod_sdk.product_skus.resolve_product_sku", lambda: "enterprise")
     monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: fake_auth)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.login_market_with_password", fake_market_login
+        "app.application.market_account.login_market_with_password", fake_market_login
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.save_session_market_token",
+        "app.application.market_account.save_session_market_token",
         fake_save_session_market_token,
     )
     monkeypatch.setattr(

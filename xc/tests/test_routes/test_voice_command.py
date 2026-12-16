@@ -71,7 +71,7 @@ def test_voice_command_auto_execute_uses_chat_application(client):
             return_value=service,
         ),
         patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._runtime_context_with_authenticated_actor",
+            "app.application.ai_chat.compat.helpers._runtime_context_with_authenticated_actor",
             return_value={"actor_id": "user-7"},
         ),
         patch(
@@ -113,7 +113,7 @@ def test_voice_command_preserves_unknown_write_receipt(client):
         ),
         patch("app.application.ai_chat_app_service.get_ai_chat_app_service") as service,
         patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._runtime_context_with_authenticated_actor",
+            "app.application.ai_chat.compat.helpers._runtime_context_with_authenticated_actor",
             return_value={"actor_id": "user-7"},
         ),
         patch(
@@ -167,7 +167,7 @@ def test_voice_command_sanitizes_failure_and_preserves_execution_receipt(client,
         ),
         patch("app.application.ai_chat_app_service.get_ai_chat_app_service") as service,
         patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._runtime_context_with_authenticated_actor",
+            "app.application.ai_chat.compat.helpers._runtime_context_with_authenticated_actor",
             return_value={"actor_id": "user-7"},
         ),
         patch(
@@ -264,7 +264,7 @@ def test_voice_command_preserves_canonical_run_receipt_without_inventing_a_commi
         ),
         patch("app.application.ai_chat_app_service.get_ai_chat_app_service") as service,
         patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._runtime_context_with_authenticated_actor",
+            "app.application.ai_chat.compat.helpers._runtime_context_with_authenticated_actor",
             return_value={"actor_id": "user-7"},
         ),
         patch(

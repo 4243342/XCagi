@@ -12,10 +12,10 @@ from starlette.requests import Request
 
 from app.application.ai_chat.compat.admission import ChatAdmission
 from app.application.ai_chat.compat.application import CompatChatApplication, FastPaths
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_chat.compat.protocols import ChatBackends, ChatResponses, ChatTrace
 from app.application.ai_chat.compat.runtime import ChatTurnExecutor, await_with_timeout
 from app.application.ai_chat.compat.streaming import CompatStream
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
@@ -100,7 +100,7 @@ async def test_offline_stream_and_json_match_without_calling_online_paths(
 
 
 def test_stream_offline_never_creates_remote_client(monkeypatch, trusted_actor):
-    from app.fastapi_routes import xcagi_compat_chat_helpers as facade
+    from app.application.ai_chat.compat import helpers as facade
 
     factory = Mock(side_effect=AssertionError("remote client must not be created"))
     monkeypatch.setattr(facade, "create_modstore_openai_client_from_request", factory)
@@ -247,7 +247,7 @@ async def test_online_json_and_stream_share_the_langgraph_mainline():
 @pytest.mark.asyncio
 async def test_offline_batch_never_invokes_legacy_mutation_handlers():
     """The batch adapter must use the same guarded offline path as JSON/SSE."""
-    from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBatchBody
+    from app.application.ai_chat.compat.models import XcagiCompatChatBatchBody
 
     business = Mock(side_effect=AssertionError("legacy business executor must not run"))
     admission, paths = _components(business)

@@ -8,7 +8,7 @@ from typing import Any, Protocol, TypeVar
 
 from fastapi import HTTPException, Request
 
-from app.fastapi_routes.xcagi_compat_chat_models import (
+from app.application.ai_chat.compat.models import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
 )

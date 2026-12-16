@@ -107,7 +107,6 @@ export default defineConfig(() => ({
       },
       { find: '@host', replacement: hostSrc },
       { find: '@', replacement: hostSrc },
-      { find: '@amin', replacement: path.resolve(hostRoot, '../AMIN') },
       {
         find: '@mod-views/taiyangniao-pro',
         replacement: modViewsDir(hostRoot, 'taiyangniao-pro'),

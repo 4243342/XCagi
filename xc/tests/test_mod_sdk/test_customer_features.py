@@ -57,7 +57,7 @@ async def test_private_delivery_context_requires_customer_account_even_with_enti
 ):
     from starlette.requests import Request
 
-    from app.fastapi_routes import private_mod_delivery_context as context
+    from app.application import private_mod_delivery_context as context
 
     monkeypatch.setattr(
         "app.infrastructure.auth.dependencies.session_id_from_request", lambda _: "session"
@@ -369,7 +369,7 @@ async def test_legacy_entitlement_updates_only_the_separate_owner_bound_runtime(
         lambda *_: "tenant:fixture",
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+        "app.application.market_account.resolve_valid_market_access_token",
         AsyncMock(return_value="fixture-token"),
     )
     update = AsyncMock(return_value={"success": True, "message": "已安装"})

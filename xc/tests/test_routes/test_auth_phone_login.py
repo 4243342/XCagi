@@ -42,7 +42,7 @@ def test_sms_is_unavailable_without_upstream_or_session_side_effects(
 ):
     monkeypatch.setenv("SMS_PROVIDER", provider)
     with (
-        patch("app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock) as upstream,
+        patch("app.application.market_account._proxy_json", new_callable=AsyncMock) as upstream,
         patch(
             "app.application.enterprise_login_flow.run_market_first_login", new_callable=AsyncMock
         ) as login,

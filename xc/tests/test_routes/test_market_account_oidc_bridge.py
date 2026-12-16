@@ -9,7 +9,7 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_login_market_for_oidc_profile_uses_internal_bridge(monkeypatch):
-    from app.fastapi_routes import market_account as ma
+    from app.application import market_account as ma
 
     monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "test-internal-key")
     profile = {"preferred_username": "sso-user", "email": "sso@example.com", "sub": "sub-1"}
@@ -64,7 +64,7 @@ async def test_finalize_auth_after_oidc_delegates_market_sync():
     }
     with (
         patch(
-            "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+            "app.application.market_account.login_market_for_oidc_profile",
             new=AsyncMock(return_value=market_ok),
         ) as market_mock,
         patch(

@@ -9,12 +9,15 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 
 from app.application.mod_store.protocols import CatalogInstall, MarketProxy
-
-from .schemas import AiModDeliveryStartBody, ModStoreInstallResult, ModStoreSimpleResponse
+from app.application.mod_store.schemas import (
+    AiModDeliveryStartBody,
+    ModStoreInstallResult,
+    ModStoreSimpleResponse,
+)
 
 
 def market_authorization(request: Request) -> str:
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         _authorization_from_request,
         session_id_from_request,
     )

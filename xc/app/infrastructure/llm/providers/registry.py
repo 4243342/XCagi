@@ -152,7 +152,7 @@ def get_active_provider(
     )
 
 
-_MARKET_ACCOUNT_FACADE = "app.fastapi_routes.market_account"
+_MARKET_ACCOUNT_FACADE = "app.application.market_account"
 
 
 def _initialized_market_token_reader():

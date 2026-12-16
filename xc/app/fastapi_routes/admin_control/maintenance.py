@@ -99,7 +99,7 @@ class SelfMaintenance:
                 payload = await self._proxy(request, method, path, json_body=json_body)
             else:
                 from app.application import self_maintenance_app_service as svc
-                from app.fastapi_routes.market_account import _authorization_from_request
+                from app.application.market_account import _authorization_from_request
 
                 auth = _authorization_from_request(request, json_body or {})
                 body = json_body or {}
@@ -119,8 +119,8 @@ class SelfMaintenance:
             if is_run:
                 return _maintenance_run_response(payload)
             if isinstance(payload, dict) and method.upper() == "GET":
+                from app.application.market_bridge.settings import _market_api_base_url
                 from app.application.modstore_local_client import modstore_base_url
-                from app.fastapi_routes.market_bridge.settings import _market_api_base_url
 
                 host = urlsplit(modstore_base_url() if local else _market_api_base_url()).hostname
                 return {

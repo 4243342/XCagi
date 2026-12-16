@@ -323,6 +323,8 @@ def test_cold_import_order_reads_same_workbook(first):
         assert sdk.attendance.parse_attendance_workbook is public_parser.parse_attendance_workbook
         assert Path(public_parser.__file__).resolve().is_relative_to(public)
         assert Path(custom_parser.__file__).resolve().is_relative_to(customer)
+        assert custom_parser.parse_attendance_workbook is public_parser.parse_attendance_workbook
+        assert custom_parser.AttendanceDayRecord is public_parser.AttendanceDayRecord
         path = root / "tests/fixtures/synthetic_attendance/synthetic-dingtalk-source.xlsx"
         source = public_parser.parse_attendance_workbook(path, use_llm=False)
         observed = custom_parser.parse_attendance_workbook(path, use_llm=False)

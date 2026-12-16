@@ -956,11 +956,11 @@ def test_current_owner_market_provider(monkeypatch):
     token = mod.bind_elt_llm_owner(3)
     try:
         with patch(
-            "app.fastapi_routes.market_account.latest_session_market_token", return_value=None
+            "app.application.market_account.latest_session_market_token", return_value=None
         ):
             assert mod.current_owner_market_provider(timeout_seconds=1.0) is None
         with patch(
-            "app.fastapi_routes.market_account.latest_session_market_token", return_value="tok"
+            "app.application.market_account.latest_session_market_token", return_value="tok"
         ):
             prov = mod.current_owner_market_provider(timeout_seconds=1.0)
             assert prov.owner_user_id == 3 and prov.is_configured is True

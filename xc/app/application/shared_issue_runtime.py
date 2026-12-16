@@ -16,10 +16,10 @@ from app.application.private_mod_delivery_artifacts import (
     DeliveryRemoteError,
     custom_delivery_remote_json,
 )
-from app.build_identity import build_identity
-from app.fastapi_routes.private_mod_delivery_context import (
+from app.application.private_mod_delivery_context import (
     _private_delivery_market_token,
 )
+from app.build_identity import build_identity
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

@@ -27,7 +27,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "SessionLocal": ("app.db", "SessionLocal"),
     "_authorization_from_request": (
-        "app.fastapi_routes.market_account",
+        "app.application.market_account",
         "_authorization_from_request",
     ),
     "_customer_row_matches_keyword": (
@@ -50,7 +50,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "app.domain.shared_services.user_cs_intake_notice",
         "_primary_contact_name",
     ),
-    "_proxy_json": ("app.fastapi_routes.market_account", "_proxy_json"),
+    "_proxy_json": ("app.application.market_account", "_proxy_json"),
     "_shared_resolve_table_spec": (
         "app.application.office_plaintext_generate",
         "resolve_table_spec",
@@ -388,7 +388,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "save_pipeline": ("app.domain.shared_services.user_cs_pipeline", "save_pipeline"),
     "resolve_session_user": ("app.infrastructure.auth.dependencies", "resolve_session_user"),
     "session_id_from_request": (
-        "app.fastapi_routes.market_account",
+        "app.application.market_account",
         "session_id_from_request",
     ),
     "set_pipeline_stage": ("app.domain.shared_services.user_cs_pipeline", "set_pipeline_stage"),

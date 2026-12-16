@@ -63,7 +63,7 @@ def _remote_client(client):
     with (
         patch("httpx.AsyncClient", return_value=client),
         patch(
-            "app.fastapi_routes.market_account._market_base_url",
+            "app.application.market_account._market_base_url",
             return_value="https://m.example.com",
         ),
     ):

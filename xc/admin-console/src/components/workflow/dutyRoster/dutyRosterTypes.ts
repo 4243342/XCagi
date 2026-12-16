@@ -1,3 +1,6 @@
+import type { RunNodeStatus } from '../../../../../frontend/src/utils/dutyGraph'
+export type { EmpRow, HealthSt, HealthLv, LlmActLv, RunNodeStatus } from '../../../../../frontend/src/utils/dutyGraph'
+
 /**
  * DutyRosterGraphPanel 类型定义（由原文机械切分，内容保持不变）。
  */
@@ -6,9 +9,6 @@ import type { Ref } from 'vue'
 /** 解包 Ref/ComputedRef 为值类型（供拆分后的子组件 props 类型使用）。 */
 export type Deref<T> = T extends Ref<infer V> ? V : T
 
-export type EmpRow   = { id: string; name?: string; source?: 'catalog' | 'v1_catalog' | 'virtual'; industry?: string }
-export type HealthSt = { total: number; success: number; rate: number; lastExecution?: string | null }
-export type HealthLv = 'healthy' | 'warn' | 'idle' | 'unknown'
 export type GapState = 'deployed' | 'missing' | 'untracked' | 'unknown'
 export type ViewMode = 'hub' | 'department' | 'legacy-area' | 'client' | 'loop'
 export type GraphViewMode = Exclude<ViewMode, 'loop'>
@@ -22,7 +22,6 @@ export type EmpLlmCfg = {
   activated: boolean      // true when provider has any key
   keySource: 'platform' | 'byok' | 'none' | 'auto'
 }
-export type LlmActLv = 'activated' | 'no_key' | 'echo_only' | 'unknown'
 
 export type ExecRow = {
   id: number
@@ -83,8 +82,6 @@ export type EmpCapability = {
   }>
 }
 
-export type RunNodeStatus = 'idle' | 'pending' | 'running' | 'success' | 'failed' | 'skipped'
-
 export type DutyGraphRunNode = {
   id: number
   employee_id: string
@@ -120,7 +117,6 @@ export type DutyGraphRun = {
   completed_at: string | null
   nodes: DutyGraphRunNode[]
 }
-
 
 export type NoKeyRow = {
   pkg_id: string

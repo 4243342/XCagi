@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from modstore_server.db.catalog import add_user_mod, get_user_mod_ids  # noqa: E402
 from modstore_server.models import User, get_session_factory  # noqa: E402
-from modstore_server.models_db import add_user_mod, get_user_mod_ids  # noqa: E402
 
 ALL_INDUSTRY_MOD_IDS: tuple[str, ...] = ("attendance-industry", "coating-industry")
 

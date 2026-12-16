@@ -46,7 +46,7 @@ def _assert_enterprise_assignable_mod_id(mod_id: str) -> str:
 def _user_mod_ids_map(user_ids: list[int]) -> dict[int, list[str]]:
     if not user_ids:
         return {}
-    from modstore_server.models_catalog import UserMod
+    from modstore_server.db.catalog import UserMod
 
     sf = _facade().get_session_factory()
     out: dict[int, list[str]] = {int(uid): [] for uid in user_ids}
@@ -2012,7 +2012,7 @@ def api_admin_enterprise_assignable_mods(
 def api_admin_list_user_mods(
     user_id: int, user: _facade().User = _facade().Depends(_facade()._require_admin)
 ):
-    from modstore_server.models_db import get_user_mod_ids
+    from modstore_server.db.catalog import get_user_mod_ids
 
     sf = _facade().get_session_factory()
     with sf() as session:
@@ -2036,7 +2036,7 @@ def api_admin_bind_user_mod(
     user: _facade().User = _facade().Depends(_facade()._require_admin),
 ):
     """将 Mod 绑定到用户 user_mods（企业版桌面 entitlement 数据源）。"""
-    from modstore_server.models_db import add_user_mod
+    from modstore_server.db.catalog import add_user_mod
 
     mid = _facade()._assert_enterprise_assignable_mod_id(mod_id)
     sf = _facade().get_session_factory()
@@ -2053,7 +2053,7 @@ def api_admin_unbind_user_mod(
     mod_id: str,
     user: _facade().User = _facade().Depends(_facade()._require_admin),
 ):
-    from modstore_server.models_db import remove_user_mod
+    from modstore_server.db.catalog import remove_user_mod
 
     mid = _facade()._assert_enterprise_assignable_mod_id(mod_id)
     sf = _facade().get_session_factory()
@@ -2069,7 +2069,7 @@ def api_enterprise_entitled_mod_ids(
     user: _facade().User = _facade().Depends(_facade().get_current_user),
 ):
     """企业版桌面专用：仅返回 user_mods 绑定的 Mod id（不因 is_admin 返回全库）。"""
-    from modstore_server.models_db import get_user_mod_ids
+    from modstore_server.db.catalog import get_user_mod_ids
 
     mod_ids = sorted(get_user_mod_ids(user.id))
     from modstore_server.account_license_plans import PERSONAL_PLAN_ID
@@ -2096,7 +2096,7 @@ def api_enterprise_customer_delivery_seed_download(
     from fastapi.responses import FileResponse
 
     from modstore_server.catalog_store import files_dir, get_package
-    from modstore_server.models_db import get_user_mod_ids
+    from modstore_server.db.catalog import get_user_mod_ids
 
     pkg = get_package(pkg_id, version)
     if not pkg:

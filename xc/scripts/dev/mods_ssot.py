@@ -326,12 +326,53 @@ def sync_mod(
                 extra.unlink()
 
 
+def employee_projections() -> Iterator[tuple[Path, bytes]]:
+    """Standalone containers and independently pinned Mods cannot import host code."""
+    adapter = ROOT / "app/application/employee_runtime/config_v2_adapter.py"
+    store = ROOT.parent / "成都修茈科技有限公司/MODstore_deploy/modstore_server"
+    if store.is_dir():
+        yield store / "employee_config_v2_adapter.py", (
+            b"# Standalone copy of app/application/employee_runtime/config_v2_adapter.py.\n"
+            b"# Refresh with: python scripts/dev/mods_ssot.py project-employees\n"
+            + adapter.read_bytes()
+        )
+
+    # Keep published bytes and all per-package hash checks intact. The reference
+    # blueprint owns the implementation, each manifest owns its identity.
+    prefix = "xcagi-workflow-employee-"
+    root = SSOT_ROOT / "employees"
+    reference = root / (prefix + "label-print") / "backend/blueprints.py"
+    if not reference.is_file():
+        return
+    template = reference.read_text(encoding="utf-8").splitlines(keepends=True)
+    for slug in ("real-phone", "receipt-confirm", "shipment-mgmt"):
+        package = root / (prefix + slug)
+        manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+        values = {
+            "MOD_ID": manifest["id"],
+            "EMPLOYEE_ID": slug.replace("-", "_"),
+            "EMPLOYEE_STEM": slug.replace("-", "_"),
+            "EMPLOYEE_LABEL": manifest["name"],
+        }
+        lines = []
+        for line in template:
+            key = line.partition(" = ")[0]
+            if key in values:
+                line = f"{key} = {json.dumps(values[key], ensure_ascii=False)}\n"
+            lines.append(line)
+        yield package / "backend/blueprints.py", "".join(lines).encode("utf-8")
+
+
 def cmd_check(mod_ids: list[str], sources: dict[str, Path]) -> int:
     if not SSOT_ROOT.is_dir():
         print(f"SSOT 根目录不存在: {SSOT_ROOT}", file=sys.stderr)
         return 2
     targets = mod_ids or sorted(sources.keys() | ON_DEMAND_EXPORT_MODS)
     issues: list[str] = []
+    if not mod_ids:
+        for path, expected in employee_projections():
+            if not path.is_file() or path.read_bytes() != expected:
+                issues.append(f"{path}: 员工包副本漂移，请运行 mods_ssot.py project-employees")
     with tempfile.TemporaryDirectory() as temporary:
         for mod_id in targets:
             root = EXPORT_ROOT
@@ -406,7 +447,14 @@ def main(argv: list[str] | None = None) -> int:
         help="删除导出副本中 SSOT 已不存在的文件（默认只增改不删）",
     )
 
+    sub.add_parser("project-employees", help="从宿主转换器和员工清单生成独立发行副本")
     args = parser.parse_args(argv)
+    if args.command == "project-employees":
+        for path, content in employee_projections():
+            if not path.is_file() or path.read_bytes() != content:
+                path.write_bytes(content)
+                print(path)
+        return 0
     mod_ids = list(args.mods or [])
 
     try:

@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import get_current_user, get_db
 from modstore_server.customer_delivery_workbench_start import persist_delivery_update
-from modstore_server.customer_service_api import _visible_ticket_or_404
+from modstore_server.customer_service_api_helpers import (
+    visible_ticket_or_404 as _visible_ticket_or_404,
+)
 from modstore_server.customer_service_delivery_api import (
     _custom_delivery_evidence,
     _custom_delivery_payload,

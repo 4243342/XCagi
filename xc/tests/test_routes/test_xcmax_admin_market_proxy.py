@@ -27,12 +27,12 @@ async def assert_proxied_employee_path(
     with (
         authenticated_admin(),
         patch("app.application.modstore_local_client.prefer_local_modstore", return_value=True),
-        patch("app.fastapi_routes.market_account._authorization_from_request", return_value="tok"),
+        patch("app.application.market_account._authorization_from_request", return_value="tok"),
         patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(return_value={"ok": True}),
         ),
-        patch("app.fastapi_routes.market_account._error_message", return_value="e"),
+        patch("app.application.market_account._error_message", return_value="e"),
     ):
         result = await admin_routes._market_admin_proxy(req, method, path)
     assert result == {"ok": True}
@@ -230,7 +230,7 @@ class TestMarketAdminProxyBranches:
             ),
             patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": None},
+                {"app.application.market_account": None},
             ),
         ):
             # With market_account forced to None, import raises ImportError (a RECOVERABLE_ERROR).
@@ -257,15 +257,15 @@ class TestMarketAdminProxyBranches:
                 return_value=False,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 side_effect=fake_auth,
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value={"ok": True}),
             ),
             patch(
-                "app.fastapi_routes.market_account._error_message",
+                "app.application.market_account._error_message",
                 return_value="err",
             ),
         ):
@@ -287,13 +287,13 @@ class TestMarketAdminProxyBranches:
                 return_value=False,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request", return_value="tok"
+                "app.application.market_account._authorization_from_request", return_value="tok"
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value=upstream),
             ),
-            patch("app.fastapi_routes.market_account._error_message", return_value="e"),
+            patch("app.application.market_account._error_message", return_value="e"),
         ):
             result = await admin_routes._market_admin_proxy(req, "GET", "/api/anything")
         assert result is upstream
@@ -311,10 +311,10 @@ class TestMarketAdminProxyBranches:
                 return_value=False,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request", return_value="tok"
+                "app.application.market_account._authorization_from_request", return_value="tok"
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(
                     return_value={
                         "__proxy_error__": True,
@@ -323,7 +323,7 @@ class TestMarketAdminProxyBranches:
                     }
                 ),
             ),
-            patch("app.fastapi_routes.market_account._error_message", return_value="msg"),
+            patch("app.application.market_account._error_message", return_value="msg"),
         ):
             result = await admin_routes._market_admin_proxy(req, "GET", "/api/anything")
         assert isinstance(result, JSONResponse)
@@ -340,7 +340,7 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value=None,
             ),
         ):
@@ -358,11 +358,11 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(
                     return_value={
                         "__proxy_error__": True,
@@ -372,7 +372,7 @@ class TestMarketAdminProxyAdditional:
                 ),
             ),
             patch(
-                "app.fastapi_routes.market_account._error_message",
+                "app.application.market_account._error_message",
                 return_value="upstream error",
             ),
         ):
@@ -390,11 +390,11 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value=json_resp),
             ),
         ):
@@ -410,11 +410,11 @@ class TestMarketAdminProxyAdditional:
                 return_value=None,
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value={"success": True, "data": {"id": 1}}),
             ) as proxy,
         ):
@@ -452,11 +452,11 @@ class TestMarketAdminProxyAdditional:
                 return_value=JSONResponse({"success": False}, status_code=401),
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value={"success": True}),
             ),
         ):
@@ -550,11 +550,11 @@ class TestMarketAdminProxyImportError:
     async def test_import_at_top_level_fails(self):
         """When importing market_account functions fails, should return 500."""
         req = MagicMock(spec=Request)
-        # Mock the import to fail - the import is `from app.fastapi_routes.market_account import ...`
+        # Mock the import to fail - the import is `from app.application.market_account import ...`
         # We need to make this specific import fail
         import sys
 
-        original_module = sys.modules.get("app.fastapi_routes.market_account")
+        original_module = sys.modules.get("app.application.market_account")
 
         class FakeModule:
             def __getattr__(self, name):
@@ -567,7 +567,7 @@ class TestMarketAdminProxyImportError:
             ),
             patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": FakeModule()},
+                {"app.application.market_account": FakeModule()},
             ),
             patch("app.fastapi_routes.xcmax_admin.RECOVERABLE_ERRORS", (ImportError,)),
         ):

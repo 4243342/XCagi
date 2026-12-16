@@ -203,7 +203,7 @@ async def test_oidc_real_finalizer_rejection_revokes_session_and_returns_error(
     monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: auth)
     monkeypatch.setattr("app.mod_sdk.product_skus.resolve_product_sku", lambda: "enterprise")
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+        "app.application.market_account.login_market_for_oidc_profile",
         AsyncMock(
             return_value={
                 "success": True,
@@ -213,7 +213,7 @@ async def test_oidc_real_finalizer_rejection_revokes_session_and_returns_error(
             }
         ),
     )
-    monkeypatch.setattr("app.fastapi_routes.market_account.save_session_market_token", MagicMock())
+    monkeypatch.setattr("app.application.market_account.save_session_market_token", MagicMock())
     monkeypatch.setattr(
         "app.application.tenant_rbac_app_service.bind_verified_market_identity",
         MagicMock(side_effect=TenantIdentityError(reason)),
@@ -487,7 +487,7 @@ async def test_enterprise_pending_registration_does_not_create_local_identity_or
     market = AsyncMock(
         return_value={"success": True, "desktop_access": False, "token": "fake-market-token"}
     )
-    monkeypatch.setattr("app.fastapi_routes.market_account.register_market_user", market)
+    monkeypatch.setattr("app.application.market_account.register_market_user", market)
     app = FastAPI()
     app.include_router(routes.router)
     async with httpx.AsyncClient(
@@ -567,7 +567,7 @@ async def test_local_registration_respects_late_gate_and_keeps_viewer_role(
     monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: auth)
     monkeypatch.setattr("app.application.get_user_app_service", lambda: directory)
     monkeypatch.setattr("app.mod_sdk.product_skus.resolve_product_sku", lambda: "generic")
-    monkeypatch.setattr("app.fastapi_routes.market_account.login_market_with_password", market)
+    monkeypatch.setattr("app.application.market_account.login_market_with_password", market)
     monkeypatch.setattr(
         "app.application.account_registration.apply_account_profile_on_register", profile
     )
@@ -636,7 +636,7 @@ async def test_recovery_uses_late_helpers_and_only_syncs_after_market_verificati
     monkeypatch.setattr(routes, "_normalize_auth_email", normalize)
     monkeypatch.setattr(routes, "_find_local_users_by_email", find)
     monkeypatch.setattr(routes, "_sync_local_password_for_email", sync)
-    monkeypatch.setattr("app.fastapi_routes.market_account.reset_market_password_with_code", market)
+    monkeypatch.setattr("app.application.market_account.reset_market_password_with_code", market)
     found = component.find_account({"email": "raw@example.test"})
     assert isinstance(found, dict) and found["data"]["usernames"] == ["fake-account"]
     find.assert_called_once_with("normalized@example.test")

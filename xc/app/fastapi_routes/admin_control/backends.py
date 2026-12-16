@@ -8,7 +8,7 @@ from app.application.admin_control.protocols import JsonObject, MarketTransport,
 
 
 def load_market_transport() -> MarketTransport:
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         _auth_header,
         _authorization_from_request_resolved,
         _error_message,
@@ -36,7 +36,7 @@ def load_market_transport() -> MarketTransport:
 
 async def bound_market_authorization(request: Request) -> str:
     """Use only the verified session's token for platform secret administration."""
-    from app.fastapi_routes.market_account import _auth_header, resolve_valid_market_access_token
+    from app.application.market_account import _auth_header, resolve_valid_market_access_token
     from app.infrastructure.auth.dependencies import session_id_from_request
 
     token = await resolve_valid_market_access_token(
@@ -57,12 +57,12 @@ async def refresh_impersonation_entitlements(
     *,
     username: str | None = None,
 ) -> None:
+    from app.application.market_account import resolve_valid_market_access_token
     from app.enterprise.mod_entitlements import (
         persist_entitlements_to_session_row,
         refresh_session_entitlements_from_market,
         reload_enterprise_mods_after_login,
     )
-    from app.fastapi_routes.market_account import resolve_valid_market_access_token
 
     token = await resolve_valid_market_access_token(session_id)
     if token:

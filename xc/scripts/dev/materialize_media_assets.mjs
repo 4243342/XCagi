@@ -9,7 +9,7 @@ const TARGETS = {
   harmony: ['mobile-flutter-poc/ohos/AppScope/resources/base/media/'],
   frontend: ['frontend/public/'],
 }
-const SOURCES = ['mobile-flutter-poc/android/app/src/main/res/', 'frontend/public/']
+const SOURCES = ['frontend/src/styles/', 'mobile-flutter-poc/android/app/src/main/res/', 'frontend/public/']
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 function inside(root, relative) {

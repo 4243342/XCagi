@@ -42,8 +42,8 @@ class MarketAccounts:
         request: Request,
         payload: dict[str, Any] = Body(default_factory=dict),
     ):
+        from app.application.market_account import register_market_user
         from app.application.session_account_meta import audit_admin_action
-        from app.fastapi_routes.market_account import register_market_user
 
         gate = self._gate(request)
         if gate is not None:

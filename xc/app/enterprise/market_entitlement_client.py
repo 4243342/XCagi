@@ -66,7 +66,7 @@ def parse_mod_ids_from_market_payload(
 async def fetch_entitled_client_mod_ids_from_market(market_token: str) -> set[str]:
     """从修茈市场拉取当前账号绑定的客户 Mod（不走 is_admin 全量列表）。"""
     from app.application.delivery_entitlements import valid_entitlement_ids
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
 
     tok = (market_token or "").strip()
     if not tok:
@@ -93,7 +93,7 @@ async def fetch_entitled_client_mod_ids_for_market_user(
     target_market_user_id: int,
 ) -> set[str]:
     """管理员代管：拉取指定市场用户的 user_mods 客户 Mod。"""
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
 
     tok = (market_token or "").strip()
     if not tok:

@@ -18,7 +18,9 @@ from modstore_server.account_license_plans import (
 )
 from modstore_server.api.deps import get_current_user, get_db
 from modstore_server.customer_delivery_failure import start_failure_message
-from modstore_server.customer_service_api import _schedule_customer_ticket_incident
+from modstore_server.customer_service_api_helpers import (
+    _schedule_customer_ticket_incident,
+)
 from modstore_server.customer_service_delivery_api import (
     _custom_delivery_payload,
     _start_custom_delivery_run,

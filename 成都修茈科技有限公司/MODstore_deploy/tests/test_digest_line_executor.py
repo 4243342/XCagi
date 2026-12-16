@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import modstore_server.models as models
-from modstore_server.digest_line_executor import execute_digest_line_work_units
+from modstore_server.digest_line_execution import execute_digest_line_work_units
 from modstore_server.models import (
     DailyDigestRecord,
     EmployeeCollabMessage,

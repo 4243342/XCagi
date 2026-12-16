@@ -7,18 +7,18 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app.fastapi_routes.mod_store_routes import (
+from app.application.mod_store.schemas import (
     ModStoreInstallResult,
     ModStoreSimpleResponse,
-    _request_payload,
 )
-from app.fastapi_routes.private_mod_delivery_context import (
+from app.application.private_mod_delivery_context import (
     _enterprise_delivery_scope,
     _private_mod_context,
     _private_mod_local_rows,
     _safe_text,
     _schedule_delivery_outbox_push,
 )
+from app.fastapi_routes.mod_store.requests import request_payload as _request_payload
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -73,10 +73,10 @@ async def mod_store_private_delivery_status(request: Request) -> ModStoreSimpleR
             uid = 0
         if uid <= 0:
             raise HTTPException(status_code=401, detail="转返工须已绑定市场账号身份")
-        from app.domain.app_pure.customer_issue_intake_app import submit_private_rework
-        from app.fastapi_routes.private_mod_delivery_context import (
+        from app.application.private_mod_delivery_context import (
             _private_delivery_market_token,
         )
+        from app.domain.app_pure.customer_issue_intake_app import submit_private_rework
         from app.mod_sdk.customer_delivery import delivery_for_account_custom_mod
 
         runtime_id = str(
@@ -194,10 +194,10 @@ async def mod_store_private_mod_update(request: Request) -> ModStoreInstallResul
     if not owner_scope:
         raise HTTPException(status_code=401, detail="无法确定当前工作空间")
     try:
+        from app.application.market_account import resolve_valid_market_access_token
         from app.application.private_mod_delivery_app import (
             update_private_mod_from_library,
         )
-        from app.fastapi_routes.market_account import resolve_valid_market_access_token
         from app.infrastructure.auth.dependencies import session_id_from_request
 
         sid = session_id_from_request(request)

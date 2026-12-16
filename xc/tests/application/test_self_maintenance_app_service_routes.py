@@ -155,7 +155,7 @@ async def test_market_admin_proxy_does_not_fallback_remote_when_local_yuangon_fa
             new=AsyncMock(side_effect=OSError("offline")),
         ),
         patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(),
         ) as mock_remote,
     ):

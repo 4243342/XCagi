@@ -52,6 +52,8 @@ class User(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     email: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    avatar_path: Mapped[str] = mapped_column(String(512), default="", server_default="")
+    avatar_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     verified_email_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(32), unique=True, nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256), nullable=False)

@@ -46,7 +46,12 @@ LOCK="/run/lock/xcmax-release-sync-${COMPONENT}.lock"
 TRANSFER_LOCK="${OPS_DR_TRANSFER_LOCK:-/run/lock/xcmax-dr-transfer.lock}"
 TRANSFER_WAIT_SECONDS="${OPS_DR_TRANSFER_WAIT_SECONDS:-1800}"
 REMOTE_COMPONENT_KEEP="${OPS_DR_INCOMING_COMPONENT_KEEP:-2}"
-PRUNE_HELPER="${OPS_RELEASE_SYNC_PRUNE_HELPER:-$(dirname -- "${BASH_SOURCE[0]}")/xcmax_release_sync_prune.py}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Release archives place the helper beside this script. Checkouts use ops/dr.
+PRUNE_HELPER="${OPS_RELEASE_SYNC_PRUNE_HELPER:-$SCRIPT_DIR/xcmax_release_sync_prune.py}"
+if [[ -z "${OPS_RELEASE_SYNC_PRUNE_HELPER:-}" && ! -f "$PRUNE_HELPER" && -e "$SCRIPT_DIR/../../../.git" ]]; then
+  PRUNE_HELPER="$SCRIPT_DIR/../../../ops/dr/xcmax_release_sync_prune.py"
+fi
 
 [[ -n "$TARGET" && -f "$KEY" ]] || fail 1 "温备 SSH 目标或私钥未配置"
 [[ "$REMOTE_COMPONENT_KEEP" =~ ^[0-9]+$ && "$REMOTE_COMPONENT_KEEP" -ge 2 ]] || fail 2 "OPS_DR_INCOMING_COMPONENT_KEEP 必须是不小于 2 的整数"

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 
+from app.application.mod_store.schemas import ModStoreInstallResult
+
 from .commands import LocalCommands
 from .packages import PackageInstaller
-from .schemas import ModStoreInstallResult
 
 
 class InstallRoutes:
@@ -26,8 +28,8 @@ class InstallRoutes:
         async def mod_store_upload(
             request: Request,
             file: UploadFile = File(..., description="Mod 包文件 (.xcmod、.xcemp 或 .zip)"),
-            activate: bool | None = Query(None, description="安装后是否立即激活"),
-            form_activate: bool | None = Form(None, alias="activate"),
+            activate: Annotated[bool | None, Query(description="安装后是否立即激活")] = None,
+            form_activate: Annotated[bool | None, Form(alias="activate")] = None,
         ) -> ModStoreInstallResult:
             """上传 Mod 包到本机并自动安装。
 

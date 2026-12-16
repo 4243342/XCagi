@@ -178,7 +178,7 @@ def test_path_normalization_cannot_bypass_sensitive_gate(platform_client, subpat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("current", ["", "synthetic-current-session-token"])
 async def test_real_bound_token_resolver_never_borrows_other_session(monkeypatch, current):
-    from app.fastapi_routes import market_account
+    from app.application import market_account
     from app.fastapi_routes.admin_control.backends import bound_market_authorization
 
     request = Request({"type": "http", "headers": [(b"cookie", b"session_id=verified")]})

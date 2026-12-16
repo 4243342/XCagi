@@ -15,6 +15,36 @@ from fastapi import Request
 from app.application.agent_orchestrator.chat_trace import (
     attach_chat_trace_run as attach_chat_trace_run,
 )
+from app.application.ai_chat.compat.helpers import (
+    _chat_read_token_required_payload,
+    _chat_request_subject,
+    _message_requires_db_read_token,
+)
+from app.application.ai_chat.compat.helpers import (
+    _xcagi_chat_timeout_error_payload as _xcagi_chat_timeout_error_payload,
+)
+from app.application.ai_chat.compat.helpers import (
+    _xcagi_chat_timeout_seconds as _xcagi_chat_timeout_seconds,
+)
+from app.application.ai_chat.compat.helpers import (
+    _xcagi_stream_first_token_timeout_seconds as _xcagi_stream_first_token_timeout_seconds,
+)
+from app.application.ai_chat.compat.helpers import (
+    _xcagi_stream_idle_notice_seconds as _xcagi_stream_idle_notice_seconds,
+)
+from app.application.ai_chat.compat.models import (
+    XcagiCompatChatBatchBody as XcagiCompatChatBatchBody,
+)
+from app.application.ai_chat.compat.models import XcagiCompatChatBody as XcagiCompatChatBody
+from app.application.ai_chat.compat.models import (
+    _market_connection_label as _market_connection_label,
+)
+from app.application.ai_chat.compat.models import (
+    _model_upstream_http_exc as _model_upstream_http_exc,
+)
+from app.application.ai_chat.compat.models import (
+    _xcagi_chat_http_exc as _xcagi_chat_http_exc,
+)
 from app.application.ai_chat.compat.reply_payload import (
     _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
 )
@@ -31,36 +61,6 @@ from app.domain.context.session_context import (
 )
 from app.domain.context.session_context import (
     runtime_context_after_workflow_interrupt as runtime_context_after_workflow_interrupt,
-)
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    _chat_read_token_required_payload,
-    _chat_request_subject,
-    _message_requires_db_read_token,
-)
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    _xcagi_chat_timeout_error_payload as _xcagi_chat_timeout_error_payload,
-)
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    _xcagi_chat_timeout_seconds as _xcagi_chat_timeout_seconds,
-)
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    _xcagi_stream_first_token_timeout_seconds as _xcagi_stream_first_token_timeout_seconds,
-)
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    _xcagi_stream_idle_notice_seconds as _xcagi_stream_idle_notice_seconds,
-)
-from app.fastapi_routes.xcagi_compat_chat_models import (
-    XcagiCompatChatBatchBody as XcagiCompatChatBatchBody,
-)
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody as XcagiCompatChatBody
-from app.fastapi_routes.xcagi_compat_chat_models import (
-    _market_connection_label as _market_connection_label,
-)
-from app.fastapi_routes.xcagi_compat_chat_models import (
-    _model_upstream_http_exc as _model_upstream_http_exc,
-)
-from app.fastapi_routes.xcagi_compat_chat_models import (
-    _xcagi_chat_http_exc as _xcagi_chat_http_exc,
 )
 from app.infrastructure.auth.db_token import effective_db_read_token
 from app.infrastructure.llm.client import set_mode as set_llm_mode  # noqa: F401

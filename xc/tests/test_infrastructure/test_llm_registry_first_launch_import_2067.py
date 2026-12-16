@@ -24,13 +24,13 @@ from app.domain.neuro.cognition import llm_port
 from app.infrastructure.llm.providers import registry
 
 FHD_ROOT = Path(__file__).resolve().parents[2]
-FACADE = "app.fastapi_routes.market_account"
+FACADE = "app.application.market_account"
 
 _RACE_SCRIPT = textwrap.dedent(
     """
     import importlib.abc, sys, threading, time
 
-    FACADE = "app.fastapi_routes.market_account"
+    FACADE = "app.application.market_account"
 
     class _Slow(importlib.abc.Loader):
         # 放大首启冷导入窗口：门面已进 sys.modules、模块体还没执行完。
@@ -64,7 +64,7 @@ _RACE_SCRIPT = textwrap.dedent(
 
     def background_import():
         try:
-            import app.fastapi_routes.market_account  # noqa: F401
+            import app.application.market_account  # noqa: F401
             res["import"] = "ok"
         except BaseException as exc:
             res["import"] = f"{type(exc).__name__}: {exc}"
@@ -142,7 +142,7 @@ def test_import_lock_error_falls_back_instead_of_type_error(monkeypatch):
 
     def _boom():
         raise _DeadlockError(
-            "deadlock detected by _ModuleLock('app.fastapi_routes.market_account')"
+            "deadlock detected by _ModuleLock('app.application.market_account')"
         )
 
     monkeypatch.setattr(

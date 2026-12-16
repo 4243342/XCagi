@@ -240,8 +240,8 @@ def prepare_chat_evidence(
     """Resolve evidence from authenticated server state, never from client claims."""
     if context.get("_chat_evidence_prepared_marker") is _PREPARED_EVIDENCE:
         return dict(context)
+    from app.application.dataset_access import dataset_access_context_from_request
     from app.application.task_conversation_store import durable_user_id, task_conversation_store
-    from app.fastapi_routes.dataset_access import dataset_access_context_from_request
 
     result = dict(context)
     for key in (

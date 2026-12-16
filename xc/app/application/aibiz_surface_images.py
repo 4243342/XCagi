@@ -144,7 +144,7 @@ async def load_surface_png_bytes(
     if authorization and prefer_remote:
         import httpx
 
-        from app.fastapi_routes.market_account import _market_base_url
+        from app.application.market_account import _market_base_url
 
         url = (
             f"{_market_base_url().rstrip('/')}/api/xcmax/admin/surface-audit/image"

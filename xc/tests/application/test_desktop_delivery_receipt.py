@@ -38,7 +38,7 @@ async def test_login_receipt_installation_identity_recovery(tmp_path, monkeypatc
         }}
 
     proxy = AsyncMock(side_effect=respond)
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", proxy)
+    monkeypatch.setattr("app.application.market_account._proxy_json", proxy)
     result = await report_desktop_login_delivery_receipt("market-token")
     assert (path.read_bytes() if path.exists() else None) == raw
     if raw == b"\xff\xfe":
@@ -66,7 +66,7 @@ async def test_login_reports_idempotent_desktop_install_receipt(tmp_path, monkey
         return {"ok": True, "duplicate": False, "receipt": receipt}
 
     proxy = AsyncMock(side_effect=respond)
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", proxy)
+    monkeypatch.setattr("app.application.market_account._proxy_json", proxy)
 
     result = await report_desktop_login_delivery_receipt("market-token")
 
@@ -108,7 +108,7 @@ async def test_login_receipt_replay_is_bound_to_version_build_and_channel(monkey
         receipt = {field: value for field, value in json_body.items() if field != "idempotency_key"}
         return {"ok": True, "duplicate": duplicate, "receipt": ledger.setdefault(key, receipt)}
 
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", respond)
+    monkeypatch.setattr("app.application.market_account._proxy_json", respond)
     assert (await report_desktop_login_delivery_receipt("token"))["reported"] is True
     assert (await report_desktop_login_delivery_receipt("token"))["duplicate"] is True
 
@@ -145,7 +145,7 @@ async def test_login_receipt_rejects_unverified_response(monkeypatch, field):
             receipt[field] = "wrong"
         return result
 
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", respond)
+    monkeypatch.setattr("app.application.market_account._proxy_json", respond)
     assert await report_desktop_login_delivery_receipt("token") == {
         "reported": False, "reason": "market_receipt_unverified"
     }
@@ -172,7 +172,7 @@ async def test_desktop_login_finalize_reports_delivery_receipt(background, denie
     receipt = {"reported": True, "duplicate": False, "source": "desktop_login"}
     tasks = BackgroundTasks() if background else None
     flow = "app.application.enterprise_login_flow."
-    market = "app.fastapi_routes.market_account."
+    market = "app.application.market_account."
     values = {
         market + "save_session_market_token": None,
         flow + "extract_market_user_blob": {"id": 29, "username": "SUNBIRD"},

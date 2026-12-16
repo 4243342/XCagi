@@ -445,7 +445,7 @@ class TestFromSession:
         monkeypatch.setenv("MODSTORE_PLATFORM_URL", "http://example.com")
         request = MagicMock()
         request.headers.get.return_value = ""
-        with patch.dict("sys.modules", {"app.fastapi_routes.market_account": None}):
+        with patch.dict("sys.modules", {"app.application.market_account": None}):
             adapter = ModstorePlatformAdapter.from_session(
                 session_id="test_session", request=request
             )
@@ -472,7 +472,7 @@ class TestRefreshTokenFromSession:
 
     def test_import_error_returns_false(self, monkeypatch):
         adapter = ModstorePlatformAdapter(platform_url="http://example.com")
-        with patch.dict("sys.modules", {"app.fastapi_routes.market_account": None}):
+        with patch.dict("sys.modules", {"app.application.market_account": None}):
             result = adapter.refresh_token_from_session(session_id="abc")
             assert result is False
 

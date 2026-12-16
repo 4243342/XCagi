@@ -30,9 +30,9 @@ def mobile_validation(monkeypatch):
         "app.enterprise.mod_entitlements.sync_entitlements_for_session", entitlements
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token", access
+        "app.application.market_account.resolve_valid_market_access_token", access
     )
-    monkeypatch.setattr("app.fastapi_routes.market_account.session_market_refresh_token", refresh)
+    monkeypatch.setattr("app.application.market_account.session_market_refresh_token", refresh)
 
     app = FastAPI()
     app.include_router(router)
@@ -120,8 +120,9 @@ def test_invalid_session_stops_before_market_readback(state, mobile_validation, 
 def test_ordinary_bearer_business_identity_requires_live_bound_session(
     state, mobile_validation, trusted_actor, monkeypatch
 ):
-    from app.db.models.user import User
     from sqlalchemy.exc import OperationalError
+
+    from app.db.models.user import User
 
     client, entitlements, access, refresh = mobile_validation
     owner = trusted_actor()

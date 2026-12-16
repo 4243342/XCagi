@@ -71,7 +71,6 @@ ENTRY_BASENAMES = {
 PROTECTED_PREFIXES = (
     "xc/mods/",
     "成都修茈科技有限公司/yuangon/",
-    "xc/AMIN/",
     "xc/.github/",
     ".github/",
     "xc/prompts/",

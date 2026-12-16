@@ -164,7 +164,7 @@ def test_case_a_publish_enrich_then_intake_plan_then_routing_dispatch(
         }
 
     monkeypatch.setattr(
-        "modstore_server.incident_bus.execute_employee_task",
+        "modstore_server.incident_routing.execute_employee_task",
         _fake_execute,
     )
     monkeypatch.setattr("modstore_server.incident_bus.get_session_factory", lambda: sessions)

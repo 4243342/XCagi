@@ -1,30 +1,26 @@
+# Standalone copy of app/application/employee_runtime/config_v2_adapter.py.
+# Refresh with: python scripts/dev/mods_ssot.py project-employees
 """将前端 employee_config_v2 富结构翻译为 employee_executor 可消费的配置。"""
 
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 def _truthy_enabled(obj: Any) -> bool:
     return isinstance(obj, dict) and bool(obj.get("enabled"))
 
 
-def _infer_perception_type(perc: Dict[str, Any]) -> Optional[str]:
-    """返回应注入的 perception.type；无需覆盖时返回 None。
-
-    优先级（与产品文档一致）：document > vision > 保留已有非空 type > text。
-    """
+def _infer_perception_type(perc: dict[str, Any]) -> str | None:
     if not isinstance(perc, dict):
         return "text"
     explicit = str(perc.get("type") or "").strip().lower()
     if explicit in ("web_rankings", "ai_model_rankings"):
         return None
-    doc_on = _truthy_enabled(perc.get("document"))
-    vis_on = _truthy_enabled(perc.get("vision"))
-    if doc_on:
+    if _truthy_enabled(perc.get("document")):
         return "document"
-    if vis_on:
+    if _truthy_enabled(perc.get("vision")):
         return "image"
     if explicit:
         return None
@@ -34,7 +30,7 @@ def _infer_perception_type(perc: Dict[str, Any]) -> Optional[str]:
 def _format_behavior_rules(rules: Any) -> str:
     if not isinstance(rules, list) or not rules:
         return ""
-    lines: List[str] = []
+    lines: list[str] = []
     for i, item in enumerate(rules, 1):
         if isinstance(item, str) and item.strip():
             lines.append(f"{i}. {item.strip()}")
@@ -55,7 +51,7 @@ def _format_behavior_rules(rules: Any) -> str:
 def _format_few_shot(examples: Any) -> str:
     if not isinstance(examples, list) or not examples:
         return ""
-    lines: List[str] = []
+    lines: list[str] = []
     for i, ex in enumerate(examples, 1):
         if isinstance(ex, str) and ex.strip():
             lines.append(f"示例{i}: {ex.strip()}")
@@ -80,7 +76,7 @@ def _format_few_shot(examples: Any) -> str:
 def _compose_role_block(role: Any) -> str:
     if not isinstance(role, dict):
         return ""
-    parts: List[str] = []
+    parts: list[str] = []
     name = str(role.get("name") or "").strip()
     persona = str(role.get("persona") or "").strip()
     tone = str(role.get("tone") or "").strip()
@@ -98,8 +94,7 @@ def _compose_role_block(role: Any) -> str:
     return "【角色设定】\n" + "\n".join(parts)
 
 
-def _merge_system_prompt(agent: Dict[str, Any]) -> str:
-    """用户 system_prompt 在后；角色/约束/示例在前。"""
+def _merge_system_prompt(agent: dict[str, Any]) -> str:
     base = str(agent.get("system_prompt") or "").strip()
     prefix_blocks = [
         _compose_role_block(agent.get("role")),
@@ -116,13 +111,12 @@ def _merge_system_prompt(agent: Dict[str, Any]) -> str:
     return "你是智能员工助手"
 
 
-def _ensure_cognition_agent_shape(cognition: Dict[str, Any]) -> Dict[str, Any]:
+def _ensure_cognition_agent_shape(cognition: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(cognition, dict):
         cognition = {}
     out = copy.deepcopy(cognition)
     agent = out.get("agent")
     if not isinstance(agent, dict):
-        # 扁平旧字段兼容
         legacy_prompt = out.get("system_prompt")
         out["agent"] = {
             "system_prompt": str(legacy_prompt or "").strip() or "你是智能员工助手",
@@ -145,11 +139,11 @@ def _ensure_cognition_agent_shape(cognition: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _normalize_actions(actions: Any) -> Dict[str, Any]:
+def _normalize_actions(actions: Any) -> dict[str, Any]:
     if not isinstance(actions, dict):
         return {"handlers": ["echo"]}
     out = copy.deepcopy(actions)
-    handlers: List[str] = list(out.get("handlers") or [])
+    handlers: list[str] = list(out.get("handlers") or [])
     if not handlers:
         handlers = ["echo"]
     vo = out.get("voice_output")
@@ -159,46 +153,34 @@ def _normalize_actions(actions: Any) -> Dict[str, Any]:
     return out
 
 
-def translate_v2_to_executor_config(v2: Dict[str, Any]) -> Dict[str, Any]:
-    """输入 manifest 中的 employee_config_v2 根对象，返回补丁后的完整 v2（保留 identity 等未用字段）。"""
+def translate_v2_to_executor_config(v2: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(v2, dict):
         return {}
     out = copy.deepcopy(v2)
-
     perc = dict(out.get("perception") or {}) if isinstance(out.get("perception"), dict) else {}
     inferred = _infer_perception_type(perc)
     if inferred is not None:
         perc = {**perc, "type": inferred}
     out["perception"] = perc
-
     mem = out.get("memory")
     if mem is None or not isinstance(mem, dict):
         out["memory"] = {"type": "session"}
     else:
         out["memory"] = copy.deepcopy(mem)
-
     cog_in = out.get("cognition")
     if not isinstance(cog_in, dict):
         cog_in = {}
     out["cognition"] = _ensure_cognition_agent_shape(cog_in)
-
     out["actions"] = _normalize_actions(out.get("actions"))
     return out
 
 
-def needs_executor_translation(v2: Dict[str, Any]) -> bool:
-    """是否应经过 translate（富 V2 或含未扁平的感知开关）。"""
+def needs_executor_translation(v2: dict[str, Any]) -> bool:
     if not isinstance(v2, dict):
         return False
     if any(
         k in v2
-        for k in (
-            "identity",
-            "collaboration",
-            "management",
-            "commerce",
-            "workflow_employees",
-        )
+        for k in ("identity", "collaboration", "management", "commerce", "workflow_employees")
     ):
         return True
     perc = v2.get("perception")
@@ -224,3 +206,6 @@ def needs_executor_translation(v2: Dict[str, Any]) -> bool:
     ):
         return True
     return False
+
+
+__all__ = ["needs_executor_translation", "translate_v2_to_executor_config"]

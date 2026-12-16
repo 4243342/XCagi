@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from modstore_server import models_db
+from modstore_server import models
 from modstore_server.db import db_base as base
 
 
@@ -17,7 +17,7 @@ def test_pytest_sqlite_flag_wins_over_production_database_url(
 
     expected = f"sqlite:///{db_path}"
     assert base.database_url() == expected
-    assert models_db.database_url() == expected
+    assert models.database_url() == expected
 
 
 def test_reuse_session_pool_for_same_postgres_config_and_replace_on_change(monkeypatch):
@@ -48,16 +48,99 @@ def test_reuse_session_pool_for_same_postgres_config_and_replace_on_change(monke
             assert base.get_session_factory() is first
             assert base.get_engine().pool is pool
         rotated = url.set(password="rotated@example")
-        monkeypatch.setenv("DATABASE_URL", rotated.render_as_string(hide_password=False))
+        monkeypatch.setenv(
+            "DATABASE_URL", rotated.render_as_string(hide_password=False)
+        )
         second = base.get_session_factory()
         assert second is not first
         assert engine.pool is not pool
         assert second.kw["bind"].url == rotated
         changed = rotated.update_query_dict({"options": "-csearch_path=two"})
-        monkeypatch.setenv("DATABASE_URL", changed.render_as_string(hide_password=False))
+        monkeypatch.setenv(
+            "DATABASE_URL", changed.render_as_string(hide_password=False)
+        )
         assert base.get_session_factory() is not second
         assert base.get_engine().url == changed
         assert compat._engine is base.get_engine()
     finally:
         if base._engine is not None:
             base._engine.dispose()
+
+
+def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
+    import ast
+
+    from modstore_server.db import catalog, identity, knowledge
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    owners = {}
+    for path in Path(models.__file__).parent.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if "__tablename__" not in source:
+            continue
+        for stmt in ast.walk(ast.parse(source)):
+            if (
+                isinstance(stmt, ast.Assign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == "__tablename__"
+                    for t in stmt.targets
+                )
+                and isinstance(stmt.value, ast.Constant)
+            ):
+                name = stmt.value.value
+                assert name not in owners, (name, owners.get(name), path)
+                owners[name] = path
+
+    assert models.Base is base.Base
+    assert models.User is identity.User
+    assert models.KnowledgeCollection is knowledge.KnowledgeCollection
+    assert {
+        "users",
+        "knowledge_collections",
+        "transactions",
+        "event_outbox",
+    } <= owners.keys()
+    engine = create_engine("sqlite://")
+    base.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(catalog, "get_session_factory", lambda: factory)
+    with factory.begin() as session:
+        session.add(models.User(id=1, username="fixture", password_hash="unused"))
+        session.add(
+            models.KnowledgeCollection(
+                id=1, name="fixture", owner_kind="user", owner_id="1"
+            )
+        )
+    with engine.begin() as conn:
+        for table, columns in (
+            ("users", ("avatar_path", "avatar_version")),
+            (
+                "knowledge_collections",
+                ("embedding_provider", "embedding_source", "chunk_config"),
+            ),
+        ):
+            for column in columns:
+                conn.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
+    base._ensure_columns(engine)
+    with factory.begin() as session:
+        user = session.get(models.User, 1)
+        assert (user.avatar_path, user.avatar_version) == ("", 0)
+        user.avatar_path, user.avatar_version = "demo.png", 2
+        collection = session.get(models.KnowledgeCollection, 1)
+        collection.embedding_provider, collection.embedding_source = "local", "fixture"
+        collection.chunk_config = '{"strategy":"default"}'
+    base._ensure_columns(engine)
+    with factory() as session:
+        user = session.get(models.User, 1)
+        assert (user.avatar_path, user.avatar_version) == ("demo.png", 2)
+        collection = session.get(models.KnowledgeCollection, 1)
+        assert (collection.embedding_provider, collection.embedding_source) == (
+            "local",
+            "fixture",
+        )
+        assert collection.chunk_config == '{"strategy":"default"}'
+    assert catalog.add_user_mod(1, "demo").id == catalog.add_user_mod(1, "demo").id
+    assert catalog.get_user_mod_ids(1) == ["demo"]
+    assert catalog.remove_user_mod(1, "demo")
+    assert not catalog.user_owns_mod(1, "demo")

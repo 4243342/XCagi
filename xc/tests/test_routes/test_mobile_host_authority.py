@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
 from app import db as databases
+from app.application import market_account as market
 from app.db.models.user import Session, User
-from app.fastapi_routes import market_account as market
 from app.fastapi_routes.mobile_api import get_mobile_user
 from app.fastapi_routes.mobile_api_extensions import extension_router
 from app.infrastructure.mods.mod_auth import ModContextMiddleware

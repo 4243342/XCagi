@@ -15,17 +15,17 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute, _iter_routes_with_context
 from fastapi.testclient import TestClient
 
-from app.fastapi_routes import dataset_access, knowledge_v1
-from app.fastapi_routes import mod_store_routes as mod_store
-from app.fastapi_routes.knowledge.document_routes import DocumentRoutes
-from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes
-from app.fastapi_routes.mod_store.catalog_routes import CatalogRoutes
-from app.fastapi_routes.mod_store.schemas import (
+from app.application.mod_store.schemas import (
     ModStoreInstallResult,
     ModStoreListResponse,
     ModStoreSimpleResponse,
     ModStoreUpdatesResponse,
 )
+from app.fastapi_routes import dataset_access, knowledge_v1
+from app.fastapi_routes import mod_store_routes as mod_store
+from app.fastapi_routes.knowledge.document_routes import DocumentRoutes
+from app.fastapi_routes.knowledge.view_routes import DatasetViewRoutes
+from app.fastapi_routes.mod_store.catalog_routes import CatalogRoutes
 
 
 def test_owner_modules_cold_import_without_starting_either_root(tmp_path: Path) -> None:

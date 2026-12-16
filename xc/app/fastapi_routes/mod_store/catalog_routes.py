@@ -6,8 +6,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException, Query
 
-from .catalog import CatalogViews
-from .schemas import (
+from app.application.mod_store.schemas import (
     ModStoreCatalogResponse,
     ModStoreDependenciesResponse,
     ModStoreDetailResponse,
@@ -16,6 +15,8 @@ from .schemas import (
     ModStoreNotImplementedResponse,
     ModStoreRebuildResponse,
 )
+
+from .catalog import CatalogViews
 
 
 class CatalogRoutes:

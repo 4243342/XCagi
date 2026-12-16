@@ -23,8 +23,8 @@ def contract_root() -> Path:
 # The reviewed server and modman package have independent pins.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # #3059: first reconciliation waits for the Java payment service.
-    "modstore_server": "6c60178f55a1567d5a57717f7bf5d117126c8b69",
+    # Consolidate ORM ownership, employee adapters and receipt and dispatch dependencies.
+    "modstore_server": "fd56c812a3511c8e882750260f62f47bf8f0e1fa",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

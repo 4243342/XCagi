@@ -30,7 +30,7 @@ async def _session_model_health(request: Request) -> dict | None:
         user = resolve_session_user(request)
         if user is None or not getattr(user, "is_active", True):
             return None
-        from app.fastapi_routes import market_account as market
+        from app.application import market_account as market
 
         if market._user_id_from_session(sid) != getattr(user, "id", None):
             return None

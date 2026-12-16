@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.application.ai_chat.compat import direct_reply as lane
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_chat.compat.streaming import CompatStream
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 
 
 def _body(message: str = "正常", mode: str = "online") -> XcagiCompatChatBody:

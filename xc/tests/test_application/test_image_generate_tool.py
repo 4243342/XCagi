@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app.application.agent_runtime.chat import runtime_chat_payload
+from app.application.market_bridge.session_tokens import SQLSessionTokens
 from app.application.market_llm import authentication
 from app.application.market_llm.multimodal import safe_image_result_urls
 from app.application.tools.workflow_tools.dispatch import (
@@ -16,7 +17,6 @@ from app.application.tools.workflow_tools.dispatch import (
 )
 from app.db.models.user import Session, User
 from app.domain.shared_services.conversation import modstore_adapter
-from app.fastapi_routes.market_bridge.session_tokens import SQLSessionTokens
 from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
 from app.infrastructure.llm.model_admission import (
     _MODEL_IDENTITY,

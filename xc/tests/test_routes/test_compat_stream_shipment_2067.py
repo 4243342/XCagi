@@ -12,9 +12,9 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app.application.ai_chat.compat import helpers as chat_helpers
 from app.application.ai_chat_app_service import AIChatApplicationService
 from app.application.workflow.workflow_types import PlanGraph, plan_to_dict
-from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
 from app.infrastructure.xiaox.policy import RuntimePolicyError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime

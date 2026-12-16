@@ -14,7 +14,9 @@ from modstore_server.customer_delivery_workbench_start import (
     persist_delivery_update,
     recover_paid_delivery_start,
 )
-from modstore_server.customer_service_api import _visible_ticket_or_404
+from modstore_server.customer_service_api_helpers import (
+    visible_ticket_or_404 as _visible_ticket_or_404,
+)
 from modstore_server.customer_service_delivery_models import (
     CustomDeliveryPaymentCheckoutBody,
     custom_delivery_crm,

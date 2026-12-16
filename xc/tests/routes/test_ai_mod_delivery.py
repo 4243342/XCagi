@@ -16,13 +16,13 @@ def _request() -> MagicMock:
 @pytest.mark.asyncio
 async def test_ai_mod_delivery_starts_existing_authenticated_workbench() -> None:
     with (
-        patch("app.fastapi_routes.market_account.session_id_from_request", return_value="sid-1"),
+        patch("app.application.market_account.session_id_from_request", return_value="sid-1"),
         patch(
-            "app.fastapi_routes.market_account._authorization_from_request",
+            "app.application.market_account._authorization_from_request",
             return_value="Bearer market-token",
         ),
         patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(return_value={"session_id": "wb-1", "status": "running"}),
         ) as proxy,
     ):
@@ -49,13 +49,13 @@ async def test_ai_mod_delivery_installs_only_completed_valid_owned_export() -> N
         success=True, message="installed", data={"id": "leave-approval"}
     )
     with (
-        patch("app.fastapi_routes.market_account.session_id_from_request", return_value="sid-1"),
+        patch("app.application.market_account.session_id_from_request", return_value="sid-1"),
         patch(
-            "app.fastapi_routes.market_account._authorization_from_request",
+            "app.application.market_account._authorization_from_request",
             return_value="Bearer market-token",
         ),
         patch(
-            "app.fastapi_routes.market_account._proxy_json", new=AsyncMock(return_value=snapshot)
+            "app.application.market_account._proxy_json", new=AsyncMock(return_value=snapshot)
         ),
         patch.object(
             routes, "_install_from_catalog", new=AsyncMock(return_value=installed)
@@ -81,13 +81,13 @@ async def test_ai_mod_delivery_blocks_failed_validation() -> None:
         "artifact": {"mod_id": "unsafe", "validation_summary": {"ok": False}},
     }
     with (
-        patch("app.fastapi_routes.market_account.session_id_from_request", return_value="sid-1"),
+        patch("app.application.market_account.session_id_from_request", return_value="sid-1"),
         patch(
-            "app.fastapi_routes.market_account._authorization_from_request",
+            "app.application.market_account._authorization_from_request",
             return_value="Bearer market-token",
         ),
         patch(
-            "app.fastapi_routes.market_account._proxy_json", new=AsyncMock(return_value=snapshot)
+            "app.application.market_account._proxy_json", new=AsyncMock(return_value=snapshot)
         ),
     ):
         with pytest.raises(routes.HTTPException, match="质量校验未通过"):
@@ -98,13 +98,13 @@ async def test_ai_mod_delivery_blocks_failed_validation() -> None:
 async def test_ai_mod_delivery_blocks_missing_validation_evidence() -> None:
     snapshot = {"status": "done", "artifact": {"mod_id": "unverified"}}
     with (
-        patch("app.fastapi_routes.market_account.session_id_from_request", return_value="sid-1"),
+        patch("app.application.market_account.session_id_from_request", return_value="sid-1"),
         patch(
-            "app.fastapi_routes.market_account._authorization_from_request",
+            "app.application.market_account._authorization_from_request",
             return_value="Bearer market-token",
         ),
         patch(
-            "app.fastapi_routes.market_account._proxy_json", new=AsyncMock(return_value=snapshot)
+            "app.application.market_account._proxy_json", new=AsyncMock(return_value=snapshot)
         ),
     ):
         with pytest.raises(routes.HTTPException, match="质量校验未通过"):

@@ -335,8 +335,8 @@ def _trial_login() -> dict[str, str] | None:
     ):
         raise _SetupError("请配置平台 HTTPS 源地址，不带路径或登录信息")
     os.environ["XCAGI_MARKET_BASE_URL"] = base
-    from app.fastapi_routes.market_account import login_market_with_password
-    from app.fastapi_routes.market_bridge.bindings import is_demo_token
+    from app.application.market_account import login_market_with_password
+    from app.application.market_bridge.bindings import is_demo_token
 
     try:
         result = asyncio.run(login_market_with_password(username, password))
@@ -360,7 +360,7 @@ def _bind_account(request, owner: str, login: dict[str, str], *, preflight: bool
         RuntimeSetupError,
         get_account_runtime_settings,
     )
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         bind_market_auth_to_session,
         latest_session_market_token,
     )

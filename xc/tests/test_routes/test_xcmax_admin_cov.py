@@ -33,7 +33,7 @@ def impersonation_session(session_update):
         ),
         patch(session_update),
         patch(
-            "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+            "app.application.market_account.resolve_valid_market_access_token",
             new=AsyncMock(return_value="Bearer tok"),
         ),
         patch(
@@ -737,7 +737,7 @@ class TestImpersonateRoutesAdditional:
             ),
             patch("app.application.session_account_meta.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 new=AsyncMock(return_value=None),
             ),
             patch("app.application.session_account_meta.audit_admin_action"),
@@ -769,7 +769,7 @@ class TestImpersonateRoutesAdditional:
             ),
             patch("app.application.session_account_meta.clear_impersonation"),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 new=AsyncMock(return_value=None),
             ),
             patch("app.application.session_account_meta.audit_admin_action"),

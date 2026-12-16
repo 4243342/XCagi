@@ -517,7 +517,7 @@ def test_first_setup_lock_prevents_concurrent_paid_probes(account, monkeypatch):
 def test_background_credentials_are_looked_up_for_verified_owner_only(monkeypatch):
     monkeypatch.setattr("app.domain.context.current_request.get_current_request", lambda: None)
     token = Mock(return_value="private-owner-token")
-    monkeypatch.setattr("app.fastapi_routes.market_account.latest_session_market_token", token)
+    monkeypatch.setattr("app.application.market_account.latest_session_market_token", token)
     monkeypatch.setenv("MODSTORE_AUTH_TOKEN", "forbidden-global-token")
     connection = configuration._account_connection("41")
     token.assert_called_once_with(user_id=41)
@@ -541,7 +541,7 @@ def test_request_owner_mismatch_never_borrows_latest_token(monkeypatch):
         ),
     )
     latest = Mock(side_effect=AssertionError("must not borrow any token"))
-    monkeypatch.setattr("app.fastapi_routes.market_account.latest_session_market_token", latest)
+    monkeypatch.setattr("app.application.market_account.latest_session_market_token", latest)
     with pytest.raises(configuration.RuntimeSetupError) as exc:
         configuration._account_connection("41")
     assert exc.value.code == "runtime_login_required"
@@ -561,7 +561,7 @@ def test_unproven_scoped_account_cannot_be_borrowed_by_background_owner(monkeypa
     )
     monkeypatch.setattr("app.domain.context.current_request.get_current_request", lambda: None)
     token = Mock(return_value="")
-    monkeypatch.setattr("app.fastapi_routes.market_account.latest_session_market_token", token)
+    monkeypatch.setattr("app.application.market_account.latest_session_market_token", token)
     network = Mock(side_effect=AssertionError("must not probe another owner's model"))
     monkeypatch.setattr(configuration, "resolve_account_route", network)
     with llm_client_scope(stolen, "private-model-42"):

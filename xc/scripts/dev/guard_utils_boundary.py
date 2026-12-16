@@ -115,7 +115,6 @@ DOMAIN_TARGETS = {
     "external_sqlite": ("path_io", "path_io"),
     # device_system
     "device_identity": ("device_system", "device_system"),
-    "system_service": ("device_system", "device_system"),
     "listen_port": ("device_system", "device_system"),
     "mobile_api": ("device_system", "device_system"),
     # async_task

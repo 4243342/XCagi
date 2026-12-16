@@ -13,10 +13,6 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
-
 from modstore_server import (
     employee_api,
     employee_executor,
@@ -41,6 +37,9 @@ from modstore_server.models import (
     WorkflowSandboxRun,
 )
 from modstore_server.services.employee import InProcessEmployeeRuntimeClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 
 @pytest.fixture
@@ -492,9 +491,6 @@ async def test_asset_draft_records_creator_for_private_library_access(
     raw = io.BytesIO()
     with zipfile.ZipFile(raw, "w") as archive:
         archive.writestr("new-draft/manifest.json", json.dumps(manifest))
-    monkeypatch.setattr(
-        "modstore_server.models_db.get_session_factory", lambda: employee_access.factory
-    )
     monkeypatch.setattr(
         "modstore_server.artifact_generator_blueprint.artifact_generator_preflight", lambda **_k: {}
     )

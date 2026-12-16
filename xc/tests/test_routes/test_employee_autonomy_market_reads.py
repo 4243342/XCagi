@@ -124,7 +124,7 @@ def test_machine_evidence_and_review_writes_keep_existing_authorization():
 
 
 def test_read_probe_uses_the_owned_session(monkeypatch):
-    from app.fastapi_routes import market_account as market
+    from app.application import market_account as market
 
     monkeypatch.setattr(market.bindings, "current_user", lambda _: SimpleNamespace(id=7))
     monkeypatch.setattr(market, "_user_id_from_session", lambda _: 7)
@@ -143,8 +143,8 @@ def test_read_probe_uses_the_owned_session(monkeypatch):
 
 
 def test_overview_reuses_validated_session_but_reads_fresh_data(monkeypatch):
-    from app.fastapi_routes import market_account as market
-    from app.fastapi_routes.market_bridge import token_lifecycle
+    from app.application import market_account as market
+    from app.application.market_bridge import token_lifecycle
 
     monkeypatch.setattr(token_lifecycle, "_fast_ok_until", {})
     monkeypatch.setattr(market.bindings, "current_user", lambda _: SimpleNamespace(id=7))

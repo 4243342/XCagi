@@ -63,15 +63,7 @@ def test_target_module_format() -> None:
 
 def test_allowed_legacy_files_whitelist() -> None:
     # 护栏：扩白名单须在此显式登记（避免悄悄新增顶层 legacy 文件）。
-    # chat_helpers 为仍有调用者的 compat 辅助模块。
-    assert (
-        frozenset(
-            {
-                "xcagi_compat_chat_helpers.py",
-            }
-        )
-        == ALLOWED_LEGACY_FILES
-    )
+    assert not ALLOWED_LEGACY_FILES
 
 
 def test_legacy_route_dataclass() -> None:

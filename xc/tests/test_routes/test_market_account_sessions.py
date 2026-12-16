@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.fastapi_routes import market_account as ma
+from app.application import market_account as ma
 from tests.fixtures.market_account import clear_market_account_caches as clear_market_account_caches
 from tests.fixtures.market_account import market_client as market_client
 
@@ -315,9 +315,9 @@ class TestSessionMarketToken:
 class TestCrossWorkerMarketCredentialAuthority:
     @pytest.fixture
     def sql_tokens(self, tmp_path):
+        from app.application.market_bridge.session_tokens import SessionTokens, SQLSessionTokens
         from app.db.models.user import Base, User
         from app.db.models.user import Session as UserSession
-        from app.fastapi_routes.market_bridge.session_tokens import SessionTokens, SQLSessionTokens
 
         engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'market-worker.sqlite3'}")
         Base.metadata.create_all(engine, tables=[User.__table__, UserSession.__table__])

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.fastapi_routes import xcagi_compat_chat_helpers as ch
+from app.application.ai_chat.compat import helpers as ch
 
 
 def _payloads(chunks: list[bytes]) -> list[dict]:
@@ -122,7 +122,7 @@ async def test_confirm_reports_progress_before_slow_knowledge_init(monkeypatch):
 
 def test_heartbeats_forward_thinking_notes_and_tool_events():
     """执行线程推来的思考说明与工具事件必须在心跳切片里即时转发。"""
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application.ai_chat.compat import stream_worker as stream
 
     notes = stream._StreamNoteQueue()
     tools = stream._ToolRecordQueue()
@@ -153,7 +153,7 @@ def test_heartbeats_forward_thinking_notes_and_tool_events():
 
 
 def test_token_events_chunk_final_text():
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application.ai_chat.compat import stream_worker as stream
 
     events = _payloads(list(stream._token_events(ch._sse_event_line, "字" * 170)))
     assert [len(event["text"]) for event in events] == [80, 80, 10]
@@ -161,7 +161,7 @@ def test_token_events_chunk_final_text():
 
 
 def test_stream_queues_signal_waiting_producer():
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application.ai_chat.compat import stream_worker as stream
 
     wakeup = threading.Event()
     notes = stream._StreamNoteQueue()
@@ -185,7 +185,7 @@ def test_stream_queues_signal_waiting_producer():
 
 
 def test_real_delta_is_forwarded_before_worker_completes():
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application.ai_chat.compat import stream_worker as stream
 
     release = threading.Event()
     deltas = stream._StreamNoteQueue()
@@ -215,7 +215,7 @@ def test_real_delta_is_forwarded_before_worker_completes():
 
 
 def test_idle_worker_still_emits_running_heartbeat():
-    from app.fastapi_routes import xcagi_compat_chat_stream as stream
+    from app.application.ai_chat.compat import stream_worker as stream
 
     release = threading.Event()
     sink: dict = {}

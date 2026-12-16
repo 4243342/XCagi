@@ -7,10 +7,10 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.application.mod_store.schemas import ModStoreSimpleResponse
 from app.application.mod_update_discovery import private_release_digest
 from app.application.private_mod_delivery_artifacts import DeliveryRemoteError
-from app.fastapi_routes.mod_store_routes import ModStoreSimpleResponse, _request_payload
-from app.fastapi_routes.private_mod_delivery_context import (
+from app.application.private_mod_delivery_context import (
     _enterprise_delivery_scope,
     _private_delivery_market_token,
     _private_mod_context,
@@ -19,6 +19,7 @@ from app.fastapi_routes.private_mod_delivery_context import (
     _private_mod_local_rows,
     _safe_text,
 )
+from app.fastapi_routes.mod_store.requests import request_payload as _request_payload
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)

@@ -176,8 +176,8 @@ def owned_market_session(monkeypatch):
     """Opt-in identity for unit tests exercising an authenticated market session."""
     from types import SimpleNamespace
 
-    from app.fastapi_routes import market_account
-    from app.fastapi_routes.market_bridge import bindings
+    from app.application import market_account
+    from app.application.market_bridge import bindings
 
     user = SimpleNamespace(id=71, is_active=True)
     monkeypatch.setattr(bindings, "current_user", lambda request: user)

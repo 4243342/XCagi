@@ -229,10 +229,10 @@ def test_chat_invalid_credentials_do_not_downgrade(sessions, monkeypatch):
 
 def test_delegate_keeps_original_actor_and_rejects_revocation(sessions):
     from app.application.agent_runtime.gateway import _trusted_context
-    from app.db.models.user import Session
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _runtime_context_with_authenticated_actor,
     )
+    from app.db.models.user import Session
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
     from app.utils.time import utc_now_naive
 
@@ -256,7 +256,7 @@ def test_delegate_keeps_original_actor_and_rejects_revocation(sessions):
 
 def test_anonymous_conversation_never_supplies_executor_identity(sessions):
     from app.application.agent_runtime.gateway import _trusted_context
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _runtime_context_with_authenticated_actor,
     )
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError

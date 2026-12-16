@@ -54,7 +54,7 @@ def authenticated_agent_session_id(context: dict[str, Any]) -> str:
 
 
 def load_session_ports() -> SessionPorts:
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         _user_id_from_session,
         latest_session_market_token,
         session_id_from_request,
@@ -136,8 +136,8 @@ def refresh_credential(
 
 def validate_demo_destination(connection: Connection) -> None:
     try:
+        from app.application.market_account import _is_local_market_base
         from app.application.surface_audit_demo_account import is_local_demo_market_token
-        from app.fastapi_routes.market_account import _is_local_market_base
     except ImportError:
         return
     if is_local_demo_market_token(connection.auth_token) and not _is_local_market_base(

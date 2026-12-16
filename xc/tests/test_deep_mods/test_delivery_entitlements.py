@@ -63,7 +63,7 @@ async def test_failed_or_wrong_account_refresh_preserves_previous_rights(
             lambda **kw: client_type(transport=httpx.MockTransport(respond), **kw),
         )
         monkeypatch.setattr(
-            "app.fastapi_routes.market_account._market_api_base_url", lambda: "https://market.test"
+            "app.application.market_account._market_api_base_url", lambda: "https://market.test"
         )
     else:
         remote = (
@@ -108,7 +108,7 @@ async def test_login_fetch_keeps_dynamic_runtime_entitlement(monkeypatch):
             "mod_ids": ["new-private-employee", "../bad", 123],
         }
     )
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", remote)
+    monkeypatch.setattr("app.application.market_account._proxy_json", remote)
     assert await fetch_entitled_client_mod_ids_from_market("owner-token") == {
         "new-private-employee"
     }

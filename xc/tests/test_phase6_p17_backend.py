@@ -613,7 +613,7 @@ class TestModstorePlatformAdapterRefreshToken:
         with patch.dict(
             "sys.modules",
             {
-                "app.fastapi_routes.market_account": MagicMock(
+                "app.application.market_account": MagicMock(
                     session_id_from_request=Mock(return_value=""),
                     session_market_token=Mock(return_value="new_token"),
                 )
@@ -630,7 +630,7 @@ class TestModstorePlatformAdapterRefreshToken:
         with patch.dict(
             "sys.modules",
             {
-                "app.fastapi_routes.market_account": MagicMock(
+                "app.application.market_account": MagicMock(
                     session_id_from_request=Mock(return_value=""),
                     session_market_token=Mock(return_value=""),
                 )

@@ -196,7 +196,7 @@ def test_auth_login_phone_code_missing(auth_client: TestClient) -> None:
 
 @pytest.mark.parametrize("sku", ["personal", "generic", "enterprise"])
 @pytest.mark.parametrize("username", [None, "alice"])
-@patch("app.fastapi_routes.market_account.login_market_with_phone_code", new_callable=AsyncMock)
+@patch("app.application.market_account.login_market_with_phone_code", new_callable=AsyncMock)
 @patch("app.application.enterprise_login_flow.run_market_first_login", new_callable=AsyncMock)
 def test_auth_login_phone_code_cannot_create_a_session(
     mock_run: AsyncMock,
@@ -237,7 +237,7 @@ def test_auth_register_disabled_enterprise(
         patch("app.mod_sdk.product_skus.resolve_product_sku", return_value="enterprise"),
         patch.dict("os.environ", {"FHD_ALLOW_OPEN_REGISTRATION": "0"}, clear=False),
         patch(
-            "app.fastapi_routes.market_account.register_market_user",
+            "app.application.market_account.register_market_user",
             new=AsyncMock(
                 return_value={"success": False, "message": "fixture registration denied"}
             ),

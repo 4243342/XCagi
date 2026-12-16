@@ -225,7 +225,7 @@ def execute_phase_a_line_chain(
             "reason": "MODSTORE_DAILY_VIBE_EXECUTE_ENABLED=0",
         }
 
-    from modstore_server.digest_line_executor import execute_digest_line_work_units
+    from modstore_server.digest_line_execution import execute_digest_line_work_units
 
     started_at = datetime.now(UTC).isoformat()
     line_results: Dict[str, Any] = {}
@@ -305,7 +305,7 @@ def execute_phase_b_line_chain(
     if not phase_a_gate.get("ok"):
         return phase_a_gate
 
-    from modstore_server.digest_line_executor import execute_digest_line_work_units
+    from modstore_server.digest_line_execution import execute_digest_line_work_units
 
     started_at = datetime.now(UTC).isoformat()
     line_results: Dict[str, Any] = {}

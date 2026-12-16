@@ -117,7 +117,7 @@ async def test_response_loss_and_release_verification_across_store_and_host(
     monkeypatch.setattr(outbox, "_runtime_payload", runtime)
     monkeypatch.setattr(customer_delivery_receipts, "trusted_host_release", ledger.get)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._market_api_base_url", lambda: "https://test.invalid"
+        "app.application.market_account._market_api_base_url", lambda: "https://test.invalid"
     )
     client_class = httpx.AsyncClient
     asgi = httpx.ASGITransport(app=web)

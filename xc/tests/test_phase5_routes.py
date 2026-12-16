@@ -452,7 +452,7 @@ def test_xcmax_digest_identity_404_fallback(xcmax_client, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(xcmax_routes, "_market_admin_proxy", _proxy)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._market_base_url",
+        "app.application.market_account._market_base_url",
         lambda: "http://market.test",
     )
     r = xcmax_client.get("/api/xcmax/admin/digest-identity")

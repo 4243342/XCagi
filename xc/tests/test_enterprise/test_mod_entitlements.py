@@ -388,7 +388,7 @@ class TestFetchEntitledClientModIdsFromMarket:
     @pytest.mark.asyncio
     async def test_proxy_error(self):
         with patch(
-            "app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock
+            "app.application.market_account._proxy_json", new_callable=AsyncMock
         ) as mock_proxy:
             mock_proxy.return_value = {"__proxy_error__": True, "detail": "fail"}
             result = await mod_entitlements.fetch_entitled_client_mod_ids_from_market("tok")
@@ -398,7 +398,7 @@ class TestFetchEntitledClientModIdsFromMarket:
     async def test_success_with_mod_ids(self):
         with (
             patch(
-                "app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock
+                "app.application.market_account._proxy_json", new_callable=AsyncMock
             ) as mock_proxy,
             patch("app.enterprise.mod_entitlements.is_client_mod_id", return_value=True),
         ):
@@ -426,7 +426,7 @@ class TestRefreshSessionEntitlementsFromMarket:
                 },
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock
+                "app.application.market_account._proxy_json", new_callable=AsyncMock
             ) as mock_proxy,
             patch("app.enterprise.market_entitlement_client.PROTECTED_CLIENT_MOD_IDS", {"mod-imp"}),
             patch(
@@ -466,7 +466,7 @@ class TestRefreshSessionEntitlementsFromMarket:
                 return_value={"account_kind": "enterprise"},
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock
+                "app.application.market_account._proxy_json", new_callable=AsyncMock
             ) as mock_proxy,
             patch("app.enterprise.mod_entitlements.is_client_mod_id", return_value=True),
             patch(
@@ -488,7 +488,7 @@ class TestRefreshSessionEntitlementsFromMarket:
                 return_value={"account_kind": "enterprise", "market_user_id": 29},
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock
+                "app.application.market_account._proxy_json", new_callable=AsyncMock
             ) as mock_proxy,
             patch("app.enterprise.mod_entitlements.is_client_mod_id", return_value=True),
             patch(

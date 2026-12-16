@@ -13,9 +13,9 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from app.application.im_app_service import ImApplicationService
+    from app.application.mod_store.schemas import ModStoreInstallResult
     from app.db.xcmax_sync import SyncDb
     from app.fastapi_routes.mobile_extensions.routes_tasks import TaskRoutesPorts
-    from app.fastapi_routes.mod_store.schemas import ModStoreInstallResult
     from app.infrastructure.mods.mod_manager import ModManager
 
 
@@ -38,7 +38,7 @@ def sync_database() -> SyncDb:
 
 
 def auth_header(token: str) -> str:
-    from app.fastapi_routes.market_account import _auth_header as operation
+    from app.application.market_account import _auth_header as operation
 
     return cast("str", operation(token))
 
@@ -56,7 +56,7 @@ async def install_foundation(edition: str | None) -> ModStoreInstallResult:
 
 
 def market_base_url() -> str:
-    from app.fastapi_routes.market_account import _market_base_url as operation
+    from app.application.market_account import _market_base_url as operation
 
     return cast("str", operation())
 
@@ -69,7 +69,7 @@ async def market_proxy(
     authorization: str = "",
     return_error_payload: bool = False,
 ) -> object:
-    from app.fastapi_routes.market_account import _proxy_json as operation
+    from app.application.market_account import _proxy_json as operation
 
     if json_body is None:
         return await operation(
@@ -205,7 +205,7 @@ def mod_manager() -> ModManager:
 
 
 async def grant_entitlements(session_id: str, industry_id: str) -> dict[str, Any]:
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         grant_market_enterprise_entitlements_for_session as operation,
     )
 
@@ -244,7 +244,7 @@ def is_desktop() -> bool:
 
 
 def latest_market_token(*, user_id: int | None = None) -> str:
-    from app.fastapi_routes.market_account import latest_session_market_token as operation
+    from app.application.market_account import latest_session_market_token as operation
 
     return cast("str", operation(user_id=user_id))
 
@@ -286,19 +286,19 @@ def register_relay(*, host: str, port: int) -> dict[str, Any]:
 
 
 async def resolve_market_token(session_id: str) -> str:
-    from app.fastapi_routes.market_account import resolve_valid_market_access_token as operation
+    from app.application.market_account import resolve_valid_market_access_token as operation
 
     return cast("str", await operation(session_id))
 
 
 def session_owner(sid: str) -> int | None:
-    from app.fastapi_routes.market_account import _user_id_from_session as operation
+    from app.application.market_account import _user_id_from_session as operation
 
     return operation(sid)
 
 
 def session_market_token(sid: str) -> str:
-    from app.fastapi_routes.market_account import session_market_token as operation
+    from app.application.market_account import session_market_token as operation
 
     return cast("str", operation(sid))
 

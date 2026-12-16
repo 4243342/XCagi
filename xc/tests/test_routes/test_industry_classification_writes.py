@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from app.application import market_account
 from app.db.models.user import User
-from app.fastapi_routes import market_account
 from app.fastapi_routes import workspace_prefs_routes as prefs
 from app.fastapi_routes.domains.auth import auth_routes
 from app.fastapi_routes.mobile_extensions.routes_workspace import WorkspaceRoutes

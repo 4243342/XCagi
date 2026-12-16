@@ -1158,7 +1158,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"success": True, "user": {"id": 1}}
 
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token") as mock_save,
+            patch("app.application.market_account.save_session_market_token") as mock_save,
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={
@@ -1181,7 +1181,7 @@ class TestFinalizeEnterpriseLogin:
             # 市场身份绑定依赖真实宿主库账号，本用例聚焦“市场成功即保存 token”
             patch("app.application.tenant_rbac_app_service.bind_verified_market_identity"),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"__proxy_error__": True, "status_code": 503, "payload": {}},
             ) as market_proxy,
@@ -1214,7 +1214,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"success": True, "user": {"id": 1}}
 
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
         ):
             out = await finalize_enterprise_login(
@@ -1235,7 +1235,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"success": True, "user": {"id": 1}}
 
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
                 "app.application.enterprise_login_flow.bind_tenant_for_login",
@@ -1262,7 +1262,7 @@ class TestFinalizeEnterpriseLogin:
 
         with (
             patch(
-                "app.fastapi_routes.market_account.save_session_market_token",
+                "app.application.market_account.save_session_market_token",
                 side_effect=OSError("db down"),
             ),
             patch(

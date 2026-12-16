@@ -124,17 +124,17 @@ class TestMobileMarketAuthorization:
         req.headers = {"Authorization": "Bearer jwt", "X-Session-ID": "sid"}
         with (
             patch(
-                "app.fastapi_routes.market_account._user_id_from_session", return_value=mobile_user().id
+                "app.application.market_account._user_id_from_session", return_value=mobile_user().id
             ),
             patch(
                 "app.security.mobile_jwt.verify_mobile_jwt",
                 return_value={"typ": "access", "session_id": "sid"},
             ),
             patch(
-                "app.fastapi_routes.market_account.session_market_token", return_value="tok"
+                "app.application.market_account.session_market_token", return_value="tok"
             ) as mock_smt,
             patch(
-                "app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"
+                "app.application.market_account._auth_header", return_value="Bearer tok"
             ) as mock_ah,
         ):
             result = mobile_api._mobile_market_authorization(req, user=mobile_user())
@@ -146,17 +146,17 @@ class TestMobileMarketAuthorization:
         req = MagicMock()
         req.headers = {"Authorization": "Bearer jwt", "X-Session-ID": "sid"}
         with (
-            patch("app.fastapi_routes.market_account._user_id_from_session", return_value=5),
+            patch("app.application.market_account._user_id_from_session", return_value=5),
             patch(
                 "app.security.mobile_jwt.verify_mobile_jwt",
                 return_value={"typ": "access", "session_id": "sid"},
             ),
-            patch("app.fastapi_routes.market_account.session_market_token", return_value=""),
+            patch("app.application.market_account.session_market_token", return_value=""),
             patch(
-                "app.fastapi_routes.market_account.latest_session_market_token",
+                "app.application.market_account.latest_session_market_token",
                 return_value="latest_tok",
             ) as mock_latest,
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer latest"),
+            patch("app.application.market_account._auth_header", return_value="Bearer latest"),
         ):
             result = mobile_api._mobile_market_authorization(req, user=mobile_user(uid=5))
         mock_latest.assert_called_once_with(user_id=5)
@@ -166,9 +166,9 @@ class TestMobileMarketAuthorization:
         req = MagicMock()
         req.headers = {"X-Session-ID": "other-session"}
         with (
-            patch("app.fastapi_routes.market_account._user_id_from_session", return_value=8),
-            patch("app.fastapi_routes.market_account.session_market_token") as exact,
-            patch("app.fastapi_routes.market_account.latest_session_market_token") as latest,
+            patch("app.application.market_account._user_id_from_session", return_value=8),
+            patch("app.application.market_account.session_market_token") as exact,
+            patch("app.application.market_account.latest_session_market_token") as latest,
         ):
             assert mobile_api._mobile_market_authorization(req, user=actor) == ""
         exact.assert_not_called()
@@ -180,10 +180,10 @@ class TestMobileMarketAuthorization:
         req.headers = {}
         with (
             patch(
-                "app.fastapi_routes.market_account.latest_session_market_token",
+                "app.application.market_account.latest_session_market_token",
                 return_value="tok",
             ) as mock_latest,
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
         ):
             result = mobile_api._mobile_market_authorization(req, user=mobile_user(uid=7))
         mock_latest.assert_called_once_with(user_id=7)

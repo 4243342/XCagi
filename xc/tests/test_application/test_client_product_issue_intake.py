@@ -20,9 +20,8 @@ from app.application.client_product_issue_intake import (
 def intake_env(tmp_path, monkeypatch):
     """客户上报所需的最小环境：脱敏支持包、市场凭据、可覆盖的客户端身份。"""
     from app import build_identity
-    from app.application import desktop_delivery_receipt
+    from app.application import desktop_delivery_receipt, private_mod_delivery_context
     from app.desktop_runtime import support_bundle
-    from app.fastapi_routes import private_mod_delivery_context
 
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as bundle:
@@ -505,8 +504,8 @@ def test_model_free_report_still_requires_authenticated_formal_receipt(
     from unittest.mock import Mock
 
     from app.application import client_product_issue_intake as intake
+    from app.application import private_mod_delivery_context
     from app.application import registered_client_issue as submission
-    from app.fastapi_routes import private_mod_delivery_context
 
     factory = Mock(side_effect=AssertionError("explicit intake must not create an LLM client"))
     monkeypatch.setattr(submission, "create_modstore_openai_client_from_request", factory)

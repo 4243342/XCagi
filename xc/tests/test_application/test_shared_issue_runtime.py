@@ -129,7 +129,7 @@ async def test_failed_background_receipt_keeps_original_pending_evidence(
         httpx, "AsyncClient", lambda **kw: client_type(transport=httpx.MockTransport(respond), **kw)
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._market_api_base_url", lambda: "https://market.test"
+        "app.application.market_account._market_api_base_url", lambda: "https://market.test"
     )
     if isinstance(failure, RuntimeError):
         with pytest.raises(RuntimeError) as caught:
@@ -427,7 +427,7 @@ async def test_pending_customer_confirmation_rechecks_current_authority(host, mo
         httpx, "AsyncClient", lambda **kw: client_type(transport=httpx.MockTransport(reject), **kw)
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._market_api_base_url", lambda: "https://market.test"
+        "app.application.market_account._market_api_base_url", lambda: "https://market.test"
     )
     if revoked == "owner":
         def records(workspace):

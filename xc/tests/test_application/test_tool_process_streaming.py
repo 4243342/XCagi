@@ -341,7 +341,7 @@ def test_elt_stage_cannot_extend_trusted_parent_budget_or_write_after_timeout(tm
 
 
 def test_spawned_deltas_keep_whitespace_through_sse_queue_and_final_deduplication(tmp_path):
-    from app.fastapi_routes.xcagi_compat_chat_stream import (
+    from app.application.ai_chat.compat.stream_worker import (
         _heartbeats,
         _StreamNoteQueue,
         _token_events,
@@ -386,7 +386,7 @@ def test_spawned_deltas_keep_whitespace_through_sse_queue_and_final_deduplicatio
 
 
 def test_model_activity_reaches_existing_chat_sse():
-    from app.fastapi_routes.xcagi_compat_chat_stream import _heartbeats, _StreamNoteQueue
+    from app.application.ai_chat.compat.stream_worker import _heartbeats, _StreamNoteQueue
 
     lifetime = StreamLifetime()
     activity = _StreamNoteQueue()

@@ -133,7 +133,7 @@ def _get_intelligence(request: Request):
 
 
 async def _with_subscription(actor_id: int, snapshot: dict[str, Any]) -> dict[str, Any]:
-    from app.fastapi_routes.market_account import fetch_market_subscription_level
+    from app.application.market_account import fetch_market_subscription_level
 
     try:
         binding = await run_sync(workspace_membership_binding, actor_id, snapshot)
@@ -241,6 +241,7 @@ async def _configure_enterprise_solution(work_order_no: str, request: Request, r
     from app.application.desktop_admin_gate import is_desktop_runtime
     from app.application.enterprise_solution_configuration import configure_solution
     from app.application.tenant_rbac_app_service import TenantIdentityError
+    from app.fastapi_routes.mod_store_routes import _packages
 
     response.headers["Cache-Control"] = "private, no-store"
     actor = get_logged_in_user(request)
@@ -248,7 +249,7 @@ async def _configure_enterprise_solution(work_order_no: str, request: Request, r
         raise HTTPException(403, "请在企业桌面的小C中操作方案。")
     try:
         return await configure_solution(
-            request, actor.id, session_id_from_request(request), work_order_no, apply=apply,
+            request, actor.id, session_id_from_request(request), work_order_no, apply=apply, packages=_packages,
         )
     except TenantIdentityError as exc:
         raise HTTPException(403, str(exc)) from None
@@ -328,7 +329,7 @@ async def _try_grant_market_entitlements(
     if not industry_id:
         return None
     try:
-        from app.fastapi_routes.market_account import (
+        from app.application.market_account import (
             grant_market_enterprise_entitlements_for_session,
         )
 

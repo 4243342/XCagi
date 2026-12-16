@@ -57,7 +57,7 @@ class TestStripPlannerStreamMarkers:
     ],
 )
 def test_conversation_routes_use_the_shared_display_contract(raw):
-    from app.fastapi_routes import xcagi_compat_chat_helpers as compatibility
+    from app.application.ai_chat.compat import helpers as compatibility
     from app.fastapi_routes.domains.conversation import stream_helpers
 
     text, markers = strip_planner_stream_markers(raw)

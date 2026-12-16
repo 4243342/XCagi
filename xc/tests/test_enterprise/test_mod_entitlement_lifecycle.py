@@ -52,7 +52,7 @@ def lifecycle_host(tmp_path, monkeypatch, trusted_actor):
     monkeypatch.setattr(entitlements, "_session_row_db_context", database)
     token = AsyncMock(return_value="synthetic-market-transport")
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token", token
+        "app.application.market_account.resolve_valid_market_access_token", token
     )
 
     async def grants(_token):

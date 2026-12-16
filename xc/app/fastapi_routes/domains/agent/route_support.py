@@ -19,6 +19,12 @@ from app.application.agent_orchestrator.run_lifecycle import requires_retry_reco
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.agent_orchestrator.runtime_context import (
+    authenticated_runtime_context as authenticated_runtime_context,
+)
+from app.application.agent_orchestrator.runtime_context import (
+    request_runtime_context as request_runtime_context,
+)
 from app.application.agent_orchestrator.task_execution_models import (
     AgentTaskExecution,
     ExecutionControlConflict,
@@ -187,42 +193,6 @@ def project_execution_failure(
         }
         changes["attention_state"] = attention_for_status(status)
     return replace(result, **changes)
-
-
-def authenticated_runtime_context(raw: dict[str, Any], principal: AgentPrincipal) -> dict[str, Any]:
-    from app.application.agent_orchestrator.runtime_context import without_runtime_identity
-    from app.infrastructure.workspace import workspace_root
-
-    context = without_runtime_identity(raw)
-    context["workspace_root"] = str(workspace_root())
-    if context.get("source") == "admin_employee_workspace":
-        if not principal.is_admin:
-            from fastapi import HTTPException
-
-            raise HTTPException(status_code=403, detail="员工管理工作空间仅限管理员")
-        # This surface reports the actual host workspace, never a caller-supplied
-        # display path masquerading as an isolated checkout or cloud machine.
-        for key in ("worktree_path", "cwd", "workspace_path", "workspace_isolation"):
-            context.pop(key, None)
-        context["workspace_path"] = context["workspace_root"]
-        context["workspace_isolation"] = "host_workspace"
-    context.update(user_id=principal.user_id, actor_id=principal.user_id)
-    if principal.tenant_id:
-        context["tenant_id"] = principal.tenant_id
-    if principal.mod_authorization:
-        context["_mod_authorization"] = dict(principal.mod_authorization)
-        context["mod_id"] = str(principal.mod_authorization["mod_id"])
-    if principal.actor_authorization:
-        context["_actor_authorization"] = dict(principal.actor_authorization)
-    return context
-
-
-def request_runtime_context(request: Any, raw: dict[str, Any] | None = None) -> dict[str, Any]:
-    from app.infrastructure.auth.agent_principal import require_agent_principal
-
-    return authenticated_runtime_context(
-        dict(raw or {}), require_agent_principal(request, x_user_id=None)
-    )
 
 
 def success(data: Any, **extra: Any) -> dict[str, Any]:

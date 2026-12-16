@@ -24,7 +24,7 @@ def bind_entrypoint_modules(monkeypatch):
     _entrypoint_modules = {
         name: importlib.import_module(name)
         for name in (
-            "app.fastapi_routes.xcagi_compat_chat_helpers",
+            "app.application.ai_chat.compat.helpers",
             "app.application.market_llm.streaming",
             "app.application.agent_orchestrator.chat_trace",
         )
@@ -65,7 +65,7 @@ def bound_lifetime(lifetime):
 
 def bridge(factory, *, facade=False, context=None):
     entrypoint = extract(
-        "app/fastapi_routes/xcagi_compat_chat_helpers.py",
+        "app/application/ai_chat/compat/helpers.py",
         "_xcagi_planner_stream_bytes_async",
         {
             "_xcagi_planner_stream_bytes": factory,
@@ -102,7 +102,7 @@ async def test_normal_last_piece_and_exception():
 
 @pytest.mark.asyncio
 async def test_timeout_does_not_cancel_consumer_between_stream_pieces(monkeypatch):
-    helper = _entrypoint_modules["app.fastapi_routes.xcagi_compat_chat_helpers"]
+    helper = _entrypoint_modules["app.application.ai_chat.compat.helpers"]
     monkeypatch.setattr(helper, "_xcagi_chat_timeout_seconds", lambda: 0.1)
     stream = bridge(lambda *a, **k: iter([b"first", b"last"]))
     assert await anext(stream) == b"first"
@@ -116,7 +116,7 @@ async def test_timeout_does_not_cancel_consumer_between_stream_pieces(monkeypatc
 async def test_only_original_admitted_run_survives_observation_deadline(monkeypatch, case):
     from app.application.agent_task_context import observed_chat_run, publish_admitted_chat_run
 
-    helper = _entrypoint_modules["app.fastapi_routes.xcagi_compat_chat_helpers"]
+    helper = _entrypoint_modules["app.application.ai_chat.compat.helpers"]
     monkeypatch.setattr(helper, "_xcagi_chat_timeout_seconds", lambda: 0.03)
     monkeypatch.setattr(helper, "_xcagi_stream_first_token_timeout_seconds", lambda: 0.03)
     monkeypatch.setattr(helper, "_CHAT_TIMEOUT_CEILING_SECONDS", 0.06)
@@ -298,7 +298,7 @@ async def test_outer_timeout_storage_failure_stays_unknown_and_returns_without_r
     from app.application.agent_orchestrator import chat_trace
 
     release, finished, storage_finished = (threading.Event() for _ in range(3))
-    helper = _entrypoint_modules["app.fastapi_routes.xcagi_compat_chat_helpers"]
+    helper = _entrypoint_modules["app.application.ai_chat.compat.helpers"]
     monkeypatch.setattr(helper, "_xcagi_chat_timeout_seconds", lambda: 0.03)
     monkeypatch.setattr(helper, "_STREAM_SAFETY_STORE_TIMEOUT", 0.03)
     effects, stores = [], []

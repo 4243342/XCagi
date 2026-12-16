@@ -11,7 +11,7 @@ from typing import Protocol
 
 from fastapi import Request
 
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 
 from .admission import ChatAdmission
 from .application import FastPaths, offline_turn

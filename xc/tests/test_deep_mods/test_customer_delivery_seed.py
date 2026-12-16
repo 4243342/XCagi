@@ -112,7 +112,7 @@ def seed_client(mod_accounts, tmp_path, monkeypatch):
 
     monkeypatch.setattr("app.mod_sdk.customer_delivery_seed.catalog_download_to", download)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+        "app.application.market_account.resolve_valid_market_access_token",
         AsyncMock(return_value="current-session-token"),
     )
     app = FastAPI()

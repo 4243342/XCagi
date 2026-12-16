@@ -160,7 +160,7 @@ def test_employee_lifecycle_events_do_not_dispatch_back_to_employees(admin_user,
         calls["n"] += 1
         return {"ok": True}
 
-    monkeypatch.setattr("modstore_server.incident_bus.execute_employee_task", fake_execute)
+    monkeypatch.setattr("modstore_server.incident_routing.execute_employee_task", fake_execute)
     monkeypatch.setattr(
         "modstore_server.employee_autonomy_service.ingest_suggestion_event_payload",
         lambda *a, **k: None,
@@ -200,7 +200,7 @@ def test_successful_task_event_skips_deterministic_duty_without_real_input(
     employee_calls: list[str] = []
 
     monkeypatch.setattr(
-        "modstore_server.incident_bus.execute_employee_task",
+        "modstore_server.incident_routing.execute_employee_task",
         lambda employee_id, *_args, **_kwargs: (employee_calls.append(employee_id) or {"ok": True}),
     )
 
@@ -217,7 +217,7 @@ def test_successful_task_event_skips_deterministic_duty_without_real_input(
 def test_successful_task_event_without_subscription_is_record_only(admin_user, monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(
-        "modstore_server.incident_bus.execute_employee_task",
+        "modstore_server.incident_routing.execute_employee_task",
         lambda employee_id, *_args, **_kwargs: (calls.append(employee_id) or {"ok": True}),
     )
 
@@ -255,7 +255,7 @@ def test_change_request_submission_preserves_auditor_skill_for_xiaox(
     employee_calls: list[str] = []
 
     monkeypatch.setattr(
-        "modstore_server.incident_bus.execute_employee_task",
+        "modstore_server.incident_routing.execute_employee_task",
         lambda employee_id, *_args, **_kwargs: (employee_calls.append(employee_id) or {"ok": True}),
     )
 
@@ -306,7 +306,7 @@ def test_binding_only_workflow_signal_skips_generic_incident_fanout(
     employee_calls: list[str] = []
 
     monkeypatch.setattr(
-        "modstore_server.incident_bus.execute_employee_task",
+        "modstore_server.incident_routing.execute_employee_task",
         lambda employee_id, *_args, **_kwargs: (employee_calls.append(employee_id) or {"ok": True}),
     )
 
@@ -362,7 +362,7 @@ def test_reviewed_duties_await_xiaox_while_separate_subscriber_runs_once(admin_u
         ),
     )
     monkeypatch.setattr(
-        "modstore_server.incident_bus._catalog_employee_ids",
+        "modstore_server.incident_routing._catalog_employee_ids",
         lambda _session: {
             "fixture-subscriber",
             "dbops-engineer",
@@ -375,7 +375,7 @@ def test_reviewed_duties_await_xiaox_while_separate_subscriber_runs_once(admin_u
         employee_calls.append((employee_id, task, input_data, kwargs))
         return {"ok": True}
 
-    monkeypatch.setattr("modstore_server.incident_bus.execute_employee_task", execute)
+    monkeypatch.setattr("modstore_server.incident_routing.execute_employee_task", execute)
 
     assert publish(
         "on_error",

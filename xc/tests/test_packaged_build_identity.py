@@ -122,7 +122,7 @@ async def test_normal_login_receipt_and_health_share_packaged_identity(
         response = {"ok": True, "duplicate": receipt_mode == "duplicate", "receipt": receipt}
 
     proxy = AsyncMock(return_value=response)
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", proxy)
+    monkeypatch.setattr("app.application.market_account._proxy_json", proxy)
     result = await report_desktop_login_delivery_receipt("fixture-market-token")
     if receipt_mode in {"matching", "duplicate"}:
         assert result == {

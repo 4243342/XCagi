@@ -65,7 +65,6 @@ module = [
     "modstore_server.mod_employee_impl_scaffold",
     "modstore_server.mod_scaffold_runner",
     "modstore_server.mod_sync_catalog_api",
-    "modstore_server.models_db",
     "modstore_server.models_project_context",
     "modstore_server.openapi_connector_api",
     "modstore_server.openapi_connector_codegen",

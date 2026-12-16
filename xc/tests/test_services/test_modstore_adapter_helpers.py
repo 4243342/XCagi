@@ -82,9 +82,10 @@ def test_read_timeout_never_replays_a_sent_post(local_inference_receiver, monkey
 async def test_official_market_http_egress_uses_xcagi_address(monkeypatch, tmp_path):
     from starlette.requests import Request
 
+    from app.application import market_account
     from app.application.elt.llm_session_provider import SessionMarketProvider
     from app.domain.shared_services.conversation.modstore_adapter import ModstorePlatformAdapter
-    from app.fastapi_routes import ai_assistant_tts, market_account, voice_routes
+    from app.fastapi_routes import ai_assistant_tts, voice_routes
 
     base_url = "https://xiu-ci.com"
     address = "192.0.2.10"

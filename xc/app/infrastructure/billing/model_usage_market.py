@@ -9,11 +9,13 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, cast
 from urllib.parse import quote
 
-from app.infrastructure.billing import model_usage as _model_usage
+import httpx
+
+from app.utils.scalars import coerce_int as _coerce_int
 
 
-def _facade() -> Any:
-    return _model_usage
+def _wallet_user_id(user_id: str) -> str:
+    return str(user_id or "anonymous").strip() or "anonymous"
 
 
 def _money(value: Any) -> Decimal:
@@ -30,7 +32,7 @@ def _money_str(value: Any) -> str:
 def _market_amount_for_cost_units(cost_units: int) -> Decimal:
     unit = _money(os.environ.get("MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT") or "0.01")
     minimum = _money(os.environ.get("MODEL_USAGE_MARKET_MIN_CHARGE") or "0.01")
-    amount = _money(max(_facade()._coerce_int(cost_units), 0) * unit)
+    amount = _money(max(_coerce_int(cost_units), 0) * unit)
     if cost_units > 0 and amount < minimum:
         amount = minimum
     return cast(Decimal, amount)
@@ -68,7 +70,7 @@ def _market_auth_token(user_id: str | None = None) -> str:
     if token:
         return cast(str, token)
     try:
-        from app.fastapi_routes.market_account import latest_session_market_token
+        from app.application.market_account import latest_session_market_token
 
         uid_int: int | None = None
         if user_id:
@@ -91,16 +93,16 @@ def _market_timeout() -> float:
 def _prepare_market_request(user_id: str, cost_units: int) -> dict[str, str]:
     """Freeze price/destination without persisting an authentication secret."""
     return {
-        "amount_yuan": _money_str(_facade()._market_amount_for_cost_units(cost_units)),
-        "market_base_url": _facade()._market_base_url(),
+        "amount_yuan": _money_str(_market_amount_for_cost_units(cost_units)),
+        "market_base_url": _market_base_url(),
         "auth_fingerprint": hashlib.sha256(
-            _facade()._market_auth_token(user_id=user_id).encode()
+            _market_auth_token(user_id=user_id).encode()
         ).hexdigest(),
     }
 
 
 def _bound_market_token(user_id: str, request: dict[str, Any]) -> str | None:
-    token = _facade()._market_auth_token(user_id=user_id)
+    token = _market_auth_token(user_id=user_id)
     fingerprint = request.get("auth_fingerprint")
     if fingerprint and hashlib.sha256(token.encode()).hexdigest() != fingerprint:
         return None
@@ -116,14 +118,14 @@ def _market_post_json(
 def _market_request_json(
     path: str, *, token: str, payload: dict[str, Any] | None, base_url: str | None
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    base = _facade()._market_base_url() if base_url is None else base_url
+    base = _market_base_url() if base_url is None else base_url
     if not base:
         return (None, {"status": "market_debit_failed", "message": "market_base_url_missing"})
     if not token:
         return (None, {"status": "market_auth_missing", "message": "market_auth_token_missing"})
     url = f"{base}{path}"
     try:
-        with _facade().httpx.Client(timeout=_facade()._market_timeout(), trust_env=False) as client:
+        with httpx.Client(timeout=_market_timeout(), trust_env=False) as client:
             headers = {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
@@ -133,7 +135,7 @@ def _market_request_json(
                 response = client.get(url, headers=headers)
             else:
                 response = client.post(url, headers=headers, json=payload)
-    except _facade().httpx.HTTPError as exc:
+    except httpx.HTTPError as exc:
         return (
             None,
             {
@@ -280,7 +282,7 @@ def _apply_market_wallet_debit(
     usage_key: str,
     request: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    uid = _facade()._wallet_user_id(user_id)
+    uid = _wallet_user_id(user_id)
     if cost_units <= 0:
         return ("unmetered", {"status": "not_required", "user_id": uid, "cost_units": 0})
     request = request or _prepare_market_request(user_id, cost_units)
@@ -308,7 +310,7 @@ def _apply_market_wallet_debit(
         "request_id": request_id,
         "idempotency_key": f"{request_id}:preauth",
     }
-    (preauth, err) = _facade()._market_post_json(
+    (preauth, err) = _market_post_json(
         "/api/wallet/ai/preauthorize",
         token=token,
         payload=preauth_payload,
@@ -348,7 +350,7 @@ def _apply_market_wallet_debit(
         "actual_amount": _money_str(amount),
         "idempotency_key": f"{request_id}:settle",
     }
-    (settled, settle_err) = _facade()._market_post_json(
+    (settled, settle_err) = _market_post_json(
         "/api/wallet/ai/settle",
         token=token,
         payload=settle_payload,
@@ -419,7 +421,7 @@ def _apply_market_wallet_refund(
     reason: str,
     request: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    uid = _facade()._wallet_user_id(user_id)
+    uid = _wallet_user_id(user_id)
     amount = _money(amount_yuan)
     if not hold_no:
         return (
@@ -432,7 +434,7 @@ def _apply_market_wallet_refund(
         )
     if amount <= 0:
         return ("not_required", {"status": "not_required", "user_id": uid, "amount_yuan": "0.00"})
-    request = request or {"market_base_url": _facade()._market_base_url()}
+    request = request or {"market_base_url": _market_base_url()}
     token = _bound_market_token(user_id, request)
     if token is None:
         return "refund_pending", {
@@ -446,7 +448,7 @@ def _apply_market_wallet_refund(
         "reason": str(reason or "")[:128],
         "idempotency_key": str(refund_key or f"{hold_no}:refund")[:128],
     }
-    (data, err) = _facade()._market_post_json(
+    (data, err) = _market_post_json(
         "/api/wallet/ai/refund",
         token=token,
         payload=payload,

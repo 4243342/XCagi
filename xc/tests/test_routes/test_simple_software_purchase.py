@@ -221,8 +221,8 @@ def test_trial_sync_never_restarts_the_paid_thirty_day_period(purchase, monkeypa
 
 @pytest.fixture
 def market_login(purchase, monkeypatch):
+    from app.application import market_account
     from app.application.enterprise_login_finalize import finalize_enterprise_login
-    from app.fastapi_routes import market_account
 
     monkeypatch.setattr(
         market_account, "fetch_market_membership_tier", AsyncMock(return_value=None)

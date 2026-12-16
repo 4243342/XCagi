@@ -21,7 +21,7 @@ import pytest
 def _shared_scope_case_0(case_value_1, case_value_2, case_value_3):
     with (
         patch(
-            "app.fastapi_routes.market_account.session_id_from_request",
+            "app.application.market_account.session_id_from_request",
             return_value="",
         ),
         patch(
@@ -33,7 +33,7 @@ def _shared_scope_case_0(case_value_1, case_value_2, case_value_3):
             return_value=case_value_2,
         ),
         patch(
-            "app.fastapi_routes.market_account.login_market_with_password",
+            "app.application.market_account.login_market_with_password",
             new_callable=AsyncMock,
             return_value={"success": True, "token": case_value_3},
         ),
@@ -71,11 +71,11 @@ class TestResolveMarketAuthorization:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="session123",
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer token123",
             ),
         ):
@@ -108,7 +108,7 @@ class TestResolveMarketAuthorization:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -160,7 +160,7 @@ class TestResolveMarketAuthorization:
         request = MagicMock()
         with patch.dict(
             "sys.modules",
-            {"app.fastapi_routes.market_account": None},
+            {"app.application.market_account": None},
         ):
             with pytest.raises(RuntimeError, match="market proxy unavailable"):
                 await _resolve_market_authorization(request)
@@ -285,7 +285,7 @@ class TestLoadSurfacePngBytes:
             ),
             patch("httpx.AsyncClient", return_value=mock_client),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -314,7 +314,7 @@ class TestLoadSurfacePngBytes:
             ),
             patch("httpx.AsyncClient", return_value=mock_client),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -481,7 +481,7 @@ class TestBuildTerminalPayload:
                 return_value=(mock_surface, "local"),
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -509,7 +509,7 @@ class TestBuildTerminalPayload:
                 return_value=({}, "no data"),
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -535,7 +535,7 @@ class TestBuildTerminalPayload:
                 return_value=(mock_surface, "remote"),
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -550,7 +550,7 @@ class TestBuildTerminalPayload:
         from app.application.aibiz_web_terminal_service import build_terminal_payload
 
         request = MagicMock()
-        with patch.dict("sys.modules", {"app.fastapi_routes.market_account": None}):
+        with patch.dict("sys.modules", {"app.application.market_account": None}):
             result = await build_terminal_payload(request, terminal="web")
         assert isinstance(result, JSONResponse)
         assert result.status_code == 500
@@ -569,7 +569,7 @@ class TestBuildTerminalPayload:
                 side_effect=RuntimeError("boom"),
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -667,7 +667,7 @@ class TestFetchSurfacePagePayload:
                 return_value="Bearer token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": True, "data": {"name": "Remote"}},
             ),
@@ -691,7 +691,7 @@ class TestFetchSurfacePagePayload:
                 return_value="Bearer token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value=err_resp,
             ),
@@ -714,7 +714,7 @@ class TestFetchSurfacePagePayload:
                 return_value="Bearer token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": False, "message": "unavailable"},
             ),
@@ -863,7 +863,7 @@ class TestFetchRemoteSurfaceAudit:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"success": True, "data": {"pages": [{"id": "home"}]}},
         ):
@@ -878,7 +878,7 @@ class TestFetchRemoteSurfaceAudit:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"success": True, "data": None},
         ):
@@ -892,7 +892,7 @@ class TestFetchRemoteSurfaceAudit:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"missing_route": "/api/surface-audit", "hint": "not mounted"},
         ):
@@ -909,7 +909,7 @@ class TestFetchRemoteSurfaceAudit:
 
         err_resp = JSONResponse({"error": "not found"}, status_code=404)
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value=err_resp,
         ):
@@ -926,7 +926,7 @@ class TestFetchRemoteSurfaceAudit:
 
         err_resp = JSONResponse({"error": "server error"}, status_code=500)
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value=err_resp,
         ):
@@ -940,7 +940,7 @@ class TestFetchRemoteSurfaceAudit:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"success": False, "message": "custom error"},
         ):

@@ -75,7 +75,7 @@ class TestGetDigestIdentity:
     async def test_404_fallback(self, client: TestClient):
         with (
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://api.example.com",
             ),
             patch(
@@ -94,7 +94,7 @@ class TestGetDigestIdentity:
     async def test_dict_passthrough(self, client: TestClient):
         with (
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://api.example.com",
             ),
             patch(
@@ -114,7 +114,7 @@ class TestGetDigestIdentity:
     async def test_other_response_passthrough(self, client: TestClient):
         with (
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://api.example.com",
             ),
             patch(

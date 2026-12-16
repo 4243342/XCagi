@@ -494,7 +494,7 @@ async def finalize_auth_after_oidc(
     background_tasks: BackgroundTasks | None = None,
 ) -> dict[str, Any]:
     """OIDC 本地会话创建后，自动桥接 MODstore JWT 并走统一 finalize。"""
-    from app.fastapi_routes.market_account import login_market_for_oidc_profile
+    from app.application.market_account import login_market_for_oidc_profile
 
     username = str((auth_result.get("user") or {}).get("username") or "")
     session_id = auth_result.get("session_id")

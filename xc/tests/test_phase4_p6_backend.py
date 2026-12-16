@@ -11,8 +11,8 @@ import httpx
 import pytest
 from starlette.requests import Request
 
-import app.fastapi_routes.xcagi_compat_chat_helpers as mod
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
+import app.application.ai_chat.compat.helpers as mod
+from app.application.ai_chat.compat.helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
     _chat_db_read_grace_seconds_left,

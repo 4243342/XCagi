@@ -6,13 +6,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.fastapi_routes import market_account as ma
+from app.application import market_account as ma
 
 
 @pytest.fixture
 def market_client():
     app = FastAPI()
-    app.include_router(ma.router)
+    from app.fastapi_routes.market_account import router as market_router
+    app.include_router(market_router)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client
 

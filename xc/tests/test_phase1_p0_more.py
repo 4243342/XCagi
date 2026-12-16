@@ -14,6 +14,8 @@ from starlette.requests import Request
 import app.fastapi_routes.mobile_api as mobile_api_mod
 import app.fastapi_routes.mobile_api_extensions as mobile_ext
 from app.application import aibiz_web_terminal_service as aibiz_mod
+from app.application import market_account as market_mod
+from app.application.ai_chat.compat import helpers as chat_helpers
 from app.application.approval_workspace_app_service import (
     _generate_request_no,
     _next_node,
@@ -22,8 +24,6 @@ from app.application.approval_workspace_app_service import (
 )
 from app.application.file_analysis_app_service import FileAnalysisService
 from app.application.product_app_service import ProductApplicationService
-from app.fastapi_routes import market_account as market_mod
-from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
 
 # ---------------------------------------------------------------------------
 # market_account pure helpers
@@ -70,7 +70,8 @@ def test_market_base_url_default(monkeypatch: pytest.MonkeyPatch) -> None:
 def market_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(market_mod, "_authorization_from_request", lambda req, body: "Bearer test")
     app = FastAPI()
-    app.include_router(market_mod.router)
+    from app.fastapi_routes.market_account import router as market_router
+    app.include_router(market_router)
     return TestClient(app, raise_server_exceptions=False)
 
 

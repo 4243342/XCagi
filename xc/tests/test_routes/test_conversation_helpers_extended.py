@@ -236,7 +236,7 @@ class TestXcagiPlannerStreamBytesAsync:
         body = helpers.XcagiCompatChatBody(message="hello")
 
         with patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._xcagi_planner_stream_bytes",
+            "app.application.ai_chat.compat.helpers._xcagi_planner_stream_bytes",
             return_value=iter([b"chunk1", b"chunk2"]),
         ):
             chunks = []

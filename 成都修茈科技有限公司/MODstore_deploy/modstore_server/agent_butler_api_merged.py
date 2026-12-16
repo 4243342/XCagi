@@ -2347,7 +2347,7 @@ async def butler_digest_line_execute(
         raise _facade().HTTPException(400, "dispatch_line 须为 PHASE-A / P-W / P-S / P-App / S-R")
     if line == "P-APP":
         line = "P-App"
-    from modstore_server.digest_line_executor import execute_digest_line_work_units
+    from modstore_server.digest_line_execution import execute_digest_line_work_units
 
     out = await asyncio.to_thread(
         execute_digest_line_work_units,

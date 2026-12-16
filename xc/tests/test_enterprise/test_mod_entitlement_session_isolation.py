@@ -126,7 +126,7 @@ async def test_concurrent_session_requests_share_one_market_refresh(monkeypatch)
 
     monkeypatch.setattr("app.db.bootstrap.guarded.enabled", lambda: False)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+        "app.application.market_account.resolve_valid_market_access_token",
         AsyncMock(return_value="token"),
     )
     monkeypatch.setattr(entitlements, "_session_username_for_entitlements", lambda sid: "a")
@@ -192,7 +192,7 @@ async def test_failed_restore_never_returns_other_accounts_cache(monkeypatch, ma
         else AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token", resolver
+        "app.application.market_account.resolve_valid_market_access_token", resolver
     )
     assert await entitlements.sync_entitlements_for_session("session-a") == set()
 

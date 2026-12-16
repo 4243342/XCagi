@@ -64,8 +64,8 @@ def test_route_rejects_invalid_transition_before_intake_and_preserves_failed_sta
     tmp_path, monkeypatch, local_store
 ):
     from app.application import private_mod_delivery_app as delivery
+    from app.application import private_mod_delivery_context as context
     from app.fastapi_routes import mod_store_routes  # load the public facade first
-    from app.fastapi_routes import private_mod_delivery_context as context
     from app.fastapi_routes import private_mod_delivery_progress_routes as routes
 
     monkeypatch.setattr(

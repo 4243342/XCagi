@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import logging
-import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, File, Form, UploadFile
+from fastapi import Body, Depends, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -18,39 +16,29 @@ from app.application.shipment_excel_elt_security import (
     resolve_elt_output_path,
     resolve_elt_path,
 )
+from app.fastapi_routes.domains.excel.extract_context import (
+    TEMP_EXCEL_DIR as TEMP_EXCEL_DIR,
+)
+from app.fastapi_routes.domains.excel.extract_context import (
+    _form_include_ledger as _form_include_ledger,
+)
+from app.fastapi_routes.domains.excel.extract_context import (
+    _form_truthy as _form_truthy,
+)
+from app.fastapi_routes.domains.excel.extract_context import (
+    logger as logger,
+)
+from app.fastapi_routes.domains.excel.extract_context import (
+    router as router,
+)
 from app.infrastructure.auth.business_scope_gate import require_scoped_business_permission
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-from app.utils.path_io.path_utils import get_app_data_dir
 from app.utils.security.secure_filename import secure_filename
 
-logger = logging.getLogger(__name__)
 _EXCEL_UNAVAILABLE = "Excel 服务暂时不可用，请稍后重试"
 
-router: APIRouter = APIRouter(prefix="/api/excel/data", tags=["excel-data"])
 _PRODUCT_IMPORT_GUARD = require_scoped_business_permission("product.view", "product.edit")
 _CUSTOMER_IMPORT_GUARD = require_scoped_business_permission("customer.view", "customer.edit")
-
-TEMP_EXCEL_DIR = os.path.join(get_app_data_dir(), "temp_excel")
-os.makedirs(TEMP_EXCEL_DIR, exist_ok=True)
-
-
-def _form_truthy(value: str, default: bool = True) -> bool:
-    text = str(value if value is not None else "").strip().lower()
-    if not text:
-        return default
-    return text in {"1", "true", "yes", "on"}
-
-
-def _form_include_ledger(value: str, default: str = "auto") -> bool | str:
-    text = str(value if value is not None else "").strip().lower()
-    if not text:
-        text = str(default or "auto").strip().lower()
-    if text in {"1", "true", "yes", "on"}:
-        return True
-    if text in {"0", "false", "no", "off"}:
-        return False
-    return "auto"
-
 
 def _get_ai_product_parser():
     from app.application.facades.excel_facade import get_ai_product_parser

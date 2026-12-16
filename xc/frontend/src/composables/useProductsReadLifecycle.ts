@@ -84,3 +84,52 @@ export function createProductUnitsLoader(store: ReturnType<typeof useProductsSto
     }
   }
 }
+
+export function useProductListControls(options: {
+  searchPending: Ref<boolean>
+  selectedIds: Ref<(string | number)[]>
+  loading: Readonly<Ref<boolean>>
+  hasMore: Ref<boolean>
+  loadProducts: ReturnType<typeof createProductListLoader>
+}) {
+  const { searchPending, selectedIds, loading, hasMore, loadProducts } = options
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchRevision = 0;
+  function cancelProductSearch() {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = null;
+    searchRevision++;
+    searchPending.value = false;
+  }
+  function scheduleProductSearch() {
+    cancelProductSearch();
+    selectedIds.value = [];
+    searchPending.value = true;
+    const revision = searchRevision;
+    searchTimer = setTimeout(async () => {
+      try { await loadProducts(); }
+      finally { if (revision === searchRevision) searchPending.value = false; }
+    }, 280);
+  }
+  function changeProductUnit() {
+    cancelProductSearch();
+    selectedIds.value = [];
+    void loadProducts();
+  }
+  onDeactivated(cancelProductSearch);
+  onBeforeUnmount(cancelProductSearch);
+
+  let isLoadingMore = false;
+
+  const loadMoreProducts = async () => {
+    if (loading.value || !hasMore.value || isLoadingMore) return;
+    isLoadingMore = true;
+    try {
+      await loadProducts(false);
+    } finally {
+      isLoadingMore = false;
+    }
+  };
+
+  return { cancelProductSearch, scheduleProductSearch, changeProductUnit, loadMoreProducts }
+}

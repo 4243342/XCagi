@@ -137,7 +137,7 @@ async def _settle_claim(
     market: str,
 ) -> dict[str, Any] | None:
     """Keep the original effect and result through transport loss and process restart."""
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
     from app.fastapi_routes.mod_store_routes import _install_from_catalog
     from app.infrastructure.mods.publication_state import read_receipt, write_receipt
     from app.infrastructure.mods.state_lock import state_lock
@@ -231,9 +231,9 @@ async def poll_asset_install_commands_once(
     stop_event: asyncio.Event | None = None,
 ) -> dict[str, Any]:
     from app.application.desktop_delivery_receipt import desktop_installation_id
+    from app.application.market_account import _proxy_json, latest_session_market_token
+    from app.application.market_bridge.settings import _market_api_base_url
     from app.desktop_runtime.desktop_runtime_paths import is_desktop_mode
-    from app.fastapi_routes.market_account import _proxy_json, latest_session_market_token
-    from app.fastapi_routes.market_bridge.settings import _market_api_base_url
 
     if not is_desktop_mode():
         return {"processed": 0, "reason": "not_desktop"}

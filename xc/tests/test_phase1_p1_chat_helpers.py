@@ -8,15 +8,15 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from app.application.ai_chat.compat.helpers import (
+    _chat_db_read_grace_seconds_left,
+    _chat_request_subject,
+    _touch_chat_db_read_grace,
+)
 from app.fastapi_routes.domains.conversation.helpers import (
     _ensure_chat_db_read_authorized,
     _message_requires_db_read_token,
     _xcagi_chat_http_exc,
-)
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    _chat_db_read_grace_seconds_left,
-    _chat_request_subject,
-    _touch_chat_db_read_grace,
 )
 
 
@@ -43,7 +43,7 @@ def test_chat_request_subject_stable() -> None:
 
 
 def test_chat_db_read_grace_lifecycle() -> None:
-    from app.fastapi_routes.xcagi_compat_chat_helpers import _chat_db_read_grace_until
+    from app.application.ai_chat.compat.helpers import _chat_db_read_grace_until
 
     _chat_db_read_grace_until.clear()
     req = _req()
