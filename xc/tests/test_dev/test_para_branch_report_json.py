@@ -245,3 +245,70 @@ def test_string_report_deep_json(field, reverse):
         reports.reverse()
     with pytest.raises(ValueError, match="nesting too deep"):
         branch_from_execution({"reports": reports, "subtasks": [{"branch_name": "fallback"}]})
+
+
+def _resume_args():
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        repo="example/repo", issue_number=42, base_branch="main", control_task_id=TASK_ID
+    )
+
+
+def _resume_marker(raw, *, trusted=True):
+    return {
+        "user": {
+            "login": "github-actions[bot]" if trusted else "example",
+            "type": "Bot" if trusted else "User",
+        },
+        "body": dispatch.RECEIPT_MARKER + raw + " -->",
+    }
+
+
+def _resume_json():
+    return json.dumps(
+        {
+            "repo": "example/repo",
+            "issue_number": 42,
+            "base_branch": "main",
+            "control_task_id": TASK_ID,
+        }
+    )
+
+
+@pytest.mark.parametrize("kind", ["duplicate", "escaped_duplicate", "deep"])
+@pytest.mark.parametrize("mode", ["explicit", "lookup"])
+def test_resume_marker_ambiguous_json_rejected(monkeypatch, kind, mode):
+    valid = _resume_json()
+    prefix = {
+        "duplicate": '"control_task_id":"other",',
+        "escaped_duplicate": r'"\u0063ontrol_task_id":"other",',
+        "deep": '"nested":' + _deep_json() + ",",
+    }[kind]
+    comments = [_resume_marker("{" + prefix + valid[1:])]
+    client = dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+
+    def unexpected_lookup(*args):
+        pytest.fail("ambiguous receipt reached the authoritative lookup")
+
+    monkeypatch.setattr(client, "find_issue", unexpected_lookup)
+    with pytest.raises(ValueError, match="duplicate member|nesting too deep"):
+        if mode == "explicit":
+            dispatch._validated_resume(_resume_args(), comments)
+        else:
+            dispatch._ordinary_task(client, _resume_args(), comments)
+
+
+@pytest.mark.parametrize("mode", ["explicit", "lookup"])
+def test_resume_marker_healthy_and_plain_syntax_compatibility(monkeypatch, mode):
+    comments = [
+        _resume_marker("{bad}"),
+        _resume_marker('{"nested":' + _deep_json() + "}", trusted=False),
+        _resume_marker(_resume_json()),
+    ]
+    client = dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+    monkeypatch.setattr(client, "find_issue", lambda *args: {"id": TASK_ID})
+    if mode == "explicit":
+        assert dispatch._validated_resume(_resume_args(), comments) == TASK_ID
+    else:
+        assert dispatch._ordinary_task(client, _resume_args(), comments) == TASK_ID
