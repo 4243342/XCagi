@@ -38,6 +38,7 @@ class _Composer extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final textTheme = theme.textTheme;
+    final inputStyle = textTheme.bodyMedium?.copyWith(fontSize: coreAssistant ? 16 : null);
     final input = TextField(
       controller: controller,
       focusNode: focusNode,
@@ -45,17 +46,11 @@ class _Composer extends StatelessWidget {
       maxLines: MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 360 ? 2 : 5,
       keyboardType: TextInputType.multiline,
       textInputAction: TextInputAction.newline,
-      style: textTheme.bodyMedium?.copyWith(
-        color: colors.textPrimary,
-        fontSize: 16,
-      ),
+      style: inputStyle?.copyWith(color: colors.textPrimary),
       decoration: InputDecoration(
         isDense: true,
         hintText: coreAssistant ? '发消息或安排工作' : '发消息',
-        hintStyle: textTheme.bodyMedium?.copyWith(
-          color: colors.textSecondary,
-          fontSize: 16,
-        ),
+        hintStyle: inputStyle?.copyWith(color: colors.textSecondary),
         border: InputBorder.none,
         contentPadding: const EdgeInsets.symmetric(
           horizontal: XcagiSpacing.md,
@@ -79,6 +74,8 @@ class _Composer extends StatelessWidget {
         final empty = !busy && value.text.trim().isEmpty;
         return AnimatedSwitcher(
           duration: motion, switchInCurve: Curves.easeOutCubic,
+          // 状态切换后立即移除旧操作，避免退出动画期间仍能点击发送或停止。
+          layoutBuilder: (current, _) => current ?? const SizedBox.shrink(),
           transitionBuilder: (child, animation) => FadeScaleTransition(animation: animation, child: child),
           child: empty
               ? coreAssistant ? IconButton.filledTonal(
@@ -88,12 +85,14 @@ class _Composer extends StatelessWidget {
                   key: ValueKey(busy),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(64, 44), padding: const EdgeInsets.symmetric(horizontal: 14),
+                    textStyle: textTheme.labelLarge,
                     backgroundColor: busy ? colorScheme.errorContainer : colors.brand,
                     foregroundColor: busy ? colorScheme.onErrorContainer : colorScheme.onPrimary,
-                    textStyle: textTheme.labelLarge,
                   ),
                   onPressed: busy ? onStop : onSend,
-                  child: Text(busy ? '停止' : '发送', maxLines: 1),
+                  child: Text(busy ? '停止' : '发送', maxLines: 1,
+                      style: coreAssistant ? null : TextStyle(fontSize: inputStyle?.fontSize,
+                          height: textTheme.labelLarge?.height, fontWeight: textTheme.labelLarge?.fontWeight)),
                 ),
         );
       },
