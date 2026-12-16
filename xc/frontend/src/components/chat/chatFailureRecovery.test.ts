@@ -172,6 +172,21 @@ describe('conflicting preview identity and confirmation evidence (#2975)', () =>
   })
 
   it.each([
+    { execution: preview, data: { execution: { outcome: 'succeeded' } } },
+    { execution: preview, data: { data: { execution: { outcome: 'succeeded' } } } },
+    { execution: preview, data: { execution: { outcome: 'failed' } } },
+    { execution: preview, data: { execution: { outcome: [] } } },
+  ])('does not retain a preview over an incompatible nested outcome %j', payload => {
+    const record = readChatExecution(payload)
+    expect(record).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+    expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+  })
+
+  it.each([
+    { execution: preview, data: { execution: { outcome: null } } },
+    { execution: preview, data: { execution: { outcome: '' } } },
+    { execution: preview, data: { execution: { outcome: 'none' } } },
+    { execution: preview, data: { execution: { outcome: 'not_executed' } } },
     { execution: preview },
     { execution: { ...preview, idempotencyKey: 'turn-a', tenantId: 'demo', customerCount: 2, productCount: 3 } },
     { execution: { ...preview, customerCount: null, tenantId: null } },

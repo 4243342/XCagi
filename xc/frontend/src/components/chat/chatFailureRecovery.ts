@@ -36,7 +36,8 @@ export function readChatExecution(payload: unknown): ChatExecutionRecord | undef
   // 缺失字段沿用旧预览；明确冲突的身份、范围或确认资格必须待核对。
   const conflictingPreview = raw.effect === 'preview' && (
     records.slice(1).some(other => other.confirmable === false
-      || (typeof other.effect === 'string' && other.effect !== 'preview'))
+      || (typeof other.effect === 'string' && other.effect !== 'preview')
+      || (other.outcome != null && !['', 'none', 'not_executed'].some(outcome => outcome === other.outcome)))
     || [
       ['idempotency_key', 'idempotencyKey'], ['tenant_id', 'tenantId'], ['intent'],
       ['customer_count', 'customerCount'], ['product_count', 'productCount'],
