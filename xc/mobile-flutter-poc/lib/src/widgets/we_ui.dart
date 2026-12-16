@@ -183,7 +183,7 @@ class WeCell extends StatelessWidget {
       AppTheme.danger => colors.danger,
       _ => titleColor,
     };
-    return _WeCellSurface(
+    return WeCellSurface(
       onTap: onTap,
       child: Column(
         children: [
@@ -281,28 +281,64 @@ class WeCell extends StatelessWidget {
   }
 }
 
-class _WeCellSurface extends StatefulWidget {
-  const _WeCellSurface({required this.child, this.onTap});
+class WeActionIcon extends StatelessWidget {
+  const WeActionIcon({super.key, required this.icon, required this.title, this.tool = false});
+  final IconData icon;
+  final String title;
+  final bool tool;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppTheme.colors(context);
+    final tint = switch (icon) {
+      AppIcons.approval || AppIcons.plan || AppIcons.camera => colors.success,
+      AppIcons.talk || AppIcons.write || AppIcons.attach => colors.brandGradientEnd,
+      AppIcons.photo || AppIcons.notes => colors.warning,
+      _ => colors.brand,
+    };
+    return Container(
+      key: ValueKey(tool ? 'chat_tool_icon_box_$title' : 'we_cell_icon_box_$title'),
+      width: tool ? 62 : 54, height: tool ? 62 : 54,
+      decoration: BoxDecoration(
+        color: colors.brandContainer, borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [
+          Color.alphaBlend(tint.withValues(alpha: .06), colors.surface),
+          Color.alphaBlend(tint.withValues(alpha: .21), colors.surface),
+        ]),
+        border: Border.all(color: tint.withValues(alpha: .12)),
+      ),
+      child: Icon(icon, key: ValueKey('we_cell_icon_$title'),
+          color: colors.brand, size: 27, fill: .28, weight: 460),
+    );
+  }
+}
+
+class WeCellSurface extends StatefulWidget {
+  const WeCellSurface({super.key, required this.child, this.onTap, this.radius = 0, this.color});
+  final double radius;
+  final Color? color;
   final Widget child;
   final VoidCallback? onTap;
 
   @override
-  State<_WeCellSurface> createState() => _WeCellSurfaceState();
+  State<WeCellSurface> createState() => _WeCellSurfaceState();
 }
 
-class _WeCellSurfaceState extends State<_WeCellSurface> {
+class _WeCellSurfaceState extends State<WeCellSurface> {
   bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     final reduced = AppTheme.motionDuration(context) == Duration.zero;
     return AnimatedScale(
-      scale: _pressed && widget.onTap != null && !reduced ? 0.99 : 1,
+      scale: _pressed && widget.onTap != null && !reduced ? (widget.radius > 0 ? 0.955 : 0.99) : 1,
       duration:
           AppTheme.motionDuration(context, milliseconds: _pressed ? 100 : 180),
       curve: Curves.easeOutCubic,
       child: Material(
-        color: AppTheme.colors(context).surface,
+        color: widget.color ?? AppTheme.colors(context).surface,
+        borderRadius: BorderRadius.circular(widget.radius),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: widget.onTap,
           splashFactory:

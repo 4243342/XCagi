@@ -1,6 +1,13 @@
 part of 'chat_screen.dart';
 
 // 消息操作菜单、relay 进度卡与回复预览条组件。
+Future<void> _copyChatText(BuildContext context, String text) async {
+  await Clipboard.setData(ClipboardData(text: text));
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('已复制')));
+  }
+}
+
 class _MessageActionMenu extends StatelessWidget {
   const _MessageActionMenu({
     required this.text,
@@ -37,11 +44,7 @@ class _MessageActionMenu extends StatelessWidget {
         if (!context.mounted) return;
         switch (selected) {
           case 'copy':
-            await Clipboard.setData(ClipboardData(text: text));
-            if (!context.mounted) return;
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(const SnackBar(content: Text('已复制')));
+            await _copyChatText(context, text);
             break;
           case 'reply':
             onReply();
