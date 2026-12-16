@@ -939,3 +939,45 @@ def test_direct_save_refuses_linked_snapshot_directory(tmp_path, monkeypatch, lo
     assert exc.value.receipt["snapshot_reason"] == "unverifiable_snapshot_scope"
     assert list(external.iterdir()) == []
     assert target.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("limited", [False, True])
+@pytest.mark.parametrize("offset", [-7, 0, 9])
+@pytest.mark.parametrize("future", [False, True])
+def test_snapshot_read_and_undo_share_timestamp_validity(
+    tmp_path, monkeypatch, limited, offset, future
+):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(tmp_path)}
+    root = preview.snapshot_root(target, ctx)
+    if limited:
+        monkeypatch.setenv(
+            "XCAGI_WRITE_SNAPSHOT_LIMITS",
+            json.dumps({root.name: {"max_count": 2, "max_age_seconds": 10}}),
+        )
+    params = {"confirm": True, "path": target.name}
+    written = run(write_file(None, {**params, "content": "new"}, ctx))
+    assert written["ok"] and written["snapshot_status"] == "retained"
+    sid = written["snapshot_id"]
+    meta_path = root / f"{sid}.json"
+    backup_path = root / f"{sid}.bak"
+    meta = json.loads(meta_path.read_bytes())
+    created = datetime.now(UTC) + timedelta(days=1 if future else -1)
+    meta["created_at"] = created.astimezone(timezone(timedelta(hours=offset))).isoformat()
+    raw = json.dumps(meta).encode()
+    meta_path.write_bytes(raw)
+    receipt = preview.read_snapshot(sid, target=target, context=ctx)
+    undo = run(write_file(None, {**params, "undo_snapshot_id": sid}, ctx))
+    if future:
+        assert receipt is None
+        assert not undo["ok"] and target.read_bytes() == b"new"
+    else:
+        assert receipt["snapshot_status"] == "retained"
+        assert receipt.get("retention_window_elapsed") is (True if limited else None)
+        assert undo["ok"] and target.read_bytes() == b"original"
+    assert meta_path.read_bytes() == raw
+    assert backup_path.read_bytes() == b"original"
