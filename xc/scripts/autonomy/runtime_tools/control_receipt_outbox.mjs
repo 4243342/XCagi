@@ -15,6 +15,9 @@ export function createReceiptOutbox({ directory, url, token, deviceId, fetcher =
   const links = new Map();
   let draining = false;
   let polling = false;
+  const deferred = new Map();
+  let cursor = '';
+  let resumeAt = 0;
   const active = Boolean(directory && url && token && deviceId);
   if (active) mkdirSync(directory, { recursive: true, mode: 0o700 });
   const key = task => JSON.stringify([task.task_id, task.subtask_id]);
@@ -50,7 +53,14 @@ export function createReceiptOutbox({ directory, url, token, deviceId, fetcher =
     const response = await fetcher(url, { method: 'POST', headers: { 'Content-Type': 'application/json',
       Authorization: `Bearer ${token}` }, body: JSON.stringify(row), signal: AbortSignal.timeout(5000) });
     const result = response.ok ? await response.json() : null;
-    if (result?.accepted !== true) throw new Error('control_receipt_unacknowledged');
+    if (result?.accepted !== true) {
+      if (response.status === 429) {
+        const value = response.headers?.get?.('retry-after');
+        const until = /^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value);
+        if (Number.isFinite(until)) resumeAt = Math.max(resumeAt, until);
+      }
+      throw Object.assign(new Error('control_receipt_unacknowledged'), { status: response.status });
+    }
     const link = links.get(key(row));
     const control = result.control;
     if (link && !link.closed && control?.action === 'cancel' && /^[0-9a-f]{64}$/.test(control.intent_id || '')
@@ -69,7 +79,7 @@ export function createReceiptOutbox({ directory, url, token, deviceId, fetcher =
     await deliver(link.latest);
   }
   async function poll() {
-    if (!active || polling) return;
+    if (!active || polling || Date.now() < resumeAt) return;
     polling = true;
     try {
       await Promise.all([...links.values()].filter(link => !link.closed)
@@ -77,15 +87,39 @@ export function createReceiptOutbox({ directory, url, token, deviceId, fetcher =
     } finally { polling = false; }
   }
   async function drain() {
-    if (!active || draining) return;
+    if (!active || draining || Date.now() < resumeAt) return;
     draining = true;
     try {
-      for (const file of readdirSync(directory).filter((name) => /^[0-9a-f]{64}\.json$/.test(name)).slice(0, 20)) {
+      // These are independent evidence records. Para execution reports below stay ordered.
+      const files = readdirSync(directory).filter(name => /^[0-9a-f]{64}\.json$/.test(name)).sort();
+      const start = files.findIndex(name => name > cursor);
+      let sent = 0;
+      for (let i = 0; i < files.length && sent < 20; ++i) {
+        const file = files[(Math.max(0, start) + i) % files.length];
+        const retry = deferred.get(file);
+        if (retry?.after > Date.now()) continue;
+        cursor = file;
+        ++sent;
         const path = join(directory, file);
         try {
-          await deliver(JSON.parse(readFileSync(path, 'utf8')));
+          const row = JSON.parse(readFileSync(path, 'utf8'));
+          if (file !== `${row?.event_id}.json` || row.device_id !== deviceId) throw new SyntaxError();
+          await deliver(row);
           unlinkSync(path);
-        } catch { break; }
+          deferred.delete(file);
+        } catch (error) {
+          if (error?.code === 'ENOENT') { deferred.delete(file); continue; }
+          // A rejected event stays durable. Avoid hammering the same permanent rejection every tick.
+          const isolated = error instanceof SyntaxError || [400, 403, 409, 422].includes(error?.status);
+          const delay = Math.min((retry?.delay || 5000) * 2, 300000);
+          deferred.set(file, { delay, after: Date.now() + delay });
+          if (!retry || retry.delay < delay) console.warn('[control-receipt] pending', file.slice(0, 12),
+            error?.status || error?.code || error?.name, 'retry_ms', delay);
+          if (!isolated) {
+            if (error?.status === 429 && resumeAt <= Date.now()) resumeAt = Date.now() + delay;
+            break;
+          }
+        }
       }
     } finally { draining = false; }
   }
