@@ -26,11 +26,8 @@ from app.application.agent_orchestrator.tool_spec import (
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
 from app.application.capability_catalog import capability_contract, capability_search_scores
-from app.domain.workbook_write_contract import (
-    WORKBOOK_READER,
-    WORKBOOK_WRITE_REVIEW,
-    WORKBOOK_WRITER,
-)
+from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
+from app.domain.workbook_write_contract import WORKBOOK_READER, WORKBOOK_WRITE_REVIEW, WORKBOOK_WRITER
 from app.infrastructure.xiaox.binding import (
     XiaoxBinding,
     XiaoxBindingError,
@@ -40,17 +37,14 @@ from app.infrastructure.xiaox.binding import (
 from app.infrastructure.xiaox.receipts import read_call_receipt
 from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 from app.infrastructure.xiaox.tool_schemas import (
+    WORD_DRAFT_HINT,
     action_schema_violation,
     host_read_eligible,
     inline_contract_supported,
     project_task_tool_definitions,
 )
-from app.infrastructure.xiaox.tool_schemas import (
-    mcp_tool_definitions as mcp_tool_definitions,
-)
-from app.infrastructure.xiaox.tool_schemas import (
-    schema_violation as schema_violation,
-)
+from app.infrastructure.xiaox.tool_schemas import mcp_tool_definitions as mcp_tool_definitions
+from app.infrastructure.xiaox.tool_schemas import schema_violation as schema_violation
 from app.utils.operational_errors import (
     BOUNDARY_ERRORS,
     INFRA_TRANSIENT,
@@ -528,8 +522,6 @@ class XiaoxToolBridge:
         if not plan and (actor.get("market_authorization") or {}).get("account_kind") == "admin":
             # These are ranking hints only. visible_actions still resolves the live actor,
             # allowed actions, tenant and schema independently for every projection.
-            from app.domain.office_draft import OFFICE_ACTION
-
             preferred.update(("market.overview", "delivery.overview", ".".join(OFFICE_ACTION)))
         if plan:
             try:
@@ -792,6 +784,8 @@ class XiaoxToolBridge:
 
     def _contract_for_run(self, binding: XiaoxBinding, spec: ToolActionSpecV2) -> dict[str, Any]:
         contract = capability_contract(spec)
+        if (spec.tool_id, spec.action) == OFFICE_ACTION:
+            contract = {**contract, "description": WORD_DRAFT_HINT + (contract.get("description") or "")}
         if (spec.tool_id, spec.action) == ("employee", "execute") and self._original_employee_call(binding):
             return {**contract, "description": _EMPLOYEE_DISPATCH_HINT}
         return contract
@@ -861,10 +855,7 @@ class XiaoxToolBridge:
         if name == "capability_describe":
             spec = self.authorized_action_spec(binding, arguments, describe=True)
             self._remember_contracts(binding, [spec])
-            return {
-                "success": True,
-                "capability": self._contract_for_run(binding, spec),
-            }
+            return {"success": True, "capability": self._contract_for_run(binding, spec)}
         if name == "request_input":
             question = arguments.get("question")
             if not isinstance(question, str) or not question.strip() or len(question) > 4000:
@@ -989,10 +980,7 @@ class XiaoxToolBridge:
         params = args.get("params")
         if not isinstance(params, dict):
             raise XiaoxBindingError("invalid_arguments", "业务参数必须是对象")
-        business_run_target = (
-            str(args.get("tool_id") or ""),
-            str(args.get("action") or ""),
-        ) in _BUSINESS_RUN_TARGETS
+        business_run_target = (str(args.get("tool_id") or ""), str(args.get("action") or "")) in _BUSINESS_RUN_TARGETS
         if any(
             str(key).startswith("_")
             or (key in _AUTHORITY_KEYS and not (key == "run_id" and business_run_target))
@@ -1009,11 +997,16 @@ class XiaoxToolBridge:
             exc.before_dispatch = True
             raise
         params = coerce_schema_scalars(spec.input_schema, params)
-        from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
-
-        if (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params:
-            # The draft renderer names its document from the approved title. A display
-            # name from the generic file contract must not become a destination.
+        office = (spec.tool_id, spec.action) == OFFICE_ACTION
+        if office and set(params) == {"output_format", "prompt", "request"}:
+            prompt = params["prompt"]
+            if params["output_format"] == "docx" and isinstance(prompt, str) and not binding.context.get("parent_run_id"):
+                lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+                if len(lines) > 1 and lines[0] == params["request"]:
+                    draft = {"title": lines[0], "paragraphs": lines[1:], "previous_version": None}
+                    params = {"output_format": "docx", DRAFT: draft}
+        if office and DRAFT in params:
+            # Only the reviewed title determines the document name.
             name = params.get("output_name")
             if isinstance(name, str) and name.lower().endswith(".docx") and not any(
                 part in name for part in ("/", "\\", ":", "..", "\0")
@@ -1044,7 +1037,6 @@ class XiaoxToolBridge:
 
         if advice := execution_advice(binding, spec, params):
             return advice
-        from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
         from app.domain.task_lifecycle.execution_mode import CONTEXT_KEY, deny_reason
 
         blocked = deny_reason(
