@@ -89,11 +89,18 @@ class CompatStream:
         if context.get("kitten_analyzer"):
             await self.fast_paths.prepare_online(request, body, context)
         tier = ai_tier or self.resolve_tier(request)
-        from .direct_reply import direct_reply
-
+        from app.fastapi_routes.xcagi_compat_chat_helpers import (
+            _xcagi_chat_timeout_seconds,
+            _xcagi_stream_idle_notice_seconds,
+        )
         from app.infrastructure.chat_stream_lifetime import StreamLifetime, current_lifetime
 
+        from .direct_reply import _failure, direct_reply
+
         loop = asyncio.get_running_loop()
+        idle = _xcagi_chat_timeout_seconds()
+        notices = _xcagi_stream_idle_notice_seconds()
+        next_notice = 0.0
         updates: asyncio.Queue[Payload | None] = asyncio.Queue()
 
         def model_activity() -> None:
@@ -112,9 +119,25 @@ class CompatStream:
             current_lifetime.reset(token)
         task.add_done_callback(lambda _: updates.put_nowait(None))
         try:
-            while (update := await updates.get()) is not None:
+            while True:
+                # Every content delta renews the wait. Only occasional status changes
+                # need to enter durable replay, which reauthorizes each event.
+                try:
+                    update = await asyncio.wait_for(updates.get(), timeout=idle)
+                except TimeoutError:
+                    if task.done():
+                        direct = await task
+                    else:
+                        direct = _failure("长时间未收到模型或查询进度，本轮未启动写入。", "chat_idle", lane="direct")
+                    break
+                if update is None:
+                    direct = await task
+                    break
+                if update["type"] == "model_activity":
+                    if loop.time() < next_notice:
+                        continue
+                    next_notice = loop.time() + notices
                 yield self.encode_event(update)
-            direct = await task
         finally:
             if not task.done():
                 lifetime.cancel()
