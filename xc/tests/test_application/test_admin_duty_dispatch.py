@@ -848,3 +848,36 @@ def test_original_slot_rejects_unencodable_request_without_claim(runtime_entry, 
         assert state.repository.list_recent() == []
     claim.assert_not_called()
     assert upstream.await_count == 5
+
+
+def test_read_only_rehearsal_is_issued_by_the_host_not_the_tenant(runtime_entry, monkeypatch):
+    from app import node_role
+    from app.application.admin_control.cron_handoff import duty_rehearsal
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+
+    state = runtime_entry
+    _set_host(monkeypatch, "enterprise")
+    _platform_account(state)
+    with state.actor.factory.begin() as db:
+        actor = db.get(UserSession, state.actor.session_row_id).user
+        actor.tenant_id = 7
+        operator = f"7:{actor.id}"
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+    monkeypatch.setenv("XCAGI_COMPANY_CRON_OPERATOR", operator)
+    monkeypatch.delenv("XCAGI_COMPANY_DUTY_OPERATOR", raising=False)
+    url = "/api/agent/tasks"
+    body = {"duty_burn_in": "doc-knowledge-curator"}
+    assert state.client.post(url, json=body).status_code == 403
+    monkeypatch.setenv("XCAGI_COMPANY_DUTY_OPERATOR", operator)
+    assert state.client.post(url, json={**body, "task": "publish"}).status_code == 422
+    for owner in all_planned_duty_employee_ids():
+        order = duty_rehearsal(owner, "2026-12-16")
+        assert order["params"]["input"]["handler"] == "direct_python"
+        assert state.client.post(url, json=order).status_code == 409
+    response = state.client.post(url, json=body)
+    assert response.status_code == 202, response.text
+    run_id = response.json()["data"]["run_id"]
+    assert state.client.post(url, json=body).json()["data"]["run_id"] == run_id
+    assert state.queue.get(run_id).state == "queued"
