@@ -62,7 +62,7 @@ Future<void> _show(
 
 void main() {
   for (final brightness in Brightness.values) {
-    testWidgets('workbench actions share the app icon palette in $brightness',
+    testWidgets('workbench keeps distinct shortcuts and themed list icons in $brightness',
         (tester) async {
       final repository = _Repository()
         ..menu = [
@@ -73,6 +73,7 @@ void main() {
           theme: brightness == Brightness.light
               ? AppTheme.light()
               : AppTheme.dark());
+      final fills = <Color>{};
       for (final title in [
         'AI交流圈', '任务', '审批', '打印管理', '拍照与文件',
         '扫码绑定电脑', '电脑任务',
@@ -81,10 +82,19 @@ void main() {
         final box = find.byKey(ValueKey('we_cell_icon_box_$title'));
         expect(icon, findsOneWidget);
         final colors = AppTheme.colors(tester.element(icon));
-        expect(tester.widget<Icon>(icon).color, colors.brand);
         final decoration = tester.widget<Container>(box).decoration;
-        expect((decoration as BoxDecoration).color, colors.brandContainer);
+        if (const {'AI交流圈', '任务', '审批', '拍照与文件'}.contains(title)) {
+          expect(tester.widget<Icon>(icon).color, Colors.white);
+          final tile = decoration as ShapeDecoration;
+          expect(tile.shape, isA<RoundedSuperellipseBorder>());
+          fills.add(tile.gradient!.colors.last);
+        } else {
+          expect(tester.widget<Icon>(icon).color, colors.brand);
+          expect((decoration as BoxDecoration).color, colors.brandContainer);
+        }
       }
+      expect(fills, hasLength(4));
+      expect(find.byKey(const ValueKey('we_top_bar_divider_工作台')), findsNothing);
       expect(tester.takeException(), isNull);
     });
   }

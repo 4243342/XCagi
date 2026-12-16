@@ -24,12 +24,17 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
         pageListBuilder: (sheetContext) => [
           WoltModalSheetPage(
             backgroundColor: AppTheme.colors(sheetContext).surface,
-            topBarTitle: const Text('聊天工具'),
-            isTopBarLayerAlwaysVisible: true,
-            trailingNavBarWidget: IconButton(
-              tooltip: '关闭工具',
-              onPressed: () => Navigator.of(sheetContext).pop(),
-              icon: const Icon(Icons.close),
+            navBarHeight: 64, isTopBarLayerAlwaysVisible: true,
+            topBar: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 8, 68, 0),
+              child: Align(alignment: Alignment.centerLeft,
+                  child: Text('聊天工具', style: Theme.of(sheetContext).textTheme.titleMedium)),
+            ),
+            trailingNavBarWidget: IconButton.filledTonal(
+              tooltip: '关闭工具', onPressed: () => Navigator.of(sheetContext).pop(),
+              style: IconButton.styleFrom(backgroundColor: AppTheme.colors(sheetContext).page,
+                  foregroundColor: AppTheme.colors(sheetContext).textPrimary),
+              icon: const Icon(Icons.close_rounded, size: 19),
             ),
             child: _ChatToolCardPanel(actions: [
               for (final action in _toolActions())

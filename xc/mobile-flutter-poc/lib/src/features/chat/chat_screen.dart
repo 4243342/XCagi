@@ -203,7 +203,7 @@ class _ChatScreenState extends _ChatStateActions
               Text('你好，我是$_resolvedTitle', textAlign: TextAlign.center,
                   style: theme.headlineSmall?.copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
-              Text('有什么需要我做的？', style: theme.bodyLarge?.copyWith(color: colors.textSecondary)),
+              Text('有什么需要我做的？', textAlign: TextAlign.center, style: theme.bodyLarge?.copyWith(color: colors.textSecondary)),
               ValueListenableBuilder(
                 valueListenable: _controller,
                 builder: (context, draft, _) => AnimatedSwitcher(
@@ -214,30 +214,27 @@ class _ChatScreenState extends _ChatStateActions
                       ? const SizedBox.shrink()
                       : Padding(
                           padding: const EdgeInsets.only(top: 26),
-                          child: Column(children: [
-                            for (final (icon, label, prompt) in const [
-                              (AppIcons.plan, '安排今天的工作', '帮我按优先级安排今天的工作，待办有：'),
-                              (AppIcons.notes, '整理会议纪要', '把下面的会议记录整理成结论、负责人和截止时间：'),
-                              (AppIcons.write, '起草一份周报', '根据以下工作内容起草周报，列出进展、问题和下周计划：'),
+                          child: Wrap(alignment: WrapAlignment.center, spacing: 10, runSpacing: 4, children: [
+                            for (final (icon, tint, label, prompt) in [
+                              (AppIcons.plan, colors.brand, '安排今天的工作', '帮我按优先级安排今天的工作，待办有：'),
+                              (AppIcons.notes, colors.success, '整理会议纪要', '把下面的会议记录整理成结论、负责人和截止时间：'),
+                              (AppIcons.write, colors.brandGradientEnd, '起草一份周报', '根据以下工作内容起草周报，列出进展、问题和下周计划：'),
                             ])
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: WeCellSurface(
-                                  radius: 18, color: colors.page,
-                                  onTap: () {
-                                    if (!_chatScopeCurrent || _controller.text.isNotEmpty) return;
-                                    _controller.value = TextEditingValue(
-                                      text: prompt, selection: TextSelection.collapsed(offset: prompt.length));
-                                    _draftFocus.requestFocus();
-                                  },
-                                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-                                    child: Row(children: [
-                                      Icon(icon, color: colors.brand, size: 23, fill: .22),
-                                      const SizedBox(width: 13),
-                                      Expanded(child: Text(label, style: theme.bodyLarge?.copyWith(fontWeight: FontWeight.w500))),
-                                      Icon(Icons.north_west_rounded, color: colors.textSecondary, size: 18),
-                                    ])),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: colors.textPrimary,
+                                  textStyle: theme.bodyMedium, minimumSize: const Size(0, 42),
+                                  padding: const EdgeInsets.symmetric(horizontal: 15),
+                                  side: BorderSide(color: colors.divider, width: .7),
                                 ),
+                                icon: Icon(icon, size: 19, weight: 380, color: tint),
+                                label: Text(label),
+                                onPressed: () {
+                                  if (!_chatScopeCurrent || _controller.text.isNotEmpty) return;
+                                  _controller.value = TextEditingValue(
+                                    text: prompt, selection: TextSelection.collapsed(offset: prompt.length));
+                                  _draftFocus.requestFocus();
+                                },
                               ),
                           ]),
                         ),
@@ -515,29 +512,17 @@ class _ChatScreenState extends _ChatStateActions
           children: [
             WeTopBar(
               title: _resolvedTitle,
-              height: 48,
-              showBack: true,
-              onBack: () => Navigator.of(context).maybePop(),
+              height: coreAssistant ? 60 : 48, floating: coreAssistant, showBack: true,
               actions: [
-                if (coreAssistant && _repository != null)
+                for (final (icon, label, handler) in [
+                  if (coreAssistant && _repository != null) (AppIcons.tasks, '任务工作区', _openTaskWorkspace),
+                  (AppIcons.video, '通话', _openCallOptions),
+                  (AppIcons.more, '更多', _openProfileOrTools),
+                ])
                   IconButton(
-                    onPressed: _chatScopeCurrent ? _openTaskWorkspace : null,
-                    icon: const Icon(Icons.work_outline, size: 22),
-                    tooltip: '任务工作区',
-                    color: colors.textPrimary,
+                    onPressed: _chatScopeCurrent ? handler : null, tooltip: label,
+                    icon: Icon(icon, size: 22, weight: 360), color: colors.textPrimary,
                   ),
-                IconButton(
-                  onPressed: _chatScopeCurrent ? _openCallOptions : null,
-                  icon: const Icon(AppIcons.video, size: 22),
-                  tooltip: '通话',
-                  color: colors.textPrimary,
-                ),
-                IconButton(
-                  onPressed: _chatScopeCurrent ? _openProfileOrTools : null,
-                  icon: const Icon(AppIcons.more, size: 22),
-                  tooltip: '更多',
-                  color: colors.textPrimary,
-                ),
               ],
             ),
             Expanded(
