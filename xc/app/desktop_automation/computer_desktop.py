@@ -483,12 +483,7 @@ class PyAutoGuiComputer:
 
     def _press(self, gui: Any, keys: list[str]) -> None:
         if self._use_native_capture and platform.system() == "Darwin" and keys[:-1] == ["command"]:
-            gui.failSafeCheck()
-            code = gui.platformModule.keyboardMapping.get(keys[-1])
-            if code is None:
-                raise _DesktopError("invalid_input", "当前键盘不支持这个快捷键")
-            macos_controls.command_key(code)
-            time.sleep(gui.PAUSE)
+            macos_controls.post_key(gui, keys[-1], command=True)
             return
         try:
             gui.press(keys[0]) if len(keys) == 1 else gui.hotkey(*keys)
@@ -553,6 +548,8 @@ class PyAutoGuiComputer:
         elif action == "press":
             self._press(gui, [self._key_name(key) for key in step["keys"]])
         elif not _uses_clipboard(step):
+            if self._use_native_capture and platform.system() == "Darwin":
+                return None, macos_controls.write_ascii(gui, step["text"], cancelled)
             gui.write(step["text"], interval=0)
         else:
             clip = self._clipboard

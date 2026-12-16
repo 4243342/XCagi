@@ -17,19 +17,41 @@ _EDIT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField"}
 _NAMED_ROLES = {"AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXLink"}
 
 
-def command_key(key_code: int) -> None:
-    """Send a single Cmd chord with no persistent modifier state."""
+def post_key(gui, key, *, command=False):
+    """Set modifiers on key-down only. Never inherit the preceding chord."""
     import Quartz
 
+    gui.failSafeCheck()
+    key_code = gui.platformModule.keyboardMapping.get(key.lower())
+    if key_code is None:
+        raise ValueError("当前键盘不支持这个按键")
+    flags = Quartz.kCGEventFlagMaskCommand if command else (
+        Quartz.kCGEventFlagMaskShift if gui.isShiftCharacter(key) else 0
+    )
     down, up = (Quartz.CGEventCreateKeyboardEvent(None, key_code, state) for state in (True, False))
     if down is None or up is None:
         raise RuntimeError("系统未能创建快捷键事件")
-    for event in (down, up):
-        Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
+    Quartz.CGEventSetFlags(down, flags)
+    Quartz.CGEventSetFlags(up, 0)
     try:
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
     finally:
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
+    time.sleep(gui.PAUSE if command else gui.DARWIN_CATCH_UP_TIME)
+
+
+def write_ascii(gui, text, cancelled):
+    import Quartz
+
+    for char in text:
+        if cancelled():
+            return True
+        flags = Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateCombinedSessionState)
+        if flags & (Quartz.kCGEventFlagMaskCommand | Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate):
+            raise RuntimeError("修饰键未释放，已停止文字输入")
+        post_key(gui, char)
+    time.sleep(gui.PAUSE)
+    return False
 
 
 def _window_number(api, pid, window):

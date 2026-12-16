@@ -236,7 +236,7 @@ def test_mac_keyboard_rechecks_exact_window_after_approval(monkeypatch, change):
         assert result["code"] == "stale_observation"
 
 
-def test_native_mac_chord_marks_both_events_and_releases_on_failure(monkeypatch):
+def test_native_mac_chord_clears_flags_even_on_failure(monkeypatch):
     import sys
     from unittest.mock import call
 
@@ -249,9 +249,28 @@ def test_native_mac_chord_marks_both_events_and_releases_on_failure(monkeypatch)
     gui.platformModule.keyboardMapping = {"l": 37}
     with pytest.raises(RuntimeError, match="interrupted"):
         module.PyAutoGuiComputer()._press(gui, ["command", "l"])
-    assert quartz.CGEventSetFlags.call_args_list == [call("down", 42), call("up", 42)]
+    assert quartz.CGEventSetFlags.call_args_list == [call("down", 42), call("up", 0)]
     assert quartz.CGEventPost.call_args_list == [call(0, "down"), call(0, "up")]
     gui.failSafeCheck.assert_called_once()
+
+
+def test_mac_text_does_not_inherit_shortcut_flags(monkeypatch):
+    import sys
+    from unittest.mock import call
+
+    quartz = Mock(kCGEventFlagMaskCommand=8, kCGEventFlagMaskControl=4,
+                  kCGEventFlagMaskAlternate=2, kCGEventFlagMaskShift=1)
+    quartz.CGEventCreateKeyboardEvent.side_effect = ["d", "u", "D", "U"]
+    quartz.CGEventSourceFlagsState.side_effect = [0, 0, 8]
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    gui = Mock(PAUSE=0, DARWIN_CATCH_UP_TIME=0)
+    gui.platformModule.keyboardMapping = {"h": 4, ":": 41}
+    gui.isShiftCharacter.side_effect = [False, True]
+    with pytest.raises(RuntimeError, match="修饰键"):
+        controls.write_ascii(gui, "h:o", lambda: False)
+    assert quartz.CGEventSetFlags.call_args_list == [
+        call("d", 0), call("u", 0), call("D", 1), call("U", 0)
+    ]
 
 
 def test_mac_keyboard_digest_binds_tab_title_without_volatile_usage():
