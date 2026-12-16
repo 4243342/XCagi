@@ -1125,23 +1125,19 @@ void main() {
     expect(buttonStyle?.height, textTheme.bodyLarge?.height);
   });
 
-  testWidgets('chat detail uses Flutter compact 48dp top bar', (
-    WidgetTester tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: ChatScreen(
-          conversation: demoConversations.first,
-          initialMessages: const [],
-        ),
-      ),
-    );
-
-    expect(
-      tester.getSize(find.byKey(const ValueKey('we_top_bar_surface_小C助理'))),
-      const Size(800, 48),
-    );
+  testWidgets('floating assistant and compact employee bars retain 48dp targets', (tester) async {
+    for (final (chat, height) in [(demoConversations.first, 60.0), (_fakeUnreadConversation, 48.0)]) {
+      await tester.pumpWidget(MaterialApp(
+        key: ValueKey(chat.id), theme: AppTheme.light(),
+        home: ChatScreen(conversation: chat, initialMessages: const []),
+      ));
+      final bar = find.byKey(ValueKey('we_top_bar_surface_${chat.title}'));
+      expect(tester.getSize(bar), Size(800, height));
+      for (final label in ['返回', '通话', '更多']) {
+        final button = find.ancestor(of: find.byTooltip(label), matching: find.byType(IconButton));
+        expect(tester.getSize(button), const Size.square(48));
+      }
+    }
   });
 
   testWidgets('chat detail follows Flutter dark theme tokens', (
@@ -1901,8 +1897,8 @@ void main() {
     final taskIcon = tester.widget<Icon>(
       find.byKey(const ValueKey('we_cell_icon_任务')),
     );
-    expect(topBar.color, colors.surface);
-    expect(taskIcon.color, colors.brand);
+    expect(topBar.color, colors.page);
+    expect(taskIcon.color, Colors.white);
     expect(
         tester.widget<Text>(find.text('任务')).style?.color, colors.textPrimary);
     expect(find.text('AI交流圈'), findsOneWidget);

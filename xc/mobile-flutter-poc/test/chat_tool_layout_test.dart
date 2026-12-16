@@ -70,13 +70,16 @@ void main() {
     ));
     await tester.pumpAndSettle();
     final field = find.byType(TextField);
+    final voice = tester.getCenter(find.byTooltip('语音'));
     final initialHeight = tester.getSize(field).height;
     await tester.enterText(field, '核对订单\n检查库存\n汇总异常');
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(field).textInputAction,
         TextInputAction.newline);
     expect(tester.getSize(field).height, greaterThan(initialHeight));
-    expect(find.text('发送'), findsOneWidget);
+    expect(find.byTooltip('发送'), findsOneWidget);
+    expect(tester.getCenter(find.byTooltip('发送')), voice);
+    expect(find.byTooltip('语音'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -101,7 +104,7 @@ void main() {
     ));
     await tester.pump();
     final existingCount = find.byType(MessageBubble).evaluate().length;
-    await tester.tap(find.text('发送'));
+    await tester.tap(find.byTooltip('发送'));
     await tester.pump();
     expect(find.byType(MessageBubble).evaluate().length, existingCount);
     expect(tester.widget<TextField>(field).controller?.text, '候选词');
