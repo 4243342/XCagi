@@ -60,6 +60,19 @@ def _sum_allocated(allocations: list[ReceivableAllocation]) -> Decimal:
     return sum((_to_decimal(a.allocated_amount) for a in allocations), Decimal("0"))
 
 
+def _valid_optional_text(value: str | None) -> bool:
+    """Accept only text representable by both supported database engines."""
+    if value is None:
+        return True
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _fingerprint(
     amount: Decimal,
     partner_id: int | None,
@@ -112,8 +125,15 @@ def payment(
         not isinstance(idempotency_key, str)
         or not idempotency_key.strip()
         or len(idempotency_key) > 128
+        or not _valid_optional_text(idempotency_key)
     ):
         return {"success": False, "message": "idempotency_key 必须为 1–128 字符的非空字符串"}
+    if not _valid_optional_text(partner_name) or not _valid_optional_text(reference):
+        return {
+            "success": False,
+            "code": "PAYMENT_TEXT_INVALID",
+            "message": "收款客户名称或引用包含无效字符，拒绝记账",
+        }
     key = idempotency_key.strip() if idempotency_key is not None else None
     fingerprint = _fingerprint(amount_dec, partner_id, partner_name, reference, journal_date)
     from app.application.sales.payment_verification import verified_sales_payment_total
@@ -285,6 +305,12 @@ def refund(
     *, allocation_id: int, reference: str | None = None, journal_date: date | None = None
 ) -> dict[str, Any]:
     """Reverse a receipt, serialized against other payments/refunds of its order."""
+    if not _valid_optional_text(reference):
+        return {
+            "success": False,
+            "code": "REFUND_TEXT_INVALID",
+            "message": "退款引用包含无效字符，拒绝冲销",
+        }
     with get_db() as db:
         query = apply_tenant_filter(db.query(ReceivableAllocation), ReceivableAllocation).filter(
             ReceivableAllocation.id == int(allocation_id)
