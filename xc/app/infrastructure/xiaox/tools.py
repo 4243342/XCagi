@@ -26,7 +26,8 @@ from app.application.agent_orchestrator.tool_spec import (
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
 from app.application.capability_catalog import capability_contract, capability_search_scores
-from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
+from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_action, draft_proposal
+from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
 from app.domain.workbook_write_contract import WORKBOOK_READER, WORKBOOK_WRITE_REVIEW, WORKBOOK_WRITER
 from app.infrastructure.xiaox.binding import (
     XiaoxBinding,
@@ -996,6 +997,7 @@ class XiaoxToolBridge:
         except XiaoxBindingError as exc:
             exc.before_dispatch = True
             raise
+        refusal = {"success": False, "verified": False, "status": "not_started"}
         params = coerce_schema_scalars(spec.input_schema, params)
         office = (spec.tool_id, spec.action) == OFFICE_ACTION
         if office and set(params) == {"output_format", "prompt", "request"}:
@@ -1006,6 +1008,15 @@ class XiaoxToolBridge:
                     draft = {"title": lines[0], "paragraphs": lines[1:], "previous_version": None}
                     params = {"output_format": "docx", DRAFT: draft}
         if office and DRAFT in params:
+            draft = params[DRAFT]
+            # Normalize only an unambiguous first version, before hashing or approval.
+            if (
+                isinstance(draft, dict)
+                and draft.get("previous_version", "null") == "null"
+                and not goal_answers(binding.run)
+                and not any(draft_action(row) for row in binding.metadata.get("calls", {}).values())
+            ):
+                params = {**params, DRAFT: {**draft, "previous_version": None}}
             # Only the reviewed title determines the document name.
             name = params.get("output_name")
             if isinstance(name, str) and name.lower().endswith(".docx") and not any(
@@ -1015,15 +1026,13 @@ class XiaoxToolBridge:
             try:
                 draft_proposal(params)
             except ValueError as exc:
-                raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
+                return {**refusal, "error_code": "invalid_arguments", "message": str(exc) + "。" + WORD_DRAFT_HINT}
         args["params"] = params
         if args.get("schema_digest") is None:
             digest = self._published_digest(binding, spec, args)
             if digest != spec.schema_digest:
                 return {
-                    "success": False,
-                    "verified": False,
-                    "status": "not_started",
+                    **refusal,
                     "error_code": "schema_changed" if digest else "contract_not_published",
                     "message": "请检索一次当前授权能力的完整契约；本次未执行。",
                     "retryable": False,
@@ -1050,9 +1059,7 @@ class XiaoxToolBridge:
             # Refuse before claiming the call, so plan mode cannot mint a child task
             # or an approval that a later turn could resume.
             return {
-                "success": False,
-                "verified": False,
-                "status": "not_started",
+                **refusal,
                 "error_code": "execution_mode_plan_blocked",
                 "message": blocked,
             }
@@ -1071,9 +1078,7 @@ class XiaoxToolBridge:
             violation = action_schema_violation(spec, params)
             error_code = validation.error_code or "schema_validation_failed"
             return {
-                "success": False,
-                "verified": False,
-                "status": "not_started",
+                **refusal,
                 "error_code": error_code,
                 "message": (
                     "参数未通过校验，请按当前 input_schema 修正。"
@@ -1092,9 +1097,7 @@ class XiaoxToolBridge:
 
             if not inline_verification(params):
                 return {
-                    "success": False,
-                    "verified": False,
-                    "status": "not_started",
+                    **refusal,
                     "error_code": "verification_required",
                     "message": "请先提供同 session_id 的明确 verification 后置条件；本次未执行。",
                 }
@@ -1156,26 +1159,20 @@ class XiaoxToolBridge:
                     reviewed, changes = review_workbook_write(params, context)
                 except WorkbookFormulaSyntaxError as exc:
                     return {
-                        "success": False,
-                        "verified": False,
-                        "status": "not_started",
+                        **refusal,
                         "error_code": "workbook_formula_syntax_invalid",
                         "field_path": exc.field_path,
                         "message": "工作簿公式未通过语法校验；请修正指定写入项后重试。",
                     }
                 except WorkbookPlanError as exc:
                     return {
-                        "success": False,
-                        "verified": False,
-                        "status": "not_started",
+                        **refusal,
                         "error_code": "workbook_plan_invalid",
                         "message": str(exc),
                     }
                 except (OSError, ValueError):
                     return {
-                        "success": False,
-                        "verified": False,
-                        "status": "not_started",
+                        **refusal,
                         "error_code": "workbook_plan_review_failed",
                         "message": "无法在原工作簿中核验这份计划。请检查附件和相应工作表范围。",
                     }
@@ -1183,9 +1180,7 @@ class XiaoxToolBridge:
                 isolated_artifact = True
                 if changes and str(context.get("chat_approval_mode") or "").strip() in {"auto", "full"}:
                     return {
-                        "success": False,
-                        "verified": False,
-                        "status": "not_started",
+                        **refusal,
                         "error_code": "workbook_manual_approval_required",
                         "message": "计划会修改原始数据。请保留这些原值，或由用户切换到手动审批后核对变更。",
                         "required_approval": "manual",
