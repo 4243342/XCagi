@@ -343,6 +343,8 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
         inputs.params["target"] = "browser"
         assert not RunRepair.can_auto_execute(inputs, active)
         inputs.params["target"] = "desktop"
+        with monkeypatch.context() as scoped:
+            _check_admin_dispatch(actor, full, inputs.params, scoped)
     assert service.invoke("computer_status", {}, actor.context)["enabled"]
     from app.application.computer_use import invoke_computer_use
 
@@ -381,3 +383,49 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "0")
     with pytest.raises(HTTPException):
         desktop_control(DesktopConsent(action="prepare"), actor.request)
+
+
+def _check_admin_dispatch(actor, full, params, monkeypatch):
+    """Dispatch through the SQL ledger and real approval policy, simulating only the device."""
+    from types import SimpleNamespace
+
+    from app.application.agent_orchestrator import run_repository
+    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
+    from app.infrastructure.xiaox.binding import XiaoxBindingStore
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+    from tests.test_application.test_xiaox_tools import _bind_goal, _invoke
+
+    repo = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repo)
+    parent = AgentRun(user_id=str(actor.user_id), message="操作前台窗口", status="running")
+    parent.metadata.update(runtime_context=full, runtime_execution_mode="execute")
+    _bind_goal(parent)
+    repo.save(parent)
+    store = XiaoxBindingStore(repo)
+    grant = store.create(parent.run_id)
+    agent = AgentOrchestrator(
+        repository=repo, tool_executor=SimpleNamespace(execute=AgentToolExecutor().execute)
+    )
+    from tests.test_computer_use_service import Adapter
+
+    adapter = Adapter()
+    image = adapter.observe()
+    image["native_controls"] = {"window_handle": 7, "process_id": 8, "truncated": True}
+    monkeypatch.setattr(adapter, "observe", lambda **_: image)
+    monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: adapter))
+    snapshot = ComputerUseService().invoke(
+        "computer_observe", {"include_controls": True}, dict(full, parent_run_id=parent.run_id)
+    )
+    params = dict(params, snapshot_id=snapshot["snapshot_id"])
+    _invoke(XiaoxToolBridge(store, agent), grant.mcp_token, "execute_action", {
+        "call_id": "input", "tool_id": "desktop_automation", "action": "computer_execute", "params": params,
+    })
+    calls = repo.get(parent.run_id).metadata["xiaox_runtime"]["calls"]
+    assert len(calls) == 1
+    child = repo.get(next(iter(calls.values()))["child_run_id"])
+    assert any(event.event_type == "step.auto_approved" for event in child.events), child.status
+    assert child.steps[0].output["executed"] is True, child.steps[0].output
+    assert [steps for steps, _ in adapter.calls] == [params["steps"]]
