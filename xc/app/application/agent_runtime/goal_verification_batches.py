@@ -257,22 +257,7 @@ def verify_runtime_goal(
         if defects:
             report.update(error_code="goal_verification_invalid_gap", feedback="\n".join(defects))
             return _finish_report(report)
-    # A literal counter list can be compared with its original observations.
-    # It still goes through the same goal, evidence, scope and commit checks.
-    counters = []
-    if (
-        len(spans) == 1 and spans[0]["source_id"] == "request" and not answers
-        and hierarchy is None and plan_delivery is None and replay_response is None
-        and not previous and not job.get("batch_checkpoint") and not job.get("review_repair")
-        and not job.get("review_segments") and not contract.get("obligations")
-        and not contract["scope"].get("constraints") and not contract["scope"].get("requested_deliverable")
-        and not any(contract["request"].get(k) for k in ("input_data", "attachments", "context_evidence", "history"))
-    ):
-        from app.application.tools.platform_read import dashboard_count_goals
-
-        counters = dashboard_count_goals(contract["request"]["text"], rows, output, spans[0]["span_id"])
-    pending_batches = () if counters else range(len(checkpoint["reports"]), len(batches))
-    for index in pending_batches:
+    for index in range(len(checkpoint["reports"]), len(batches)):
         batch_id = f"batch-{index}"
         if replay_response is not None and replay_response.get("batch_id") != batch_id:
             # A settled response from an earlier batch is never another batch's answer.
@@ -298,7 +283,9 @@ def verify_runtime_goal(
         report["attempts"].extend(
             {**attempt, "batch_id": batch_id} for attempt in partial["attempts"]
         )
-        if partial["status"] not in {"verified", "needs_work"}:
+        if partial["status"] not in {"verified", "needs_work"} or not isinstance(
+            partial.get("review"), dict
+        ):
             report.update(
                 error_code=partial["error_code"],
                 feedback=partial["feedback"],
@@ -320,7 +307,7 @@ def verify_runtime_goal(
             {"state": "batch_completed", "input": identity, "verifier_version": VERIFIER_VERSION}
         )
     aggregate: dict[str, Any] = {
-        "goals": counters,
+        "goals": [],
         "violations": [],
         "uncovered_sources": [],
         "feedback": "",
@@ -395,7 +382,7 @@ def verify_runtime_goal(
             "required_span_ids": required_spans,
             "covered_span_ids": [span["span_id"] for span in spans if span["span_id"] in covered],
             "batch_count": len(batches),
-            "semantic_obligations_reviewed_by": "host_counters" if counters else "independent_model",
+            "semantic_obligations_reviewed_by": "independent_model",
         },
     )
     if not complete and not valid_compensation_review(

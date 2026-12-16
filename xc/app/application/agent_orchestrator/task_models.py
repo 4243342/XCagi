@@ -212,8 +212,13 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
     verified_reply = (
         run.metadata.get("runtime_type") == "xiaox"
         and run.status == "completed"
-        and goal_review.get("status") == "verified"
-        and goal_review.get("accepted") is True
+        and (
+            (goal_review.get("status") == "verified" and goal_review.get("accepted") is True)
+            or (
+                goal_review.get("status") == "not_required"
+                and run.metadata.get("runtime_completion_basis") == "receipts"
+            )
+        )
         and goal_review.get("mode") == "reply"
         and reply_result.get("ok") is True
         and reply_result.get("execution_state") == "completed"
