@@ -104,12 +104,17 @@ def validate_run_source(record: Any, *, decode: Callable[[str], Any]):
 
 
 def valid_features(value: Any) -> bool:
+    # Training and evaluation both convert these values to float32.
+    max_feature = 3.4028234663852886e38
     try:
         return (
             isinstance(value, list)
             and len(value) == 16
             and all(
-                isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item)
+                isinstance(item, (int, float))
+                and not isinstance(item, bool)
+                and -max_feature <= item <= max_feature
+                and math.isfinite(item)
                 for item in value
             )
         )
