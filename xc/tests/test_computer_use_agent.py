@@ -420,14 +420,16 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     adapter = Adapter()
     image = adapter.observe()
     image["native_controls"] = {"window_handle": 7, "process_id": 8, "truncated": True}
-    monkeypatch.setattr(adapter, "observe", lambda **_: image)
+    frames = iter([{"success": False, "status": "failed", "code": "stale_observation",
+                    "executed": False, "message": "窗口变化"}, image])
+    monkeypatch.setattr(adapter, "observe", lambda **_: next(frames))
     monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: adapter))
     bridge = XiaoxToolBridge(store, agent)
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     bridge.list_tool_definitions(grant.mcp_token)
-    observed = bridge.invoke(grant.mcp_token, "execute_read", {
-        "tool_id": "desktop_automation", "action": "computer_observe", "params": {},
-    })
+    read = {"tool_id": "desktop_automation", "action": "computer_observe", "params": {}}
+    assert bridge.invoke(grant.mcp_token, "execute_read", read)["status"] == "failed"
+    observed = bridge.invoke(grant.mcp_token, "execute_read", read)
     assert observed["tool_calls"][0]["params"]["include_controls"] is True
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     params = dict(params, snapshot_id=observed["tool_calls"][0]["output"]["snapshot_id"])
@@ -436,7 +438,7 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
         "call_id": "input", "tool_id": "desktop_automation", "action": "computer_execute", "params": params,
     })
     calls = repo.get(parent.run_id).metadata["xiaox_runtime"]["calls"]
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     child = repo.get(next(c["child_run_id"] for c in calls.values() if c["action"] == "computer_execute"))
     assert any(event.event_type == "step.auto_approved" for event in child.events), child.status

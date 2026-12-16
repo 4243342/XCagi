@@ -313,48 +313,28 @@ class PyAutoGuiComputer:
                     if system == "Darwin" and (digest := macos_controls.window_digest(controls, image)):
                         observation["window_digest"] = digest
             if query is not None:
-                native = (
-                    control_grounding.native_grounding(controls, query)
-                    if controls is not None
-                    else None
+                observation["grounding"] = control_grounding.locate(
+                    controls, image, query, grounding_mode, (observation["input_width"], observation["input_height"])
                 )
-                if native is not None:
-                    observation["grounding"] = native
-                else:
-                    input_size = (observation["input_width"], observation["input_height"])
-                    try:
-                        observation["grounding"] = control_grounding.ground_text(
-                            image, query, input_size
-                        )
-                    except BOUNDARY_ERRORS:
-                        observation["grounding"] = {
-                            "source": "local_ocr",
-                            "status": "unavailable",
-                        }
-                    if grounding_mode == "visual" and observation["grounding"]["status"] in (
-                        "no_reliable_match", "unavailable"
-                    ):
-                        from app.desktop_automation.visual_grounding import ground_visual
-
-                        observation["grounding"] = ground_visual(image, query, input_size)
-                    if controls is not None:
-                        observation["grounding"] = control_grounding.guard_pixel_grounding(
-                            observation["grounding"], controls, input_size
-                        )
             if controls is not None or query is not None:
                 latest, frame = self._capture(gui)
                 if not _same_observation(latest, observation):
                     focus = macos_controls.identity(controls) if system == "Darwin" else None
-                    if focus and macos_controls.foreground_identity() == focus:
-                        if _same_observation(latest, observation, pixels=False) and macos_controls.unchanged_window(
-                            controls, image, frame, observation.get("grounding")
-                        ):
+                    reason = "定位期间屏幕发生变化，请重新观察"
+                    if not _same_observation(latest, observation, pixels=False):
+                        reason = "定位期间显示分辨率或坐标系变化，请重新观察"
+                    elif system == "Darwin" and controls is not None:
+                        reason = macos_controls.observation_change(observation, image, frame)
+                        if not reason:
                             return {**observation, **latest}
-                        if retry:
+                        if retry and focus and macos_controls.foreground_identity() == focus:
                             fresh = self._observe_once(include_controls, query, grounding_mode, retry=False)
-                            if macos_controls.identity(fresh.get("native_controls")) == focus == macos_controls.foreground_identity():
+                            if not fresh.get("success") or (
+                                macos_controls.identity(fresh.get("native_controls")) == focus == macos_controls.foreground_identity()
+                            ):
                                 return fresh
-                    return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
+                            reason = "重新观察时前台窗口发生切换"
+                    return {**_failed("stale_observation", reason), "screen_change": _screen_change(image, frame)}
             return observation
         except _DesktopError as exc:
             return _failed(exc.code, str(exc))

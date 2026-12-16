@@ -171,24 +171,6 @@ def test_mac_command_alias_preserves_original_step(desktop, monkeypatch, name):
     assert desktop[1].calls[-1] == ("key_up", "command", False)
 
 
-def test_native_mac_chord_marks_both_events_and_releases_on_failure(monkeypatch):
-    import sys
-    from unittest.mock import call
-
-    quartz = Mock(kCGHIDEventTap=0, kCGEventFlagMaskCommand=42)
-    quartz.CGEventCreateKeyboardEvent.side_effect = ["down", "up"]
-    quartz.CGEventPost.side_effect = [RuntimeError("interrupted"), None]
-    monkeypatch.setitem(sys.modules, "Quartz", quartz)
-    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
-    gui = Mock()
-    gui.platformModule.keyboardMapping = {"l": 37}
-    with pytest.raises(RuntimeError, match="interrupted"):
-        PyAutoGuiComputer()._press(gui, ["command", "l"])
-    assert quartz.CGEventSetFlags.call_args_list == [call("down", 42), call("up", 42)]
-    assert quartz.CGEventPost.call_args_list == [call(0, "down"), call(0, "up")]
-    gui.failSafeCheck.assert_called_once()
-
-
 def test_failsafe_releases_hotkeys_and_stays_enabled(desktop):
     desktop[1].error = FakeGui.FailSafeException()
     result = run(desktop, [{"action": "press", "keys": ["ctrl", "a"]}])
@@ -982,32 +964,7 @@ def test_mac_reobserves_only_the_original_window(desktop, monkeypatch, focus, su
     monkeypatch.setattr(module.macos_controls, "inspect_window_controls", controls)
     result = computer.observe(include_controls=True)
     assert result["success"] is success
+    if not success:
+        assert "前台窗口" in result["message"]
+        assert result["screen_change"]["bounds"] == [0, 0, 1, 1]
     assert not gui.calls
-
-
-def test_mac_keyboard_digest_binds_tab_title_without_volatile_usage():
-    def digest(label):
-        return module.macos_controls.window_digest({
-            "window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10],
-            "controls": [{"control_type": "RadioButton", "name": label}],
-        }, Image.new("RGB", (20, 20)))
-
-    original = digest("tab - 内存使用量 - 16.8 MB")
-    assert original == digest("tab - 内存使用量 - 16.9 MB")
-    assert original != digest("other - 内存使用量 - 16.9 MB")
-    assert original != digest("tab 17 MB")
-
-
-def test_mac_background_change_requires_unchanged_target_and_controls(monkeypatch):
-    ax = module.macos_controls
-    controls = {"window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10]}
-    monkeypatch.setattr(ax, "inspect_window_controls", lambda: controls)
-    original = Image.new("RGB", (20, 20))
-    latest = original.copy()
-    latest.putpixel((0, 0), (1, 2, 3))
-    assert ax.unchanged_window(controls, original, latest, None)
-    assert not ax.unchanged_window({**controls, "process_id": 5}, original, latest, None)
-    outside = {"status": "candidate", "candidate": {"x": 8, "y": 2}}
-    assert not ax.unchanged_window(controls, original, latest, outside)
-    latest.putpixel((2, 2), (2, 3, 4))
-    assert not ax.unchanged_window(controls, original, latest, None)

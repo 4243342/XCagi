@@ -285,3 +285,17 @@ def invoke_observed_button(
         if attempted:
             raise RuntimeError("native invocation outcome is unknown") from exc
         return False
+
+
+def observation_change(observation, image, frame):
+    controls = observation["native_controls"]
+    focus = identity(controls)
+    if not focus or foreground_identity() != focus:
+        return "前台窗口已切换或无法识别，请聚焦目标窗口"
+    if unchanged_window(controls, image, frame, observation.get("grounding")):
+        return None
+    if not observation.get("window_digest"):
+        return "未能完整读取前台窗口范围和控件"
+    if observation["window_digest"] != window_digest(controls, frame):
+        return "前台窗口内画面持续变化，请等待画面稳定"
+    return "前台控件或定位目标发生变化，请重新观察"

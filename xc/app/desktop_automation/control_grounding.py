@@ -14,6 +14,8 @@ import re
 import unicodedata
 from typing import Any
 
+from app.utils.operational_errors import BOUNDARY_ERRORS
+
 
 def validate_query(query: Any) -> str:
     if (
@@ -250,3 +252,17 @@ def ground_text(image: Any, query: str, input_size: tuple[int, int]) -> dict:
         "candidate": {"x": point["x"], "y": point["y"], "confidence": point["confidence"]},
         "coordinate_space": "input",
     }
+
+
+def locate(controls, image, query, mode, input_size):
+    if controls is not None and (native := native_grounding(controls, query)) is not None:
+        return native
+    try:
+        match = ground_text(image, query, input_size)
+    except BOUNDARY_ERRORS:
+        match = {"source": "local_ocr", "status": "unavailable"}
+    if mode == "visual" and match["status"] in ("no_reliable_match", "unavailable"):
+        from app.desktop_automation.visual_grounding import ground_visual
+
+        match = ground_visual(image, query, input_size)
+    return guard_pixel_grounding(match, controls, input_size) if controls is not None else match

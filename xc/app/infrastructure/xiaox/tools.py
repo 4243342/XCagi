@@ -727,6 +727,15 @@ class XiaoxToolBridge:
                         name = "execute_action"
                         if not params:
                             arguments["params"] = {"include_controls": True}
+                        # Refresh a failed capture only. Never regenerate an input attempt.
+                        from app.application.agent_runtime.task_complexity import stale_desktop_read
+
+                        previous = max(
+                            (binding.metadata.get("calls") or {}).values(),
+                            key=lambda call: call.get("created_at", ""), default={},
+                        )
+                        if stale_desktop_read(previous.get("receipt") or {}):
+                            arguments.setdefault("call_id", "observe_" + canonical_digest(previous["child_run_id"]))
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
             if name in {

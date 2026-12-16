@@ -122,6 +122,20 @@ def complexity_tool_schema() -> dict[str, Any]:
     }
 
 
+def stale_desktop_read(receipt: dict[str, Any]) -> bool:
+    rows = receipt.get("tool_calls") or []
+    if not isinstance(rows, list) or len(rows) != 1 or receipt.get("reconciliation_required") is not False:
+        return False
+    row = rows[0]
+    if not isinstance(row, dict) or not isinstance(row.get("output"), dict):
+        return False
+    output = row["output"]
+    return (
+        (row.get("tool_id"), row.get("action")) == ("desktop_automation", "computer_observe")
+        and output.get("code") == "stale_observation" and output.get("executed") is False
+    )
+
+
 def observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
     """A single device batch consumes this turn's observation. It grants no execution rights."""
     run = binding.run
@@ -137,7 +151,10 @@ def observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
     if not calls or any(
         call.get("tool_id") != "desktop_automation"
         or call.get("action") not in {"computer_status", "computer_observe"}
-        or call.get("read_only") is not True or call.get("state") != "completed"
+        or call.get("read_only") is not True
+        or not (call.get("state") == "completed" or (
+            call.get("state") == "failed" and stale_desktop_read(call.get("receipt") or {})
+        ))
         for call in calls
     ):
         return False
@@ -573,6 +590,7 @@ def observe_complexity(
             else "execution_environment_changed"
             if result.get("success") is False
             and not result.get("pending_approval")
+            and not stale_desktop_read(result)
             and result.get("error_code") not in {
                 "complexity_assessment_required", "complexity_plan_required"
             }

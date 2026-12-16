@@ -4,6 +4,9 @@ from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
+
+from app.desktop_automation import computer_desktop as module
 
 from app.desktop_automation import control_grounding
 from app.desktop_automation import macos_controls as controls
@@ -231,3 +234,49 @@ def test_mac_keyboard_rechecks_exact_window_after_approval(monkeypatch, change):
     assert bool(gui.calls) == (change == "background")
     if not gui.calls:
         assert result["code"] == "stale_observation"
+
+
+def test_native_mac_chord_marks_both_events_and_releases_on_failure(monkeypatch):
+    import sys
+    from unittest.mock import call
+
+    quartz = Mock(kCGHIDEventTap=0, kCGEventFlagMaskCommand=42)
+    quartz.CGEventCreateKeyboardEvent.side_effect = ["down", "up"]
+    quartz.CGEventPost.side_effect = [RuntimeError("interrupted"), None]
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    gui = Mock()
+    gui.platformModule.keyboardMapping = {"l": 37}
+    with pytest.raises(RuntimeError, match="interrupted"):
+        module.PyAutoGuiComputer()._press(gui, ["command", "l"])
+    assert quartz.CGEventSetFlags.call_args_list == [call("down", 42), call("up", 42)]
+    assert quartz.CGEventPost.call_args_list == [call(0, "down"), call(0, "up")]
+    gui.failSafeCheck.assert_called_once()
+
+
+def test_mac_keyboard_digest_binds_tab_title_without_volatile_usage():
+    def digest(label):
+        return module.macos_controls.window_digest({
+            "window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10],
+            "controls": [{"control_type": "RadioButton", "name": label}],
+        }, Image.new("RGB", (20, 20)))
+
+    original = digest("tab - 内存使用量 - 16.8 MB")
+    assert original == digest("tab - 内存使用量 - 16.9 MB")
+    assert original != digest("other - 内存使用量 - 16.9 MB")
+    assert original != digest("tab 17 MB")
+
+
+def test_mac_background_change_requires_unchanged_target_and_controls(monkeypatch):
+    ax = module.macos_controls
+    controls = {"window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10]}
+    monkeypatch.setattr(ax, "inspect_window_controls", lambda: controls)
+    original = Image.new("RGB", (20, 20))
+    latest = original.copy()
+    latest.putpixel((0, 0), (1, 2, 3))
+    assert ax.unchanged_window(controls, original, latest, None)
+    assert not ax.unchanged_window({**controls, "process_id": 5}, original, latest, None)
+    outside = {"status": "candidate", "candidate": {"x": 8, "y": 2}}
+    assert not ax.unchanged_window(controls, original, latest, outside)
+    latest.putpixel((2, 2), (2, 3, 4))
+    assert not ax.unchanged_window(controls, original, latest, None)
