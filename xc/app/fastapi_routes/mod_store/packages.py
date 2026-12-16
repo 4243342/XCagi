@@ -23,9 +23,8 @@ from app.application.mod_store.protocols import (
     JsonGet,
     ModPackageWriter,
 )
+from app.application.mod_store.schemas import ModStoreInstallResult
 from app.infrastructure.mods.artifact_constants import ARTIFACT_BUNDLE, ARTIFACT_EMPLOYEE_PACK
-
-from .schemas import ModStoreInstallResult
 
 
 @dataclass

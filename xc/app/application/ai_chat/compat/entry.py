@@ -18,6 +18,17 @@ from app.application.agent_orchestrator.chat_trace import (
 )
 from app.application.ai_chat.compat.admission import ChatAdmission
 from app.application.ai_chat.compat.application import CompatChatApplication, FastPaths
+from app.application.ai_chat.compat.helpers import (
+    XcagiCompatChatBatchBody,
+    XcagiCompatChatBody,
+    _ensure_chat_db_read_authorized,
+    _message_requires_db_read_token,
+    _runtime_context_with_authenticated_actor,
+    _xcagi_chat_timeout_error_payload,
+    _xcagi_chat_timeout_seconds,
+    _xcagi_planner_stream_bytes_async,
+)
+from app.application.ai_chat.compat.models import _xcagi_chat_http_exc
 from app.application.ai_chat.compat.persona import (
     BINARY_CONTEXT_KEYS,
     ConversationService,
@@ -57,17 +68,6 @@ from app.domain.shared_services.conversation.modstore_adapter import (
     create_modstore_openai_client_from_request,
     request_route_metadata,
 )
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
-    XcagiCompatChatBatchBody,
-    XcagiCompatChatBody,
-    _ensure_chat_db_read_authorized,
-    _message_requires_db_read_token,
-    _runtime_context_with_authenticated_actor,
-    _xcagi_chat_timeout_error_payload,
-    _xcagi_chat_timeout_seconds,
-    _xcagi_planner_stream_bytes_async,
-)
-from app.fastapi_routes.xcagi_compat_chat_models import _xcagi_chat_http_exc
 from app.infrastructure.llm.client import llm_client_factory_scope, request_llm_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS as BOUNDARY_ERRORS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -76,7 +76,9 @@ logger = logging.getLogger(__name__)
 
 
 def _compatibility_session(request: Request) -> str | None:
-    from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
+    from app.infrastructure.auth.dependencies import (
+        session_id_from_request as _session_id_from_request,
+    )
 
     return _session_id_from_request(request)
 
@@ -185,7 +187,7 @@ async def _kitten_context(context: Context, message: str) -> tuple[Context, Payl
 
 
 def _sse_event(payload: Payload) -> bytes:
-    from app.fastapi_routes.xcagi_compat_chat_helpers import _sse_event_line
+    from app.application.ai_chat.compat.helpers import _sse_event_line
 
     return _sse_event_line(payload)
 

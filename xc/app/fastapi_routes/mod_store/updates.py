@@ -7,8 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from fastapi import HTTPException, Request
 
 from app.application.mod_store.protocols import CatalogInstall, Payload
-
-from .schemas import ModStoreInstallResult, ModStoreUpdatesResponse
+from app.application.mod_store.schemas import ModStoreInstallResult, ModStoreUpdatesResponse
 
 
 class UpdateCoordinator:
@@ -56,7 +55,7 @@ class UpdateCoordinator:
             from app.application.private_mod_delivery_artifacts import (
                 update_private_mod_from_library,
             )
-            from app.fastapi_routes.private_mod_delivery_context import (
+            from app.application.private_mod_delivery_context import (
                 _private_delivery_market_token,
             )
 
@@ -76,8 +75,8 @@ class UpdateCoordinator:
     async def discover(self, request: Request) -> ModStoreUpdatesResponse:
         from app.application.mod_update_discovery import available_updates
         from app.application.private_mod_delivery_artifacts import fetch_private_mod_library
+        from app.application.private_mod_delivery_context import _private_delivery_market_token
         from app.application.tenant_workspace_prefs import resolve_workspace_owner_id
-        from app.fastapi_routes.private_mod_delivery_context import _private_delivery_market_token
         from app.infrastructure.auth.dependencies import get_logged_in_user
         from app.infrastructure.mods.install_receipts import read_verified_install
 

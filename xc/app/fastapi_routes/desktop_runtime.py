@@ -174,7 +174,7 @@ async def report_update_install_receipt(body: UpdateInstallationReceiptReport, r
         raise HTTPException(403, "安装回执只接受本机调用")
     if body.status not in {"installed", "failed", "rolled_back"}:
         raise HTTPException(422, "无效的安装回执状态")
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         _proxy_json,
         latest_session_market_token,
     )

@@ -50,10 +50,10 @@ async def test_desktop_claims_installs_and_reports_paid_asset_command(tmp_path, 
             return_value="desktop-installation-1",
         ),
         patch(
-            "app.fastapi_routes.market_account.latest_session_market_token",
+            "app.application.market_account.latest_session_market_token",
             return_value="market-token",
         ),
-        patch("app.fastapi_routes.market_account._proxy_json", new=proxy),
+        patch("app.application.market_account._proxy_json", new=proxy),
         patch("app.fastapi_routes.mod_store_routes._install_from_catalog", new=install),
     ):
         result = await poll_asset_install_commands_once()
@@ -134,9 +134,9 @@ async def test_lost_asset_result_is_replayed_without_reinstall(tmp_path, monkeyp
     with (
         patch("app.desktop_runtime.desktop_runtime_paths.is_desktop_mode", return_value=True),
         patch("app.application.desktop_delivery_receipt.desktop_installation_id", return_value="desktop-installation-1"),
-        patch("app.fastapi_routes.market_account.latest_session_market_token", return_value="market-token"),
-        patch("app.fastapi_routes.market_bridge.settings._market_api_base_url", return_value="https://market.example"),
-        patch("app.fastapi_routes.market_account._proxy_json", new=proxy),
+        patch("app.application.market_account.latest_session_market_token", return_value="market-token"),
+        patch("app.infrastructure.market_bridge.settings._market_api_base_url", return_value="https://market.example"),
+        patch("app.application.market_account._proxy_json", new=proxy),
         patch("app.fastapi_routes.mod_store_routes._install_from_catalog", new=install),
     ):
         first = await poll_asset_install_commands_once()

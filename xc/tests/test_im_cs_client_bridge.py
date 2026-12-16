@@ -145,7 +145,7 @@ async def test_market_identity_rejects_non_enterprise(flags) -> None:
         {"headers": {"Authorization": "Bearer market-token"}},
     )()
     payload = {"id": 7, "username": "personal-user", **flags}
-    with patch("app.fastapi_routes.market_account._proxy_json", AsyncMock(return_value=payload)):
+    with patch("app.application.market_account._proxy_json", AsyncMock(return_value=payload)):
         with pytest.raises(HTTPException) as exc:
             await routes._validate_market_identity(request)
     assert exc.value.status_code == 403
@@ -210,8 +210,8 @@ async def test_bridge_recovers_only_before_sending(method, initial, refresh_toke
             "AsyncClient",
             lambda **kw: client_type(transport=httpx.MockTransport(remote), **kw),
         ),
-        patch("app.fastapi_routes.market_account.refresh_session_market_token", refresh),
-        patch("app.fastapi_routes.market_account.session_market_token", return_value="expired"),
+        patch("app.application.market_account.refresh_session_market_token", refresh),
+        patch("app.application.market_account.session_market_token", return_value="expired"),
     ):
         response = await routes._proxy_to_production(
             method, "expired", body={"body": "original"}, session_id="bound-session"
@@ -270,7 +270,7 @@ async def test_bridge_never_replays_timeout_or_outlives_auth_deadline(failure):
             "AsyncClient",
             lambda **kw: client_type(transport=httpx.MockTransport(remote), **kw),
         ),
-        patch("app.fastapi_routes.market_account.refresh_session_market_token", refresh),
+        patch("app.application.market_account.refresh_session_market_token", refresh),
     ):
         response = await routes._proxy_to_production(
             "POST", "bound", body={"body": "original"}, session_id="bound-session"
@@ -299,7 +299,7 @@ async def test_market_identity_preserves_forbidden_status(status):
         "SyntheticRequest", (), {"headers": {"Authorization": f"Bearer synthetic-{status}"}}
     )()
     with patch(
-        "app.fastapi_routes.market_account._proxy_json",
+        "app.application.market_account._proxy_json",
         AsyncMock(return_value={"__proxy_error__": True, "status_code": status}),
     ):
         with pytest.raises(HTTPException) as error:
@@ -310,7 +310,7 @@ async def test_market_identity_preserves_forbidden_status(status):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403, 502, 503])
 async def test_refresh_can_distinguish_transport_failure_without_breaking_legacy(status):
-    from app.fastapi_routes import market_account as market
+    from app.application import market_account as market
 
     payload = {"__proxy_error__": True, "status_code": status}
     with (

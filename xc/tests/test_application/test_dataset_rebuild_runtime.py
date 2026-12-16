@@ -799,7 +799,7 @@ def test_first_rebuild_status_http_get_never_initializes_or_repairs_storage(
     def as_reader(tenant_id, permissions):
         access = DatasetAccessContext(tenant_id=tenant_id, permissions=frozenset(permissions))
         monkeypatch.setattr(
-            "app.fastapi_routes.dataset_access.dataset_access_context_from_request",
+            "app.infrastructure.auth.dataset_access.dataset_access_context_from_request",
             lambda request: access,
         )
 

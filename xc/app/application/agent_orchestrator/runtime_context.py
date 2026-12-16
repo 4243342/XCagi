@@ -4,6 +4,7 @@ from typing import Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.domain.workbook_write_contract import WORKBOOK_WRITE_REVIEW
+from app.infrastructure.auth.agent_principal import AgentPrincipal
 
 # These are issued by the employee runtime, never by a model or HTTP caller.
 EMPLOYEE_AUTHORITY_FIELDS = (
@@ -130,3 +131,38 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         if not matches:
             raise RuntimeContextOwnershipError("不能更改任务的身份、租户或 Mod 授权范围")
     return {**context, **updates}
+
+
+def authenticated_runtime_context(raw: dict[str, Any], principal: AgentPrincipal) -> dict[str, Any]:
+    from app.infrastructure.workspace import workspace_root
+
+    context = without_runtime_identity(raw)
+    context["workspace_root"] = str(workspace_root())
+    if context.get("source") == "admin_employee_workspace":
+        if not principal.is_admin:
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=403, detail="员工管理工作空间仅限管理员")
+        # This surface reports the actual host workspace, never a caller-supplied
+        # display path masquerading as an isolated checkout or cloud machine.
+        for key in ("worktree_path", "cwd", "workspace_path", "workspace_isolation"):
+            context.pop(key, None)
+        context["workspace_path"] = context["workspace_root"]
+        context["workspace_isolation"] = "host_workspace"
+    context.update(user_id=principal.user_id, actor_id=principal.user_id)
+    if principal.tenant_id:
+        context["tenant_id"] = principal.tenant_id
+    if principal.mod_authorization:
+        context["_mod_authorization"] = dict(principal.mod_authorization)
+        context["mod_id"] = str(principal.mod_authorization["mod_id"])
+    if principal.actor_authorization:
+        context["_actor_authorization"] = dict(principal.actor_authorization)
+    return context
+
+
+def request_runtime_context(request: Any, raw: dict[str, Any] | None = None) -> dict[str, Any]:
+    from app.infrastructure.auth.agent_principal import require_agent_principal
+
+    return authenticated_runtime_context(
+        dict(raw or {}), require_agent_principal(request, x_user_id=None)
+    )

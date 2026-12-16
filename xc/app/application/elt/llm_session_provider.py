@@ -222,7 +222,7 @@ def current_owner_market_provider(*, timeout_seconds: float) -> SessionMarketPro
     if owner_user_id is None:
         return None
     from app.application.elt_login_authorization import current_model_session_id
-    from app.fastapi_routes.market_account import latest_session_market_token, session_market_token
+    from app.application.market_account import latest_session_market_token, session_market_token
 
     session_id = current_model_session_id(owner_user_id)
     if session_id is not None:

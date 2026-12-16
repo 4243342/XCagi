@@ -68,7 +68,7 @@ def _scope(user_id: int, session_id: str) -> _Scope:
 async def enterprise_solution_plans(
     user_id: int, session_id: str, *, invitation: str | None = None
 ) -> list[dict[str, Any]]:
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
 
     scope = _scope(user_id, session_id)
     if invitation is not None:

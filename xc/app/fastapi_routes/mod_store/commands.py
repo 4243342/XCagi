@@ -8,9 +8,8 @@ from collections.abc import Awaitable, Callable
 from fastapi import HTTPException, Request
 
 from app.application.mod_store.protocols import CatalogInstall, InstalledMods, LibrarySync
+from app.application.mod_store.schemas import ModStoreInstallResult, ModStoreSimpleResponse
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-from .schemas import ModStoreInstallResult, ModStoreSimpleResponse
 
 
 class LocalCommands:
@@ -46,7 +45,7 @@ class LocalCommands:
         # 市场目录下载需要账号令牌；缺失时按匿名下载处理（仅公开包可用）。
         authorization = ""
         try:
-            from app.fastapi_routes.market_account import resolve_valid_market_access_token
+            from app.application.market_account import resolve_valid_market_access_token
             from app.infrastructure.auth.dependencies import session_id_from_request
 
             sid = session_id_from_request(request)
@@ -112,7 +111,7 @@ class LocalCommands:
         market_token = ""
         account_username = ""
         try:
-            from app.fastapi_routes.market_account import resolve_valid_market_access_token
+            from app.application.market_account import resolve_valid_market_access_token
             from app.infrastructure.auth.dependencies import (
                 resolve_session_user,
                 session_id_from_request,

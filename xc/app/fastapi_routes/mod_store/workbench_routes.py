@@ -6,7 +6,12 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, Request
 
-from .schemas import AiModDeliveryStartBody, ModStoreInstallResult, ModStoreSimpleResponse
+from app.application.mod_store.schemas import (
+    AiModDeliveryStartBody,
+    ModStoreInstallResult,
+    ModStoreSimpleResponse,
+)
+
 from .workbench import WorkbenchDelivery
 
 

@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import pytest
 from starlette.requests import Request
 
-from app.fastapi_routes import dataset_access
+from app.fastapi_routes import dataset_access as knowledge_access
+from app.infrastructure.auth import dataset_access
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
@@ -121,7 +122,7 @@ def test_production_rejects_untrusted_dataset_permission_headers(monkeypatch) ->
 
 def test_desktop_rejects_forged_admin_headers_even_with_opt_in(monkeypatch) -> None:
     monkeypatch.setenv("XCAGI_TRUST_DATASET_ACCESS_HEADERS", "1")
-    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(knowledge_access, "is_desktop_mode", lambda: True)
     monkeypatch.setattr(dataset_access, "resolve_session_user", lambda _request: None)
 
     context = dataset_access.dataset_access_context_from_request(
@@ -151,7 +152,7 @@ def test_dataset_claims_and_local_read_flag_require_a_real_identity(
     monkeypatch.setenv("FHD_ENV", environment)
     monkeypatch.setenv("XCAGI_TRUST_DATASET_ACCESS_HEADERS", opt_in)
     monkeypatch.setattr(dataset_access, "resolve_session_user", lambda _request: None)
-    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: False)
+    monkeypatch.setattr(knowledge_access, "is_desktop_mode", lambda: False)
     request = _request(
         {
             "X-Dataset-Actor-ID": "example",
@@ -210,8 +211,8 @@ def test_unrelated_post_cannot_borrow_known_read_handler_name_or_suffix(
 
     from app.fastapi_routes import knowledge_v1
 
-    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: True)
-    monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
+    monkeypatch.setattr(knowledge_access, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(knowledge_access, "resolve_product_sku", lambda: "enterprise")
     viewer = trusted_actor(role="viewer", permissions=["dataset.read"])
     writer = trusted_actor(role="write-only-knowledge", permissions=["dataset.write"])
     denied = trusted_actor(role="no-knowledge-access", permissions=[])
@@ -229,7 +230,7 @@ def test_unrelated_post_cannot_borrow_known_read_handler_name_or_suffix(
     router = APIRouter(
         prefix="/unrelated",
         dependencies=[
-            Depends(dataset_access.require_desktop_knowledge_access),
+            Depends(knowledge_access.require_desktop_knowledge_access),
         ],
     )
     router.add_api_route(route, different_handler, methods=["POST"])

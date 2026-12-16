@@ -517,7 +517,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             const byId = new Map((streamMessage.liveSteps || []).map(step => [step.id, step]))
             for (const step of projected) byId.set(step.id, { ...byId.get(step.id), ...step })
             streamMessage.liveSteps = [...byId.values()]
-          } else streamMessage.liveSteps = projected
+          } else streamMessage.liveSteps = doneApplied ? projected.filter(step => step.state !== 'running') : projected
         }
       }
       let doneApplied = false
@@ -531,9 +531,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           plannerEventHandler?.(event)
         },
         onMessage: (message) => {
-          if (detachedImport) return
-          if (doneApplied || earlyQueue || !canUpdateStream() || !streamMessage) return
-          if (streamMessage.streamStatus !== 'streaming') streamMessage.streamStatus = 'streaming'
+          if (detachedImport || earlyQueue || !canUpdateStream() || !streamMessage) return
+          // The SDK can finish assembling previously received tool parts after the saved reply.
+          if (!doneApplied && streamMessage.streamStatus !== 'streaming') streamMessage.streamStatus = 'streaming'
           if (!toolProjectionDirty) return
           latestToolParts = message.parts
           if (!toolProjectionFrame) toolProjectionFrame = window.requestAnimationFrame(flushToolProjection)
@@ -550,12 +550,6 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           streamPlain = value
           if (!canUpdateStream()) return
           scheduleStreamFrame()
-          if (replaying) return
-          if (streamMessage?.waitingHint) delete streamMessage.waitingHint
-          if (!textProgressNotified) {
-            textProgressNotified = true
-            setLoadingProgress('正在生成回复…', requestScope.sessionId)
-          }
         },
       })
       let doneResult: unknown = null
@@ -774,8 +768,12 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
               const hint = String(ev.text || '').replace(/\s+/g, ' ').trim()
               const shown = setLoadingProgress(hint || '仍在等待模型响应…', requestScope.sessionId, 'waiting')
               if (shown && canUpdateStream() && streamMessage && hint) streamMessage.waitingHint = hint
-            } else if (canUpdateStream() && streamMessage) {
+            } else if (!doneApplied && canUpdateStream() && streamMessage) {
               delete streamMessage.waitingHint
+              if (ev.text && !textProgressNotified) {
+                textProgressNotified = true
+                setLoadingProgress('正在生成回复…', requestScope.sessionId)
+              }
             }
           } else if (ev.type === 'done') {
             doneResult = ev.result
@@ -786,7 +784,6 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
               && (status === 'ready' || status === 'error') && payload.response) {
               // The saved terminal frame owns the reply. EOF and history refresh can arrive later.
               streamTextFromAi = false
-              flushToolProjection()
               applyDonePayload()
               if (streamMessage) {
                 streamMessage.streamStatus = status
@@ -864,9 +861,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         }
         const timedOut = asRecord(err).name === 'AbortError'
         const errText = timedOut
-          ? streamRunId
-            ? '长时间未收到任务进度，正在恢复原任务。'
-            : '长时间未收到新回复，正在恢复连接。'
+          ? requestScope.signal?.aborted
+            ? '已停止等待，原任务可能仍在执行。'
+            : '长时间未收到新进度。'
           : errorMessage(err, '流式对话失败')
         const dropped = detachedImport || observationInterrupted || !sseError && (timedOut || err instanceof IncompletePlannerSseError
           || [408, 502, 503, 504].includes(Number(asRecord(err).status))

@@ -49,7 +49,7 @@ def check_evolution_signal(
     """
     cutoff = datetime.now(UTC) - timedelta(hours=int(lookback_hours))
     try:
-        from modstore_server.models_user import EmployeeExecutionMetric
+        from modstore_server.db.employee_ops import EmployeeExecutionMetric
     except ImportError:
         return {
             "needed": False,

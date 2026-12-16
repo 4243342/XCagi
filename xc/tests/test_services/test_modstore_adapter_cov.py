@@ -117,7 +117,7 @@ class TestFromSessionBranches:
         ):
             with patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": mock_mods},
+                {"app.application.market_account": mock_mods},
             ):
                 adapter = ModstorePlatformAdapter.from_session(session_id="sess123")
         assert adapter.auth_token == ("latest_tok" if owner is not None else "")
@@ -143,7 +143,7 @@ class TestFromSessionBranches:
         ):
             with patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": mock_mods},
+                {"app.application.market_account": mock_mods},
             ):
                 adapter = ModstorePlatformAdapter.from_session(session_id="sess456")
         assert adapter.auth_token == "session_tok"
@@ -169,7 +169,7 @@ class TestFromSessionBranches:
             fake_request.headers.get.return_value = ""
             with patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": mock_mods},
+                {"app.application.market_account": mock_mods},
             ):
                 adapter = ModstorePlatformAdapter.from_session(request=fake_request)
         # effective_session_id was empty → no session_market_token call
@@ -192,7 +192,7 @@ class TestFromSessionBranches:
         ):
             with patch.dict(
                 "sys.modules",
-                {"app.fastapi_routes.market_account": mock_mods},
+                {"app.application.market_account": mock_mods},
             ):
                 adapter = ModstorePlatformAdapter.from_session(session_id="sess789")
         assert adapter.auth_token == ""
@@ -425,7 +425,7 @@ class TestChatCompletionSyncDemoTokenBranch:
             "sys.modules",
             {
                 "app.application.surface_audit_demo_account": mock_surface,
-                "app.fastapi_routes.market_account": mock_account,
+                "app.application.market_account": mock_account,
             },
         ):
 
@@ -461,7 +461,7 @@ class TestChatCompletionSyncDemoTokenBranch:
             "sys.modules",
             {
                 "app.application.surface_audit_demo_account": mock_surface,
-                "app.fastapi_routes.market_account": mock_account,
+                "app.application.market_account": mock_account,
                 "app.neuro_bus.application_neuro_bridge": MagicMock(),
             },
         ):

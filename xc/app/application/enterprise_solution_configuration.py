@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
 
 from app.application.enterprise_solution_handoff import _Scope, _scope, enterprise_solution_plans
+from app.application.mod_store.schemas import ModStoreInstallResult
 from app.application.tenant_rbac_app_service import TenantIdentityError
 from app.infrastructure.mods.package import ModPackageError, ModSignatureError
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -166,6 +168,12 @@ def _proof(request: Request, scope: _Scope, item: dict) -> tuple[str, str]:
     return "pending", "签名包已安装，尚未核验当前进程加载状态。"
 
 
+class SolutionInstaller(Protocol):
+    async def from_solution(
+        self, item: dict, authorization: str, authorize: Callable[[dict], Awaitable[str]]
+    ) -> ModStoreInstallResult: ...
+
+
 @dataclass(frozen=True)
 class _DesktopPlan:
     request: Request
@@ -173,6 +181,7 @@ class _DesktopPlan:
     session_id: str
     scope: _Scope
     plan: dict
+    packages: Callable[[], SolutionInstaller]
 
     def check_scope(self) -> None:
         if _scope(self.user_id, self.session_id) != self.scope:
@@ -197,8 +206,6 @@ class _DesktopPlan:
         return owner
 
     async def check_item(self, item: dict, apply: bool) -> tuple[str, str]:
-        from app.fastapi_routes.mod_store_routes import _packages
-
         try:
             # This applies equally to packages already installed on the shared host.
             _require_workspace_install(self.plan, item)
@@ -210,7 +217,7 @@ class _DesktopPlan:
             if outcome[0] != "http_pending":
                 token = self.scope.token
                 authorization = token if token.lower().startswith("bearer ") else f"Bearer {token}"
-                installed = await _packages().from_solution(
+                installed = await self.packages().from_solution(
                     item, authorization, lambda manifest: self.authorize_download(item, manifest)
                 )
                 outcome = _proof(self.request, self.scope, item)
@@ -249,7 +256,7 @@ class _DesktopPlan:
         )
 
     async def report(self, items: list[dict]) -> bool:
-        from app.fastapi_routes.market_account import _proxy_json
+        from app.application.market_account import _proxy_json
 
         previous = self.plan.get("configuration_receipt")
         if previous is not None and not isinstance(previous, dict):
@@ -312,7 +319,13 @@ def _has_access(plan: dict, item: dict) -> bool:
 
 
 async def configure_solution(
-    request: Request, user_id: int, session_id: str, work_order_no: str, *, apply: bool
+    request: Request,
+    user_id: int,
+    session_id: str,
+    work_order_no: str,
+    *,
+    apply: bool,
+    packages: Callable[[], SolutionInstaller],
 ) -> dict:
     scope = _scope(user_id, session_id)
     plan = await _find_plan(user_id, session_id, work_order_no)
@@ -322,7 +335,7 @@ async def configure_solution(
     expected = request.headers.get("if-match")
     if expected is not None and expected != f'"{plan["approval_digest"]}"':
         raise HTTPException(412, "方案已更新，请重新读取并核对后再操作。")
-    desktop = _DesktopPlan(request, user_id, session_id, scope, plan)
+    desktop = _DesktopPlan(request, user_id, session_id, scope, plan, packages)
     desktop.check_scope()
     results = []
     handled = {}

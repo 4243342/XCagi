@@ -110,7 +110,7 @@ class TestMobileSelectOnboardingIndustry:
     async def test_success(self, mobile_api):
         with (
             patch(
-                "app.fastapi_routes.market_account.grant_market_enterprise_entitlements_for_session",
+                "app.application.market_account.grant_market_enterprise_entitlements_for_session",
                 new=AsyncMock(return_value={"success": True, "mod_ids": ["coating-industry"]}),
             ),
             patch(
@@ -130,7 +130,7 @@ class TestMobileSelectOnboardingIndustry:
     async def test_market_grant_failure_still_binds_industry(self, mobile_api):
         with (
             patch(
-                "app.fastapi_routes.market_account.grant_market_enterprise_entitlements_for_session",
+                "app.application.market_account.grant_market_enterprise_entitlements_for_session",
                 new=AsyncMock(return_value={"success": False, "message": "market failed"}),
             ),
             patch(
@@ -153,7 +153,7 @@ class TestMobileSelectOnboardingIndustry:
         err_class = recoverable_error(mobile_api)
         with (
             patch(
-                "app.fastapi_routes.market_account.grant_market_enterprise_entitlements_for_session",
+                "app.application.market_account.grant_market_enterprise_entitlements_for_session",
                 new=AsyncMock(return_value={"success": True, "mod_ids": ["coating-industry"]}),
             ),
             patch(

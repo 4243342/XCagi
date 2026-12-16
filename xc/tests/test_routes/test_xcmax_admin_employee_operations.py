@@ -41,7 +41,7 @@ class TestLocalSelfMaintenanceGovernanceReview:
             ),
             session_cookie("sid123"),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="tok",
             ),
             patch(
@@ -65,7 +65,7 @@ class TestLocalSelfMaintenanceGovernanceReview:
             ),
             session_cookie("sid123"),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="tok",
             ),
             patch(
@@ -248,7 +248,7 @@ class TestLocalEndpoints:
                 return_value="sid",
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="tok",
             ),
             patch(

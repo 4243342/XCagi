@@ -514,8 +514,11 @@ def main(argv: list[str] | None = None) -> int:
     ui.add_argument("--host", default="127.0.0.1")
     ui.add_argument("--port", type=int, default=8790)
     args = parser.parse_args(argv)
-    if args.command == "project-assess":
-        result = RetortService().assess(
+    if args.command in {"project-assess", "self-evolve"}:
+        service = RetortService()
+        assess = args.command == "project-assess"
+        run = service.assess if assess else service.self_evolve
+        result = run(
             {
                 "project": args.project,
                 "run_local_gates": args.run_local_gates,
@@ -526,26 +529,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         if args.json:
             _print_public_json(result)
-        else:
+        elif assess:
             print(
                 "Retort assessment completed; detailed scores are not written to stdout."
             )
-        return 0
-    if args.command == "self-evolve":
-        result = RetortService().self_evolve(
-            {
-                "project": args.project,
-                "run_local_gates": args.run_local_gates,
-                "use_llm": True,
-                "wait_llm_sec": args.wait_llm_sec,
-                "require_deep_review": True,
-            }
-        )
-        if args.json:
-            _print_public_json(result)
         else:
             _print_public_status("Retort self-evolution status", result)
-        return 0 if result["status"] == "converged" else 1
+        return 0 if assess or result["status"] == "converged" else 1
     if args.command == "absorb":
         result = absorb(
             {

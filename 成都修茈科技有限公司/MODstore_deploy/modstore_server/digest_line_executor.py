@@ -8,9 +8,6 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Sequence
 
-from modstore_server.digest_line_execution import (
-    execute_digest_line_work_units as execute_digest_line_work_units,
-)
 from modstore_server.digest_vibe_line_dispatch import DISPATCH_PS
 from modstore_server.digest_vibe_work_units import (
     DISPATCH_APP,

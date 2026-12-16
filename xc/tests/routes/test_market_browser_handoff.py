@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app.fastapi_routes import market_account as market
+from app.application import market_account as market
 from app.fastapi_routes import market_browser_handoff as routes
 
 
@@ -308,7 +308,7 @@ async def test_market_identity_checks_local_ownership_before_using_session(monke
 def test_market_session_errors_do_not_log_credentials(caplog):
     import logging
 
-    from app.fastapi_routes.market_bridge.session_tokens import SessionTokens
+    from app.infrastructure.market_bridge.session_tokens import SessionTokens
 
     session_id = "test-session-value"
     token = "test-market-credential"

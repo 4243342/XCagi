@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from app.application.ai_chat.compat import direct_reply as lane
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_chat.compat.streaming import CompatStream
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 
 
 def _body(message: str = "正常", mode: str = "online") -> XcagiCompatChatBody:
@@ -35,7 +37,7 @@ def _offline_flag(monkeypatch):
         ("正常", {"attachment_upload_ids": ["u1"]}, False),
         ("正常", {"artifact_ids": ["a1"]}, False),
         ("帮我查一下本月销售额是多少", {}, True),  # prefilter only; the model declines
-        ("发货单 12345 查一下", {}, False),
+        ("发货单 12345 查一下", {}, True),  # IDs are allowed through the model prefilter.
         ("继续", {}, False),
         ("x" * (lane.MAX_DIRECT_CHARS + 1), {}, False),
         (" ", {}, False),
@@ -68,6 +70,15 @@ def _patch_answer(monkeypatch, content):
         lambda payload, **kwargs: {**payload, "run_id": "direct-run"},
     )
     return call
+
+
+async def test_numbered_order_defers_to_enterprise_and_raw_reads_never_reach_model(monkeypatch):
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    assert await lane.direct_reply(Mock(), _body("发货单 12345 查一下"), _context()) is None
+    call.assert_awaited_once()
+    call.reset_mock()
+    assert await lane.direct_reply(Mock(), _body("查询原始数据库表结构"), _context()) is None
+    call.assert_not_awaited()
 
 
 async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
@@ -183,16 +194,25 @@ def _stream(direct_payload):
 
 
 async def test_stream_answers_directly_without_invoking_the_runtime(monkeypatch):
-    monkeypatch.setattr(
-        "app.application.ai_chat.compat.direct_reply.direct_reply",
-        AsyncMock(return_value={"success": True, "response": "我在，正常。", "run_id": "r1"}),
-    )
+    from app.application.ai_chat.compat import entry
+
+    _patch_answer(monkeypatch, '{"action":"reply","reply":"我在，正常。"}')
     stream, backend = _stream(None)
-    events = [event async for event in stream.run(Mock(), _body(), ai_tier="standard")]
+    saved = Mock()
+    monkeypatch.setattr(entry, "assert_p2_elevated_claim_or_raise", Mock())
+    monkeypatch.setattr(entry, "_admission", lambda: stream.admission)
+    monkeypatch.setattr(entry, "_fast_paths", lambda: stream.fast_paths)
+    monkeypatch.setattr(entry, "_xcagi_planner_stream_bytes_async", backend)
+    monkeypatch.setattr(entry, "_record_stream_result", saved)
+    events = []
+    async for chunk in entry._prepared_chat_stream(Mock(), _body(), ai_tier="standard"):
+        saved.assert_called_once()
+        events.append(json.loads(chunk.decode().removeprefix("data:").strip()))
+    assert saved.call_args.args[2:] == ("completed", asyncio.get_running_loop())
     assert backend.calls == 0
     assert "".join(event["text"] for event in events if event["type"] == "token") == "我在，正常。"
     assert events[-1]["type"] == "done"
-    assert events[-1]["result"]["run_id"] == "r1"
+    assert events[-1]["result"]["run_id"] == "direct-run"
 
 
 async def test_stream_falls_back_to_the_runtime(monkeypatch):

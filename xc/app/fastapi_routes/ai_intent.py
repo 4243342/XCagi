@@ -44,7 +44,7 @@ _INTENT_PACKAGES_STATE: dict[str, bool] = {
 
 def _authenticated_chat_body(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     require_execution_host(request)
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _runtime_context_with_authenticated_actor,
     )
 
@@ -307,10 +307,10 @@ def ai_chat_unified_batch_alias(request: Request, body: dict = Body(default_fact
 
 @router.post("/api/ai/intent/test")
 def ai_intent_test(request: Request, body: dict = Body(default_factory=dict)):
-    from app.domain.app_pure.ai_chat_helpers import recognize_intents
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _runtime_context_with_authenticated_actor,
     )
+    from app.domain.app_pure.ai_chat_helpers import recognize_intents
 
     message = body.get("message", "")
     if not message:

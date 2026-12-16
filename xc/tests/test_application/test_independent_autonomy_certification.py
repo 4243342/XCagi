@@ -326,15 +326,15 @@ def test_personal_runtime_rechecks_current_contract_and_certification(
     from fastapi.testclient import TestClient
 
     from app import build_identity
+    from app.application import market_account
     from app.application.agent_runtime.goal_admission import trusted_runtime_context
+    from app.application.ai_chat.compat.helpers import (
+        _runtime_context_with_authenticated_actor,
+    )
     from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
-    from app.fastapi_routes import market_account
     from app.fastapi_routes.workspace_prefs_routes import router
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
-        _runtime_context_with_authenticated_actor,
-    )
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
     actor = trusted_actor(tenant_id=606, tier="personal")
@@ -459,10 +459,10 @@ def test_unattached_personal_runtime_uses_own_preference_without_inventing_a_ten
     from fastapi import HTTPException
 
     from app.application.agent_runtime.goal_admission import trusted_runtime_context
-    from app.application.tenant_workspace_prefs import PERSONAL_LEVEL_KEY, patch_workspace_prefs
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _runtime_context_with_authenticated_actor,
     )
+    from app.application.tenant_workspace_prefs import PERSONAL_LEVEL_KEY, patch_workspace_prefs
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
     actor = trusted_actor(tenant_id=None, tier="personal")

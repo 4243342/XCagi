@@ -94,7 +94,7 @@ def test_actual_chat_evidence_rechecks_governance(memory, monkeypatch, state, qu
         "app.application.persy_memory_app_service.get_persy_memory_app_service", lambda: fake_persy
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.dataset_access.dataset_access_context_from_request", lambda _: access()
+        "app.infrastructure.auth.dataset_access.dataset_access_context_from_request", lambda _: access()
     )
     dataset = MagicMock()
     dataset.status.return_value = {"success": True, "datasets": {}}
@@ -257,8 +257,8 @@ def test_model_empty_extraction_does_not_fall_back_and_questions_never_capture(m
 
 
 def test_trusted_http_and_agent_mod_scope_match(memory, trusted_actor):
-    from app.fastapi_routes.dataset_access import dataset_access_context_from_request
     from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
+    from app.infrastructure.auth.dataset_access import dataset_access_context_from_request
 
     actor = trusted_actor(
         user_id=7, tenant_id=2, mod_id="crm", permissions=["dataset.read", "dataset.write"]
@@ -334,8 +334,8 @@ def test_legitimate_scope_rebinding_does_not_reuse_old_private_facts(
     memory, trusted_actor, changed
 ):
     from app.db.models.user import User
-    from app.fastapi_routes.dataset_access import dataset_access_context_from_request
     from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+    from app.infrastructure.auth.dataset_access import dataset_access_context_from_request
 
     original = trusted_actor(
         user_id=7, tenant_id=2, mod_id="crm", permissions=["dataset.read", "dataset.write"]

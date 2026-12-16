@@ -15,10 +15,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.application import tenant_subscription_app_service as subscriptions
 from app.application.account_registration import apply_account_profile_on_register
-from app.application.market_auth_payloads import market_lifecycle_from_payloads
 from app.db.db_base import Base
 from app.db.models.tenant import Tenant
 from app.db.models.user import Session, User
+from app.domain.app_pure.market_auth_payloads import market_lifecycle_from_payloads
 from app.errors import AppError
 from app.fastapi_routes import model_payment
 from app.infrastructure.billing import model_usage, saas_plans
@@ -221,8 +221,8 @@ def test_trial_sync_never_restarts_the_paid_thirty_day_period(purchase, monkeypa
 
 @pytest.fixture
 def market_login(purchase, monkeypatch):
+    from app.application import market_account
     from app.application.enterprise_login_finalize import finalize_enterprise_login
-    from app.fastapi_routes import market_account
 
     monkeypatch.setattr(
         market_account, "fetch_market_membership_tier", AsyncMock(return_value=None)

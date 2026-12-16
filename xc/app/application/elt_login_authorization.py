@@ -51,7 +51,7 @@ def _active_session(session_id: str) -> dict | None:
 
 def _platform_url() -> str:
     if os.environ.get("XCAGI_MARKET_BASE_URL"):
-        from app.fastapi_routes.market_bridge.settings import _market_api_base_url
+        from app.infrastructure.market_bridge.settings import _market_api_base_url
 
         return _market_api_base_url()
     return (
@@ -106,7 +106,7 @@ def notice_publication() -> dict | None:
 
 def require_model_session(request: Request, tenant_id: int, owner_id: int) -> _ModelSession:
     """Use the authenticated account session without a separate ELT consent credential."""
-    from app.fastapi_routes.market_account import session_market_token
+    from app.application.market_account import session_market_token
     from app.infrastructure.auth.dependencies import session_id_from_request
 
     session_id = session_id_from_request(request)

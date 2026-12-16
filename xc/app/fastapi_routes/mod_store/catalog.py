@@ -18,9 +18,7 @@ from app.application.mod_store.protocols import (
     Payload,
     RowFilter,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-from .schemas import (
+from app.application.mod_store.schemas import (
     ModStoreCatalogPayload,
     ModStoreCatalogResponse,
     ModStoreDetailData,
@@ -29,6 +27,7 @@ from .schemas import (
     ModStoreMarketCatalogPayload,
     ModStoreMarketCatalogResponse,
 )
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
 class CatalogItem(Protocol):

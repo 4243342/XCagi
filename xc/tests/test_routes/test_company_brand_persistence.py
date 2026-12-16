@@ -74,9 +74,9 @@ def company_app(tmp_path, monkeypatch):
     token = AsyncMock(side_effect=resolve_token)
     market = AsyncMock(side_effect=save_market)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.resolve_valid_market_access_token", token
+        "app.application.market_account.resolve_valid_market_access_token", token
     )
-    monkeypatch.setattr("app.fastapi_routes.market_account._proxy_json", market)
+    monkeypatch.setattr("app.application.market_account._proxy_json", market)
     app = FastAPI()
     app.add_api_route("/api/auth/company-brand", routes.auth_update_company_brand, methods=["POST"])
     app.add_api_route("/api/auth/me", routes.auth_me, methods=["GET"])

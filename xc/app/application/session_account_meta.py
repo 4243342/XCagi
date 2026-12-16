@@ -370,7 +370,9 @@ def audit_admin_action(
     detail: str = "",
 ) -> None:
     try:
-        from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
+        from app.infrastructure.auth.dependencies import (
+            session_id_from_request as _session_id_from_request,
+        )
 
         sid = _session_id_from_request(request)
         meta = load_session_account_meta(sid) if sid else None

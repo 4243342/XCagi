@@ -60,7 +60,7 @@ async def custom_delivery_remote_json(
     token = str(market_token or "").strip()
     if not token:
         raise PermissionError("缺少市场登录凭证")
-    from app.fastapi_routes.market_account import _market_api_base_url
+    from app.application.market_account import _market_api_base_url
 
     url = f"{_market_api_base_url()}/{str(path or '').lstrip('/')}"
     try:
@@ -110,7 +110,7 @@ async def install_custom_delivery_artifact(
         raise PermissionError("缺少市场登录凭证")
     if not owner_scope:
         raise ValueError("定制产物安装必须绑定当前工作空间")
-    from app.fastapi_routes.market_account import _market_api_base_url
+    from app.application.market_account import _market_api_base_url
 
     url = (
         f"{_market_api_base_url()}/api/customer-service/custom-deliveries/"

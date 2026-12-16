@@ -150,7 +150,7 @@ async def install_customer_delivery_seed_package(
     version = await _resolve_version(package_id, str(package.get("version") or ""))
     if not package_id or not version:
         raise HTTPException(409, "交付种子包缺少 pkg_id/version")
-    from app.fastapi_routes.market_account import resolve_valid_market_access_token
+    from app.application.market_account import resolve_valid_market_access_token
     from app.infrastructure.auth.dependencies import session_id_from_request
 
     # Never accept a different account's token from a mobile request body.

@@ -1,4 +1,4 @@
-"""Tests for app.fastapi_routes.xcagi_compat_chat_helpers — extended coverage.
+"""Tests for app.application.ai_chat.compat.helpers — extended coverage.
 
 Focus: _xcagi_chat_http_exc, _xcagi_compat_reply_payload, _extract_excel_paths_*,
 _xcagi_chat_timeout_error_payload, _thinking_steps_from_planner_stream_text,
@@ -7,13 +7,14 @@ _sse_event_line, _xcagi_planner_stream_bytes, _ensure_chat_db_read_authorized.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import time
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from app.fastapi_routes import xcagi_compat_chat_helpers as ch
+from app.application.ai_chat.compat import helpers as ch
 
 # ---------------------------------------------------------------------------
 # _xcagi_chat_http_exc — extended
@@ -41,7 +42,7 @@ class TestXcagiChatHttpExcExtended:
         assert result.detail == "模型服务响应超时，请检查连接后重试。"
 
     @pytest.mark.skipif(
-        True,  # httpx may not be importable in all envs; covered by import guard
+        importlib.util.find_spec("httpx") is None,
         reason="requires httpx",
     )
     def test_httpx_connect_error(self):
@@ -59,7 +60,7 @@ class TestXcagiChatHttpExcExtended:
     def test_authentication_error(self):
         import httpx
 
-        from app.fastapi_routes.xcagi_compat_chat_models import AuthenticationError
+        from app.application.ai_chat.compat.models import AuthenticationError
 
         request = self._request()
         exc = AuthenticationError(
@@ -71,7 +72,7 @@ class TestXcagiChatHttpExcExtended:
     def test_rate_limit_error(self):
         import httpx
 
-        from app.fastapi_routes.xcagi_compat_chat_models import RateLimitError
+        from app.application.ai_chat.compat.models import RateLimitError
 
         request = self._request()
         exc = RateLimitError(
@@ -81,14 +82,14 @@ class TestXcagiChatHttpExcExtended:
         assert result.status_code == 429
 
     def test_api_connection_error(self):
-        from app.fastapi_routes.xcagi_compat_chat_models import APIConnectionError
+        from app.application.ai_chat.compat.models import APIConnectionError
 
         exc = APIConnectionError(request=self._request())
         result = ch._xcagi_chat_http_exc(exc)
         assert result.status_code == 503
 
     def test_api_error(self):
-        from app.fastapi_routes.xcagi_compat_chat_models import APIError
+        from app.application.ai_chat.compat.models import APIError
 
         exc = APIError(message="api error", request=self._request(), body=None)
         result = ch._xcagi_chat_http_exc(exc)
@@ -442,7 +443,7 @@ class TestEnsureChatDbReadAuthorizedExtended:
     def test_no_expected_token(self):
         request = Mock()
         with patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers.effective_db_read_token",
+            "app.application.ai_chat.compat.helpers.effective_db_read_token",
             return_value="",
         ):
             ok, payload = ch._ensure_chat_db_read_authorized(
@@ -454,7 +455,7 @@ class TestEnsureChatDbReadAuthorizedExtended:
     def test_message_does_not_require_token(self):
         request = Mock()
         with patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers.effective_db_read_token",
+            "app.application.ai_chat.compat.helpers.effective_db_read_token",
             return_value="secret",
         ):
             ok, payload = ch._ensure_chat_db_read_authorized(
@@ -467,11 +468,11 @@ class TestEnsureChatDbReadAuthorizedExtended:
         request = Mock()
         with (
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers.effective_db_read_token",
+                "app.application.ai_chat.compat.helpers.effective_db_read_token",
                 return_value="secret",
             ),
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers._chat_db_read_grace_seconds_left",
+                "app.application.ai_chat.compat.helpers._chat_db_read_grace_seconds_left",
                 return_value=100,
             ),
         ):
@@ -485,15 +486,15 @@ class TestEnsureChatDbReadAuthorizedExtended:
         request = Mock()
         with (
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers.effective_db_read_token",
+                "app.application.ai_chat.compat.helpers.effective_db_read_token",
                 return_value="secret",
             ),
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers._chat_db_read_grace_seconds_left",
+                "app.application.ai_chat.compat.helpers._chat_db_read_grace_seconds_left",
                 return_value=0,
             ),
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers._touch_chat_db_read_grace",
+                "app.application.ai_chat.compat.helpers._touch_chat_db_read_grace",
                 return_value=300,
             ),
         ):
@@ -507,11 +508,11 @@ class TestEnsureChatDbReadAuthorizedExtended:
         request = Mock()
         with (
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers.effective_db_read_token",
+                "app.application.ai_chat.compat.helpers.effective_db_read_token",
                 return_value="secret",
             ),
             patch(
-                "app.fastapi_routes.xcagi_compat_chat_helpers._chat_db_read_grace_seconds_left",
+                "app.application.ai_chat.compat.helpers._chat_db_read_grace_seconds_left",
                 return_value=0,
             ),
         ):
@@ -561,7 +562,7 @@ class TestChatDbReadGraceSecondsLeftExtended:
         request = Mock()
         request.headers = {"x-forwarded-for": "1.2.3.4", "user-agent": "ua"}
         with patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._chat_db_read_grace_until",
+            "app.application.ai_chat.compat.helpers._chat_db_read_grace_until",
             {},
         ):
             result = ch._chat_db_read_grace_seconds_left(request)
@@ -573,7 +574,7 @@ class TestChatDbReadGraceSecondsLeftExtended:
         past_time = time.time() - 100
         key = self._subject_key(request)
         with patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._chat_db_read_grace_until",
+            "app.application.ai_chat.compat.helpers._chat_db_read_grace_until",
             {key: past_time},
         ):
             result = ch._chat_db_read_grace_seconds_left(request)
@@ -585,7 +586,7 @@ class TestChatDbReadGraceSecondsLeftExtended:
         future_time = time.time() + 100
         key = self._subject_key(request)
         with patch(
-            "app.fastapi_routes.xcagi_compat_chat_helpers._chat_db_read_grace_until",
+            "app.application.ai_chat.compat.helpers._chat_db_read_grace_until",
             {key: future_time},
         ):
             result = ch._chat_db_read_grace_seconds_left(request)

@@ -16,8 +16,8 @@ if TYPE_CHECKING:
     from app.application.ai_group_chat_service import AiGroupChatService
     from app.application.facades.mobile_relay_facade import MobileRelayService
     from app.application.im_app_service import ImApplicationService
+    from app.application.mod_store.schemas import ModStoreInstallResult
     from app.db.xcmax_sync import SyncDb
-    from app.fastapi_routes.mod_store.schemas import ModStoreInstallResult
     from app.infrastructure.mods.mod_manager import ModManager
 
 

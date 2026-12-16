@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, Mapping
 
 from modstore_server.deployment_receipt_history import completed_receipt
-from modstore_server.self_maintenance_deploy_receipts import (
+from modstore_server.self_maintenance_receipt_contract import (
     AncestorCheck,
     BuildIdentity,
     DeploymentReceiptError,

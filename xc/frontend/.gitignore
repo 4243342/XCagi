@@ -5,3 +5,8 @@ dist
 # Exact generated media aliases; sources and checksums live in config/media-aliases.json.
 /public/startup/xc-logo-base.jpg
 /public/yuangong/staff-busy.png
+/public/static/font-awesome.css
+/public/static/css/components/ui-components.css
+/public/static/css/animations/ui-effects.css
+/public/static/css/animations/transitions.css
+/public/static/css/components/modals.css

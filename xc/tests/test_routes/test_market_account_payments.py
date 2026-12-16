@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
-from app.fastapi_routes import market_account as ma
+from app.application import market_account as ma
 from tests.fixtures.market_account import clear_market_account_caches as clear_market_account_caches
 from tests.fixtures.market_account import market_client as market_client
 

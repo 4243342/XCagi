@@ -12,11 +12,11 @@ def test_intelligence_level_stays_with_authenticated_company(
     workspace_prefs_app, trusted_actor, monkeypatch
 ):
     from app.application.agent_runtime import configuration
-    from app.application.tenant_workspace_prefs import enterprise_model_for_actor
-    from app.db.models.tenant import Tenant
-    from app.fastapi_routes.xcagi_compat_chat_helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _runtime_context_with_authenticated_actor,
     )
+    from app.application.tenant_workspace_prefs import enterprise_model_for_actor
+    from app.db.models.tenant import Tenant
 
     alice = trusted_actor(tenant_id=41)
     member = trusted_actor(tenant_id=41, tier="personal")
@@ -234,10 +234,10 @@ def test_member_reads_only_life_owners_current_membership_contract(
     from datetime import UTC, datetime, timedelta
     from unittest.mock import AsyncMock
 
+    from app.application import market_account
     from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
-    from app.fastapi_routes import market_account
     from app.utils.time import utc_now_naive
 
     owner = trusted_actor(tenant_id=85)
@@ -298,11 +298,11 @@ def test_personal_level_selection_requires_owners_live_contract(
     from datetime import UTC, datetime, timedelta
     from unittest.mock import AsyncMock
 
+    from app.application import market_account
     from app.application.tenant_workspace_prefs import get_workspace_prefs
     from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
-    from app.fastapi_routes import market_account
 
     actor = trusted_actor(tenant_id=602, tier=tier)
     with actor.factory.begin() as db:
@@ -462,10 +462,10 @@ def test_enterprise_preference_write_rechecks_scope_inside_transaction(
 def test_membership_await_cannot_return_mixed_account_facts(
     workspace_prefs_app, trusted_actor, monkeypatch, change
 ):
+    from app.application import market_account
     from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
-    from app.fastapi_routes import market_account
 
     owner = trusted_actor(tenant_id=88)
     member = trusted_actor(tenant_id=88, tier="personal")

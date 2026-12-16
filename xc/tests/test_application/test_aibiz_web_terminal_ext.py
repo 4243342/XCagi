@@ -256,11 +256,11 @@ class TestResolveMarketAuthorization:
             create=True,
         ):
             with patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value=None,
             ):
                 with patch(
-                    "app.fastapi_routes.market_account._authorization_from_request",
+                    "app.application.market_account._authorization_from_request",
                     return_value=None,
                 ):
                     with patch.dict(os.environ, {}, clear=False):
@@ -274,7 +274,7 @@ class TestResolveMarketAuthorization:
                             create=True,
                         ):
                             with patch(
-                                "app.fastapi_routes.market_account.login_market_with_password",
+                                "app.application.market_account.login_market_with_password",
                                 return_value={"success": False},
                             ):
                                 result = await _resolve_market_authorization(mock_request)
@@ -286,11 +286,11 @@ class TestResolveMarketAuthorization:
 
         mock_request = Mock(spec=Request)
         with patch(
-            "app.fastapi_routes.market_account.session_id_from_request",
+            "app.application.market_account.session_id_from_request",
             return_value="session123",
         ):
             with patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="Bearer token123",
             ):
                 result = await _resolve_market_authorization(mock_request)
@@ -302,11 +302,11 @@ class TestResolveMarketAuthorization:
 
         mock_request = Mock(spec=Request)
         with patch(
-            "app.fastapi_routes.market_account.session_id_from_request",
+            "app.application.market_account.session_id_from_request",
             return_value=None,
         ):
             with patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value=None,
             ):
                 with patch.dict(
@@ -317,7 +317,7 @@ class TestResolveMarketAuthorization:
                     },
                 ):
                     with patch(
-                        "app.fastapi_routes.market_account.login_market_with_password",
+                        "app.application.market_account.login_market_with_password",
                         return_value={"success": True, "token": "env_token"},
                     ):
                         result = await _resolve_market_authorization(mock_request)
@@ -328,7 +328,7 @@ class TestResolveMarketAuthorization:
         from fastapi import Request
 
         mock_request = Mock(spec=Request)
-        # When the import of app.fastapi_routes.market_account fails,
+        # When the import of app.application.market_account fails,
         # _resolve_market_authorization catches it as RECOVERABLE_ERRORS
         # and raises RuntimeError
         with patch.dict(os.environ, {}, clear=False):
@@ -340,9 +340,9 @@ class TestResolveMarketAuthorization:
                 "app.application.aibiz_web_terminal_service.RECOVERABLE_ERRORS",
                 (ImportError, ModuleNotFoundError),
             ):
-                # The function does: from app.fastapi_routes.market_account import ...
+                # The function does: from app.application.market_account import ...
                 # If that raises ImportError, it catches RECOVERABLE_ERRORS and raises RuntimeError
-                with patch.dict("sys.modules", {"app.fastapi_routes.market_account": None}):
+                with patch.dict("sys.modules", {"app.application.market_account": None}):
                     with pytest.raises(RuntimeError, match="market proxy unavailable"):
                         await _resolve_market_authorization(mock_request)
 

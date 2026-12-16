@@ -1,4 +1,4 @@
-"""Tests for app.fastapi_routes.xcagi_compat_chat_helpers — additional coverage (ext3).
+"""Tests for app.application.ai_chat.compat.helpers — additional coverage (ext3).
 
 Focus on REMAINING uncovered lines:
 - _chat_request_subject with client.host fallback (no xff, with client)
@@ -31,12 +31,12 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-from app.fastapi_routes import xcagi_compat_chat_helpers as ch
+from app.application.ai_chat.compat import helpers as ch
 
 
 def _patch_chat(name, *args, **kwargs):
     """Keep patches on the compatibility facade, not its implementation module."""
-    return patch(f"app.fastapi_routes.xcagi_compat_chat_helpers.{name}", *args, **kwargs)
+    return patch(f"app.application.ai_chat.compat.helpers.{name}", *args, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +140,7 @@ class TestXcagiChatHttpExcAdditional:
         exc = httpx.ConnectError("connection refused")
         result = ch._xcagi_chat_http_exc(exc)
         assert result.status_code == 503
-        assert "modstore.example.com" in result.detail
+        assert result.detail == "无法连接修茈平台 LLM（modstore.example.com）"
 
     def test_httpx_http_error(self):
         """Test httpx.HTTPError branch (non-ConnectError)."""

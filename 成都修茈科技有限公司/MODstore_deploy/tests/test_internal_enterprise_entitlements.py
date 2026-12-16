@@ -88,7 +88,7 @@ def test_enterprise_customer_delivery_seed_download_returns_file_for_authorized_
 
     username = f"seed-ok-{uuid.uuid4().hex[:10]}"
     user_id, headers = _auth_header_for(username)
-    from modstore_server.models_db import add_user_mod
+    from modstore_server.db.catalog import add_user_mod
 
     add_user_mod(user_id, "taiyangniao-pro")
 
@@ -110,7 +110,7 @@ def test_enterprise_customer_delivery_seed_download_rejects_wrong_mod_id(
 
     username = f"seed-wrong-{uuid.uuid4().hex[:10]}"
     user_id, headers = _auth_header_for(username)
-    from modstore_server.models_db import add_user_mod
+    from modstore_server.db.catalog import add_user_mod
 
     add_user_mod(user_id, "taiyangniao-pro")
 

@@ -6,14 +6,16 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, cast
 
-from modstore_server import incident_bus as facade
+from modstore_server import incident_routing as facade
 from modstore_server.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 
 def _ticket_dispatch_blocked(payload: dict[str, Any], event_type: str) -> bool:
     if event_type != "ops.intake.customer_ticket":
         return False
-    from modstore_server.customer_ticket_intake_review import intake_dispatch_block_reason
+    from modstore_server.customer_ticket_intake_review import (
+        intake_dispatch_block_reason,
+    )
     from modstore_server.models_cs import CustomerServiceTicket
 
     with facade.get_session_factory()() as db:
@@ -155,7 +157,6 @@ def _dispatch_incident_body(event_id: int) -> None:
     _catalog_employee_ids = facade._catalog_employee_ids
     execute_employee_task = facade.execute_employee_task
     _incident_employee_input = facade._incident_employee_input
-    _dispatch_intake_routing_plan = facade._dispatch_intake_routing_plan
     _routing_plan_owners = facade._routing_plan_owners
 
     event_type_pre = _incident_event_type(event_id)

@@ -210,7 +210,7 @@ def restore_worker_llm_client(config: dict[str, Any]) -> tuple[Any, str]:
         )
 
         if config["kind"] == "account":
-            from app.fastapi_routes.market_account import latest_session_market_token
+            from app.application.market_account import latest_session_market_token
 
             token = latest_session_market_token(user_id=config["owner"])
             if not token:

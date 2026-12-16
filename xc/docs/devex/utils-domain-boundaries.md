@@ -67,7 +67,7 @@ app/utils/
 | `user_avatar_storage.py` | path_io | `app/utils/path_io/user_avatar_storage.py` | ⏳ 待迁移 |
 | `external_sqlite.py` | path_io | `app/utils/path_io/external_sqlite.py` | ⏳ 待迁移 |
 | `device_identity.py` | device_system | `app/utils/device_system/device_identity.py` | ⏳ 待迁移 |
-| `system_service.py` | device_system | `app/utils/device_system/system_service.py` | ⏳ 待迁移 |
+| `system_service.py` | device_system | `app/domain/shared_services/system_service.py` | 已统一 |
 | `listen_port.py` | device_system | `app/utils/device_system/listen_port.py` | ⏳ 待迁移 |
 | `mobile_api.py` | device_system | `app/utils/device_system/mobile_api.py` | ⏳ 待迁移 |
 | `async_tasks.py` | async_task | `app/utils/async_task/async_tasks.py` | ⏳ 待迁移 |

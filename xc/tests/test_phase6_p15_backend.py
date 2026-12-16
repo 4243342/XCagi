@@ -101,8 +101,8 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from PIL import Image
 
+import app.application.market_account as ma
 import app.domain.shared_services.tools_workflow_registered as twr
-import app.fastapi_routes.market_account as ma
 import app.fastapi_routes.mod_store_routes as msr
 import app.infrastructure.mods.catalog_client as cc
 import app.services.skills.label_template_generator.label_template_generator as ltg
@@ -3081,7 +3081,7 @@ class TestMSRoutesBasic:
             "app.infrastructure.mods.install_receipts.read_verified_install", lambda mid: None
         )
         monkeypatch.setattr(
-            "app.fastapi_routes.private_mod_delivery_context._private_delivery_market_token",
+            "app.application.private_mod_delivery_context._private_delivery_market_token",
             AsyncMock(return_value="synthetic-market-token"),
         )
         monkeypatch.setattr(

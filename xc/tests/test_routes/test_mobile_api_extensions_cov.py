@@ -140,7 +140,7 @@ class TestMobilePaymentPlans:
         """branch: payload has __proxy_error__ → return error status."""
         err_payload = {"__proxy_error__": True, "status_code": 502, "payload": "timeout"}
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(return_value=err_payload),
         ):
             result = await mobile_api.mobile_payment_plans(request=MagicMock(), user=mobile_user())
@@ -151,10 +151,10 @@ class TestMobilePaymentPlans:
         """branch: payload is dict → add market_base_url and payment_channels."""
         with (
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value={"plans": []}),
             ),
-            patch("app.fastapi_routes.market_account._market_base_url", return_value="http://mkt"),
+            patch("app.application.market_account._market_base_url", return_value="http://mkt"),
         ):
             result = await mobile_api.mobile_payment_plans(request=MagicMock(), user=mobile_user())
         assert result is not None
@@ -163,7 +163,7 @@ class TestMobilePaymentPlans:
     async def test_recoverable_error(self, mobile_api):
         err_class = recoverable_error(mobile_api)
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(side_effect=err_class("fail")),
         ):
             result = await mobile_api.mobile_payment_plans(request=MagicMock(), user=mobile_user())
@@ -194,7 +194,7 @@ class TestMobilePaymentCheckout:
         with (
             patch.object(mobile_api, "_mobile_market_authorization", return_value="Bearer tok"),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value=err),
             ),
         ):
@@ -216,7 +216,7 @@ class TestMobilePaymentCheckout:
 
         with (
             patch.object(mobile_api, "_mobile_market_authorization", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_payment_checkout(
                 request=MagicMock(), body={"channel": "alipay"}, user=mobile_user()
@@ -235,7 +235,7 @@ class TestMobilePaymentCheckout:
 
         with (
             patch.object(mobile_api, "_mobile_market_authorization", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_payment_checkout(
                 request=MagicMock(), body={"channel": "alipay"}, user=mobile_user()
@@ -248,7 +248,7 @@ class TestMobilePaymentCheckout:
         with (
             patch.object(mobile_api, "_mobile_market_authorization", return_value="Bearer tok"),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(side_effect=err_class("fail")),
             ),
         ):
@@ -267,7 +267,7 @@ class TestMobilePaymentQuery:
     @pytest.mark.asyncio
     async def test_unbound_order_query_is_not_proxied(self, mobile_api, market_authorization):
         market_authorization.return_value = ""
-        with patch("app.fastapi_routes.market_account._proxy_json", new=AsyncMock()) as proxy:
+        with patch("app.application.market_account._proxy_json", new=AsyncMock()) as proxy:
             result = await mobile_api.mobile_payment_query(
                 request=MagicMock(), out_trade_no="ORDER", user=mobile_user()
             )
@@ -283,7 +283,7 @@ class TestMobilePaymentQuery:
     async def test_proxy_error(self, mobile_api):
         err = {"__proxy_error__": True, "status_code": 404, "payload": "not found"}
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(return_value=err),
         ):
             result = await mobile_api.mobile_payment_query(
@@ -294,7 +294,7 @@ class TestMobilePaymentQuery:
     @pytest.mark.asyncio
     async def test_success(self, mobile_api):
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(return_value={"status": "paid"}),
         ):
             result = await mobile_api.mobile_payment_query(
@@ -306,7 +306,7 @@ class TestMobilePaymentQuery:
     async def test_recoverable_error(self, mobile_api):
         err_class = recoverable_error(mobile_api)
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new=AsyncMock(side_effect=err_class("fail")),
         ):
             result = await mobile_api.mobile_payment_query(
@@ -320,7 +320,7 @@ class TestMobileWalletBalance:
     @pytest.fixture(autouse=True)
     def owned_market_session(self):
         with patch(
-            "app.fastapi_routes.market_account._user_id_from_session", return_value=mobile_user().id
+            "app.application.market_account._user_id_from_session", return_value=mobile_user().id
         ):
             yield
 
@@ -341,8 +341,8 @@ class TestMobileWalletBalance:
         with (
             patch("app.security.mobile_jwt.verify_mobile_jwt", return_value=None),
             patch("app.infrastructure.auth.dependencies.session_id_from_request", return_value=""),
-            patch("app.fastapi_routes.market_account.session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account.session_market_token", return_value=""),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer bad"), user=mobile_user())
         # returns a dict/response with the "尚未绑定市场账号" message
@@ -357,15 +357,15 @@ class TestMobileWalletBalance:
         with (
             patch("app.security.mobile_jwt.verify_mobile_jwt", return_value=fake_payload),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="mkt_token",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
             patch(
-                "app.fastapi_routes.market_account._auth_header", return_value="Bearer mkt_token"
+                "app.application.market_account._auth_header", return_value="Bearer mkt_token"
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json", new=AsyncMock(return_value=wallet)
+                "app.application.market_account._proxy_json", new=AsyncMock(return_value=wallet)
             ),
         ):
             result = await mobile_api.mobile_wallet_balance(
@@ -382,12 +382,12 @@ class TestMobileWalletBalance:
                 "app.infrastructure.auth.dependencies.session_id_from_request",
                 return_value="req_sess",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 new=AsyncMock(),
             ) as refresh,
-            patch("app.fastapi_routes.market_account._proxy_json", new=AsyncMock()) as proxy,
+            patch("app.application.market_account._proxy_json", new=AsyncMock()) as proxy,
         ):
             request = self._req("Bearer bad_jwt")
             request.headers["X-Session-ID"] = "req_sess"
@@ -415,12 +415,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s1"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result["data"]["balance"] == 50.0
@@ -449,12 +449,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s2"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result is not None
@@ -481,12 +481,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s3"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result is not None
@@ -509,12 +509,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s4"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result is not None
@@ -541,12 +541,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s5"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result is not None
@@ -573,12 +573,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s6"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result is not None
@@ -591,16 +591,16 @@ class TestMobileWalletBalance:
                 "app.security.mobile_jwt.verify_mobile_jwt",
                 return_value={"typ": "access", "session_id": "s_x"},
             ),
-            patch("app.fastapi_routes.market_account.session_market_token", return_value=""),
+            patch("app.application.market_account.session_market_token", return_value=""),
             patch(
-                "app.fastapi_routes.market_account.latest_session_market_token",
+                "app.application.market_account.latest_session_market_token",
                 return_value="fallback_tok",
             ),
             patch(
-                "app.fastapi_routes.market_account._auth_header", return_value="Bearer fallback_tok"
+                "app.application.market_account._auth_header", return_value="Bearer fallback_tok"
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new=AsyncMock(return_value={"__proxy_error__": True}),
             ),
         ):
@@ -629,12 +629,12 @@ class TestMobileWalletBalance:
                 return_value={"typ": "access", "session_id": "s7"},
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token",
+                "app.application.market_account.resolve_valid_market_access_token",
                 return_value="tok",
             ),
-            patch("app.fastapi_routes.market_account.latest_session_market_token", return_value=""),
-            patch("app.fastapi_routes.market_account._auth_header", return_value="Bearer tok"),
-            patch("app.fastapi_routes.market_account._proxy_json", side_effect=mock_proxy),
+            patch("app.application.market_account.latest_session_market_token", return_value=""),
+            patch("app.application.market_account._auth_header", return_value="Bearer tok"),
+            patch("app.application.market_account._proxy_json", side_effect=mock_proxy),
         ):
             result = await mobile_api.mobile_wallet_balance(request=self._req("Bearer jwt"), user=mobile_user())
         assert result is not None

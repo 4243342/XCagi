@@ -17,10 +17,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.application import market_account as market
 from app.db.db_base import Base
 from app.db.models.user import Session, User
 from app.domain.shared_services.conversation import modstore_adapter as facade
-from app.fastapi_routes import market_account as market
 from app.utils.time import utc_now_naive
 
 
@@ -462,7 +462,7 @@ def test_new_sse_event_resets_metadata_filter_after_blank_separator():
 async def test_named_gateway_error_preserves_diagnosis_and_never_retries(
     monkeypatch, mode, status, message
 ):
-    from app.fastapi_routes.xcagi_compat_chat_helpers import _xcagi_chat_http_exc
+    from app.application.ai_chat.compat.helpers import _xcagi_chat_http_exc
     from app.infrastructure.modstore_transport import MarketModelError
 
     requests = []

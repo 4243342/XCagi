@@ -12,13 +12,17 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from app.application.ai_chat.compat import helpers as chat_helpers
 from app.application.ai_chat_app_service import AIChatApplicationService
 from app.application.workflow.workflow_types import PlanGraph, plan_to_dict
-from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
 from app.infrastructure.xiaox.policy import RuntimePolicyError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import (
+    bind_reviewed_csv_spans,
+    finish_queued_chat,
+    fixture_goal_review,
+)
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
-from tests.fixtures.xiaox_http_runtime import finish_queued_chat, fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 ISSUE_MESSAGE = "客户闭环验收客户 发货单：客户闭环测试商品A 数量24 单价3.5"
@@ -200,7 +204,10 @@ def test_legacy_in_memory_controls_cannot_start_retired_kernel(monkeypatch, mess
     # must refuse this unqualified route, with no planner or business fallback.
     assert result["success"] is False
     assert result["data"]["error_code"] == "runtime_policy_blocked"
-    assert "qualification is missing" in result["response"]
+    from app.application.agent_runtime.runtime_error_surface import RUNTIME_SETUP_BLOCKED
+
+    assert result["response"] == RUNTIME_SETUP_BLOCKED
+    assert "qualification is missing" not in result["response"]
     assert result["business_completed"] is False
     assert result["requires_confirmation"] is False
     execute.assert_not_called()
@@ -258,7 +265,9 @@ def test_stream_fact_and_version_use_same_mainline(monkeypatch, message):
 
 
 @pytest.mark.parametrize("endpoint", ["/api/ai/chat", "/api/ai/chat/stream"])
+@pytest.mark.parametrize("pre_receipt", [False, True])
 def test_mainline_uses_owned_upload_not_caller_file_path(
+    pre_receipt,
     monkeypatch,
     tmp_path,
     authenticated_stream,
@@ -274,6 +283,10 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
     secret = tmp_path / "not-an-upload.txt"
     secret.write_text("PRIVATE_LOCAL_CONTENT_MUST_NOT_BE_READ", encoding="utf-8")
     seen = []
+    if pre_receipt:
+        from tests.fixtures.xiaox_http_runtime import seed_pre_receipt_job
+
+        seed_pre_receipt_job(monkeypatch)
     reviewed = []
 
     state = dynamic_chat_runtime
@@ -297,6 +310,7 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
         }
         assert prompt["response"] == state.reply
         assessment = fixture_goal_review(prompt, kind="reply")
+        assessment["feedback_disposition"] = "none"
         files = prompt.get("file_evidence")
         if files:
             [source] = files.values()
@@ -305,12 +319,16 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
             [response_block] = [
                 key for key, text in prompt["response_blocks"].items() if text == state.reply
             ]
-            assessment["feedback_disposition"] = "none"
-            assessment["goals"][0].update(
+            goal = assessment["goals"][0]
+            goal.update(
                 file_basis="complete",
                 file_citations=[
                     {"source_block_id": source_block, "response_block_id": response_block}
                 ],
+            )
+            bind_reviewed_csv_spans(
+                prompt, assessment, source, upload["upload_id"], {"product,price", "paint,3.5"},
+                response_block,
             )
         return assessment
 
@@ -347,7 +365,7 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
         assert ack["execution_state"] == "queued", ack
         completed = finish_queued_chat(state, ack)
         assert len(seen) == 1
-        assert len(reviewed) == 1
+        assert len(reviewed) == int(pre_receipt)
         assert "paint" in seen[0]["attachments"][0]["preview"]["text"]
         assert "已查看附件" in completed["response"]
         with tenant_scope(7), actor.factory.begin() as db:
@@ -367,7 +385,7 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
         assert denied_payload["needs_user_input"] is True
         assert denied_payload["requires_confirmation"] is False
         assert len(seen) == 1
-        assert len(reviewed) == 1
+        assert len(reviewed) == int(pre_receipt)
         raw_path = client.post(
             endpoint,
             json={
@@ -384,7 +402,7 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
         assert ack["execution_state"] == "queued", ack
         completed = finish_queued_chat(state, ack)
         assert len(seen) == 2
-        assert len(reviewed) == 2
+        assert len(reviewed) == 2 * int(pre_receipt)
         assert "PRIVATE_LOCAL_CONTENT_MUST_NOT_BE_READ" not in str(seen[-1])
         assert state.transports[-1].history
         assert "PRIVATE_LOCAL_CONTENT_MUST_NOT_BE_READ" not in str(state.transports[-1].history)

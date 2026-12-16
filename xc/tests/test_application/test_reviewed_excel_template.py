@@ -648,8 +648,8 @@ def review_store(tmp_path, monkeypatch):
     actor = {"id": 7, "tenant": 1, "manage": True, "read": True, "admin": True}
 
     from app.application import elt_login_authorization as account_sessions
+    from app.application import market_account
     from app.application.elt.llm_assist_runtime import LlmAssistResult
-    from app.fastapi_routes import market_account
 
     def active_session(sid):
         if sid != "synthetic-session":
@@ -5598,13 +5598,13 @@ def test_model_document_to_template_library_roundtrip(review_store, monkeypatch)
     monkeypatch.setattr(routes, "_recheck", recheck)
     from fastapi import HTTPException
 
+    from app.application import document_template_operations
     from app.application.elt.service_support import load_json
     from app.application.reviewed_excel_classification_store import (
         _classification_cas,
         _classification_run,
     )
     from app.infrastructure.tenant_scope import tenant_scope
-    from app.application import document_template_operations
 
     actual_create = document_template_operations.run_archive_template_create
 

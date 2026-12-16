@@ -8,9 +8,9 @@ import pytest
 from fastapi import Request
 
 from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+from app.application.ai_chat.compat import helpers as stream_helpers
 from app.application.ai_chat.compat.entry import execute_compat_chat, execute_compat_chat_batch
-from app.fastapi_routes import xcagi_compat_chat_helpers as stream_helpers
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
+from app.application.ai_chat.compat.helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
 )

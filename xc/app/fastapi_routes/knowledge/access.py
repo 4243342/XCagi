@@ -11,13 +11,13 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
 def _dataset_access_context_from_request(request: Request) -> DatasetAccessContext:
-    from app.fastapi_routes.dataset_access import dataset_access_context_from_request
+    from app.infrastructure.auth.dataset_access import dataset_access_context_from_request
 
     return dataset_access_context_from_request(request) or DatasetAccessContext()
 
 
 def _dataset_access_payload_from_request(request: Request) -> dict[str, Any]:
-    from app.fastapi_routes.dataset_access import dataset_access_payload_from_request
+    from app.infrastructure.auth.dataset_access import dataset_access_payload_from_request
 
     return dataset_access_payload_from_request(request)
 

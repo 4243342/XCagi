@@ -174,8 +174,7 @@ def test_real_logout_route_boolean_contract(deleted, monkeypatch):
 
     from starlette.requests import Request
 
-    from app.application import auth_app_service
-    from app.fastapi_routes import market_account
+    from app.application import auth_app_service, market_account
     from app.fastapi_routes.domains.auth.auth_routes import auth_logout
 
     seen = []

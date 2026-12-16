@@ -52,10 +52,11 @@ def test_one_original_order_from_contact_to_desktop(
     from modstore_server.auth_service import create_access_token, verified_email_digest
     from modstore_server.db.identity import User as MarketUser
 
+    from app.application import market_account
     from app.application.enterprise_solution_handoff import enterprise_solution_plans
     from app.db.models import Tenant, User, UserSession
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-    from app.fastapi_routes import market_account, workspace_prefs_routes
+    from app.fastapi_routes import workspace_prefs_routes
     from app.fastapi_routes.admin_control import solution_reception as host_api
     from app.utils.time import utc_now_naive
 

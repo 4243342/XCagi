@@ -9,11 +9,11 @@ from sqlalchemy.orm import sessionmaker
 
 from app import db as host_db
 from app.application import enterprise_login_flow as flow
+from app.application import market_account
 from app.application.enterprise_solution_handoff import enterprise_solution_plans
 from app.application.tenant_rbac_app_service import TenantIdentityError
 from app.application.tenant_workspace_prefs import workspace_life_identity
 from app.db.models import Tenant, User, UserPreference, UserSession
-from app.fastapi_routes import market_account
 from app.utils.time import utc_now_naive
 
 CODE = "MXE1-" + "x" * 43

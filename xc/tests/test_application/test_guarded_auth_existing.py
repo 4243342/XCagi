@@ -299,7 +299,7 @@ def no_login_mutations(monkeypatch):
 
     for module, names in (
         (
-            "app.fastapi_routes.market_account",
+            "app.application.market_account",
             ["save_session_market_token", "fetch_market_membership_tier"],
         ),
         (

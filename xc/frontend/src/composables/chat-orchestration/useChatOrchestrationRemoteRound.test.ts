@@ -855,7 +855,7 @@ describe('executeRemoteChatRound 断线续传与超时', () => {
 
     await round.executeRemoteChatRound(['查询客户'], undefined, scope())
 
-    expect(progress[0]).toContain('9s')
+    expect(progress[0]).toContain('9 秒')
     expect(progress.slice(1)).toEqual(['正在查询客户', '正在查询客户', '连接已中断，正在恢复本轮回复…'])
     expect(hints).toEqual(['正在查询客户', '连接已中断，正在恢复本轮回复…'])
     expect(messages.value[0].content).toBe('已查到两家客户')
@@ -945,11 +945,11 @@ describe('executeRemoteChatRound 断线续传与超时', () => {
 
     expect(attempt).toBe(1)
     expect(h.resumeChatStream).not.toHaveBeenCalled()
-    expect(appliedTexts().at(-1)).toContain('对话连接已超时，任务可能仍在执行')
+    expect(appliedTexts().at(-1)).toContain('已停止等待，原任务可能仍在执行。')
     expect(messages.value[0].workflowAction).toBe('unknown')
   })
 
-  it('无 run_id 的超时标记结果未知但不重放', async () => {
+  it('无 run_id 的显式停止标记结果未知但不重放', async () => {
     const { round, deps, appliedTexts } = setup()
     deps.chatRequest.resolveChatTimeoutMs.mockReturnValue(120_000)
     const aborter = new AbortController()
@@ -963,7 +963,9 @@ describe('executeRemoteChatRound 断线续传与超时', () => {
     aborter.abort()
     await running
 
-    expect(appliedTexts().at(-1)).toContain('请求超时（>120s）或已中断')
+    expect(appliedTexts().at(-1)).toContain('已停止等待，原任务可能仍在执行。')
+    expect(appliedTexts().at(-1)).toContain('结果未知')
+    expect(h.resumeChatStream).not.toHaveBeenCalled()
     expect(h.sendChatStream).toHaveBeenCalledTimes(1)
   })
 })
@@ -1278,24 +1280,36 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
     expect(deps.applyPlainTextToMessageIndex).not.toHaveBeenCalled()
   })
 
-  it('流式卡住超过阈值时标记超时并终断', async () => {
-    const { round, appliedTexts } = setup()
+  it.each([30_000, 120_000])('原流和只读续传共用 %i 毫秒空闲限制，不重复提交', async (idleMs) => {
+    const { round, deps, appliedTexts } = setup()
+    deps.chatRequest.resolveChatTimeoutMs.mockReturnValue(idleMs)
     const timers = captureTimers()
-    h.state.sseScript = async (_emit, signal) => {
-      await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve()))
+    const arrivals: AbortSignal[] = []
+    h.state.sseScript = async (emit, signal) => {
+      if (!signal) throw new Error('missing observation signal')
+      arrivals.push(signal)
+      emit({ type: 'token', ephemeral: true, text: '心跳' })
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
       throw Object.assign(new Error('aborted'), { name: 'AbortError' })
     }
-
-    const running = round.executeRemoteChatRound(['帮我查一下客户'], undefined, scope())
-    await vi.waitFor(() => expect(h.sendChatStream).toHaveBeenCalledTimes(1))
-    const stall = timers.scheduled.find((timer) => timer.ms === 40_000)
-    expect(timers.scheduled.map((timer) => timer.ms)).toContain(40_000)
-    expect(stall).toBeDefined()
-    stall?.cb()
-    await running
-    timers.restore()
-
-    expect(appliedTexts().at(-1)).toContain('请求超时（>40s）')
+    try {
+      const running = round.executeRemoteChatRound(['帮我查一下客户'], undefined, scope())
+      for (const count of [1, 2]) {
+        await vi.waitFor(() => expect(arrivals).toHaveLength(count))
+        const deadlines = timers.scheduled.filter(timer => timer.ms === idleMs)
+        expect(deadlines).toHaveLength(count)
+        deadlines[count - 1].cb()
+        expect(arrivals[count - 1].aborted).toBe(true)
+      }
+      await running
+      expect(h.sendChatStream).toHaveBeenCalledTimes(1)
+      expect(h.resumeChatStream).toHaveBeenCalledTimes(1)
+      expect(h.resumeChatStream).toHaveBeenCalledWith('turn-1', expect.any(AbortSignal))
+      expect(appliedTexts().at(-1)).toContain('长时间未收到新进度')
+      expect(appliedTexts().at(-1)).toContain('结果未知')
+    } finally {
+      timers.restore()
+    }
   })
 
   it('办公表格导入消息不启用流式停滞计时', async () => {
@@ -1306,7 +1320,7 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
     await round.executeRemoteChatRound(['导入 客户.xlsx'], undefined, scope())
     timers.restore()
 
-    expect(timers.scheduled.some((timer) => timer.ms === 40_000)).toBe(false)
+    expect(timers.scheduled.some((timer) => timer.ms === 30_000 || timer.ms === 40_000)).toBe(false)
     expect(deps.applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '导入完成')
   })
 
@@ -1343,26 +1357,6 @@ describe('executeRemoteChatRound 状态保护与边界分支', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(appliedTexts().at(-1)).toBe(shown)
     } finally { timers.restore() }
-  })
-
-  it('硬超时计时器触发时中断流', async () => {
-    const { round, deps, appliedTexts } = setup()
-    deps.chatRequest.resolveChatTimeoutMs.mockReturnValue(120_000)
-    const timers = captureTimers()
-    h.state.sseScript = async (_emit, signal) => {
-      await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve()))
-      throw Object.assign(new Error('aborted'), { name: 'AbortError' })
-    }
-
-    const running = round.executeRemoteChatRound(['执行'], undefined, scope())
-    await vi.waitFor(() => expect(h.sendChatStream).toHaveBeenCalledTimes(1))
-    const kill = timers.scheduled.find((timer) => timer.ms === 120_000)
-    expect(kill).toBeDefined()
-    kill?.cb()
-    await running
-    timers.restore()
-
-    expect(appliedTexts().at(-1)).toContain('请求超时（>120s）或已中断')
   })
 
   it('流式文本按帧合并刷新', async () => {
@@ -1772,6 +1766,8 @@ describe('SSE rendering work bounds', () => {
       const textUpdates = deps.chatRequest.setLoadingProgress.mock.calls
         .filter(([text]) => text === '正在生成回复…')
       expect(textUpdates).toHaveLength(1)
+      expect(messages.value[0].streamStatus).toBe('ready')
+      expect(messages.value[0].streamingShell).toBeUndefined()
       expect(messages.value[0].content).toBe(response)
     } finally {
       stop()

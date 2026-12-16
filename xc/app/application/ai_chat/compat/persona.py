@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from fastapi import HTTPException, Request
 
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .protocols import Context

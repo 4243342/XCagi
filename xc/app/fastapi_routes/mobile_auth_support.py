@@ -249,7 +249,7 @@ async def validate_mobile_session(
     market_token = ""
     market_refresh = ""
     try:
-        from app.fastapi_routes.market_account import (
+        from app.application.market_account import (
             resolve_valid_market_access_token,
             session_market_refresh_token,
         )

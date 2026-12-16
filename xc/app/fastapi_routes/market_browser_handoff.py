@@ -21,7 +21,7 @@ class BrowserHandoffRequest(BaseModel):
 
 
 async def _market_browser_handoff(body: BrowserHandoffRequest, request: Request):
-    from app.fastapi_routes import market_account as market
+    from app.application import market_account as market
 
     user = resolve_session_user(request)
     sid = market.session_id_from_request(request)

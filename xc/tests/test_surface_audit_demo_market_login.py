@@ -22,7 +22,7 @@ async def test_远端市场演示号走真实_api_不用本地_shim(monkeypatch,
     from app.application.surface_audit_demo_account import demo_account_config
 
     demo_account_config.cache_clear()
-    from app.fastapi_routes import market_account as mod
+    from app.application import market_account as mod
 
     login_calls: list[str] = []
 
@@ -65,7 +65,7 @@ async def test_本地市场优先_demo_shim(monkeypatch, demo_password):
     from app.application.surface_audit_demo_account import demo_account_config
 
     demo_account_config.cache_clear()
-    from app.fastapi_routes import market_account as mod
+    from app.application import market_account as mod
 
     async def proxy_router(method, path, **kwargs):
         return {
@@ -98,7 +98,7 @@ async def test_本地市场不可达时_demo_shim_兜底(monkeypatch, demo_passw
     from app.application.surface_audit_demo_account import demo_account_config
 
     demo_account_config.cache_clear()
-    from app.fastapi_routes import market_account as mod
+    from app.application import market_account as mod
 
     async def unreachable(*args, **kwargs):
         return JSONResponse(

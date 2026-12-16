@@ -294,7 +294,7 @@ class TestGetDigestIdentity:
         with (
             authenticated_admin(),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://market.example.com",
             ),
             patch(
@@ -314,7 +314,7 @@ class TestGetDigestIdentity:
         with (
             authenticated_admin(),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://market.example.com",
             ),
             patch(
@@ -335,7 +335,7 @@ class TestGetDigestIdentity:
         with (
             authenticated_admin(),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://market.example.com",
             ),
             patch(

@@ -14,6 +14,8 @@ from starlette.requests import Request
 import app.fastapi_routes.mobile_api as mobile_api_mod
 import app.fastapi_routes.mobile_api_extensions as mobile_ext
 from app.application import aibiz_web_terminal_service as aibiz_mod
+from app.application import market_account as market_mod
+from app.application.ai_chat.compat import helpers as chat_helpers
 from app.application.approval_workspace_app_service import (
     _generate_request_no,
     _next_node,
@@ -22,8 +24,6 @@ from app.application.approval_workspace_app_service import (
 )
 from app.application.file_analysis_app_service import FileAnalysisService
 from app.application.product_app_service import ProductApplicationService
-from app.fastapi_routes import market_account as market_mod
-from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
 
 # ---------------------------------------------------------------------------
 # market_account pure helpers
@@ -70,7 +70,8 @@ def test_market_base_url_default(monkeypatch: pytest.MonkeyPatch) -> None:
 def market_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(market_mod, "_authorization_from_request", lambda req, body: "Bearer test")
     app = FastAPI()
-    app.include_router(market_mod.router)
+    from app.fastapi_routes.market_account import router as market_router
+    app.include_router(market_router)
     return TestClient(app, raise_server_exceptions=False)
 
 
@@ -248,41 +249,27 @@ def mobile_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-@patch("app.db.session.get_db")
-def test_mobile_customers_list(mock_get_db: MagicMock, mobile_client: TestClient) -> None:
-    mock_db = MagicMock()
-    cm = MagicMock()
-    cm.__enter__.return_value = mock_db
-    cm.__exit__.return_value = None
-    mock_get_db.return_value = cm
-    q = MagicMock()
-    q.count.return_value = 0
-    q.order_by.return_value = q
-    q.offset.return_value = q
-    q.limit.return_value = q
-    q.all.return_value = []
-    mock_db.query.return_value = q
-    r = mobile_client.get("/customers")
-    assert r.status_code == 200
+def test_mobile_customers_list(mobile_client: TestClient) -> None:
+    with (
+        patch.object(mobile_ext._read_models, "worklist_scope", return_value=(1, 7)) as scope,
+        patch("app.bootstrap.get_customer_app_service") as service,
+    ):
+        service.return_value.get_all.return_value = {"success": True, "data": [], "total": 0}
+        response = mobile_client.get("/customers")
+    assert response.status_code == 200 and response.json()["data"]["items"] == []
+    scope.assert_called_once_with(SimpleNamespace(id=1, username="m"), "customer.view")
+    service.return_value.get_all.assert_called_once_with(page=1, per_page=20)
 
 
-@patch("app.db.session.get_db")
-def test_mobile_shipments_list(mock_get_db: MagicMock, mobile_client: TestClient) -> None:
-    mock_db = MagicMock()
-    cm = MagicMock()
-    cm.__enter__.return_value = mock_db
-    cm.__exit__.return_value = None
-    mock_get_db.return_value = cm
-    q = MagicMock()
-    q.filter.return_value = q
-    q.count.return_value = 0
-    q.order_by.return_value = q
-    q.offset.return_value = q
-    q.limit.return_value = q
-    q.all.return_value = []
-    mock_db.query.return_value = q
-    r = mobile_client.get("/shipments")
-    assert r.status_code == 200
+def test_mobile_shipments_list(mobile_client: TestClient) -> None:
+    with (
+        patch.object(mobile_ext._read_models, "worklist_scope", return_value=(1, 7)) as scope,
+        patch.object(mobile_ext._read_models, "shipment_page", return_value=([], 0)) as shipments,
+    ):
+        response = mobile_client.get("/shipments")
+    assert response.status_code == 200 and response.json()["data"]["items"] == []
+    scope.assert_called_once_with(SimpleNamespace(id=1, username="m"), "shipment.view")
+    shipments.assert_called_once_with(7, 0, 20)
 
 
 def test_mobile_mods_list(mobile_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

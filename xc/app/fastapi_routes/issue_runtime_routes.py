@@ -48,7 +48,7 @@ async def submit_issue_decision(ticket_id: int, body: IssueDecision, request: Re
 @router.post("/receipts/retry")
 async def retry_current_delivery_receipts(request: Request):
     from app.application.mod_delivery_receipt_outbox import retry_delivery_receipts
-    from app.fastapi_routes.private_mod_delivery_context import _private_delivery_market_token
+    from app.application.private_mod_delivery_context import _private_delivery_market_token
     from app.infrastructure.auth.dependencies import get_logged_in_user
 
     get_logged_in_user(request)

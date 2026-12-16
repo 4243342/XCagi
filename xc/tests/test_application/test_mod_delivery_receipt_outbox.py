@@ -53,7 +53,7 @@ def _mock_remote_http(monkeypatch, handler):
     client_type = httpx.AsyncClient
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account._market_api_base_url",
+        "app.application.market_account._market_api_base_url",
         lambda: "https://market.test",
     )
     monkeypatch.setattr(

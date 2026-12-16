@@ -407,11 +407,11 @@ def test_real_admin_login_creates_revocable_mobile_authority(
         "raw": {"user": {"id": 71, "username": "synthetic-admin"}},
     }
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.login_market_with_password",
+        "app.application.market_account.login_market_with_password",
         AsyncMock(return_value=market),
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.market_account.fetch_market_membership_tier",
+        "app.application.market_account.fetch_market_membership_tier",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(

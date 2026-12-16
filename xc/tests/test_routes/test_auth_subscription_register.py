@@ -85,7 +85,7 @@ def test_register_enriches_tenant_id(client: TestClient, monkeypatch: pytest.Mon
             "app.application.session_account_meta.persist_session_account_meta",
         ) as mock_persist,
         patch(
-            "app.fastapi_routes.market_account.login_market_with_password",
+            "app.application.market_account.login_market_with_password",
             new=AsyncMock(return_value={"success": False}),
         ),
     ):

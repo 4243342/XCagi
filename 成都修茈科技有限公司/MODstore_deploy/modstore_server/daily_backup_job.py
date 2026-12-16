@@ -46,7 +46,7 @@ def _backup_dir() -> Path:
     if raw:
         return Path(raw).expanduser().resolve()
     try:
-        from modstore_server.models_db import default_db_path
+        from modstore_server.db.db_base import default_db_path
 
         return default_db_path().parent / "backups"
     except RECOVERABLE_ERRORS:
@@ -68,12 +68,12 @@ def _prune(dir_path: Path, prefix: str, keep: int) -> int:
 
 def _backup_sqlite(dst_dir: Path, stamp: str, keep: int) -> Dict[str, Any]:
     try:
-        from modstore_server.models_db import database_url, default_db_path
+        from modstore_server.db.db_base import database_url, default_db_path
     except BOUNDARY_ERRORS as exc:  # noqa: BLE001
         return {
             "ok": False,
             "skipped": True,
-            "reason": f"models_db import failed: {exc}",
+            "reason": f"db_base import failed: {exc}",
         }
 
     url = database_url()

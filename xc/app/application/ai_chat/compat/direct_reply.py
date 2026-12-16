@@ -12,7 +12,7 @@ from fastapi import Request
 from httpx import TimeoutException
 from openai import APIError
 
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -264,7 +264,7 @@ async def direct_reply(
         return None
     from app.application.agent_orchestrator.chat_trace import attach_chat_trace_run
     from app.application.tools.platform_read import platform_read_allowed
-    from app.fastapi_routes.xcagi_compat_chat_helpers import _message_requires_db_read_token
+    from .helpers import _message_requires_db_read_token
     from app.infrastructure.llm.model_admission import model_rate_limit_scope
     from app.infrastructure.tenant_scope import tenant_scope
 

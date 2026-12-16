@@ -928,11 +928,11 @@ class TestAuthSessionValidateAdditional:
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get,
             patch("app.mod_sdk.product_skus.resolve_product_sku", return_value="enterprise"),
             patch(
-                "app.fastapi_routes.market_account.session_market_token",
+                "app.application.market_account.session_market_token",
                 return_value="synthetic-access",
             ),
             patch(
-                "app.fastapi_routes.market_account.resolve_valid_market_access_token_fast",
+                "app.application.market_account.resolve_valid_market_access_token_fast",
                 new=AsyncMock(side_effect=ConnectionError("market down")),
             ),
             patch(
@@ -1242,7 +1242,7 @@ class TestAuthLogoutAdditional:
                 return_value="sid",
             ),
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get,
-            patch("app.fastapi_routes.market_account.clear_session_market_token"),
+            patch("app.application.market_account.clear_session_market_token"),
             patch(
                 "app.enterprise.mod_entitlements.clear_session_entitlements",
                 side_effect=ConnectionError("cache down"),
@@ -1265,7 +1265,7 @@ class TestAuthLogoutAdditional:
                 return_value="sid",
             ),
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get,
-            patch("app.fastapi_routes.market_account.clear_session_market_token"),
+            patch("app.application.market_account.clear_session_market_token"),
             patch.dict(
                 "sys.modules",
                 {"app.enterprise.mod_entitlements": None},
@@ -1294,7 +1294,7 @@ class TestAuthRegisterAdditional:
         with (
             patch("app.mod_sdk.product_skus.resolve_product_sku", return_value="enterprise"),
             patch(
-                "app.fastapi_routes.market_account.register_market_user",
+                "app.application.market_account.register_market_user",
                 new=AsyncMock(
                     return_value={
                         "success": True,
@@ -1333,7 +1333,7 @@ class TestAuthRegisterAdditional:
         with (
             patch("app.mod_sdk.product_skus.resolve_product_sku", return_value="enterprise"),
             patch(
-                "app.fastapi_routes.market_account.register_market_user",
+                "app.application.market_account.register_market_user",
                 new=AsyncMock(
                     return_value={
                         "success": True,
@@ -1348,7 +1348,7 @@ class TestAuthRegisterAdditional:
                 ),
             ),
             patch(
-                "app.fastapi_routes.market_account.ensure_market_enterprise_profile",
+                "app.application.market_account.ensure_market_enterprise_profile",
                 new=AsyncMock(return_value={"success": True}),
             ),
             patch(
@@ -1356,7 +1356,7 @@ class TestAuthRegisterAdditional:
                 return_value=True,
             ),
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get,
-            patch("app.fastapi_routes.market_account.save_session_market_token") as mock_save,
+            patch("app.application.market_account.save_session_market_token") as mock_save,
             patch(
                 "app.fastapi_routes.domains.auth.auth_routes._enrich_register_with_tenant",
                 side_effect=lambda **kw: kw["result"],
@@ -1389,7 +1389,7 @@ class TestAuthRegisterAdditional:
             patch("app.application.get_user_app_service") as mock_get_user,
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get_auth,
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new=AsyncMock(side_effect=ConnectionError("market down")),
             ),
             patch(
@@ -1426,7 +1426,7 @@ class TestAuthRegisterAdditional:
             patch("app.application.get_user_app_service") as mock_get_user,
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get_auth,
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new=AsyncMock(return_value={"success": False}),
             ),
             patch(
@@ -1463,10 +1463,10 @@ class TestAuthRegisterAdditional:
             patch("app.application.get_user_app_service") as mock_get_user,
             patch("app.application.auth_app_service.get_auth_app_service") as mock_get_auth,
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new=AsyncMock(return_value={"success": True, "token": "", "refresh_token": ""}),
             ),
-            patch("app.fastapi_routes.market_account.save_session_market_token") as mock_save,
+            patch("app.application.market_account.save_session_market_token") as mock_save,
             patch(
                 "app.fastapi_routes.domains.auth.auth_routes._enrich_register_with_tenant",
                 side_effect=lambda **kw: kw["result"],
@@ -1744,7 +1744,7 @@ class TestAuthForgotPasswordResetAdditional:
 
         with (
             patch(
-                "app.fastapi_routes.market_account.reset_market_password_with_code",
+                "app.application.market_account.reset_market_password_with_code",
                 new=AsyncMock(return_value={"success": True}),
             ),
             patch(
@@ -1768,7 +1768,7 @@ class TestAuthForgotPasswordResetAdditional:
 
         with (
             patch(
-                "app.fastapi_routes.market_account.reset_market_password_with_code",
+                "app.application.market_account.reset_market_password_with_code",
                 new=AsyncMock(return_value={"success": True}),
             ),
             patch(
@@ -1817,7 +1817,7 @@ class TestAuthForgotPasswordResetAdditional:
         from app.fastapi_routes.domains.auth.auth_routes import auth_forgot_password_reset
 
         with patch(
-            "app.fastapi_routes.market_account.reset_market_password_with_code",
+            "app.application.market_account.reset_market_password_with_code",
             new=AsyncMock(return_value={"success": False}),
         ):
             result = await auth_forgot_password_reset(
@@ -1845,7 +1845,7 @@ class TestAuthForgotPasswordSendCodeAdditional:
                 return_value=[],
             ),
             patch(
-                "app.fastapi_routes.market_account.send_market_reset_password_code",
+                "app.application.market_account.send_market_reset_password_code",
                 new=AsyncMock(
                     return_value={
                         "success": True,
@@ -1870,7 +1870,7 @@ class TestAuthForgotPasswordSendCodeAdditional:
                 return_value=[],
             ),
             patch(
-                "app.fastapi_routes.market_account.send_market_reset_password_code",
+                "app.application.market_account.send_market_reset_password_code",
                 new=AsyncMock(return_value={"success": True}),
             ),
         ):
@@ -1888,7 +1888,7 @@ class TestAuthForgotPasswordSendCodeAdditional:
                 return_value=[],
             ),
             patch(
-                "app.fastapi_routes.market_account.send_market_reset_password_code",
+                "app.application.market_account.send_market_reset_password_code",
                 new=AsyncMock(return_value={"success": False}),
             ),
         ):

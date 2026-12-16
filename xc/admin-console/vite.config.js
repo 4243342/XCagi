@@ -151,7 +151,6 @@ export default ({ command }) => ({
       },
       { find: '@host', replacement: hostSrc },
       { find: '@', replacement: hostSrc },
-      { find: '@amin', replacement: path.resolve(hostRoot, '../AMIN') },
       {
         // 客服桥接 Mod 自有组件/composable 别名（与主 frontend/vite.config.js 保持一致）
         find: '@mod-frontend/xcagi-customer-service-bridge',

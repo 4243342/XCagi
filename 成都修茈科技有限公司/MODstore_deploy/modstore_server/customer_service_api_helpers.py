@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from calendar import monthrange
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Literal, Optional
@@ -24,6 +26,7 @@ from modstore_server.models_cs import (
     CustomerServiceStandard,
     CustomerServiceTicket,
 )
+from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 
 class TicketTitleBody(BaseModel, extra="forbid"):
@@ -409,3 +412,22 @@ def correct_ticket_metadata(
         )
         db.commit()
     return {"ticket": {"id": ticket_id, **updates}}
+
+
+def _publish_customer_ticket_incident(payload: Dict[str, Any]) -> None:
+    """Fire-and-forget：工单事件派发可能跑员工编排/LLM，绝不能阻塞 /chat 响应。"""
+    try:
+        from modstore_server.customer_issue_intake import dispatch_pending_issue_events
+
+        dispatch_pending_issue_events(int(payload.get("ticket_id") or 0))
+    except RECOVERABLE_ERRORS:
+        logging.getLogger(__name__).exception("customer-service ticket incident publish failed")
+
+
+def _schedule_customer_ticket_incident(payload: Dict[str, Any]) -> None:
+    threading.Thread(
+        target=_publish_customer_ticket_incident,
+        args=(payload,),
+        daemon=True,
+        name="cs-ticket-incident",
+    ).start()

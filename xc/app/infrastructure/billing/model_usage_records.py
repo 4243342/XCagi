@@ -6,11 +6,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, cast
 
-from app.infrastructure.billing import model_usage as _model_usage
-
-
-def _facade() -> Any:
-    return _model_usage
+from app.infrastructure.billing import model_usage_ledger as mu
 
 
 def record_model_usage(
@@ -33,17 +29,17 @@ def record_model_usage(
     audit_only: bool = False,
 ) -> dict[str, Any]:
     """Persist one model usage record for audit and future wallet debit reconciliation."""
-    total = _facade()._coerce_int(total_tokens)
-    prompt = _facade()._coerce_int(prompt_tokens)
-    completion = _facade()._coerce_int(completion_tokens)
+    total = mu._coerce_int(total_tokens)
+    prompt = mu._coerce_int(prompt_tokens)
+    completion = mu._coerce_int(completion_tokens)
     if total <= 0:
         total = prompt + completion
-    cost = _facade()._coerce_int(cost_units) or _facade().estimate_llm_cost_units(
+    cost = mu._coerce_int(cost_units) or mu.estimate_llm_cost_units(
         prompt_tokens=prompt, completion_tokens=completion, total_tokens=total
     )
     key = str(usage_key or "").strip()
     usage_id = f"usage_{uuid.uuid4().hex}"
-    now = _facade()._utc_iso()
+    now = mu._utc_iso()
     default_billing_status = "metered" if cost else "unmetered"
     entry = {
         "usage_id": usage_id,
@@ -61,13 +57,13 @@ def record_model_usage(
         "billing_status": str(billing_status or default_billing_status),
         "billing_source": str(billing_source or "model_usage_ledger"),
         "source": str(source or ""),
-        "metadata": _facade()._safe_metadata(metadata or {}),
-        "wallet_backend": "audit" if audit_only else _facade().model_usage_wallet_backend(),
+        "metadata": mu._safe_metadata(metadata or {}),
+        "wallet_backend": "audit" if audit_only else mu.model_usage_wallet_backend(),
         "created_at": now,
     }
     return cast(
         dict[str, Any],
-        _facade()._record_usage_entry(
+        mu._record_usage_entry(
             entry,
             **({"validate_existing": validate_existing} if validate_existing is not None else {}),
         ),
@@ -95,7 +91,7 @@ def record_tool_usage(
     normalized_action = str(action or "").strip()
     usage_id = f"usage_{uuid.uuid4().hex}"
     key = str(usage_key or "").strip()
-    cost = max(_facade()._coerce_int(cost_units), 0)
+    cost = max(mu._coerce_int(cost_units), 0)
     model_name = f"{tool}.{normalized_action}".strip(".")
     default_billing_status = "metered" if cost else "unmetered"
     entry = {
@@ -119,18 +115,17 @@ def record_tool_usage(
         "billing_status": str(billing_status or default_billing_status),
         "billing_source": str(billing_source or "tool_usage_ledger"),
         "source": str(source or ""),
-        "metadata": _facade()._safe_metadata(metadata or {}),
-        "wallet_backend": _facade().model_usage_wallet_backend(),
-        "created_at": _facade()._utc_iso(),
+        "metadata": mu._safe_metadata(metadata or {}),
+        "wallet_backend": mu.model_usage_wallet_backend(),
+        "created_at": mu._utc_iso(),
     }
-    return cast(dict[str, Any], _facade()._record_usage_entry(entry))
+    return cast(dict[str, Any], mu._record_usage_entry(entry))
 
 
 def refund_tool_usage(
     *, usage_key: str = "", usage_id: str = "", refund_key: str = "", reason: str = ""
 ) -> dict[str, Any]:
     """Refund once, atomically with a local wallet or via stable market keys."""
-    mu = _facade()
     wanted_key, wanted_id = str(usage_key or "").strip(), str(usage_id or "").strip()
     with mu._usage_db() as db:
         row = db.execute(

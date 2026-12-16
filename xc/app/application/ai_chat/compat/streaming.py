@@ -11,7 +11,7 @@ from typing import Protocol
 
 from fastapi import Request
 
-from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+from app.application.ai_chat.compat.models import XcagiCompatChatBody
 
 from .admission import ChatAdmission
 from .application import FastPaths, offline_turn
@@ -89,7 +89,7 @@ class CompatStream:
         if context.get("kitten_analyzer"):
             await self.fast_paths.prepare_online(request, body, context)
         tier = ai_tier or self.resolve_tier(request)
-        from app.fastapi_routes.xcagi_compat_chat_helpers import (
+        from .helpers import (
             _xcagi_chat_timeout_seconds,
             _xcagi_stream_idle_notice_seconds,
         )

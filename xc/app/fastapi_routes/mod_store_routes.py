@@ -20,6 +20,48 @@ from fastapi import UploadFile as UploadFile
 
 from app.application.mod_store import projection
 from app.application.mod_store.protocols import EmployeePackWriter, InstalledMods, Payload
+from app.application.mod_store.schemas import (
+    AiModDeliveryStartBody as AiModDeliveryStartBody,
+)
+from app.application.mod_store.schemas import (
+    ModStoreCatalogPayload as ModStoreCatalogPayload,
+)
+from app.application.mod_store.schemas import (
+    ModStoreCatalogResponse as ModStoreCatalogResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreDependenciesResponse as ModStoreDependenciesResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreDetailData as ModStoreDetailData,
+)
+from app.application.mod_store.schemas import (
+    ModStoreDetailResponse as ModStoreDetailResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreInstallResult as ModStoreInstallResult,
+)
+from app.application.mod_store.schemas import (
+    ModStoreListResponse as ModStoreListResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreMarketCatalogPayload as ModStoreMarketCatalogPayload,
+)
+from app.application.mod_store.schemas import (
+    ModStoreMarketCatalogResponse as ModStoreMarketCatalogResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreNotImplementedResponse as ModStoreNotImplementedResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreRebuildResponse as ModStoreRebuildResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreSimpleResponse as ModStoreSimpleResponse,
+)
+from app.application.mod_store.schemas import (
+    ModStoreUpdatesResponse as ModStoreUpdatesResponse,
+)
 from app.application.mod_store_catalog_app import (
     catalog_base_url,
     catalog_download_to,
@@ -37,48 +79,6 @@ from app.fastapi_routes.mod_store.foundation import HostFoundation
 from app.fastapi_routes.mod_store.install_routes import InstallRoutes
 from app.fastapi_routes.mod_store.lifecycle_routes import LifecycleRoutes
 from app.fastapi_routes.mod_store.packages import PackageInstaller
-from app.fastapi_routes.mod_store.schemas import (
-    AiModDeliveryStartBody as AiModDeliveryStartBody,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreCatalogPayload as ModStoreCatalogPayload,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreCatalogResponse as ModStoreCatalogResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreDependenciesResponse as ModStoreDependenciesResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreDetailData as ModStoreDetailData,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreDetailResponse as ModStoreDetailResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreInstallResult as ModStoreInstallResult,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreListResponse as ModStoreListResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreMarketCatalogPayload as ModStoreMarketCatalogPayload,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreMarketCatalogResponse as ModStoreMarketCatalogResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreNotImplementedResponse as ModStoreNotImplementedResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreRebuildResponse as ModStoreRebuildResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreSimpleResponse as ModStoreSimpleResponse,
-)
-from app.fastapi_routes.mod_store.schemas import (
-    ModStoreUpdatesResponse as ModStoreUpdatesResponse,
-)
 from app.fastapi_routes.mod_store.updates import UpdateCoordinator
 from app.fastapi_routes.mod_store.workbench import WorkbenchDelivery
 from app.fastapi_routes.mod_store.workbench_routes import WorkbenchRoutes
@@ -185,7 +185,7 @@ async def _market_proxy(
     timeout: float = 30.0,
     retries: int = 2,
 ) -> object:
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
 
     return await _proxy_json(
         method,

@@ -11,9 +11,8 @@ from typing import Literal, cast
 from fastapi import HTTPException
 
 from app.application.mod_store.protocols import FoundationInstall
+from app.application.mod_store.schemas import ModStoreInstallResult, ModStoreSimpleResponse
 from app.utils.operational_errors import RECOVERABLE_ERRORS
-
-from .schemas import ModStoreInstallResult, ModStoreSimpleResponse
 
 
 async def ensure_employee_on_disk() -> tuple[bool, str]:

@@ -11,6 +11,7 @@ import '../../widgets/app_avatar.dart';
 import '../../widgets/we_ui.dart';
 import '../voice/voice_input_sheet.dart';
 import '../../policy/mobile_error_policy.dart';
+import 'cs_message_list.dart';
 
 part 'cs_chat_screen_widgets.part.dart';
 part 'cs_chat_screen_input.part.dart';
@@ -128,44 +129,29 @@ class _CsChatScreenState extends State<CsChatScreen> {
                   return Column(
                     children: [
                       Expanded(
-                        child: loading
-                            ? Center(
-                                child: CircularProgressIndicator(
-                                  color: colors.brand,
-                                ),
-                              )
-                            : _messages.isEmpty
-                                ? _CsEmptyState(error: _error)
-                                : ListView.separated(
-                                    controller: _scrollController,
-                                    padding: const EdgeInsets.fromLTRB(
-                                      14,
-                                      12,
-                                      14,
-                                      16,
-                                    ),
-                                    itemCount: _messages.length,
-                                    separatorBuilder: (_, __) =>
-                                        const SizedBox(height: 7),
-                                    itemBuilder: (context, index) => _CsBubble(
-                                      message: _messages[index],
-                                      streaming: _streaming &&
-                                          index == _messages.length - 1,
-                                      onDelete: () => setState(
-                                        () => _messages = [..._messages]
-                                          ..removeAt(index),
-                                      ),
-                                      onReply: () {
-                                        final quote = _messages[index].body;
-                                        _controller.text =
-                                            '引用「${quote.take(60)}」\n${_controller.text}';
-                                        _controller.selection =
-                                            TextSelection.collapsed(
-                                          offset: _controller.text.length,
-                                        );
-                                      },
-                                    ),
-                                  ),
+                        child: buildCsMessageList(
+                          loading: loading,
+                          color: colors.brand,
+                          empty: _CsEmptyState(error: _error),
+                          controller: _scrollController,
+                          count: _messages.length,
+                          itemBuilder: (context, index) => _CsBubble(
+                            message: _messages[index],
+                            streaming:
+                                _streaming && index == _messages.length - 1,
+                            onDelete: () => setState(
+                              () => _messages = [..._messages]..removeAt(index),
+                            ),
+                            onReply: () {
+                              final quote = _messages[index].body;
+                              _controller.text =
+                                  '引用「${quote.take(60)}」\n${_controller.text}';
+                              _controller.selection = TextSelection.collapsed(
+                                offset: _controller.text.length,
+                              );
+                            },
+                          ),
+                        ),
                       ),
                       _CsInputBar(
                         controller: _controller,
@@ -200,7 +186,7 @@ class _CsChatScreenState extends State<CsChatScreen> {
         _messages = results[1] as List<CsMessage>;
         _error = null;
       });
-      _scrollToBottom();
+      scrollCsToBottom(_scrollController);
     } catch (error) {
       if (!mounted) return;
       setState(() => _error = mobileErrorText(error));
@@ -221,7 +207,7 @@ class _CsChatScreenState extends State<CsChatScreen> {
       _messages = [..._messages, local];
       _streaming = true;
     });
-    _scrollToBottom();
+    scrollCsToBottom(_scrollController);
 
     try {
       final response = await _repository.sendCsMessage(text);
@@ -244,30 +230,13 @@ class _CsChatScreenState extends State<CsChatScreen> {
         setState(() => _messages = fresh);
       }
     } catch (error) {
-      if (mounted) _showSnack(mobileErrorText(error));
+      if (mounted) showCsSnack(context, mobileErrorText(error));
     } finally {
       if (mounted) {
         setState(() => _streaming = false);
-        _scrollToBottom();
+        scrollCsToBottom(_scrollController);
       }
     }
-  }
-
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-      );
-    });
-  }
-
-  void _showSnack(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
-    );
   }
 
   void _insertVoiceText(String text) {

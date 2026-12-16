@@ -102,7 +102,7 @@ def _recent_runs_from_db(
 ) -> List[Dict[str, Any]]:
     """从 EmployeeExecutionMetric 表查最近 N 次执行摘要。"""
     try:
-        from modstore_server.models_user import EmployeeExecutionMetric
+        from modstore_server.db.employee_ops import EmployeeExecutionMetric
     except ImportError:
         return []
     try:
@@ -142,7 +142,7 @@ def _recent_failures_from_db(
 ) -> List[Dict[str, Any]]:
     """从 EmployeeExecutionMetric 表查最近 N 次失败任务（含失败原因）。"""
     try:
-        from modstore_server.models_user import EmployeeExecutionMetric
+        from modstore_server.db.employee_ops import EmployeeExecutionMetric
     except ImportError:
         return []
     try:

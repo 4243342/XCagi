@@ -12,7 +12,6 @@ from datetime import datetime
 from uuid import UUID, uuid4
 
 from app.application.agent_orchestrator.business_action_ledger import _action_identity
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.catalog_preclaim_authority import (
     PRECLAIM_RECEIPT,
     PRECLAIM_STATES,
@@ -29,6 +28,7 @@ from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, pla
 from app.db.models.agent import AgentRunRecord
 from app.db.models.agent_business_action import AgentBusinessActionRecord, validate_ledger_storage
 from app.db.models.workflow import WorkflowPlan
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.infrastructure.tenant_scope import tenant_scope
 from app.mod_sdk.catalog_product_store import TOOL, encoded, factory_for, proof, reviewed_params
@@ -118,7 +118,7 @@ def repository():
 
 
 def scope(principal, *, writing=False):
-    from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
+    from app.application.agent_orchestrator.runtime_context import authenticated_runtime_context
     from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_dataset_access_context
 
     context = authenticated_runtime_context({}, principal)
@@ -376,7 +376,7 @@ def reconcile_source(db, binding, *, executing=None):
 
 
 def create_edit(principal, product_id, body):
-    from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
+    from app.application.agent_orchestrator.runtime_context import authenticated_runtime_context
 
     scope(principal, writing=True)
     key = operation_key(principal, body.get("operation_id"))

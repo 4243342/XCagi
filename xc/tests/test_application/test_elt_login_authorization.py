@@ -37,7 +37,7 @@ def request(session="synthetic-session", notice=""):
 
 @pytest.fixture
 def account(monkeypatch):
-    from app.fastapi_routes import market_account
+    from app.application import market_account
 
     identity = {"owner": 7, "tenant": 9, "expires": int(time.time()) + 3600}
     monkeypatch.setattr(
@@ -188,12 +188,12 @@ def test_active_session_rejects_invalid_local_identity(monkeypatch, mutation):
 async def test_exact_session_propagates_to_worker_and_resets_after_failure(account, monkeypatch):
     from starlette.concurrency import run_in_threadpool
 
+    from app.application import market_account
     from app.application.elt.llm_session_provider import (
         bind_elt_llm_owner,
         current_owner_market_provider,
         reset_elt_llm_owner,
     )
-    from app.fastapi_routes import market_account
 
     grant = auth.require_model_session(request(), 9, 7)
     _, exact = account

@@ -433,8 +433,8 @@ def test_trial_binds_login_to_each_task_owner_before_qualification(
     import os
     from types import SimpleNamespace
 
+    from app.application import market_account
     from app.application.agent_runtime import configuration
-    from app.fastapi_routes import market_account
 
     calls = []
 
@@ -477,7 +477,7 @@ def test_trial_binds_login_to_each_task_owner_before_qualification(
     "failure", ["missing", "rejected", "unavailable", "empty", "demo", "malformed"]
 )
 def test_trial_login_failures_stop_before_model_calls(benchmark_account, monkeypatch, failure):
-    from app.fastapi_routes import market_account
+    from app.application import market_account
 
     async def login(*args):
         assert failure != "missing"
@@ -501,7 +501,7 @@ def test_trial_login_failures_stop_before_model_calls(benchmark_account, monkeyp
 def test_explicit_deployment_never_falls_back_to_account(benchmark_account, monkeypatch, tmp_path):
     import os
 
-    from app.fastapi_routes import market_account
+    from app.application import market_account
 
     def unexpected_login(*_):
         pytest.fail("deployment attempted to use the market login")
@@ -531,7 +531,7 @@ def test_explicit_deployment_never_falls_back_to_account(benchmark_account, monk
     ],
 )
 def test_invalid_trial_origin_stops_before_login(benchmark_account, monkeypatch, base):
-    from app.fastapi_routes import market_account
+    from app.application import market_account
 
     def unexpected_login(*_):
         pytest.fail("invalid origin reached the login endpoint")

@@ -8,7 +8,6 @@ from __future__ import annotations
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 import logging
-import threading
 from datetime import datetime
 from typing import Annotated, Any, Dict, Literal, Optional
 
@@ -26,6 +25,8 @@ from modstore_server.customer_service_orchestrator import (
     ticket_payload,
 )
 from modstore_server.customer_service_api_helpers import (
+    _publish_customer_ticket_incident as _publish_customer_ticket_incident,
+    _schedule_customer_ticket_incident,
     IntegrationBody,
     TicketTitleBody,
     TicketReplyBody,
@@ -97,25 +98,6 @@ def _evidence_markers(key: str, value: str) -> list:
 
 def _github_self_heal_condition():
     return or_(*_evidence_markers("source", "github_self_heal"))
-
-
-def _publish_customer_ticket_incident(payload: Dict[str, Any]) -> None:
-    """Fire-and-forget：工单事件派发可能跑员工编排/LLM，绝不能阻塞 /chat 响应。"""
-    try:
-        from modstore_server.customer_issue_intake import dispatch_pending_issue_events
-
-        dispatch_pending_issue_events(int(payload.get("ticket_id") or 0))
-    except RECOVERABLE_ERRORS:
-        logger.exception("customer-service ticket incident publish failed")
-
-
-def _schedule_customer_ticket_incident(payload: Dict[str, Any]) -> None:
-    threading.Thread(
-        target=_publish_customer_ticket_incident,
-        args=(payload,),
-        daemon=True,
-        name="cs-ticket-incident",
-    ).start()
 
 
 class CustomerServiceChatBody(BaseModel):
@@ -640,7 +622,7 @@ async def list_standards(
     # SSOT 四种默认标准：库空时自愈补种（避免发布/迁库后后台空白）
     if not rows:
         try:
-            from modstore_server.models_db import (
+            from modstore_server.models_cs import (
                 init_default_customer_service_standards,
             )
 

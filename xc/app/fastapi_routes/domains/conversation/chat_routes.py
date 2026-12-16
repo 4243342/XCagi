@@ -27,12 +27,12 @@ from app.application.ai_chat.compat.entry import (
     execute_compat_chat_batch,
 )
 from app.application.ai_chat.compat.entry import _prepared_chat_stream as compat_chat_stream_async
-from app.domain.ai.tier import assert_p2_elevated_claim_or_raise, resolve_ai_tier
-from app.fastapi_routes._route_helpers import require_execution_host
-from app.fastapi_routes.xcagi_compat_chat_helpers import (
+from app.application.ai_chat.compat.helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
 )
+from app.domain.ai.tier import assert_p2_elevated_claim_or_raise, resolve_ai_tier
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.infrastructure.auth.agent_stream import StreamAuthorizer, require_stream_authorizer
 from app.infrastructure.auth.dependencies import get_logged_in_user

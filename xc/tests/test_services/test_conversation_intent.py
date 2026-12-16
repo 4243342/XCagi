@@ -195,8 +195,8 @@ def test_saved_offline_preference_blocks_direct_chat_before_enrichment(
 
 def test_compat_basic_request_resolves_authenticated_saved_mode(monkeypatch, preference_actor):
     from app.application.ai_chat.compat import entry as compat
+    from app.application.ai_chat.compat.models import XcagiCompatChatBody
     from app.application.tenant_workspace_prefs import set_owner_preference
-    from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
 
     set_owner_preference("tenant:7", "aiMode", "offline")
     body = XcagiCompatChatBody(
@@ -215,7 +215,7 @@ def test_compat_basic_request_resolves_authenticated_saved_mode(monkeypatch, pre
 async def test_offline_attachment_evidence_never_starts_model_enrichment(monkeypatch, tmp_path):
     from app.application import attachment_evidence
     from app.application.ai_chat.compat import entry as compat
-    from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+    from app.application.ai_chat.compat.models import XcagiCompatChatBody
 
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     collect = AsyncMock(side_effect=AssertionError("offline must not collect model evidence"))
@@ -346,7 +346,7 @@ async def test_compat_preparation_is_nonblocking_and_returns_scoped_body(monkeyp
     from starlette.requests import Request
 
     from app.application.ai_chat.compat import entry as compat
-    from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBody
+    from app.application.ai_chat.compat.models import XcagiCompatChatBody
 
     marker = ContextVar("conversation-mode-preparation", default="outside")
     marker_token = marker.set("request-context")
@@ -443,8 +443,8 @@ async def test_batch_children_resolve_saved_offline_mode_at_the_same_entry(
     monkeypatch, preference_actor
 ):
     from app.application.ai_chat.compat import entry as compat
+    from app.application.ai_chat.compat.models import XcagiCompatChatBatchBody
     from app.application.tenant_workspace_prefs import set_owner_preference
-    from app.fastapi_routes.xcagi_compat_chat_models import XcagiCompatChatBatchBody
 
     set_owner_preference("tenant:7", "aiMode", "offline")
     received = []

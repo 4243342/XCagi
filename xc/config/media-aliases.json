@@ -19,6 +19,36 @@
       "source": "frontend/public/yuangong/staff.png",
       "sha256": "ec5634814d6bbef47608943362f4b046fb53a299f5563d4da0f8055fba1ca1b8",
       "size": 2105461
+    },
+    "frontend/public/static/font-awesome.css": {
+      "scope": "frontend",
+      "source": "frontend/src/styles/font-awesome.css",
+      "sha256": "38b3c806401b7354b339d57b8151d2410544bac06d5c1da341d0ce87229b2b29",
+      "size": 36770
+    },
+    "frontend/public/static/css/components/ui-components.css": {
+      "scope": "frontend",
+      "source": "frontend/src/styles/css/components/ui-components.css",
+      "sha256": "5e3a10521190c2923e1c40ed00315b39f1601d5b221dbfca1e5e8d46e8126f18",
+      "size": 38322
+    },
+    "frontend/public/static/css/animations/ui-effects.css": {
+      "scope": "frontend",
+      "source": "frontend/src/styles/css/animations/ui-effects.css",
+      "sha256": "ef9ff75ac39878810df7e18c679ef1439aa9b1f238e728c53051c2648bea2287",
+      "size": 16206
+    },
+    "frontend/public/static/css/animations/transitions.css": {
+      "scope": "frontend",
+      "source": "frontend/src/styles/css/animations/transitions.css",
+      "sha256": "3d050e880607640e2fc38e9ae9de4e45ebe39623cb641431efbb63c087bc5e82",
+      "size": 8171
+    },
+    "frontend/public/static/css/components/modals.css": {
+      "scope": "frontend",
+      "source": "frontend/src/styles/css/components/modals.css",
+      "sha256": "e4617c12734e4b5cb3a73970aa961f32a68244de04b90f8d8e7388a1b7f2d675",
+      "size": 4058
     }
   }
 }

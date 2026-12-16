@@ -905,6 +905,7 @@
         "xc/app/application/dataset_rag_app_service.py",
         "xc/app/application/local_file_access/*",
         "xc/app/fastapi_routes/dataset_access.py",
+        "xc/app/infrastructure/auth/dataset_access.py",
         "xc/app/fastapi_routes/knowledge/document_routes.py",
         "xc/app/infrastructure/document_parsing/*",
         "xc/app/domain/app_pure/dataset_rag_queue.py"
@@ -1213,6 +1214,9 @@
         "xc/app/application/tenant_subscription_app_service.py",
         "xc/app/application/market_bridge/membership.py",
         "xc/app/fastapi_routes/market_account.py",
+        "xc/app/application/market_account.py",
+        "xc/app/infrastructure/market_bridge/*.py",
+        "xc/app/domain/app_pure/market_auth_payloads.py",
         "xc/app/fastapi_routes/domains/static/static_routes.py",
         "xc/app/fastapi_routes/mobile_extensions/routes_workspace.py"
       ],

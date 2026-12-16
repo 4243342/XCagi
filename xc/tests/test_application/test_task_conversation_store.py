@@ -370,7 +370,7 @@ def test_chat_evidence_reads_only_current_owner_and_tenant(store, monkeypatch, t
         actor_id="41", tenant_id="2", permissions=frozenset({"dataset.read"})
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.dataset_access.dataset_access_context_from_request", lambda *_: access
+        "app.infrastructure.auth.dataset_access.dataset_access_context_from_request", lambda *_: access
     )
     monkeypatch.setattr(
         "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
@@ -501,7 +501,7 @@ def test_chat_evidence_lists_clearable_datasets_for_clear_request(tmp_path, monk
         actor_id="41", tenant_id="2", permissions=frozenset({"dataset.read", "dataset.write"})
     )
     monkeypatch.setattr(
-        "app.fastapi_routes.dataset_access.dataset_access_context_from_request", lambda *_: access
+        "app.infrastructure.auth.dataset_access.dataset_access_context_from_request", lambda *_: access
     )
     monkeypatch.setattr(
         "app.application.dataset_rag_app_service.get_dataset_rag_app_service", lambda: service
@@ -948,7 +948,7 @@ def test_customer_evidence_preserves_authorized_full_name_only(store, monkeypatc
     )
     monkeypatch.setattr("app.db.session.get_db", customer_db)
     monkeypatch.setattr(
-        "app.fastapi_routes.dataset_access.dataset_access_context_from_request", lambda *_: access
+        "app.infrastructure.auth.dataset_access.dataset_access_context_from_request", lambda *_: access
     )
     monkeypatch.setattr(
         "app.application.ai_chat.conversation_history.authorized_memory_context", lambda *_: None

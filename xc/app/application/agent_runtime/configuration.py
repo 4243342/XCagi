@@ -120,7 +120,7 @@ def _account_connection(owner: str) -> Connection:
     else:
         # A scoped client alone does not prove which local owner owns its token.
         # Background workers refresh credentials only through the verified owner.
-        from app.fastapi_routes.market_account import latest_session_market_token
+        from app.application.market_account import latest_session_market_token
 
         token = latest_session_market_token(user_id=int(owner))
         if not token:

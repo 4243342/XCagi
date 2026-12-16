@@ -93,7 +93,7 @@ async def _validate_market_identity(request: Request) -> dict[str, Any]:
     if cached is not None and cached[0] > time.monotonic():
         return dict(cached[1])
 
-    from app.fastapi_routes import market_account
+    from app.application import market_account
 
     result = await market_account._proxy_json(
         "GET",
@@ -306,7 +306,7 @@ async def remote_enterprise_cs_send(
 
 
 async def _local_market_token(request: Request) -> str:
-    from app.fastapi_routes.market_account import session_market_token
+    from app.application.market_account import session_market_token
 
     sid = session_id_from_request(request)
     if not sid:
@@ -370,7 +370,7 @@ async def _proxy_to_production(
         ):
             response = await _get_upstream(client, url, headers)
             if response.status_code == 401 and session_id:
-                from app.fastapi_routes import market_account
+                from app.application import market_account
 
                 refreshed = await market_account.refresh_session_market_token(
                     session_id, distinguish_errors=True

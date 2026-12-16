@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Mapping, Sequence
 import httpx
 
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
-from modstore_server.self_maintenance_deploy_receipts import (
+from modstore_server.self_maintenance_receipt_contract import (
     BuildIdentity,
     DeploymentReceiptError,
     DispatchReceipt,

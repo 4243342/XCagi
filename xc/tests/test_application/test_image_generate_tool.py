@@ -16,12 +16,12 @@ from app.application.tools.workflow_tools.dispatch import (
 )
 from app.db.models.user import Session, User
 from app.domain.shared_services.conversation import modstore_adapter
-from app.fastapi_routes.market_bridge.session_tokens import SQLSessionTokens
 from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
 from app.infrastructure.llm.model_admission import (
     _MODEL_IDENTITY,
     model_rate_limit_scope,
 )
+from app.infrastructure.market_bridge.session_tokens import SQLSessionTokens
 from app.utils.time import utc_now_naive
 
 IMAGE = "data:image/png;base64,AA=="

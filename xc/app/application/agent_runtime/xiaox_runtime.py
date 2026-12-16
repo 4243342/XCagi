@@ -541,7 +541,8 @@ async def run_xiaox_agent(
                 and fatal_error is None
             )
             facts = classification_metadata(binding.run)
-            if direct and runtime_status == "completed":
+            # An unusable upload asks for input before there is a goal to attest.
+            if direct and runtime_status == "completed" and not facts.get("waiting_input"):
                 from app.domain.task_lifecycle.agent_runtime_results import completion_receipt
 
                 facts["goal_verification"] = completion_receipt(facts, rows, result["output"])

@@ -172,7 +172,7 @@ def test_password_login_cookie_roundtrip_and_logout_are_shell_isolated(monkeypat
     service = MagicMock()
     service.logout.return_value = True
     monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: service)
-    monkeypatch.setattr("app.fastapi_routes.market_account.clear_session_market_token", MagicMock())
+    monkeypatch.setattr("app.application.market_account.clear_session_market_token", MagicMock())
     monkeypatch.setattr("app.enterprise.mod_entitlements.clear_session_entitlements", MagicMock())
 
     app = FastAPI()

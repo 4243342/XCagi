@@ -287,7 +287,7 @@ class TestFinalizeEnterpriseLogin:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("sku", ["personal", "enterprise"])
     async def test_missing_market_result(self, sku):
-        with patch("app.fastapi_routes.market_account.save_session_market_token") as save:
+        with patch("app.application.market_account.save_session_market_token") as save:
             out = await finalize_enterprise_login(
                 result={"user": {"id": 1}},
                 session_id="sid",
@@ -313,7 +313,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"__proxy_error__": True, "status_code": 503, "payload": {}},
             ) as market_proxy,
@@ -345,7 +345,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"user": {"id": 1}}
         market = {"success": True, "token": "mtok", "refresh_token": "mref"}
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token") as mock_save,
+            patch("app.application.market_account.save_session_market_token") as mock_save,
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 10, "username": "alice"},
@@ -364,7 +364,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -398,7 +398,7 @@ class TestFinalizeEnterpriseLogin:
             "desktop_access": True,
         }
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 10, "username": "alice"},
@@ -422,7 +422,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -453,7 +453,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"user": {"id": 1}}
         market = {"success": True, "token": "mtok"}
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 10},
@@ -472,7 +472,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=tier,
             ),
@@ -502,7 +502,7 @@ class TestFinalizeEnterpriseLogin:
         result = {}
         market = {"success": True, "token": "mtok"}
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 10},
@@ -518,7 +518,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -540,7 +540,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"user": {"id": 1}}
         market = {"success": True, "token": "mtok"}
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": "42"},
@@ -561,7 +561,7 @@ class TestFinalizeEnterpriseLogin:
                 "app.application.enterprise_login_flow.persist_session_account_meta"
             ) as mock_persist,
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -584,7 +584,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"user": {"id": 1}}
         market = {"success": True, "token": "mtok", "raw": {"user": {"id": 5}}}
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 5},
@@ -603,7 +603,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -638,7 +638,7 @@ class TestFinalizeEnterpriseLogin:
         result = {"user": {"id": 1}}
         market = {"success": True, "token": "mtok", "raw": {"user": {"id": 5}}}
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 5},
@@ -657,7 +657,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -696,7 +696,7 @@ class TestFinalizeEnterpriseLogin:
             "raw": {"user": {"id": 5}},
         }
         with (
-            patch("app.fastapi_routes.market_account.save_session_market_token"),
+            patch("app.application.market_account.save_session_market_token"),
             patch(
                 "app.application.enterprise_login_flow.extract_market_user_blob",
                 return_value={"id": 5},
@@ -715,7 +715,7 @@ class TestFinalizeEnterpriseLogin:
             ),
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account.fetch_market_membership_tier",
+                "app.application.market_account.fetch_market_membership_tier",
                 new_callable=AsyncMock,
             ) as mock_membership,
             patch(
@@ -757,7 +757,7 @@ class TestFinalizeEnterpriseLogin:
         market = {"success": True, "token": "mtok"}
         with (
             patch(
-                "app.fastapi_routes.market_account.save_session_market_token",
+                "app.application.market_account.save_session_market_token",
                 side_effect=OperationalError("UPDATE sessions", {}, OSError("market sync failed")),
             ),
         ):
@@ -873,7 +873,7 @@ class TestFinalizeEnterpriseLogin:
             patch("app.application.enterprise_login_flow.bind_tenant_for_login") as mock_bind,
             patch("app.application.enterprise_login_flow.persist_session_account_meta"),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"__proxy_error__": True, "status_code": 503, "payload": {}},
             ) as market_proxy,
@@ -1380,7 +1380,7 @@ class TestFinalizeAuthAfterOidc:
         oidc_profile = {"sub": "123"}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={"success": True, "token": "mtok", "is_enterprise": True},
             ),
@@ -1411,7 +1411,7 @@ class TestFinalizeAuthAfterOidc:
         auth_result = {"user": {"username": "alice"}, "session_id": "sid"}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={"success": True, "token": "mtok", "is_enterprise": True},
             ),
@@ -1445,7 +1445,7 @@ class TestFinalizeAuthAfterOidc:
         auth_result = {"user": {"username": "alice"}, "session_id": "sid"}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={"success": True, "token": "mtok"},
             ),
@@ -1475,7 +1475,7 @@ class TestFinalizeAuthAfterOidc:
         auth_result = {"user": {"username": "alice"}, "session_id": "sid"}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={"success": False, "message": "fail"},
             ),
@@ -1501,7 +1501,7 @@ class TestFinalizeAuthAfterOidc:
         auth_result = {"user": {"username": "alice"}}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={"success": False},
             ),
@@ -1527,7 +1527,7 @@ class TestFinalizeAuthAfterOidc:
         auth_result = {"session_id": "sid"}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={"success": False},
             ),
@@ -1553,7 +1553,7 @@ class TestFinalizeAuthAfterOidc:
         auth_result = {"user": {"username": "alice"}, "session_id": "sid"}
         with (
             patch(
-                "app.fastapi_routes.market_account.login_market_for_oidc_profile",
+                "app.application.market_account.login_market_for_oidc_profile",
                 new_callable=AsyncMock,
                 return_value={
                     "success": True,

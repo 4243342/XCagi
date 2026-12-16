@@ -38,7 +38,7 @@ async def finalize_enterprise_login(
     background_tasks: BackgroundTasks | None = None,
 ) -> dict[str, Any]:
     """Bind market tokens, account metadata, MOD entitlements, and tenant state."""
-    from app.fastapi_routes.market_account import (
+    from app.application.market_account import (
         fetch_market_membership_tier,
         save_session_market_token,
     )

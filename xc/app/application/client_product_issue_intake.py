@@ -385,11 +385,11 @@ async def submit_product_issue(
     if missing:
         return await _receive_pending_report(request, tenant_id, customer_message, missing)
     from app.application.desktop_delivery_receipt import desktop_installation_id
-    from app.build_identity import build_identity
-    from app.desktop_runtime.support_bundle import build_evidence_ref
-    from app.fastapi_routes.private_mod_delivery_context import (
+    from app.application.private_mod_delivery_context import (
         _private_delivery_market_token,
     )
+    from app.build_identity import build_identity
+    from app.desktop_runtime.support_bundle import build_evidence_ref
 
     shots, customer_logs = _attached_payloads(attachments)
     evidence = build_evidence_ref(screenshots=shots, customer_logs=customer_logs)
@@ -508,7 +508,7 @@ async def _receive_pending_report(
     request: Any, tenant_id: int | None, message: str, missing: list[str]
 ) -> dict[str, Any]:
     """Use normal authenticated intake without inventing Work Order evidence."""
-    from app.fastapi_routes.private_mod_delivery_context import (
+    from app.application.private_mod_delivery_context import (
         _private_delivery_market_token,
     )
 

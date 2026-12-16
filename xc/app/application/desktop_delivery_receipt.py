@@ -72,7 +72,7 @@ async def report_desktop_login_delivery_receipt(market_token: str) -> dict[str, 
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     try:
-        from app.fastapi_routes.market_account import _proxy_json
+        from app.application.market_account import _proxy_json
 
         response = await _proxy_json(
             "POST",

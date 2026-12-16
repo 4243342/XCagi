@@ -11,10 +11,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app.application import auth_app_service, enterprise_login_flow
+from app.application import auth_app_service, enterprise_login_flow, market_account
 from app.application import elt_login_authorization as account_sessions
 from app.db.models import Permission, Role, Tenant, User, UserSession, role_permissions
-from app.fastapi_routes import market_account
 from app.fastapi_routes import reviewed_excel_template as routes
 from app.fastapi_routes.domains.auth.auth_routes import router as auth_router
 from app.fastapi_routes.template_api import router as template_router

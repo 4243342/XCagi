@@ -17,6 +17,7 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
+      "@vue-flow/core": ["./node_modules/@vue-flow/core"],
       "vue": ["./node_modules/vue"],
       "vue/*": ["./node_modules/vue/*"],
       "element-plus": ["./node_modules/element-plus"]

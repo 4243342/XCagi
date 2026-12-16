@@ -162,7 +162,7 @@ def test_operations_health_projected_from_bound_admin_session(
 ):
     actor, context = _market_admin(trusted_actor, monkeypatch, None)
     resolve = AsyncMock(return_value="fixture")
-    monkeypatch.setattr("app.fastapi_routes.market_account.resolve_valid_market_access_token", resolve)
+    monkeypatch.setattr("app.application.market_account.resolve_valid_market_access_token", resolve)
     from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
 
     result = execute_registered_workflow_tool("market", "operations_health", {"_runtime_context": context})

@@ -71,7 +71,7 @@ def test_neuro_llm_and_evolution_unavailable_are_not_reported_healthy():
 
 
 def _model_probe(monkeypatch, *, proxy_result=None, proxy=None):
-    from app.fastapi_routes import market_account as market
+    from app.application import market_account as market
     from app.infrastructure.auth import dependencies as auth
 
     calls = []
@@ -131,7 +131,7 @@ def test_anonymous_invalid_and_owner_mismatched_health_never_queries_model(monke
     calls = _model_probe(monkeypatch)
     assert asyncio.run(health._session_model_health(_request())) is None
     assert asyncio.run(health._session_model_health(_request("expired"))) is None
-    monkeypatch.setattr("app.fastapi_routes.market_account._user_id_from_session", lambda _: 99)
+    monkeypatch.setattr("app.application.market_account._user_id_from_session", lambda _: 99)
     assert asyncio.run(health._session_model_health(_request("A"))) is None
     assert calls == []
 
@@ -139,7 +139,7 @@ def test_anonymous_invalid_and_owner_mismatched_health_never_queries_model(monke
 def test_missing_session_token_cannot_use_host_credentials(monkeypatch):
     calls = _model_probe(monkeypatch)
     monkeypatch.setenv("MODSTORE_AUTH_TOKEN", "synthetic-host-token")
-    monkeypatch.setattr("app.fastapi_routes.market_account.session_market_token", lambda _: "")
+    monkeypatch.setattr("app.application.market_account.session_market_token", lambda _: "")
     assert asyncio.run(health._session_model_health(_request("A"))) == {"status": "login_required"}
     assert calls == []
 

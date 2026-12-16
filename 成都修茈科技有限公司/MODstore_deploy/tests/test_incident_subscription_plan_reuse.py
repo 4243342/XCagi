@@ -5,20 +5,20 @@ import json
 import pytest
 
 import modstore_server.models as models
-from modstore_server import incident_bus, incident_dispatch
+from modstore_server import incident_dispatch, incident_routing
 from modstore_server.models_cs import CustomerServiceSession, CustomerServiceTicket
 from tests.test_incident_bus import admin_user, fresh_db  # noqa: F401
 
 
 def test_intake_routing_suggestions_cannot_duplicate_persisted_team(monkeypatch):
     monkeypatch.setattr(
-        incident_bus,
+        incident_routing,
         "_extract_routing_plan",
         lambda result: [{"proposed_owner": "another-fixer"}],
     )
     calls = []
     monkeypatch.setattr(
-        incident_bus,
+        incident_routing,
         "execute_employee_task",
         lambda *a, **k: calls.append((a, k)) or {"ok": True},
     )
@@ -84,7 +84,7 @@ def test_customer_status_subscriber_keeps_original_team_context(admin_user, monk
         lambda _: {"claimed": True, "ok": False},
     )
     monkeypatch.setattr(incident_dispatch, "management_event_handoffs", lambda *_: [])
-    monkeypatch.setattr(incident_bus, "_catalog_employee_ids", lambda _: members)
+    monkeypatch.setattr(incident_routing, "_catalog_employee_ids", lambda _: members)
     monkeypatch.setattr(
         "modstore_server.duty_workforce_contracts.duty_event_execution_input",
         lambda *a, **k: {},
@@ -95,7 +95,7 @@ def test_customer_status_subscriber_keeps_original_team_context(admin_user, monk
     )
     calls = []
     monkeypatch.setattr(
-        incident_bus,
+        incident_routing,
         "execute_employee_task",
         lambda eid, task, data, **kwargs: (calls.append((eid, task, data)) or {"ok": True}),
     )
@@ -149,10 +149,10 @@ def test_terminal_or_unplanned_claim_never_launches_subscriber_repair(
         lambda _: {"claimed": True, "ok": False, "reason": reason},
     )
     monkeypatch.setattr(incident_dispatch, "management_event_handoffs", lambda *_: [])
-    monkeypatch.setattr(incident_bus, "_catalog_employee_ids", lambda _: {"intake-dispatcher"})
+    monkeypatch.setattr(incident_routing, "_catalog_employee_ids", lambda _: {"intake-dispatcher"})
     calls = []
     monkeypatch.setattr(
-        incident_bus,
+        incident_routing,
         "execute_employee_task",
         lambda *a, **k: calls.append((a, k)) or {"ok": True},
     )

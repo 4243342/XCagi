@@ -406,6 +406,35 @@ def runtime_entry(trusted_actor, tmp_path, monkeypatch):
     _close_fixture_runtime(state)
 
 
+def bind_reviewed_csv_spans(prompt, assessment, document, upload_id, expected_lines, response_id,
+                            *, replacement=None):
+    """Bind each known CSV line and any replacement answer to its own source span."""
+    goal, = assessment["goals"]
+    for index, span in enumerate(prompt["source_batch"]):
+        if span["source_id"] == "request":
+            continue
+        excerpt = span["text"].strip()
+        if span["source_id"] == f"attachment:{upload_id}":
+            assert excerpt in expected_lines
+            citation = next(k for k, v in document["blocks"].items() if excerpt in v)
+        else:
+            assert replacement and span["source_id"].startswith("answer:")
+            assert excerpt == replacement
+            citation = goal["file_citations"][0]["source_block_id"]
+        assessment["goals"].append(
+            {
+                **goal,
+                "goal_id": f"price-source-{index}",
+                "source_id": span["source_id"],
+                "source": excerpt,
+                "source_span_ids": [span["span_id"]],
+                "file_citations": [
+                    {"source_block_id": citation, "response_block_id": response_id}
+                ],
+            }
+        )
+
+
 def fixture_goal_review(
     prompt, *, kind, source=None, evidence_ids=None, status="satisfied", feedback=""
 ):
@@ -518,6 +547,24 @@ def finish_queued_chat(state, ack):
     )
 
 
+def seed_pre_receipt_job(monkeypatch):
+    """Recreate the pre-#3077 parent schema before its first durable admission.
+
+    The real verifier, queue, ledger and subsequent resumes are unchanged.
+    Only use for scenarios requiring an independent review already in flight.
+    """
+    from app.application.agent_runtime import gateway
+
+    admit = gateway.admit_runtime_request
+
+    def admit_old_parent(run, key, digest, turn_id):
+        if not run.metadata.get("runtime_requests"):
+            assert run.metadata.pop("runtime_completion_basis") == "receipts"
+        return admit(run, key, digest, turn_id)
+
+    monkeypatch.setattr(gateway, "admit_runtime_request", admit_old_parent)
+
+
 @pytest.fixture
 def dynamic_chat_runtime(runtime_entry, monkeypatch):
     """Real prepare/SQL/MCP/verifier/gateway; only Xiaox SDK and upstream are fixtures."""
@@ -537,6 +584,7 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
     state.inventory_requests = []
     state.inventory_kind = "read"
     state.inventory_requirements = None
+    state.native_inputs = []
     state.on_turn = lambda binding: None
     state.actions = None
     state.reply = "本轮模型已结束。"
@@ -744,6 +792,7 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
                 return receipt
 
             state.execute, state.assess = execute, assess
+            state.native_inputs.append(text)
             state.on_turn(binding)
             if state.script is not None:
                 reply = state.script(binding, text)

@@ -94,7 +94,7 @@ rsync() {
                 "sync",
                 str(tmp_path),
                 sha,
-                str(script.with_name("xcmax_release_sync_prune.py")),
+                str(ROOT / "ops/dr/xcmax_release_sync_prune.py"),
                 outcome,
             ],
             text=True,
@@ -190,3 +190,16 @@ rsync() {
         assert len(calls.read_text().splitlines()) == 8
         assert {path: path.read_bytes() for path in success_paths} == saved
         assert manifest.read_text(encoding="utf-8") == raw
+
+
+def test_checkout_and_packaged_prune_locations(tmp_path):
+    script = SCRIPTS[1]
+    text = script.read_text(encoding="utf-8")
+    block = text[text.index("SCRIPT_DIR="):text.index("\nfi", text.index("SCRIPT_DIR=")) + 3]
+    probe = tmp_path / "resolve.sh"
+    probe.write_text(block + '\nprintf "%s" "$PRUNE_HELPER"\n')
+    assert Path(subprocess.check_output(["bash", str(probe)], text=True)) == (
+        tmp_path / "xcmax_release_sync_prune.py"
+    )
+    assert not script.with_name("xcmax_release_sync_prune.py").exists()
+    assert (script.parent / "../../../ops/dr/xcmax_release_sync_prune.py").resolve().is_file()

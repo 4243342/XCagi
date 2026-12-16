@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import HTTPException, Request
 
-from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
+from app.application.ai_chat.compat import helpers as chat_helpers
 from app.fastapi_routes.domains.conversation import helpers
 
 # ---------------------------------------------------------------------------

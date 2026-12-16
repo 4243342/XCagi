@@ -374,166 +374,37 @@ def _apply_real_absorption_unguarded(payload: dict[str, Any]) -> dict[str, Any]:
         encoding="utf-8",
     )
     changed_files = _changed_files(before, tracked_paths)
-    gates = [
-        _run_command(
+
+    def parse_module(path: Path) -> dict[str, Any]:
+        return _run_command(
             [
                 _python(payload),
                 "-c",
                 "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                str(absorption_quality_path),
+                str(path),
             ],
             root,
             timeout=60,
-        ),
-        _run_command(
-            [
-                _python(payload),
-                "-c",
-                "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                str(module_path),
-            ],
+        )
+
+    def run_test(path: Path) -> dict[str, Any]:
+        return _run_command(
+            [_python(payload), "-m", "pytest", str(path.relative_to(root)), "-q"],
             root,
-            timeout=60,
-        ),
-    ]
+            timeout=120,
+        )
+
+    gates = [parse_module(absorption_quality_path), parse_module(module_path)]
     if can_synthesize_behavior:
-        gates.extend(
-            [
-                _run_command(
-                    [
-                        _python(payload),
-                        "-c",
-                        "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                        str(weights_module),
-                    ],
-                    root,
-                    timeout=60,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-m",
-                        "pytest",
-                        str(weights_test.relative_to(root)),
-                        "-q",
-                    ],
-                    root,
-                    timeout=120,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-c",
-                        "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                        str(rules_module),
-                    ],
-                    root,
-                    timeout=60,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-m",
-                        "pytest",
-                        str(rules_test.relative_to(root)),
-                        "-q",
-                    ],
-                    root,
-                    timeout=120,
-                ),
-            ]
-        )
-    if (
-        writes_capability_model
-        or capability_path.is_file()
-        and capability_test_path.is_file()
-    ):
-        gates.extend(
-            [
-                _run_command(
-                    [
-                        _python(payload),
-                        "-c",
-                        "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                        str(capability_path),
-                    ],
-                    root,
-                    timeout=60,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-m",
-                        "pytest",
-                        str(capability_test_path.relative_to(root)),
-                        "-q",
-                    ],
-                    root,
-                    timeout=120,
-                ),
-            ]
-        )
+        gates.extend([parse_module(weights_module), run_test(weights_test)])
+        gates.extend([parse_module(rules_module), run_test(rules_test)])
+    if writes_capability_model or (capability_path.is_file() and capability_test_path.is_file()):
+        gates.extend([parse_module(capability_path), run_test(capability_test_path)])
     if writes_review_context_bias:
-        gates.extend(
-            [
-                _run_command(
-                    [
-                        _python(payload),
-                        "-c",
-                        "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                        str(review_context_bias_path),
-                    ],
-                    root,
-                    timeout=60,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-m",
-                        "pytest",
-                        str(review_context_bias_test_path.relative_to(root)),
-                        "-q",
-                    ],
-                    root,
-                    timeout=120,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-c",
-                        "import ast,pathlib,sys; ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
-                        str(review_policy_path),
-                    ],
-                    root,
-                    timeout=60,
-                ),
-                _run_command(
-                    [
-                        _python(payload),
-                        "-m",
-                        "pytest",
-                        str(review_policy_test_path.relative_to(root)),
-                        "-q",
-                    ],
-                    root,
-                    timeout=120,
-                ),
-            ]
-        )
+        gates.extend([parse_module(review_context_bias_path), run_test(review_context_bias_test_path)])
+        gates.extend([parse_module(review_policy_path), run_test(review_policy_test_path)])
     if writes_frontend_visual:
-        gates.append(
-            _run_command(
-                [
-                    _python(payload),
-                    "-m",
-                    "pytest",
-                    str(frontend_visual_test_path.relative_to(root)),
-                    "-q",
-                ],
-                root,
-                timeout=120,
-            )
-        )
+        gates.append(run_test(frontend_visual_test_path))
     if payload.get("run_local_gates"):
         gates.extend(_local_gate_commands(root, payload))
     changed_files = _changed_files(before, tracked_paths)

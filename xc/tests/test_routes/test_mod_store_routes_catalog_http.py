@@ -48,7 +48,7 @@ def update_catalog(monkeypatch):
         ("app.application.tenant_workspace_prefs", "resolve_workspace_owner_id", current_owner),
         ("app.infrastructure.mods.install_receipts", "read_verified_install", lambda mid: None),
         (
-            "app.fastapi_routes.private_mod_delivery_context",
+            "app.application.private_mod_delivery_context",
             "_private_delivery_market_token",
             market_token,
         ),

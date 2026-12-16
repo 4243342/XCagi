@@ -540,7 +540,7 @@ def test_stream_progress_and_setup_failure_never_emit_unverified_draft(monkeypat
 def test_json_and_sse_done_share_actionable_setup_error_contract(entry, setup_code, resume):
     """Exercise the real stream serializer with the exact synchronous chat result."""
     from app.application.agent_runtime.configuration import RuntimeSetupError
-    from app.fastapi_routes.xcagi_compat_chat_helpers import _sse_event_line
+    from app.application.ai_chat.compat.helpers import _sse_event_line
 
     invoke, execute, _service = entry
     execute.side_effect = RuntimeSetupError(setup_code, "PRIVATE backend credentials")

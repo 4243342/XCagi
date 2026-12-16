@@ -204,7 +204,7 @@ def load_store_routes(*, market_session):
     """Prepare the session dependencies used by the market HTTP controls."""
     if market_session:
         _ensure_stub(
-            "app.fastapi_routes.market_account",
+            "app.application.market_account",
             {"resolve_valid_market_access_token": AsyncMock(return_value="market-tok")},
         )
         _ensure_stub("app.infrastructure.auth")

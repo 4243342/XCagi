@@ -222,7 +222,7 @@ class DigestReader:
 
     async def get_digest_identity(self, request: Request):
         """透传远端「身份校验码」摘要；与修茈市场 ``verify-admin-digest-code`` 同一实现源。"""
-        from app.fastapi_routes.market_account import _market_base_url
+        from app.application.market_account import _market_base_url
 
         api_base = _market_base_url()
         out = await self._proxy(request, "GET", "/api/xcmax/admin/digest-identity")

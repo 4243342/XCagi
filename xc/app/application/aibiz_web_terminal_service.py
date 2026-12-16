@@ -50,7 +50,7 @@ _LANE_BY_TERMINAL = {
 
 async def _resolve_market_authorization(request: Request) -> str:
     try:
-        from app.fastapi_routes.market_account import (
+        from app.application.market_account import (
             _authorization_from_request,
             login_market_with_password,
             session_id_from_request,
@@ -177,7 +177,7 @@ async def build_terminal_payload(
     lane, workflow_node = _LANE_BY_TERMINAL.get(terminal, ("P-W", "SW"))
 
     try:
-        from app.fastapi_routes.market_account import (
+        from app.application.market_account import (
             _market_base_url,
         )
     except RECOVERABLE_ERRORS:
@@ -298,7 +298,7 @@ async def fetch_surface_page_payload(
             logger.exception("surface audit capture failed")
             return JSONResponse({"success": False, "message": "界面巡检暂不可用"}, status_code=500)
 
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
 
     surface_raw = _unwrap(
         await _proxy_json(
@@ -455,7 +455,7 @@ async def _fetch_remote_surface_audit(
     authorization: str,
     compact: bool = True,
 ) -> tuple[dict[str, Any], str]:
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.market_account import _proxy_json
 
     surface: dict[str, Any] = {}
     surface_note = ""

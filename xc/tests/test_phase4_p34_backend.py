@@ -6,7 +6,7 @@ import httpx
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
-from app.fastapi_routes import market_account as market_mod
+from app.application import market_account as market_mod
 from app.infrastructure.auth.client_shell_session import (
     ADMIN_SHELL,
     clear_session_cookie,

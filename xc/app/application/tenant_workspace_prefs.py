@@ -493,6 +493,7 @@ def _personal_runtime_level(
 ) -> int:
     from sqlalchemy import select
 
+    from app.application.market_account import fetch_market_subscription_level
     from app.db.models import UserPreference
     from app.db.session import get_host_db
     from app.domain.identity import (
@@ -501,7 +502,6 @@ def _personal_runtime_level(
         LIFE_IDENTITY_OWNER_PREFIX,
         LifeIdentity,
     )
-    from app.fastapi_routes.market_account import fetch_market_subscription_level
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.xiaox.binding import XiaoxBindingError
     from app.utils.async_runtime import run_coroutine_sync

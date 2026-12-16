@@ -493,9 +493,6 @@ async def test_asset_draft_records_creator_for_private_library_access(
     with zipfile.ZipFile(raw, "w") as archive:
         archive.writestr("new-draft/manifest.json", json.dumps(manifest))
     monkeypatch.setattr(
-        "modstore_server.models_db.get_session_factory", lambda: employee_access.factory
-    )
-    monkeypatch.setattr(
         "modstore_server.artifact_generator_blueprint.artifact_generator_preflight", lambda **_k: {}
     )
     monkeypatch.setattr(

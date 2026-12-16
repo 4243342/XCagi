@@ -14,12 +14,12 @@ from fastapi import Request
 
 from app.application import chat_business_safety as safety
 from app.application.ai_chat.compat import entry as planner_compat
+from app.application.ai_chat.compat import helpers as chat_helpers
 from app.domain.app_pure import chat_business_safety_attendance as attendance_safety
 from app.domain.app_pure import chat_business_safety_leave as leave_safety
 from app.domain.app_pure import chat_business_safety_output as output_safety
 from app.domain.app_pure import chat_business_safety_personnel as personnel_safety
 from app.domain.app_pure.chat_business_safety_core import BusinessActorIdentity, BusinessChatIntent
-from app.fastapi_routes import xcagi_compat_chat_helpers as chat_helpers
 
 LEGACY_OWNER_CONTEXT = {"authenticated_username": "SUNBIRD"}
 
@@ -269,10 +269,12 @@ def test_authenticated_server_identity_beats_web_conversation_user_id(
         "_authenticated_user_from_request",
         lambda _request: SimpleNamespace(id=77, username="SUNBIRD", display_name="李四"),
     )
+    from starlette.requests import Request
+
     result = safety.try_handle_business_chat_action(
         "我2026年7月13日有没有迟到？",
         user_id="web_normal_fake-session-id",
-        request=object(),
+        request=Request({"type": "http", "headers": []}),
     )
     assert result is not None
     assert "李四有迟到标记" in result["response"]

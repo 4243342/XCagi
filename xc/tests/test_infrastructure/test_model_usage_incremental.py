@@ -13,7 +13,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from app.infrastructure.billing import model_usage as usage
+from app.infrastructure.billing import model_usage_ledger as usage
+from app.infrastructure.billing import model_usage_records as records
 from tests.test_infrastructure.usage_summary_checks import committed_summary
 
 
@@ -53,9 +54,9 @@ def test_json_migrates_once_and_downgrade_reupgrade_preserves_new_balance(ledger
     assert not ledger.exists()
     backups = list(ledger.parent.glob("*.legacy.json"))
     assert len(backups) == 1 and json.loads(backups[0].read_text()) == original
-    usage.record_model_usage(user_id="u", usage_key="new", cost_units=7)
+    records.record_model_usage(user_id="u", usage_key="new", cost_units=7)
     assert usage.get_model_wallet("u")["balance_units"] == 88
-    assert usage.record_model_usage(user_id="u", usage_key="old", cost_units=999)["cost_units"] == 5
+    assert records.record_model_usage(user_id="u", usage_key="old", cost_units=999)["cost_units"] == 5
     usage.export_model_usage_ledger(ledger, retire_database=True)
     assert not usage.model_usage_database_path().exists()
     assert len(list(ledger.parent.glob("*.rollback-*.sqlite3"))) == 1
@@ -106,7 +107,8 @@ def test_concurrent_process_first_open_migrates_and_archives_once(ledger, legacy
     original = seed(ledger)
     code = r"""
 import json, sqlite3, sys
-from app.infrastructure.billing import model_usage as usage
+from app.infrastructure.billing import model_usage_ledger as usage
+from app.infrastructure.billing import model_usage_records as records
 from tests.test_infrastructure.usage_summary_checks import committed_summary
 
 connect = sqlite3.connect
@@ -128,7 +130,7 @@ class ContendedConnection(sqlite3.Connection):
 usage.sqlite3.connect = lambda *a, **kw: connect(*a, factory=ContendedConnection, **kw)
 if sys.argv[1] == "legacy":
     usage._enable_usage_wal = lambda db: db.execute("PRAGMA journal_mode=WAL")
-entry = usage.record_model_usage(user_id="u", usage_key="cold-process", cost_units=9)
+entry = records.record_model_usage(user_id="u", usage_key="cold-process", cost_units=9)
 print(json.dumps({"usage_id": entry["usage_id"]}), flush=True)
 """
     holder = sqlite3.connect(usage.model_usage_database_path())
@@ -263,7 +265,7 @@ def test_transaction_failure_cannot_leave_partial_wallet_debit(ledger):
             "CREATE TRIGGER reject_usage BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'injected'); END"
         )
     with pytest.raises(sqlite3.IntegrityError):
-        usage.record_model_usage(user_id="u", usage_key="fail", cost_units=7)
+        records.record_model_usage(user_id="u", usage_key="fail", cost_units=7)
     assert usage.get_model_wallet("u")["balance_units"] == 100
     assert usage.list_model_usage_entries() == []
 
@@ -273,7 +275,7 @@ def test_threads_and_processes_share_usage_key_and_refund_idempotency(ledger):
     with ThreadPoolExecutor(max_workers=8) as pool:
         entries = list(
             pool.map(
-                lambda _: usage.record_model_usage(user_id="u", usage_key="thread", cost_units=7),
+                lambda _: records.record_model_usage(user_id="u", usage_key="thread", cost_units=7),
                 range(24),
             )
         )
@@ -294,7 +296,7 @@ def test_threads_and_processes_share_usage_key_and_refund_idempotency(ledger):
     assert all(result.returncode == 0 for result in results), [result.stderr for result in results]
     assert usage.get_model_wallet("u")["balance_units"] == 84
     with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(lambda _: usage.refund_tool_usage(usage_key="process"), range(24)))
+        list(pool.map(lambda _: records.refund_tool_usage(usage_key="process"), range(24)))
     assert usage.get_model_wallet("u")["balance_units"] == 93
     summary = usage._load_usage_state()["summary"]
     assert summary["entry_count"] == 2 and summary["refund_entry_count"] == 1
@@ -314,8 +316,8 @@ def test_hot_append_and_duplicate_lookup_do_not_reload_or_scan_history(ledger, m
         return summarize(entries)
 
     monkeypatch.setattr(usage, "_usage_summary", bounded_summary)
-    usage.record_model_usage(user_id="u", usage_key="new", cost_units=1)
-    assert usage.record_model_usage(usage_key="0")["usage_id"] == "0"
+    records.record_model_usage(user_id="u", usage_key="new", cost_units=1)
+    assert records.record_model_usage(usage_key="0")["usage_id"] == "0"
     with usage._usage_db() as db:
         plan = db.execute(
             "EXPLAIN QUERY PLAN SELECT payload FROM entries WHERE user_id=? ORDER BY created_at DESC LIMIT 5",
@@ -343,11 +345,11 @@ def test_market_success_local_failure_replays_same_owner_amount_and_remote_key(l
 
     monkeypatch.setattr(usage, "_save_entry", crash)
     with pytest.raises(OSError):
-        usage.record_model_usage(user_id="u", usage_key="remote", cost_units=7)
+        records.record_model_usage(user_id="u", usage_key="remote", cost_units=7)
     with pytest.raises(RuntimeError, match="Pending"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     monkeypatch.setattr(usage, "_save_entry", save)
-    result = usage.record_model_usage(user_id="other", usage_key="remote", cost_units=999)
+    result = records.record_model_usage(user_id="other", usage_key="remote", cost_units=999)
     assert result["user_id"] == "u" and result["cost_units"] == 7
     assert calls[0] == calls[1] and charged == {"remote": 7}
     assert usage._load_usage_state()["summary"]["entry_count"] == 1
@@ -408,26 +410,26 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
 
     client_type = httpx.Client
     monkeypatch.setattr(
-        usage.httpx,
+        httpx,
         "Client",
         lambda **kwargs: client_type(transport=httpx.MockTransport(remote), **kwargs),
     )
-    first = usage.record_model_usage(user_id="u", usage_key="remote-http", cost_units=7)
+    first = records.record_model_usage(user_id="u", usage_key="remote-http", cost_units=7)
     assert first["billing_status"] == "market_debit_pending"
     assert first["wallet_debit"]["outcome_unknown"]
     assert committed_summary(usage.model_usage_database_path())["entry_count"] == 0
-    assert usage.refund_tool_usage(usage_key="remote-http")["refund_status"] == "debit_pending"
+    assert records.refund_tool_usage(usage_key="remote-http")["refund_status"] == "debit_pending"
     with pytest.raises(RuntimeError, match="Pending market debits"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     count = len(calls)
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "other-account")
-    changed = usage.record_model_usage(user_id="other", usage_key="remote-http", cost_units=999)
+    changed = records.record_model_usage(user_id="other", usage_key="remote-http", cost_units=999)
     assert changed["billing_status"] == "market_debit_pending" and len(calls) == count
     assert committed_summary(usage.model_usage_database_path())["entry_count"] == 0
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original-test-credential")
     monkeypatch.setenv("MODEL_USAGE_MARKET_BASE_URL", "https://different-market.test")
     monkeypatch.setenv("MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT", "100.00")
-    recovered = usage.record_model_usage(user_id="other", usage_key="remote-http", cost_units=999)
+    recovered = records.record_model_usage(user_id="other", usage_key="remote-http", cost_units=999)
     assert recovered["billing_status"] == "debited" and recovered["user_id"] == "u"
     assert recovered["cost_units"] == 7 and charges == {"remote-http:settle": "0.07"}
     assert committed_summary(usage.model_usage_database_path())["cost_units_total"] == 7
@@ -440,13 +442,13 @@ def test_market_unknown_http_outcome_reconciles_frozen_request_before_refund_or_
         == 1
     )
     assert (
-        usage.refund_tool_usage(usage_key="remote-http", refund_key="refund-once")["refund_status"]
+        records.refund_tool_usage(usage_key="remote-http", refund_key="refund-once")["refund_status"]
         == "refund_pending"
     )
     with pytest.raises(RuntimeError, match="Pending market refunds"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     assert (
-        usage.refund_tool_usage(usage_key="remote-http", refund_key="different")["refund_status"]
+        records.refund_tool_usage(usage_key="remote-http", refund_key="different")["refund_status"]
         == "refunded"
     )
     assert refunds == {"refund-once": "0.07"}
@@ -462,7 +464,7 @@ def test_known_market_rejection_is_not_an_uncertain_charge(ledger, monkeypatch):
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-credential")
     client_type = httpx.Client
     monkeypatch.setattr(
-        usage.httpx,
+        httpx,
         "Client",
         lambda **kwargs: client_type(
             transport=httpx.MockTransport(
@@ -471,9 +473,9 @@ def test_known_market_rejection_is_not_an_uncertain_charge(ledger, monkeypatch):
             **kwargs,
         ),
     )
-    result = usage.record_model_usage(user_id="u", usage_key="rejected", cost_units=7)
+    result = records.record_model_usage(user_id="u", usage_key="rejected", cost_units=7)
     assert result["billing_status"] == "insufficient_balance"
-    assert usage.refund_tool_usage(usage_key="rejected")["refund_status"] == "not_charged"
+    assert records.refund_tool_usage(usage_key="rejected")["refund_status"] == "not_charged"
     usage.export_model_usage_ledger(ledger, retire_database=True)
 
 
@@ -488,12 +490,12 @@ def test_market_wait_does_not_hold_database_writer_or_global_usage_lock(ledger, 
 
     monkeypatch.setattr(usage, "_apply_market_wallet_debit", remote)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(usage.record_model_usage, usage_key="slow", user_id="u", cost_units=1)
+        pending = pool.submit(records.record_model_usage, usage_key="slow", user_id="u", cost_units=1)
         try:
             assert entered.wait(1)
             assert usage.set_model_wallet_balance("other", 100)["balance_units"] == 100
             monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
-            assert usage.record_model_usage(usage_key="fast", cost_units=1)["usage_key"] == "fast"
+            assert records.record_model_usage(usage_key="fast", cost_units=1)["usage_key"] == "fast"
             assert not pending.done()
         finally:
             release.set()
@@ -508,13 +510,13 @@ def test_pending_refund_and_failed_export_preserve_active_database(ledger, monke
         lambda **_: ("debited", {"status": "debited", "hold_no": "H"}),
     )
     monkeypatch.setattr(usage, "_apply_market_wallet_refund", lambda **_: ("refund_pending", {}))
-    usage.record_model_usage(user_id="u", usage_key="k", cost_units=1)
-    usage.refund_tool_usage(usage_key="k")
+    records.record_model_usage(user_id="u", usage_key="k", cost_units=1)
+    records.refund_tool_usage(usage_key="k")
     with pytest.raises(RuntimeError, match="refunds"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     assert not ledger.exists() and usage.model_usage_database_path().is_file()
     monkeypatch.setattr(usage, "_apply_market_wallet_refund", lambda **_: ("refunded", {}))
-    usage.refund_tool_usage(usage_key="k")
+    records.refund_tool_usage(usage_key="k")
     ledger.write_text("existing export", encoding="utf-8")
     monkeypatch.setattr(
         usage.os, "replace", lambda *_: (_ for _ in ()).throw(OSError("replace failed"))
@@ -557,8 +559,8 @@ def test_desktop_locator_is_atomic_once_per_path_and_not_written_for_bad_migrati
     usage.set_model_wallet_balance("u", 100)
     assert json.loads(marker.read_text()) == {"version": 1, "ledger_path": str(ledger.resolve())}
     stamp = marker.stat().st_mtime_ns
-    usage.record_model_usage(user_id="u", usage_key="1", cost_units=1)
-    usage.record_model_usage(user_id="u", usage_key="2", cost_units=1)
+    records.record_model_usage(user_id="u", usage_key="1", cost_units=1)
+    records.record_model_usage(user_id="u", usage_key="2", cost_units=1)
     assert marker.stat().st_mtime_ns == stamp
     other = ledger.parent / "custom.json"
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(other))
@@ -627,20 +629,20 @@ def test_incomplete_market_refund_stays_recoverable(ledger, monkeypatch, bad):
 
     client_type = httpx.Client
     monkeypatch.setattr(
-        usage.httpx,
+        httpx,
         "Client",
         lambda **kwargs: client_type(transport=httpx.MockTransport(dispatch), **kwargs),
     )
-    usage.record_model_usage(user_id="u", usage_key="reconcile", cost_units=7)
-    pending = usage.refund_tool_usage(usage_key="reconcile", refund_key="original")
+    records.record_model_usage(user_id="u", usage_key="reconcile", cost_units=7)
+    pending = records.refund_tool_usage(usage_key="reconcile", refund_key="original")
     assert pending["refund_status"] == "refund_pending"
     with pytest.raises(RuntimeError, match="Pending market refunds"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "different-owner")
-    assert usage.refund_tool_usage(usage_key="reconcile")["refund_status"] == "refund_pending"
+    assert records.refund_tool_usage(usage_key="reconcile")["refund_status"] == "refund_pending"
     assert keys == ["original"]
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "test-owner")
-    fixed = usage.refund_tool_usage(usage_key="reconcile", refund_key="another")
+    fixed = records.refund_tool_usage(usage_key="reconcile", refund_key="another")
     assert fixed["refund_status"] == "refunded" and keys == ["original", "original"]
     assert fixed["refund"].get("outcome_unknown") is None
     usage.export_model_usage_ledger(ledger, retire_database=True)
@@ -720,26 +722,26 @@ def test_historical_complete_market_receipt_is_reconciled_read_only(ledger, monk
 
     client_type = httpx.Client
     monkeypatch.setattr(
-        usage.httpx,
+        httpx,
         "Client",
         lambda **kwargs: client_type(transport=httpx.MockTransport(remote), **kwargs),
     )
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "changed-account")
-    first = usage.record_model_usage(usage_key="old-market", user_id="other", cost_units=999)
+    first = records.record_model_usage(usage_key="old-market", user_id="other", cost_units=999)
     assert first["billing_status"] == "market_debit_pending" and not reads
     assert committed_summary(usage.model_usage_database_path()) == pending_summary
     monkeypatch.setenv("MODEL_USAGE_MARKET_AUTH_TOKEN", "original")
-    pending = usage.record_model_usage(usage_key="old-market")
+    pending = records.record_model_usage(usage_key="old-market")
     assert pending["billing_status"] == "market_debit_pending"
     assert committed_summary(usage.model_usage_database_path()) == pending_summary
     with pytest.raises(RuntimeError, match="Pending"):
         usage.export_model_usage_ledger(ledger, retire_database=True)
-    success = usage.record_model_usage(usage_key="old-market")
+    success = records.record_model_usage(usage_key="old-market")
     assert success["billing_status"] == "debited"
     assert success["user_id"] == "u" and success["cost_units"] == 7
     assert success["wallet_debit"]["settlement_readback"] == committed
     assert committed_summary(usage.model_usage_database_path()) == expected
-    assert usage.record_model_usage(usage_key="old-market") == success
+    assert records.record_model_usage(usage_key="old-market") == success
     assert reads == ["Bearer original", "Bearer original"] and not responses
     assert committed_summary(usage.model_usage_database_path()) == expected
     with usage._usage_db() as db:

@@ -19,7 +19,7 @@ from app.db.models.permission import Role
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
 from app.domain.context.session_context import format_runtime_context_for_llm
-from app.fastapi_routes.dataset_access import dataset_access_context_from_request
+from app.infrastructure.auth.dataset_access import dataset_access_context_from_request
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_dataset_query_pool import query_pool as query_pool
 

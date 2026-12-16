@@ -40,7 +40,7 @@ async def _assert_shared_software_terminal_workflow_label_0(self, _case_value_0,
             return_value=(mock_surface, "note"),
         ),
         patch(
-            "app.fastapi_routes.market_account._market_base_url", return_value="https://example.com"
+            "app.application.market_account._market_base_url", return_value="https://example.com"
         ),
     ):
         result = await build_terminal_payload(request, terminal=_case_value_1)
@@ -66,11 +66,11 @@ async def _assert_shared_digest_creds_duplicate_with_env_skipped_1(
     monkeypatch.setenv("MODSTORE_DIGEST_ADMIN_PASSWORD", _case_value_3)
     request = MagicMock()
     with (
-        patch("app.fastapi_routes.market_account.session_id_from_request", return_value=""),
+        patch("app.application.market_account.session_id_from_request", return_value=""),
         patch("app.application.surface_audit_demo_account.demo_username", return_value=""),
         patch("app.application.surface_audit_demo_account.demo_password", return_value=""),
         patch(
-            "app.fastapi_routes.market_account.login_market_with_password",
+            "app.application.market_account.login_market_with_password",
             new_callable=AsyncMock,
             return_value={"success": True, "token": _case_value_5},
         ) as mock_login,
@@ -99,7 +99,7 @@ async def _assert_shared_no_auth_with_pages_includes_android_audit_2(
             return_value=(mock_surface, _case_value_3),
         ),
         patch(
-            "app.fastapi_routes.market_account._market_base_url", return_value="https://example.com"
+            "app.application.market_account._market_base_url", return_value="https://example.com"
         ),
     ):
         result = await build_terminal_payload(request, terminal="app")
@@ -686,7 +686,7 @@ class TestResolveSurfaceAuditBranchCov:
             surface, note = await _resolve_surface_audit(
                 "P-W", refresh=False, authorization="", compact=True
             )
-        assert "本地 Playwright" in note or "xiu-ci.com" in note
+        assert note == "本地 Playwright · 营销静态站 xiu-ci.com · 今日缓存"
 
     @pytest.mark.asyncio
     async def test_local_ps_lane_note(self, monkeypatch):
@@ -1016,11 +1016,11 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="session123",
             ),
             patch(
-                "app.fastapi_routes.market_account._authorization_from_request",
+                "app.application.market_account._authorization_from_request",
                 return_value="",
             ),
             patch(
@@ -1048,7 +1048,7 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1060,7 +1060,7 @@ class TestResolveMarketAuthorizationBranchCov:
                 return_value="",
             ),
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new_callable=AsyncMock,
                 return_value={"success": True, "token": ""},
             ),
@@ -1081,7 +1081,7 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1093,7 +1093,7 @@ class TestResolveMarketAuthorizationBranchCov:
                 return_value="",
             ),
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new_callable=AsyncMock,
                 return_value={"success": False},
             ),
@@ -1126,7 +1126,7 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1138,7 +1138,7 @@ class TestResolveMarketAuthorizationBranchCov:
                 return_value="samepass",
             ),
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new_callable=AsyncMock,
                 return_value={"success": True, "token": "env_token"},
             ) as mock_login,
@@ -1160,7 +1160,7 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1205,7 +1205,7 @@ class TestResolveMarketAuthorizationBranchCov:
         ]
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1217,7 +1217,7 @@ class TestResolveMarketAuthorizationBranchCov:
                 return_value="",
             ),
             patch(
-                "app.fastapi_routes.market_account.login_market_with_password",
+                "app.application.market_account.login_market_with_password",
                 new_callable=AsyncMock,
                 side_effect=login_results,
             ),
@@ -1237,7 +1237,7 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1265,7 +1265,7 @@ class TestResolveMarketAuthorizationBranchCov:
         request = MagicMock()
         with (
             patch(
-                "app.fastapi_routes.market_account.session_id_from_request",
+                "app.application.market_account.session_id_from_request",
                 return_value="",
             ),
             patch(
@@ -1392,7 +1392,7 @@ class TestFetchSurfacePagePayloadBranchCov:
                 return_value="Bearer token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": True, "data": "not a dict"},
             ),
@@ -1414,7 +1414,7 @@ class TestFetchSurfacePagePayloadBranchCov:
                 return_value="Bearer token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": False, "message": "custom error msg"},
             ),
@@ -1435,7 +1435,7 @@ class TestFetchSurfacePagePayloadBranchCov:
                 return_value="Bearer token",
             ),
             patch(
-                "app.fastapi_routes.market_account._proxy_json",
+                "app.application.market_account._proxy_json",
                 new_callable=AsyncMock,
                 return_value={"success": False},
             ),
@@ -1525,7 +1525,7 @@ class TestBuildTerminalPayloadBranchCov:
                 return_value=({}, "no data"),
             ),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):
@@ -1694,7 +1694,7 @@ class TestFetchRemoteSurfaceAuditBranchCov:
 
         # _error_response that is not JSONResponse
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value=JSONResponse({"error": "bad"}, status_code=500),
         ):
@@ -1708,7 +1708,7 @@ class TestFetchRemoteSurfaceAuditBranchCov:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"missing_route": "/api/custom-route"},
         ):
@@ -1722,7 +1722,7 @@ class TestFetchRemoteSurfaceAuditBranchCov:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"success": True, "data": "not a dict"},
         ):
@@ -1737,7 +1737,7 @@ class TestFetchRemoteSurfaceAuditBranchCov:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={},
         ):
@@ -1751,7 +1751,7 @@ class TestFetchRemoteSurfaceAuditBranchCov:
         from app.application.aibiz_web_terminal_service import _fetch_remote_surface_audit
 
         with patch(
-            "app.fastapi_routes.market_account._proxy_json",
+            "app.application.market_account._proxy_json",
             new_callable=AsyncMock,
             return_value={"success": True, "data": {"pages": []}},
         ) as mock_proxy:
@@ -1856,7 +1856,7 @@ class TestLoadSurfacePngBytesBranchCov:
             ),
             patch("httpx.AsyncClient", return_value=mock_client),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com/",
             ),
         ):
@@ -1885,7 +1885,7 @@ class TestLoadSurfacePngBytesBranchCov:
             ),
             patch("httpx.AsyncClient", return_value=mock_client),
             patch(
-                "app.fastapi_routes.market_account._market_base_url",
+                "app.application.market_account._market_base_url",
                 return_value="https://example.com",
             ),
         ):

@@ -81,8 +81,8 @@ def _counts(value: Any, keys: tuple[str, ...]) -> dict[str, int]:
 
 
 async def _read(path: str, authorization: str) -> dict[str, Any]:
+    from app.application.market_account import _market_http_timeout, _proxy_json
     from app.application.tool_execution_deadline import check_invocation_deadline, remaining_invocation_seconds
-    from app.fastapi_routes.market_account import _market_http_timeout, _proxy_json
 
     # HTTPX bounds each idle socket operation. A caller may own a tighter deadline.
     check_invocation_deadline()
@@ -282,8 +282,8 @@ def valid_observation(tool: str, action: str, params: dict, output: dict) -> boo
 async def execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.agent_orchestrator.tool_spec import validate_tool_call
+    from app.application.market_account import _auth_header, resolve_valid_market_access_token
     from app.application.market_llm.authentication import authenticated_agent_session_id
-    from app.fastapi_routes.market_account import _auth_header, resolve_valid_market_access_token
 
     if (tool_id, action) not in {
         ("market", "overview"), ("market", "catalog_query"), ("market", "operations_health"),

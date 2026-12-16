@@ -241,7 +241,7 @@ def prepare_chat_evidence(
     if context.get("_chat_evidence_prepared_marker") is _PREPARED_EVIDENCE:
         return dict(context)
     from app.application.task_conversation_store import durable_user_id, task_conversation_store
-    from app.fastapi_routes.dataset_access import dataset_access_context_from_request
+    from app.infrastructure.auth.dataset_access import dataset_access_context_from_request
 
     result = dict(context)
     for key in (

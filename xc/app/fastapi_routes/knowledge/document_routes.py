@@ -186,7 +186,9 @@ class DocumentRoutes:
                 )
                 from app.application.dataset_rag.models import _clean_key
                 from app.application.dataset_rag.source_authority import bind_source_authority
-                from app.fastapi_routes.dataset_access import dataset_access_context_from_request
+                from app.infrastructure.auth.dataset_access import (
+                    dataset_access_context_from_request,
+                )
 
                 access = dataset_access_context_from_request(request)
                 bind_source_authority(

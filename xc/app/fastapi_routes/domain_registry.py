@@ -40,22 +40,13 @@ DOMAIN_TO_DIR: dict[str, str] = {
 }
 
 # 顶层允许保留的 legacy/compat 文件白名单。
-# - xcagi_compat_chat_helpers.py：仍被 mod_sdk / application /
-#   mods-admin-runtime 桥接实时引用的 compat 辅助模块，已在 arch_fitness/layer_ratchet
-#   baseline 中登记为已知债，待后续迁入 domains/conversation、domains/product 后移除。
-ALLOWED_LEGACY_FILES: frozenset[str] = frozenset(
-    {
-        "xcagi_compat_chat_helpers.py",
-    }
-)
+ALLOWED_LEGACY_FILES: frozenset[str] = frozenset()
 
 # Implementation companions extracted from the approved compatibility
 # facades above.  They are not independently supported route entrypoints and
 # therefore must not expand ALLOWED_LEGACY_FILES.
 COMPAT_IMPLEMENTATION_FILES: frozenset[str] = frozenset(
     {
-        "xcagi_compat_chat_models.py",
-        "xcagi_compat_chat_stream.py",
         "xcagi_compat_product_actions.py",
     }
 )

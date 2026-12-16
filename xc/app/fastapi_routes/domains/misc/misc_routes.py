@@ -54,7 +54,7 @@ def fhd_db_write_token_verify(body: dict = Body(default_factory=dict)) -> dict:
 
 @router.post("/fhd/db-read-token/verify")
 def fhd_db_read_token_verify(request: Request, body: dict = Body(default_factory=dict)) -> dict:
-    from app.fastapi_routes.domains.conversation.helpers import (
+    from app.application.ai_chat.compat.helpers import (
         _CHAT_DB_READ_GRACE_SEC,
         _touch_chat_db_read_grace,
     )
@@ -487,4 +487,4 @@ def butler_profile_record_interaction(
         )
 
 
-# /api/market/llm-catalog 仅由 app.fastapi_routes.market_account 提供（见 register_all_routes 中优先挂载）。
+# /api/market/llm-catalog 仅由 app.application.market_account 提供（见 register_all_routes 中优先挂载）。

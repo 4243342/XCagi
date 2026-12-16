@@ -90,7 +90,7 @@ def compat_tts_translate(payload: dict[str, Any] = Body(default_factory=dict)):
 
 def _session_market_token(request: Request) -> str:
     try:
-        from app.fastapi_routes.market_account import session_id_from_request, session_market_token
+        from app.application.market_account import session_id_from_request, session_market_token
 
         return (session_market_token(session_id_from_request(request)) or "").strip()
     except RECOVERABLE_ERRORS:
@@ -115,8 +115,8 @@ def _platform_mimo_audio(
     """向平台要音频原始字节（不做 base64），供二进制/流式端点直接回传。"""
     from app.domain.shared_services.mimo_tts_service import is_configured
     from app.domain.shared_services.tts_service import _EDGE_VOICE_RE
-    from app.fastapi_routes.market_bridge.http_transport import _auth_header
-    from app.fastapi_routes.market_bridge.settings import _market_api_base_url
+    from app.infrastructure.market_bridge.http_transport import _auth_header
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
 
     platform_only = os.environ.get("XCAGI_TTS_PLATFORM_ONLY", "1").lower() not in {"0", "false"}
     if is_configured() and not platform_only:

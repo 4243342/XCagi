@@ -59,7 +59,6 @@ def delivery(tmp_path, monkeypatch, request):
     importlib.import_module("modstore_server.customer_service_api")
     import modstore_server.account_lifecycle as account_lifecycle
     import modstore_server.db.catalog as catalog_db
-    import modstore_server.models_db as models_db
     from modstore_server import (
         auth_service,
         customer_delivery_catalog,
@@ -127,7 +126,6 @@ def delivery(tmp_path, monkeypatch, request):
     monkeypatch.setattr(auth_service, "get_session_factory", lambda: sessions)
     monkeypatch.setattr(catalog_db, "get_session_factory", lambda: sessions)
     monkeypatch.setattr(account_lifecycle, "get_session_factory", lambda: sessions)
-    monkeypatch.setattr(models_db, "get_session_factory", lambda: sessions)
     monkeypatch.setattr(customer_delivery_catalog, "get_session_factory", lambda: sessions)
     monkeypatch.setattr(mod_sync_catalog_api, "_lib", lambda: library)
     with sessions.begin() as db:
@@ -419,7 +417,7 @@ def test_signed_sunbird_install_fresh_process_probe_and_lost_receipt(delivery):
 
 @pytest.mark.parametrize("delivery", ["broken-probe"], indirect=True)
 def test_actual_failed_sunbird_probe_returns_original_ticket_to_rework(delivery):
-    from modstore_server.models_webhook import OutboxEvent
+    from modstore_server.db.ops_events import OutboxEvent
 
     delivery.state["trusted"] = True
     host(delivery, "install")

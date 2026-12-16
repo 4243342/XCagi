@@ -234,7 +234,7 @@ def _funasr_text(message: dict[str, Any]) -> str:
 def _funasr_ws_url(token: str) -> str:
     from urllib.parse import quote
 
-    from app.fastapi_routes.market_bridge.settings import _market_api_base_url
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
 
     base = _market_api_base_url().rstrip("/")
     scheme, _, host = base.partition("://")
@@ -341,8 +341,8 @@ async def _platform_transcribe(
     import httpx
 
     from app.fastapi_routes.ai_assistant_tts import _session_market_token
-    from app.fastapi_routes.market_bridge.http_transport import _auth_header
-    from app.fastapi_routes.market_bridge.settings import _market_api_base_url
+    from app.infrastructure.market_bridge.http_transport import _auth_header
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
     from app.infrastructure.modstore_transport import httpx_async_client
 
     token = _session_market_token(request)
@@ -607,11 +607,11 @@ async def voice_command(
     reason = "auto_execute_disabled"
     if auto_execute:
         try:
-            from app.application.ai_chat_app_service import get_ai_chat_app_service
-            from app.fastapi_routes.ai_intent import _public_unified_chat_payload
-            from app.fastapi_routes.xcagi_compat_chat_helpers import (
+            from app.application.ai_chat.compat.helpers import (
                 _runtime_context_with_authenticated_actor,
             )
+            from app.application.ai_chat_app_service import get_ai_chat_app_service
+            from app.fastapi_routes.ai_intent import _public_unified_chat_payload
 
             runtime_context = _runtime_context_with_authenticated_actor(request, {})
             if session_id:
@@ -689,7 +689,7 @@ def _ws_market_token(ws: WebSocket) -> str:
     if not session_id:
         return ""
     try:
-        from app.fastapi_routes.market_account import session_market_token
+        from app.application.market_account import session_market_token
 
         return str(session_market_token(session_id) or "").strip()
     except RECOVERABLE_ERRORS:

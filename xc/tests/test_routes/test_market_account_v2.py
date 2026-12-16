@@ -1,4 +1,4 @@
-"""Tests for app.fastapi_routes.market_account — pure helper functions and token management."""
+"""Tests for app.application.market_account — pure helper functions and token management."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.fastapi_routes import market_account as ma
+from app.application import market_account as ma
 
 # ========================= _market_base_url ===================================
 

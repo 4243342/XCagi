@@ -25,7 +25,7 @@ class CustomerTickets:
         method: str = "GET",
         json_body: dict[str, Any] | None = None,
     ):
-        from app.fastapi_routes.market_account import session_market_token
+        from app.application.market_account import session_market_token
         from app.infrastructure.auth.dependencies import (
             resolve_session_user,
             session_id_from_request,

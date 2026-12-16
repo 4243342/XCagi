@@ -19,13 +19,13 @@ from app.application.private_mod_delivery_artifacts import (
     is_newer_version,
     update_private_mod_from_library,
 )
+from app.application.private_mod_delivery_context import (
+    _private_delivery_market_token,
+)
 from app.application.session_account_meta import load_session_account_meta
 from app.application.shared_issue_runtime import report_ready_issue_identities
 from app.enterprise.private_delivery_binding import (
     load_session_private_delivery_binding,
-)
-from app.fastapi_routes.private_mod_delivery_context import (
-    _private_delivery_market_token,
 )
 from app.infrastructure.auth.dependencies import session_id_from_request
 from app.infrastructure.mods.install_receipts import read_verified_install
