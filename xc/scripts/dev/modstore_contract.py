@@ -24,7 +24,7 @@ def contract_root() -> Path:
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
     # Consolidate ORM ownership, employee adapters and receipt and dispatch dependencies.
-    "modstore_server": "cf49efb22a4c581bad96d401ff3d80c6f9be7fe7",
+    "modstore_server": "f295ef64fd72907949d3abe5d7b2c7e622da3deb",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

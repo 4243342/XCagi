@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from modstore_server import models
 from modstore_server.db import db_base as base
 
@@ -63,7 +65,8 @@ def test_reuse_session_pool_for_same_postgres_config_and_replace_on_change(monke
             base._engine.dispose()
 
 
-def test_single_table_owner_and_legacy_column_round_trip(monkeypatch, tmp_path):
+@pytest.mark.parametrize("upgrade_path", ["alembic", "startup"])
+def test_single_table_owner_and_legacy_column_round_trip(monkeypatch, tmp_path, upgrade_path):
     import ast
 
     from sqlalchemy import create_engine
@@ -105,6 +108,16 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch, tmp_path):
     base.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(catalog, "get_session_factory", lambda: factory)
+    monkeypatch.setattr(base, "get_engine", lambda db_path=None: engine)
+    monkeypatch.setattr(base, "get_session_factory", lambda db_path=None: factory)
+
+    def upgrade():
+        if upgrade_path == "alembic":
+            command.stamp(config, "20261207_enterprise_solutions")
+            command.upgrade(config, "20261216_unified_models")
+        else:
+            base.init_db()
+
     with factory.begin() as session:
         session.add(models.User(id=1, username="fixture", password_hash="unused"))
         session.add(
@@ -120,8 +133,7 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch, tmp_path):
         ):
             for column in columns:
                 conn.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
-    command.stamp(config, "20261207_enterprise_solutions")
-    command.upgrade(config, "20261216_unified_models")
+    upgrade()
     with factory.begin() as session:
         user = session.get(models.User, 1)
         assert (user.avatar_path, user.avatar_version) == ("", 0)
@@ -130,8 +142,7 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch, tmp_path):
         collection.embedding_provider, collection.embedding_source = "local", "fixture"
         collection.chunk_config = '{"strategy":"default"}'
     # Simulate a partially upgraded installation with populated columns.
-    command.stamp(config, "20261207_enterprise_solutions")
-    command.upgrade(config, "20261216_unified_models")
+    upgrade()
     with factory() as session:
         user = session.get(models.User, 1)
         assert (user.avatar_path, user.avatar_version) == ("demo.png", 2)

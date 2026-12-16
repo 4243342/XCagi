@@ -5,11 +5,13 @@ from __future__ import annotations
 Targets 33 missing branches (43.1% → higher) from coverage_new.json.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.fastapi_routes.domains.misc import routes as misc_routes
 from app.fastapi_routes.domains.misc.misc_routes import (
@@ -93,7 +95,7 @@ class TestDbReadTokenVerify:
             return_value="tok",
         ):
             with patch(
-                "app.fastapi_routes.domains.conversation.helpers._touch_chat_db_read_grace",
+                "app.application.ai_chat.compat.helpers._touch_chat_db_read_grace",
                 return_value=300,
             ):
                 r = client.post("/fhd/db-read-token/verify", json={"token": "tok"})
@@ -107,6 +109,64 @@ class TestDbReadTokenVerify:
             r = client.post("/fhd/db-read-token/verify", json={"token": "wrong"})
         assert r.json()["valid"] is False
         assert r.json()["grace_seconds"] == 0
+
+    @pytest.mark.parametrize(
+        ("token", "elapsed", "authorized"),
+        [
+            ("tok", 0, True),
+            ("tok", 299, True),
+            ("tok", 300, False),
+            ("wrong", 0, False),
+            ("", 0, False),
+        ],
+    )
+    def test_read_token_http_verification_reaches_application_chat_gate(
+        self, client: TestClient, monkeypatch, token, elapsed, authorized
+    ):
+        from app.application.ai_chat.compat import helpers as chat
+        from app.fastapi_routes.domains.misc import misc_routes as misc
+
+        # The compatibility token provider is configured only for this test;
+        # verification, grace storage and the application gate remain real.
+        monkeypatch.setattr(misc, "effective_db_read_token", lambda: "tok")
+        monkeypatch.setattr(chat, "effective_db_read_token", lambda: "tok")
+        monkeypatch.setattr(chat, "_chat_db_read_grace_until", {})
+        clock = [1_000.0]
+        monkeypatch.setattr(chat, "time", SimpleNamespace(time=lambda: clock[0]))
+        headers = {
+            "user-agent": "read-token-grace-regression",
+            "x-forwarded-for": "192.0.2.10",
+        }
+        request = Request(
+            {
+                "type": "http",
+                "headers": [(key.encode(), value.encode()) for key, value in headers.items()],
+            }
+        )
+        subject = chat._chat_request_subject(request)
+        response = client.post("/fhd/db-read-token/verify", headers=headers, json={"token": token})
+        valid = token == "tok"
+        assert response.status_code == 200
+        assert response.json() == {
+            "success": True,
+            "valid": valid,
+            "read_token_required": True,
+            "grace_seconds": 300 if valid else 0,
+        }
+        expected_grace = {subject: 1_300.0} if valid else {}
+        assert chat._chat_db_read_grace_until == expected_grace
+
+        clock[0] += elapsed
+        allowed, payload = chat._ensure_chat_db_read_authorized(
+            request, message="查看数据库", provided_token=None
+        )
+        assert allowed is authorized
+        if authorized:
+            assert payload is None
+            assert chat._chat_db_read_grace_until == expected_grace
+        else:
+            assert payload is not None and payload["requires_token"] is True
+            assert chat._chat_db_read_grace_until == {}
 
 
 # ===========================================================================

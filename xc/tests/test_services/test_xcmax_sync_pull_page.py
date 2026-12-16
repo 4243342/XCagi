@@ -692,3 +692,68 @@ def test_response_transport_failure_preserves_sync_state(store, monkeypatch, dir
         assert _physical_state(path) == ([], 0)
     assert request.call_count == 1
     assert {row["delivery_id"] for row in db.get_pending_outbox()} == original
+
+
+@pytest.mark.parametrize("direction", ["push", "pull"])
+@pytest.mark.parametrize("failure", ["network-down", "network-unreachable", "tls"])
+def test_request_open_transport_failure_preserves_sync_state(
+    store, monkeypatch, direction, failure
+):
+    import errno
+    import http.client
+    import ssl
+
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    db, path = store
+    db.append_change("stock", "1", "insert", {"qty": 7})
+    db.append_change("stock", "2", "insert", {"qty": 8})
+    original = {row["delivery_id"] for row in db.get_pending_outbox()}
+    assert len(original) == 2
+    errors = {
+        "network-down": OSError(errno.ENETDOWN, "network down"),
+        "network-unreachable": OSError(errno.ENETUNREACH, "network unreachable"),
+        "tls": ssl.SSLError("TLS read failed"),
+    }
+    requests = []
+
+    def request(*args, **kwargs):
+        requests.append(args)
+
+    def getresponse(*args, **kwargs):
+        raise errors[failure]
+
+    monkeypatch.setattr(http.client.HTTPConnection, "request", request)
+    monkeypatch.setattr(http.client.HTTPConnection, "getresponse", getresponse)
+    monkeypatch.setattr(service, "_prime_csrf_cookie", lambda *args: "")
+    if direction == "push":
+        assert service.push_outbox("127.0.0.1", 9999) == {
+            "sent": 0,
+            "failed": 1,
+            "total_pending": 2,
+        }
+    else:
+        assert service.pull_from_remote("127.0.0.1", 9999) == {
+            "pulled": 0,
+            "error": "sync request transport failed",
+        }
+        assert _physical_state(path) == ([], 0)
+    assert len(requests) == 1
+    assert {row["delivery_id"] for row in db.get_pending_outbox()} == original
+
+
+def test_open_sync_request_preserves_http_error_identity(monkeypatch):
+    import urllib.error
+    import urllib.request
+    from unittest.mock import Mock
+
+    from app.domain.shared_services import xcmax_sync_service as service
+
+    req = urllib.request.Request("http://127.0.0.1:9999")
+    error = urllib.error.HTTPError(req.full_url, 403, "denied", {}, None)
+    opener = Mock()
+    opener.open.side_effect = error
+    monkeypatch.setattr(urllib.request, "urlopen", service._DEFAULT_URLOPEN)
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        service._open_sync_request(opener, req, timeout=10)
+    assert caught.value is error
