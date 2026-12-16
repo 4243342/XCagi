@@ -21,10 +21,11 @@ def _grant_file() -> Path:
     return get_desktop_data_dir() / "computer-use" / "desktop.grant"
 
 
-def _digest(key: bytes, session: str) -> bytes:
+def _digest(key: bytes, session: str, *, inputs: bool = False) -> bytes:
     # Spawned tools recheck this non-reusable digest. A new desktop process
     # generates a fresh key, invalidating old grants even after an abrupt exit.
-    return hmac.digest(key, b"xcagi-local-grant-v1:" + session.encode(), "sha256")
+    scope = b"xcagi-admin-input-v2:" if inputs else b"xcagi-local-grant-v1:"
+    return hmac.digest(key, scope + session.encode(), "sha256")
 
 
 def _host_key() -> bytes:
@@ -48,7 +49,7 @@ def _session(actor: dict[str, Any]) -> str:
     return str(actor.get("proof") or "")
 
 
-def allows(actor: dict[str, Any]) -> bool:
+def allows(actor: dict[str, Any], *, inputs: bool = False) -> bool:
     key = _host_key()
     if not key:
         return False
@@ -57,10 +58,13 @@ def allows(actor: dict[str, Any]) -> bool:
     except OSError:
         return False
     session = _session(actor)
-    return bool(session and hmac.compare_digest(grant, _digest(key, session)))
+    return bool(session and (
+        hmac.compare_digest(grant, _digest(key, session, inputs=True))
+        or (not inputs and hmac.compare_digest(grant, _digest(key, session)))
+    ))
 
 
-def permits_admin_action(actor: dict[str, Any], action: str) -> bool:
+def permits_admin_action(actor: dict[str, Any], action: str, *, inputs: bool = False) -> bool:
     """Authorize only the live local admin's computer tools, never other RBAC permissions."""
     from app.application.computer_use import COMPUTER_ACTIONS
     from app.infrastructure.auth.agent_mod_scope import actor_binding_is_sealed
@@ -73,7 +77,7 @@ def permits_admin_action(actor: dict[str, Any], action: str) -> bool:
         and (market.get("session_owner_id") or 0) > 0
         and market.get("account_owner_id") in (None, market["session_owner_id"])
         and actor_binding_is_sealed(actor)
-        and allows(actor)
+        and allows(actor, inputs=inputs)
     )
 
 
@@ -98,12 +102,16 @@ def consent(actor: dict[str, Any], action: str, signature: str = "") -> str:
             raise PermissionError("登录身份或授权请求已变化，请重新确认")
         _, challenge = _pending
         _pending = None
-        expected = hmac.digest(key, f"xcagi-control-v1:{challenge}".encode(), "sha256").hex()
-        if not hmac.compare_digest(expected, signature):
+        def signed(scope: str) -> bool:
+            expected = hmac.digest(key, f"{scope}:{challenge}".encode(), "sha256").hex()
+            return hmac.compare_digest(expected, signature)
+
+        inputs = signed("xcagi-admin-input-v2") and (actor.get("market_authorization") or {}).get("is_admin") is True
+        if not inputs and not signed("xcagi-control-v1"):
             raise PermissionError("没有收到本机确认")
         target = _grant_file()
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
-            stream.write(_digest(key, session))
+            stream.write(_digest(key, session, inputs=inputs))
         os.replace(stream.name, target)
         return ""

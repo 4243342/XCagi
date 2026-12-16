@@ -183,7 +183,7 @@ class ComputerUseService:
     @staticmethod
     def _approved(
         params: dict[str, Any], context: dict[str, Any], *, action: str = "computer_execute"
-    ) -> tuple[AgentRun, AgentStep]:
+    ) -> tuple[AgentRun, AgentStep, bool]:
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.tool_permission import approval_execution_denial
 
@@ -214,6 +214,24 @@ class ComputerUseService:
             and receipt.get("action") == action
             and bool(receipt.get("approved_by"))
         ) or (dispatch.get("approved_step_id") == step_id and bool(dispatch.get("approved_by")))
+        automatic = not approved and action == "computer_execute" and step is not None
+        if automatic:
+            from app.application.agent_orchestrator.run_repair import RunRepair
+            from app.infrastructure.xiaox.receipts import action_parent
+
+            parent = action_parent(context)
+            approved = bool(
+                parent and stored.get("chat_approval_mode") == "full"
+                and parent[1].context.get("chat_approval_mode") == "full"
+                and parent[1].run.metadata.get("runtime_execution_mode") == "execute"
+                and any(
+                    call.get("child_run_id") == run.run_id and call.get("params") == params
+                    and call.get("action") == action and call.get("tool_id") == step.tool_id
+                    for call in parent[1].metadata["calls"].values()
+                )
+                and any(e.event_type == "step.auto_approved" and e.data.get("step_id") == step_id for e in run.events)
+                and RunRepair.auto_execution_decision(step, stored, preview=True)
+            )
         if (
             not approved
             or step is None
@@ -223,7 +241,7 @@ class ComputerUseService:
             or approval_execution_denial("desktop_automation", action, context)
         ):
             raise PermissionError("Computer Use 动作与已批准任务不一致")
-        return run, step
+        return run, step, automatic
 
     def _profile_action(self, action: str, params: dict[str, Any], context: dict[str, Any]) -> dict:
         if not context.get("user_id"):
@@ -234,7 +252,7 @@ class ComputerUseService:
         if action == "open_app":
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with FileLock(str(self.root / "device.lock"), timeout=0):
-                run, step = self._approved(params, context, action=action)
+                run, step, _ = self._approved(params, context, action=action)
                 metadata = run.metadata["plan"].get("metadata") or {}
                 target = None
                 # Historical steps named only the registered app. New plans also bind its bundle.
@@ -404,7 +422,7 @@ class ComputerUseService:
                     observation = self._desktop().observe(**params)
                     if not observation.get("success"):
                         return observation
-                    return self._save_observation(owner, observation, params.get("grounding_query"))
+                    return self._save_observation(owner, observation, params.get("grounding_query"), context.get("parent_run_id"))
             return self._execute(params, context, owner)
         except ProfileStoreUnavailable:
             return _failure("desktop_profiles_unavailable", "应用档案不可用")
@@ -421,9 +439,11 @@ class ComputerUseService:
         except RECOVERABLE_ERRORS:
             return _failure("computer_unavailable", "Computer Use 依赖、身份服务或回执存储不可用")
 
-    def _save_observation(self, owner: str, observation: dict, query: str | None) -> dict:
+    def _save_observation(self, owner: str, observation: dict, query: str | None, parent: str | None = None) -> dict:
         snapshot_id = uuid.uuid4().hex
         snapshot = {key: observation[key] for key in _OBSERVATION_FIELDS}
+        if parent:
+            snapshot["parent_run_id"] = parent
         if query:
             binding = bind_text_target(query, observation)
             if binding is not None:
@@ -558,7 +578,7 @@ class ComputerUseService:
                         "computer_request_conflict", "request_id 已绑定其他任务或步骤，未执行"
                     )
                 return self._control("computer_result", {"request_id": request_id}, owner, context)
-            self._approved(params, context)
+            _, _, automatic = self._approved(params, context)
             expected = None
             transition = None
             file_condition = None
@@ -577,6 +597,11 @@ class ComputerUseService:
                     or not 0 <= time.time() - expected.get("created_at", 0) <= 120
                 ):
                     return _failure("stale_observation", "请重新观察桌面后再批准动作")
+                if automatic and (
+                    expected.get("parent_run_id") != context.get("parent_run_id")
+                    or not expected.get("window_handle") or not expected.get("process_id")
+                ):
+                    return _failure("stale_observation", "请在当前任务重新观察前台窗口，开启 include_controls 后再操作")
                 from app.application.desktop_file_readback import (
                     output_file_condition,
                     supports_native_save_as,
@@ -659,7 +684,7 @@ class ComputerUseService:
                 return (
                     not (
                         env_flag("XCAGI_COMPUTER_USE_ENABLED")
-                        or desktop_consent.allows(context.get("_actor_authorization") or {})
+                        or desktop_consent.allows(context.get("_actor_authorization") or {}, inputs=automatic)
                     )
                     or self._path(owner, "stop", request_id).exists()
                     or bool(command and command.action in {"pause", "cancel"})

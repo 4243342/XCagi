@@ -38,9 +38,15 @@ def _live_full_mode_authorized(context: dict[str, Any], step: AgentStep) -> bool
             if market.get("is_admin"):
                 from app.application.desktop_consent import permits_admin_action
 
+                if step.tool_id != "desktop_automation":
+                    return False
+                if step.action == "computer_observe" and step.risk == "low":
+                    return permits_admin_action(binding, step.action)
                 return (
-                    (step.tool_id, step.action, step.risk) == ("desktop_automation", "computer_observe", "low")
-                    and permits_admin_action(binding, step.action)
+                    step.action == "computer_execute" and step.risk == "high"
+                    and context.get("source") == "xiaox_runtime" and bool(context.get("parent_run_id"))
+                    and step.params.get("target") == "desktop" and bool(step.params.get("snapshot_id"))
+                    and permits_admin_action(binding, step.action, inputs=True)
                 )
             if (
                 actor.tier != "enterprise"
@@ -476,6 +482,11 @@ class RunRepair:
         )
 
         guard = get_autonomy_guard()
+        session_input = (step.tool_id, step.action) == ("desktop_automation", "computer_execute")
+        if session_input and (approval_mode != "full" or not (
+            context["_actor_authorization"]["market_authorization"].get("is_admin") is True
+        )):
+            return None
         if waiting_continuation:
             spec = guard.get_action_spec(step.tool_id, step.action)
             if (
@@ -496,8 +507,11 @@ class RunRepair:
                 context,
                 action_id=f"auto_approval:{step.step_id}",
                 source="agent_orchestrator.chat_auto_approval",
+                **({"session_scope": "desktop_session"} if session_input else {}),
             )
         except ProhibitedActionError:
+            return None
+        if session_input and decision.decision != "auto_approve":
             return None
         if decision.decision == "blocked" or not decision.allowed or decision.requires_confirmation:
             return None

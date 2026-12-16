@@ -327,7 +327,22 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
         assert not RunRepair.can_auto_execute(observe, dict(other.context, chat_approval_mode="full"))
         inputs = copy.copy(observe)
         inputs.action, inputs.risk = "computer_execute", "high"
+        inputs.params = {"target": "desktop", "request_id": "task", "snapshot_id": "observation",
+                         "steps": [{"action": "press", "keys": ["esc"]}]}
+        active = dict(full, source="xiaox_runtime", parent_run_id="parent")
+        assert not RunRepair.can_auto_execute(inputs, active)  # legacy grant excludes automatic input
+        challenge = desktop_control(DesktopConsent(action="prepare"), actor.request)["challenge"]
+        signature = hmac.digest(b"test-host", f"xcagi-admin-input-v2:{challenge}".encode(), "sha256").hex()
+        assert desktop_control(DesktopConsent(action="allow", signature=signature), actor.request)["active"]
+        assert RunRepair.can_auto_execute(inputs, active)
         assert not RunRepair.can_auto_execute(inputs, full)
+        for mode in ("manual", "auto"):
+            assert not RunRepair.can_auto_execute(inputs, dict(active, chat_approval_mode=mode))
+        assert not RunRepair.can_auto_execute(inputs, dict(active, _credential_authorization={}))
+        assert not RunRepair.can_auto_execute(inputs, dict(active, **other.context))
+        inputs.params["target"] = "browser"
+        assert not RunRepair.can_auto_execute(inputs, active)
+        inputs.params["target"] = "desktop"
     assert service.invoke("computer_status", {}, actor.context)["enabled"]
     from app.application.computer_use import invoke_computer_use
 
@@ -355,6 +370,8 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     assert not service.invoke("computer_status", {}, other.context)["success"]
     assert not service.invoke("computer_execute", {"target": "browser"}, actor.context)["success"]
     assert not desktop_control(DesktopConsent(action="stop"), actor.request)["active"]
+    if role == "user":
+        assert not RunRepair.can_auto_execute(inputs, active)
     assert not RunRepair.can_auto_execute(observe, full)
     assert not service.invoke("computer_status", {}, actor.context)["success"]
     from fastapi import HTTPException
