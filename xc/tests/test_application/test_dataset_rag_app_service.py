@@ -1001,3 +1001,27 @@ def test_queue_positions_skip_history_scan_without_queued_receipts():
     state = _DatasetState(dataset_id="positions", rebuild_jobs=NoScan())
     job = DatasetRebuildJob(job_id="done", dataset_id="positions", status="completed")
     assert _rebuild_job_queue_positions_locked(state, [job]) == {}
+
+@pytest.mark.parametrize("overlap", [0, 10])
+def test_version_rollback_preserves_original_digest(make_dataset_service, overlap) -> None:
+    svc = make_dataset_service(embedder=_xcauto_embedding)
+    args = {"dataset_id": "version-integrity", "tenant_id": "tenant-a", "source": "policy.md"}
+    original = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" * 4
+    old = svc.ingest_document(
+        **args, text=original, chunk_strategy="fixed", chunk_size=50, chunk_overlap=overlap
+    )
+    assert old["success"]
+    assert svc.ingest_document(
+        **args, text="replacement", chunk_strategy="fixed"
+    )["success"]
+    result = svc.rollback_document_version(**args, target_version=1)
+    assert result["success"]
+    assert result["document"]["text_length"] == len(original)
+    assert (
+        result["document"]["metadata"]["document_content_hash"]
+        == old["document"]["metadata"]["document_content_hash"]
+    )
+    reloaded = make_dataset_service(embedder=_xcauto_embedding)
+    comparison = reloaded.diff_versions(**args, from_version=1, to_version="latest")
+    assert comparison["success"]
+    assert comparison["changed"] is False

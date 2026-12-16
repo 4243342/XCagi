@@ -861,8 +861,18 @@ class DocumentLifecycle:
                     "from_version": str(from_version),
                     "to_version": str(to_version),
                 }
-            from_text = _document_text_locked(state, from_doc.document_id)
-            to_text = _document_text_locked(state, to_doc.document_id)
+            if any(
+                not visible(chunk.metadata)
+                for chunk in state.chunks
+                if (chunk.metadata or {}).get("document_id")
+                in {from_doc.document_id, to_doc.document_id}
+            ):
+                return {"success": False, "message": "document version not found"}
+            try:
+                from_text = _document_text_locked(state, from_doc.document_id)
+                to_text = _document_text_locked(state, to_doc.document_id)
+            except ValueError:
+                return {"success": False, "error_code": "dataset_version_text_integrity_unavailable"}
         from app.application.dataset_rag.source_authority import build_document_version_diff
 
         return build_document_version_diff(

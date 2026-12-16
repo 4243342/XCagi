@@ -296,10 +296,19 @@ def verify_agent_document(
             or not document_visible_to(target.get("metadata"), access)
         ):
             return _report("failed", "result_rollback_target_changed", source)
-        state = _DatasetState(
-            dataset_id, chunks=[_dict_to_retrieved_chunk(chunk) for chunk in target_chunks]
-        )
-        text = _document_text_locked(state, target_id).strip()
+        if any(not document_visible_to(chunk["metadata"], access) for chunk in target_chunks):
+            return _report("failed", "result_rollback_target_changed", source)
+        try:
+            state = _DatasetState(
+                dataset_id,
+                documents={target_id: _document_from_dict(target)},
+                chunks=[_dict_to_retrieved_chunk(chunk) for chunk in target_chunks],
+            )
+            text = _document_text_locked(state, target_id)
+        except ValueError:
+            return _report("failed", "result_rollback_target_integrity_unavailable", source)
+        if text != text.strip():
+            return _report("failed", "result_rollback_target_integrity_unavailable", source)
         target_evidence = {
             "target_document_id": target_id,
             "target_version": baseline["version"],

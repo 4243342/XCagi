@@ -535,7 +535,13 @@ def rollback_document_version_impl(
                 "target_version": str(target_version),
             }
         target_doc = original[0]
-        rollback_text = _document_text_locked(state, target_doc["document_id"])
+        try:
+            rollback_text = _document_text_locked(state, target_doc["document_id"])
+        except ValueError:
+            return {"success": False, "error_code": "dataset_version_text_integrity_unavailable"}
+        # Inline ingestion strips outer whitespace; do not publish a changed version.
+        if rollback_text != rollback_text.strip():
+            return {"success": False, "error_code": "dataset_version_text_integrity_unavailable"}
         supplied_metadata = dict(metadata or {})
         if ACL_METADATA_KEY in supplied_metadata and (
             supplied_metadata.pop(ACL_METADATA_KEY) != target_doc["metadata"].get(ACL_METADATA_KEY)
