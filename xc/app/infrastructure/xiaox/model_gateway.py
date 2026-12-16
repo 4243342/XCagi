@@ -111,12 +111,7 @@ class ModelRequestTimeout(TimeoutError):
 
 
 def model_request_deadline(binding: Any) -> float:
-    """Start the one monotonic clock shared by headers, JSON and SSE settlement.
-
-    The upstream phase timeout remains a transport guard, but it must never
-    extend the request's absolute budget. Retries, header waits and body reads
-    all consume the same clock, so a slow attempt cannot buy a fresh window.
-    """
+    """Share one deadline across retries, headers and JSON or the first SSE event."""
     return time.monotonic() + min(model_request_timeout_seconds(), _remaining(binding))
 
 
@@ -1697,15 +1692,16 @@ async def forward_responses(request: Request):
             last_sequence: int | None = None
             last_digest = ""
             try:
-                # The stream closes on the same absolute clock that bounded
-                # the header wait; downstream slowness cannot extend it, and
-                # a reconnect never re-issues this request.
+                # The parent owns the execution lease. A live stream uses its existing
+                # event idle clock after the first accepted event, without a new request.
                 async with AsyncExitStack() as reads:
-                    reads.enter_context(anyio.fail_after(request_remaining(inference_deadline)))
+                    reads.enter_context(anyio.fail_after(_remaining(binding)))
                     source = await reads.enter_async_context(
                         aclosing(EventSource(upstream).aiter_sse())
                     )
-                    read_deadline = time.monotonic() + model_phase_timeout_seconds("first_event")
+                    read_deadline = min(
+                        inference_deadline, time.monotonic() + model_phase_timeout_seconds("first_event")
+                    )
                     idle_timeout = model_phase_timeout_seconds("stream_idle")
                     while True:
                         stream_phase = "stream_idle" if stream_frame else "first_event"
@@ -1845,7 +1841,7 @@ async def forward_responses(request: Request):
             except BOUNDARY_ERRORS as exc:
                 failure = exc
                 if isinstance(exc, TimeoutError) and stream_phase in {"first_event", "stream_idle"}:
-                    # The shared inference/request deadline may expire before
+                    # The parent task deadline may expire before
                     # the per-event timer while the upstream read is pending.
                     failure = ModelStreamInterrupted("inference_deadline")
                     failure.__cause__ = exc
