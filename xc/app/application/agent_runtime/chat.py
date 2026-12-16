@@ -132,7 +132,7 @@ def stream_runtime_event(event: dict[str, Any]) -> None:
                 "action": str(item.get("tool") or ""),
                 "label": "正在通过授权工具处理任务…"
                 if method == "item/started"
-                else "工具调用结束，正在核对回执…",
+                else "工具调用结束，正在整理回复…",
             }
         )
 
