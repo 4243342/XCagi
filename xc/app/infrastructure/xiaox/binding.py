@@ -742,10 +742,20 @@ class XiaoxBindingStore:
                 tool_no_business_progress=no_business_progress,
                 tool_observation_stalled=stalled,
             )
+            # Three unrelated lookups can discover separate contracts for one
+            # report. New contracts are useful for planning, never business progress.
+            def contracts(entry):
+                return {
+                    spec["schema_digest"] for spec in entry["observation"].get("capabilities", [])
+                    if isinstance(spec, dict) and isinstance(spec.get("schema_digest"), str)
+                    and spec["schema_digest"]
+                }
+
             search_stalled = (
                 run.metadata.get(INTERACTIVE_BUDGET_KEY) is not None and len(history) >= 3
                 and all(isinstance(h, dict) and h.get("action", {}).get("tool") == "capability_search"
                         for h in history[-3:])
+                and not contracts(record).difference(contracts(history[-2]), contracts(history[-3]))
             )
             if search_stalled or no_business_progress >= _MAX_NO_BUSINESS_PROGRESS:
                 record_loop_stop(

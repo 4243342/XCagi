@@ -524,6 +524,13 @@ class XiaoxToolBridge:
 
         preferred: set[str] = set()
         plan = binding.run.metadata.get("runtime_hierarchy")
+        actor = binding.context.get("_actor_authorization") or {}
+        if not plan and (actor.get("market_authorization") or {}).get("account_kind") == "admin":
+            # These are ranking hints only. visible_actions still resolves the live actor,
+            # allowed actions, tenant and schema independently for every projection.
+            from app.domain.office_draft import OFFICE_ACTION
+
+            preferred.update(("market.overview", "delivery.overview", ".".join(OFFICE_ACTION)))
         if plan:
             try:
                 snapshot = hierarchy_snapshot(plan, binding.metadata.get("calls", {}))
@@ -825,6 +832,10 @@ class XiaoxToolBridge:
             return {
                 "success": True,
                 "capabilities": [self._contract_for_run(binding, spec) for spec in page],
+                "next_step": (
+                    "选择已返回的契约直接执行，按回执调整计划。不要重复搜索已有能力。"
+                    if page else "没有匹配的动作。调整计划或说明缺少的能力，不重复相同查询。"
+                ),
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "employees": [
@@ -998,6 +1009,20 @@ class XiaoxToolBridge:
             exc.before_dispatch = True
             raise
         params = coerce_schema_scalars(spec.input_schema, params)
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
+
+        if (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params:
+            # The draft renderer names its document from the approved title. A display
+            # name from the generic file contract must not become a destination.
+            name = params.get("output_name")
+            if isinstance(name, str) and name.lower().endswith(".docx") and not any(
+                part in name for part in ("/", "\\", ":", "..", "\0")
+            ):
+                params = {key: val for key, val in params.items() if key != "output_name"}
+            try:
+                draft_proposal(params)
+            except ValueError as exc:
+                raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         args["params"] = params
         if args.get("schema_digest") is None:
             digest = self._published_digest(binding, spec, args)
@@ -1100,13 +1125,6 @@ class XiaoxToolBridge:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"
         review, approval_preview = {}, ""
-        from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
-
-        if (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params:
-            try:
-                draft_proposal(params)
-            except ValueError as exc:
-                raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
             from app.application.super_employee.engineering_action import (
