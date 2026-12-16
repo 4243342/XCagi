@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+READ_SECONDS = 10.0
 _MARKET_KEYS = ("total", "pending", "listed", "restricted", "delisted")
 _DELIVERY_KEYS = (
     "purchased_accounts", "pending_install", "pending_first_login", "completed",
@@ -83,16 +84,18 @@ def _counts(value: Any, keys: tuple[str, ...]) -> dict[str, int]:
 async def _read(path: str, authorization: str) -> dict[str, Any]:
     from app.application.market_account import _proxy_json
 
-    health = path in {"/api/scheduler/runtime", "/api/admin/duty-graph/health"}
     result = await _proxy_json(
         "GET", path, authorization=authorization, return_error_payload=True,
-        sensitive=True, timeout=22.0 if health else 15.0, retries=2 if health else 1,
+        sensitive=True, timeout=READ_SECONDS, retries=1,
     )
     if not isinstance(result, dict) or result.get("__proxy_error__") or result.get("success") is False:
         status = result.get("status_code") if isinstance(result, dict) else getattr(result, "status_code", None)
         if status in (401, 403):
             raise ReadFailure("platform_read_permission_denied", "市场管理员登录或授权已失效。")
-        raise ReadFailure("platform_read_unavailable", "市场服务查询失败，未取得可信统计。")
+        if status in (408, 504):
+            raise ReadFailure("platform_read_timeout", "市场服务查询超时，请稍后重试。")
+        detail = f"（HTTP {status}）" if type(status) is int else ""
+        raise ReadFailure("platform_read_unavailable", f"市场服务查询失败{detail}，请稍后重试。")
     return result
 
 
@@ -117,15 +120,11 @@ def _execution_host_status() -> dict:
 
 
 async def _operations_health(authorization: str) -> dict:
-    from app.application.tool_execution_deadline import remaining_invocation_seconds
-
-    # Include the single transport retry in the same deadline for both health ledgers.
-    async with asyncio.timeout(remaining_invocation_seconds(45.0)):
-        host, runtime, duty = await asyncio.gather(
-            asyncio.to_thread(_execution_host_status),
-            _read("/api/scheduler/runtime", authorization),
-            _read("/api/admin/duty-graph/health", authorization),
-        )
+    host, runtime, duty = await asyncio.gather(
+        asyncio.to_thread(_execution_host_status),
+        _read("/api/scheduler/runtime", authorization),
+        _read("/api/admin/duty-graph/health", authorization),
+    )
     summary = runtime.get("summary")
     changes = duty.get("change_requests")
     status = runtime.get("status")
@@ -278,6 +277,18 @@ def valid_observation(tool: str, action: str, params: dict, output: dict) -> boo
 
 
 async def execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
+    from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+    try:
+        async with asyncio.timeout(remaining_invocation_seconds(READ_SECONDS)):
+            return await _execute_platform_read(tool_id, action, params, context)
+    except TimeoutError:
+        label = "运维状态" if action == "operations_health" else "市场商品" if tool_id == "market" else "客户交付"
+        return {"success": False, "error_code": "platform_read_timeout", "retryable": True,
+                "message": f"{label}接口读取超时（上限 10 秒），请稍后重试。"}
+
+
+async def _execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.agent_orchestrator.tool_spec import validate_tool_call
     from app.application.market_account import _auth_header, resolve_valid_market_access_token
@@ -293,14 +304,14 @@ async def execute_platform_read(tool_id: str, action: str, params: dict, context
     if not validation.ok:
         return {"success": False, "error_code": validation.error_code, "message": validation.message}
     try:
-        denial = actor_tool_denial(tool_id, action, context, params)
+        denial = await asyncio.to_thread(actor_tool_denial, tool_id, action, context, params)
         if denial is not None:
             return {"success": False, "error_code": "platform_read_permission_denied",
                     "message": "仅当前已登录的平台管理员可查询平台经营数据。"}
-        sid = authenticated_agent_session_id(context)
+        sid = await asyncio.to_thread(authenticated_agent_session_id, context)
         token = await resolve_valid_market_access_token(sid, allow_latest=False)
         authorization = _auth_header(token or "")
-        if not authorization or not platform_read_allowed(context):
+        if not authorization or not await asyncio.to_thread(platform_read_allowed, context):
             raise ReadFailure("platform_read_permission_denied", "当前平台管理员会话未绑定有效市场授权。")
         if (tool_id, action) == ("market", "operations_health"):
             data = await _operations_health(authorization)
@@ -310,7 +321,7 @@ async def execute_platform_read(tool_id: str, action: str, params: dict, context
             data = await _delivery_overview(params, authorization)
         else:
             data = await _delivery(action.removesuffix("_query"), authorization)
-        if not platform_read_allowed(context):
+        if not await asyncio.to_thread(platform_read_allowed, context):
             raise ReadFailure("platform_read_permission_denied", "读取期间账号授权发生变化。")
         return {"success": True, "data": data}
     except ReadFailure as exc:
@@ -318,6 +329,8 @@ async def execute_platform_read(tool_id: str, action: str, params: dict, context
     except PermissionError:
         return {"success": False, "error_code": "platform_read_permission_denied",
                 "message": "当前平台管理员登录已失效。"}
-    except RECOVERABLE_ERRORS:
+    except TimeoutError:
+        raise
+    except (RuntimeError, *RECOVERABLE_ERRORS) as exc:
         return {"success": False, "error_code": "platform_read_unavailable",
-                "message": "市场数据暂不可读，未取得可信统计。"}
+                "message": "市场服务暂时不可用，请稍后重试。", "error_type": type(exc).__name__}

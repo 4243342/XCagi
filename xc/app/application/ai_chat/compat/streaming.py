@@ -88,21 +88,32 @@ class CompatStream:
         # actor. Only the attachment analyzer needs an earlier evidence pass.
         if context.get("kitten_analyzer"):
             await self.fast_paths.prepare_online(request, body, context)
-        await self.persona.enrich(request, body)
         tier = ai_tier or self.resolve_tier(request)
         from .direct_reply import direct_reply
 
-        direct = await direct_reply(request, body, context)
+        started = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(direct_reply(request, body, context, on_read=started.set_result))
+        try:
+            await asyncio.wait((started, task), return_when=asyncio.FIRST_COMPLETED)
+            if started.done():
+                yield self.encode_event({
+                    "type": "tool_progress", "phase": "running",
+                    "label": f"正在读取{started.result()}（单项限时 10 秒）",
+                })
+            direct = await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         if direct is not None:
             self.logger.info(
                 "chat dispatch decision: dispatch_path=direct channel=compat_chat_stream tier=%s",
                 tier,
             )
-            reply = str(direct.get("response") or "")
-            for start in range(0, len(reply), 80):
-                yield self.encode_event({"type": "token", "text": reply[start : start + 80]})
+            # The outer stream publishes direct text together with the saved terminal event.
             yield self.encode_event({"type": "done", "result": direct})
             return
+        await self.persona.enrich(request, body)
         self.logger.info(
             "chat dispatch decision: dispatch_path=xiaox channel=compat_chat_stream_xiaox tier=%s",
             tier,
