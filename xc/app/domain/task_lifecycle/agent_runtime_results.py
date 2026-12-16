@@ -7,8 +7,10 @@ import re
 from typing import Any, Literal
 
 from app.domain.task_lifecycle.agent_runtime_contract import (
+    GOAL_PROTOCOL,
     canonical_digest,
     goal_answers,
+    goal_evidence_snapshot,
     goal_report_coverage,
 )
 from app.domain.task_lifecycle.results import (
@@ -359,6 +361,22 @@ def hierarchy_review_state(metadata: dict[str, Any], rows: list[dict[str, Any]])
             "all_business_verified": False,
             "error_code": "hierarchy_invalid",
         }
+
+
+def completion_receipt(metadata: dict, rows: list[dict], output: str) -> dict:
+    """Bind a native result to its host receipts without claiming an independent review."""
+    snapshot = goal_evidence_snapshot(metadata["goal_contract"], rows, output, metadata["goal_answers"])
+    report = {
+        "protocol": GOAL_PROTOCOL,
+        "status": "not_required",
+        "mode": "business" if rows else "reply",
+        "goal_digest": snapshot["goal_digest"],
+        "response_digest": snapshot["response_digest"],
+        "evidence_digest": snapshot["digest"],
+    }
+    if hierarchy := hierarchy_review_state(metadata, rows):
+        report["hierarchy_digest"] = hierarchy["hierarchy_digest"]
+    return {**report, "report_digest": canonical_digest(report)}
 
 
 def hierarchy_report_verified(
@@ -722,6 +740,14 @@ def classify_runtime_result(
             output="本轮运行尚未完成，未确认任务完成。",
         )
         return "failed"
+    if not coverage["completed"] and coverage.get("basis") == "receipts":
+        read_failure = bool(rows) and all(row.get("read_only") is True for row in rows)
+        message = read_failure_message(rows) if read_failure else "未取得完整的执行回执，任务未完成。"
+        result.update(
+            exit_status="failed", execution_state="failed", error=message, output=message,
+            error_code="business_read_failed" if read_failure else "execution_receipt_missing",
+        )
+        return "failed"
     if not coverage["completed"]:
         feedback = str((report or {}).get("feedback") or "原始目标仍需逐项核对。")
         result.update(
@@ -752,7 +778,7 @@ def classify_runtime_result(
     result["goal_response"] = reviewed_output
     if mode == "business" and (runtime_status != "completed" or not reviewed_output.strip()):
         result.update(
-            output=f"已按原任务回执逐项核验全部 {coverage['required']} 项目标，业务任务已完成。",
+            output=f"已收到 {len(verified_rows)} 项成功的执行回执。",
             runtime_error=result.pop("error", ""),
             runtime_error_code=result.pop("error_code", ""),
         )
