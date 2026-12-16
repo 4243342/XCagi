@@ -289,6 +289,7 @@ async def run_xiaox_agent(
     if completion_mode not in {"business", "reply", "auto"} or not str(task).strip():
         return {**result, "exit_status": "invalid_request", "error": "任务或完成模式无效"}
     pinned = dict(runtime_config or {})
+    direct = pinned.get("completion_basis") == "receipts"
     if not pinned.get("provider_id") or not pinned.get("route_identity"):
         return {**result, "exit_status": "route_unverified", "error": "缺少已核验的模型路由身份"}
     pinned.update(
@@ -539,10 +540,15 @@ async def run_xiaox_agent(
                 and cancelled is None
                 and fatal_error is None
             )
+            facts = classification_metadata(binding.run)
+            if direct and runtime_status == "completed":
+                from app.domain.task_lifecycle.agent_runtime_results import completion_receipt
+
+                facts["goal_verification"] = completion_receipt(facts, rows, result["output"])
             status: RunStatus = _classify(
                 result,
                 rows,
-                classification_metadata(binding.run),
+                facts,
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
@@ -888,6 +894,9 @@ async def run_xiaox_agent(
                         exit_status=run.status,
                         execution_state=run.status,
                     )
+                if direct and result["ok"]:
+                    run.metadata["runtime_goal_verification"] = facts["goal_verification"]
+                    result["verification_state"] = "not_required"
                 if result["ok"] and result["output"]:
                     result["session_messages"].append(
                         {"role": "assistant", "content": result["output"]}
@@ -929,7 +938,7 @@ async def run_xiaox_agent(
                         if native_end_missing
                         else "原生轮次已结束；条目完成回执待核对"
                         if native_items_missing
-                        else "Xiaox 轮次与业务回执已核对"
+                        else "小X已完成本轮处理"
                     ),
                     {
                         "runtime_status": runtime_status,
@@ -1173,17 +1182,16 @@ async def run_xiaox_agent(
             )
             if timeout <= 0:
                 raise XiaoxBindingError("runtime_budget_exhausted", "原任务活动预算已耗尽")
-            # 核验预留必须与网关实际执行的轮次上限同源，避免预留占满整轮预算。
-            initialize_verification_budget(
-                _run,
-                metadata,
-                context_window=config.context_window,
-                max_model_calls=min(int(pinned.get("max_model_calls", 24)), model_call_ceiling()),
-                # A nested tool may admit less time than the runtime setting.
-                # Freeze review inside that actual envelope; saved reserves do
-                # not reset when this same task resumes.
-                total_seconds=timeout,
-            )
+            if not direct:  # Keep the frozen envelope for pre-upgrade jobs.
+                initialize_verification_budget(
+                    _run,
+                    metadata,
+                    context_window=config.context_window,
+                    max_model_calls=min(
+                        int(pinned.get("max_model_calls", 24)), model_call_ceiling()
+                    ),
+                    total_seconds=timeout,
+                )
             ensure_control(metadata, int(pinned.get("max_model_calls", 24)))
             metadata.update(active_started_at=now, deadline_at=now + timeout)
             # Frozen review reserve is charged against the original run limit,
@@ -1796,14 +1804,13 @@ async def run_xiaox_agent(
                         output = "\n\n".join(value for value in texts.values() if value.strip())
                         rows = store.receipt_snapshot(run_id)
                         with observe_read_completion(run_id):
-                            store.update(
+                            binding = store.update(
                                 run_id,
                                 lambda run, _metadata: record_runtime_progress(
                                     run, rows, turn_id=turn_id
                                 ),
                                 generation=generation,
                             )
-                        binding = store.get(run_id)
                         feedback_window = binding.metadata.get("user_feedback_window") or {}
                         received_feedback = feedback_window.get("received")
                         if received_feedback:
@@ -1838,6 +1845,8 @@ async def run_xiaox_agent(
                                 hierarchy=hierarchy_feedback,
                             )
                             continue
+                        if direct:
+                            break
                         plan_delivery = None
                         if structured_plan:
                             plan_delivery = await asyncio.to_thread(
