@@ -51,10 +51,11 @@ def original_cron_order(detail: dict, record_id: int) -> dict[str, Any] | None:
             "task_brief_sha256": canonical_digest(brief),
             "contract_sha256": canonical_digest(contract),
         }
+        expected_digest = canonical_digest(expected)
         if (
             record_id <= 0
-            or canonical_digest(source) != canonical_digest(expected)
-            or item["source_record"] != source
+            or canonical_digest(source) != expected_digest
+            or canonical_digest(item["source_record"]) != expected_digest
             or item["code"] != "management_dispatch_required"
             or item["status"] != "awaiting_host"
             or item["ok"] is not False
@@ -75,7 +76,15 @@ def original_cron_order(detail: dict, record_id: int) -> dict[str, Any] | None:
             or trigger.get_next_fire_time(None, when) != when
         ):
             return None
-    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, ZoneInfoNotFoundError):
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        RecursionError,
+        ZoneInfoNotFoundError,
+    ):
         return None
     return {
         "task_id": task_id,

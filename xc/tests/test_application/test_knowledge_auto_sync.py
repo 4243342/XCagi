@@ -493,3 +493,50 @@ def test_transient_authority_read_does_not_remove_original_source_grant(
         result = service.refresh_all_due_sources(total_limit=1)
     assert result["failed"] == 1 and result["changed"] == 0
     assert service._repository.storage_path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ['{"extra":' + "[" * 20000 + "0" + "]" * 20000 + "}", "{"],
+    ids=["recursive-json", "invalid-json"],
+)
+def test_malformed_source_authority_does_not_block_healthy_tenant(tmp_path, trusted_actor, raw):
+    from app.application.dataset_rag.source_authority import AUTHORITY_KEY
+    from app.db.models.neuro_event_log import NeuroEventLog
+    from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
+
+    bad_actor = trusted_actor(tenant_id=7, permissions=["dataset.read", "dataset.write"])
+    good_actor = trusted_actor(tenant_id=8, permissions=["dataset.read", "dataset.write"])
+    bad_access = agent_dataset_access_context(bad_actor.context)
+    good_access = agent_dataset_access_context(good_actor.context)
+    service = _service(tmp_path)
+    bad_doc = _seed(service, "a-bad", "source", access=bad_access, authorized=True)
+    _seed(service, "b-good", "source", access=good_access, authorized=True)
+    with service._repository.lock:
+        event_id = service._repository.datasets["a-bad"].documents[bad_doc].metadata[AUTHORITY_KEY]
+    with bad_actor.factory.begin() as db:
+        db.get(NeuroEventLog, event_id).payload = raw
+
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return SimpleNamespace(text=_ORIGINAL, title="ok", url=url)
+
+    with patch("app.infrastructure.document_parsing.web_fetch.fetch_url_text", fetch):
+        first = service.refresh_all_due_sources(total_limit=1)
+        reopened = _service(tmp_path)
+        second = reopened.refresh_all_due_sources(total_limit=1)
+
+    assert first["status"] == "blocked"
+    assert first["blocked"] == first["processed"] == first["unchanged"] == 1
+    assert first["failed"] == 0
+    assert second["blocked"] == second["fresh"] == 1
+    assert second["processed"] == 0
+    assert len(calls) == 1 and "/b-good/" in calls[0]
+    with bad_actor.factory() as db:
+        assert db.get(NeuroEventLog, event_id).payload == raw
+    with reopened._repository.lock:
+        metadata = reopened._repository.datasets["a-bad"].documents[bad_doc].metadata
+        assert metadata[AUTHORITY_KEY] == event_id
+        assert "last_source_sync_at" not in metadata

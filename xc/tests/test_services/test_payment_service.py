@@ -675,4 +675,3 @@ def test_payment_unicode_text_preserves_keyed_replay_and_refund(db_session):
         assert len(_allocations(db_session, order.id)) == 2
         assert db_session.query(JournalEntry).filter_by(reference_type="payment").count() == 1
         assert db_session.query(JournalEntry).filter_by(reference_type="refund").count() == 1
-

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import stat
 import subprocess
 import time
 from copy import deepcopy
@@ -21,10 +22,20 @@ def _configured_protocol():
     if not configured:
         return None
     path = Path(configured)
-    if path.stat().st_size > 2_000_000:
+    metadata = path.stat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("Retort protocol must be a regular file")
+    if metadata.st_size > 2_000_000:
         raise ValueError("Retort protocol exceeds the bounded input size")
     try:
-        with path.open("rb") as stream:
+        # A path can be replaced after stat; never block opening a POSIX FIFO.
+        with open(
+            path,
+            "rb",
+            opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NONBLOCK", 0)),
+        ) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Retort protocol must be a regular file")
             raw = stream.read(2_000_001)
         if len(raw) > 2_000_000:
             raise ValueError("Retort protocol exceeds the bounded input size")
