@@ -364,3 +364,33 @@ def test_document_origin_ignores_address_bar_and_nested_web_content():
     }[n, k]
     assert controls._web_document(api, 1, 73) == "https://example.org/page"
     assert controls._web_document(api, 1, 99) == ""
+
+
+def test_verified_site_completes_only_its_bound_surface():
+    from app.domain.browser_receipt import evidence_hash, observed_assertion
+    from app.domain.task_lifecycle.results import (
+        verification_supports_surface_completion as accepts,
+        verification_supports_business_completion,
+    )
+
+    condition = {"kind": "document_origin", "expected": "https://example.org"}
+    contract = {"protocol": "xcagi.result-verification.v1", "tool_id": "desktop_automation",
+                "action": "computer_execute", "read_only": False, "input_sha256": evidence_hash({}),
+                "surface_acceptance": {"scope": "recorded_document_origin", "assertion": condition,
+                                       "effect_request_id": "nav", "business_effect_verified": False,
+                                       "frozen_at": 1}}
+    contract["contract_sha256"] = evidence_hash(contract)
+    output = {"success": True, "verified": True, "executed": True, "request_id": "nav",
+              "verification": observed_assertion(condition, condition["expected"])}
+    checks = [{"check_id": "computer_effect", "source": "computer_effect", "status": "passed",
+               "evidence": {"verification_scope": "recorded_document_origin", "request_id": "nav",
+                            "params_sha256": contract["input_sha256"], "business_effect_verified": False,
+                            "contract_sha256": contract["contract_sha256"]}}]
+    report = {"protocol": contract["protocol"], "accepted": True, "code": "result_verified",
+              "checks": checks, "status": "verified", "contract_sha256": contract["contract_sha256"],
+              "output_sha256": evidence_hash(output), "evidence_sha256": evidence_hash(checks)}
+    report["report_sha256"] = evidence_hash(report)
+    assert accepts(report, contract, output)
+    assert not verification_supports_business_completion(report)
+    assert not accepts(report, contract, dict(output, request_id="other"))
+    assert not accepts(report, dict(contract, action="different"), output)

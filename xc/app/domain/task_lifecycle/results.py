@@ -138,7 +138,47 @@ def verification_supports_surface_completion(report: Any, contract: Any, output:
     if not isinstance(check, dict) or not isinstance(condition, dict):
         return False
     evidence = check.get("evidence")
-    if not isinstance(evidence, dict) or set(evidence) != {
+    if not isinstance(evidence, dict):
+        return False
+    try:
+        if not (
+            all(report.get(key) == contract.get(key) for key in ("scope", "step_id", "call_id"))
+            and report.get("contract_sha256") == contract.get("contract_sha256")
+            == evidence.get("contract_sha256")
+            == evidence_hash({k: v for k, v in contract.items() if k != "contract_sha256"})
+            and report.get("report_sha256") == evidence_hash({k: v for k, v in report.items() if k != "report_sha256"})
+            and report.get("evidence_sha256") == evidence_hash(checks)
+            and report.get("output_sha256") == evidence_hash(output)
+        ):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if acceptance.get("scope") == "recorded_document_origin":
+        observed = output.get("verification")
+        request = acceptance.get("effect_request_id")
+        frozen = acceptance.get("frozen_at")
+        return bool(
+            (contract.get("tool_id"), contract.get("action")) == ("desktop_automation", "computer_execute")
+            and contract.get("read_only") is False
+            and report.get("protocol") == contract.get("protocol") == "xcagi.result-verification.v1"
+            and report.get("accepted") is True and report.get("status") == "verified"
+            and report.get("code") == "result_verified"
+            and (check.get("check_id"), check.get("source"), check.get("status")) == ("computer_effect", "computer_effect", "passed")
+            and evidence.get("verification_scope") == acceptance["scope"]
+            and evidence.get("params_sha256") == contract.get("input_sha256") and contract.get("input_sha256")
+            and evidence.get("business_effect_verified") is acceptance.get("business_effect_verified") is False
+            and isinstance(request, str) and request == output.get("request_id") == evidence.get("request_id") and request
+            and output.get("success") is True and output.get("verified") is True and output.get("executed") is True
+            and not execution_result_error(output) and not execution_result_requires_reconciliation(output)
+            and isinstance(observed, dict) and observed.get("status") == "passed"
+            and observed.get("kind") == condition.get("kind") == "document_origin"
+            and isinstance(condition.get("expected"), str) and condition["expected"]
+            and observed.get("assertion_sha256") == evidence_hash(condition)
+            and observed.get("expected_sha256") == observed.get("observed_sha256") == evidence_hash(condition["expected"])
+            and type(frozen) in (float, int) and type(observed.get("observed_at")) in (float, int)
+            and 0 < frozen <= observed["observed_at"] and math.isfinite(observed["observed_at"])
+        )
+    if set(evidence) != {
         "verification_scope",
         "current_state_verified",
         "business_effect_verified",
@@ -211,25 +251,7 @@ def verification_supports_surface_completion(report: Any, contract: Any, output:
         for value in digests
     ):
         return False
-    try:
-        return bool(
-            all(report.get(key) == contract.get(key) for key in ("scope", "step_id", "call_id"))
-            and report.get("contract_sha256")
-            == contract.get("contract_sha256")
-            == evidence["contract_sha256"]
-            == evidence_hash(
-                {key: value for key, value in contract.items() if key != "contract_sha256"}
-            )
-            and report.get("report_sha256")
-            == evidence_hash(
-                {key: value for key, value in report.items() if key != "report_sha256"}
-            )
-            and report.get("evidence_sha256") == evidence_hash(checks)
-            and report.get("output_sha256") == evidence_hash(output)
-            and evidence["assertion_sha256"] == evidence_hash(condition)
-        )
-    except (TypeError, ValueError):
-        return False
+    return evidence["assertion_sha256"] == evidence_hash(condition)
 
 
 def verification_supports_owned_screen_completion(report: Any, contract: Any, output: Any) -> bool:
