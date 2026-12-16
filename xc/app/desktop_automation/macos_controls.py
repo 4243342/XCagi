@@ -16,6 +16,21 @@ _EDIT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSecureTextField"}
 _NAMED_ROLES = {"AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXLink"}
 
 
+def command_key(key_code: int) -> None:
+    """Send a single Cmd chord with no persistent modifier state."""
+    import Quartz
+
+    down, up = (Quartz.CGEventCreateKeyboardEvent(None, key_code, state) for state in (True, False))
+    if down is None or up is None:
+        raise RuntimeError("系统未能创建快捷键事件")
+    for event in (down, up):
+        Quartz.CGEventSetFlags(event, Quartz.kCGEventFlagMaskCommand)
+    try:
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
+    finally:
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
+
+
 def _window_number(api, pid, window):
     """Resolve a unique live CGWindowID, stable across worker processes."""
     pos = api.pair(window, "AXPosition", 1)

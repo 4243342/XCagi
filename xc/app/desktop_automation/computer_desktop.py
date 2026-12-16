@@ -363,6 +363,12 @@ class PyAutoGuiComputer:
         except BOUNDARY_ERRORS:
             return _failed("observation_unavailable", "桌面观察失败")
 
+    @staticmethod
+    def _key_name(key: str) -> str:
+        if platform.system() == "Darwin" and key.casefold() in {"cmd", "command", "⌘"}:
+            return "command"
+        return key
+
     def _validate(self, gui: Any, steps: Any, verification: Any, expected: Any) -> list[dict]:
         if not isinstance(expected, dict) or expected.get("coordinate_space") != "input":
             raise _DesktopError("invalid_input", "需要有效的桌面观察坐标空间")
@@ -448,7 +454,7 @@ class PyAutoGuiComputer:
                 if (
                     not isinstance(keys, list)
                     or not 1 <= len(keys) <= 4
-                    or any(not isinstance(k, str) or k not in gui.KEYBOARD_KEYS for k in keys)
+                    or any(not isinstance(k, str) or self._key_name(k) not in gui.KEYBOARD_KEYS for k in keys)
                 ):
                     raise _DesktopError("invalid_input", "按键组合需要 1–4 个有效键名")
         if verification is None:
@@ -495,6 +501,16 @@ class PyAutoGuiComputer:
             raise _DesktopError("input_release_failed", "输入释放未确认，请人工检查按键或鼠标状态")
 
     def _press(self, gui: Any, keys: list[str]) -> None:
+        if self._use_native_capture and platform.system() == "Darwin" and keys[:-1] == ["command"]:
+            # Bind the modifier to the character event. Separate modifier events
+            # do not reliably carry over to the next Quartz event in a worker.
+            gui.failSafeCheck()
+            code = gui.platformModule.keyboardMapping.get(keys[-1])
+            if code is None:
+                raise _DesktopError("invalid_input", "当前键盘不支持这个快捷键")
+            macos_controls.command_key(code)
+            time.sleep(gui.PAUSE)
+            return
         try:
             gui.press(keys[0]) if len(keys) == 1 else gui.hotkey(*keys)
         finally:
@@ -556,7 +572,7 @@ class PyAutoGuiComputer:
             finally:
                 self._release(gui, button=button)
         elif action == "press":
-            self._press(gui, step["keys"])
+            self._press(gui, [self._key_name(key) for key in step["keys"]])
         elif not _uses_clipboard(step):
             gui.write(step["text"], interval=0)
         else:

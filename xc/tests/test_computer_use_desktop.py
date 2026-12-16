@@ -159,6 +159,36 @@ def test_unknown_exception_after_input_is_never_retried(desktop):
     assert "private data" not in str(result)
 
 
+@pytest.mark.parametrize("name", ["cmd", "Command", "⌘"])
+def test_mac_command_alias_preserves_original_step(desktop, monkeypatch, name):
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module, "_capture_allowed", lambda: None)
+    monkeypatch.setattr(module.MacDriver, "accessibility_trusted", lambda self: True)
+    keys = [name, "a"]
+    result = run(desktop, [{"action": "press", "keys": keys}])
+    assert result["steps_completed"] == 1 and keys == [name, "a"]
+    assert desktop[1].calls[0] == ("hotkey", ("command", "a"), {})
+    assert desktop[1].calls[-1] == ("key_up", "command", False)
+
+
+def test_native_mac_chord_marks_both_events_and_releases_on_failure(monkeypatch):
+    import sys
+    from unittest.mock import call
+
+    quartz = Mock(kCGHIDEventTap=0, kCGEventFlagMaskCommand=42)
+    quartz.CGEventCreateKeyboardEvent.side_effect = ["down", "up"]
+    quartz.CGEventPost.side_effect = [RuntimeError("interrupted"), None]
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    gui = Mock()
+    gui.platformModule.keyboardMapping = {"l": 37}
+    with pytest.raises(RuntimeError, match="interrupted"):
+        PyAutoGuiComputer()._press(gui, ["command", "l"])
+    assert quartz.CGEventSetFlags.call_args_list == [call("down", 42), call("up", 42)]
+    assert quartz.CGEventPost.call_args_list == [call(0, "down"), call(0, "up")]
+    gui.failSafeCheck.assert_called_once()
+
+
 def test_failsafe_releases_hotkeys_and_stays_enabled(desktop):
     desktop[1].error = FakeGui.FailSafeException()
     result = run(desktop, [{"action": "press", "keys": ["ctrl", "a"]}])
