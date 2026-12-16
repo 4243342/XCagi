@@ -247,7 +247,6 @@ async def run_runtime_task_async(
             CONTEXT_KEY,
             METADATA_KEY,
             normalize_mode,
-            requests_plan_document,
         )
 
         mode = normalize_mode(context.get(CONTEXT_KEY))
@@ -542,11 +541,7 @@ async def run_runtime_task_async(
                 ),
                 runtime_planning_source_sha=observed_source_sha(),
                 runtime_completion_mode=completion_mode,
-                **(
-                    {"runtime_requested_deliverable": "action_plan", "plan_delivery_version": 1}
-                    if mode == "plan" and requests_plan_document(task)
-                    else {}
-                ),
+                runtime_completion_basis="receipts",
                 **{METADATA_KEY: mode},
                 runtime_allowed_actions=actions,
                 runtime_employee_catalogue_bound=employee_catalogue_bound,
@@ -594,13 +589,8 @@ async def run_runtime_task_async(
             elif start_queued:
                 stage_queued_request(parent, request_key, queued_payload)
             if _interactive_chat:
-                from app.application.tools.platform_read import dashboard_count_labels, platform_read_allowed
-
                 budget = interactive_query_budget(route.context_window)
-                # Freeze once at admission. Allow the model to consume the parallel reads
-                # before the review reserve starts, even across a market worker restart.
-                if (mode == "plan" or dashboard_count_labels(task)) and platform_read_allowed(context):
-                    budget["active_seconds"] = 180
+                budget["active_seconds"] = settings.turn_timeout_seconds
                 parent.metadata[INTERACTIVE_BUDGET_KEY] = budget
                 apply_ai_budget_metadata(
                     parent, context, {"ai_cost_budget_units": budget["cost_units"]}
@@ -731,6 +721,8 @@ async def run_runtime_task_async(
         interactive = parent.metadata.get(INTERACTIVE_BUDGET_KEY)
         turn_seconds = settings.turn_timeout_seconds
         model_config = route.runtime_identity()
+        if parent.metadata.get("runtime_completion_basis") == "receipts":
+            model_config["completion_basis"] = "receipts"
         if interactive is not None:
             turn_seconds = min(turn_seconds, interactive["active_seconds"])
             model_config["max_model_calls"] = min(
