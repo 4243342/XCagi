@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.application import desktop_consent
+from app.application.agent_orchestrator.runtime_context import request_runtime_context
 from app.application.computer_use import ComputerUseService
 from app.desktop_automation.profiles import ProfileStoreUnavailable
 from app.fastapi_routes.tools_execute import run_tools_execute_agent
@@ -25,6 +27,27 @@ class RunWorkflowBody(BaseModel):
     workflow: Literal["open_app", "app_status"]
     params: dict[str, Any] = Field(default_factory=dict)
     driver: Literal["", "mac"] = ""
+
+
+class DesktopConsent(BaseModel):
+    action: Literal["prepare", "allow", "stop", "state"]
+    signature: str = Field(default="", pattern=r"^[a-f0-9]{0,64}$")
+
+
+@router.post("/control")
+def desktop_control(body: DesktopConsent, request: Request):
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="只能在本机工作台使用电脑控制")
+    actor = request_runtime_context(request).get("_actor_authorization") or {}
+    try:
+        challenge = (
+            ""
+            if body.action == "state"
+            else desktop_consent.consent(actor, body.action, body.signature)
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {"success": True, "challenge": challenge, "active": desktop_consent.allows(actor)}
 
 
 class RegisterProfileBody(BaseModel):

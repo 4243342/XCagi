@@ -116,7 +116,7 @@ def _authorized_registry(
 
     visible: dict[str, Any] = {}
     for tool_id, tool in filter_registry_for_profile(
-        registry, resolve_tool_execution_profile(context)
+        registry, resolve_tool_execution_profile(context), actor=trusted.get("_actor_authorization")
     ).items():
         actions: dict[str, Any] = {}
         for action, projected in tool["actions"].items():

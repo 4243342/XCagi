@@ -18,6 +18,7 @@ interface Window {
   xcagiDesktop?: {
     platform: NodeJS.Platform
     versions: Record<string, string>
+    confirmLocalControl?: (nonce: string) => Promise<string>
     adminCenter?: (action: 'open' | 'close' | 'reset') => Promise<{ ok: boolean }>
     onAdminCenterFailed?: (callback: () => void) => () => void
     getAppIdentity?: () => Promise<{

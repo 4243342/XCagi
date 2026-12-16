@@ -317,6 +317,9 @@ if BUNDLE_COMPUTER_USE:
         "playwright", "pyautogui", "pyperclip", "pyscreeze", "pytweening",
         "pygetwindow", "pymsgbox", "mouseinfo", "pyrect", "PIL.ImageGrab",
     ]
+    if sys.platform == "darwin":
+        computer_modules.extend(["rapidocr_onnxruntime", "cv2"])
+        datas.extend(collect_data_files("rapidocr_onnxruntime"))
     if sys.platform == "win32":
         computer_modules.extend(["pywinauto", "comtypes", "win32gui", "win32process", "win32api"])
         # Freeze the generated UIA type library with the adapter; installed applications
@@ -407,6 +410,8 @@ desktop_excludes = [
 ]
 if BUNDLE_COMPUTER_USE:
     desktop_excludes.remove("playwright")
+    if sys.platform == "darwin":
+        desktop_excludes.remove("cv2")
 
 hiddenimports.append("app.mod_sdk.workbook_controls")
 

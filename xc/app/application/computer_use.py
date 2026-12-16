@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
+from app.application import desktop_consent
 from app.desktop_automation.control_grounding import bind_text_target, bind_visual_target
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
@@ -166,6 +167,10 @@ class ComputerUseService:
         except AgentModAuthorizationError as exc:
             raise PermissionError("Computer Use requires a bound actor") from exc
         user, tenant = str(actor.id), str(actor.tenant_id or "")
+        if tenant and str(context.get("tenant_id") or "") == tenant and desktop_consent.allows(
+            context.get("_actor_authorization") or {}
+        ):
+            return _fingerprint([tenant, user, context["_actor_authorization"]["session_row_id"]])
         if (
             not tenant
             or str(context.get("tenant_id") or "") != tenant
@@ -325,10 +330,21 @@ class ComputerUseService:
         try:
             if action in {"list", "open_app", "app_status"}:
                 return self._profile_action(action, params, context)
-            owner = self._owner(context)
+            try:
+                owner = self._owner(context)
+            except PermissionError:
+                if not is_desktop_mode():
+                    return _failure(
+                        "computer_permission_denied",
+                        "当前任务在服务器上运行。请在桌面版管理中心底栏选择「本机控制」，用工作台账号确认。",
+                    )
+                raise
             if action not in COMPUTER_ACTIONS:
                 return _failure("computer_action_invalid", "未知 Computer Use 动作")
-            enabled = env_flag("XCAGI_COMPUTER_USE_ENABLED")
+            local = desktop_consent.allows(context.get("_actor_authorization") or {})
+            enabled = env_flag("XCAGI_COMPUTER_USE_ENABLED") or local
+            if local and action == "computer_execute" and params.get("target") != "desktop":
+                return _failure("computer_permission_denied", "本机授权不包含浏览器自动化")
             if action == "computer_status":
                 return {
                     "success": True,
@@ -639,7 +655,10 @@ class ComputerUseService:
                     str(context.get("run_id") or "")
                 )
                 return (
-                    not env_flag("XCAGI_COMPUTER_USE_ENABLED")
+                    not (
+                        env_flag("XCAGI_COMPUTER_USE_ENABLED")
+                        or desktop_consent.allows(context.get("_actor_authorization") or {})
+                    )
                     or self._path(owner, "stop", request_id).exists()
                     or bool(command and command.action in {"pause", "cancel"})
                 )

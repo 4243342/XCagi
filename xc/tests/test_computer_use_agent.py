@@ -262,3 +262,64 @@ def test_open_app_uses_approved_profile_without_computer_input_opt_in(
             assert reread.tool_calls[0].metadata["verification"]["accepted"] is False
     agent.continue_run(waiting.run_id, approved_by="reviewer", approved_step_id=step_id)
     assert len(launched) == int(not retarget)
+
+
+@pytest.fixture
+def desktop_actor(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.desktop_runtime.desktop_runtime_paths import sqlite_database_url
+    from tests.fixtures.backend_ci_isolation import trusted_actors_on_engine
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+    engine = create_engine(sqlite_database_url(tmp_path), poolclass=NullPool)
+    yield from trusted_actors_on_engine(engine, monkeypatch)
+
+
+def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
+    desktop_actor, monkeypatch, tmp_path
+):
+    import hmac
+
+    from app.application import desktop_consent as consent
+    from app.application.capability_catalog import authorized_tool_specs
+    from app.fastapi_routes.desktop_automation import DesktopConsent, desktop_control
+
+    monkeypatch.setattr(consent, "_pending", None)
+    monkeypatch.setenv("XCAGI_DESKTOP_WORKSPACE_TOKEN", "test-host")
+    for key in ("USER_ID", "TENANT_ID", "ENABLED"):
+        monkeypatch.delenv("XCAGI_COMPUTER_USE_" + key, raising=False)
+    actor = desktop_actor(user_id=7, tenant_id=9, role="admin", tier="admin")
+    other = desktop_actor(user_id=8, tenant_id=9, role="admin", tier="admin")
+    actor.request.scope["client"] = ("127.0.0.1", 1234)
+    service = ComputerUseService(tmp_path)
+    assert not service.invoke("computer_status", {}, actor.context)["success"]
+    challenge = desktop_control(DesktopConsent(action="prepare"), actor.request)["challenge"]
+    signature = hmac.digest(b"test-host", f"xcagi-control-v1:{challenge}".encode(), "sha256").hex()
+    allow = DesktopConsent(action="allow", signature=signature)
+    assert desktop_control(allow, actor.request)["active"]
+    assert service.invoke("computer_status", {}, actor.context)["enabled"]
+    from app.fastapi_routes.tools_execute import run_tools_execute_agent
+
+    receipt, status = run_tools_execute_agent(
+        request=actor.request,
+        body={"tool_id": "desktop_automation", "action": "computer_status", "params": {}},
+        route_path="/api/tools/execute",
+    )
+    assert status == 200, receipt
+    assert receipt["enabled"] and receipt["desktop_mode"]
+    assert ("desktop_automation", "computer_observe") in authorized_tool_specs(actor.context)
+    assert ("desktop_automation", "computer_observe") not in authorized_tool_specs(other.context)
+    assert not service.invoke("computer_status", {}, other.context)["success"]
+    assert not service.invoke("computer_execute", {"target": "browser"}, actor.context)["success"]
+    assert not desktop_control(DesktopConsent(action="stop"), actor.request)["active"]
+    assert not service.invoke("computer_status", {}, actor.context)["success"]
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        desktop_control(allow, actor.request)
+    monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "0")
+    with pytest.raises(HTTPException):
+        desktop_control(DesktopConsent(action="prepare"), actor.request)

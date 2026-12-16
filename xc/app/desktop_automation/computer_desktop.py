@@ -288,6 +288,11 @@ class PyAutoGuiComputer:
         grounding_query: str | None = None,
         grounding_mode: str = "text",
     ) -> dict[str, Any]:
+        return self._observe_once(include_controls, grounding_query, grounding_mode, retry=True)
+
+    def _observe_once(
+        self, include_controls: bool, grounding_query: str | None, grounding_mode: str, *, retry: bool
+    ) -> dict[str, Any]:
         try:
             if grounding_mode not in ("text", "visual") or (
                 grounding_mode == "visual" and grounding_query is None
@@ -342,6 +347,18 @@ class PyAutoGuiComputer:
             if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
                 if not _same_observation(latest, observation):
+                    # A transition can finish during AX enumeration. Only resample
+                    # the same focused window, before any input or snapshot is issued.
+                    if retry and system == "Darwin" and controls:
+                        focus = controls.get("window_handle"), controls.get("process_id")
+                        if all(focus) and macos_controls.foreground_identity() == focus:
+                            fresh = self._observe_once(
+                                include_controls, grounding_query, grounding_mode, retry=False
+                            )
+                            native = fresh.get("native_controls") or {}
+                            if (native.get("window_handle"), native.get("process_id")) == focus:
+                                if macos_controls.foreground_identity() == focus:
+                                    return fresh
                     return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
             return observation
         except _DesktopError as exc:

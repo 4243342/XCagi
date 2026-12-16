@@ -952,3 +952,20 @@ def test_ocr_far_edge_stays_inside_scaled_input():
 def test_capture_rejects_dimensions_outside_input_contract(desktop):
     desktop[1].image = Image.new("RGB", (32769, 1))
     assert desktop[0].observe()["code"] == "capture_invalid"
+
+
+@pytest.mark.parametrize("focus,success", [((5, 7), True), ((6, 7), False)])
+def test_mac_reobserves_only_the_original_window(desktop, monkeypatch, focus, success):
+    computer, gui, _, _ = desktop
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module, "_capture_allowed", lambda: None)
+    monkeypatch.setattr(module.macos_controls, "foreground_identity", lambda: focus)
+
+    def controls():
+        gui.image.putpixel((0, 0), (3, 4, 5))
+        return {"source": "ax", "window_handle": 5, "process_id": 7, "controls": []}
+
+    monkeypatch.setattr(module.macos_controls, "inspect_window_controls", controls)
+    result = computer.observe(include_controls=True)
+    assert result["success"] is success
+    assert not gui.calls

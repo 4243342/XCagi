@@ -1,0 +1,92 @@
+"""One desktop login per running host. No remote principal can issue a local consent."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import secrets
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+from app.desktop_runtime.desktop_runtime_paths import get_desktop_data_dir
+from app.utils.deployment import is_desktop_mode
+
+_lock = threading.Lock()
+_pending: tuple[str, str] | None = None
+
+
+def _grant_file() -> Path:
+    return get_desktop_data_dir() / "computer-use" / "desktop.grant"
+
+
+def _digest(key: bytes, session: str) -> bytes:
+    # Spawned tools recheck this non-reusable digest. A new desktop process
+    # generates a fresh key, invalidating old grants even after an abrupt exit.
+    return hmac.digest(key, b"xcagi-local-grant-v1:" + session.encode(), "sha256")
+
+
+def _host_key() -> bytes:
+    if not is_desktop_mode() or any(
+        "XCAGI_COMPUTER_USE_" + key in os.environ for key in ("USER_ID", "TENANT_ID", "ENABLED")
+    ):
+        return b""
+    return os.environ.get("XCAGI_DESKTOP_WORKSPACE_TOKEN", "").encode()
+
+
+def _session(actor: dict[str, Any]) -> str:
+    tenant = actor.get("tenant_id")
+    if (
+        not tenant
+        or tenant != actor.get("execution_tenant_id")
+        or not actor.get("user_id")
+        or type(actor.get("session_row_id")) is not int
+        or (actor.get("market_authorization") or {}).get("impersonating_owner_id")
+    ):
+        return ""
+    return str(actor.get("proof") or "")
+
+
+def allows(actor: dict[str, Any]) -> bool:
+    key = _host_key()
+    if not key:
+        return False
+    try:
+        grant = _grant_file().read_bytes()
+    except OSError:
+        return False
+    session = _session(actor)
+    return bool(session and hmac.compare_digest(grant, _digest(key, session)))
+
+
+def consent(actor: dict[str, Any], action: str, signature: str = "") -> str:
+    """Consume at most one native dialog decision for this exact live login."""
+    global _pending
+    key, session = _host_key(), _session(actor)
+    if not key or not session:
+        raise PermissionError("请使用本机工作台的企业账号，检查是否已由设备管理员配置电脑控制")
+    with _lock:
+        if action == "stop":
+            if allows(actor):
+                _grant_file().unlink(missing_ok=True)
+            if _pending and _pending[0] == session:
+                _pending = None
+            return ""
+        if action == "prepare":
+            challenge = secrets.token_hex(32)
+            _pending = session, challenge
+            return challenge
+        if action != "allow" or not _pending or _pending[0] != session:
+            raise PermissionError("登录身份或授权请求已变化，请重新确认")
+        _, challenge = _pending
+        _pending = None
+        expected = hmac.digest(key, f"xcagi-control-v1:{challenge}".encode(), "sha256").hex()
+        if not hmac.compare_digest(expected, signature):
+            raise PermissionError("没有收到本机确认")
+        target = _grant_file()
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+            stream.write(_digest(key, session))
+        os.replace(stream.name, target)
+        return ""

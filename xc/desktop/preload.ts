@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('xcagiDesktop', {
     ipcRenderer.invoke('xcagi:report-error', payload),
   consumeReleaseNotes: () => ipcRenderer.invoke('xcagi:consume-release-notes'),
   captureScreenshot: () => ipcRenderer.invoke('xcagi:capture-screenshot'),
+  confirmLocalControl: process.argv.includes('--xcagi-main-workspace')
+    ? (nonce: string) => ipcRenderer.invoke('xcagi:confirm-local-control', nonce) : undefined,
   adminCenter: process.argv.includes('--xcagi-main-workspace')
     ? (action: 'open' | 'close' | 'reset') => ipcRenderer.invoke('xcagi:admin-center', action) : undefined,
   onAdminCenterFailed: (callback: () => void) => {

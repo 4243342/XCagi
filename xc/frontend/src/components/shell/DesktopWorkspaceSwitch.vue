@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { api } from '@/api/core'
+import { showAppToast } from '@/composables/useAppToast'
 
 const props = defineProps<{ login: boolean; signedIn: boolean }>()
 const emit = defineEmits<{ active: [value: boolean] }>()
@@ -36,6 +39,55 @@ async function switchTo(open: boolean) {
     if (id === generation) unavailable()
   }
 }
+const router = useRouter()
+const controlling = ref(false)
+const busy = ref(false)
+const control = (action: 'prepare' | 'allow' | 'stop' | 'state', signature = '') =>
+  api.post<{ active: boolean; challenge: string }>('/api/desktop/automation/control',
+    { action, signature }, { retry: false })
+watch(() => props.signedIn && !props.login, async ready => {
+  controlling.value = false
+  if (!ready || !shell.confirmLocalControl) return
+  try { controlling.value = (await control('state')).active }
+  catch { showAppToast('未能读取本机控制状态，请检查工作台连接', 'warning') }
+}, { immediate: true })
+
+async function localControl() {
+  if (busy.value || !shell.confirmLocalControl) return
+  busy.value = true
+  try {
+    if (active.value) await switchTo(false)
+    if (props.login || !props.signedIn) {
+      showAppToast('请先登录本机工作台，再点击右下角「本机控制」', 'info')
+      return
+    }
+    const id = generation
+    if (controlling.value) {
+      controlling.value = (await control('stop')).active
+      if (!controlling.value) showAppToast('本机控制已关闭', 'info')
+      return
+    }
+    const { challenge } = await control('prepare')
+    if (id !== generation || !challenge) return
+    const signature = await shell.confirmLocalControl(challenge)
+    if (id !== generation || !signature) return
+    controlling.value = (await control('allow', signature)).active
+    if (!controlling.value || id !== generation) return
+    await router.push({ name: 'chat' })
+    const status = await api.post<{ success: boolean; enabled: boolean; desktop_mode: boolean;
+      dependencies?: Record<string, boolean> }>('/api/tools/execute',
+      { tool_id: 'desktop_automation', action: 'computer_status', params: {} }, { retry: false })
+    if (!status.success || !status.enabled || !status.desktop_mode ||
+      !status.dependencies?.pyautogui || !status.dependencies?.pyperclip) {
+      throw new Error('本机控制工具尚未就绪，请检查桌面组件和工作台账号')
+    }
+    showAppToast('已连接本机小 X，请在对话中输入操作目标。键鼠操作需审批。', 'info')
+    document.getElementById('messageInput')?.focus()
+  } catch (e) {
+    showAppToast(e instanceof Error ? e.message : '本机控制请求未完成，请检查工作台连接')
+  } finally { busy.value = false }
+}
+
 function tap(event: MouseEvent) {
   if (event.timeStamp - previous > 800) taps.value = 0
   previous = event.timeStamp
@@ -57,9 +109,14 @@ onBeforeUnmount(() => { unsubscribe?.(); reset() })
       <span v-if="loading" role="status">正在打开管理中心…</span>
       <footer>
         <span>管理中心</span>
+        <button v-if="shell.confirmLocalControl" type="button" :disabled="busy || loading"
+          @click="localControl">{{ controlling ? '停止控制' : '本机控制' }}</button>
         <button type="button" @click="switchTo(false)">{{ login ? '返回登录页' : '返回工作台' }}</button>
       </footer>
     </div>
+    <button v-if="!active && !login && signedIn && !failed && shell.confirmLocalControl"
+      class="local-control" type="button" :disabled="busy" :aria-pressed="controlling"
+      @click="localControl">{{ controlling ? '停止控制' : '本机控制' }}</button>
     <button v-if="failed" class="retry" type="button" @click="switchTo(true)">管理中心未能打开，点击重试</button>
     <button class="xc-toggle" type="button" aria-label="连续点击五次切换管理中心和工作台"
       :aria-pressed="active" @click="tap" @blur="taps = 0" @keydown="$event.repeat && $event.preventDefault()">
@@ -71,6 +128,8 @@ onBeforeUnmount(() => { unsubscribe?.(); reset() })
 <style scoped>
 .xc-switch { position: fixed; z-index: 2000; bottom: 8px; right: 8px; }
 button { display: block; background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
+.local-control { position: absolute; inset: 0 36px 0 auto; padding: 0 10px; border-radius: 14px; white-space: nowrap; font-size: 12px; color: var(--xc-color-text); background: var(--xc-color-surface, white); border: 1px solid #8883; }
+.local-control[aria-pressed=true] { color: #fff; background: #b42318; }
 .xc-toggle { position: relative; width: 28px; height: 28px; border-radius: 8px; overflow: hidden; opacity: .66; touch-action: manipulation; user-select: none; }
 .login:not(.active) { bottom: 24px; right: 28px; }
 .login:not(.active) .xc-toggle { width: 64px; height: 64px; opacity: 1; }

@@ -61,8 +61,14 @@ if ! "${PYTHON}" -m pip --version >/dev/null 2>&1; then
 fi
 "${PYTHON}" -m pip install --upgrade pip
 BACKEND_EXTRAS="server-api"
+if [[ "$(uname -s)" == Darwin ]]; then
+  export XCAGI_BUNDLE_COMPUTER_USE="${XCAGI_BUNDLE_COMPUTER_USE:-1}"
+fi
 if [[ "${XCAGI_BUNDLE_COMPUTER_USE:-0}" == "1" ]]; then
   BACKEND_EXTRAS="server-api,computer-use"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    BACKEND_EXTRAS+=",pdf-ocr"
+  fi
 fi
 "${PYTHON}" -m pip install -r requirements-server-api.txt -e ".[${BACKEND_EXTRAS}]"
 "${PYTHON}" -m pip install -r ops/deploy/requirements-memory-runtime.txt
