@@ -136,6 +136,7 @@ def recognition_instructions(run: Any) -> str:
         "本次只选择策略，依赖图与子任务仍由已有编排组件处理。C3复杂写入必须先登记原目标层级计划；"
         "简单低风险查询不需要为并行额外生成计划。不得为等级切换重做已完成或未知写入。"
         "工具返回复杂度重评标记、原补答、前提变化或发现遗漏时，沿原run提交新评估；"
+        "仅将本轮已写好的正文提交为原对话 Word 草稿时，直接提交 draft_publication 等待原审批，无需额外评估。"
         "重复相同评估无需再提交。assess_task无参可读取当前版本与授权能力。初始状态："
         + json.dumps(complexity_view(run), ensure_ascii=False, allow_nan=False)
     )
@@ -474,6 +475,21 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
         )
     )
     if blocked and not read_only:
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION
+
+        # Formatting an already composed reply for its original conversation needs
+        # no planning decision. It remains a write with the original approval, scope,
+        # version, execution-mode and deduplication checks at claim and publication.
+        if (
+            (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params
+            and current.get("status") == "unknown" and not current.get("revision")
+            and not binding.run.metadata.get("runtime_hierarchy")
+            and not binding.context.get("parent_run_id")
+        ):
+            from app.infrastructure.xiaox.office_drafts import original_scope
+
+            original_scope(binding.run)
+            return None
         return {
             "success": False,
             "verified": False,
