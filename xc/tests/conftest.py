@@ -177,7 +177,7 @@ def owned_market_session(monkeypatch):
     from types import SimpleNamespace
 
     from app.application import market_account
-    from app.application.market_bridge import bindings
+    from app.infrastructure.market_bridge import bindings
 
     user = SimpleNamespace(id=71, is_active=True)
     monkeypatch.setattr(bindings, "current_user", lambda request: user)

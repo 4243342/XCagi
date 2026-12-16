@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.application import market_account as market
-from app.application.market_bridge import token_lifecycle
+from app.infrastructure.market_bridge import token_lifecycle
 
 
 @pytest.fixture(autouse=True)

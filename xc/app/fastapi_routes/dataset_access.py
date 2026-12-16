@@ -4,15 +4,6 @@ from __future__ import annotations
 
 from fastapi import HTTPException, Request
 
-from app.application.dataset_access import (
-    dataset_access_context_from_request as dataset_access_context_from_request,
-)
-from app.application.dataset_access import (
-    dataset_access_payload_from_request as dataset_access_payload_from_request,
-)
-from app.application.dataset_access import (
-    inject_trusted_dataset_access as inject_trusted_dataset_access,
-)
 from app.application.dataset_rag_app_service import (
     DATASET_READ_PERMISSION,
     DATASET_WRITE_PERMISSION,

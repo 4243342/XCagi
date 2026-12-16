@@ -307,7 +307,7 @@ async def mobile_auth_login(body: MobileLoginRequest):
 @router.post("/auth/login-with-phone-code", deprecated=True, status_code=501)
 async def mobile_auth_login_with_phone(body: dict):
     """Keep an explicit capability error for previously released mobile clients."""
-    from app.application.market_auth_payloads import sms_auth_unavailable
+    from app.domain.app_pure.market_auth_payloads import sms_auth_unavailable
 
     unavailable = sms_auth_unavailable()
     return JSONResponse(

@@ -315,9 +315,9 @@ class TestSessionMarketToken:
 class TestCrossWorkerMarketCredentialAuthority:
     @pytest.fixture
     def sql_tokens(self, tmp_path):
-        from app.application.market_bridge.session_tokens import SessionTokens, SQLSessionTokens
         from app.db.models.user import Base, User
         from app.db.models.user import Session as UserSession
+        from app.infrastructure.market_bridge.session_tokens import SessionTokens, SQLSessionTokens
 
         engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'market-worker.sqlite3'}")
         Base.metadata.create_all(engine, tables=[User.__table__, UserSession.__table__])

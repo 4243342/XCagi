@@ -9,7 +9,6 @@ import httpx
 import pytest
 
 from app.application.agent_runtime.chat import runtime_chat_payload
-from app.application.market_bridge.session_tokens import SQLSessionTokens
 from app.application.market_llm import authentication
 from app.application.market_llm.multimodal import safe_image_result_urls
 from app.application.tools.workflow_tools.dispatch import (
@@ -22,6 +21,7 @@ from app.infrastructure.llm.model_admission import (
     _MODEL_IDENTITY,
     model_rate_limit_scope,
 )
+from app.infrastructure.market_bridge.session_tokens import SQLSessionTokens
 from app.utils.time import utc_now_naive
 
 IMAGE = "data:image/png;base64,AA=="

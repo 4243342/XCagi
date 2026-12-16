@@ -20,59 +20,85 @@ import httpx
 from fastapi import BackgroundTasks, Body, Request
 from fastapi.responses import JSONResponse as JSONResponse
 
-from app.application import market_auth_payloads as _market_payloads
-from app.application.market_auth_payloads import (
-    market_identity_from_payloads as _market_identity_from_payloads,
-)
-from app.application.market_auth_payloads import (
-    market_lifecycle_from_payloads as _market_lifecycle_from_payloads,
-)
-from app.application.market_auth_payloads import (
-    market_user_id_from_auth_payload as _market_user_id_from_auth_payload,
-)
-from app.application.market_auth_payloads import truthy_identity_flag as _truthy_identity_flag
 from app.application.market_bridge.membership import Membership
 from app.domain.app_pure import market_account_live as _market_account_live
-from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
-
-from .market_bridge import bindings, http_transport
-from .market_bridge.account_views import AccountViews
-from .market_bridge.account_views import _merge_live_overview_fields as _merge_live_overview_fields
-from .market_bridge.auth_payloads import AuthPayloads
-from .market_bridge.auth_payloads import _demo_market_login_payload as _demo_market_login_payload
-from .market_bridge.auth_payloads import _is_local_market_base as _is_local_market_base
-from .market_bridge.auth_payloads import (
+from app.domain.app_pure import market_auth_payloads as _market_payloads
+from app.domain.app_pure.market_auth_payloads import (
+    market_identity_from_payloads as _market_identity_from_payloads,
+)
+from app.domain.app_pure.market_auth_payloads import (
+    market_lifecycle_from_payloads as _market_lifecycle_from_payloads,
+)
+from app.domain.app_pure.market_auth_payloads import (
+    market_user_id_from_auth_payload as _market_user_id_from_auth_payload,
+)
+from app.domain.app_pure.market_auth_payloads import truthy_identity_flag as _truthy_identity_flag
+from app.infrastructure.market_bridge import bindings, http_transport
+from app.infrastructure.market_bridge.account_views import AccountViews
+from app.infrastructure.market_bridge.account_views import (
+    _merge_live_overview_fields as _merge_live_overview_fields,
+)
+from app.infrastructure.market_bridge.auth_payloads import AuthPayloads
+from app.infrastructure.market_bridge.auth_payloads import (
+    _demo_market_login_payload as _demo_market_login_payload,
+)
+from app.infrastructure.market_bridge.auth_payloads import (
+    _is_local_market_base as _is_local_market_base,
+)
+from app.infrastructure.market_bridge.auth_payloads import (
     _refresh_token_from_auth_response as _refresh_token_from_auth_response,
 )
-from .market_bridge.auth_payloads import _token_from_auth_response as _token_from_auth_response
-from .market_bridge.authentication import Authentication
-from .market_bridge.diagnostics import MarketDiagnostics
-from .market_bridge.enterprise import EnterpriseAccounts
-from .market_bridge.enterprise import _dedupe_mod_ids as _dedupe_mod_ids
-from .market_bridge.http_transport import MarketHTTP
-from .market_bridge.http_transport import _auth_header as _auth_header
-from .market_bridge.http_transport import _body_snippet as _body_snippet
-from .market_bridge.http_transport import _normalize_bearer_token as _normalize_bearer_token
-from .market_bridge.http_transport import _proxy_error_http_status as _proxy_error_http_status
-from .market_bridge.identity_routes import IdentityRoutes
-from .market_bridge.oidc import OIDCBridge
-from .market_bridge.oidc import _oidc_identity_from_profile as _oidc_identity_from_profile
-from .market_bridge.payments import Payments
-from .market_bridge.payments import _checkout_body_has_signature as _checkout_body_has_signature
-from .market_bridge.payments import (
+from app.infrastructure.market_bridge.auth_payloads import (
+    _token_from_auth_response as _token_from_auth_response,
+)
+from app.infrastructure.market_bridge.authentication import Authentication
+from app.infrastructure.market_bridge.diagnostics import MarketDiagnostics
+from app.infrastructure.market_bridge.enterprise import EnterpriseAccounts
+from app.infrastructure.market_bridge.enterprise import _dedupe_mod_ids as _dedupe_mod_ids
+from app.infrastructure.market_bridge.http_transport import MarketHTTP
+from app.infrastructure.market_bridge.http_transport import _auth_header as _auth_header
+from app.infrastructure.market_bridge.http_transport import _body_snippet as _body_snippet
+from app.infrastructure.market_bridge.http_transport import (
+    _normalize_bearer_token as _normalize_bearer_token,
+)
+from app.infrastructure.market_bridge.http_transport import (
+    _proxy_error_http_status as _proxy_error_http_status,
+)
+from app.infrastructure.market_bridge.identity_routes import IdentityRoutes
+from app.infrastructure.market_bridge.oidc import OIDCBridge
+from app.infrastructure.market_bridge.oidc import (
+    _oidc_identity_from_profile as _oidc_identity_from_profile,
+)
+from app.infrastructure.market_bridge.payments import Payments
+from app.infrastructure.market_bridge.payments import (
+    _checkout_body_has_signature as _checkout_body_has_signature,
+)
+from app.infrastructure.market_bridge.payments import (
     _checkout_sign_body_from_request as _checkout_sign_body_from_request,
 )
-from .market_bridge.request_identity import RequestIdentity
-from .market_bridge.request_identity import session_id_from_request as session_id_from_request
-from .market_bridge.session_tokens import SessionTokens, SQLSessionTokens
-from .market_bridge.settings import _account_overview_cache_ttl as _account_overview_cache_ttl
-from .market_bridge.settings import _market_api_base_url as _market_api_base_url
-from .market_bridge.settings import _market_base_url as _market_base_url
-from .market_bridge.settings import _market_http_retries as _market_http_retries
-from .market_bridge.settings import _market_http_timeout as _market_http_timeout
-from .market_bridge.settings import _market_internal_api_key as _market_internal_api_key
-from .market_bridge.settings import _market_validate_fast_timeout as _market_validate_fast_timeout
-from .market_bridge.token_lifecycle import TokenLifecycle, invalidate_fast_token_validation
+from app.infrastructure.market_bridge.request_identity import RequestIdentity
+from app.infrastructure.market_bridge.request_identity import (
+    session_id_from_request as session_id_from_request,
+)
+from app.infrastructure.market_bridge.session_tokens import SessionTokens, SQLSessionTokens
+from app.infrastructure.market_bridge.settings import (
+    _account_overview_cache_ttl as _account_overview_cache_ttl,
+)
+from app.infrastructure.market_bridge.settings import _market_api_base_url as _market_api_base_url
+from app.infrastructure.market_bridge.settings import _market_base_url as _market_base_url
+from app.infrastructure.market_bridge.settings import _market_http_retries as _market_http_retries
+from app.infrastructure.market_bridge.settings import _market_http_timeout as _market_http_timeout
+from app.infrastructure.market_bridge.settings import (
+    _market_internal_api_key as _market_internal_api_key,
+)
+from app.infrastructure.market_bridge.settings import (
+    _market_validate_fast_timeout as _market_validate_fast_timeout,
+)
+from app.infrastructure.market_bridge.token_lifecycle import (
+    TokenLifecycle,
+    invalidate_fast_token_validation,
+)
+from app.utils.operational_errors import RECOVERABLE_ERRORS as RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 _MARKET_SESSION_TOKENS: dict[str, str] = {}

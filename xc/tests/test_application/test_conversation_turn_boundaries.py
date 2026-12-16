@@ -563,10 +563,9 @@ async def test_attachment_context_keeps_full_evidence_and_original_turn_identity
     parent = await asyncio.to_thread(runtime.compiled.drain, payload["run_id"])
     assert parent.status == "completed", parent.error
     assert len(observed) == 1 and collect.await_args.kwargs["store"].scope.owner_user_id == "1"
-    assert len(runtime.compiled.model_requests) == 1
-    assert all(
-        "FINAL-EVIDENCE-MARKER" in json.dumps(prompt) for prompt in runtime.compiled.model_requests
-    )
+    (native_input,) = runtime.compiled.native_inputs
+    assert "FINAL-EVIDENCE-MARKER" in native_input
+    assert runtime.compiled.model_requests == []
     assert not hasattr(runtime.service, "_try_handle_dynamic_workflow")
     assert _rows(runtime) == [("user", original.message), ("assistant", "attachment reply")]
     context = observed[0]
@@ -638,51 +637,6 @@ async def test_owned_attachment_preview_and_upload_reach_only_the_original_runti
     _script_reply(runtime, body.message, "attachment reply")
     observed = []
 
-    def review(prompt):
-        assessment = fixture_goal_review(prompt, kind="reply", source=body.message)
-        source_id = next(
-            key
-            for key, value in prompt["file_evidence"][upload["upload_id"]]["blocks"].items()
-            if "canonical-file,240" in value
-        )
-        response_id = next(
-            key for key, value in prompt["response_blocks"].items() if value == "attachment reply"
-        )
-        assessment["goals"][0].update(
-            file_basis="passages",
-            file_citations=[{"source_block_id": source_id, "response_block_id": response_id}],
-        )
-        # This fixture declares exactly two original CSV rows. Both must be
-        # present in the owned upload and cited in this batch's review.
-        upload_source = f"attachment:{upload['upload_id']}"
-        assert set(prompt["file_evidence"]) == {upload["upload_id"]}
-        spans = [row for row in prompt["source_batch"] if row["source_id"] == upload_source]
-        assert [row["text"].strip() for row in spans] == ["name,price", "canonical-file,240"]
-        blocks = prompt["file_evidence"][upload["upload_id"]]["blocks"]
-        for index, span in enumerate(spans):
-            text = span["text"].strip()
-            (block_id,) = [key for key, value in blocks.items() if value == text]
-            assessment["goals"].append(
-                {
-                    "goal_id": f"csv-row-{index}",
-                    "source_id": upload_source,
-                    "source_span_ids": [span["span_id"]],
-                    "source": text,
-                    "kind": "constraint",
-                    "status": "satisfied",
-                    "evidence_ids": ["response"],
-                    "file_basis": "passages",
-                    "file_citations": [
-                        {"source_block_id": block_id, "response_block_id": response_id}
-                    ],
-                    "reason": "The declared CSV row matches the owned upload block.",
-                }
-            )
-        assessment["feedback_disposition"] = "none"
-        return assessment
-
-    runtime.compiled.review = review
-
     def inspect(binding):
         context = binding.context
         assert context["attachment_upload_ids"] == [upload["upload_id"]]
@@ -706,7 +660,12 @@ async def test_owned_attachment_preview_and_upload_reach_only_the_original_runti
     parent = await asyncio.to_thread(runtime.compiled.drain, payload["run_id"])
     assert parent.status == "completed", parent.error
     assert observed == [parent.run_id]
-    assert len(runtime.compiled.model_requests) == len(runtime.compiled.transports) == 1
+    assert len(runtime.compiled.transports) == 1
+    (native_input,) = runtime.compiled.native_inputs
+    assert upload["upload_id"] in native_input
+    assert "name,price" in native_input and "canonical-file,240" in native_input
+    assert "owned-preview" in native_input and "foreign-secret" not in native_input
+    assert runtime.compiled.model_requests == []
     before_kernel.assert_not_called()
 
 

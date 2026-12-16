@@ -113,10 +113,10 @@ def _platform_mimo_audio(
     request: Request, text: str, voice: str | None, rate: str | None
 ) -> dict[str, Any] | None:
     """向平台要音频原始字节（不做 base64），供二进制/流式端点直接回传。"""
-    from app.application.market_bridge.http_transport import _auth_header
-    from app.application.market_bridge.settings import _market_api_base_url
     from app.domain.shared_services.mimo_tts_service import is_configured
     from app.domain.shared_services.tts_service import _EDGE_VOICE_RE
+    from app.infrastructure.market_bridge.http_transport import _auth_header
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
 
     platform_only = os.environ.get("XCAGI_TTS_PLATFORM_ONLY", "1").lower() not in {"0", "false"}
     if is_configured() and not platform_only:

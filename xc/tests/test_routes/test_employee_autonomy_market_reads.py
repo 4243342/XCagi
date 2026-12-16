@@ -144,7 +144,7 @@ def test_read_probe_uses_the_owned_session(monkeypatch):
 
 def test_overview_reuses_validated_session_but_reads_fresh_data(monkeypatch):
     from app.application import market_account as market
-    from app.application.market_bridge import token_lifecycle
+    from app.infrastructure.market_bridge import token_lifecycle
 
     monkeypatch.setattr(token_lifecycle, "_fast_ok_until", {})
     monkeypatch.setattr(market.bindings, "current_user", lambda _: SimpleNamespace(id=7))

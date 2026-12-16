@@ -117,7 +117,7 @@
 - 套餐列表由后端 `GET /api/market/membership-plans` 代理市场 `GET /api/payment/plans`，前端 `ModelPaymentView` 仅展示市场返回的有效套餐。离线、读取失败或目录为空时隐藏套餐报价和对应跳转，支持重新加载。
 - VIP 是可选的月计划权益层（vip / vip_plus / svip / svip2..svip8），与软件永久授权独立；软件买断不要求订阅 AI 会员，余额耗尽不取消软件授权，AI 额度消耗不反向决定 VIP 或 `account_tier`。
 - 会员套餐配置由独立市场服务的 `PlanTemplate` 管理。展示价格取当前市场目录，已购权益和金额取原订单锁定的合同。
-- 实现：[app/fastapi_routes/market_account.py](../app/fastapi_routes/market_account.py) `fetch_market_membership_tier` / `market_membership_plans`。
+- 实现：[app/application/market_account.py](../app/application/market_account.py) `fetch_market_membership_tier` / `market_membership_plans`。
 
 ### 2.4.1 L1–L6 AI 智能服务订阅（2026-11-25 产品设计候选；尚未生效）
 

@@ -135,7 +135,7 @@ async def test_lost_asset_result_is_replayed_without_reinstall(tmp_path, monkeyp
         patch("app.desktop_runtime.desktop_runtime_paths.is_desktop_mode", return_value=True),
         patch("app.application.desktop_delivery_receipt.desktop_installation_id", return_value="desktop-installation-1"),
         patch("app.application.market_account.latest_session_market_token", return_value="market-token"),
-        patch("app.application.market_bridge.settings._market_api_base_url", return_value="https://market.example"),
+        patch("app.infrastructure.market_bridge.settings._market_api_base_url", return_value="https://market.example"),
         patch("app.application.market_account._proxy_json", new=proxy),
         patch("app.fastapi_routes.mod_store_routes._install_from_catalog", new=install),
     ):

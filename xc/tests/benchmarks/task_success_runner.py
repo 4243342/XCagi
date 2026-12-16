@@ -336,7 +336,7 @@ def _trial_login() -> dict[str, str] | None:
         raise _SetupError("请配置平台 HTTPS 源地址，不带路径或登录信息")
     os.environ["XCAGI_MARKET_BASE_URL"] = base
     from app.application.market_account import login_market_with_password
-    from app.application.market_bridge.bindings import is_demo_token
+    from app.infrastructure.market_bridge.bindings import is_demo_token
 
     try:
         result = asyncio.run(login_market_with_password(username, password))

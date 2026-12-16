@@ -51,7 +51,7 @@ def _active_session(session_id: str) -> dict | None:
 
 def _platform_url() -> str:
     if os.environ.get("XCAGI_MARKET_BASE_URL"):
-        from app.application.market_bridge.settings import _market_api_base_url
+        from app.infrastructure.market_bridge.settings import _market_api_base_url
 
         return _market_api_base_url()
     return (

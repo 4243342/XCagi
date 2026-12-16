@@ -2,6 +2,7 @@
  * useKittenAnalyzer 拆分：常量、类型与纯工具函数（无组件状态）。
  */
 import type { Ref } from 'vue'
+import type { KittenFieldProfile } from '@/utils/kittenDatasetParser'
 
 
 export const MAX_CHAT_MESSAGES = 120

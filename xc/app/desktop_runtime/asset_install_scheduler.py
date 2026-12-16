@@ -232,8 +232,8 @@ async def poll_asset_install_commands_once(
 ) -> dict[str, Any]:
     from app.application.desktop_delivery_receipt import desktop_installation_id
     from app.application.market_account import _proxy_json, latest_session_market_token
-    from app.application.market_bridge.settings import _market_api_base_url
     from app.desktop_runtime.desktop_runtime_paths import is_desktop_mode
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
 
     if not is_desktop_mode():
         return {"processed": 0, "reason": "not_desktop"}

@@ -8,13 +8,13 @@ from typing import Any
 
 from fastapi.responses import JSONResponse
 
-from app.application.market_auth_payloads import sms_auth_unavailable
 from app.application.market_bridge.protocols import (
     DemoPayload,
     JsonObject,
     NormalizeAuth,
     ProxyJSON,
 )
+from app.domain.app_pure.market_auth_payloads import sms_auth_unavailable
 
 
 @dataclass

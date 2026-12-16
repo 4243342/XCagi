@@ -234,7 +234,7 @@ def _funasr_text(message: dict[str, Any]) -> str:
 def _funasr_ws_url(token: str) -> str:
     from urllib.parse import quote
 
-    from app.application.market_bridge.settings import _market_api_base_url
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
 
     base = _market_api_base_url().rstrip("/")
     scheme, _, host = base.partition("://")
@@ -340,9 +340,9 @@ async def _platform_transcribe(
 ) -> dict[str, Any]:
     import httpx
 
-    from app.application.market_bridge.http_transport import _auth_header
-    from app.application.market_bridge.settings import _market_api_base_url
     from app.fastapi_routes.ai_assistant_tts import _session_market_token
+    from app.infrastructure.market_bridge.http_transport import _auth_header
+    from app.infrastructure.market_bridge.settings import _market_api_base_url
     from app.infrastructure.modstore_transport import httpx_async_client
 
     token = _session_market_token(request)

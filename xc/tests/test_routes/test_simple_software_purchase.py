@@ -15,10 +15,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.application import tenant_subscription_app_service as subscriptions
 from app.application.account_registration import apply_account_profile_on_register
-from app.application.market_auth_payloads import market_lifecycle_from_payloads
 from app.db.db_base import Base
 from app.db.models.tenant import Tenant
 from app.db.models.user import Session, User
+from app.domain.app_pure.market_auth_payloads import market_lifecycle_from_payloads
 from app.errors import AppError
 from app.fastapi_routes import model_payment
 from app.infrastructure.billing import model_usage, saas_plans

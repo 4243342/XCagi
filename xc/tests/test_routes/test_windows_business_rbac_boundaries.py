@@ -78,7 +78,7 @@ def test_desktop_dataset_status_uses_session_tenant(
 ):
     user = SimpleNamespace(id=8, tenant_id=tenant_id, role="user", is_active=True)
     monkeypatch.setattr(dataset_access, "get_logged_in_user", lambda _request: user)
-    monkeypatch.setattr("app.application.dataset_access.resolve_session_user", lambda _request: user)
+    monkeypatch.setattr("app.infrastructure.auth.dataset_access.resolve_session_user", lambda _request: user)
     monkeypatch.setattr(
         "app.application.facades.session_facade.get_auth_service",
         lambda: SimpleNamespace(

@@ -537,6 +537,7 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
     state.inventory_requests = []
     state.inventory_kind = "read"
     state.inventory_requirements = None
+    state.native_inputs = []
     state.on_turn = lambda binding: None
     state.actions = None
     state.reply = "本轮模型已结束。"
@@ -744,6 +745,7 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
                 return receipt
 
             state.execute, state.assess = execute, assess
+            state.native_inputs.append(text)
             state.on_turn(binding)
             if state.script is not None:
                 reply = state.script(binding, text)
