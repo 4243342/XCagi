@@ -690,9 +690,7 @@ def test_pipe_close_preserves_cleanup_boundary(tmp_path, failed_index, owned_cle
         assert Path(worker.folder).exists() is (not expected)
         assert all(w.close.call_count == 1 for w in wrappers)
         assert all(
-            reader.closed
-            for index, (reader, _) in enumerate(pipes)
-            if index != failed_index
+            reader.closed for index, (reader, _) in enumerate(pipes) if index != failed_index
         )
         assert worker.close() is expected
         worker._owned.close.assert_called_once_with(observed=(), receipt_timeout=5.0)
