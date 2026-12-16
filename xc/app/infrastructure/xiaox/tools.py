@@ -644,6 +644,9 @@ class XiaoxToolBridge:
         ):
             raise XiaoxBindingError("schema_changed", "只读契约已变化，请重新检索当前授权能力")
         params = coerce_schema_scalars(spec.input_schema, params)
+        if (spec.tool_id, spec.action) == ("delivery", "overview") and isinstance(params.get("sections"), list):
+            # Normalize the display alias before both the read identity and schema validation.
+            params["sections"] = ["trial" if key == "experience" else key for key in params["sections"]]
         result = {**arguments, "params": params}
         if result.get("schema_digest") is None:
             result["schema_digest"] = digest
