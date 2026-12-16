@@ -1409,15 +1409,19 @@ describe('shared office stream consistency', () => {
     }
   })
 
-  it('uses live snapshots without polling receipts until the drawer opens', async () => {
+  it('uses live snapshots without polling receipts while keeping runtime sampling', async () => {
     vi.useFakeTimers()
     try {
       store.start()
       await store.refresh()
       Stream.current.emit([task])
       const reads = apiMock.listTasks.mock.calls.length
+      const runtimeReads = apiMock.getTaskRuntime.mock.calls.length
+      apiMock.getTaskRuntime.mockResolvedValue({ success: true, data: { running: false, max_workers: 4, active_count: 0 } })
       await vi.advanceTimersByTimeAsync(30_000)
       expect(apiMock.listTasks).toHaveBeenCalledTimes(reads)
+      expect(apiMock.getTaskRuntime).toHaveBeenCalledTimes(runtimeReads + 2)
+      expect(store.runtime).toEqual({ running: false, max_workers: 4, active_count: 0 })
       store.drawerOpen = true
       await vi.advanceTimersByTimeAsync(15_000)
       expect(apiMock.listTasks).toHaveBeenCalledTimes(reads + 1)
