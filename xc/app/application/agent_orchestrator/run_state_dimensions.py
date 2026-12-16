@@ -580,7 +580,8 @@ def _verification_status(run: Any, children: list[dict[str, Any]]) -> str:
         return "failed"
     report = _mapping(run.metadata.get("runtime_goal_verification"))
     if report:
-        if report.get("status") == "verified" and report.get("accepted") is True:
+        direct = report.get("status") == "not_required"
+        if direct or (report.get("status") == "verified" and report.get("accepted") is True):
             from app.domain.task_lifecycle.agent_runtime_contract import goal_report_coverage
             from app.domain.task_lifecycle.agent_runtime_results import hierarchy_report_verified
 
@@ -596,6 +597,8 @@ def _verification_status(run: Any, children: list[dict[str, Any]]) -> str:
                 goal_answers(run),
                 report,
             )["completed"] and hierarchy_report_verified(run.metadata, children, report)
+            if valid and direct:
+                return "not_required"
             return "passed" if valid else "inconclusive"
         return "failed" if report.get("status") in {"needs_work", "failed"} else "inconclusive"
     if run.steps:

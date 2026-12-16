@@ -285,7 +285,10 @@ def _time_state(metadata):
             "version": 1,
             "initial_seconds": _seconds(metadata.get("active_seconds", 0)),
             "limit": limit,
-            "verification_seconds": verification_time_seconds(limit),
+            "verification_seconds": (
+                0.0 if (metadata.get("runtime_config") or {}).get("completion_basis") == "receipts"
+                else verification_time_seconds(limit)
+            ),
             "measured": [],
             "unconfirmed": {},
             "legacy_unresolved": {},
