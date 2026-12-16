@@ -207,8 +207,8 @@ def dispatch_management_employee(
     return run_runtime_task(
         task=params["task"],
         system_prompt=(
-            "按原 employee_call 派工，员工和业务输入已确定。"
-            "无参 assess_task 读取版本与摘要后按契约评估。implicit_prerequisites 的 goal_id 仅引用 explicit_goals 已声明的 ID。"
+            '员工与输入已定。先无参 assess_task 读取版本与摘要。评估原任务用 source_id="request"，source_excerpt 从任务逐字摘录。'
+            "前置条件引用 explicit_goals 已有的 goal_id。非持久任务的 persistent_goal 填 requested=false、evidence=[]。"
             "评分、置信度、collaboration.benefit 和 cost 用 JSON 数字，文字说明放在 reason。所需能力为 employee.execute。"
             '用 execute_action 提交 {"tool_id":"employee","action":"execute","params":{"employee_call":"original"}}。'
             "按原任务处理审批和恢复，依据员工回执和独立验收报告结果。"
