@@ -102,6 +102,65 @@ def original_cron_order(detail: dict, record_id: int) -> dict[str, Any] | None:
     }
 
 
+def duty_rehearsal(owner: str, day: str) -> dict:
+    """Resolve a single deterministic read contract from the installed company release."""
+    import json
+    from pathlib import Path
+
+    if not management_dispatch_target(owner):
+        raise ValueError("未登记的编制岗位")
+    layer = "mods" if owner == "user-customer-service-officer" else "mods_admin"
+    directory = Path(__file__).resolve().parents[3] / layer / "_employees" / owner
+    # The release officer's normal handlers deploy software. Only audit a candidate.
+    skill = "mobile-ios-release-officer" if owner == "deploy-release-officer" else ""
+    path = directory / "manifest.json"
+    if skill:
+        if load_duty_roster_document()["management_skill_owners"].get(skill) != owner:
+            raise ValueError("发布核对技能未登记")
+        path = directory / "management_skills" / skill / "contract.json"
+    if path.resolve() != path:
+        raise ValueError("非发布目录")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    actions = manifest["employee_config_v2"]["actions"]
+    direct = actions["direct_python"]
+    fixture = direct["burn_in_fixture"]
+    if (
+        manifest["id"] != owner
+        or actions["handlers"] != ["direct_python"]
+        or direct["execution_mode"] != "deterministic"
+        or not {"read_only", "side_effects", "evidence", "ok"}
+        <= set(direct["output_schema"]["required"])
+        or not isinstance(fixture, dict)
+        or not fixture
+    ):
+        raise ValueError("无只读演练合同")
+    ref = {"kind": "duty_burn_in", "day": day, "digest": canonical_digest(manifest)}
+    inputs = {
+        **fixture,
+        **({"management_skill_id": skill} if skill else {}),
+        "management_source_ref": ref,
+        "handler": "direct_python",
+        "burn_in": True,
+        "burn_in_read_only": True,
+        "suppress_employee_im": True,
+        "suppress_handoff": True,
+        "suppress_change_requests": True,
+        "suppress_lifecycle_events": True,
+        "suppress_human_questions": True,
+    }
+    return {
+        "task_id": f"duty-proof-{day}-{owner}-{ref['digest'][:12]}",
+        "tool_id": "employee",
+        "action": "execute",
+        "params": {
+            "employee_id": owner,
+            "input": inputs,
+            "task": f"[duty-burn-in:{day}:{owner}] 从员工原合同执行只读演练 {direct['action']}，返回证据。禁止外联、转派或写入。",
+        },
+        "runtime_context": {"source": "admin_employee_workspace"},
+    }
+
+
 def claim_occurrence(order: dict, user_id: str, tenant_id: str = "") -> bool:
     """Only the original operator can retry a slot, even from another host worker."""
     from app.db import HostSessionLocal

@@ -25,7 +25,9 @@ Environment=MODSTORE_RUN_BACKGROUND_JOBS=0
 Environment=MODSTORE_BUS=rabbitmq
 # PAYMENT_BACKEND 须为 java 才能保证防重放 nonce 跨 worker 一致（Redis 实现）
 # Environment=PAYMENT_BACKEND=java
-ExecStart=/root/XCMAX/成都修茈科技有限公司/MODstore_deploy/.venv/bin/python -m uvicorn modstore_server.app:app --host 0.0.0.0 --port 9999 --workers 4
+ExecStart=/root/XCMAX/成都修茈科技有限公司/MODstore_deploy/.venv/bin/python -m uvicorn modstore_server.app:app --host 0.0.0.0 --port 9999 --workers 4 --timeout-worker-healthcheck 90
+# Uvicorn 0.56+ starts the replacement before retiring each live worker.
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
 

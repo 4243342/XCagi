@@ -248,6 +248,7 @@ def public_run_dict(
                 for key, value in (raw.get("metadata") or {}).items()
                 if key
                 not in {
+                    "child_results",  # Re-verify linked business work on detail, never per list poll.
                     "runtime_requests",
                     "xiaox_runtime",
                     "runtime_planning_policy",
