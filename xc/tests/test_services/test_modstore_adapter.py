@@ -269,7 +269,7 @@ class TestModstorePlatformAdapterProperties:
         adapter = ModstorePlatformAdapter(platform_url="http://example.com", auth_token="mytoken")
         r = repr(adapter)
         assert "ModstorePlatformAdapter" in r
-        assert "example.com" in r
+        assert r.partition(" url=")[2].partition(", default=")[0] == "http://example.com"
 
 
 # ---------------------------------------------------------------------------

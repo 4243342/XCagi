@@ -140,7 +140,7 @@ class TestXcagiChatHttpExcAdditional:
         exc = httpx.ConnectError("connection refused")
         result = ch._xcagi_chat_http_exc(exc)
         assert result.status_code == 503
-        assert "modstore.example.com" in result.detail
+        assert result.detail == "无法连接修茈平台 LLM（modstore.example.com）"
 
     def test_httpx_http_error(self):
         """Test httpx.HTTPError branch (non-ConnectError)."""

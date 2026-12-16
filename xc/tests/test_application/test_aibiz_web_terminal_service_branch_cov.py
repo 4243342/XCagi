@@ -686,7 +686,7 @@ class TestResolveSurfaceAuditBranchCov:
             surface, note = await _resolve_surface_audit(
                 "P-W", refresh=False, authorization="", compact=True
             )
-        assert "本地 Playwright" in note or "xiu-ci.com" in note
+        assert note == "本地 Playwright · 营销静态站 xiu-ci.com · 今日缓存"
 
     @pytest.mark.asyncio
     async def test_local_ps_lane_note(self, monkeypatch):

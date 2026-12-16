@@ -363,16 +363,20 @@ def employee_projections() -> Iterator[tuple[Path, bytes]]:
         yield package / "backend/blueprints.py", "".join(lines).encode("utf-8")
 
 
+def _employee_changes() -> Iterator[tuple[Path, bytes]]:
+    for path, expected in employee_projections():
+        if not path.is_file() or path.read_bytes() != expected:
+            yield path, expected
+
+
 def cmd_check(mod_ids: list[str], sources: dict[str, Path]) -> int:
     if not SSOT_ROOT.is_dir():
         print(f"SSOT 根目录不存在: {SSOT_ROOT}", file=sys.stderr)
         return 2
     targets = mod_ids or sorted(sources.keys() | ON_DEMAND_EXPORT_MODS)
     issues: list[str] = []
-    if not mod_ids:
-        for path, expected in employee_projections():
-            if not path.is_file() or path.read_bytes() != expected:
-                issues.append(f"{path}: 员工包副本漂移，请运行 mods_ssot.py project-employees")
+    if not mod_ids and (count := sum(1 for _ in _employee_changes())):
+        issues.append(f"{count} 份员工包副本漂移，请运行 mods_ssot.py project-employees")
     with tempfile.TemporaryDirectory() as temporary:
         for mod_id in targets:
             root = EXPORT_ROOT
@@ -450,10 +454,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("project-employees", help="从宿主转换器和员工清单生成独立发行副本")
     args = parser.parse_args(argv)
     if args.command == "project-employees":
-        for path, content in employee_projections():
-            if not path.is_file() or path.read_bytes() != content:
-                path.write_bytes(content)
-                print(path)
+        updated = 0
+        for path, content in _employee_changes():
+            path.write_bytes(content)
+            updated += 1
+        print(f"已更新 {updated} 份员工包副本")
         return 0
     mod_ids = list(args.mods or [])
 
