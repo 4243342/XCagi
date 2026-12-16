@@ -74,6 +74,8 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends _ChatStateActions
     with WidgetsBindingObserver {
+  final _draftFocus = FocusNode();
+
   @override
   void initState() {
     super.initState();
@@ -147,6 +149,7 @@ class _ChatScreenState extends _ChatStateActions
     _controller.removeListener(_scheduleChatDraftSave);
     _streamTokenBatcher.dispose();
     _flyerChatController.dispose();
+    _draftFocus.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -196,13 +199,45 @@ class _ChatScreenState extends _ChatStateActions
               borderRadius: MessageAvatarLayout.emptyStateAvatarRadius,
               contentDescription: _resolvedTitle,
             ),
-            const SizedBox(height: 20),
-            Text(
-              '有什么需要我做的？',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    color: colors.textPrimary,
+            const SizedBox(height: 16),
+            Text('有什么需要我做的？',
+                textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
+            ValueListenableBuilder(
+              valueListenable: _controller,
+              builder: (context, draft, _) {
+                if (draft.text.isNotEmpty || _sending || _uploading || !_chatScopeCurrent) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 20),
+                  child: Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final (icon, label, prompt) in const [
+                        (Icons.checklist_rounded, '安排今天', '帮我按优先级安排今天的工作，待办有：'),
+                        (Icons.notes_rounded, '整理纪要', '把下面的会议记录整理成结论、负责人和截止时间：'),
+                        (Icons.edit_note_rounded, '起草周报', '根据以下工作内容起草周报，列出进展、问题和下周计划：'),
+                      ])
+                        ActionChip(
+                          avatar: Icon(icon, color: colors.brand, size: 18),
+                          label: Text(label),
+                          shape: const StadiumBorder(),
+                          side: BorderSide(color: colors.divider),
+                          backgroundColor: colors.surface,
+                          onPressed: () {
+                            if (!_chatScopeCurrent || _controller.text.isNotEmpty) return;
+                            _controller.value = TextEditingValue(
+                              text: prompt, selection: TextSelection.collapsed(offset: prompt.length),
+                            );
+                            _draftFocus.requestFocus();
+                          },
+                        ),
+                    ],
                   ),
+                );
+              },
             ),
           ],
         ),
@@ -421,7 +456,11 @@ class _ChatScreenState extends _ChatStateActions
       relayProgress: isActiveRelay ? _activeRelayProgress : null,
       cancellingRelay: _cancellingRelay,
       onCancelRelay: _cancellingRelay ? null : () => _stopChat(),
-      onReply: () => setState(() => _replyTo = original),
+      onReply: () {
+        if (!mounted || !_chatScopeCurrent) return;
+        setState(() => _replyTo = original);
+        _draftFocus.requestFocus();
+      },
       onDelete: () => _deleteMessageAt(originalIndex),
       onResend:
           [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status) ? () => _readOriginalChatTurn(original) : null,
@@ -463,7 +502,7 @@ class _ChatScreenState extends _ChatStateActions
     final activeGitBranch = _currentGitBranch(activeGitBranches);
     final coreAssistant = _isCoreAssistantChat(widget.conversation);
     return Scaffold(
-      backgroundColor: colors.page,
+      backgroundColor: coreAssistant ? colors.surface : colors.page,
       body: SafeArea(
         bottom: false,
         child: Column(
@@ -506,10 +545,14 @@ class _ChatScreenState extends _ChatStateActions
                 builders: Builders(
                   textMessageBuilder: _buildFlyerTextMessage,
                   emptyChatListBuilder: _buildEmptyChat,
-                  // 与微信/Telegram 一致：消息从底部向上生长。
+                  // 助手短对话从顶部读起，普通会话沿用底部排列。
                   chatAnimatedListBuilder: (context, itemBuilder) =>
                       ChatAnimatedList(
-                          itemBuilder: itemBuilder, reversed: true),
+                        itemBuilder: itemBuilder,
+                        reversed: !coreAssistant,
+                        handleSafeArea: false,
+                        bottomPadding: 8,
+                      ),
                   // 输入区由外层 Column 提供，Chat 只负责消息列表。
                   composerBuilder: (context) => const SizedBox.shrink(),
                 ),
@@ -539,9 +582,10 @@ class _ChatScreenState extends _ChatStateActions
               approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',
               onIntelligence: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _openIntelligence : null,
               controller: _controller,
+              focusNode: _draftFocus,
               onSend:
-                  _chatInvalidated || _uploading || _failedAttachments.isNotEmpty
-                       ? () {} : _send,
+                  _uploading || _failedAttachments.isNotEmpty
+                      ? null : _send,
               onStop: _stopChat,
               busy: _sending,
               topContent: _composerTopContent(

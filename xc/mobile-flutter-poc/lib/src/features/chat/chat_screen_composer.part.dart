@@ -4,6 +4,7 @@ part of 'chat_screen.dart';
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,
+    required this.focusNode,
     this.coreAssistant = false,
     this.onIntelligence,
     this.onApproval,
@@ -18,11 +19,12 @@ class _Composer extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final FocusNode focusNode;
   final bool coreAssistant;
   final VoidCallback? onIntelligence;
   final VoidCallback? onApproval;
   final String approvalLabel;
-  final VoidCallback onSend;
+  final VoidCallback? onSend;
   final VoidCallback onStop;
   final bool busy;
   final Widget? topContent;
@@ -38,20 +40,21 @@ class _Composer extends StatelessWidget {
     final textTheme = theme.textTheme;
     final input = TextField(
       controller: controller,
+      focusNode: focusNode,
       minLines: 1,
-      maxLines: 4,
+      maxLines: MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 360 ? 2 : 5,
       keyboardType: TextInputType.multiline,
       textInputAction: TextInputAction.newline,
       style: textTheme.bodyMedium?.copyWith(
         color: colors.textPrimary,
-        fontSize: 15,
+        fontSize: 16,
       ),
       decoration: InputDecoration(
         isDense: true,
         hintText: coreAssistant ? '发消息或安排工作' : '发消息',
         hintStyle: textTheme.bodyMedium?.copyWith(
           color: colors.textSecondary,
-          fontSize: 15,
+          fontSize: 16,
         ),
         border: InputBorder.none,
         contentPadding: const EdgeInsets.symmetric(
@@ -60,30 +63,31 @@ class _Composer extends StatelessWidget {
         ),
       ),
     );
-    final voice = _ComposerIconButton(
-      icon: AppIcons.mic,
-      onPressed: onVoice,
-      tooltip: '语音',
-    );
-    final tools = _ComposerIconButton(
-      icon: AppIcons.add,
-      iconSize: 22,
-      selected: showTools,
-      onPressed: onToggleTools,
-      tooltip: '更多工具',
-    );
+    Widget action(IconData icon, String label, VoidCallback? tap, {bool selected = false}) =>
+        IconButton(
+          tooltip: label,
+          onPressed: tap,
+          icon: Icon(icon, size: 22),
+          color: selected ? colors.brand : colors.textStrongSecondary,
+        );
+    final voice = action(AppIcons.mic, '语音', onVoice);
+    final tools = action(AppIcons.add, '更多工具', onToggleTools, selected: showTools);
     final send = ValueListenableBuilder<TextEditingValue>(
       valueListenable: controller,
       builder: (context, value, _) {
-        final canSend = value.text.trim().isNotEmpty && !busy;
-        if (!canSend && !busy) return const SizedBox.shrink();
-        return Padding(
-          padding: const EdgeInsets.only(left: 6),
-          child: _SendPill(
-            canStop: busy,
-            onSend: onSend,
-            onStop: onStop,
+        if (!busy && value.text.trim().isEmpty) {
+          return coreAssistant ? voice : const SizedBox.shrink();
+        }
+        return FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(64, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            backgroundColor: busy ? colorScheme.errorContainer : colors.brand,
+            foregroundColor: busy ? colorScheme.onErrorContainer : colorScheme.onPrimary,
+            textStyle: textTheme.labelLarge,
           ),
+          onPressed: busy ? onStop : onSend,
+          child: Text(busy ? '停止' : '发送', maxLines: 1),
         );
       },
     );
@@ -112,29 +116,31 @@ class _Composer extends StatelessWidget {
                 child: Container(
                   key: const ValueKey('core_assistant_composer'),
                   decoration: BoxDecoration(
-                    color: colors.surfaceHigh,
+                    color: colors.surface,
                     borderRadius: BorderRadius.circular(XcagiShapeTokens.extraLarge),
-                    border: Border.all(color: colors.divider, width: 0.5),
+                    border: Border.all(color: colors.divider),
+                    boxShadow: [
+                      BoxShadow(color: colorScheme.shadow.withValues(alpha: 0.06),
+                          blurRadius: 14, offset: const Offset(0, 3)),
+                    ],
                   ),
-                  padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                  padding: const EdgeInsets.fromLTRB(6, 5, 6, 4),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       input,
-                      Row(
-                        children: [
-                          tools,
-                          voice,
-                          if (onIntelligence != null)
-                            IconButton(onPressed: onIntelligence, tooltip: '智能等级', icon: const Icon(Icons.tune)),
-                          if (onApproval != null)
-                            IconButton(onPressed: onApproval, tooltip: '下一轮：$approvalLabel',
-                              icon: Icon(Icons.verified_user_outlined, color: approvalLabel == '审批' ? colors.textPrimary : colors.brand)),
-                          const Spacer(),
-                          send,
-                        ],
-                      ),
+                      Row(children: [
+                        tools,
+                        if (onIntelligence != null)
+                          action(Icons.tune_rounded, '智能等级', onIntelligence),
+                        if (onApproval != null)
+                          action(Icons.verified_user_outlined, '下一轮：$approvalLabel', onApproval,
+                              selected: approvalLabel != '审批'),
+                        Expanded(child: onApproval != null && approvalLabel != '审批'
+                            ? Text(approvalLabel, style: textTheme.labelMedium?.copyWith(color: colors.brand))
+                            : const SizedBox.shrink()),
+                        send,
+                      ]),
                     ],
                   ),
                 ),
@@ -168,38 +174,6 @@ class _Composer extends StatelessWidget {
               ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _ComposerIconButton extends StatelessWidget {
-  const _ComposerIconButton({
-    required this.icon,
-    required this.onPressed,
-    required this.tooltip,
-    this.iconSize = 22,
-    this.selected = false,
-  });
-
-  final IconData icon;
-  final VoidCallback? onPressed;
-  final String tooltip;
-  final double iconSize;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return SizedBox(
-      width: 44,
-      height: 44,
-      child: IconButton(
-        onPressed: onPressed,
-        padding: EdgeInsets.zero,
-        icon: Icon(icon, size: iconSize),
-        color: selected ? colors.brand : colors.textStrongSecondary,
-        tooltip: tooltip,
       ),
     );
   }

@@ -57,10 +57,10 @@ const _discoverNativeRouteMap = <String, String>{
 };
 const _discoverHiddenKeys = {'chat', 'im', 'admin-entitlements'};
 const _groups = {
-  'community': 'AI交流',
   'tasks': '待办与任务',
   'business': '业务应用',
   'data': '资料与数据',
+  'community': 'AI交流',
 };
 const _authorizedRouteFallbacks = {
   'employee-workflow': '/workflow-employee-space',
@@ -68,6 +68,8 @@ const _authorizedRouteFallbacks = {
   'ai-ecosystem': '/ai-ecosystem',
 };
 const _staticItems = [
+  _WorkbenchItem('pair-desktop', '扫码绑定电脑', 'computer', Icons.qr_code_scanner,
+      subtitle: '连接你的桌面端'),
   _WorkbenchItem('ai-circle', 'AI交流圈', 'community', Icons.bubble_chart,
       subtitle: '看看员工动态与交流'),
   _WorkbenchItem('tasks', '任务', 'tasks', Icons.task_alt, subtitle: '查看进度与处理结果'),
@@ -78,7 +80,7 @@ const _staticItems = [
     '拍照与文件',
     'data',
     Icons.add_photo_alternate_outlined,
-    subtitle: '交给小C识别和处理',
+    subtitle: '识别图片或分析文件',
   ),
 ];
 
@@ -90,9 +92,10 @@ Set<String> flutterDiscoverHiddenKeysForTest() =>
     Set.unmodifiable(_discoverHiddenKeys);
 
 class DiscoverScreen extends StatefulWidget {
-  const DiscoverScreen({super.key, this.repository, this.onOpenWork});
+  const DiscoverScreen({super.key, this.repository, this.onOpenWork, this.assistantName = '小C'});
   final MobileRepository? repository;
   final VoidCallback? onOpenWork;
+  final String assistantName;
   @override
   State<DiscoverScreen> createState() => _DiscoverScreenState();
 }
@@ -102,7 +105,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   late Future<List<MobileNavMenuItem>> _navMenuFuture;
   late Future<List<MobileDesktopDevice>> _devicesFuture;
   StreamSubscription<MobileSessionData>? _sessionSubscription;
-  String? _sessionKey;
+  String? _sessionKey, _search;
 
   @override
   void initState() {
@@ -119,6 +122,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       final previous = _sessionKey;
       _sessionKey = next;
       if (mounted && previous != null && previous != next) {
+        _search = null;
         unawaited(_refresh());
       }
     });
@@ -165,11 +169,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             children: [
               WeTopBar(
                 title: '工作台',
+                titleWidget: _search == null ? null : TextField(
+                  autofocus: true,
+                  textInputAction: TextInputAction.search,
+                  decoration: const InputDecoration(hintText: '搜索任务、应用或工具', border: InputBorder.none),
+                  onChanged: (value) => setState(() => _search = value.trim().toLowerCase()),
+                ),
                 actions: [
+                  if (_search == null) ...[
+                    if (MediaQuery.sizeOf(context).width < 360 ||
+                        MediaQuery.textScalerOf(context).scale(16) > 22)
+                      IconButton(
+                        tooltip: '问${widget.assistantName}', onPressed: _openAssistant,
+                        icon: Icon(Icons.auto_awesome_rounded, color: AppTheme.colors(context).brand),
+                      )
+                    else
+                      TextButton.icon(
+                        onPressed: _openAssistant,
+                        icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                        label: Text('问${widget.assistantName}'),
+                      ),
+                    IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh), tooltip: '刷新工作台'),
+                  ],
                   IconButton(
-                    onPressed: _refresh,
-                    icon: const Icon(Icons.refresh),
-                    tooltip: '刷新工作台',
+                    tooltip: _search == null ? '搜索工作台' : '关闭搜索',
+                    icon: Icon(_search == null ? Icons.search : Icons.close),
+                    onPressed: () => setState(() => _search = _search == null ? '' : null),
                   ),
                 ],
               ),
@@ -216,9 +241,17 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         );
       }
     }
+    final query = _search ?? '';
+    final groups = {
+      for (final group in _groups.keys)
+        group: items.values.where((item) => item.group == group).toList(),
+    };
+    final results = items.values.where((item) =>
+        '${item.title} ${item.subtitle}'.toLowerCase().contains(query));
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.only(bottom: DesignTokens.spacingXxl),
         children: [
@@ -235,59 +268,59 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 ),
               ]),
             ),
-          for (final group in _groups.entries) ...[
-            WeSectionCaption(group.value),
-            if (items.values.any((item) => item.group == group.key))
-              WeCellGroup(
-                children: [
-                  for (final item in items.values.where(
-                    (item) => item.group == group.key,
-                  ))
-                    _itemCell(item, devices),
-                ],
-              )
-            else if (loading)
-              _loadingSurface(
-                  'applications',
-                  '正在读取业务应用…',
-                  WeCellGroup(children: [
-                    for (var index = 0; index < 2; index++)
-                      _itemCell(
-                          _WorkbenchItem('loading-$index', '应用入口名称', 'business',
-                              Icons.apps),
-                          devices),
-                  ]))
-            else
-              WeCellGroup(children: [
-                _status(
-                  nav.hasError ? '业务应用暂时无法读取' : '暂无可用业务应用',
-                  '',
-                  null,
-                )
-              ]),
-          ],
-          const WeSectionCaption('我的电脑'),
-          _devicePanel(devices),
-          const SizedBox(height: DesignTokens.spacingSm),
-          WeCellGroup(
-            children: [
-              WeCell(
-                key: const ValueKey('workbench-pair-desktop'),
-                title: '扫码绑定电脑',
-                subtitle: '连接你的桌面端',
-                icon: Icons.qr_code_scanner,
-                onTap: _openScan,
-                showDivider: false,
-              ),
-              for (final item in items.values.where(
-                (item) => item.group == 'computer',
-              ))
-                _itemCell(item, devices),
+          if (query.isNotEmpty) ...[
+            const WeSectionCaption('搜索结果'),
+            WeCellGroup(children: [
+              for (final item in results) _itemCell(item, devices),
+              if (results.isEmpty)
+                _status(loading ? '正在读取业务应用…' : '没有找到匹配的入口', '', null),
+            ]),
+          ] else ...[
+            for (final group in _groups.entries) ...[
+              WeSectionCaption(group.value),
+              if (groups[group.key]!.isNotEmpty)
+                _groupPanel(groups[group.key]!, devices)
+              else if (loading)
+                _loadingSurface('applications', '正在读取业务应用…', WeCellGroup(children: [
+                  for (var index = 0; index < 2; index++)
+                    _itemCell(_WorkbenchItem('loading-$index', '应用入口名称', 'business', Icons.apps), devices),
+                ]))
+              else
+                WeCellGroup(children: [
+                  _status(nav.hasError ? '业务应用暂时无法读取' : '暂无可用业务应用', '', null),
+                ]),
             ],
-          ),
+            const WeSectionCaption('我的电脑'),
+            _devicePanel(devices),
+            const SizedBox(height: DesignTokens.spacingSm),
+            WeCellGroup(children: [
+              for (final item in items.values.where((item) => item.group == 'computer'))
+                _itemCell(item, devices),
+            ]),
+          ],
         ],
       ),
     );
+  }
+
+  Widget _groupPanel(List<_WorkbenchItem> items,
+      AsyncSnapshot<List<MobileDesktopDevice>> devices) {
+    final font = MediaQuery.textScalerOf(context).scale(16);
+    return WeCellGroup(children: [
+      LayoutBuilder(builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = (width / (96 + 4 * font)).floor().clamp(1, 3);
+        final tile = width / columns;
+        return Wrap(children: [
+          for (final item in items)
+            if (columns > 1 && !item.requiresDesktop && item.title.length * font + 90 <= tile &&
+                (item.group == 'tasks' || item.group == 'business') && items.length > 1)
+              SizedBox(width: tile, child: _itemCell(item, devices, compact: true))
+            else
+              SizedBox(width: width, child: _itemCell(item, devices)),
+        ]);
+      }),
+    ]);
   }
 
   Widget _loadingSurface(String id, String label, Widget layout) {
@@ -450,8 +483,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _itemCell(
     _WorkbenchItem item,
-    AsyncSnapshot<List<MobileDesktopDevice>> devices,
-  ) {
+    AsyncSnapshot<List<MobileDesktopDevice>> devices, {
+    bool compact = false,
+  }) {
     final hint =
         devices.connectionState != ConnectionState.done || devices.hasError
             ? '电脑状态待确认'
@@ -461,7 +495,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return WeCell(
       key: ValueKey('workbench-${item.key}'),
       title: item.title,
-      subtitle: item.requiresDesktop ? '需要电脑执行 · $hint' : item.subtitle,
+      showArrow: !compact,
+      subtitle: item.requiresDesktop ? '需要电脑执行 · $hint' : compact ? '' : item.subtitle,
       icon: item.icon,
       onTap: () => _open(item),
       showDivider: false,
@@ -482,6 +517,19 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     // when this account's navigation actually authorizes the same page.
     final facade = '/mod/xcagi-erp-domain-bridge$path';
     return menu.any((entry) => entry.path == facade) ? facade : path;
+  }
+
+  void _openAssistant() {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => ChatScreen(
+        repository: _repository,
+        initialMessages: const [],
+        conversation: ConversationItem(
+          id: PinnedIds.assistant, type: ConversationType.pinnedAssistant,
+          title: widget.assistantName, subtitle: '', timestampText: '',
+        ),
+      ),
+    ));
   }
 
   void _open(_WorkbenchItem item) {
@@ -555,17 +603,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       case 'tasks':
         screen = TaskListScreen(repository: _repository);
       case 'photo-files':
-        screen = ChatScreen(
-          repository: _repository,
-          initialMessages: const [],
-          conversation: const ConversationItem(
-            id: PinnedIds.assistant,
-            type: ConversationType.pinnedAssistant,
-            title: '小C',
-            subtitle: '',
-            timestampText: '',
-          ),
-        );
+        return _openAssistant();
+      case 'pair-desktop':
+        unawaited(_openScan());
+        return;
       default:
         if (item.path.trim().isEmpty) {
           ScaffoldMessenger.of(
