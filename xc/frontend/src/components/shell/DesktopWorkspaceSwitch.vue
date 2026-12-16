@@ -7,12 +7,14 @@ const shell = window.xcagiDesktop!
 const logo = import.meta.env.BASE_URL + 'startup/xc-logo-text.jpg'
 const active = ref(false)
 const failed = ref(false)
+const loading = ref(false)
 let generation = 0
 let previous = 0
 const taps = ref(0)
 
 function setActive(value: boolean) {
   active.value = value
+  loading.value = value
   emit('active', value)
   taps.value = 0
 }
@@ -27,7 +29,9 @@ async function switchTo(open: boolean) {
   setActive(open)
   try {
     const result = await shell.adminCenter!(open ? 'open' : props.signedIn && !props.login ? 'close' : 'reset')
-    if (id === generation && !result.ok) unavailable()
+    if (id !== generation) return
+    loading.value = false
+    if (!result.ok) unavailable()
   } catch {
     if (id === generation) unavailable()
   }
@@ -50,7 +54,7 @@ onBeforeUnmount(() => { unsubscribe?.(); reset() })
 <template>
   <div class="xc-switch" :class="{ login, active }">
     <div v-if="active" class="xc-center">
-      <span role="status">正在打开管理中心…</span>
+      <span v-if="loading" role="status">正在打开管理中心…</span>
       <footer>
         <span>管理中心</span>
         <button type="button" @click="switchTo(false)">{{ login ? '返回登录页' : '返回工作台' }}</button>
@@ -70,7 +74,7 @@ button { display: block; background: none; border: 0; padding: 0; cursor: pointe
 .xc-toggle { position: relative; width: 28px; height: 28px; border-radius: 8px; overflow: hidden; opacity: .66; touch-action: manipulation; user-select: none; }
 .login:not(.active) { bottom: 24px; right: 28px; }
 .login:not(.active) .xc-toggle { width: 64px; height: 64px; opacity: 1; }
-.xc-toggle:hover, .xc-toggle:focus-visible { opacity: 1; }
+.active .xc-toggle, .xc-toggle:hover, .xc-toggle:focus-visible { opacity: 1; }
 .xc-toggle:active { transform: scale(.93); }
 .xc-toggle img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .active { z-index: 2147483647; }

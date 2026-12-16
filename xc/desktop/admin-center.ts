@@ -18,7 +18,10 @@ export function createAdminCenter(win: BrowserWindow) {
     view = undefined
     win.off('resize', layout)
     if (current) {
-      if (!win.isDestroyed() && win.contentView.children.includes(current)) win.contentView.removeChildView(current)
+      if (!win.isDestroyed()) {
+        if (win.contentView.children.includes(current)) win.contentView.removeChildView(current)
+        if (!win.webContents.isDestroyed()) win.setTitle(win.webContents.getTitle())
+      }
       if (!current.webContents.isDestroyed()) current.webContents.close()
     }
     if (reset && isolated) {
@@ -26,6 +29,7 @@ export function createAdminCenter(win: BrowserWindow) {
       isolated = undefined
     }
   }
+  win.on('page-title-updated', event => { if (view) event.preventDefault() })
   win.once('closed', () => close())
   win.webContents.on('did-start-navigation', event => {
     if (event.isMainFrame && !event.isSameDocument) close()
@@ -43,7 +47,13 @@ export function createAdminCenter(win: BrowserWindow) {
       session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false,
     } })
     view = current
+    win.setTitle('XCAGI · 管理中心')
     const page = current.webContents
+    // Keep the one interactive XC logo in the host footer, including after a reload.
+    page.on('dom-ready', () => {
+      void page.insertCSS('img.login-panel-logo { display: none !important }')
+        .catch(() => { if (view === current) console.warn('管理中心角标样式未加载') })
+    })
     page.session.setPermissionCheckHandler(() => false)
     page.session.setPermissionRequestHandler((_contents, _permission, grant) => grant(false))
     page.setWindowOpenHandler(() => ({ action: 'deny' }))
