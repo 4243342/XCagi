@@ -17,7 +17,6 @@ from functools import partial
 from typing import Any
 
 from app.application.agent_orchestrator.approval_grant import _params_hash
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.business_harness import ensure_terminal_business_result
 from app.application.agent_orchestrator.run_audit_scope import _result_scope
 from app.application.agent_orchestrator.run_models import AgentRun
@@ -27,6 +26,7 @@ from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.agent_task_context import scoped_personal_memory_id
 from app.application.memory_v2_facade import get_user_memory_service
+from app.domain.enterprise_cognition.goals import write_denial
 from app.domain.enterprise_cognition.outcome_evidence import (
     OutcomeEvidenceError,
     authority_sample,
@@ -37,6 +37,7 @@ from app.domain.enterprise_cognition.outcome_evidence import (
 from app.domain.enterprise_cognition.outcome_evidence import (
     observation_time as _time,
 )
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.domain.task_lifecycle.results import (
     execution_result_error,
     execution_result_requires_reconciliation,
@@ -137,8 +138,8 @@ def _bound_outcome_calls(
 
     successful = [row for row in rows if (row.get("receipt") or {}).get("success") is True]
     writes = [row for row in successful if row.get("read_only") is not True]
-    if writes and ((original.get("goal") or {}).get("source") or {}).get("operating_signal"):
-        raise OutcomeEvidenceError("operating_signal_review_is_read_only")
+    if writes and (reason := write_denial(original)):
+        raise OutcomeEvidenceError(reason)
     selected = writes or [row for row in successful if receipt_verified(row)]
     seen: set[str] = set()
     calls: list[dict[str, Any]] = []
@@ -208,8 +209,8 @@ def _execution_evidence(
         read_only = spec.is_read_only_call(step.params)
         requires_approval = not read_only or step.node_id in required or step.risk == "high"
         if not read_only:
-            if (goal.get("source") or {}).get("operating_signal"):
-                raise OutcomeEvidenceError("operating_signal_review_is_read_only")
+            if reason := write_denial(binding):
+                raise OutcomeEvidenceError(reason)
             action_binding = action_bindings.get(step.node_id) or {}
             if (
                 any(
@@ -430,6 +431,21 @@ def decision_feedback(run: AgentRun | None, goal: dict) -> dict:
     return result
 
 
+def skipped_memory_receipt(run, observation):
+    """A stored opt-out survives retries even when capture is enabled again."""
+    from app.application.agent_runtime.pipeline import memory_capture_enabled
+
+    recovery = run.metadata.get(_KEY) or {}
+    skipped = {"memory_status": "skipped", "reason_code": "memory_capture_disabled"}
+    if (
+        observation.get("memory_capture_allowed") is False
+        or not memory_capture_enabled(run.metadata.get("runtime_context") or {})
+        or {"observation_id": observation["observation_id"], **skipped}.items() <= recovery.items()
+    ):
+        return {**copy.deepcopy(observation), **skipped}
+    return None
+
+
 class OutcomeService:
     def __init__(self, *, repository=None, projection=None, memory_service=None, clock=None):
         self.repository = repository
@@ -543,25 +559,8 @@ class OutcomeService:
                 if observation is None:
                     return _unknown("run_changed_during_observation")
                 run = winner
-        from app.application.agent_runtime.pipeline import memory_capture_enabled
-
-        recovery = run.metadata.get(_KEY) or {}
-        if (
-            observation.get("memory_capture_allowed") is False
-            or not memory_capture_enabled(runtime)
-            or (
-                recovery.get("observation_id") == observation["observation_id"]
-                and recovery.get("memory_status") == "skipped"
-                and recovery.get("reason_code") == "memory_capture_disabled"
-            )
-        ):
-            # Retain the business observation in its original task, not in
-            # long-term memory. A retry must not revive a captured opt-out.
-            return {
-                **copy.deepcopy(observation),
-                "memory_status": "skipped",
-                "reason_code": "memory_capture_disabled",
-            }
+        if skipped := skipped_memory_receipt(run, observation):
+            return skipped
         try:
             memory = record_outcome_observation(
                 observation,
@@ -853,8 +852,11 @@ def recover_terminal_outcome(
             "lease_until": 0,
             "next_attempt_at": 0 if recorded else current_time + min(300, 5 * 2 ** min(attempt, 6)),
             "reason_code": (
-                "memory_capture_disabled" if memory_skipped
-                else "" if recorded else str(result.get("reason_code") or "evidence_pending")
+                "memory_capture_disabled"
+                if memory_skipped
+                else ""
+                if recorded
+                else str(result.get("reason_code") or "evidence_pending")
             ),
             "observation_id": str(result.get("observation_id") or ""),
             "memory_id": str(result.get("memory_id") or ""),

@@ -635,6 +635,7 @@ def test_scheduled_stability_discovery_preserves_blockers_without_originals(tmp_
     assert not (tmp_path / "output").exists()
     autonomy = json.loads((tmp_path / "autonomy-report.json").read_text())
     assert set(autonomy["levels"].values()) == {"BLOCKED"}
+    assert autonomy["blockers"]["L01"] == report["blockers"]["K01"]
 
 
 def test_desktop_workflow_routes_and_aggregates_all_three_native_architectures(tmp_path):
