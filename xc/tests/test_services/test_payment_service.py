@@ -632,3 +632,46 @@ def test_first_payment_invalid_order_total_is_unverified(db_session, monkeypatch
                 reference_type="payment", reference_id=order_id
             ).first()
         db_session.rollback()
+
+
+@pytest.mark.parametrize("field", ["idempotency_key", "partner_name", "reference"])
+@pytest.mark.parametrize("value", ["bad\ud800", "bad\udfff", "bad\x00value"])
+def test_invalid_payment_text_rejected_before_transaction(monkeypatch, field, value):
+    monkeypatch.setattr(psvc, "get_db", lambda: pytest.fail("unexpected payment transaction"))
+    result = psvc.payment(sales_order_id=1, amount=Decimal("10.00"), **{field: value})
+    assert result["success"] is False
+    if field != "idempotency_key":
+        assert result["code"] == "PAYMENT_TEXT_INVALID"
+
+
+@pytest.mark.parametrize("value", ["bad\ud800", "bad\udfff", "bad\x00value"])
+def test_invalid_refund_text_rejected_before_transaction(monkeypatch, value):
+    monkeypatch.setattr(psvc, "get_db", lambda: pytest.fail("unexpected refund transaction"))
+    result = psvc.refund(allocation_id=1, reference=value)
+    assert result["success"] is False
+    assert result["code"] == "REFUND_TEXT_INVALID"
+
+
+def test_payment_unicode_text_preserves_keyed_replay_and_refund(db_session):
+    with tenant_scope(1):
+        order = _make_order(db_session, Decimal("100.00"))
+        kwargs = {
+            "sales_order_id": order.id,
+            "amount": Decimal("40.00"),
+            "partner_name": "测试客户😀",
+            "reference": "原收款凭证😀",
+            "idempotency_key": "  收款😀  ",
+        }
+        first = psvc.payment(**kwargs)
+        assert first["success"] is True
+        replay = psvc.payment(**kwargs)
+        assert replay["success"] is True
+        assert replay["idempotent"] is True
+        assert replay["data"]["id"] == first["data"]["id"]
+        receipt = _allocations(db_session, order.id)[0]
+        assert receipt.request_key == "收款😀"
+        result = psvc.refund(allocation_id=receipt.id, reference="退款😀")
+        assert result["success"] is True
+        assert len(_allocations(db_session, order.id)) == 2
+        assert db_session.query(JournalEntry).filter_by(reference_type="payment").count() == 1
+        assert db_session.query(JournalEntry).filter_by(reference_type="refund").count() == 1
