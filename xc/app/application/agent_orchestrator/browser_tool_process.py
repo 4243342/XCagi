@@ -177,7 +177,11 @@ class _BrowserWorker:
                 receipt_timeout=max(3.0, min(15.0, float(self.config.timeout_seconds))),
             )
             for connection in (self.commands, self.control, self.stream):
-                connection.close()
+                try:
+                    connection.close()
+                except OSError:
+                    # Retain unresolved capacity, but still release the other resources.
+                    clean = False
             if self.sender is not None and self.sender.ident is not None:
                 self.sender.join(timeout=1)
                 clean = clean and not self.sender.is_alive()

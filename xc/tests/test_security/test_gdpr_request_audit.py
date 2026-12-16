@@ -315,7 +315,7 @@ def test_unpaired_surrogates_make_receipt_source_unverified(tmp_path, monkeypatc
 @pytest.mark.parametrize(
     "raw",
     [
-        '{"audit_id":42,"x":"中文😀"}\n'.encode("utf-8"),
+        '{"audit_id":42,"x":"中文😀"}\n'.encode(),
         b'{"audit_id":42,"x":"\\ud83d\\ude00"}\n',
         b'{"audit_id":42,"x":"\\ufffd"}\n',
         b'{"audit_id":42,"x":"\\\\ud800"}\n',
