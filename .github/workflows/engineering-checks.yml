@@ -163,6 +163,8 @@ jobs:
           tests/routes/test_mod_store_routes.py
           tests/test_application/test_super_employee_history_index.py
           tests/test_application/test_mcp_tools.py
+          tests/test_application/test_goal_verification_budget.py::test_phase_deadline_uses_original_finite_time_authority
+          tests/test_application/test_goal_verification_budget.py::test_phase_deadline_keeps_original_fallback_and_verifier_identity
           tests/test_application/test_tool_process_cleanup.py::test_supervisor_continues_cleanup_after_connection_close_failure
           tests/test_routes/test_mobile_component_boundaries.py
           tests/test_routes/test_mobile_api_extensions_ext3.py
@@ -179,6 +181,14 @@ jobs:
           cases = [case for suite in suites for case in suite.findall("testcase")]
           assert sum(case.get("name", "").startswith("test_corrupt_payload_cannot_be_hidden_by_terminal[") for case in cases) == 12
           assert sum(case.get("name", "").startswith("test_supervisor_continues_cleanup_after_connection_close_failure[") for case in cases) == 12
+          deadline_names = [case.get("name", "") for case in cases
+                            if case.get("classname", "").endswith(".test_goal_verification_budget")
+                            and case.get("name", "").startswith("test_phase_deadline_")]
+          finite_names = [name for name in deadline_names
+                          if name.startswith("test_phase_deadline_uses_original_finite_time_authority[")]
+          assert len(finite_names) == len(set(finite_names)) == 24
+          assert deadline_names.count("test_phase_deadline_keeps_original_fallback_and_verifier_identity") == 1
+          assert len(deadline_names) == 25
           PY
       - name: Preserve integrated runtime test evidence
         if: always()
