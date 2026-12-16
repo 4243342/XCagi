@@ -63,12 +63,14 @@ def test_reuse_session_pool_for_same_postgres_config_and_replace_on_change(monke
             base._engine.dispose()
 
 
-def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
+def test_single_table_owner_and_legacy_column_round_trip(monkeypatch, tmp_path):
     import ast
 
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
+    from alembic import command
+    from alembic.config import Config
     from modstore_server.db import catalog, identity, knowledge
 
     owners = {}
@@ -95,7 +97,11 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
         "transactions",
         "event_outbox",
     } <= owners.keys()
-    engine = create_engine("sqlite://")
+    url = f"sqlite:///{tmp_path / 'legacy.sqlite'}"
+    monkeypatch.setenv("MODSTORE_DATABASE_URL", url)
+    config = Config()
+    config.set_main_option("script_location", str(Path(models.__file__).parents[1] / "alembic"))
+    engine = create_engine(url)
     base.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(catalog, "get_session_factory", lambda: factory)
@@ -114,7 +120,8 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
         ):
             for column in columns:
                 conn.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {column}")
-    base._ensure_columns(engine)
+    command.stamp(config, "20261207_enterprise_solutions")
+    command.upgrade(config, "20261216_unified_models")
     with factory.begin() as session:
         user = session.get(models.User, 1)
         assert (user.avatar_path, user.avatar_version) == ("", 0)
@@ -122,7 +129,9 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
         collection = session.get(models.KnowledgeCollection, 1)
         collection.embedding_provider, collection.embedding_source = "local", "fixture"
         collection.chunk_config = '{"strategy":"default"}'
-    base._ensure_columns(engine)
+    # Simulate a partially upgraded installation with populated columns.
+    command.stamp(config, "20261207_enterprise_solutions")
+    command.upgrade(config, "20261216_unified_models")
     with factory() as session:
         user = session.get(models.User, 1)
         assert (user.avatar_path, user.avatar_version) == ("demo.png", 2)

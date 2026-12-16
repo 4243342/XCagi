@@ -167,7 +167,7 @@ def test_case_a_publish_enrich_then_intake_plan_then_routing_dispatch(
         "modstore_server.incident_routing.execute_employee_task",
         _fake_execute,
     )
-    monkeypatch.setattr("modstore_server.incident_bus.get_session_factory", lambda: sessions)
+    monkeypatch.setattr("modstore_server.incident_routing.get_session_factory", lambda: sessions)
     monkeypatch.setattr(
         "modstore_server.duty_workforce_contracts.duty_event_execution_input",
         lambda eid, **kw: {

@@ -341,10 +341,23 @@ def test_membership_downgrade_cannot_drop_financial_evidence(membership_database
         }
 
 
-def test_current_head_downgrade_cannot_drop_customer_evidence(membership_database):
+@pytest.mark.parametrize(
+    ("start", "refusal"),
+    [
+        (None, "refusing to drop existing avatar and knowledge settings"),
+        (
+            "20261207_enterprise_solutions",
+            "downgrade would remove recorded customer confirmations and redemptions",
+        ),
+    ],
+)
+def test_current_head_downgrade_cannot_drop_customer_evidence(membership_database, start, refusal):
     database = membership_database
     _seed_membership_legacy(database)
-    assert upgrade_database(database.config_path) == database.heads
+    if start is None:
+        assert upgrade_database(database.config_path) == database.heads
+    else:
+        command.upgrade(database.cfg, start)
     with database.engine.begin() as connection:
         connection.exec_driver_sql(
             "INSERT INTO enterprise_solutions "
@@ -361,10 +374,7 @@ def test_current_head_downgrade_cannot_drop_customer_evidence(membership_databas
         )
     before = _original_membership_rows(database.engine)
 
-    with pytest.raises(
-        RuntimeError,
-        match="downgrade would remove recorded customer confirmations and redemptions",
-    ):
+    with pytest.raises(RuntimeError, match=refusal):
         command.downgrade(database.cfg, "20261130_membership_contracts")
 
     assert _original_membership_rows(database.engine) == before
@@ -373,11 +383,6 @@ def test_current_head_downgrade_cannot_drop_customer_evidence(membership_databas
             tuple(connection.exec_driver_sql("SELECT * FROM enterprise_solutions").one())
             == original_solution
         )
-        assert (
-            tuple(
-                sorted(
-                    connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalars()
-                )
-            )
-            == database.heads
-        )
+        assert tuple(
+            sorted(connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalars())
+        ) == ((start,) if start else database.heads)
