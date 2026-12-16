@@ -112,7 +112,9 @@ def _capture_allowed() -> None:
         raise _DesktopError("screen_permission_required", "需要为桌面后端授予屏幕录制权限")
 
 
-def _uses_clipboard(step: dict) -> bool:
+def _uses_clipboard(step: dict, expected: dict) -> bool:
+    if platform.system() == 'Darwin' and expected.get('window_digest', '').startswith('editor:'):
+        return False
     return step["action"] == "type" and not step["text"].isascii()
 
 
@@ -120,31 +122,7 @@ def _clipboard_formats() -> set[int | str]:
     """Read advertised formats only; never convert, empty or claim the clipboard."""
     system = platform.system()
     if system == "Windows":
-        win_ctypes: Any = ctypes  # Windows-only symbols are absent from Linux type stubs.
-        api = win_ctypes.WinDLL("user32", use_last_error=True)
-        api.OpenClipboard.argtypes, api.OpenClipboard.restype = [ctypes.c_void_p], ctypes.c_int
-        api.CloseClipboard.argtypes, api.CloseClipboard.restype = [], ctypes.c_int
-        api.EnumClipboardFormats.argtypes = [ctypes.c_uint]
-        api.EnumClipboardFormats.restype = ctypes.c_uint
-        if not api.OpenClipboard(None):
-            raise OSError("clipboard format access unavailable")
-        formats: set[int | str] = set()
-        try:
-            current = 0
-            for _ in range(64):
-                win_ctypes.set_last_error(0)
-                current = api.EnumClipboardFormats(current)
-                if not current:
-                    if win_ctypes.get_last_error():
-                        raise OSError("clipboard format enumeration failed")
-                    return formats
-                if current in formats:
-                    break
-                formats.add(current)
-            raise OSError("clipboard format enumeration incomplete")
-        finally:
-            if not api.CloseClipboard():
-                raise OSError("clipboard format access did not close")
+        return windows_controls.clipboard_formats()
     if system == "Darwin":
         board = importlib.import_module("AppKit").NSPasteboard.generalPasteboard()
         revision = board.changeCount()
@@ -312,14 +290,8 @@ class PyAutoGuiComputer:
                     return _failed("controls_unavailable", "无法读取前台窗口的原生控件")
                 if controls is not None:
                     observation["native_controls"] = controls
-                    native = query is None and observation.get("capture_method") == "screencapturekit"
                     if system == "Darwin":
-                        digest = None
-                        if native and "https://www.douyin.com" in self.browser_sites:
-                            digest = macos_controls.web_editor_digest(controls)
-                        digest = digest or macos_controls.window_digest(controls, image, native=native)
-                        if digest:
-                            observation["window_digest"] = digest
+                        macos_controls.bind_window(observation, image, query, self.browser_sites)
             if query is not None:
                 observation["grounding"] = control_grounding.locate(
                     controls, image, query, grounding_mode, (observation["input_width"], observation["input_height"])
@@ -554,9 +526,9 @@ class PyAutoGuiComputer:
                 self._release(gui, button=button)
         elif action == "press":
             self._press(gui, [self._key_name(key) for key in step["keys"]])
-        elif not _uses_clipboard(step):
+        elif not _uses_clipboard(step, expected):
             if self._use_native_capture and platform.system() == "Darwin":
-                return None, macos_controls.write_ascii(gui, step["text"], cancelled)
+                return None, macos_controls.write_text(gui, step["text"], cancelled)
             gui.write(step["text"], interval=0)
         else:
             clip = self._clipboard
@@ -648,7 +620,7 @@ class PyAutoGuiComputer:
                 return _failed("cancelled", "桌面操作已停止", status="cancelled")
             gui = self._load()
             pixels = self._validate(gui, steps, verification, expected)
-            if any(_uses_clipboard(step) for step in steps):
+            if any(_uses_clipboard(step, expected) for step in steps):
                 self._clipboard_text()
             text_query = None
             step = steps[0]
@@ -711,7 +683,8 @@ class PyAutoGuiComputer:
             before, before_image = self._capture(gui)
             editor = expected.get("window_digest", "").startswith("editor:")
             if editor:
-                if (platform.system() != "Darwin" or not macos_controls.reply_batch(steps)
+                steps = macos_controls.reply_steps(steps, expected["window_digest"])
+                if (platform.system() != "Darwin" or not steps
                         or not _same_observation(before, expected, pixels=False)):
                     return _failed("stale_observation", "当前回复框只支持单次输入与确认", status="stale_observation")
             elif not _same_observation(before, expected):
@@ -762,7 +735,7 @@ class PyAutoGuiComputer:
                         return _failed("control_unavailable", "原按钮不可用或任务已停止")
                     completed += 1
                     continue
-                previous = self._clipboard_text() if _uses_clipboard(step) else None
+                previous = self._clipboard_text() if _uses_clipboard(step, expected) else None
                 # New pixels require new approval. Never replay a partial effect.
                 if step["action"] in _COORDINATE_ACTIONS:
                     latest, latest_image = self._capture(gui)
@@ -785,7 +758,7 @@ class PyAutoGuiComputer:
                 if step["action"] in {"type", "press"}:
                     self._require_keyboard_target(expected)
                     if editor and expected["window_digest"] != macos_controls.web_editor_digest(
-                        expected, steps[0]["text"] if completed else ""
+                        expected, steps[0]["text"] if completed else None
                     ):
                         return _failed("stale_observation", "会话或草稿已变化，已停止输入",
                                        status="outcome_unknown" if completed else "stale_observation",

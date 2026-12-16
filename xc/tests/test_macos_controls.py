@@ -265,6 +265,24 @@ def test_mac_single_key_uses_one_native_pair(monkeypatch, key):
     gui.keyUp.assert_not_called()
 
 
+def test_mac_editor_unicode_preserves_clipboard(monkeypatch):
+    import sys
+    from unittest.mock import call
+
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    step = {"action": "type", "text": "你🐇"}
+    assert module._uses_clipboard(step, {})
+    assert not module._uses_clipboard(step, {"window_digest": "editor:verified"})
+    quartz = Mock(kCGEventFlagMaskCommand=8, kCGEventFlagMaskControl=4, kCGEventFlagMaskAlternate=2)
+    quartz.CGEventSourceFlagsState.return_value = 0
+    quartz.CGEventCreateKeyboardEvent.side_effect = ["d", "u", "D", "U"]
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    controls.write_text(Mock(PAUSE=0, DARWIN_CATCH_UP_TIME=0), step["text"], lambda: False)
+    assert quartz.CGEventKeyboardSetUnicodeString.call_args_list == [
+        call("d", 1, "你"), call("u", 1, "你"), call("D", 2, "🐇"), call("U", 2, "🐇")
+    ]
+
+
 def test_mac_text_does_not_inherit_shortcut_flags(monkeypatch):
     import sys
     from unittest.mock import call
@@ -278,7 +296,7 @@ def test_mac_text_does_not_inherit_shortcut_flags(monkeypatch):
     gui.platformModule.keyboardMapping = {"h": 4, ":": 41}
     gui.isShiftCharacter.side_effect = [False, True]
     with pytest.raises(RuntimeError, match="修饰键"):
-        controls.write_ascii(gui, "h:o", lambda: False)
+        controls.write_text(gui, "h:o", lambda: False)
     assert quartz.CGEventSetFlags.call_args_list == [
         call("d", 0), call("u", 0), call("D", 1), call("U", 0)
     ]
@@ -420,6 +438,11 @@ def test_douyin_profile_only_matches_the_top_document_and_header(observed):
     api.nodes[5] = {"AXRole": "AXStaticText", "AXValue": "获赞 15 抖音号： account_1 IP属地：北京"}
     api.text = lambda n, k: api.nodes[n].get(k, "")
     assert controls.document_profile(view) == ("profile_12345678", "account_1")
+    api.nodes[5]["AXValue"] = "抖音号"
+    api.nodes[2]["children"] += [6, 7]
+    api.nodes[6] = {"AXRole": "AXStaticText", "AXValue": "："}
+    api.nodes[7] = {"AXRole": "AXStaticText", "AXValue": " account_1"}
+    assert controls.document_profile(view) == ("profile_12345678", "account_1")
     api.nodes[2]["AXURL"] = url.replace(".com", ".com.example.org")
     assert not controls.document_profile(view)
     api.nodes[2]["AXURL"] = url
@@ -431,12 +454,23 @@ def test_web_editor_pins_draft_peer_focus_and_no_extra_steps(observed):
     api, view = observed
     api.own, api.ax = lambda v: v, Mock()
     api.attr = lambda n, k: {"AXFocusedUIElement": 5, "AXWindow": 1, "AXParent": 2, "AXValue": 7}[k]
-    api.nodes[2] = {"AXRole": "AXWebArea", "AXURL": "https://www.douyin.com/user/profile", "children": [5, 6]}
+    api.key = lambda key: 7
+    api.nodes[2] = {"AXRole": "AXWebArea", "AXURL": "https://www.douyin.com/user/profile", "children": [6, 5]}
     api.nodes[5] = {"AXRole": "AXTextArea", "AXValue": ""}
     api.nodes[6] = {"AXRole": "AXStaticText", "AXValue": "peer A"}
     api.text = lambda n, k: api.nodes[n].get(k, "")
     initial = controls.web_editor_digest(view)
     assert initial.startswith("editor:")
+    api.nodes[5]["AXValue"] = "\u200b\n"
+    assert controls.web_editor_digest(view) == initial
+    api.nodes[5]["AXValue"] = "发送消息\n\u200b"
+    assert not controls.web_editor_digest(view)
+    api.nodes[5]["children"] = [8]
+    api.nodes[8] = {"AXRole": "AXGroup", "children": [7]}
+    api.nodes[7] = {"AXRole": "AXStaticText", "AXValue": "发送消息"}
+    assert controls.web_editor_digest(view) == initial
+    api.nodes[5]["AXValue"] = "发送消息"
+    assert not controls.web_editor_digest(view)
     api.nodes[5]["AXValue"] = "你好"
     assert not controls.web_editor_digest(view)
     assert controls.web_editor_digest(view, "你好") == initial
@@ -444,5 +478,9 @@ def test_web_editor_pins_draft_peer_focus_and_no_extra_steps(observed):
     assert controls.web_editor_digest(view, "你好") != initial
     batch = [{"action": "type", "text": "你好"}, {"action": "press", "keys": ["enter"]}]
     assert controls.reply_batch(batch)
+    existing = controls.web_editor_digest(view, None)
+    assert controls.reply_steps(batch, existing) == batch[1:]
+    assert not controls.reply_steps([{"action": "type", "text": "不一致"}, batch[1]], existing)
+    assert controls.reply_steps(batch, initial) == batch
     assert not controls.reply_batch(batch + batch[1:])
     assert not controls.reply_batch([{"action": "type", "text": "你好\n"}])

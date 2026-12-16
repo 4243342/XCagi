@@ -223,7 +223,7 @@ class AXSession:
     def equal(self, a, b):
         return bool(a and b and self.cf.CFEqual(a, b))
 
-    def hit(self, node, bounds):
+    def hit(self, node, bounds, *, editor_pid=None):
         system = self.own(self.ax.AXUIElementCreateSystemWide())
         x, y, right, bottom = bounds
         element = P()
@@ -231,7 +231,17 @@ class AXSession:
             system, (x + right) / 2, (y + bottom) / 2, C.byref(element)
         ):
             return False
-        return self.equal(node, self.own(element.value))
+        child = self.own(element.value)
+        # Chromium can hit the editable text node inside a contenteditable box.
+        for _ in range(8):
+            if self.equal(node, child):
+                return True
+            if not child or not editor_pid or self.checked_pid(child) != editor_pid:
+                break
+            if self.text(child, "AXRole") not in {"AXStaticText", "AXGroup", "AXGenericContainer", "AXParagraph"}:
+                break
+            child = self.attr(child, "AXParent")
+        return False
 
     def press(self, node):
         if self.ax.AXUIElementPerformAction(node, self.key("AXPress")):

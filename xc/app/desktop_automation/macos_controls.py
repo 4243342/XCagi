@@ -22,7 +22,8 @@ def post_key(gui, key, *, command=False):
     import Quartz
 
     gui.failSafeCheck()
-    key_code = gui.platformModule.keyboardMapping.get(key.lower())
+    unicode_char = len(key) == 1 and not key.isascii() and not command
+    key_code = 0 if unicode_char else gui.platformModule.keyboardMapping.get(key.lower())
     if key_code is None:
         raise ValueError("当前键盘不支持这个按键")
     flags = Quartz.kCGEventFlagMaskCommand if command else (
@@ -31,6 +32,10 @@ def post_key(gui, key, *, command=False):
     down, up = (Quartz.CGEventCreateKeyboardEvent(None, key_code, state) for state in (True, False))
     if down is None or up is None:
         raise RuntimeError("系统未能创建快捷键事件")
+    if unicode_char:
+        for event in (down, up):
+            Quartz.CGEventKeyboardSetUnicodeString(event, len(key.encode("utf-16-le")) // 2, key)
+        flags = 0
     Quartz.CGEventSetFlags(down, flags)
     Quartz.CGEventSetFlags(up, 0)
     try:
@@ -40,7 +45,7 @@ def post_key(gui, key, *, command=False):
     time.sleep(gui.PAUSE if command or len(key) > 1 else gui.DARWIN_CATCH_UP_TIME)
 
 
-def write_ascii(gui, text, cancelled):
+def write_text(gui, text, cancelled):
     import Quartz
 
     for char in text:
@@ -199,33 +204,59 @@ def window_digest(controls, image, *, native=False):
     return ("sc:" if native else "") + digest.hexdigest()
 
 
-def web_editor_digest(expected, draft=""):
+def bind_window(observation, image, query, sites):
+    controls = observation["native_controls"]
+    native = query is None and observation.get("capture_method") == "screencapturekit"
+    digest = None
+    if query is None and any(site == "https://www.douyin.com" for site in sites):
+        reason = []
+        digest = web_editor_digest(controls, None, reason=reason)
+        if digest.count(":") == 2:
+            observation["editor_status"] = "已有草稿，仅完全相同的输入加回车可确认，不重复输入"
+        if reason:
+            observation["editor_status"] = reason[0]
+    digest = digest or window_digest(controls, image, native=native)
+    if digest:
+        observation["window_digest"] = digest
+
+
+def web_editor_digest(expected, draft="", *, reason=None):
     """Bind a focused Douyin text area to its actual page, peer context and draft."""
+    def reject(code):
+        if reason is not None:
+            reason.append(code)
+        return ""
+
     with macos_ax.session() as api:
         pid, window = api.foreground()
         if identity(expected) != (_window_number(api, pid, window), pid):
-            return ""
+            return reject("editor_window")
         system = api.own(api.ax.AXUIElementCreateSystemWide())
         editor = api.attr(system, "AXFocusedUIElement")
         if (not editor or api.checked_pid(editor) != pid or api.text(editor, "AXRole") != "AXTextArea"
                 or not api.equal(api.attr(editor, "AXWindow"), window)
                 or api.text(editor, "AXSubrole") == "AXSecureTextField"):
-            return ""
+            return reject("editor_focus")
         bounds = _bounds(api, editor, _size())
-        if not bounds or not api.hit(editor, bounds) or not api.attr(editor, "AXValue"):
-            return ""
+        if not bounds:
+            return reject("editor_bounds")
+        if not api.hit(editor, bounds, editor_pid=pid):
+            return reject("editor_hit")
+        if not api.attr(editor, "AXValue"):
+            return reject("editor_unreadable")
+        parent = api.attr(editor, "AXParent")
         node = editor
         for _ in range(40):
             node = api.attr(node, "AXParent")
             if not node or api.checked_pid(node) != pid:
-                return ""
+                return reject("editor_scope")
             if api.text(node, "AXRole") == "AXWebArea":
                 break
         else:
-            return ""
+            return reject("editor_tree")
         url = api.text(node, "AXURL")
         if not url.startswith("https://www.douyin.com/") or url != _web_document(api, window, pid):
-            return ""
+            return reject("editor_site")
         # Discard all page data after hashing. No clipboard, message or DOM content in the receipt.
         digest = hashlib.sha256(json.dumps([pid, url, bounds, _identity(api, editor)]).encode())
         pending, found = [node], False
@@ -234,7 +265,7 @@ def web_editor_digest(expected, draft=""):
                 break
             current = pending.pop()
             if api.checked_pid(current) != pid:
-                return ""
+                return reject("editor_process")
             role = api.text(current, "AXRole")
             if api.equal(current, editor):
                 digest.update(b"focused-editor")
@@ -243,20 +274,66 @@ def web_editor_digest(expected, draft=""):
             if role in _EDIT_ROLES or (current != node and role == "AXWebArea"):
                 continue
             text = api.text(current, "AXValue") if role == "AXStaticText" else ""
+            if re.fullmatch(r"[0-9]{1,2}分钟前", text):
+                text = "分钟前"
             link = api.text(current, "AXURL") if role == "AXLink" else ""
             digest.update(json.dumps([role, text, link, api.text(current, "AXTitle")]).encode())
-            pending.extend(reversed(api.children(current, 1024)))
-        if (pending or not found or not _focused(api, pid, window)
-                or not api.equal(api.attr(system, "AXFocusedUIElement"), editor)
-                or api.text(editor, "AXValue").strip("\u200b\ufeff") != draft):
-            return ""
-        return "editor:" + digest.hexdigest()
+            children = api.children(current, 1024)
+            # The upload and send buttons following the editor change as it fills.
+            # Retain the peer and message history, and all other containers.
+            if api.equal(current, parent):
+                for index, child in enumerate(children):
+                    if api.equal(child, editor):
+                        children = children[:index + 1]
+                        break
+            pending.extend(reversed(children))
+        if pending or not found:
+            return reject("editor_context")
+        if not _focused(api, pid, window) or not api.equal(api.attr(system, "AXFocusedUIElement"), editor):
+            return reject("editor_focus_changed")
+        # Chromium adds a trailing paragraph break to contenteditable values.
+        raw = api.text(editor, "AXValue")
+        value = raw.strip("\u200b\ufeff\r\n\u2028\u2029")
+        if not raw and not api.equal(api.attr(editor, "AXValue"), api.key("")):
+            return reject("editor_unreadable")
+        # The empty composer exposes its placeholder and a separate zero-width paragraph.
+        if raw in {"发送消息\n\u200b", "发送消息\n\u200b\n"}:
+            children = api.children(editor, 16)
+            for _ in range(16):
+                if not children:
+                    return reject("editor_placeholder")
+                child = children.pop()
+                if api.checked_pid(child) != pid:
+                    return reject("editor_process")
+                if api.text(child, "AXRole") == "AXStaticText" and api.text(child, "AXValue") == "发送消息":
+                    break
+                children.extend(api.children(child, 16))
+            else:
+                return reject("editor_placeholder")
+            value = ""
+        context = "editor:" + digest.hexdigest()
+        if draft is None and value:
+            return context + ":" + hashlib.sha256(value.encode()).hexdigest()
+        if value != (draft or ""):
+            return reject("editor_draft_changed")
+        return context
 
 
 def reply_batch(steps):
     return (len(steps) in (1, 2) and steps[0].get("action") == "type"
             and not any(c in steps[0]["text"] for c in "\r\n\t")
             and (len(steps) == 1 or steps[1] == {"action": "press", "keys": ["enter"]}))
+
+
+def reply_steps(steps, digest):
+    if not reply_batch(steps):
+        return []
+    if digest.count(":") == 1:
+        return steps
+    # A prior task may have typed successfully before stopping. Never append to a draft.
+    if len(steps) == 2 and digest.endswith(":" + hashlib.sha256(steps[0]["text"].encode()).hexdigest()):
+        return steps[1:]
+    return []
 
 
 def keyboard_change(steps, expected, image):
@@ -377,7 +454,7 @@ def observation_change(observation, image, frame):
         return "前台窗口已切换或无法识别，请聚焦目标窗口"
     digest = observation.get("window_digest", "")
     if digest.startswith("editor:"):
-        return None if web_editor_digest(controls) == digest else "回复框或会话已切换"
+        return None if web_editor_digest(controls, None) == digest else "回复框或会话已切换"
     if digest.startswith("sc:"):
         if digest == window_digest(inspect_window_controls(), frame, native=True):
             return None
@@ -385,7 +462,8 @@ def observation_change(observation, image, frame):
     if unchanged_window(controls, image, frame, observation.get("grounding")):
         return None
     if not observation.get("window_digest"):
-        return "未能完整读取前台窗口范围和控件"
+        reason = observation.get("editor_status")
+        return f"无法核对网页回复框（{reason}）" if reason else "未能完整读取前台窗口范围和控件"
     if observation["window_digest"] != window_digest(controls, frame):
         return "前台窗口内画面持续变化，请等待画面稳定"
     return "前台控件或定位目标发生变化，请重新观察"
@@ -416,8 +494,8 @@ def _profile_header(api, node, pid, url):
     if not match:
         return ""
     # Read only the public profile header. Skip inputs, embedded frames and posts.
-    header = [node]
-    for _ in range(_MAX_ELEMENTS):
+    header, fragment = [node], ""
+    for _ in range(512):
         if not header:
             break
         item = header.pop()
@@ -425,12 +503,18 @@ def _profile_header(api, node, pid, url):
             return ""
         role = api.text(item, "AXRole")
         if role == "AXStaticText":
-            text = api.text(item, "AXValue")
-            number = re.fullmatch(r"(?:获赞\s*\S+\s*)?抖音号[：:]\s*([a-zA-Z0-9_.-]{3,64})(?:\s+IP属地[：:]\s*\S+)?", text.strip())
+            text = api.text(item, "AXValue").strip()
+            if not text:
+                continue
+            # Edge may split the label, colon and public ID across inline spans.
+            fragment += text
+            number = re.fullmatch(r"(?:获赞[\d.万亿]+\s*)?抖音号[：:]\s*([a-zA-Z0-9_.-]{3,64}?)(?:\s*IP属地[：:]\s*\S+)?", fragment.replace(" ", ""))
             if number and api.text(node, "AXURL") == url:
                 return match[1], number[1]
-        elif item == node or role in {"AXGroup", "AXScrollArea", "AXGenericContainer", "AXSection"}:
-            header.extend(reversed(api.children(item, _MAX_ELEMENTS)))
+            if fragment not in {"抖音号", "抖音号：", "抖音号:"}:
+                fragment = ""
+        elif item == node or role in {"AXGroup", "AXScrollArea", "AXGenericContainer", "AXSection", "AXHeading", "AXParagraph"}:
+            header.extend(reversed(api.children(item, 512)))
     return ""
 
 
