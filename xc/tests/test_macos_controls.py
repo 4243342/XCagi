@@ -394,3 +394,20 @@ def test_verified_site_completes_only_its_bound_surface():
     assert not verification_supports_business_completion(report)
     assert not accepts(report, contract, dict(output, request_id="other"))
     assert not accepts(report, dict(contract, action="different"), output)
+
+
+def test_control_read_only_counts_for_matching_verified_navigation(monkeypatch):
+    from app.domain.task_lifecycle import results
+
+    read = {"tool_id": "desktop_automation", "action": "computer_observe", "read_only": True,
+            "generation": 2, "receipt": {"execution_receipt_verified": True, "contract_checked": True,
+                "business_effect_verified": False, "tool_calls": [{"status": "completed", "action": "computer_observe",
+                    "output": {"success": True, "snapshot_id": "original"}}]}}
+    nav = {"action": "computer_execute", "state": "completed", "generation": 2,
+           "params": {"snapshot_id": "original"}}
+    monkeypatch.setattr(results, "verified_document_navigation", lambda row: True)
+    assert results.navigation_read(read, [nav], bool)
+    assert not results.navigation_read(read, [nav], lambda _: False)
+    assert not results.navigation_read(read, [dict(nav, generation=3)], bool)
+    assert not results.navigation_read(read, [dict(nav, params={"snapshot_id": "other"})], bool)
+    assert not results.navigation_read(read, [], bool)

@@ -117,6 +117,69 @@ def verification_supports_business_completion(report: Any) -> bool:
     return True
 
 
+def navigation_read(row, peers, verified):
+    """An observed screen is a prerequisite only for its own verified navigation."""
+    if row.get("read_only") is not True or row.get("tool_id") != "desktop_automation":
+        return False
+    receipt = row["receipt"]
+    calls = receipt.get("tool_calls")
+    if not (
+        row.get("action") in ("computer_observe", "computer_status")
+        and receipt.get("execution_receipt_verified") is True and receipt.get("contract_checked") is True
+        and receipt.get("business_effect_verified") is False
+        and isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict)
+        and calls[0].get("status") == "completed" and calls[0].get("action") == row["action"]
+        and isinstance(calls[0].get("output"), dict) and calls[0]["output"].get("success") is True
+    ):
+        return False
+    return any(
+        isinstance(other, dict) and other.get("action") == "computer_execute" and other.get("generation") == row.get("generation")
+        and other.get("state") == "completed" and verified(other) and verified_document_navigation(other)
+        and (row["action"] == "computer_status" or (
+            calls[0]["output"].get("snapshot_id")
+            and calls[0]["output"]["snapshot_id"] == other["params"].get("snapshot_id")
+        ))
+        for other in peers
+    )
+
+
+def verified_document_navigation(row: dict) -> bool:
+    """Only the original, bound computer call can finish a navigation request."""
+    from app.domain.autonomy.computer_use_policy import navigation_assertion
+    from app.domain.browser_receipt import evidence_hash
+
+    receipt = row.get("receipt")
+    if not isinstance(receipt, dict):
+        return False
+    params = row.get("params")
+    calls = receipt.get("tool_calls")
+    if (
+        (row.get("tool_id"), row.get("action")) != ("desktop_automation", "computer_execute")
+        or receipt.get("verification_scope") != "visible_page_assertion"
+        or receipt.get("execution_receipt_verified") is not True
+        or receipt.get("business_effect_verified") is not False
+        or not isinstance(params, dict) or params.get("target") != "desktop"
+        or not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
+    ):
+        return False
+    call = calls[0]
+    meta = call.get("metadata")
+    if not isinstance(meta, dict):
+        return False
+    contract = meta.get("verification_contract")
+    if not isinstance(contract, dict) or not isinstance(contract.get("surface_acceptance"), dict):
+        return False
+    acceptance = contract["surface_acceptance"]
+    return (
+        acceptance.get("scope") == "recorded_document_origin"
+        and acceptance.get("assertion") == navigation_assertion(params.get("steps"))
+        and contract.get("input_sha256") == evidence_hash(params)
+        and call.get("call_id") == contract.get("call_id")
+        and call.get("status") == "completed"
+        and verification_supports_surface_completion(meta.get("verification"), contract, call.get("output"))
+    )
+
+
 def verification_supports_surface_completion(report: Any, contract: Any, output: Any) -> bool:
     """Qualify one original, independently read browser postcondition.
 
