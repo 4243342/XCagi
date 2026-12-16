@@ -137,7 +137,12 @@ class _HomeShellState extends State<HomeShell> {
         },
       ),
       AiEmployeesScreen(repository: _repository),
-      DiscoverScreen(repository: _repository),
+      DiscoverScreen(
+        repository: _repository,
+        assistantName: _visibleHomeData?.conversations
+                .where((item) => item.type == ConversationType.pinnedAssistant)
+                .firstOrNull?.title ?? '小C',
+      ),
       ProfileScreen(api: _repository.client),
     ];
 

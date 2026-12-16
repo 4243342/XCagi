@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:image_picker/image_picker.dart';
@@ -74,6 +75,8 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends _ChatStateActions
     with WidgetsBindingObserver {
+  final _draftFocus = FocusNode();
+
   @override
   void initState() {
     super.initState();
@@ -147,6 +150,7 @@ class _ChatScreenState extends _ChatStateActions
     _controller.removeListener(_scheduleChatDraftSave);
     _streamTokenBatcher.dispose();
     _flyerChatController.dispose();
+    _draftFocus.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -179,32 +183,68 @@ class _ChatScreenState extends _ChatStateActions
       return const SizedBox.shrink();
     }
     final colors = AppTheme.colors(context);
+    final theme = Theme.of(context).textTheme;
+    final motion = AppTheme.motionDuration(context, milliseconds: 320);
     return Center(
       key: const ValueKey('core_assistant_empty'),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AppAvatar(
-              fallback: chatAvatarFallback(
-                conversationId: widget.conversation.id,
-                hasEmployeeProfile: false,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.fromLTRB(24, 32, 24, 20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: TweenAnimationBuilder<double>(
+            duration: motion, curve: Curves.easeOutCubic,
+            tween: Tween(begin: motion == Duration.zero ? 1 : 0, end: 1),
+            builder: (_, t, child) => Opacity(opacity: t,
+                child: Transform.translate(offset: Offset(0, 16 * (1 - t)), child: child)),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              AssistantPortrait(_resolvedTitle, size: MessageAvatarLayout.emptyStateAvatarSize),
+              const SizedBox(height: 32),
+              Text('你好，我是$_resolvedTitle', textAlign: TextAlign.center,
+                  style: theme.headlineSmall?.copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Text('有什么需要我做的？', style: theme.bodyLarge?.copyWith(color: colors.textSecondary)),
+              ValueListenableBuilder(
+                valueListenable: _controller,
+                builder: (context, draft, _) => AnimatedSwitcher(
+                  duration: AppTheme.motionDuration(context),
+                  transitionBuilder: (child, animation) => SizeTransition(
+                    sizeFactor: animation, child: FadeTransition(opacity: animation, child: child)),
+                  child: draft.text.isNotEmpty || _sending || _uploading || !_chatScopeCurrent
+                      ? const SizedBox.shrink()
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 26),
+                          child: Column(children: [
+                            for (final (icon, label, prompt) in const [
+                              (AppIcons.plan, '安排今天的工作', '帮我按优先级安排今天的工作，待办有：'),
+                              (AppIcons.notes, '整理会议纪要', '把下面的会议记录整理成结论、负责人和截止时间：'),
+                              (AppIcons.write, '起草一份周报', '根据以下工作内容起草周报，列出进展、问题和下周计划：'),
+                            ])
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: WeCellSurface(
+                                  radius: 18, color: colors.page,
+                                  onTap: () {
+                                    if (!_chatScopeCurrent || _controller.text.isNotEmpty) return;
+                                    _controller.value = TextEditingValue(
+                                      text: prompt, selection: TextSelection.collapsed(offset: prompt.length));
+                                    _draftFocus.requestFocus();
+                                  },
+                                  child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+                                    child: Row(children: [
+                                      Icon(icon, color: colors.brand, size: 23, fill: .22),
+                                      const SizedBox(width: 13),
+                                      Expanded(child: Text(label, style: theme.bodyLarge?.copyWith(fontWeight: FontWeight.w500))),
+                                      Icon(Icons.north_west_rounded, color: colors.textSecondary, size: 18),
+                                    ])),
+                                ),
+                              ),
+                          ]),
+                        ),
+                ),
               ),
-              imageSource: null,
-              size: MessageAvatarLayout.emptyStateAvatarSize,
-              borderRadius: MessageAvatarLayout.emptyStateAvatarRadius,
-              contentDescription: _resolvedTitle,
-            ),
-            const SizedBox(height: 20),
-            Text(
-              '有什么需要我做的？',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    color: colors.textPrimary,
-                  ),
-            ),
-          ],
+            ]),
+          ),
         ),
       ),
     );
@@ -421,7 +461,11 @@ class _ChatScreenState extends _ChatStateActions
       relayProgress: isActiveRelay ? _activeRelayProgress : null,
       cancellingRelay: _cancellingRelay,
       onCancelRelay: _cancellingRelay ? null : () => _stopChat(),
-      onReply: () => setState(() => _replyTo = original),
+      onReply: () {
+        if (!mounted || !_chatScopeCurrent) return;
+        setState(() => _replyTo = original);
+        _draftFocus.requestFocus();
+      },
       onDelete: () => _deleteMessageAt(originalIndex),
       onResend:
           [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status) ? () => _readOriginalChatTurn(original) : null,
@@ -462,8 +506,9 @@ class _ChatScreenState extends _ChatStateActions
     final activeGitBranches = _activeGitBranches();
     final activeGitBranch = _currentGitBranch(activeGitBranches);
     final coreAssistant = _isCoreAssistantChat(widget.conversation);
+    final canConfigure = coreAssistant && _repository != null && _chatScopeCurrent && !_sending;
     return Scaffold(
-      backgroundColor: colors.page,
+      backgroundColor: coreAssistant ? colors.surface : colors.page,
       body: SafeArea(
         bottom: false,
         child: Column(
@@ -506,10 +551,14 @@ class _ChatScreenState extends _ChatStateActions
                 builders: Builders(
                   textMessageBuilder: _buildFlyerTextMessage,
                   emptyChatListBuilder: _buildEmptyChat,
-                  // 与微信/Telegram 一致：消息从底部向上生长。
+                  // 助手短对话从顶部读起，普通会话沿用底部排列。
                   chatAnimatedListBuilder: (context, itemBuilder) =>
                       ChatAnimatedList(
-                          itemBuilder: itemBuilder, reversed: true),
+                        itemBuilder: itemBuilder,
+                        reversed: !coreAssistant,
+                        handleSafeArea: false,
+                        bottomPadding: 8,
+                      ),
                   // 输入区由外层 Column 提供，Chat 只负责消息列表。
                   composerBuilder: (context) => const SizedBox.shrink(),
                 ),
@@ -535,13 +584,14 @@ class _ChatScreenState extends _ChatStateActions
             else
               _Composer(
               coreAssistant: coreAssistant,
-              onApproval: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _chooseApprovalMode : null,
+              onApproval: canConfigure ? _chooseApprovalMode : null,
               approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',
-              onIntelligence: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _openIntelligence : null,
+              onIntelligence: canConfigure ? _openIntelligence : null,
               controller: _controller,
+              focusNode: _draftFocus,
               onSend:
-                  _chatInvalidated || _uploading || _failedAttachments.isNotEmpty
-                       ? () {} : _send,
+                  _uploading || _failedAttachments.isNotEmpty
+                      ? null : _send,
               onStop: _stopChat,
               busy: _sending,
               topContent: _composerTopContent(
