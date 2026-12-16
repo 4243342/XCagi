@@ -16,6 +16,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_super_employee_canonical import core as core
 
@@ -237,7 +238,7 @@ def native_group(dynamic_chat_runtime, local_tools, monkeypatch, tmp_path):
 
 
 def test_group_native_employee_uses_one_sql_parent_and_frozen_independent_child(
-    native_group, monkeypatch
+    native_group, monkeypatch, pre_receipt
 ):
     state = native_group
     result = asyncio.run(
@@ -268,7 +269,13 @@ def test_group_native_employee_uses_one_sql_parent_and_frozen_independent_child(
     assert contract["task_id"] == parent.steps[0].node_id
     assert contract["employee_id"] == "group-reporter"
     assert contract["parent_run_id"] == parent.run_id
-    assert child.status == "completed" and child.metadata["runtime_goal_verification"]["accepted"]
+    assert child.status == "completed"
+    verification = child.metadata["runtime_goal_verification"]
+    if pre_receipt:
+        assert verification["accepted"] is True
+    else:
+        assert verification["status"] == "not_required" and verification["evidence_digest"]
+        assert "runtime_goal_verification_task" not in child.metadata
     from app.application.agent_runtime.gateway import public_runtime_result
     from app.domain.task_lifecycle.results import execution_result_envelopes
 
@@ -282,7 +289,7 @@ def test_group_native_employee_uses_one_sql_parent_and_frozen_independent_child(
         "state_protocol": "xcmax.task-state-dimensions.v1",
         "execution_status": "completed",
         "approval_status": "not_required",
-        "verification_status": "passed",
+        "verification_status": "passed" if pre_receipt else "not_required",
         "delivery_status": "ready",
     }
     events = public_runtime_result(
@@ -290,18 +297,21 @@ def test_group_native_employee_uses_one_sql_parent_and_frozen_independent_child(
     )
     assert receipt["run_events"] and receipt["run_events"] == events[: len(receipt["run_events"])]
     runtime = child.metadata["xiaox_runtime"]
-    reserve = copy.deepcopy(runtime["verification_budget"])
-    # Official reserve is min(90, envelope/4) and stays frozen on later initialize.
-    assert 0 < reserve["seconds"] <= 90
-    from app.application.agent_runtime.verification_budget import initialize_verification_budget
+    if pre_receipt:
+        reserve = copy.deepcopy(runtime["verification_budget"])
+        # Official reserve is min(90, envelope/4) and stays frozen on later initialize.
+        assert 0 < reserve["seconds"] <= 90
+        from app.application.agent_runtime.verification_budget import initialize_verification_budget
 
-    assert (
-        initialize_verification_budget(
-            child, runtime, context_window=32000, max_model_calls=24, total_seconds=300
+        assert (
+            initialize_verification_budget(
+                child, runtime, context_window=32000, max_model_calls=24, total_seconds=300
+            )
+            == reserve
         )
-        == reserve
-    )
-    assert len(state.transports) == len(state.model_requests) == 1
+    else:
+        assert "verification_budget" not in runtime
+    assert len(state.transports) == 1 and len(state.model_requests) == int(pre_receipt)
     reports = state.service._work_dispatch._read_contract_reports(order)
     assert reports[0]["success"] is True, reports
     assert reports[0]["raw"]["verification_source"] == "original_sql"
