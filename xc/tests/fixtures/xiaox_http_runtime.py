@@ -547,6 +547,13 @@ def finish_queued_chat(state, ack):
     )
 
 
+@pytest.fixture(params=[False, True], ids=["receipts", "prior-review"])
+def pre_receipt(request, monkeypatch):
+    if request.param:
+        seed_pre_receipt_job(monkeypatch)
+    return request.param
+
+
 def seed_pre_receipt_job(monkeypatch):
     """Recreate the pre-#3077 parent schema before its first durable admission.
 

@@ -23,6 +23,7 @@ from tests.fixtures.xiaox_http_runtime import (
     fixture_goal_review,
 )
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 ISSUE_MESSAGE = "客户闭环验收客户 发货单：客户闭环测试商品A 数量24 单价3.5"
@@ -265,7 +266,6 @@ def test_stream_fact_and_version_use_same_mainline(monkeypatch, message):
 
 
 @pytest.mark.parametrize("endpoint", ["/api/ai/chat", "/api/ai/chat/stream"])
-@pytest.mark.parametrize("pre_receipt", [False, True])
 def test_mainline_uses_owned_upload_not_caller_file_path(
     pre_receipt,
     monkeypatch,
@@ -283,10 +283,6 @@ def test_mainline_uses_owned_upload_not_caller_file_path(
     secret = tmp_path / "not-an-upload.txt"
     secret.write_text("PRIVATE_LOCAL_CONTENT_MUST_NOT_BE_READ", encoding="utf-8")
     seen = []
-    if pre_receipt:
-        from tests.fixtures.xiaox_http_runtime import seed_pre_receipt_job
-
-        seed_pre_receipt_job(monkeypatch)
     reviewed = []
 
     state = dynamic_chat_runtime
