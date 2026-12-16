@@ -228,26 +228,14 @@ def init_db(db_path: Optional[Path] = None) -> None:
 
 
 def _create_schema(engine: Engine) -> None:
-    """Serialize SQLite DDL across the API and scheduler processes.
+    """Keep SQLite check/create and legacy upgrade in the same exclusive transaction."""
+    from modstore_server.db.alembic_bootstrap import upgrade_unified_models_20261216
 
-    Both launch at the same time and share one SQLite file. ``create_all`` is
-    check-first but the check/create pair is not atomic; an exclusive database
-    transaction prevents both processes from creating a newly added table at
-    once. PostgreSQL keeps its normal transactional DDL path.
-    """
-
-    if engine.dialect.name != "sqlite":
-        Base.metadata.create_all(engine)
-        return
-    with engine.connect() as connection:
-        connection.exec_driver_sql("BEGIN EXCLUSIVE")
-        try:
-            Base.metadata.create_all(connection)
-        except RECOVERABLE_ERRORS:
-            connection.rollback()
-            raise
-        else:
-            connection.commit()
+    with engine.begin() as connection:
+        if engine.dialect.name == "sqlite":
+            connection.exec_driver_sql("BEGIN EXCLUSIVE")
+        Base.metadata.create_all(connection)
+        upgrade_unified_models_20261216(connection)
 
 
 def _ensure_columns(engine: Engine) -> None:
@@ -256,11 +244,6 @@ def _ensure_columns(engine: Engine) -> None:
         ("workflows", "migrated_to_id", "INTEGER"),
         ("workflows", "kind", "TEXT DEFAULT ''"),
         ("users", "is_enterprise", "BOOLEAN NOT NULL DEFAULT FALSE"),
-        ("users", "avatar_path", "VARCHAR(512) NOT NULL DEFAULT ''"),
-        ("users", "avatar_version", "INTEGER NOT NULL DEFAULT 0"),
-        ("knowledge_collections", "embedding_provider", "VARCHAR(64) DEFAULT ''"),
-        ("knowledge_collections", "embedding_source", "VARCHAR(64) DEFAULT ''"),
-        ("knowledge_collections", "chunk_config", "TEXT DEFAULT ''"),
         ("daily_digest_records", "vibe_prep_updates_md", "TEXT DEFAULT ''"),
         ("daily_digest_records", "vibe_prep_patches_md", "TEXT DEFAULT ''"),
         ("daily_digest_records", "vibe_prep_meta_json", "TEXT DEFAULT ''"),

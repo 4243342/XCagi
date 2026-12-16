@@ -357,10 +357,8 @@ def timed_child_ownership_drift(trusted_actor, monkeypatch, tmp_path):
         time_budget_write,
     )
     from app.db.models.agent import AgentRunRecord
-    from tests.test_application.test_task_dispatcher import (
-        _admit_deferred_timed_child,
-        _queued_run,
-    )
+    from tests.fixtures.dispatcher_scenarios import _admit_deferred_timed_child
+    from tests.test_application.test_task_dispatcher import _queued_run
     from tests.test_application.test_xiaox_plan_revisions import (
         _controlled_runtime_clock,
         _time_budget_bridge,
