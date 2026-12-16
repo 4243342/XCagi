@@ -134,12 +134,25 @@ def _rows_from_text(text: str, *, strict: bool = False) -> list[tuple[Any, Any]]
         except ValueError as exc:
             raise ValueError("qa pairs JSON is not valid") from exc
         return _coerce_rows(decoded, strict=strict)
-    delimiter = "\t" if "\t" in body and "," not in body.split("\n", 1)[0] else ","
-    rows = [
-        row
-        for row in csv.reader(io.StringIO(body), delimiter=delimiter)
-        if any(str(cell or "").strip() for cell in row)
-    ]
+    if strict:
+        delimiter = _strict_text_delimiter(text)
+        try:
+            rows = [
+                row
+                for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+                if row and (len(row) > 1 or row[0].strip())
+            ]
+        except csv.Error as exc:
+            raise ValueError("qa pairs CSV/TSV is not valid") from exc
+        if any(len(row) != 2 for row in rows):
+            raise ValueError("qa pairs CSV/TSV requires exactly two columns")
+    else:
+        delimiter = "\t" if "\t" in body and "," not in body.split("\n", 1)[0] else ","
+        rows = [
+            row
+            for row in csv.reader(io.StringIO(body), delimiter=delimiter)
+            if any(str(cell or "").strip() for cell in row)
+        ]
     if (
         rows
         and {str(cell or "").strip().lower() for cell in rows[0][:2]}
@@ -150,6 +163,36 @@ def _rows_from_text(text: str, *, strict: bool = False) -> list[tuple[Any, Any]]
     if strict and (not rows or any(len(row) < 2 for row in rows)):
         raise ValueError("qa pairs CSV/TSV requires question and answer rows")
     return [(row[0], row[1]) for row in rows if len(row) >= 2]
+
+
+def _strict_text_delimiter(text: str) -> str:
+    """Reject mixed unquoted delimiters; csv.reader remains the field parser."""
+    separators: set[str] = set()
+    field_start = True
+    quoted = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quoted:
+            if char == '"':
+                if index + 1 < len(text) and text[index + 1] == '"':
+                    index += 2
+                    continue
+                quoted = False
+        elif char == '"' and field_start:
+            quoted = True
+            field_start = False
+        elif char in (",", "\t"):
+            separators.add(char)
+            field_start = True
+        elif char in ("\r", "\n"):
+            field_start = True
+        else:
+            field_start = False
+        index += 1
+    if len(separators) != 1:
+        raise ValueError("qa pairs CSV/TSV requires one unambiguous delimiter; quote fields or use JSON")
+    return next(iter(separators))
 
 
 def _rows_from_dicts(rows: list[dict[str, Any]]) -> list[tuple[Any, Any]]:

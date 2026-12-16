@@ -329,7 +329,7 @@ describe('PersyKnowledgeView', () => {
     await wrapper.findAll('.ask-dock__term')[1].trigger('click')
     await flushPromises()
     const editor = wrapper.get('textarea[aria-label="问答对"]')
-    expect((editor.element as HTMLTextAreaElement).value).toBe('退款多久到账？\t1-3 个工作日')
+    expect(JSON.parse((editor.element as HTMLTextAreaElement).value)).toEqual([{ question: '退款多久到账？', answer: '1-3 个工作日' }])
 
     await editor.setValue('退款多久到账？\t1-3 个工作日\n如何开发票？\t订单详情页申请')
     await clickLabel(wrapper, '.ask-dock__synonym-actions button', '保存问答对')
@@ -341,6 +341,20 @@ describe('PersyKnowledgeView', () => {
     )
     expect(wrapper.get('.ask-dock__synonym-actions').text()).toContain('已保存 2 组问答')
     expect(wrapper.get('.qa-pair-list').text()).toContain('如何开发票？')
+  })
+
+  it('saves existing FAQ delimiters and newlines without editing', async () => {
+    const pair = { qa_id: 'qa_1', question: '订单,状态', answer: '仅管理员\t禁止外发\n禁止退款' }
+    mocks.qaPairs.mockResolvedValue({ success: true, pairs: [pair], total: 1 })
+    mocks.saveQaPairs.mockResolvedValue({ success: true, pairs: [pair], total: 1 })
+    const wrapper = await mountKnowledge()
+    await wrapper.findAll('.ask-dock__term')[1].trigger('click')
+    await flushPromises()
+    const editor = wrapper.get('textarea[aria-label="问答对"]')
+    const draft = (editor.element as HTMLTextAreaElement).value
+    expect(JSON.parse(draft)).toEqual([{ question: pair.question, answer: pair.answer }])
+    await clickLabel(wrapper, '.ask-dock__synonym-actions button', '保存问答对')
+    expect(mocks.saveQaPairs).toHaveBeenCalledWith('persy-knowledge', draft)
   })
 
   it('highlights matched query terms in evidence text', async () => {

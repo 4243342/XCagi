@@ -187,6 +187,13 @@ def test_export_import_carries_pairs(tmp_path) -> None:
         "question\nonly one column",
         "question,answer\n",
         "question,answer\nvalid,answer\ninvalid",
+        "question,answer,extra\nvalid,answer,extra",
+        "审批规则\t仅管理员\t禁止外发",
+        "订单,状态\t已完成,禁止退款",
+        '问题,"未闭合',
+        "问题,答案,",
+        "问题\t答案\t",
+        "question,answer\nvalid,answer\n,,",
         '[{"question": "missing answer"}]',
         "",
     ],
@@ -293,3 +300,26 @@ def test_overlong_faq_suffix_collision_rejected_before_dedupe(field, limit) -> N
     with pytest.raises(ValueError, match="exceeds"):
         normalize_qa_pairs(rows, strict=True)
     assert len(normalize_qa_pairs(rows)) == 1
+
+
+@pytest.mark.parametrize(
+    ("payload", "question", "answer"),
+    [
+        ('订单,"已完成\t禁止退款"', "订单", "已完成\t禁止退款"),
+        ('订单\t"已完成,禁止退款"', "订单", "已完成,禁止退款"),
+        ('"订单,状态"\t"仅管理员\t禁止外发\n禁止退款"', "订单,状态", "仅管理员\t禁止外发\n禁止退款"),
+        ('"订单\n状态","含有""引号"""', "订单\n状态", '含有"引号"'),
+    ],
+)
+def test_quoted_faq_and_json_editor_roundtrip(tmp_path, payload, question, answer) -> None:
+    service = _service(tmp_path)
+    pair = {"question": question, "answer": answer}
+    assert service.set_qa_pairs("kb-faq", [pair], access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    before = service.qa_pairs("kb-faq", access_context=_ctx())["pairs"]
+    assert service.set_qa_pairs("kb-faq", payload, access_context=_ctx())["success"]
+    editor_text = json.dumps([pair], ensure_ascii=False, indent=2)
+    assert service.set_qa_pairs("kb-faq", editor_text, access_context=_ctx())["success"]
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["pairs"] == before
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
