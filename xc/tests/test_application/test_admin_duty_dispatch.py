@@ -183,16 +183,21 @@ def _company_worker(*args):
         tool_process._worker(*args)
 
 
-def _set_host(monkeypatch, sku):
+def _company_host(monkeypatch):
     from app import node_role
 
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
+    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+
+
+def _set_host(monkeypatch, sku):
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", sku)
     if sku == "enterprise":
         from app.application.agent_orchestrator import tool_process
 
-        monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
+        _company_host(monkeypatch)
         monkeypatch.setattr(tool_process, "_worker", _company_worker)
-        monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
 
 
 @pytest.mark.parametrize("sku,use_original", [("personal", False), ("enterprise", False), ("enterprise", True)])
@@ -645,15 +650,12 @@ def test_original_slot_rejects_malformed_source_digest(kind):
 def test_original_slot_goes_to_one_xiaox_task_with_live_source(runtime_entry, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from app import node_role
     from app.application.admin_control.cron_handoff import claim_occurrence
     from app.fastapi_routes import xcmax_admin
 
     state = runtime_entry
+    _company_host(monkeypatch)
     _platform_account(state)
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
-    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
     state.client.app.include_router(xcmax_admin.router)
     upstream = AsyncMock(return_value=_deferred_slot())
     monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
@@ -692,17 +694,14 @@ def test_original_slot_goes_to_one_xiaox_task_with_live_source(runtime_entry, mo
 def test_tenant_admin_can_inspect_but_not_claim_platform_slot(runtime_entry, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from app import node_role
     from app.db.models.task_lifecycle import TaskLifecycleIdempotency
     from app.fastapi_routes import xcmax_admin
 
     state = runtime_entry
+    _company_host(monkeypatch)
     _platform_account(state)
     with state.actor.factory.begin() as db:
         db.get(UserSession, state.actor.session_row_id).user.tenant_id = 7
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
-    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
     state.client.app.include_router(xcmax_admin.router)
     upstream = AsyncMock(return_value=_deferred_slot())
     monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
@@ -722,7 +721,6 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
 ):
     from unittest.mock import AsyncMock
 
-    from app import node_role
     from app.fastapi_routes import xcmax_admin
     from app.mod_sdk.product_plane import company_duty_session
 
@@ -733,9 +731,6 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
         actor = db.get(UserSession, state.actor.session_row_id).user
         actor.tenant_id = 7
         uid = str(actor.id)
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
-    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
     state.client.app.include_router(xcmax_admin.router)
     upstream = AsyncMock(return_value=_deferred_slot())
     monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
@@ -819,16 +814,13 @@ def test_one_designated_tenant_operator_can_claim_only_verified_cron(
 def test_original_slot_rejects_unencodable_request_without_claim(runtime_entry, monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
-    from app import node_role
     from app.application.admin_control.cron_handoff import original_cron_order
     from app.fastapi_routes import xcmax_admin
     from app.fastapi_routes.domains.agent import cron_handoff
 
     state = runtime_entry
+    _company_host(monkeypatch)
     _platform_account(state)
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
-    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
     upstream = AsyncMock(return_value=_deferred_slot())
     monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", upstream)
     claim = Mock()
@@ -851,7 +843,6 @@ def test_original_slot_rejects_unencodable_request_without_claim(runtime_entry, 
 
 
 def test_read_only_rehearsal_is_issued_by_the_host_not_the_tenant(runtime_entry, monkeypatch):
-    from app import node_role
     from app.application.admin_control.cron_handoff import duty_rehearsal
     from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
 
@@ -862,9 +853,6 @@ def test_read_only_rehearsal_is_issued_by_the_host_not_the_tenant(runtime_entry,
         actor = db.get(UserSession, state.actor.session_row_id).user
         actor.tenant_id = 7
         operator = f"7:{actor.id}"
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.delenv("XCAGI_PASSIVE_NODE", raising=False)
-    monkeypatch.setattr(node_role, "_company_platform_release", lambda: True)
     monkeypatch.setenv("XCAGI_COMPANY_CRON_OPERATOR", operator)
     monkeypatch.delenv("XCAGI_COMPANY_DUTY_OPERATOR", raising=False)
     url = "/api/agent/tasks"
