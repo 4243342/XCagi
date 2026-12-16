@@ -25,4 +25,23 @@ class AppIcons {
   static const send = Symbols.send_rounded;
   static const visible = Symbols.visibility_rounded;
   static const hidden = Symbols.visibility_off_rounded;
+
+  static const spark = Symbols.auto_awesome_rounded;
+  static const activity = Symbols.graphic_eq_rounded;
+  static const plan = Symbols.calendar_month_rounded;
+  static const notes = Symbols.note_stack_rounded;
+  static const write = Symbols.edit_note_rounded;
+  static const forward = Symbols.arrow_forward_rounded;
+  static const tasks = Symbols.checklist_rounded;
+  static const approval = Symbols.fact_check_rounded;
+  static const photo = Symbols.add_photo_alternate_rounded;
+  static const orders = Symbols.receipt_long_rounded;
+  static const product = Symbols.deployed_code_rounded;
+  static const stock = Symbols.inventory_2_rounded;
+  static const clients = Symbols.group_rounded;
+  static const talk = Symbols.forum_rounded;
+  static const camera = Symbols.photo_camera_rounded;
+  static const addChat = Symbols.add_comment_rounded;
+  static const attach = Symbols.attach_file_rounded;
+  static const copy = Symbols.content_copy_rounded;
 }

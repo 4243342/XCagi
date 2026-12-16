@@ -221,7 +221,7 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
     }
     return [
       _ChatToolAction(
-        icon: Icons.refresh,
+        icon: AppIcons.addChat,
         title: '新建对话',
         onTap: _clearChat,
       ),
@@ -297,26 +297,26 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
   List<_ChatToolAction> _sharedToolActions() {
     return [
       _ChatToolAction(
-          icon: Icons.attach_file,
+          icon: AppIcons.attach,
           title: widget.conversation.type == ConversationType.pinnedAssistant
               ? '添加文件'
               : '文件交给小C',
           onTap: _pickAttachments),
       if (widget.conversation.type == ConversationType.pinnedAssistant)
         _ChatToolAction(
-            icon: Icons.camera_alt, title: '拍照上传', onTap: _takeAttachmentPhoto),
+            icon: AppIcons.camera, title: '拍照上传', onTap: _takeAttachmentPhoto),
       _ChatToolAction(
-        icon: Icons.group,
+        icon: AppIcons.clients,
         title: '任务派工',
         onTap: _sendTaskDispatch,
       ),
       _ChatToolAction(
-        icon: Icons.check,
+        icon: AppIcons.approval,
         title: '验收回访',
         onTap: _sendAcceptanceFollowUp,
       ),
       _ChatToolAction(
-        icon: Icons.auto_awesome,
+        icon: AppIcons.spark,
         title: '问题修复',
         onTap: _sendProblemFix,
       ),

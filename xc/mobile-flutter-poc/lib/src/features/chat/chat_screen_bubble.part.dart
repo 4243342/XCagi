@@ -171,7 +171,8 @@ class MessageBubble extends StatelessWidget {
     }
 
     final isUser = message.role == ChatRole.user;
-    final openReply = !isUser && _isCoreAssistantChat(conversation);
+    final core = _isCoreAssistantChat(conversation);
+    final openReply = !isUser && core;
     final fallback = isUser
         ? AppAvatarFallback.user
         : chatAvatarFallback(
@@ -191,18 +192,23 @@ class MessageBubble extends StatelessWidget {
       contentDescription: isUser ? '我' : aiContentDescription,
     );
     final bubbleColor = isUser
-        ? colors.chatUserBubble
+        ? core ? colors.brandContainer : colors.chatUserBubble
         : openReply
             ? Colors.transparent
             : colors.surface;
-    final textColor = isUser ? colors.chatUserBubbleText : colors.textPrimary;
+    final textColor = isUser && !core ? colors.chatUserBubbleText : colors.textPrimary;
+    final bodyStyle = TextStyle(color: textColor, fontSize: core ? 16 : 15, height: 1.6, letterSpacing: 0);
     final visibleBody = message.status == ChatDeliveryStatus.sending
         ? '${message.body}\u200B▌'
         : message.body;
     final quote = message.quote?.trim() ?? '';
     final timeText = _formatBubbleTimeText(message.timeText);
-    final showTimestamp =
-        message.status != ChatDeliveryStatus.sending && timeText.isNotEmpty;
+    final completed = openReply && message.status == ChatDeliveryStatus.sent && message.body.isNotEmpty;
+    final needsReceipt = message.status == ChatDeliveryStatus.pending || message.status == ChatDeliveryStatus.failed;
+    final avatarSlot = SizedBox(
+      width: MessageAvatarLayout.bubbleAvatarReservedWidth,
+      child: showAvatar ? Align(alignment: isUser ? Alignment.centerRight : Alignment.centerLeft, child: avatar) : null,
+    );
 
     return Padding(
       padding: EdgeInsets.only(
@@ -210,21 +216,15 @@ class MessageBubble extends StatelessWidget {
             ? MessageAvatarLayout.bubbleTopPaddingWithAvatar
             : MessageAvatarLayout.bubbleTopPaddingWithoutAvatar,
         bottom: MessageAvatarLayout.bubbleTopPaddingWithoutAvatar,
+        left: core ? 6 : 0,
+        right: core ? 6 : 0,
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment:
             isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
         children: [
-          if (!isUser) ...[
-            if (showAvatar) ...[
-              avatar,
-              const SizedBox(width: MessageAvatarLayout.bubbleAvatarGap),
-            ] else
-              const SizedBox(
-                width: MessageAvatarLayout.bubbleAvatarReservedWidth,
-              ),
-          ],
+          if (!core && !isUser) avatarSlot,
           Flexible(
             child: Column(
               crossAxisAlignment:
@@ -253,7 +253,7 @@ class MessageBubble extends StatelessWidget {
                       ),
                       child: Padding(
                         padding: EdgeInsets.symmetric(
-                          horizontal: openReply ? 4 : XcagiSpacing.md,
+                          horizontal: openReply ? 0 : XcagiSpacing.md,
                           vertical: openReply ? XcagiSpacing.sm : XcagiSpacing.md,
                         ),
                         child: Column(
@@ -270,10 +270,7 @@ class MessageBubble extends StatelessWidget {
                                   vertical: 6,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: (isUser
-                                          ? Colors.white
-                                          : colors.textPrimary)
-                                      .withValues(alpha: 0.06),
+                                  color: textColor.withValues(alpha: 0.06),
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
@@ -281,11 +278,7 @@ class MessageBubble extends StatelessWidget {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: isUser
-                                        ? colors.chatUserBubbleText.withValues(
-                                            alpha: 0.8,
-                                          )
-                                        : colors.textSecondary,
+                                    color: textColor.withValues(alpha: 0.8),
                                     fontSize: 12,
                                     height: 1.33,
                                     letterSpacing: 0,
@@ -302,31 +295,15 @@ class MessageBubble extends StatelessWidget {
                               ),
                               const SizedBox(height: 8),
                             ],
-                            // Parsing fenced blocks on each new frame scales with
-                            // the full reply length. Defer rich formatting for huge
-                            // in-flight replies, then restore it on the final status.
-                            if (message.status == ChatDeliveryStatus.sending &&
-                                message.body.length > 16384)
-                              Text(
-                                visibleBody,
-                                style: TextStyle(
-                                  color: textColor,
-                                  fontSize: 15,
-                                  height: 1.6,
-                                  letterSpacing: 0,
-                                ),
-                              )
-                            else _ChatRichBody(
-                              text: visibleBody,
-                              formatProse: openReply && message.status != ChatDeliveryStatus.sending && message.body.length <= 32768,
-                              codeBackground: colors.surfaceHigh,
-                              style: TextStyle(
-                                color: textColor,
-                                fontSize: 15,
-                                height: 1.6,
-                                letterSpacing: 0,
+                            if (message.status == ChatDeliveryStatus.sending && message.body.length > 16384)
+                              Text(visibleBody, style: bodyStyle)
+                            else
+                              _ChatRichBody(
+                                text: visibleBody,
+                                formatProse: openReply && message.status != ChatDeliveryStatus.sending && message.body.length <= 32768,
+                                codeBackground: colors.surfaceHigh,
+                                style: bodyStyle,
                               ),
-                            ),
                             if (toolCalls.isNotEmpty &&
                                 onShowTimeline != null) ...[
                               const SizedBox(height: 10),
@@ -348,73 +325,53 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (onOpenOriginalTask != null)
-                  TextButton.icon(onPressed: onOpenOriginalTask,
-                      icon: const Icon(Icons.assignment_outlined, size: 18),
-                      label: const Text('核对关联任务')),
+                if (completed || onOpenOriginalTask != null)
+                  Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    if (completed) ...[
+                      IconButton(
+                        tooltip: '复制回复',
+                        onPressed: () => _copyChatText(context, message.body),
+                        icon: Icon(AppIcons.copy, size: 18, color: colors.textSecondary),
+                      ),
+                      IconButton(
+                        tooltip: '引用回复', onPressed: onReply,
+                        icon: Icon(Icons.reply_rounded, size: 21, color: colors.textSecondary),
+                      ),
+                    ],
+                    if (onOpenOriginalTask != null)
+                      TextButton.icon(onPressed: onOpenOriginalTask,
+                          icon: const Icon(Icons.assignment_outlined, size: 18),
+                          label: const Text('核对关联任务')),
+                  ]),
                 if (feedback != null) feedback!,
-                if ([ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(message.status) ||
-                    showTimestamp)
+                if (needsReceipt)
+                  Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    Semantics(
+                      liveRegion: true,
+                      excludeSemantics: true,
+                      label: '原任务回执未核实，请先核对真实状态，不要重复提交',
+                      child: Text(
+                        message.status == ChatDeliveryStatus.pending ? '结果待核对' : '结果未确认',
+                        style: TextStyle(color: colors.danger, fontSize: 12, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                    if (onResend != null)
+                      TextButton(
+                        onPressed: onResend,
+                        style: TextButton.styleFrom(minimumSize: const Size(48, 44)),
+                        child: const Text('核对结果'),
+                      ),
+                  ])
+                else if (!core && message.status != ChatDeliveryStatus.sending && timeText.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 3, left: 4, right: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if ([ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(message.status)) ...[
-                          Semantics(
-                            liveRegion: true,
-                            excludeSemantics: true,
-                            label: '原任务回执未核实，请先核对真实状态，不要重复提交',
-                            child: Text(
-                              message.status == ChatDeliveryStatus.pending ? '结果待核对' : '结果未确认',
-                              style: TextStyle(
-                                color: colors.danger,
-                                fontSize: 12,
-                                height: 1.27,
-                                fontWeight: FontWeight.w500,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                          ),
-                          if (onResend != null) ...[
-                            const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: onResend,
-                              style: TextButton.styleFrom(
-                                foregroundColor: colors.brand,
-                                minimumSize: const Size(48, 44),
-                                tapTargetSize: MaterialTapTargetSize.padded,
-                                padding: const EdgeInsets.symmetric(horizontal: 6),
-                              ),
-                              child: const Text('核对结果'),
-                            ),
-                          ],
-                        ] else
-                          Text(
-                            timeText,
-                            style: TextStyle(
-                              color: colors.textSecondary,
-                              fontSize: 11,
-                              height: 1.27,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: 0,
-                            ),
-                          ),
-                      ],
-                    ),
+                    child: Text(timeText, style: TextStyle(color: colors.textSecondary,
+                        fontSize: 11, height: 1.27, fontWeight: FontWeight.w500)),
                   ),
               ],
             ),
           ),
-          if (isUser) ...[
-            if (showAvatar) ...[
-              const SizedBox(width: MessageAvatarLayout.bubbleAvatarGap),
-              avatar,
-            ] else
-              const SizedBox(
-                width: MessageAvatarLayout.bubbleAvatarReservedWidth,
-              ),
-          ],
+          if (!core && isUser) avatarSlot,
         ],
       ),
     );

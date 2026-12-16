@@ -108,28 +108,12 @@ class _ChatToolCardPanel extends StatelessWidget {
                 .clamp(1, 4);
         final compact = columns == 4 && fontSize <= 13;
         final height = compact ? 92.0 : max(92.0, 75 + lineHeight * 2);
-        return Column(
-          children: [
-            for (var start = 0; start < actions.length; start += columns) ...[
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var index = 0; index < columns; index++) ...[
-                    Expanded(
-                      child: start + index < actions.length
-                          ? _ChatToolCard(
-                              action: actions[start + index],
-                              height: height,
-                              maxLines: compact ? 1 : 2)
-                          : SizedBox(height: height),
-                    ),
-                    if (index != columns - 1) const SizedBox(width: 12),
-                  ],
-                ],
-              ),
-              if (start + columns < actions.length) const SizedBox(height: 18),
-            ],
-          ],
+        return GridView(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns, mainAxisSpacing: 18, crossAxisSpacing: 12, mainAxisExtent: height),
+          padding: EdgeInsets.zero, physics: const NeverScrollableScrollPhysics(), shrinkWrap: true,
+          children: [for (final action in actions)
+            _ChatToolCard(action: action, height: height, maxLines: compact ? 1 : 2)],
         );
       }),
     );
@@ -147,100 +131,18 @@ class _ChatToolCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
-    final textTheme = Theme.of(context).textTheme;
     return SizedBox(
       key: ValueKey('chat_tool_card_${action.title}'),
       height: height,
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          onTap: action.onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.only(top: 1),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  key: ValueKey('chat_tool_icon_box_${action.title}'),
-                  width: 62,
-                  height: 62,
-                  decoration: BoxDecoration(
-                    color: colors.surfaceHigh.withValues(alpha: 0.62),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    action.icon,
-                    size: 27,
-                    color: colors.textPrimary,
-                    semanticLabel: action.title,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxWidth: maxLines == 1 ? 82 : double.infinity),
-                  child: Text(
-                    action.title,
-                    maxLines: maxLines,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: textTheme.labelMedium?.copyWith(
-                      color: colors.textSecondary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SendPill extends StatelessWidget {
-  const _SendPill({
-    required this.canStop,
-    required this.onSend,
-    required this.onStop,
-  });
-
-  final bool canStop;
-  final VoidCallback onSend;
-  final VoidCallback onStop;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    final textTheme = Theme.of(context).textTheme;
-    return Material(
-      color:
-          canStop ? Theme.of(context).colorScheme.errorContainer : colors.brand,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: canStop ? onStop : onSend,
-        borderRadius: BorderRadius.circular(8),
-        child: SizedBox(
-          height: 38,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 17),
-            child: Center(
-              child: Text(
-                canStop ? '停止' : '发送',
-                style: textTheme.labelLarge?.copyWith(
-                  color: canStop ? colors.danger : Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-        ),
+      child: WeCellSurface(
+        onTap: action.onTap, color: Colors.transparent, radius: 16,
+        child: Column(children: [
+          WeActionIcon(icon: action.icon, title: action.title, tool: true),
+          const SizedBox(height: 8),
+          Text(action.title, maxLines: maxLines, overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center, style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: colors.textPrimary, fontWeight: FontWeight.w500)),
+        ]),
       ),
     );
   }
