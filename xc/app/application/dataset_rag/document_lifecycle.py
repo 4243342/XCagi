@@ -10,7 +10,7 @@ from typing import Any
 
 from app.application.dataset_rag import document_readback
 from app.application.dataset_rag.access_policy import (
-    DATASET_READ_PERMISSION,
+    DATASET_READ_PERMISSION as DATASET_READ_PERMISSION,
     DATASET_WRITE_PERMISSION,
     _coerce_access_context,
     _ensure_dataset_permission,
@@ -21,7 +21,7 @@ from app.application.dataset_rag.chunk_context import section_metadata_batch
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
     document_object_visible,
-    document_read_filter,
+    document_read_filter as document_read_filter,
     document_replacement_denial,
     document_visible_to,
     normalize_document_acl,
@@ -38,8 +38,8 @@ from app.application.dataset_rag.models import (
     DatasetDocument,
     _clean_key,
     _DatasetState,
-    _document_text_locked,
-    _resolve_document_for_version,
+    _document_text_locked as _document_text_locked,
+    _resolve_document_for_version as _resolve_document_for_version,
     _resolve_document_version,
     _stable_document_id,
     _utc_now_iso,
@@ -824,59 +824,16 @@ class DocumentLifecycle:
         tenant_id: str = "",
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        dataset_key = _clean_key(dataset_id, default="default")
-        source_label = source.strip()
-        tenant_key, denied = _resolve_tenant_for_access(
-            access_context,
-            tenant_id,
-            required_permission=DATASET_READ_PERMISSION,
-            default_without_context="default",
-            dataset_id=dataset_key,
-        )
-        if denied is not None:
-            return denied
-        visible = document_read_filter(dataset_key, access_context)
-        with self._repository.lock:
-            state = self._repository.datasets.get(dataset_key)
-            if state is None:
-                return {"success": False, "dataset_id": dataset_key, "message": "dataset not found"}
-            from_doc = _resolve_document_for_version(
-                state, source=source_label, tenant_id=tenant_key, version=from_version
-            )
-            to_doc = _resolve_document_for_version(
-                state, source=source_label, tenant_id=tenant_key, version=to_version
-            )
-            if (
-                from_doc is None
-                or to_doc is None
-                or not visible(from_doc.metadata)
-                or not visible(to_doc.metadata)
-            ):
-                return {
-                    "success": False,
-                    "dataset_id": dataset_key,
-                    "source": source_label,
-                    "tenant_id": tenant_key,
-                    "message": "document version not found",
-                    "from_version": str(from_version),
-                    "to_version": str(to_version),
-                }
-            if any(
-                not visible(chunk.metadata)
-                for chunk in state.chunks
-                if (chunk.metadata or {}).get("document_id")
-                in {from_doc.document_id, to_doc.document_id}
-            ):
-                return {"success": False, "message": "document version not found"}
-            try:
-                from_text = _document_text_locked(state, from_doc.document_id)
-                to_text = _document_text_locked(state, to_doc.document_id)
-            except ValueError:
-                return {"success": False, "error_code": "dataset_version_text_integrity_unavailable"}
-        from app.application.dataset_rag.source_authority import build_document_version_diff
+        from app.application.dataset_rag.source_authority import diff_versions_impl
 
-        return build_document_version_diff(
-            dataset_key, source_label, tenant_key, from_doc, to_doc, from_text, to_text
+        return diff_versions_impl(
+            self,
+            dataset_id=dataset_id,
+            source=source,
+            from_version=from_version,
+            to_version=to_version,
+            tenant_id=tenant_id,
+            access_context=access_context,
         )
 
     def rollback_document_version(

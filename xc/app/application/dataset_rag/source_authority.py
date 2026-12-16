@@ -586,6 +586,79 @@ def rollback_document_version_impl(
     return cast("dict[str, Any]", result)
 
 
+def diff_versions_impl(
+    self: Any,
+    *,
+    dataset_id: str,
+    source: str,
+    from_version: str | int,
+    to_version: str | int = "latest",
+    tenant_id: str = "",
+    access_context: DatasetAccessContext | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    from app.application.dataset_rag.document_lifecycle import (
+        DATASET_READ_PERMISSION,
+        _clean_key,
+        _document_text_locked,
+        _resolve_document_for_version,
+        _resolve_tenant_for_access,
+        document_read_filter,
+    )
+
+    dataset_key = _clean_key(dataset_id, default="default")
+    source_label = source.strip()
+    tenant_key, denied = _resolve_tenant_for_access(
+        access_context,
+        tenant_id,
+        required_permission=DATASET_READ_PERMISSION,
+        default_without_context="default",
+        dataset_id=dataset_key,
+    )
+    if denied is not None:
+        return denied
+    visible = document_read_filter(dataset_key, access_context)
+    with self._repository.lock:
+        state = self._repository.datasets.get(dataset_key)
+        if state is None:
+            return {"success": False, "dataset_id": dataset_key, "message": "dataset not found"}
+        from_doc = _resolve_document_for_version(
+            state, source=source_label, tenant_id=tenant_key, version=from_version
+        )
+        to_doc = _resolve_document_for_version(
+            state, source=source_label, tenant_id=tenant_key, version=to_version
+        )
+        if (
+            from_doc is None
+            or to_doc is None
+            or not visible(from_doc.metadata)
+            or not visible(to_doc.metadata)
+        ):
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "source": source_label,
+                "tenant_id": tenant_key,
+                "message": "document version not found",
+                "from_version": str(from_version),
+                "to_version": str(to_version),
+            }
+        if any(
+            not visible(chunk.metadata)
+            for chunk in state.chunks
+            if (chunk.metadata or {}).get("document_id")
+            in {from_doc.document_id, to_doc.document_id}
+        ):
+            return {"success": False, "message": "document version not found"}
+        try:
+            from_text = _document_text_locked(state, from_doc.document_id)
+            to_text = _document_text_locked(state, to_doc.document_id)
+        except ValueError:
+            return {"success": False, "error_code": "dataset_version_text_integrity_unavailable"}
+    return build_document_version_diff(
+        dataset_key, source_label, tenant_key, from_doc, to_doc, from_text, to_text
+    )
+
+
 def build_document_version_diff(
     dataset_key: str,
     source_label: str,

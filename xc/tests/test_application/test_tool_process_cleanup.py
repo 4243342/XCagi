@@ -557,3 +557,44 @@ def test_namespace_loss_after_real_effect_stays_unknown_and_blocks_reuse(
                 join(timeout=2)
             process.close()
     assert {child.pid for child in multiprocessing.active_children()} <= before
+
+
+@pytest.mark.parametrize("failed_ends", [(), (0,), (1,), (0, 1)])
+@pytest.mark.parametrize("child_proof", [None, False, True])
+def test_owned_lifecycle_close_preserves_cleanup_result(failed_ends, child_proof):
+    owner = object.__new__(tool_process.OwnedWorker)
+    owner.clean = None
+    owner._closed = True
+    owner._worker_clean = child_proof
+    owner._read_lock = threading.Lock()
+    owner.process = Mock(pid=None if child_proof is None else 123)
+    owner._reap = Mock(return_value=True)
+    ends = multiprocessing.Pipe()
+    try:
+        wrappers = [
+            SimpleNamespace(
+                close=Mock(
+                    side_effect=OSError("injected lifecycle close failure")
+                    if index in failed_ends
+                    else end.close
+                ),
+                send_bytes=end.send_bytes,
+            )
+            for index, end in enumerate(ends)
+        ]
+        owner._lifecycle, owner._child_lifecycle = wrappers
+        expected = not failed_ends and child_proof is not False
+        assert owner.close() is expected
+        assert owner.clean is expected
+        assert all(wrapper.close.call_count == 1 for wrapper in wrappers)
+        assert all(end.closed for index, end in enumerate(ends) if index not in failed_ends)
+        if child_proof is None:
+            owner._reap.assert_not_called()
+        else:
+            owner._reap.assert_called_once_with(owner.process)
+        assert owner.process.close.call_count == int(child_proof is True)
+        assert owner.close() is expected
+        assert all(wrapper.close.call_count == 1 for wrapper in wrappers)
+    finally:
+        for end in ends:
+            end.close()
