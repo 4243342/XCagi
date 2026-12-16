@@ -356,8 +356,8 @@ def _validated_resume(
             str(comment.get("body") or ""),
         ):
             try:
-                identity = json.loads(raw)
-            except ValueError:
+                identity = _decode_report_json(raw)
+            except json.JSONDecodeError:
                 continue
             expected = {
                 "repo": args.repo,
@@ -398,8 +398,8 @@ def _ordinary_task(client: DispatchClient, args, comments: list[dict[str, Any]])
             str(comment.get("body") or ""),
         ):
             try:
-                identity = json.loads(raw)
-            except ValueError:
+                identity = _decode_report_json(raw)
+            except json.JSONDecodeError:
                 continue
             if not isinstance(identity, dict) or identity.get("source_sha"):
                 continue
