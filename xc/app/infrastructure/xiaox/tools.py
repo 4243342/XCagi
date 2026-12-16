@@ -717,7 +717,16 @@ class XiaoxToolBridge:
                 # Expand before policy, validation, idempotency and receipt accounting.
                 arguments["params"] = original
             if name in {"execute_action", "execute_read"} and isinstance(arguments.get("params"), dict):
-                self.action_parameters(arguments)
+                params = self.action_parameters(arguments)
+                if (arguments.get("tool_id"), arguments.get("action")) == ("desktop_automation", "computer_observe"):
+                    from app.application.desktop_consent import local_input_session
+
+                    if local_input_session(binding.run):
+                        # A live observation is read-only but not cacheable. Use the regular
+                        # action path with its published digest, live scope and approval checks.
+                        name = "execute_action"
+                        if not params:
+                            arguments["params"] = {"include_controls": True}
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
             if name in {

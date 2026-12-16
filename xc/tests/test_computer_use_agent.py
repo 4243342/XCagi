@@ -424,10 +424,11 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: adapter))
     bridge = XiaoxToolBridge(store, agent)
     assert not _observed_desktop_batch(store.get(parent.run_id), params)
-    observed = _invoke(bridge, grant.mcp_token, "execute_action", {
-        "call_id": "observe", "tool_id": "desktop_automation",
-        "action": "computer_observe", "params": {"include_controls": True},
+    bridge.list_tool_definitions(grant.mcp_token)
+    observed = bridge.invoke(grant.mcp_token, "execute_read", {
+        "tool_id": "desktop_automation", "action": "computer_observe", "params": {},
     })
+    assert observed["tool_calls"][0]["params"]["include_controls"] is True
     assert not _observed_desktop_batch(store.get(parent.run_id), params)
     params = dict(params, snapshot_id=observed["tool_calls"][0]["output"]["snapshot_id"])
     _invoke(bridge, grant.mcp_token, "execute_action", {

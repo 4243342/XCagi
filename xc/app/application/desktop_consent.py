@@ -81,6 +81,17 @@ def permits_admin_action(actor: dict[str, Any], action: str, *, inputs: bool = F
     )
 
 
+def local_input_session(run: Any) -> bool:
+    ctx = run.metadata.get("runtime_context") or {}
+    return (
+        run.metadata.get("runtime_execution_mode") == "execute"
+        and ctx.get("chat_approval_mode") == "full"
+        and not ctx.get("parent_run_id") and "_credential_authorization" not in ctx
+        and not run.metadata.get("runtime_hierarchy")
+        and permits_admin_action(ctx.get("_actor_authorization") or {}, "computer_execute", inputs=True)
+    )
+
+
 def consent(actor: dict[str, Any], action: str, signature: str = "") -> str:
     """Consume at most one native dialog decision for this exact live login."""
     global _pending

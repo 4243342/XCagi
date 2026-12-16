@@ -12,6 +12,7 @@ import logging
 import os
 from typing import Any
 
+from app.application.desktop_consent import local_input_session
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
     goal_answers,
@@ -121,19 +122,6 @@ def complexity_tool_schema() -> dict[str, Any]:
     }
 
 
-def _local_input_session(run: Any) -> bool:
-    from app.application.desktop_consent import permits_admin_action
-
-    ctx = run.metadata.get("runtime_context") or {}
-    return (
-        run.metadata.get("runtime_execution_mode") == "execute"
-        and ctx.get("chat_approval_mode") == "full"
-        and not ctx.get("parent_run_id") and "_credential_authorization" not in ctx
-        and not run.metadata.get("runtime_hierarchy")
-        and permits_admin_action(ctx.get("_actor_authorization") or {}, "computer_execute", inputs=True)
-    )
-
-
 def _observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
     """A single device batch consumes this turn's observation. It grants no execution rights."""
     run = binding.run
@@ -142,7 +130,7 @@ def _observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
         params.get("target") != "desktop" or not params.get("snapshot_id")
         or current.get("status") != "unknown" or current.get("revision")
         or current.get("source") != "awaiting_sdk_semantics"
-        or run.metadata.get("task_complexity_reassessment") or not _local_input_session(run)
+        or run.metadata.get("task_complexity_reassessment") or not local_input_session(run)
     ):
         return False
     calls = list((binding.metadata.get("calls") or {}).values())
@@ -173,10 +161,10 @@ def recognition_instructions(run: Any) -> str:
     import json
 
     desktop = (
-        "本机前台单窗口的一批键鼠动作可直接用 execute_action 调 desktop_automation.computer_observe"
-        "(include_controls=true)，确认目标后再调 computer_execute(target=desktop，使用返回的 snapshot_id、"
+        "本机单窗口操作只需两次 execute_action。直接调 desktop_automation.computer_observe"
+        "(include_controls=true)，无需搜索或预查状态。核实前台窗口后调 computer_execute(target=desktop，使用返回的 snapshot_id、"
         "新 request_id 和一组 steps)。这种单次操作无需 assess_task 或登记计划。多目标任务仍按常规评估。"
-        if _local_input_session(run) else ""
+        if local_input_session(run) else ""
     )
     return (
         "\n\n任务复杂度识别使用本轮SDK已有推理，不调用第二个规划模型。纯文字回答可以直接交付，"
@@ -528,7 +516,9 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
         )
     )
     if blocked and not read_only:
-        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and _observed_desktop_batch(binding, params):
+        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
+            _observed_desktop_batch(binding, params)
+        ):
             return None
         from app.domain.office_draft import DRAFT, OFFICE_ACTION
 
