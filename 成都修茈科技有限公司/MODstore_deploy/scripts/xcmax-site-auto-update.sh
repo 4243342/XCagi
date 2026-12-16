@@ -14,7 +14,7 @@
 set -euo pipefail
 
 # cron 的 PATH 很精简，nvm 安装的 node/npm 不在其中；补上以便构建官网。
-if [[ -d /root/.nvm/versions/node ]]; then
+if ! command -v npm >/dev/null 2>&1 && [[ -d /root/.nvm/versions/node ]]; then
   for node_bin in /root/.nvm/versions/node/*/bin; do
     [[ -x "$node_bin/node" ]] && PATH="$node_bin:$PATH"
   done
@@ -573,11 +573,16 @@ pip_sync() {
   if [[ ! -x "$py" ]]; then
     python3 -m venv "$venv" || return 1
   fi
-  # A release venv can keep console-script shebangs pointing at the temporary
-  # build directory it was created in; those paths are gone after activation.
-  # Drive pip through the interpreter so the stale wrappers are not used.
+  # Install the pinned tree even on sparse checkouts. Never build from the live directory.
   "$py" -m pip install -q -U pip >>"$LOG" 2>&1 || return 1
   "$py" -m pip install -q -e "${MODSTORE_ROOT}[web,knowledge]" >>"$LOG" 2>&1 || return 1
+  (
+    src="$(mktemp -d)" || exit 1
+    trap 'rm -rf -- "$src"' EXIT
+    git -C "$XCMAX_ROOT" archive "$NEW_XCMAX_SHA:xc/packages/retort_engine" retort_engine LICENSE PROVENANCE.md pyproject.toml | tar -x -C "$src" || exit 1
+    "$py" -m pip install -q --no-deps --force-reinstall "$src" || exit 1
+    "$py" -c 'from retort_engine.evolution_optimizer import validate_replanning_protocol'
+  ) >>"$LOG" 2>&1 || return 1
   log "Python 依赖已同步"
 }
 
@@ -655,22 +660,26 @@ ensure_scheduler_unit() {
 }
 
 restart_app_services() {
-  if ! paths_changed "^(${MODSTORE_PREFIX}/|xc/mods/|xc/config/)"; then
+  if [[ "$backend_changed" != true ]] && ! paths_changed "^(${MODSTORE_PREFIX}/|xc/mods/|xc/config/)"; then
     log "商城服务和能力目录无变更，保留在途请求"
     return 0
   fi
   ensure_scheduler_unit || [[ "$backend_changed" == false ]] || return 1
-  local u required
+  local u required action
   for u in modstore modstore-payment modstore-scheduler fhd-sandbox; do
+    action=restart
+    if [[ "$u" == modstore && "$(systemctl show modstore -p CanReload --value)" == yes ]]; then
+      action=reload
+    fi
     required=false
     if [[ "$backend_changed" == true && ( "$u" == modstore || "$u" == modstore-scheduler ) ]]; then
       required=true
     elif ! systemctl cat "$u.service" >/dev/null 2>&1; then
       continue
     fi
-    if systemctl restart "$u" >>"$LOG" 2>&1 &&
+    if systemctl "$action" "$u" >>"$LOG" 2>&1 &&
        { [[ "$required" == false ]] || systemctl is-active --quiet "$u"; }; then
-      log "systemctl restart $u ok"
+      log "systemctl $action $u ok"
     else
       log "WARN: $u 重启或活动状态核验失败"
       [[ "$required" == false ]] || return 1
@@ -783,7 +792,7 @@ else
   sync_market_public_assets
 fi
 
-if paths_changed "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\.toml$|requirements|scripts/xcmax-site-auto-update\.sh$)"; then
+if paths_changed "^(xc/packages/retort_engine/|${MODSTORE_PREFIX}/(modstore_server/|pyproject\.toml$|requirements|scripts/xcmax-site-auto-update\.sh$))"; then
   backend_changed=true
   publish_backend_source_to_live || { log "ERROR: 后端源码同步失败，保留旧 SHA 并等待重试"; exit 1; }
   pip_sync || { log "ERROR: 后端依赖同步失败，保留旧 SHA 并等待重试"; exit 1; }

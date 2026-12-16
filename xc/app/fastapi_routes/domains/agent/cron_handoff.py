@@ -37,9 +37,39 @@ async def admitted_task_body(
     body: dict[str, Any] = Body(default_factory=dict),
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any]:
+    if "duty_burn_in" in body:
+        from datetime import UTC, datetime
+
+        from app.application.admin_control.cron_authority import (
+            VerifiedOccurrence,
+            rehearsal_operator,
+        )
+        from app.application.admin_control.cron_handoff import duty_rehearsal
+
+        owner = body["duty_burn_in"]
+        if len(body) != 1 or not isinstance(owner, str):
+            raise HTTPException(422, "演练只接受岗位标识")
+        context = authenticated_runtime_context({"source": "admin_employee_workspace"}, principal)
+        if not principal.is_admin or not await asyncio.to_thread(rehearsal_operator, context):
+            raise HTTPException(403, "需要已授权的管理端演练操作员")
+        try:
+            order = await asyncio.to_thread(
+                duty_rehearsal, owner, datetime.now(UTC).date().isoformat()
+            )
+        except (KeyError, ValueError, TypeError, OSError):
+            raise HTTPException(409, "当前岗位没有可用的只读演练合同") from None
+        if not await asyncio.to_thread(
+            claim_occurrence, order, principal.user_id, principal.tenant_id
+        ):
+            raise HTTPException(409, "请核对原岗位演练回执")
+        return VerifiedOccurrence(order)
     params = body.get("params")
     inputs = params.get("input") if isinstance(params, dict) else None
     source = inputs.get("management_source_ref") if isinstance(inputs, dict) else None
+    if str(body.get("task_id") or "").strip().startswith("duty-proof-") or (
+        isinstance(source, dict) and source.get("kind") == "duty_burn_in"
+    ):
+        raise HTTPException(409, "岗位演练请求由管理主机生成")
     if not isinstance(params, dict) or not isinstance(source, dict) or source.get("kind") != "cron":
         task_id = str(body.get("task_id", "")).strip()
         if (

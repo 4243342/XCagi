@@ -75,6 +75,9 @@ export const xcmaxEmployeeAutonomyApi = {
   executionCoverage(params: Record<string, unknown> = {}, signal?: AbortSignal) {
     return loadAdminData(AUTONOMY + '/execution-coverage', params, signal)
   },
+  rehearse(employee: string) {
+    return api.post<Record<string, unknown>>('/api/agent/tasks', { duty_burn_in: employee }, { retry: false })
+  },
   localExecutionCoverage(signal: AbortSignal) {
     // A missing local ledger cannot be substituted by the market coverage report.
     return api.get<Record<string, unknown>>('/api/xcmax/local/employees/execution-coverage', {}, {
