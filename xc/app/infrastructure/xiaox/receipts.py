@@ -373,6 +373,14 @@ def _failed_step_detail(child: Any) -> str:
         output = getattr(step, "output", None)
         if not isinstance(output, dict):
             continue
+        if (getattr(step, "tool_id", None), getattr(step, "action", None)) in {
+            ("market", "overview"), ("market", "operations_health"),
+            ("delivery", "overview"), ("tasks", "query"),
+        } and output.get("success") is False:
+            code = output.get("error_code")
+            if code in {"platform_read_timeout", "platform_read_unavailable", "platform_read_invalid_receipt",
+                        "platform_read_permission_denied", "task_read_not_authorized", "task_read_unavailable"}:
+                return f"{step.tool_id}.{step.action} [{code}] {output.get('message') or '查询未完成'}"
         payload = output.get("data")
         if not isinstance(payload, dict):
             continue
