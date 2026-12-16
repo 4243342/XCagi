@@ -51,6 +51,7 @@ from app.infrastructure.llm.response_completion import required_model_capabiliti
 from app.infrastructure.xiaox.binding import (
     XiaoxBindingError,
     XiaoxBindingStore,
+    validate_model_routes,
 )
 from app.infrastructure.xiaox.local_server import LocalRuntimeServer
 from app.infrastructure.xiaox.policy import (
@@ -149,25 +150,6 @@ def _same_owner(
     )
     if error := continuation_conversation_error(run, conversation):
         raise XiaoxBindingError("conversation_changed", error)
-
-
-def _validate_model_routes(run: AgentRun, identities: list[str]) -> None:
-    primary = identities[0]
-    configured = (run.metadata.get("xiaox_runtime") or {}).get("runtime_config")
-    if (
-        run.metadata.get("runtime_route_identity") != primary
-        or run.metadata.get("runtime_authorized_model_routes", [primary]) != identities
-        or run.metadata.get("runtime_effective_model_route", primary) not in identities
-        or (
-            configured is not None
-            and (
-                not isinstance(configured, dict)
-                or configured.get("route_identity") != primary
-                or configured.get("authorized_model_routes", [primary]) != identities
-            )
-        )
-    ):
-        raise XiaoxBindingError("runtime_changed", "原任务的模型路由及备用授权不能改变")
 
 
 def _duplicate_result(
@@ -490,7 +472,7 @@ async def run_runtime_task_async(
             raise RuntimePolicyError("Xiaox model route and private runtime_root are required")
         authorized_routes = settings.authorized_route_identities()
         if is_resume and parent is not None:
-            _validate_model_routes(parent, authorized_routes)
+            validate_model_routes(parent, authorized_routes)
         failure_stage = "runtime_admission"
         queue = None
         if start_queued:
@@ -650,7 +632,7 @@ async def run_runtime_task_async(
             def claim(run: AgentRun, _metadata: dict[str, Any]) -> None:
                 nonlocal admitted
                 admitted = False
-                _validate_model_routes(run, authorized_routes)
+                validate_model_routes(run, authorized_routes)
                 requests = run.metadata.setdefault("runtime_requests", {})
                 if request_key in requests:
                     if requests[request_key].get("digest") != digest:

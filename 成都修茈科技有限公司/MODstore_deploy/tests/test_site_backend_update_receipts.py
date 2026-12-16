@@ -76,6 +76,7 @@ def site(tmp_path):
     put(deploy / "market/dist/index.html", INDEX)
     put(deploy / "market/dist/assets/app.js", "fixture")
     put(deploy / "pyproject.toml", "[project]\n")
+    put(deploy / "scripts/fix-nginx-admin-links.py", "")
     # Exercise Git snapshot selection and activation here. The projection itself has
     # dedicated tests against real public and private manifests.
     put(
@@ -87,6 +88,8 @@ shutil.copytree(sys.argv[1], sys.argv[2])
     put(source / "xc/mods/system/warehouse/manifest.json", '{"id":"warehouse"}')
     for filename in ("industry_baseline.json", "industry_presets.json"):
         put(source / "xc/config" / filename, "{}")
+    for name in ("retort_engine/__init__.py", "LICENSE", "PROVENANCE.md", "pyproject.toml"):
+        put(source / "xc/packages/retort_engine" / name, "engine")
     api = deploy / "modstore_server/api.py"
     put(api, "old-code")
     git(source, "add", ".")
@@ -123,6 +126,7 @@ esac
         """#!/bin/sh
 echo "pip $*" >> "$TEST_CALLS"
 case "$3" in
+  --no-deps) test -f "$5/retort_engine/__init__.py" && test "$FAULT" != engine ;;
   -U) test "$FAULT" != upgrade ;;
   -e) test "$FAULT" != install ;;
   *) exit 9 ;;
@@ -138,6 +142,7 @@ if [ "$1:$2" = "-m:scripts.package_advisor_source" ]; then
     test "$FAULT" != empty_package || exit 0
     exec "$TEST_PYTHON" "$@"
 fi
+test "$1" != "-c" || exit 0
 test "$1:$2" = "-m:pip" || exit 9
 shift 2
 exec "$(dirname "$0")/pip" "$@"
@@ -180,7 +185,18 @@ exec "$(dirname "$0")/pip" "$@"
 
 
 @pytest.mark.parametrize(
-    "fault", ["rsync", "manifest", "source", "upgrade", "install", "restart", "missing", "inactive"]
+    "fault",
+    [
+        "rsync",
+        "manifest",
+        "source",
+        "upgrade",
+        "install",
+        "engine",
+        "restart",
+        "missing",
+        "inactive",
+    ],
 )
 @pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
 def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
@@ -211,6 +227,7 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
         "source": "后端源码同步失败",
         "upgrade": "后端依赖同步失败",
         "install": "后端依赖同步失败",
+        "engine": "后端依赖同步失败",
         "restart": "modstore 重启或活动状态核验失败",
         "missing": "modstore 重启或活动状态核验失败",
         "inactive": "modstore-scheduler 重启或活动状态核验失败",
@@ -230,7 +247,7 @@ def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
     assert (live / "pyproject.toml").read_text() == "[project]\n"
     assert all((state / name).read_text().strip() == candidate for name in RECEIPTS)
     calls = (tmp_path / "calls").read_text().splitlines()
-    assert sum(line.startswith("pip ") for line in calls) == 2
+    assert sum(line.startswith("pip ") for line in calls) == 3
     assert "is-active --quiet modstore" in calls and "is-active --quiet modstore-scheduler" in calls
     assert run().returncode == 0
     assert (tmp_path / "calls").read_text().splitlines() == calls

@@ -990,3 +990,38 @@ html[data-workbench-theme='light'] .auth-page .input { background: var(--site-pa
 html[data-workbench-theme='light'] .auth-page .btn-primary-solid { background: var(--site-blue); color: var(--site-white); border-color: var(--site-blue); border-radius: var(--site-radius-pill); min-height: 44px; }
 html[data-workbench-theme='light'] .auth-page .btn-primary-solid:hover:not(:disabled) { background: #084fc4; color: var(--site-white); }
 html[data-workbench-theme='light'] .auth-page .link { color: var(--site-blue); }
+
+@media (max-width: 768px) {
+  /* 手机购买页为在线接待保留独立底栏，滚动时不遮挡价格、条款或支付按钮。 */
+  body:has(.butler-ball--corp-anchor) .main-content-router:has(.license-page) {
+    max-height: calc(100dvh - 88px - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    scroll-padding-block: 12px;
+  }
+  body:has(.license-page) .butler-ball.butler-ball--corp-anchor:not(.butler-ball--open):not(.butler-ball--dragging) {
+    inset: auto 0 0;
+    transform: none !important;
+    width: 100%;
+    max-width: none;
+    justify-content: center;
+    box-sizing: border-box;
+    height: calc(64px + env(safe-area-inset-bottom));
+    min-height: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    flex-direction: row;
+    gap: 10px;
+    background: #fff;
+    border-radius: 0;
+    border-top: 1px solid #d5deec;
+  }
+  body:has(.license-page) .butler-ball--corp-anchor .butler-ball__logo-wrap { width: 36px; height: 36px; }
+  body:has(.license-page) .butler-ball--corp-anchor .butler-ball__label { font-size: 14px; line-height: 20px; }
+  body:has(.license-page) .butler-ball--corp-anchor .butler-ball__hint {
+    position: static;
+    transform: none;
+    font-size: 13px;
+    color: #17469f;
+    background: #eef4ff;
+    box-shadow: none;
+  }
+}
