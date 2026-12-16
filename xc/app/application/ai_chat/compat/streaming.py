@@ -91,18 +91,33 @@ class CompatStream:
         tier = ai_tier or self.resolve_tier(request)
         from .direct_reply import direct_reply
 
-        started = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(direct_reply(request, body, context, on_read=started.set_result))
+        from app.infrastructure.chat_stream_lifetime import StreamLifetime, current_lifetime
+
+        loop = asyncio.get_running_loop()
+        updates: asyncio.Queue[Payload | None] = asyncio.Queue()
+
+        def model_activity() -> None:
+            if updates.empty():
+                updates.put_nowait({"type": "model_activity"})
+
+        def on_read(label: str) -> None:
+            updates.put_nowait({"type": "tool_progress", "phase": "running", "label": label})
+
+        lifetime = StreamLifetime()
+        lifetime.observe_model_activity(lambda: loop.call_soon_threadsafe(model_activity))
+        token = current_lifetime.set(lifetime)
         try:
-            await asyncio.wait((started, task), return_when=asyncio.FIRST_COMPLETED)
-            if started.done():
-                yield self.encode_event({
-                    "type": "tool_progress", "phase": "running",
-                    "label": f"正在读取{started.result()}（单项限时 10 秒）",
-                })
+            task = asyncio.create_task(direct_reply(request, body, context, on_read=on_read))
+        finally:
+            current_lifetime.reset(token)
+        task.add_done_callback(lambda _: updates.put_nowait(None))
+        try:
+            while (update := await updates.get()) is not None:
+                yield self.encode_event(update)
             direct = await task
         finally:
             if not task.done():
+                lifetime.cancel()
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         if direct is not None:
