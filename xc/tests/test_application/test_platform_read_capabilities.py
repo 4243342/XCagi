@@ -238,3 +238,16 @@ def test_delivery_overview_rejects_invalid_section_selection(sections):
     assert validator.is_valid({})
     assert validator.is_valid({"sections": ["enterprise_customers", "standard"]})
     assert not validator.is_valid({"sections": sections})
+
+
+def test_assistant_identity_tracks_the_authenticated_surface(trusted_actor, monkeypatch):
+    from app.application.agent_runtime.chat import assistant_identity
+    from app.application.ai_chat.compat.direct_reply import _messages
+    from app.application.ai_chat.compat.models import XcagiCompatChatBody
+
+    actor, admin = _market_admin(trusted_actor, monkeypatch, None)
+    body = XcagiCompatChatBody(message="你是谁", mode="online", context={})
+    # A local administrator role alone does not turn an enterprise chat into management.
+    for context, name in ((actor.context, "小C"), (admin, "小X"), ({"role": "admin"}, "小C")):
+        assert name in assistant_identity(context)
+        assert name in _messages(body, context, False)[0]["content"]

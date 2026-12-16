@@ -346,7 +346,7 @@ export function registerDesktopIpcHandlers(): void {
     const { response } = await dialog.showMessageBox(win, {
       type: 'question', buttons: ['取消', '允许本次登录使用'], defaultId: 0, cancelId: 0,
       message: '允许当前工作台账号使用这台电脑？',
-      detail: '小 X 可以读取整个主屏。键鼠操作仍需任务审批。请先移开敏感窗口，可随时点击「停止控制」。',
+      detail: '企业助手小C可以读取整个主屏。键鼠操作仍需任务审批。请先移开敏感窗口，可随时点击「停止控制」。',
     })
     if (response !== 1 || win.isDestroyed() || win !== desktopRuntime.mainWindow) return ''
     return createHmac('sha256', desktopWorkspaceToken).update('xcagi-control-v1:' + nonce).digest('hex')

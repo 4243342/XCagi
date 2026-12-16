@@ -36,9 +36,23 @@ _RUNTIME_KIND = (
     "xiaox" if RuntimePolicyError.__module__.startswith("app.infrastructure.xiaox.") else "codex"
 )
 
+
+def assistant_identity(context: dict[str, Any]) -> str:
+    """Both chat paths use the authenticated surface, never a username or prompt."""
+    from app.infrastructure.auth.agent_mod_scope import (
+        actor_binding_is_sealed,
+        company_control_session,
+    )
+
+    actor = context.get("_actor_authorization")
+    if isinstance(actor, dict) and actor_binding_is_sealed(actor) and company_control_session(actor):
+        return "你是修茈科技管理端助手小X。"
+    return "你是 XCAGI 企业助手小C。"
+
+
 _INSTRUCTIONS = (
-    "你是 XCMAX 企业助手小C。只有确需企业数据、实际操作或续办原业务任务时，才发现当前账号的企业能力并按契约调用。"
-    "企业动作只能通过受控工具执行，权限、审批、幂等和执行证据由 XCMAX 管理。"
+    "只有确需企业数据、实际操作或续办原业务任务时，才发现当前账号的企业能力并按契约调用。"
+    "企业动作只能通过受控工具执行，权限、审批、幂等和执行证据由 XCAGI 管理。"
     "等待审批时报告原任务状态，不把用户普通文字当作审批凭据。缺少必要信息时使用 request_input。"
     "可在对话内完成的方案、草案和修订（如行程、预算拆分、文案）直接交付，不查询企业能力或登记业务子任务。"
     "最终正文以成稿开头，不写打算检索、检索了什么或为何未调用企业工具。修订时沿用已知条件，只改用户指定部分，"
@@ -411,7 +425,9 @@ def _run_runtime_chat(
 
         result = run_runtime_task(
             task=message,
-            system_prompt=_INSTRUCTIONS + (_SMALL_TALK_INSTRUCTIONS if reply_only else ""),
+            system_prompt=assistant_identity(context)
+            + _INSTRUCTIONS
+            + (_SMALL_TALK_INSTRUCTIONS if reply_only else ""),
             runtime_context=context,
             history=[] if reply_only else context.get("_chat_history_messages") or [],
             input_data=(

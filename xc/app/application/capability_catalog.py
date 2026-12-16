@@ -96,8 +96,7 @@ def _authorized_registry(
     actor = _bound_actor(context)
     trusted = {key: value for key, value in context.items() if key != "_tool_approval_scope"}
 
-    # One bound actor and one synchronous projection. Never retain decisions
-    # on the actor, in the request context or in a subsequent dispatch.
+    # Scope decisions to this projection. Recheck each dispatch.
     permissions = (
         None if actor.role == "admin" else frozenset(get_auth_service().get_user_permissions(actor))
     )
@@ -171,8 +170,7 @@ def _authorized_registry(
                 action: spec
                 for action, spec in visible[tool_id]["actions"].items()
                 if (tool_id, action) not in approvals
-                # Platform external tools retain their live admin gate and core
-                # approval without inventing a business tenant for the operator.
+                # Platform tools retain admin approval without a business tenant.
                 or (tool_id == "super_employee" and action in {"execute", "develop"})
                 or (platform_employee_dispatch and (tool_id, action) == ("employee", "execute"))
             }

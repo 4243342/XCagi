@@ -347,8 +347,7 @@ class PyAutoGuiComputer:
             if controls is not None or query is not None:
                 latest, _ = self._capture(gui)
                 if not _same_observation(latest, observation):
-                    # A transition can finish during AX enumeration. Only resample
-                    # the same focused window, before any input or snapshot is issued.
+                    # Resample once before input, only for the same Mac window.
                     if retry and system == "Darwin" and controls:
                         focus = controls.get("window_handle"), controls.get("process_id")
                         if all(focus) and macos_controls.foreground_identity() == focus:
@@ -571,8 +570,7 @@ class PyAutoGuiComputer:
             try:
                 clip.copy(step["text"])
                 keys = ["command" if platform.system() == "Darwin" else "ctrl", "v"]
-                # Clipboard writes may block. Recheck the original stop authority
-                # before issuing the separate keyboard side effect.
+                # Recheck cancellation after clipboard I/O and before paste.
                 stopped = cancelled()
                 if not stopped:
                     if self._clipboard_text() != step["text"]:
@@ -765,9 +763,7 @@ class PyAutoGuiComputer:
                     completed += 1
                     continue
                 previous = self._clipboard_text() if _uses_clipboard(step) else None
-                # Every spatial action is tied to the approved screen, not merely its size.
-                # After a prior effect, a changed screen requires a fresh observation and
-                # separate approval; the partial effect remains non-replayable.
+                # New pixels require new approval. Never replay a partial effect.
                 if step["action"] in _COORDINATE_ACTIONS:
                     latest, latest_image = self._capture(gui)
                     if not _same_observation(latest, expected):

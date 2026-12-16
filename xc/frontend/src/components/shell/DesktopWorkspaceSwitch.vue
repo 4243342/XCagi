@@ -81,7 +81,7 @@ async function localControl() {
       !status.dependencies?.pyautogui || !status.dependencies?.pyperclip) {
       throw new Error('本机控制工具尚未就绪，请检查桌面组件和工作台账号')
     }
-    showAppToast('已连接本机小 X，请在对话中输入操作目标。键鼠操作需审批。', 'info')
+    showAppToast('已连接企业助手小C，请在对话中输入操作目标。键鼠操作需审批。', 'info')
     document.getElementById('messageInput')?.focus()
   } catch (e) {
     showAppToast(e instanceof Error ? e.message : '本机控制请求未完成，请检查工作台连接')

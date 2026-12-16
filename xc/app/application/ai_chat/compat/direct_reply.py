@@ -39,7 +39,7 @@ _BLOCKING_CONTEXT_KEYS = (
 )
 
 _ROUTER_PROMPT = (
-    "你是企业助手小X。只返回一个 JSON 对象。写入、混合请求、审批、续办、文件、"
+    "只返回一个 JSON 对象。写入、混合请求、审批、续办、文件、"
     '需要外部证据或无法完整处理时返回 {"action":"enterprise"}。'
     '纯对话或通用问题才可返回 {"action":"reply","reply":"简洁回复"}，不得声称已执行业务或猜测数据。'
 )
@@ -80,7 +80,9 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
 
 
 def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> list[dict[str, str]]:
-    system = _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
+    from app.application.agent_runtime.chat import assistant_identity
+
+    system = assistant_identity(context) + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
     messages = [{"role": "system", "content": system}]
     history = context.get("_chat_history_messages") or context.get("recent_messages") or []
     for item in list(history)[-_HISTORY_LIMIT:]:
@@ -264,9 +266,10 @@ async def direct_reply(
         return None
     from app.application.agent_orchestrator.chat_trace import attach_chat_trace_run
     from app.application.tools.platform_read import platform_read_allowed
-    from .helpers import _message_requires_db_read_token
     from app.infrastructure.llm.model_admission import model_rate_limit_scope
     from app.infrastructure.tenant_scope import tenant_scope
+
+    from .helpers import _message_requires_db_read_token
 
     if _message_requires_db_read_token(body.message):
         return None
