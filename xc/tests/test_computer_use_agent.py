@@ -427,6 +427,12 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     bridge = XiaoxToolBridge(store, agent)
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     bridge.list_tool_definitions(grant.mcp_token)
+    missing = bridge.invoke(grant.mcp_token, "execute_action", {
+        "tool_id": "desktop_automation", "action": "computer_execute",
+        "params": {key: value for key, value in params.items() if key != "snapshot_id"},
+    })
+    assert missing.get("error_code") == "desktop_observation_required", missing
+    assert not store.get(parent.run_id).metadata.get("calls")
     read = {"tool_id": "desktop_automation", "action": "computer_observe", "params": {}}
     assert bridge.invoke(grant.mcp_token, "execute_read", read)["status"] == "failed"
     observed = bridge.invoke(grant.mcp_token, "execute_read", read)

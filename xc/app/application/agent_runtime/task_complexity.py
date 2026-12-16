@@ -533,10 +533,22 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
         )
     )
     if blocked and not read_only:
-        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
-            observed_desktop_batch(binding, params)
-        ):
-            return None
+        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute"):
+            if observed_desktop_batch(binding, params):
+                return None
+            if (
+                params.get("target") == "desktop" and not params.get("snapshot_id")
+                and current.get("status") == "unknown" and not current.get("revision")
+                and not binding.run.metadata.get("task_complexity_reassessment")
+                and local_input_session(binding.run)
+            ):
+                return {
+                    "success": False, "verified": False, "status": "not_started",
+                    "error_code": "desktop_observation_required",
+                    "message": "未输入。先用 execute_action 调 desktop_automation.computer_observe"
+                    "(include_controls=true)，确认窗口后把返回的 snapshot_id 传给 computer_execute。"
+                    "computer_status 不能代替观察，无需 assess_task。",
+                }
         from app.domain.office_draft import DRAFT, OFFICE_ACTION
 
         # Formatting an already composed reply for its original conversation needs
@@ -592,7 +604,7 @@ def observe_complexity(
             and not result.get("pending_approval")
             and not stale_desktop_read(result)
             and result.get("error_code") not in {
-                "complexity_assessment_required", "complexity_plan_required"
+                "complexity_assessment_required", "complexity_plan_required", "desktop_observation_required"
             }
             else ""
         )
