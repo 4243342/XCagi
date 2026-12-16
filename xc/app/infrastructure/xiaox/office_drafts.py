@@ -16,7 +16,14 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
 )
 
 
-def original_scope(parent, request_key=None):
+def _draft_call(calls, child):
+    for row in calls.values():
+        if row.get("child_run_id") == child.run_id and draft_action(row):
+            return row
+    return None
+
+
+def original_scope(parent, request_key=None, *, for_approval=False):
     from app.infrastructure.workspace import workspace_root
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
@@ -25,6 +32,18 @@ def original_scope(parent, request_key=None):
     key = request_key or pending.get("request_key")
     request = (parent.metadata.get("runtime_requests") or {}).get(key) or {}
     turn = request.get("turn_id")
+    # The worker returns its receipt before the original reviewer opens the card.
+    result = request.get("result")
+    awaiting = (
+        for_approval
+        and pending.get("state") == request.get("state") == "returned"
+        and isinstance(result, dict)
+        and result.get("run_id") == parent.run_id
+        and parent.status == result.get("execution_state") == "waiting_user"
+        and result.get("pending_approval") is True
+        and not result.get("reconciliation_required")
+        and not parent.metadata.get("reconciliation_required")
+    )
     conversation = context.get("conversation_id") or context.get("session_id")
     if (
         parent.metadata.get("runtime_type") != "xiaox"
@@ -39,7 +58,7 @@ def original_scope(parent, request_key=None):
             request_key is None
             and (
                 key != parent.metadata.get("runtime_current_request_key")
-                or pending.get("state") != "queued"
+                or (pending.get("state") != "queued" and not awaiting)
             )
         )
     ):
@@ -145,15 +164,8 @@ def pending_approval_preview(child, principal, read_run):
         return None
     try:
         binding = XiaoxBinding(parent)
-        scope = original_scope(parent)
-        row = next(
-            (
-                row
-                for row in binding.metadata.get("calls", {}).values()
-                if row.get("child_run_id") == child.run_id and draft_action(row)
-            ),
-            None,
-        )
+        scope = original_scope(parent, for_approval=True)
+        row = _draft_call(binding.metadata.get("calls") or {}, child)
         if (
             row is None
             or row["params"] != step.params
@@ -211,15 +223,8 @@ def publish_approved_draft(params, context):
         raise PermissionError("草稿发布仅限原任务")
     store, binding, child = owned
     calls = binding.metadata.get("calls") or {}
-    original = next(
-        (
-            row
-            for row in calls.values()
-            if row.get("child_run_id") == child.run_id and draft_action(row)
-        ),
-        None,
-    )
-    scope = original_scope(binding.run)
+    original = _draft_call(calls, child)
+    scope = original_scope(binding.run, for_approval=True)
     step = next(
         (step for step in child.steps if step.step_id == context.get("step_id")), None
     )
@@ -291,14 +296,7 @@ def draft_readable(
         if any(marker.get(key) != value for key, value in scope.items()):
             return False
         native = parent.metadata["xiaox_runtime"]
-        original = next(
-            (
-                row
-                for row in native["calls"].values()
-                if row.get("child_run_id") == child.run_id and draft_action(row)
-            ),
-            None,
-        )
+        original = _draft_call(native["calls"], child)
         step = next(
             (s for s in child.steps if s.step_id == artifact.metadata.get("step_id")),
             None,
