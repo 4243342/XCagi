@@ -321,6 +321,15 @@ def project_task_tool_definitions(
                 tool.input_schema["properties"][field] = {"type": "string"}
             tool.input_schema.pop("allOf", None)
             if tool.name == "execute_action" and selected:
+                from app.domain.office_draft import OFFICE_ACTION
+
+                if any((spec.tool_id, spec.action) == OFFICE_ACTION for spec in selected):
+                    tool.description += (
+                        " 生成可下载的 Word 报告直接用 tool_id=generate_office_document、action=execute。"
+                        "经营分析先通过 execute_read 查当前授权的市场和交付总览，区分当前快照和当日增量。"
+                        "把据实写好的标题和段落放入 params.draft_publication，首次 previous_version=null，"
+                        "output_format=docx。等待审批时告知用户，收到制品回执后再交付。"
+                    )
                 tool.input_schema["allOf"] = [
                     {
                         "if": {"required": ["tool_id", "action"], "properties": pair(spec)},

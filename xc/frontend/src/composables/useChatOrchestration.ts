@@ -339,7 +339,9 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     stream?: AuthenticatedEventStream; reconnectTimer?: number; receiptTimer?: number; idleTimer?: number; lastEventId?: string;
     events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean; feedbackStatus: string; runStarted: boolean; stageDue: boolean; terminalDue: boolean } | undefined
 
+  const observingRun = ref(false)
   function stopTurnObservation() {
+    observingRun.value = false
     observedTurn?.controller.abort()
     observedTurn?.stream?.close()
     if (observedTurn?.reconnectTimer !== undefined) window.clearTimeout(observedTurn.reconnectTimer)
@@ -399,6 +401,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       reconnectTimer: undefined as number | undefined, idleTimer: undefined as number | undefined,
       lastEventId: undefined as string | undefined, resyncing: false, stageDue: false, terminalDue: false }
     observedTurn = observation
+    observingRun.value = turn.status === 'queued' || turn.status === 'running'
     const isCurrent = () => observedTurn === observation && observation.isCurrent() && messages.value.includes(message)
     // A silent run stream plus a frozen "queued" task summary must not hide
     // an already saved answer. Only the original turn may satisfy this read.
@@ -694,12 +697,14 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       renderObservedFeedback(observation)
     }
     observation.message.workflowAction = status
+    observingRun.value = status === 'queued' || status === 'running'
     const waiting = ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(status)
     chatSessionActivity.forSession(observation.sessionId).setStatus(waiting ? 'waiting' : 'review')
   }
 
   function markTerminal(observation: NonNullable<typeof observedTurn>) {
     observation.terminalDue = true
+    observingRun.value = false
     window.clearTimeout(observation.idleTimer)
     observation.retryAt = 0
     observation.failures = 0
@@ -1140,10 +1145,37 @@ export function useChatOrchestration(options: UseChatViewOptions) {
    * A newer send supersedes quietly: the previous stream is aborted and an empty
    * thinking shell is removed, without the manual-stop banner.
    */
+  async function cancelOriginalTurn(scope: ChatLocalScope, turnId: string, bound?: ActiveChatTurn) {
+    let message = '尚未确认后台停止，请在任务详情查看原任务。'
+    try {
+      // A stop before the first SSE event can only target this exact conversation turn.
+      let turn = bound
+      if (!turn) {
+        const data = asRecord(await chatApi.getConversation(scope.sessionId, { turn_id: turnId }))
+        if (data.id === scope.sessionId) turn = readActiveChatTurn({ active_turn: data.turn_receipt || data.active_turn })
+      }
+      if (!scope.isCurrent()) return
+      if (turn?.turnId === turnId && ['queued', 'running'].includes(turn.status)) {
+        const receipt = await agentRunsApi.cancelRun(turn.runId)
+        if (receipt.success && receipt.data?.run_id === turn.runId) {
+          message = receipt.data.status === 'cancelled' ? '后台已取消本轮任务，已执行的操作不会撤销。'
+            : receipt.data.status === 'completed' ? '任务在取消前已完成，请查看原任务结果。'
+              : '停止请求已送达，后台尚未确认取消，请查看任务详情。'
+        }
+      }
+    } catch { /* Never resubmit a control whose receipt was lost. */ }
+    if (!scope.isCurrent()) return
+    addMessage(message, 'ai', bound?.taskId ? { recoveryTaskId: bound.taskId } : {})
+    void agentTaskRuntime.refreshTasks().catch(() => undefined)
+  }
+
   function stopReply(options?: { supersede?: boolean }) {
+    const bound = observingRun.value && observedTurn?.isCurrent() ? observedTurn.turn : undefined
+    const turnId = options?.supersede ? undefined : chatSessionActivity.pendingTurnId.value || bound?.turnId
     stopTurnObservation()
     localViewRevision.value++
-    const stopped = chatSessionActivity.cancelSession(sessionId.value, { showStopNotice: !options?.supersede })
+    const stopped = chatSessionActivity.cancelSession(sessionId.value, { showStopNotice: !turnId && !options?.supersede })
+    if (turnId) void cancelOriginalTurn(captureLocalScope(), turnId, bound?.turnId === turnId ? bound : undefined)
     chatRequest.cancelPendingChatBatch(sessionId.value)
     chatRequest.stopLoadingProgress()
     clearVoiceQueue()
@@ -1612,6 +1644,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     retryModelOnly: (message: string, turnId: string) => sendMessage(message, { retryOf: turnId, idempotencyKey: turnId }),
     confirmDestructive: (message: string, idempotencyKey: string) => sendMessage(message, { destructiveConfirmed: true, idempotencyKey }),
     stopReply,
+    observingRun,
     isRecalling,
     recallUserMessage,
     reconcileTurnMessage,

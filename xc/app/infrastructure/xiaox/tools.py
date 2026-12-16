@@ -524,6 +524,13 @@ class XiaoxToolBridge:
 
         preferred: set[str] = set()
         plan = binding.run.metadata.get("runtime_hierarchy")
+        actor = binding.context.get("_actor_authorization") or {}
+        if not plan and (actor.get("market_authorization") or {}).get("account_kind") == "admin":
+            # These are ranking hints only. visible_actions still resolves the live actor,
+            # allowed actions, tenant and schema independently for every projection.
+            from app.domain.office_draft import OFFICE_ACTION
+
+            preferred.update(("market.overview", "delivery.overview", ".".join(OFFICE_ACTION)))
         if plan:
             try:
                 snapshot = hierarchy_snapshot(plan, binding.metadata.get("calls", {}))
@@ -825,6 +832,10 @@ class XiaoxToolBridge:
             return {
                 "success": True,
                 "capabilities": [self._contract_for_run(binding, spec) for spec in page],
+                "next_step": (
+                    "选择已返回的契约直接执行，按回执调整计划。不要重复搜索已有能力。"
+                    if page else "没有匹配的动作。调整计划或说明缺少的能力，不重复相同查询。"
+                ),
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "employees": [
