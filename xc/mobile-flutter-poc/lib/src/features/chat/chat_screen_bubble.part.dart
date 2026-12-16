@@ -331,7 +331,7 @@ class MessageBubble extends StatelessWidget {
                       IconButton(
                         tooltip: '复制回复',
                         onPressed: () => _copyChatText(context, message.body),
-                        icon: Icon(Icons.copy_rounded, size: 18, color: colors.textSecondary),
+                        icon: Icon(AppIcons.copy, size: 18, color: colors.textSecondary),
                       ),
                       IconButton(
                         tooltip: '引用回复', onPressed: onReply,

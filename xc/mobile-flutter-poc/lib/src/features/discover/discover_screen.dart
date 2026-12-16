@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
@@ -10,6 +11,8 @@ import '../../data/mobile_repository_scope.dart';
 import '../../models/conversation.dart';
 import '../../policy/pinned_ids.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/app_icons.dart';
+import '../../widgets/app_avatar.dart';
 import '../../theme/design_tokens.generated.dart';
 import '../../widgets/we_ui.dart';
 import '../approval/native_approval_workspace.dart';
@@ -70,16 +73,16 @@ const _authorizedRouteFallbacks = {
 const _staticItems = [
   _WorkbenchItem('pair-desktop', '扫码绑定电脑', 'computer', Icons.qr_code_scanner,
       subtitle: '连接你的桌面端'),
-  _WorkbenchItem('ai-circle', 'AI交流圈', 'community', Icons.bubble_chart,
+  _WorkbenchItem('ai-circle', 'AI交流圈', 'community', AppIcons.talk,
       subtitle: '看看员工动态与交流'),
-  _WorkbenchItem('tasks', '任务', 'tasks', Icons.task_alt, subtitle: '查看进度与处理结果'),
-  _WorkbenchItem('approval-hub', '审批', 'tasks', Icons.fact_check_outlined,
+  _WorkbenchItem('tasks', '任务', 'tasks', AppIcons.tasks, subtitle: '查看进度与处理结果'),
+  _WorkbenchItem('approval-hub', '审批', 'tasks', AppIcons.approval,
       subtitle: '查看需要你确认的事项'),
   _WorkbenchItem(
     'photo-files',
     '拍照与文件',
     'data',
-    Icons.add_photo_alternate_outlined,
+    AppIcons.photo,
     subtitle: '识别图片或分析文件',
   ),
 ];
@@ -169,31 +172,24 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             children: [
               WeTopBar(
                 title: '工作台',
-                titleWidget: _search == null ? null : TextField(
-                  autofocus: true,
-                  textInputAction: TextInputAction.search,
-                  decoration: const InputDecoration(hintText: '搜索任务、应用或工具', border: InputBorder.none),
-                  onChanged: (value) => setState(() => _search = value.trim().toLowerCase()),
+                titleWidget: AnimatedSwitcher(
+                  duration: AppTheme.motionDuration(context),
+                  transitionBuilder: (child, animation) => FadeScaleTransition(animation: animation, child: child),
+                  child: _search == null
+                      ? Align(alignment: Alignment.centerLeft, child: Text('工作台',
+                          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 23, fontWeight: FontWeight.w700)))
+                      : TextField(
+                          autofocus: true, textInputAction: TextInputAction.search,
+                          decoration: const InputDecoration(hintText: '搜索应用和工具', border: InputBorder.none),
+                          onChanged: (value) => setState(() => _search = value.trim().toLowerCase()),
+                        ),
                 ),
                 actions: [
-                  if (_search == null) ...[
-                    if (MediaQuery.sizeOf(context).width < 360 ||
-                        MediaQuery.textScalerOf(context).scale(16) > 22)
-                      IconButton(
-                        tooltip: '问${widget.assistantName}', onPressed: _openAssistant,
-                        icon: Icon(Icons.auto_awesome_rounded, color: AppTheme.colors(context).brand),
-                      )
-                    else
-                      TextButton.icon(
-                        onPressed: _openAssistant,
-                        icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                        label: Text('问${widget.assistantName}'),
-                      ),
-                    IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh), tooltip: '刷新工作台'),
-                  ],
+                  if (_search == null)
+                    IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh_rounded), tooltip: '刷新工作台'),
                   IconButton(
                     tooltip: _search == null ? '搜索工作台' : '关闭搜索',
-                    icon: Icon(_search == null ? Icons.search : Icons.close),
+                    icon: Icon(_search == null ? Icons.search_rounded : Icons.close_rounded),
                     onPressed: () => setState(() => _search = _search == null ? '' : null),
                   ),
                 ],
@@ -242,9 +238,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       }
     }
     final query = _search ?? '';
+    final shortcuts = [
+      for (final key in const ['tasks', 'approval-hub', 'photo-files', 'ai-circle'])
+        if (!items[key]!.requiresDesktop) items[key]!,
+    ];
     final groups = {
       for (final group in _groups.keys)
-        group: items.values.where((item) => item.group == group).toList(),
+        group: items.values.where((item) => item.group == group && !shortcuts.contains(item)).toList(),
     };
     final results = items.values.where((item) =>
         '${item.title} ${item.subtitle}'.toLowerCase().contains(query));
@@ -276,8 +276,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 _status(loading ? '正在读取业务应用…' : '没有找到匹配的入口', '', null),
             ]),
           ] else ...[
-            for (final group in _groups.entries) ...[
-              WeSectionCaption(group.value),
+            if (_search == null) _assistantCard(),
+            if (shortcuts.isNotEmpty) _shortcuts(shortcuts),
+            for (final group in _groups.entries)
+              if (group.key == 'business' || groups[group.key]!.isNotEmpty) ...[
+              _heading(group.value),
               if (groups[group.key]!.isNotEmpty)
                 _groupPanel(groups[group.key]!, devices)
               else if (loading)
@@ -290,7 +293,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   _status(nav.hasError ? '业务应用暂时无法读取' : '暂无可用业务应用', '', null),
                 ]),
             ],
-            const WeSectionCaption('我的电脑'),
+            _heading('我的电脑'),
             _devicePanel(devices),
             const SizedBox(height: DesignTokens.spacingSm),
             WeCellGroup(children: [
@@ -302,6 +305,68 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       ),
     );
   }
+
+  Widget _heading(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 22, 20, 10),
+    child: Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+  );
+
+  Widget _assistantCard() {
+    final colors = AppTheme.colors(context);
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: OpenContainer<void>(
+        closedElevation: 0, openElevation: 0,
+        closedColor: colors.surface, openColor: colors.surface,
+        closedShape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        transitionDuration: AppTheme.motionDuration(context, milliseconds: 360),
+        openBuilder: (_, __) => _assistant(),
+        closedBuilder: (context, open) => Ink(
+          decoration: BoxDecoration(gradient: LinearGradient(
+            begin: Alignment.topLeft, end: Alignment.bottomRight,
+            colors: [colors.surface, Color.alphaBlend(colors.brand.withValues(alpha: .10), colors.surface),
+              Color.alphaBlend(colors.brandGradientEnd.withValues(alpha: .24), colors.surface)],
+          )),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 24, 32, 24),
+            child: Row(children: [
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('问${widget.assistantName}', style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 10),
+                Row(children: [
+                  Flexible(child: Text('开启对话', style: text.labelLarge?.copyWith(color: colors.brand))),
+                  const SizedBox(width: 6), Icon(AppIcons.forward, size: 19, color: colors.brand),
+                ]),
+              ])),
+              AssistantPortrait(widget.assistantName, size: 64),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _shortcuts(List<_WorkbenchItem> items) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    child: LayoutBuilder(builder: (context, box) {
+      final columns = box.maxWidth >= MediaQuery.textScalerOf(context).scale(14) * 24 ? 4 : 2;
+      return Wrap(runSpacing: 10, children: [
+        for (final item in items)
+          SizedBox(width: box.maxWidth / columns, child: WeCellSurface(
+            key: ValueKey('workbench-${item.key}'), radius: 16, color: Colors.transparent,
+            onTap: () => _open(item),
+            child: Padding(padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(children: [
+                WeActionIcon(icon: item.icon, title: item.title),
+                const SizedBox(height: 8),
+                Text(item.title, textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(color: AppTheme.colors(context).textPrimary)),
+              ])),
+          )),
+      ]);
+    }),
+  );
 
   Widget _groupPanel(List<_WorkbenchItem> items,
       AsyncSnapshot<List<MobileDesktopDevice>> devices) {
@@ -391,85 +456,41 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final online = device?.online ?? false;
-    final statusColor =
-        online ? scheme.onSecondaryContainer : colors.textSecondary;
-    final name = device == null
-        ? '电脑名称'
-        : device.label.isNotEmpty
-            ? device.label
-            : device.platform.isNotEmpty
-                ? '${device.platform} 电脑'
-                : '电脑';
-    final platform = device == null ? '设备平台' : device.platform;
+    final statusColor = online ? scheme.onSecondaryContainer : colors.textSecondary;
+    final platform = device?.platform ?? '设备平台';
+    final name = device == null ? '电脑名称' : device.label.isNotEmpty ? device.label :
+        platform.isEmpty ? '电脑' : '$platform 电脑';
     return MergeSemantics(
-        child: Padding(
       key: ValueKey('workbench-device-${device?.deviceId ?? 'loading'}'),
-      padding: const EdgeInsets.all(DesignTokens.spacingLg),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Container(
-            width: 44,
-            height: 44,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-                color: colors.surfaceHigh,
-                borderRadius: BorderRadius.circular(DesignTokens.radiusMedium)),
-            child: Icon(
-                platform.toLowerCase().contains('mac')
-                    ? Icons.laptop_mac
-                    : Icons.computer_outlined,
-                color: colors.textSecondary,
-                size: 24)),
-        const SizedBox(width: DesignTokens.spacingMd),
-        Expanded(
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(name,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: text.titleSmall?.copyWith(color: colors.textPrimary)),
-          const SizedBox(height: DesignTokens.spacingSm),
-          Wrap(
-              spacing: DesignTokens.spacingSm,
-              runSpacing: DesignTokens.spacingXs,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Container(
-                    padding:
-                        const EdgeInsets.symmetric(
-                            horizontal: DesignTokens.spacingSm,
-                            vertical: DesignTokens.spacingXs),
-                    decoration: BoxDecoration(
-                        color: online
-                            ? scheme.secondaryContainer
-                            : colors.surfaceHigh,
-                        borderRadius: BorderRadius.circular(DesignTokens.radiusExtraLarge)),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Container(
-                          width: DesignTokens.spacingXs,
-                          height: DesignTokens.spacingXs,
-                          decoration: BoxDecoration(
-                              color: statusColor, shape: BoxShape.circle)),
-                      const SizedBox(width: DesignTokens.spacingXs),
-                      Text(
-                          device == null
-                              ? '连接状态'
-                              : online
-                                  ? '在线'
-                                  : '离线',
-                          style: text.labelSmall?.copyWith(
-                              color: statusColor)),
-                    ])),
-                if (platform.isNotEmpty)
-                  Text(platform,
-                      style: text.bodySmall
-                          ?.copyWith(color: colors.textSecondary)),
-              ]),
-          const SizedBox(height: DesignTokens.spacingSm),
-          Text('最近在线：${device == null ? '正在获取' : _lastSeen(device.lastSeenAt)}',
-              style: text.bodySmall?.copyWith(color: colors.textSecondary)),
-        ])),
-      ]),
-    ));
+      child: Padding(
+        padding: const EdgeInsets.all(DesignTokens.spacingLg),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(platform.toLowerCase().contains('mac') ? Icons.laptop_mac : Icons.computer_outlined,
+              color: colors.textSecondary, size: 26),
+          const SizedBox(width: DesignTokens.spacingMd),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(name, maxLines: 2, overflow: TextOverflow.ellipsis,
+                style: text.titleSmall?.copyWith(color: colors.textPrimary)),
+            const SizedBox(height: DesignTokens.spacingSm),
+            Wrap(spacing: 10, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: online ? scheme.secondaryContainer : colors.surfaceHigh,
+                  borderRadius: BorderRadius.circular(DesignTokens.radiusExtraLarge),
+                ),
+                child: Padding(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  child: Text(device == null ? '连接状态' : online ? '在线' : '离线',
+                      style: text.labelSmall?.copyWith(color: statusColor))),
+              ),
+              if (platform.isNotEmpty) Text(platform, style: text.bodySmall?.copyWith(color: colors.textSecondary)),
+            ]),
+            const SizedBox(height: DesignTokens.spacingSm),
+            Text('最近在线：${device == null ? '正在获取' : _lastSeen(device.lastSeenAt)}',
+                style: text.bodySmall?.copyWith(color: colors.textSecondary)),
+          ])),
+        ]),
+      ),
+    );
   }
 
   Widget _status(String title, String subtitle, VoidCallback? retry) =>
@@ -519,18 +540,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return menu.any((entry) => entry.path == facade) ? facade : path;
   }
 
-  void _openAssistant() {
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ChatScreen(
-        repository: _repository,
-        initialMessages: const [],
-        conversation: ConversationItem(
-          id: PinnedIds.assistant, type: ConversationType.pinnedAssistant,
-          title: widget.assistantName, subtitle: '', timestampText: '',
-        ),
-      ),
-    ));
-  }
+  ChatScreen _assistant() => ChatScreen(
+    repository: _repository, initialMessages: const [],
+    conversation: ConversationItem(
+      id: PinnedIds.assistant, type: ConversationType.pinnedAssistant,
+      title: widget.assistantName, subtitle: '', timestampText: '',
+    ),
+  );
 
   void _open(_WorkbenchItem item) {
     final inventory = nativeInventoryModForPath(item.path);
@@ -603,7 +619,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       case 'tasks':
         screen = TaskListScreen(repository: _repository);
       case 'photo-files':
-        return _openAssistant();
+        screen = _assistant();
       case 'pair-desktop':
         unawaited(_openScan());
         return;
@@ -652,13 +668,12 @@ IconData _iconFor(MobileNavMenuItem item) {
   if (item.key == 'ai-ecosystem') return Icons.hub_outlined;
   if (item.icon.contains('print')) return Icons.print_outlined;
   if (item.icon.contains('database')) return Icons.dataset_outlined;
-  if (item.key.contains('customer')) return Icons.groups_outlined;
+  if (item.key.contains('customer')) return AppIcons.clients;
   if (item.key.contains('order') || item.key.contains('shipment')) {
-    return Icons.receipt_long_outlined;
+    return AppIcons.orders;
   }
-  if (item.key.contains('product') || item.key.contains('inventory')) {
-    return Icons.inventory_2_outlined;
-  }
+  if (item.key.contains('product')) return AppIcons.product;
+  if (item.key.contains('inventory')) return AppIcons.stock;
   return item.mobileGroup == 'data' ? Icons.folder_open : Icons.apps;
 }
 

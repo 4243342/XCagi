@@ -98,11 +98,10 @@ void main() {
     await _show(tester, repository);
     for (final title in [
       '工作台',
-      'AI交流',
+      '问小C',
       'AI交流圈',
-      '待办与任务',
+      '开启对话',
       '业务应用',
-      '资料与数据',
       '我的电脑',
       '任务',
       '审批',
@@ -399,6 +398,25 @@ void main() {
     expect(
         tester.widget<AiCircleScreen>(find.byType(AiCircleScreen)).repository,
         same(repository));
+  });
+
+  testWidgets('workbench search uses current entries and restores the assistant', (tester) async {
+    final repository = _Repository()..menu = [
+      _nav('inventory', '仓库库存', 'business'), _nav('admin-entitlements', '授权库存', 'business'),
+    ];
+    await _show(tester, repository);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('搜索工作台'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '库存');
+    await tester.pumpAndSettle();
+    expect(find.text('仓库库存'), findsOneWidget);
+    expect(find.text('授权库存'), findsNothing);
+    expect(find.text('审批'), findsNothing);
+    await tester.tap(find.byTooltip('关闭搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('问小C'), findsOneWidget);
+    expect(find.text('审批'), findsOneWidget);
   });
 
   testWidgets('photo and file entry opens native assistant attachments',

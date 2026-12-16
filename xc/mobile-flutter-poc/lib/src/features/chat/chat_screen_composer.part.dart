@@ -72,22 +72,29 @@ class _Composer extends StatelessWidget {
         );
     final voice = action(AppIcons.mic, '语音', onVoice);
     final tools = action(AppIcons.add, '更多工具', onToggleTools, selected: showTools);
+    final motion = AppTheme.motionDuration(context);
     final send = ValueListenableBuilder<TextEditingValue>(
       valueListenable: controller,
       builder: (context, value, _) {
-        if (!busy && value.text.trim().isEmpty) {
-          return coreAssistant ? voice : const SizedBox.shrink();
-        }
-        return FilledButton(
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(64, 44),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            backgroundColor: busy ? colorScheme.errorContainer : colors.brand,
-            foregroundColor: busy ? colorScheme.onErrorContainer : colorScheme.onPrimary,
-            textStyle: textTheme.labelLarge,
-          ),
-          onPressed: busy ? onStop : onSend,
-          child: Text(busy ? '停止' : '发送', maxLines: 1),
+        final empty = !busy && value.text.trim().isEmpty;
+        return AnimatedSwitcher(
+          duration: motion, switchInCurve: Curves.easeOutCubic,
+          transitionBuilder: (child, animation) => FadeScaleTransition(animation: animation, child: child),
+          child: empty
+              ? coreAssistant ? IconButton.filledTonal(
+                  tooltip: '语音', onPressed: onVoice, icon: const Icon(AppIcons.activity),
+                  style: IconButton.styleFrom(foregroundColor: colors.brand, backgroundColor: colors.brandContainer)) : const SizedBox.shrink()
+              : FilledButton(
+                  key: ValueKey(busy),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(64, 44), padding: const EdgeInsets.symmetric(horizontal: 14),
+                    backgroundColor: busy ? colorScheme.errorContainer : colors.brand,
+                    foregroundColor: busy ? colorScheme.onErrorContainer : colorScheme.onPrimary,
+                    textStyle: textTheme.labelLarge,
+                  ),
+                  onPressed: busy ? onStop : onSend,
+                  child: Text(busy ? '停止' : '发送', maxLines: 1),
+                ),
         );
       },
     );
@@ -113,17 +120,22 @@ class _Composer extends StatelessWidget {
             if (coreAssistant)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                child: Container(
-                  key: const ValueKey('core_assistant_composer'),
-                  decoration: BoxDecoration(
-                    color: colors.surface,
-                    borderRadius: BorderRadius.circular(XcagiShapeTokens.extraLarge),
-                    border: Border.all(color: colors.divider),
-                    boxShadow: [
-                      BoxShadow(color: colorScheme.shadow.withValues(alpha: 0.06),
-                          blurRadius: 14, offset: const Offset(0, 3)),
-                    ],
+                child: ListenableBuilder(
+                  listenable: focusNode,
+                  builder: (context, child) => AnimatedContainer(
+                    key: const ValueKey('core_assistant_composer'),
+                    duration: motion, curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      color: colors.surface, borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: focusNode.hasFocus ? colors.brand : colors.divider),
+                      boxShadow: [BoxShadow(
+                        color: focusNode.hasFocus ? colors.brand.withValues(alpha: .16) : colorScheme.shadow.withValues(alpha: .08),
+                        blurRadius: 18, offset: const Offset(0, 4),
+                      )],
+                    ),
+                    child: child,
                   ),
+                  child: Padding(
                   padding: const EdgeInsets.fromLTRB(6, 5, 6, 4),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -144,7 +156,7 @@ class _Composer extends StatelessWidget {
                     ],
                   ),
                 ),
-              )
+              ))
             else
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: XcagiSpacing.sm, vertical: XcagiSpacing.sm),
@@ -204,127 +216,31 @@ class _ChatGitActionBar extends StatelessWidget {
     final selectable = onSelectBranch != null && branches.length > 1;
     final suffix = _shortGitBranchLabel(branch);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: selectable ? onSelectBranch : null,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.call_merge, size: 13, color: colors.textSecondary),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      selectable
-                          ? '开发任务分支 · $suffix（点此切换）'
-                          : '开发任务分支 · $suffix',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.textSecondary,
-                        fontSize: 11,
-                        height: 1.27,
-                        letterSpacing: 0,
-                      ),
-                    ),
-                  ),
-                  if (selectable)
-                    Icon(
-                      Icons.chevron_right,
-                      size: 16,
-                      color: colors.textSecondary,
-                    ),
-                ],
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextButton.icon(
+          onPressed: selectable ? onSelectBranch : null,
+          icon: const Icon(Icons.call_merge, size: 16),
+          label: Text(selectable ? '开发任务分支 · $suffix（点此切换）' : '开发任务分支 · $suffix',
+              maxLines: 1, overflow: TextOverflow.ellipsis),
+          style: TextButton.styleFrom(disabledForegroundColor: colors.textSecondary),
+        ),
+        Wrap(spacing: 4, children: [
+          for (final (label, icon, color, handler) in [
+            ('查看 diff', Icons.difference, colors.textPrimary, onDiff),
+            ('合并到主干', Icons.call_merge, colors.brand, onMerge),
+            ('丢弃', Icons.delete_outline, colors.danger, onDiscard),
+          ])
+            TextButton.icon(
+              onPressed: running ? null : handler,
+              icon: Icon(icon, size: 16), label: Text(label),
+              style: TextButton.styleFrom(
+                foregroundColor: color, backgroundColor: color.withValues(alpha: .08),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
               ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              _GitActionChip(
-                label: '查看 diff',
-                icon: Icons.difference,
-                color: colors.textPrimary,
-                onTap: running ? null : onDiff,
-              ),
-              const SizedBox(width: 8),
-              _GitActionChip(
-                label: '合并到主干',
-                icon: Icons.call_merge,
-                color: colors.brand,
-                filled: true,
-                onTap: running ? null : onMerge,
-              ),
-              const SizedBox(width: 8),
-              _GitActionChip(
-                label: '丢弃',
-                icon: Icons.delete_outline,
-                color: colors.danger,
-                onTap: running ? null : onDiscard,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _GitActionChip extends StatelessWidget {
-  const _GitActionChip({
-    required this.label,
-    required this.icon,
-    required this.color,
-    required this.onTap,
-    this.filled = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final Color color;
-  final VoidCallback? onTap;
-  final bool filled;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    final enabled = onTap != null;
-    final effective = enabled ? color : color.withValues(alpha: 0.45);
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: onTap,
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: filled
-              ? color.withValues(alpha: enabled ? 0.12 : 0.06)
-              : colors.surfaceHigh.withValues(alpha: enabled ? 0.5 : 0.3),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: effective),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                color: effective,
-                fontSize: 12,
-                height: 1.33,
-                fontWeight: filled ? FontWeight.w600 : FontWeight.w500,
-                letterSpacing: 0,
-              ),
-            ),
-          ],
-        ),
-      ),
+        ]),
+      ]),
     );
   }
 }

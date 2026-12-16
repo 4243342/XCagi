@@ -6,7 +6,39 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../policy/avatar_policy.dart';
+import '../policy/pinned_ids.dart';
+import '../theme/app_icons.dart';
 import '../theme/app_theme.dart';
+
+class AssistantPortrait extends StatelessWidget {
+  const AssistantPortrait(this.name, {super.key, required this.size});
+  final String name;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppTheme.colors(context);
+    return Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+      for (final scale in const [1.32, 1.68])
+        Positioned.fill(child: Transform.scale(scale: scale, child: DecoratedBox(
+          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: colors.brand.withValues(alpha: .12))),
+          child: SizedBox.square(dimension: size),
+        ))),
+      Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle, color: colors.surface,
+          boxShadow: [BoxShadow(color: colors.brand.withValues(alpha: .24), blurRadius: 24)],
+        ),
+        child: AppAvatar(
+          fallback: chatAvatarFallback(conversationId: PinnedIds.assistant, hasEmployeeProfile: false),
+          size: size, borderRadius: BorderRadius.circular(size), contentDescription: name,
+        ),
+      ),
+      Positioned(top: -3, right: -13, child: Icon(AppIcons.spark, size: 20, color: colors.brand, fill: 1)),
+    ]);
+  }
+}
 
 class AppAvatar extends StatelessWidget {
   const AppAvatar({
