@@ -41,7 +41,7 @@ from app.domain.shared_services import user_memory_service
 from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
-from tests.fixtures.xiaox_http_runtime import fixture_goal_review, fixture_task_complexity
+from tests.fixtures.xiaox_http_runtime import fixture_task_complexity
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
@@ -92,6 +92,60 @@ def _seed_order(actor):
         return order.id, item.id, warehouse.id, ledger.id
 
 
+def delivery_goal(order_id, goal_id, objective):
+    return {
+        "goal_id": goal_id,
+        "objective": objective,
+        "entity_type": "order",
+        "entity_id": str(order_id),
+        "metric": "remaining_quantity",
+        "unit": "件",
+        "direction": "decrease",
+        "target": "0",
+    }
+
+
+def setup_order(state, monkeypatch):
+    monkeypatch.setattr("app.db.SessionLocal", state.actor.factory)
+    ids = _seed_order(state.actor)
+    state.actions = [
+        {
+            "tool_id": "sales",
+            "action": "confirm",
+            "params": {"order_id": ids[0]},
+            "call_id": "confirm",
+        }
+    ]
+    return ids
+
+
+def case_for(cognition, action, params):
+    from app.application.agent_orchestrator.result_verification import freeze_verification_contract
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from tests.test_application.test_verification_readback import invocation
+
+    actor, repository, _ = cognition
+    case = invocation(actor, tool="enterprise_cognition", action=action, params=params)
+    task_id = "original-parent-task"
+    for context in (case.run.metadata["runtime_context"], case.context):
+        context.update(task_id=task_id, workspace_id=task_id)
+    case.run.metadata["task_context"] = {
+        "task_id": task_id,
+        "tenant_id": str(actor.tenant_id),
+        "attempt": 1,
+    }
+    freeze_verification_contract(
+        case.run,
+        case.step,
+        case.call,
+        get_tool_action_spec("enterprise_cognition", action),
+        case.context,
+    )
+    if repository is not None:
+        repository.save(case.run)
+    return case
+
+
 def _approve_and_execute(actor, repository, queue, dispatcher, run):
     grant = issue_approval_grant(run, principal_id=str(actor.user_id))
     assert grant is not None
@@ -122,24 +176,10 @@ def test_sql_approval_cannot_forget_its_original_enterprise_binding(
 ):
     from app.application.agent_orchestrator.approval_grant import validate_approval_grant
 
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
     state = dynamic_chat_runtime
-    state.inventory_kind = "write"
-    actor = state.actor
-    monkeypatch.setattr("app.db.SessionLocal", actor.factory)
-    order_id, item_id, warehouse_id, ledger_id = _seed_order(actor)
+    actor, repository, queue = state.actor, state.repository, state.queue
+    order_id, item_id, _, ledger_id = setup_order(state, monkeypatch)
     scope = {"tenant_id": actor.tenant_id, "actor_id": str(actor.user_id), "mod_id": ""}
-    repository, queue = state.repository, state.queue
-    state.actions = [
-        {
-            "tool_id": "sales",
-            "action": "confirm",
-            "params": {"order_id": order_id},
-            "call_id": "confirm",
-        }
-    ]
     message = "先审批确认订单，再审批交付全部数量"
     recognition = fixture_task_complexity(source=message, tools=["sales.confirm", "sales.deliver"])
     state.on_turn = lambda _binding: state.assess(recognition)
@@ -151,16 +191,7 @@ def test_sql_approval_cannot_forget_its_original_enterprise_binding(
     )
     with tenant_scope(actor.tenant_id):
         goal = goals.create(
-            {
-                "goal_id": "bound-order-approval",
-                "objective": "审批后交付原订单的剩余数量",
-                "entity_type": "order",
-                "entity_id": str(order_id),
-                "metric": "remaining_quantity",
-                "unit": "件",
-                "direction": "decrease",
-                "target": "0",
-            },
+            delivery_goal(order_id, "bound-order-approval", "审批后交付原订单的剩余数量"),
             **scope,
         )
         run = service.plan(
@@ -237,9 +268,6 @@ def test_sql_approval_cannot_forget_its_original_enterprise_binding(
 def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
     trusted_actor, tmp_path, monkeypatch, dynamic_chat_runtime
 ):
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
     monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(tmp_path / "memory.json"))
     # The independent verifier reads the module-level memory service.
     # Reset every cache so writes and independent reads use this test's JSON.
@@ -247,12 +275,8 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
     monkeypatch.setattr(user_memory_service.UserMemoryService, "_instance", None)
     monkeypatch.setattr(user_memory_service, "_user_memory_service", None)
     state = dynamic_chat_runtime
-    state.inventory_kind = "write"
     actor = state.actor
-    # Configure test-owned stores; no permission, source, execution or outcome
-    # response is replaced by a test double.
-    monkeypatch.setattr("app.db.SessionLocal", actor.factory)
-    order_id, item_id, warehouse_id, ledger_id = _seed_order(actor)
+    order_id, item_id, warehouse_id, ledger_id = setup_order(state, monkeypatch)
     scope = {"tenant_id": actor.tenant_id, "actor_id": str(actor.user_id), "mod_id": ""}
     projection = ProjectionService(session_factory=actor.factory)
     goals = GoalService(actor.factory, projections=projection)
@@ -272,13 +296,7 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
         ),
     )
     execution = EnterpriseExecutionService(goals=goals, orchestrator=orchestrator)
-    state.actions = [
-        {
-            "tool_id": "sales",
-            "action": "confirm",
-            "params": {"order_id": order_id},
-            "call_id": "confirm",
-        },
+    state.actions.append(
         {
             "tool_id": "sales",
             "action": "deliver",
@@ -290,44 +308,11 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
             },
             "call_id": "deliver",
         },
-    ]
+    )
     message = "先审批确认订单，再审批交付全部数量"
     recognition = fixture_task_complexity(source=message, tools=["sales.confirm", "sales.deliver"])
     state.on_turn = lambda _binding: state.assess(recognition)
 
-    def inventory(prompt):
-        from tests.fixtures.xiaox_goal_review import official_inventory_requirements
-
-        rows = official_inventory_requirements(kind="write", catalogue=prompt["source_catalogue"])
-        for item in rows:
-            if item["source_id"] == "request":
-                item.update(source="先审批确认订单", acceptance="先审批确认订单")
-        rows.append(
-            {
-                "source_id": "request",
-                "source": "再审批交付全部数量",
-                "kind": "constraint",
-                "acceptance": "再审批交付全部数量",
-            }
-        )
-        return rows
-
-    def review(prompt):
-        verified = {
-            row["action"]: row["evidence_id"]
-            for row in prompt["evidence"]
-            if row["receipt"].get("verified") is True
-        }
-        report = fixture_goal_review(prompt, kind="write")
-        for goal in report["goals"]:
-            if goal["source_id"] == "objective" or goal["source"] == "再审批交付全部数量":
-                goal["evidence_ids"] = [verified["deliver"]]
-            elif goal["source_id"] == "request":
-                goal["evidence_ids"] = [verified["confirm"]]
-        return report
-
-    state.inventory_requirements = inventory
-    state.review = review
     state.reply = "原订单已按两次原任务审批完成确认和交付。"
     outcomes = OutcomeService(repository=repository, projection=projection, memory_service=memory)
     owner = scoped_personal_memory_id(scope)
@@ -339,16 +324,9 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
         assert original["state"]["delay_status"] == "unknown"
         assert original["state"]["delay_reason"] == "authoritative_due_date_not_available"
         goal = goals.create(
-            {
-                "goal_id": "fulfil-existing-order",
-                "objective": f"将订单 {order_id} 的剩余待交数量降到 0 件",
-                "entity_type": "order",
-                "entity_id": str(order_id),
-                "metric": "remaining_quantity",
-                "unit": "件",
-                "direction": "decrease",
-                "target": "0",
-            },
+            delivery_goal(
+                order_id, "fulfil-existing-order", f"将订单 {order_id} 的剩余待交数量降到 0 件"
+            ),
             **scope,
         )
         arguments = (goal["goal_id"], "one-order-one-request", message)
@@ -410,7 +388,15 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
             result.get("goal_coverage"),
         )
         assert completed.final_output["xiaox_result"]["business_completed"] is True
-        assert len(state.model_requests) == 1
+        assert state.model_requests == [] and review_result["status"] == "not_required"
+        assert result["goal_coverage"] == {
+            "basis": "receipts",
+            "mode": "business",
+            "required": 2,
+            "verified": 2,
+            "completed": True,
+            "errors": [],
+        }
         for child in (confirmed, delivered):
             approvals = [event for event in child.events if event.event_type == "step.approved"]
             assert len(approvals) == 1
@@ -476,49 +462,49 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
 
         # Independent verification of the evaluate tool reads the frozen original
         # run and governed candidate; it does not trust the tool's claimed success.
-        from app.application.agent_orchestrator.result_verification import (
-            freeze_verification_contract,
-        )
-        from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
         from tests.test_application.test_sales_verification_readback import verify
-        from tests.test_application.test_verification_readback import invocation
 
         monkeypatch.setattr(
             "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
             lambda: repository,
         )
-        case = invocation(
-            actor,
-            tool="enterprise_cognition",
-            action="evaluate",
-            params={"run_id": completed.run_id},
-        )
-        freeze_verification_contract(
-            case.run,
-            case.step,
-            case.call,
-            get_tool_action_spec("enterprise_cognition", "evaluate"),
-            case.context,
-        )
+        case = case_for((actor, None, goal), "evaluate", {"run_id": completed.run_id})
         verification = verify(case, {"success": True, "data": replay})
         assert verification["accepted"], verification
         assert not verify(
             case, {"success": True, "data": {**replay, "memory_id": "foreign-memory"}}
         )["accepted"]
+        with monkeypatch.context() as disabled:
+            disabled.setenv("XCAGI_MEMORY_CAPTURE", "0")
+            skipped = outcomes.evaluate(completed.run_id, **scope)
+            assert skipped["memory_status"] == "skipped"
+            assert verify(case, {"success": True, "data": skipped})["accepted"]
+            forged = {**skipped, "memory_id": replay["memory_id"]}
+            assert not verify(case, {"success": True, "data": forged})["accepted"]
+        assert not verify(case, {"success": True, "data": skipped})["accepted"]
         assert memory.confirm_memory_candidate(owner, replay["memory_id"])["success"]
         reviewed = verify(case, {"success": True, "data": replay})
         assert reviewed["accepted"]
         assert reviewed["checks"][0]["evidence"]["memory_status"] == "active"
 
-        followup = execution.plan(
-            goal["goal_id"],
-            "review-original-outcome",
-            "根据上次履约结果核对最新订单状态",
-            **scope,
-            runtime_context=actor.context,
-            prior_outcome_run_id=final.run_id,
-            ai_cost_budget_units=7,
+        from app.application.enterprise_cognition.service import EnterpriseCognitionService
+
+        service = EnterpriseCognitionService(goals=goals, execution=execution)
+        monkeypatch.setattr(
+            "app.application.tools.enterprise_cognition.get_cognition_service", lambda: service
         )
+
+        params = {
+            "goal_id": goal["goal_id"],
+            "request_id": "review-original-outcome",
+            "message": "根据上次履约结果核对最新订单状态",
+            "prior_outcome_run_id": final.run_id,
+            "ai_cost_budget_units": 7,
+        }
+        review_case = case_for((actor, repository, goal), "plan", params)
+        receipt = AgentToolExecutor().execute(review_case.step, runtime_context=review_case.context)
+        assert receipt["success"] and verify(review_case, receipt)["accepted"], receipt
+        followup = repository.get(receipt["data"]["run_id"])
         prior = followup.metadata["runtime_context"]["enterprise_cognition"]["prior_outcome"]
         assert prior["observation_id"] == replay["observation_id"]
         assert prior["attribution"] == "unproven" and prior["target_met"] is True
@@ -528,6 +514,16 @@ def test_order_goal_approval_receipt_stock_and_memory_share_one_original_task(
         assert prior["source_version"] == replay["after"]["source_version"]
         assert followup.metadata["_xiaox_input_data"]["prior_outcome"] == prior
         assert followup.metadata["ai_cost_budget_units"] == 7 and not followup.tool_calls
+        from app.application.enterprise_cognition.execution import validate_goal_action
+        from app.domain.enterprise_cognition.goals import GoalBindingError
+
+        context = followup.metadata["runtime_context"]
+        assert context["_runtime_goal_constraints"]["allowed_write_actions"] == []
+        validate_goal_action(context, "sales", "list", {}, read_only=True)
+        with pytest.raises(GoalBindingError, match="target_met"):
+            validate_goal_action(
+                context, "sales", "deliver", {"order_id": order_id}, read_only=False
+            )
 
 
 def test_order_acceptance_keeps_a_prewarmed_memory_store_isolated(

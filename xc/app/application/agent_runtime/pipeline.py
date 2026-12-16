@@ -175,10 +175,10 @@ def meter_llm_call(
 def _terminal_candidate(
     owner: str, metadata: dict[str, Any], feedback_id: str, tool_calls: tuple[tuple[str, str], ...]
 ) -> dict[str, Any]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
     from app.domain.shared_services.user_memory_service import get_user_memory_service
     from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     key = f"agent_run:{feedback_id}"
     authority = get_user_memory_service()
@@ -264,12 +264,12 @@ def record_run_outcome(
     """Record the transcript and submit an observed candidate for MemoryV2 review."""
     from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_task_context import scoped_conversation_user_id
     from app.application.ai_chat.conversation_history import (
         _storage_safe,
         authorized_memory_context,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     receipt: dict[str, Any] = {
         "memory_status": "skipped",
@@ -354,6 +354,11 @@ def record_run_outcome(
                 "memory_status": "unavailable",
                 "reason": "conversation_write_unconfirmed",
             }
+
+    # Only the frozen enterprise observation can describe business success.
+    # Preserve authorized transcripts and failed-attempt feedback separately.
+    if success and context.get("enterprise_cognition"):
+        return {**receipt, "reason": "enterprise_outcome_required"}
 
     try:
         if (
