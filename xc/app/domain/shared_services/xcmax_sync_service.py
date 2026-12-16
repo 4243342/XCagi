@@ -138,6 +138,10 @@ def _open_sync_request(
         return opener.open(req, timeout=timeout)
     except (http.client.BadStatusLine, http.client.LineTooLong, http.client.UnknownProtocol) as exc:
         raise ConnectionError("invalid sync HTTP response") from exc
+    except (urllib.error.URLError, ConnectionError, TimeoutError):
+        raise
+    except OSError as exc:
+        raise ConnectionError("sync request transport failed") from exc
 
 
 def _prime_csrf_cookie(
