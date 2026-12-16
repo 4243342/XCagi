@@ -142,6 +142,7 @@ def test_publication_failure_without_target_evidence_is_unknown(tmp_path, monkey
     assert json.loads((root / f"{snap}.json").read_bytes())["pending"] is True
     assert (root / f"{snap}.bak").read_bytes() == b"old"
 
+
 @pytest.mark.parametrize("limited", [False, True])
 @pytest.mark.parametrize("offset", [-7, 0, 9])
 @pytest.mark.parametrize("future", [False, True])
