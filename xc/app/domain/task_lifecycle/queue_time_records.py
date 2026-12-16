@@ -59,7 +59,7 @@ def queue_activity(run):
 
 
 def time_seconds(value: object) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+    if not _valid_observed_at(value):
         raise ValueError("original active time budget is invalid")
     return float(value)
 
@@ -89,6 +89,6 @@ def active_time_totals(state, extra=()):
         reserved = max(0.0, sum(end - start for start, end in combined) - elapsed)
     return (
         measured,
-        time_seconds(state["initial_seconds"]) + elapsed,
-        reserved + time_seconds(state.get("legacy_reserved_seconds", 0)),
+        time_seconds(time_seconds(state["initial_seconds"]) + elapsed),
+        time_seconds(reserved + time_seconds(state.get("legacy_reserved_seconds", 0))),
     )
