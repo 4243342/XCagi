@@ -80,7 +80,10 @@ async def test_reserved_stream_does_not_rebind_or_overwrite_a_settling_reply(run
     async def completed(*args, **kwargs):
         yield compat._sse_event({"type": "done", "result": {"success": True, "response": "正常"}})
 
-    def persist(body, payload):
+    producer_loop = asyncio.get_running_loop()
+
+    def persist(body, payload, *, loop):
+        assert loop is producer_loop
         assert body.context["_conversation_revision"] == revision
         writing.set()
         assert unblock.wait(5)
