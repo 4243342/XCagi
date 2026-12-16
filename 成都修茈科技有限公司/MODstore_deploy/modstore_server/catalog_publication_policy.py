@@ -41,6 +41,21 @@ def is_private_package(record: dict[str, Any]) -> bool:
     )
 
 
+def is_official_public_mod(record: dict[str, Any]) -> bool:
+    """Match a public module to the official release, never to a display name alone."""
+    source = record.get("automation_provenance")
+    return (
+        record.get("public_listing") is True
+        and record.get("artifact", "mod") == "mod"
+        and not is_private_package(record)
+        and record.get("author") in ("成都修茈科技有限公司", "XCAGI")
+        and isinstance(source, dict)
+        and source.get("source_repository") == "xcagi/XCagi"
+        and bool(record.get("sha256"))
+        and source.get("package_sha256") == record["sha256"]
+    )
+
+
 MARKET_PRODUCT_ARTIFACTS = frozenset({"mod", "bundle", "employee_pack"})
 
 
