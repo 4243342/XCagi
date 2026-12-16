@@ -1901,8 +1901,8 @@ void main() {
     final taskIcon = tester.widget<Icon>(
       find.byKey(const ValueKey('we_cell_icon_任务')),
     );
-    expect(topBar.color, colors.surface);
-    expect(taskIcon.color, colors.brand);
+    expect(topBar.color, colors.page);
+    expect(taskIcon.color, Colors.white);
     expect(
         tester.widget<Text>(find.text('任务')).style?.color, colors.textPrimary);
     expect(find.text('AI交流圈'), findsOneWidget);
