@@ -288,7 +288,7 @@
               <span v-if="voiceButtonIcon !== 'fa-microphone'" class="voice-input-btn-label">{{ voiceButtonText }}</span>
             </button>
             <button
-              v-if="isLoading"
+              v-if="isLoading || observingRun"
               type="button"
               class="composer-control composer-icon-button stop-message-btn"
               data-testid="stop-reply"
@@ -500,6 +500,7 @@ const {
   retryModelOnly,
   confirmDestructive,
   stopReply,
+  observingRun,
   confirmWorkflowFromCard,
   cancelWorkflowFromCard,
   confirmTask,
@@ -881,9 +882,15 @@ const {
 let voiceWarmTimer: number | undefined
 let restoreGeneration = 0
 let restoreActive = true
+const adminReloadKey = () => buildChatScopedKey('admin_reload_', 'turn', modsStore.activeModId, chatScope.value)
+function rememberRunningConversation() {
+  if (!adminConsole || !isDurableChatScope(chatScope.value) || resolveWorkspaceSessionId(props)) return
+  try {
+    if (restoreActive && (isLoading.value || observingRun.value)) sessionStorage.setItem(adminReloadKey(), currentSessionId.value)
+    else sessionStorage.removeItem(adminReloadKey())
+  } catch { /* Server history remains available. */ }
+}
 async function restoreOwnedConversation() {
-  // The admin home is a fresh conversation. Only explicit history/task selection may resume an old one.
-  if (adminConsole) return
   const generation = ++restoreGeneration
   const scope = chatScope.value
   const mod = modsStore.activeModId
@@ -892,6 +899,21 @@ async function restoreOwnedConversation() {
   const canApply = () => restoreActive && shellReady?.value !== false && generation === restoreGeneration && isOwnerCurrent()
     && scope === chatScope.value && mod === modsStore.activeModId && !resolveWorkspaceSessionId(props) && !isLoading.value
   if (!isDurableChatScope(scope) || !canApply()) return
+  if (adminConsole) {
+    // Only this tab's interrupted reload may resume. A normal visit still starts fresh.
+    if ((performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined)?.type !== 'reload') return
+    let id = ''
+    try {
+      const key = adminReloadKey()
+      id = sessionStorage.getItem(key) || ''
+      sessionStorage.removeItem(key)
+    } catch { return }
+    if (!id || !canApply()) return
+    currentSessionId.value = id
+    writeAiSessionIdToStorage(id)
+    await syncSessionMessages({ isCurrent: canApply }).catch(() => undefined)
+    return
+  }
   let serverId = ''
   try {
     const data = await chatApi.getActiveConversation()
@@ -934,6 +956,7 @@ function onDesktopAssistantStorage(event: StorageEvent) {
   refreshAfterDesktopAssistant()
 }
 onMounted(() => {
+  if (adminConsole) window.addEventListener('pagehide', rememberRunningConversation)
   if (window.xcagiDesktop) {
     window.addEventListener('storage', onDesktopAssistantStorage)
     window.addEventListener('focus', refreshAfterDesktopAssistant)
@@ -964,6 +987,7 @@ function retireRestore() {
 }
 onBeforeUnmount(() => {
   retireRestore()
+  window.removeEventListener('pagehide', rememberRunningConversation)
   window.removeEventListener('storage', onDesktopAssistantStorage)
   window.removeEventListener('focus', refreshAfterDesktopAssistant)
 })
