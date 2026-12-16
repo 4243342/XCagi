@@ -151,10 +151,10 @@ done
 # Keep the deployed import path used by existing consumers.
 rsync -a "${RSYNC_EXCLUDES[@]}" "$FHD_ROOT/packages/xcagi_common/xcagi_common" "$STAGING/"
 
-# The server runs the same audited LangGraph sources as CI and the frozen
-# desktop backend.  Do not rely on a PyPI install or an operator's site-packages
-# state: the release must carry all six maintained source trees plus their
-# external dependency lock surface.
+# Ship the reviewed runtime only. Keep the engine's license and origin with its code.
+retort="$FHD_ROOT/packages/retort_engine"
+mkdir -p "$STAGING/packages/retort_engine"
+rsync -a "${RSYNC_EXCLUDES[@]}" "$retort"/{retort_engine,LICENSE,PROVENANCE.md,pyproject.toml} "$STAGING/packages/retort_engine/"
 LANGGRAPH_PACKAGE_DIRS=(
   xcagi_langgraph_core
   xcagi_langgraph_checkpoint

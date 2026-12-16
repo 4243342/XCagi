@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { watch } from 'vue'
 import { useVueFlow, VueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
@@ -22,14 +22,7 @@ const props = defineProps<{
 }>()
 
 const { dimensions, setViewport } = useVueFlow('admin-duty-graph')
-const compact = computed(() => dimensions.value.width < 1200)
-const controlsPosition = computed(() => {
-  if (!props.department) return 'bottom-left'
-  return compact.value ? 'top-left' : 'top-right'
-})
-
-// Fit-all can shrink 12px labels to 4px. Start at the first department,
-// leaving room for the minimap. Only entering this view should reset a user's pan.
+// Reserve the controls outside the viewport so panning never hides a label.
 watch(
   () => props.department && props.flowNodes.length > 0 && dimensions.value.width > 0,
   ready => {
@@ -39,7 +32,7 @@ watch(
     const style = group?.style
     const groupWidth = style && typeof style === 'object' && 'width' in style ? parseFloat(String(style.width)) : 0
     const zoom = groupWidth > 0 ? Math.min(1, Math.max(0.75, (width - 18) / groupWidth)) : 1
-    void setViewport({ x: 9, y: compact.value ? 100 : 12, zoom })
+    void setViewport({ x: 9, y: 12, zoom })
   },
   { flush: 'post', immediate: true },
 )
@@ -57,16 +50,15 @@ watch(
                 :fit-view-on-init="!department"
                 class="dg-flow"
                 :class="{ 'dg-flow--department': department }"
-                style="width: 100%; height: 100%;"
                 @node-click="handleNodeClick"
               >
                 <Background :pattern-color="flowBgPatternColor" :gap="24" />
-                <Controls :position="controlsPosition" />
+                <Controls :position="department ? 'top-left' : 'bottom-left'" />
                 <MiniMap
                   position="top-right"
                   :mask-color="miniMapMaskColor"
-                  :width="compact ? 96 : 134"
-                  :height="compact ? 68 : 100"
+                  :width="96"
+                  :height="68"
                   aria-label="员工图谱缩略图"
                   pannable
                   zoomable

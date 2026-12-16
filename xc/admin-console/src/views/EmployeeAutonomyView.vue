@@ -70,7 +70,9 @@
             </div>
             <div v-if="localProof.unverified.length" class="employee-tags policy">
               待核实
-              <span v-for="id in localProof.unverified" :key="id" :title="id">{{ employeeLabel(id) }}</span>
+              <button v-for="id in localProof.unverified" :key="id" class="btn btn-secondary" type="button"
+                :disabled="!!rehearsing" @click="rehearse(id)">{{ employeeLabel(id) }} · {{ rehearsing === id ? '提交中' : '只读演练' }}</button>
+              <small v-if="notice">{{ notice }}</small>
             </div>
           </template>
           <span v-else-if="checkingLocal">正在读取本机派工回执…</span>
@@ -415,9 +417,28 @@ const reads = reactive(new Map<string, AbortController>())
 
 const localProof = ref<{ verified: string[]; unverified: string[]; partial: boolean } | null>(null)
 const localReadFailed = ref(false)
+const rehearsing = ref('')
+const notice = ref('')
+
+async function rehearse(id: string) {
+  if (rehearsing.value || !localProof.value?.unverified.includes(id)) return
+  rehearsing.value = id
+  notice.value = ''
+  try {
+    const receipt = await xcmaxEmployeeAutonomyApi.rehearse(id)
+    if (rehearsing.value === id) notice.value = receipt?.success === true
+      ? '请在任务中心查看原演练，完成后重新核验。演练仅验证只读能力。' : '未取得受理回执，请核对原任务。'
+  } catch (error) {
+    if (rehearsing.value === id) notice.value = error instanceof Error ? error.message : '请核对原任务。'
+  } finally {
+    if (rehearsing.value === id) rehearsing.value = ''
+  }
+}
 const checkingLocal = computed(() => reads.has('本机派工'))
 
 function resetLocal() {
+  rehearsing.value = ''
+  notice.value = ''
   reads.get('本机派工')?.abort()
   reads.delete('本机派工')
   localProof.value = null
