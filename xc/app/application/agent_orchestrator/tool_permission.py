@@ -455,6 +455,11 @@ def actor_tool_denial(
                 )
         if getattr(actor, "role", "") == "admin":
             return None
+        if tool_id == "desktop_automation":
+            from app.application.desktop_consent import permits_admin_action
+
+            if permits_admin_action(ctx["_actor_authorization"], action):
+                return None
         permission = spec.permission
         if (tool_id, action) == ("business_db", "read"):
             entity = str((params or {}).get("entity") or "")

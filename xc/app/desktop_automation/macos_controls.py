@@ -126,6 +126,26 @@ def foreground_identity() -> tuple[int, int] | None:
     return None
 
 
+def unchanged_window(controls, before, after, grounding):
+    """A new observation may use the latest full frame when only background pixels changed."""
+    bounds = controls.get("window_bounds")
+    size = controls.get("input_size")
+    if not bounds or not size or controls.get("truncated") or before.size != after.size or not controls.get("window_handle"):
+        return False
+    if grounding and grounding.get("source") != "ax":
+        point = grounding.get("candidate") or {}
+        x, y = point.get("x", -1), point.get("y", -1)
+        if grounding.get("status") == "candidate" and not (
+            bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]
+        ):
+            return False
+    box = tuple(
+        (math.floor if i < 2 else math.ceil)(v * before.size[i % 2] / size[i % 2])
+        for i, v in enumerate(bounds)
+    )
+    return before.crop(box).tobytes() == after.crop(box).tobytes() and inspect_window_controls() == controls
+
+
 def inspect_window_controls():
     if sys.platform != "darwin":
         return None
@@ -142,6 +162,7 @@ def inspect_window_controls():
             if _focused(api, pid, window):
                 return {
                     "source": "ax",
+                    "window_bounds": _bounds(api, window, size),
                     "process_id": pid,
                     "window_handle": number,
                     **({"native_save_panel": True} if api.text(window, "AXIdentifier") == "save-panel" else {}),

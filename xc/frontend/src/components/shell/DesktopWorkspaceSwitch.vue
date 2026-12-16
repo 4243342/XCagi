@@ -60,10 +60,7 @@ async function localControl() {
   if (busy.value || !confirmControl) return
   busy.value = true
   try {
-    if (props.login || !props.signedIn) {
-      showAppToast('请先登录本机工作台，再点击右下角「本机控制」', 'info')
-      return
-    }
+    if (props.login || !props.signedIn) return
     const id = generation
     if (controlling.value) {
       controlling.value = (await control('stop')).active
@@ -76,7 +73,7 @@ async function localControl() {
     if (id !== generation || !signature) return
     controlling.value = (await control('allow', signature)).active
     if (!controlling.value || id !== generation) return
-    await router.push({ name: 'chat' })
+    if (!localAdmin) await router.push({ name: 'chat' })
     const status = await api.post<{ success: boolean; enabled: boolean; desktop_mode: boolean;
       dependencies?: Record<string, boolean> }>('/api/tools/execute',
       { tool_id: 'desktop_automation', action: 'computer_status', params: {} }, { retry: false })
@@ -132,7 +129,7 @@ onBeforeUnmount(() => { unsubscribe?.(); reset() })
 .xc-switch { position: fixed; z-index: 2000; bottom: 8px; right: 8px; }
 button { display: block; background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
 .local-control { position: absolute; inset: 0 36px 0 auto; padding: 0 10px; border-radius: 14px; white-space: nowrap; font-size: 12px; color: var(--xc-color-text); background: var(--xc-color-surface, white); border: 1px solid #8883; }
-.admin .local-control { inset: auto 8px 8px auto; height: 32px; }
+.xc-switch.admin, .admin .local-control { position: static; height: 32px; }
 .local-control[aria-pressed=true] { color: #fff; background: #b42318; }
 .xc-toggle { position: relative; width: 28px; height: 28px; border-radius: 8px; overflow: hidden; opacity: .66; touch-action: manipulation; user-select: none; }
 .login:not(.active) { bottom: 24px; right: 28px; }

@@ -336,7 +336,7 @@ class ComputerUseService:
                 if not is_desktop_mode():
                     return _failure(
                         "computer_permission_denied",
-                        "当前任务在服务器上运行。请在桌面版管理中心底栏选择「本机控制」，用工作台账号确认。",
+                        "当前任务在服务器上运行。请在 Mac 管理中心选择「本机小X」，登录后点「本机控制」。",
                     )
                 raise
             if action not in COMPUTER_ACTIONS:
@@ -763,4 +763,7 @@ class ComputerUseService:
 def invoke_computer_use(
     action: str, params: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
-    return ComputerUseService().invoke(action, params, context)
+    local = bool(desktop_consent._host_key())
+    result = ComputerUseService().invoke(action, params, context)
+    # A native grant permits local inspection, never relaying the display to a model.
+    return _metadata(result) if local else result

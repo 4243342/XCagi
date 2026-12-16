@@ -969,3 +969,18 @@ def test_mac_reobserves_only_the_original_window(desktop, monkeypatch, focus, su
     result = computer.observe(include_controls=True)
     assert result["success"] is success
     assert not gui.calls
+
+
+def test_mac_background_change_requires_unchanged_target_and_controls(monkeypatch):
+    ax = module.macos_controls
+    controls = {"window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10]}
+    monkeypatch.setattr(ax, "inspect_window_controls", lambda: controls)
+    original = Image.new("RGB", (20, 20))
+    latest = original.copy()
+    latest.putpixel((0, 0), (1, 2, 3))
+    assert ax.unchanged_window(controls, original, latest, None)
+    assert not ax.unchanged_window({**controls, "process_id": 5}, original, latest, None)
+    outside = {"status": "candidate", "candidate": {"x": 8, "y": 2}}
+    assert not ax.unchanged_window(controls, original, latest, outside)
+    latest.putpixel((2, 2), (2, 3, 4))
+    assert not ax.unchanged_window(controls, original, latest, None)

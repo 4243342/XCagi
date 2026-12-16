@@ -278,8 +278,9 @@ def desktop_actor(tmp_path, monkeypatch):
     yield from trusted_actors_on_engine(engine, monkeypatch)
 
 
+@pytest.mark.parametrize("role", ["admin", "user"])
 def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
-    desktop_actor, monkeypatch, tmp_path
+    desktop_actor, monkeypatch, tmp_path, role
 ):
     import hmac
 
@@ -291,7 +292,20 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     monkeypatch.setenv("XCAGI_DESKTOP_WORKSPACE_TOKEN", "test-host")
     for key in ("USER_ID", "TENANT_ID", "ENABLED"):
         monkeypatch.delenv("XCAGI_COMPUTER_USE_" + key, raising=False)
-    actor = desktop_actor(user_id=7, tenant_id=9, role="admin", tier="admin")
+    actor = desktop_actor(user_id=7, tenant_id=9, role=role, tier="admin")
+    if role == "user":
+        from app.application.agent_orchestrator.runtime_context import request_runtime_context
+        from app.application.desktop_admin_gate import local_admin_request
+        from app.db.models.user import Session
+
+        monkeypatch.setattr("app.application.desktop_admin_gate.local_admin_request",
+                            type(local_admin_request)("local_admin_request", default=True))
+        with actor.factory.begin() as db:
+            row = db.get(Session, actor.session_row_id)
+            row.account_kind, row.market_is_admin, row.market_user_id = "admin", True, 41
+            row.tenant_id, row.market_access_token = 9, "fixture"
+        actor.context = request_runtime_context(actor.request)
+        assert ("desktop_automation", "computer_status") not in authorized_tool_specs(actor.context)
     other = desktop_actor(user_id=8, tenant_id=9, role="admin", tier="admin")
     actor.request.scope["client"] = ("127.0.0.1", 1234)
     service = ComputerUseService(tmp_path)
@@ -301,6 +315,15 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     allow = DesktopConsent(action="allow", signature=signature)
     assert desktop_control(allow, actor.request)["active"]
     assert service.invoke("computer_status", {}, actor.context)["enabled"]
+    from app.application.computer_use import invoke_computer_use
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(ComputerUseService, "invoke", lambda *_: {
+            "snapshot_id": "local", "data_url": "pixels", "recovery": {"data_url": "pixels"},
+        })
+        assert invoke_computer_use("computer_observe", {}, actor.context) == {
+            "snapshot_id": "local", "recovery": {},
+        }
     from app.fastapi_routes.tools_execute import run_tools_execute_agent
 
     receipt, status = run_tools_execute_agent(
@@ -312,6 +335,9 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     assert receipt["enabled"] and receipt["desktop_mode"]
     assert ("desktop_automation", "computer_observe") in authorized_tool_specs(actor.context)
     assert ("desktop_automation", "computer_observe") not in authorized_tool_specs(other.context)
+    if role == "user":
+        assert ("desktop_automation", "computer_execute") in authorized_tool_specs(actor.context)
+        assert ("desktop_automation", "open_app") not in authorized_tool_specs(actor.context)
     assert not service.invoke("computer_status", {}, other.context)["success"]
     assert not service.invoke("computer_execute", {"target": "browser"}, actor.context)["success"]
     assert not desktop_control(DesktopConsent(action="stop"), actor.request)["active"]

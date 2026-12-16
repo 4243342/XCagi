@@ -60,6 +60,23 @@ def allows(actor: dict[str, Any]) -> bool:
     return bool(session and hmac.compare_digest(grant, _digest(key, session)))
 
 
+def permits_admin_action(actor: dict[str, Any], action: str) -> bool:
+    """Authorize only the live local admin's computer tools, never other RBAC permissions."""
+    from app.application.computer_use import COMPUTER_ACTIONS
+    from app.infrastructure.auth.agent_mod_scope import actor_binding_is_sealed
+
+    market = actor.get("market_authorization") or {}
+    return (
+        action in COMPUTER_ACTIONS
+        and market.get("account_kind") == "admin"
+        and market.get("is_admin") is True
+        and (market.get("session_owner_id") or 0) > 0
+        and market.get("account_owner_id") in (None, market["session_owner_id"])
+        and actor_binding_is_sealed(actor)
+        and allows(actor)
+    )
+
+
 def consent(actor: dict[str, Any], action: str, signature: str = "") -> str:
     """Consume at most one native dialog decision for this exact live login."""
     global _pending

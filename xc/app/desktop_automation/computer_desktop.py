@@ -1,8 +1,4 @@
-"""Bounded primary-display input through PyAutoGUI; authorization belongs to the host.
-
-Action coordinates use PyAutoGUI's input space; pixel assertions use screenshot
-pixels. A matched pixel is visual evidence only, never proof of a business result.
-"""
+"""Primary display automation. Input uses PyAutoGUI points, pixel checks use screenshot pixels."""
 
 from __future__ import annotations
 
@@ -329,7 +325,6 @@ class PyAutoGuiComputer:
                             image, query, input_size
                         )
                     except BOUNDARY_ERRORS:
-                        # OCR is optional; retain the screenshot without a fabricated candidate.
                         observation["grounding"] = {
                             "source": "local_ocr",
                             "status": "unavailable",
@@ -345,19 +340,21 @@ class PyAutoGuiComputer:
                             observation["grounding"], controls, input_size
                         )
             if controls is not None or query is not None:
-                latest, _ = self._capture(gui)
+                latest, frame = self._capture(gui)
                 if not _same_observation(latest, observation):
-                    # Resample once before input, only for the same Mac window.
-                    if retry and system == "Darwin" and controls:
+                    if system == "Darwin" and controls:
                         focus = controls.get("window_handle"), controls.get("process_id")
                         if all(focus) and macos_controls.foreground_identity() == focus:
-                            fresh = self._observe_once(
-                                include_controls, grounding_query, grounding_mode, retry=False
-                            )
-                            native = fresh.get("native_controls") or {}
-                            if (native.get("window_handle"), native.get("process_id")) == focus:
-                                if macos_controls.foreground_identity() == focus:
-                                    return fresh
+                            if _same_observation(latest, observation, pixels=False) and macos_controls.unchanged_window(
+                                controls, image, frame, observation.get("grounding")
+                            ):
+                                return {**observation, **latest}
+                            if retry:
+                                fresh = self._observe_once(include_controls, query, grounding_mode, retry=False)
+                                native = fresh.get("native_controls") or {}
+                                if (native.get("window_handle"), native.get("process_id")) == focus:
+                                    if macos_controls.foreground_identity() == focus:
+                                        return fresh
                     return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
             return observation
         except _DesktopError as exc:

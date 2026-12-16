@@ -28,7 +28,11 @@ from app.application.agent_orchestrator.unified_task import create_unified_task
 from app.application.capability_catalog import capability_contract, capability_search_scores
 from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_action, draft_proposal
 from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
-from app.domain.workbook_write_contract import WORKBOOK_READER, WORKBOOK_WRITE_REVIEW, WORKBOOK_WRITER
+from app.domain.workbook_write_contract import (
+    WORKBOOK_READER,
+    WORKBOOK_WRITE_REVIEW,
+    WORKBOOK_WRITER,
+)
 from app.infrastructure.xiaox.binding import (
     XiaoxBinding,
     XiaoxBindingError,
@@ -523,6 +527,11 @@ class XiaoxToolBridge:
         if not plan and (actor.get("market_authorization") or {}).get("account_kind") == "admin":
             # These are ranking hints only. visible_actions still resolves the live actor,
             # allowed actions, tenant and schema independently for every projection.
+            from app.application.desktop_consent import permits_admin_action
+
+            if permits_admin_action(actor, "computer_status"):
+                preferred.update(("desktop_automation.computer_status", "desktop_automation.computer_observe",
+                                  "desktop_automation.computer_execute"))
             preferred.update(("market.overview", "delivery.overview", ".".join(OFFICE_ACTION)))
         if plan:
             try:

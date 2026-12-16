@@ -19,7 +19,7 @@ import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { useRoute, useRouter } from 'vue-router'
 import { findRouteScrollRoot, RouteScrollMemory } from '@/utils/routeScrollMemory'
 
-const desktopCenter = window.xcagiDesktop?.adminCenter || window.xcagiAdminControl
+const desktopCenter = window.xcagiDesktop?.adminCenter
 const centerActive = ref(false)
 const viewPending = ref(false)
 const { hideChrome, appReady, startupVisible, startupError, startupStage, retryStartup, cancelStartup, isAdminConsoleSpa } = useAppBoot(viewPending)

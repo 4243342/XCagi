@@ -257,7 +257,8 @@
         </template>
         <template #action-list>
           <div class="composer-primary-actions" @mousedown.stop>
-            <EnterpriseIntelligencePicker :platform="adminConsole" ref="intelligencePicker" />
+            <DesktopWorkspaceSwitch v-if="localAdmin" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
+            <EnterpriseIntelligencePicker v-else :platform="adminConsole" ref="intelligencePicker" />
             <button
               type="button"
               class="composer-control composer-icon-button voice-call-entry-btn"
@@ -377,6 +378,8 @@ import ChatModelRecovery from '@/components/chat/ChatModelRecovery.vue'
 import ChatSidePanel from '@/components/chat/ChatSidePanel.vue'
 import ChatInputToolbar from '@/components/chat/ChatInputToolbar.vue'
 import ChatSpeechToggle from '@/components/chat/ChatSpeechToggle.vue'
+import { useAccountProfileStore } from '@/stores/accountProfile'
+import DesktopWorkspaceSwitch from '@/components/shell/DesktopWorkspaceSwitch.vue'
 import EnterpriseIntelligencePicker from '@/components/chat/EnterpriseIntelligencePicker.vue'
 import { XSender } from 'vue-element-plus-x'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
@@ -420,6 +423,8 @@ const props = withDefaults(
 
 const router = useRouter()
 const adminConsole = import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1'
+const localAdmin = adminConsole && Boolean(window.xcagiAdminControl)
+const account = useAccountProfileStore()
 const shellReady = inject(startupReadyKey, null)
 const modsStore = useModsStore()
 const { mods: modsFromStore } = storeToRefs(modsStore)
