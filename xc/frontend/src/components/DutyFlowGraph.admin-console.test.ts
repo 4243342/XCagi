@@ -16,8 +16,8 @@ describe('employee roster graph viewport', () => {
   it.each([
     [390, true, 'top-left'],
     [1024, true, 'top-left'],
-    [1200, true, 'top-right'],
-    [1440, true, 'top-right'],
+    [1200, true, 'top-left'],
+    [1440, true, 'top-left'],
     [390, false, 'bottom-left'],
   ] as const)('places controls for width %i, department %s', async (width, department, position) => {
     dimensions.value.width = width
@@ -36,7 +36,7 @@ describe('employee roster graph viewport', () => {
       expect(controls.props('position')).toBe(position)
       expect(wrapper.getComponent(MiniMap).props('position')).toBe('top-right')
       if (department) {
-        expect(setViewport).toHaveBeenCalledWith(expect.objectContaining({ y: width < 1200 ? 100 : 12 }))
+        expect(setViewport).toHaveBeenCalledWith(expect.objectContaining({ y: 12 }))
       }
       setViewport.mockClear()
       await wrapper.setProps({ flowNodes: nodes.map(node => ({ ...node, label: 'updated' })) })

@@ -1,4 +1,7 @@
-# Fixed Codex executor, vendored LangGraph and host workflow input contracts.
+# Fixed Codex executor, vendored LangGraph and Retort runtime dependencies.
+gepa==0.1.4
+cryptography>=50,<51
+pyOpenSSL==26.4.0
 #
 # The LangGraph projects themselves are shipped under packages/ and exposed to
 # the service interpreter through an audited .pth file.  Keep this list aligned

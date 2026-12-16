@@ -115,6 +115,25 @@ def _tool_observation(name: str, result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def validate_model_routes(run: AgentRun, identities: list[str]) -> None:
+    primary = identities[0]
+    configured = (run.metadata.get("xiaox_runtime") or {}).get("runtime_config")
+    if (
+        run.metadata.get("runtime_route_identity") != primary
+        or run.metadata.get("runtime_authorized_model_routes", [primary]) != identities
+        or run.metadata.get("runtime_effective_model_route", primary) not in identities
+        or (
+            configured is not None
+            and (
+                not isinstance(configured, dict)
+                or configured.get("route_identity") != primary
+                or configured.get("authorized_model_routes", [primary]) != identities
+            )
+        )
+    ):
+        raise XiaoxBindingError("runtime_changed", "原任务的模型路由及备用授权不能改变")
+
+
 def _identity(run: AgentRun) -> str:
     context = run.metadata.get("runtime_context") or {}
     identity = {"owner": run.user_id, **{k: context.get(k) for k in _IDENTITY_FIELDS}}

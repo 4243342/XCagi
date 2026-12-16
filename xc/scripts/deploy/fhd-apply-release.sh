@@ -364,6 +364,7 @@ bootstrap_vendored_langgraph() {
   "$service_python" "$DEPLOY_ROOT/scripts/dev/provision_memory_model.py" --verify-only \
     --output "$DEPLOY_ROOT/resources/models/fastembed"
 
+  package_dirs+=("$DEPLOY_ROOT/packages/retort_engine")
   local purelib
   purelib="$($service_python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
   [[ -d "$purelib" ]] || {
@@ -383,6 +384,7 @@ PY
   PYTHONPATH="$DEPLOY_ROOT" "$service_python" - <<'PY'
 from app.infrastructure.xiaox.launcher import verify_installation
 from app.infrastructure.workflow.langgraph_assert import assert_vendored_sources
+from retort_engine.evolution_optimizer import validate_replanning_protocol
 
 assert_vendored_sources()
 verify_installation()
