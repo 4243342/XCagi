@@ -46,7 +46,14 @@ class PersonaLlmClient:
         client = get_openai_compatible_client()
         model = resolve_chat_model()
         create = client.chat.completions.create
+        from app.infrastructure.chat_stream_lifetime import current_lifetime
         from app.infrastructure.llm.model_admission import admit_model_call, model_call_slot
+
+        lifetime = current_lifetime.get()
+        options = {}
+        if lifetime is not None and getattr(client, "is_modstore_openai_compatible", False) is True:
+            # The adapter strips the callback and fires it for content, never for keepalives.
+            options["_processing_status"] = lifetime.publish_model_activity
 
         with model_call_slot(None, profile="persona"):
             admit_model_call(None, profile="persona")
@@ -56,6 +63,7 @@ class PersonaLlmClient:
                     messages=messages,
                     temperature=self._temperature,
                     max_tokens=self._max_tokens,
+                    **options,
                 )
             except APITimeoutError as exc:
                 raise TimeoutError("Persona LLM API timed out") from exc
