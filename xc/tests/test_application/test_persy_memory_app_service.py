@@ -910,3 +910,86 @@ def test_revoked_erp_memory_view_never_reveals_unrecognized_legacy_metadata():
     for key in ("summary", "raw_metadata", "metadata", "relation_path"):
         assert key not in redacted
     assert redacted["key"] == "erp_fact_reference_redacted"
+
+@pytest.mark.parametrize("action,status", [("reject", "rejected"), ("delete", "deleted")])
+@pytest.mark.parametrize("source_state", ["current", "revoked", "stale"])
+def test_erp_memory_cleanup_receipt_revalidates_source(monkeypatch, action, status, source_state):
+    service = _service()
+    snapshot = {
+        "tenant_id": "2",
+        "actor_id": "7",
+        "mod_id": "",
+        "source": "customers",
+        "entity_type": "customer",
+        "entity_id": "201",
+        "source_version": "sha256:" + "a" * 64,
+        "observed_at": "2026-11-25T12:00:00+00:00",
+        "freshness": "fresh",
+        "knowledge_kind": "fact",
+        "retrieved_from": "authority",
+        "state": {"customer_name": "Synthetic private customer"},
+        "evidence": [{"source": "customers", "row_id": "201"}],
+    }
+    state = "current"
+
+    class Source:
+        def get(self, entity_type, entity_id, **scope):
+            assert (entity_type, entity_id) == ("customer", "201")
+            assert scope["actor_id"] == "7"
+            assert scope["tenant_id"] == "2"
+            assert scope["verify_only"] is True
+            assert scope["force_refresh"] is True
+            if state == "revoked":
+                raise PermissionError("customer.view revoked")
+            if state == "stale":
+                return {
+                    **snapshot,
+                    "source_version": "sha256:" + "b" * 64,
+                    "state": {"customer_name": "Changed customer"},
+                }
+            return snapshot
+
+    monkeypatch.setattr(
+        "app.application.enterprise_cognition.projection.get_projection_service",
+        lambda: Source(),
+    )
+    candidate = service.capture_erp_field(
+        access_context=_access(), entity_type="customer", entity_id="201", field="customer_name"
+    )["candidate"]
+    mid = candidate["memory_id"]
+    assert service.mutate(access_context=_access(actor="8"), memory_id=mid, action=action)[
+        "success"
+    ] is False
+    assert service.mutate(access_context=_access(tenant="3"), memory_id=mid, action=action)[
+        "success"
+    ] is False
+
+    state = source_state
+    receipts = [
+        service.mutate(access_context=_access(), memory_id=mid, action=action)
+        for _ in range(2)
+    ]
+    for receipt in receipts:
+        assert receipt["success"] is True
+        memory = receipt["memory"]
+        assert memory["memory_id"] == mid
+        assert memory["status"] == status
+        assert memory["eligible_for_planner"] is False
+        if source_state == "current":
+            assert "Synthetic private customer" in str(memory["value"])
+        else:
+            assert memory["value"] is None
+            assert memory["evidence"] == []
+            assert memory["history"] == []
+            assert memory["erp_requires_reconciliation"] is True
+            assert "Synthetic private customer" not in str(receipt)
+    assert receipts[0]["memory"]["revision"] == receipts[1]["memory"]["revision"]
+
+    # Inspect the original internal record, not a client-visible list projection.
+    original = service.list_memories(
+        access_context=_access(), status=status, revalidate_erp=False
+    )["memories"][0]
+    assert original["memory_id"] == mid
+    assert "Synthetic private customer" in str(original["value"])
+    assert original["evidence"]
+    assert original["history"]
