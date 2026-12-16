@@ -36,6 +36,7 @@ from tests.fixtures.xiaox_goal_review import cite_review_sources, goal, response
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_task_complexity
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
@@ -76,7 +77,7 @@ def _run(state, task):
 
 
 def test_three_level_refinement_executes_original_sql_children_once(
-    dynamic_chat_runtime, local_tools, monkeypatch, tmp_path
+    dynamic_chat_runtime, local_tools, monkeypatch, tmp_path, pre_receipt
 ):
     from app.application import neuro_learning
     from app.application.agent_orchestrator.approval_consumption_repository import (
@@ -215,7 +216,7 @@ def test_three_level_refinement_executes_original_sql_children_once(
     result = _run(state, task)
     assert result["ok"] is True and result["business_completed"] is True, result
     assert len(turns) == 3 and turns[0] and turns[1:] == [None, None]
-    assert len(state.model_requests) == 1 and len(receipts) == 2
+    assert len(state.model_requests) == int(pre_receipt) and len(receipts) == 2
     assert replays == receipts
     with tenant_scope(state.actor.tenant_id), state.actor.factory() as db:
         assert sorted(db.scalars(select(PurchaseUnit.unit_name))) == sorted(names)
@@ -226,9 +227,11 @@ def test_three_level_refinement_executes_original_sql_children_once(
     assert plan["version"] == 3 and snapshot["quality"]["maximum_depth"] == 3
     assert snapshot["all_business_verified"] is True
     assert parent.metadata["runtime_goal_verification"]["hierarchy_digest"] == snapshot["digest"]
-    assert (
-        parent.metadata["runtime_goal_verification_task"]["hierarchy_digest"] == snapshot["digest"]
-    )
+    if pre_receipt:
+        assert parent.metadata["runtime_goal_verification_task"]["hierarchy_digest"] == snapshot["digest"]
+    else:
+        assert parent.metadata["runtime_goal_verification"]["status"] == "not_required"
+        assert "runtime_goal_verification_task" not in parent.metadata
     assert len(calls) == 2 and len(state.repository.list_recent()) == 3
     candidates = memory.list_memories(owner)
     assert len(candidates) == 2
@@ -249,7 +252,7 @@ def test_three_level_refinement_executes_original_sql_children_once(
         ["portfolio"],
         ["regional"],
     ]
-    assert run_state_dimensions(parent)["verification_status"] == "passed"
+    assert run_state_dimensions(parent)["verification_status"] == ("passed" if pre_receipt else "not_required")
     from app.application.agent_orchestrator.run_models import AgentRun
     from app.application.agent_orchestrator.task_context import apply_task_context
     from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract

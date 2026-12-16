@@ -9,7 +9,11 @@ export function useXcmaxSync({ recentErrors }) {
   const syncStatus = ref(statusSnapshot())
   let statusRevision = 0
   function statusSnapshot(data = {}, state = 'unknown') {
-    return { state, healthy: data.healthy, localCursor: data.local_cursor, remoteCursor: data.remote_cursor,
+    const peer = data.peer_configured === false ? '未配对'
+      : data.last_pull_ok === false ? '拉取失败' : data.last_pull_ok === true ? '上次拉取成功' : '尚未确认'
+    return { state, peer, peerConfigured: data.peer_configured, lastPullOk: data.last_pull_ok,
+      lastPullAt: data.last_pull_at ? new Date(data.last_pull_at).toLocaleString() : null,
+      healthy: data.healthy, localCursor: data.local_cursor, remoteCursor: data.remote_cursor,
       outboxCount: data.outbox_count, outboxFailedCount: data.outbox_failed_count,
       inboxPendingCount: data.inbox_pending_count, lastReceivedAt: data.last_received_at, conflictCount: data.conflict_count }
   }
