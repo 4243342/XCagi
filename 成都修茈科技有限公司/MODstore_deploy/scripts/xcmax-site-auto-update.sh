@@ -655,13 +655,13 @@ ensure_scheduler_unit() {
 }
 
 restart_app_services() {
-  ensure_scheduler_unit || {
-    log "WARN: scheduler 自愈未完成"
-    [[ "$backend_changed" == false ]] || return 1
-  }
-  local units=(modstore modstore-payment modstore-scheduler fhd-sandbox)
+  if ! paths_changed "^(${MODSTORE_PREFIX}/|xc/mods/|xc/config/)"; then
+    log "商城服务和能力目录无变更，保留在途请求"
+    return 0
+  fi
+  ensure_scheduler_unit || [[ "$backend_changed" == false ]] || return 1
   local u required
-  for u in "${units[@]}"; do
+  for u in modstore modstore-payment modstore-scheduler fhd-sandbox; do
     required=false
     if [[ "$backend_changed" == true && ( "$u" == modstore || "$u" == modstore-scheduler ) ]]; then
       required=true
@@ -681,9 +681,6 @@ restart_app_services() {
 OLD_XCMAX_SHA=""
 if [[ -f "${STATE_DIR}/xcmax.sha" ]]; then
   OLD_XCMAX_SHA="$(tr -d '[:space:]' <"${STATE_DIR}/xcmax.sha")"
-elif [[ -f "${STATE_DIR}/modstore.sha" ]]; then
-  # 迁移前双仓 state：首次单仓运行视为有更新
-  OLD_XCMAX_SHA=""
 fi
 
 if [[ "$(readlink -f "${XCMAX_ROOT}/${SITE_SUBDIR}")" == "$(readlink -f "$SITE_ROOT")" ]]; then
