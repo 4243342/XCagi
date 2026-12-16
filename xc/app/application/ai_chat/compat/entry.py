@@ -373,9 +373,7 @@ def _settle_dialogue_turn(body: XcagiCompatChatBody, payload: dict[str, Any], st
         logger.warning("dialogue turn settle failed", exc_info=True)
 
 
-def _persist_compat_chat_turn(
-    body: XcagiCompatChatBody, payload: dict[str, Any], *, loop: asyncio.AbstractEventLoop | None = None
-) -> None:
+def _persist_compat_chat_turn(body: XcagiCompatChatBody, payload: dict[str, Any]) -> str | None:
     from app.application import get_ai_chat_app_service
     from app.application.task_conversation_store import durable_user_id
     from app.domain.shared_services.conversation_service import ConversationRevisionError
@@ -424,16 +422,7 @@ def _persist_compat_chat_turn(
         logger.warning("compat chat history persistence failed", exc_info=True)
     if not payload.get("success") or context.get("memory_capture_enabled") is False:
         return
-    if loop is None:
-        _capture_memory(str(owner), body, context, payload)
-    else:
-        # Transcript and turn status remain durable. Personal recall is best effort.
-        from contextvars import copy_context
-
-        loop.call_soon_threadsafe(
-            loop.run_in_executor, None, copy_context().run, _capture_memory,
-            str(owner), body, dict(context), dict(payload),
-        )
+    return str(owner)
 
 
 def _capture_memory(owner: str, body: XcagiCompatChatBody, context: Context, payload: Payload) -> None:
@@ -458,8 +447,16 @@ def _capture_memory(owner: str, body: XcagiCompatChatBody, context: Context, pay
 def _record_stream_result(
     body: XcagiCompatChatBody, result: Payload, status: str, loop: asyncio.AbstractEventLoop
 ) -> None:
-    _persist_compat_chat_turn(body, result, loop=loop)
+    owner = _persist_compat_chat_turn(body, result)
     _settle_dialogue_turn(body, result, status)
+    if owner:
+        # Only optional recall runs after the transcript and turn have settled.
+        from contextvars import copy_context
+
+        loop.call_soon_threadsafe(
+            loop.run_in_executor, None, copy_context().run, _capture_memory,
+            owner, body, dict(body.context or {}), dict(result),
+        )
 
 
 async def execute_compat_chat(request: Request, body: XcagiCompatChatBody) -> Payload:

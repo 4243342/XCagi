@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -207,7 +208,7 @@ async def test_stream_answers_directly_without_invoking_the_runtime(monkeypatch)
     async for chunk in entry._prepared_chat_stream(Mock(), _body(), ai_tier="standard"):
         saved.assert_called_once()
         events.append(json.loads(chunk.decode().removeprefix("data:").strip()))
-    assert saved.call_args.args[2] == "completed"
+    assert saved.call_args.args[2:] == ("completed", asyncio.get_running_loop())
     assert backend.calls == 0
     assert "".join(event["text"] for event in events if event["type"] == "token") == "我在，正常。"
     assert events[-1]["type"] == "done"

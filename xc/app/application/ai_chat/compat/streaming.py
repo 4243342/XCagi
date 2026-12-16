@@ -89,20 +89,58 @@ class CompatStream:
         if context.get("kitten_analyzer"):
             await self.fast_paths.prepare_online(request, body, context)
         tier = ai_tier or self.resolve_tier(request)
-        from .direct_reply import direct_reply
+        from .helpers import (
+            _xcagi_chat_timeout_seconds,
+            _xcagi_stream_idle_notice_seconds,
+        )
+        from app.infrastructure.chat_stream_lifetime import StreamLifetime, current_lifetime
 
-        started = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(direct_reply(request, body, context, on_read=started.set_result))
+        from .direct_reply import _failure, direct_reply
+
+        loop = asyncio.get_running_loop()
+        idle = _xcagi_chat_timeout_seconds()
+        notices = _xcagi_stream_idle_notice_seconds()
+        next_notice = 0.0
+        updates: asyncio.Queue[Payload | None] = asyncio.Queue()
+
+        def model_activity() -> None:
+            if updates.empty():
+                updates.put_nowait({"type": "model_activity"})
+
+        def on_read(label: str) -> None:
+            updates.put_nowait({"type": "tool_progress", "phase": "running", "label": label})
+
+        lifetime = StreamLifetime()
+        lifetime.observe_model_activity(lambda: loop.call_soon_threadsafe(model_activity))
+        token = current_lifetime.set(lifetime)
         try:
-            await asyncio.wait((started, task), return_when=asyncio.FIRST_COMPLETED)
-            if started.done():
-                yield self.encode_event({
-                    "type": "tool_progress", "phase": "running",
-                    "label": f"正在读取{started.result()}（单项限时 10 秒）",
-                })
-            direct = await task
+            task = asyncio.create_task(direct_reply(request, body, context, on_read=on_read))
+        finally:
+            current_lifetime.reset(token)
+        task.add_done_callback(lambda _: updates.put_nowait(None))
+        try:
+            while True:
+                # Every content delta renews the wait. Only occasional status changes
+                # need to enter durable replay, which reauthorizes each event.
+                try:
+                    update = await asyncio.wait_for(updates.get(), timeout=idle)
+                except TimeoutError:
+                    if task.done():
+                        direct = await task
+                    else:
+                        direct = _failure("长时间未收到模型或查询进度，本轮未启动写入。", "chat_idle", lane="direct")
+                    break
+                if update is None:
+                    direct = await task
+                    break
+                if update["type"] == "model_activity":
+                    if loop.time() < next_notice:
+                        continue
+                    next_notice = loop.time() + notices
+                yield self.encode_event(update)
         finally:
             if not task.done():
+                lifetime.cancel()
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         if direct is not None:

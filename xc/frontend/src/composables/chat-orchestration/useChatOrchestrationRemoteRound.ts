@@ -19,7 +19,7 @@ import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import { bindPendingFirstAiTaskRun } from '@/constants/productFlow'
 import { useModsStore } from '@/stores/mods'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
-import { isChatStreamEnabled, isWorkflowControlMessage, IncompletePlannerSseError, type PlannerSseEvent } from '@/utils/chatSseStream'
+import { isChatStreamEnabled, IncompletePlannerSseError, type PlannerSseEvent } from '@/utils/chatSseStream'
 import { collapseExactDuplicateReply } from '@/utils/chatReplyNormalization'
 import { stripPlannerDisplayMarkers } from '@/utils/chatBubbleDisplay'
 import { asArray, asRecord, asString } from '@/utils/typeGuards'
@@ -39,9 +39,6 @@ import { OfficeReceiptTimeout, waitForOfficeReceipt } from './officeReceipt'
 import { isOfficeEltToolMessage } from '@/domain/optionalTemplateSelection'
 import { parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { isFixedRuntimePayload, isRuntimeQueued, isRuntimeWaiting, pendingRuntimeRunId, runtimeContinuationFromPayload } from '@/utils/chatRuntimeContinuation'
-
-/** Bound the initial model wait; once content or a tool marker arrives, use the reply budget. */
-export const CHAT_STREAM_STALL_MS = 40_000
 
 type ChatMessagesApi = ReturnType<typeof useChatMessages>
 
@@ -429,30 +426,22 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       round.setLoading(true)
       setLoadingProgress('正在流式生成回复…', requestScope.sessionId)
       const streamStartedAt = startWaitProgressTimer(requestScope.sessionId)
-      const baseS = resolveChatTimeoutMs(primaryForStream)
-      const timeoutMsS = Math.min(120000, baseS)
+      const idleMs = resolveChatTimeoutMs(primaryForStream)
       const controller = new AbortController()
-      const streamState = { stalled: false }
       const officeToolRun = isOfficeEltToolMessage(primaryForStream)
-      const workflowControl = isWorkflowControlMessage(primaryForStream)
       const abort = () => controller.abort()
       if (!officeToolRun) {
         requestScope.signal?.addEventListener('abort', abort, { once: true })
         if (requestScope.signal?.aborted) abort()
       }
-      let killTimer = 0
-      const stallTimer = officeToolRun || workflowControl ? 0 : window.setTimeout(() => {
-        streamState.stalled = true
-        controller.abort()
-      }, CHAT_STREAM_STALL_MS)
-      const armDeadline = () => {
-        if (officeToolRun) return
-        window.clearTimeout(killTimer)
-        killTimer = window.setTimeout(() => {
-          controller.abort()
-        }, timeoutMsS)
+      let idleTimer = 0
+      let observer = controller
+      const noteProgress = () => {
+        if (officeToolRun && observer === controller) return
+        window.clearTimeout(idleTimer)
+        idleTimer = window.setTimeout(() => observer.abort(), idleMs)
       }
-      armDeadline()
+      noteProgress()
       const conversation = deps.retainConversationMessages?.(requestScope.sessionId)
       const streamMessages = conversation?.messages ?? messages
       const msgIndex = (conversation?.pushStreamingAiShell ?? pushStreamingAiShell)()
@@ -691,6 +680,13 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         completeArtifacts = request.completeArtifacts
         streamTextFromAi = true
         handlePlannerEventRef = (ev: PlannerSseEvent) => {
+          // A replay observes the same turn. Never post it again on a stalled connection.
+          if (!receivedDone && (ev.type === 'model_activity' || ev.type === 'tool_call'
+            || (ev.type === 'thinking' && ev.delta?.trim())
+            || (ev.type === 'token' && !ev.ephemeral && ev.text.trim())
+            || (ev.type === 'tool_progress' && ev.phase !== 'heartbeat' && ev.phase !== 'accepted'))) {
+            noteProgress()
+          }
           if (replaying) {
             // 续传只补齐正文与终态，不重放副作用。
             if (ev.type === 'done') {
@@ -708,17 +704,6 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           if (ev.type === 'tool_progress' && ev.phase === 'queued'
             && (!ev.run_id || !ev.turn_id || ev.turn_id !== requestScope.turnId)) return
           if (earlyQueue && !['done', 'error', 'requires_token', 'route_metadata'].includes(ev.type)) return
-          const heartbeat = (ev.type === 'token' && ev.ephemeral === true)
-            || (ev.type === 'tool_progress' && ev.phase === 'accepted')
-          if ((ev.type === 'token' || ev.type === 'tool_progress' || ev.type === 'tool_call' || ev.type === 'model_activity' || ev.type === 'thinking') && !heartbeat) {
-            // Legacy tools send a visible call marker, then can execute silently
-            // for minutes. Run creation alone is not evidence of model progress.
-            if (ev.type === 'model_activity' || ev.type === 'thinking' || ev.type === 'tool_call' || (ev.type === 'token' && ev.text.trim())
-              || (ev.type === 'tool_progress' && ev.phase !== 'started')) {
-              window.clearTimeout(stallTimer)
-            }
-            armDeadline()
-          }
           if (ev.type === 'route_metadata') {
             consumeRoute(ev.route_metadata)
           } else if (ev.type === 'model_activity') {
@@ -808,8 +793,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
               }
               round.setStreaming(false)
               round.setLoading(false)
-              window.clearTimeout(stallTimer)
-              window.clearTimeout(killTimer)
+              window.clearTimeout(idleTimer)
             }
           } else if (ev.type === 'error') {
             consumeRoute(ev.route_metadata)
@@ -876,15 +860,11 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           return
         }
         const timedOut = asRecord(err).name === 'AbortError'
-        const stallText = `请求超时（>${Math.floor(CHAT_STREAM_STALL_MS / 1000)}s）。本轮尚未收到完成回执。`
-        const errText =
-          timedOut
-            ? streamRunId
-              ? '对话连接已超时，任务可能仍在执行。请到任务工作区核对结果，勿重复提交。'
-              : streamState.stalled
-                ? stallText
-                : `请求超时（>${Math.floor(timeoutMsS / 1000)}s）或已中断`
-            : errorMessage(err, '流式对话失败')
+        const errText = timedOut
+          ? streamRunId
+            ? '长时间未收到任务进度，正在恢复原任务。'
+            : '长时间未收到新回复，正在恢复连接。'
+          : errorMessage(err, '流式对话失败')
         const dropped = detachedImport || observationInterrupted || !sseError && (timedOut || err instanceof IncompletePlannerSseError
           || [408, 502, 503, 504].includes(Number(asRecord(err).status))
           || /failed to fetch|network\s*error|econnrefused|econnreset|err_connection|socket hang up|load failed|网络中断|连接中断/i.test(errText))
@@ -901,7 +881,8 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           const replayController = new AbortController()
           const abortReplay = () => replayController.abort()
           requestScope.signal?.addEventListener('abort', abortReplay, { once: true })
-          const replayTimer = window.setTimeout(() => replayController.abort(), 20000)
+          observer = replayController
+          noteProgress()
           try {
             const result = await aiChatRound.resume(requestScope.turnId, replayController.signal)
             if (result.text) streamPlain = result.text
@@ -911,7 +892,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } catch {
             resumed = false
           } finally {
-            window.clearTimeout(replayTimer)
+            window.clearTimeout(idleTimer)
             requestScope.signal?.removeEventListener('abort', abortReplay)
             replaying = false
             streamTextFromAi = false
@@ -1021,8 +1002,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         }
         conversation?.release()
         round.setStreaming(false)
-        window.clearTimeout(stallTimer)
-        window.clearTimeout(killTimer)
+        window.clearTimeout(idleTimer)
         requestScope.signal?.removeEventListener('abort', abort)
         round.setLoading(false)
         if (isOwnerCurrent()) stopLoadingProgress(requestScope.sessionId)
@@ -1042,7 +1022,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       )
       startWaitProgressTimer(requestScope.sessionId)
       const base = resolveChatTimeoutMs(primaryText)
-      const timeoutMs = Math.min(120000, remoteMessages.length <= 1 ? base : base * remoteMessages.length)
+      const timeoutMs = base * Math.max(1, remoteMessages.length)
       let rawData: unknown
       if (remoteMessages.length === 1) {
         rawData = await requestChatByModeWithTimeout(remoteMessages[0], timeoutMs, opts, requestScope)

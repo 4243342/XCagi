@@ -269,8 +269,8 @@ def _sse_event_line(payload: dict) -> bytes:
     return ("data: " + json.dumps(data, ensure_ascii=False) + "\n\n").encode("utf-8")
 
 
-def _sse_chunk_reports_running_tool(item: object) -> bool:
-    """True when a chunk says an authorized tool is still executing."""
+def _sse_chunk_reports_progress(item: object) -> bool:
+    """Renew observation on real deltas and tool events, never periodic keepalives."""
     if not isinstance(item, (bytes, bytearray)):
         return False
     for line in bytes(item).decode("utf-8", errors="ignore").splitlines():
@@ -281,14 +281,16 @@ def _sse_chunk_reports_running_tool(item: object) -> bool:
             payload = json.loads(stripped[5:])
         except json.JSONDecodeError:
             continue
-        if (
-            isinstance(payload, dict)
-            and payload.get("type") == "tool_progress"
-            and payload.get("phase") == "running"
-        ):
+        if not isinstance(payload, dict):
+            continue
+        kind = payload.get("type")
+        if kind in ("model_activity", "tool_call"):
             return True
-        # 结构化工具事件同样证明执行仍在推进，需要重置对话预算。
-        if isinstance(payload, dict) and payload.get("type") == "tool_call":
+        if kind == "token" and not payload.get("ephemeral") and payload.get("text"):
+            return True
+        if kind == "thinking" and payload.get("delta"):
+            return True
+        if kind == "tool_progress" and payload.get("phase") in ("running", "queued", "finished"):
             return True
     return False
 
@@ -363,10 +365,8 @@ async def _xcagi_planner_stream_bytes_async(
         worker = StreamWorker(lambda: _xcagi_planner_stream_bytes(request, body, ai_tier=ai_tier))
     finally:
         current_lifetime.reset(token)
-    started_at = time.monotonic()
-    absolute_cap = started_at + _CHAT_TIMEOUT_CEILING_SECONDS
-    deadline = started_at + _xcagi_chat_timeout_seconds()
-    receive_deadline = min(deadline, started_at + _xcagi_stream_first_token_timeout_seconds())
+    idle = _xcagi_chat_timeout_seconds()
+    receive_deadline = time.monotonic() + idle
     try:
         while True:
             try:
@@ -379,16 +379,10 @@ async def _xcagi_planner_stream_bytes_async(
                 # must still fail closed. Real runtime limits remain authoritative.
                 if type(error) is not TimeoutError or not admitted_run() or lifetime.stopped.is_set():
                     raise
-                deadline = receive_deadline = time.monotonic() + _xcagi_chat_timeout_seconds()
+                receive_deadline = time.monotonic() + idle
                 continue
-            # Before durable admission the existing chat ceiling still applies.
-            # Afterwards observation may continue beyond it; the runtime enforces
-            # the original task's own execution, model, tool and budget limits.
-            if _sse_chunk_reports_running_tool(item):
-                deadline = time.monotonic() + _xcagi_chat_timeout_seconds()
-                if not admitted_run():
-                    deadline = min(absolute_cap, deadline)
-            receive_deadline = deadline
+            if _sse_chunk_reports_progress(item):
+                receive_deadline = time.monotonic() + idle
             if item is worker.END:
                 break
             if isinstance(item, Exception):
