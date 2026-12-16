@@ -91,6 +91,10 @@ def goal_scope(run: Any) -> dict[str, Any]:
         ),
         "constraints": copy.deepcopy(context.get("_runtime_goal_constraints") or {}),
         **(
+            {"completion_basis": "receipts", "completion_mode": run.metadata["runtime_completion_mode"]}
+            if run.metadata.get("runtime_completion_basis") == "receipts" else {}
+        ),
+        **(
             {
                 "requested_deliverable": "action_plan",
                 **(
@@ -669,7 +673,6 @@ def goal_report_coverage(
     result = {"completed": False, "required": 0, "verified": 0, "mode": "business", "errors": []}
     try:
         snapshot = goal_evidence_snapshot(contract, rows, output, answers)
-        result["required"] = len(review_obligations(contract, snapshot["answers"]))
         if (
             not isinstance(report, dict)
             or report.get("protocol") != GOAL_PROTOCOL
@@ -683,6 +686,25 @@ def goal_report_coverage(
         ):
             result["errors"] = ["目标、补答、执行回执或回复已改变，需要重新核验"]
             return result
+        if contract["scope"].get("completion_basis") == "receipts":
+            from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+
+            verified = sum(receipt_verified(row) for row in rows)
+            business = bool(rows) or contract["scope"]["completion_mode"] == "business"
+            return {
+                "basis": "receipts",
+                "mode": "business" if business else "reply",
+                "required": len(rows),
+                "verified": verified,
+                "completed": (
+                    report.get("status") == "not_required"
+                    and not snapshot["conflicts"]
+                    and verified == len(rows)
+                    and (bool(rows) if business else bool(output.strip()))
+                ),
+                "errors": [],
+            }
+        result["required"] = len(review_obligations(contract, snapshot["answers"]))
         proof = report.get("plan_delivery")
         if contract["scope"].get("plan_delivery_version") == 1 and (
             not isinstance(proof, dict)
