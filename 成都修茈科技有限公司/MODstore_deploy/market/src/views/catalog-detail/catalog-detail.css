@@ -178,8 +178,8 @@
   justify-content: center;
   font-size: 1.5rem;
   font-weight: 800;
-  color: #bfdbfe;
-  background: linear-gradient(145deg, rgba(59, 130, 246, 0.5), rgba(37, 99, 235, 0.25));
+  color: var(--wb-text-primary);
+  background: var(--wb-accent-soft);
   border: 1px solid rgba(147, 197, 253, 0.35);
 }
 
@@ -792,25 +792,38 @@ html[data-workbench-theme='light'] .catalog-detail {
 
 html[data-workbench-theme='light'] .detail-hero {
   background: linear-gradient(120deg, var(--site-bg-soft), var(--site-panel));
-  border-color: var(--site-line);
   border: 1px solid var(--site-line);
   border-radius: var(--site-radius-lg);
   box-shadow: var(--site-shadow);
 }
 
-html[data-workbench-theme='light'] .detail-hero__title {
+html[data-workbench-theme='light'] .detail-hero__title,
+html[data-workbench-theme='light'] .review-head,
+html[data-workbench-theme='light'] .review-form-title,
+html[data-workbench-theme='light'] .section-title,
+html[data-workbench-theme='light'] .capability-card h3,
+html[data-workbench-theme='light'] .cap-label,
+html[data-workbench-theme='light'] .status-value,
+html[data-workbench-theme='light'] .example-card h3 {
   color: var(--site-text);
 }
 
-html[data-workbench-theme='light'] .detail-hero__meta {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .meta {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .desc {
+html[data-workbench-theme='light'] .detail-hero__meta,
+html[data-workbench-theme='light'] .meta,
+html[data-workbench-theme='light'] .desc,
+html[data-workbench-theme='light'] .loading,
+html[data-workbench-theme='light'] .reviews-section .reviews-summary,
+html[data-workbench-theme='light'] .review-date,
+html[data-workbench-theme='light'] .review-body,
+html[data-workbench-theme='light'] .review-form .label,
+html[data-workbench-theme='light'] .review-note,
+html[data-workbench-theme='light'] .section-desc,
+html[data-workbench-theme='light'] .capability-list li,
+html[data-workbench-theme='light'] .cap-desc,
+html[data-workbench-theme='light'] .example-desc,
+html[data-workbench-theme='light'] .capability-card p,
+html[data-workbench-theme='light'] .status-label,
+html[data-workbench-theme='light'] .config-hint {
   color: var(--site-text-soft);
 }
 
@@ -842,10 +855,6 @@ html[data-workbench-theme='light'] .owned-badge {
 html[data-workbench-theme='light'] .complaint-section {
   border-color: rgba(180, 130, 20, 0.18);
   background: rgba(251, 191, 36, 0.06);
-}
-
-html[data-workbench-theme='light'] .loading {
-  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .flash-err {
@@ -916,40 +925,16 @@ html[data-workbench-theme='light'] .btn-fav--on {
   border-color: rgba(180, 130, 20, 0.35);
 }
 
-html[data-workbench-theme='light'] .reviews-section .reviews-summary {
-  color: var(--site-text-soft);
-}
-
 html[data-workbench-theme='light'] .review-item {
   border-bottom-color: var(--site-line);
-}
-
-html[data-workbench-theme='light'] .review-head {
-  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .review-stars {
   color: #d97706;
 }
 
-html[data-workbench-theme='light'] .review-date {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .review-body {
-  color: var(--site-text-soft);
-}
-
 html[data-workbench-theme='light'] .review-form {
   border-top-color: var(--site-line);
-}
-
-html[data-workbench-theme='light'] .review-form-title {
-  color: var(--site-text);
-}
-
-html[data-workbench-theme='light'] .review-form .label {
-  color: var(--site-text-soft);
 }
 
 html[data-workbench-theme='light'] .review-form .input {
@@ -958,84 +943,12 @@ html[data-workbench-theme='light'] .review-form .input {
   color: var(--site-text);
 }
 
-html[data-workbench-theme='light'] .review-note {
-  color: var(--site-text-soft);
-}
-
 html[data-workbench-theme='light'] .detail-section {
   border-bottom-color: var(--site-line);
 }
 
-html[data-workbench-theme='light'] .section-title {
-  color: var(--site-text);
-}
-
-html[data-workbench-theme='light'] .section-desc {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .capability-card {
-  background: var(--site-panel);
-  border-color: var(--site-line);
-}
-
-html[data-workbench-theme='light'] .capability-card h3 {
-  color: var(--site-text);
-}
-
-html[data-workbench-theme='light'] .capability-list li {
-  color: var(--site-text-soft);
-}
-
 html[data-workbench-theme='light'] .capability-list li::before {
   color: var(--site-blue);
-}
-
-html[data-workbench-theme='light'] .cap-label {
-  color: var(--site-text);
-}
-
-html[data-workbench-theme='light'] .cap-desc {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .example-desc {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .capability-card p {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .status-item {
-  background: var(--site-panel);
-  border-color: var(--site-line);
-}
-
-html[data-workbench-theme='light'] .status-label {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .status-value {
-  color: var(--site-text);
-}
-
-html[data-workbench-theme='light'] .workflow-config {
-  background: var(--site-panel);
-  border-color: var(--site-line);
-}
-
-html[data-workbench-theme='light'] .config-hint {
-  color: var(--site-text-soft);
-}
-
-html[data-workbench-theme='light'] .example-card {
-  background: var(--site-panel);
-  border-color: var(--site-line);
-}
-
-html[data-workbench-theme='light'] .example-card h3 {
-  color: var(--site-text);
 }
 
 html[data-workbench-theme='light'] .example-code {
