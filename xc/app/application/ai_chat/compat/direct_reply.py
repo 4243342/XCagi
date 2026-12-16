@@ -22,8 +22,6 @@ from .protocols import Context, Payload
 logger = logging.getLogger(__name__)
 
 MAX_DIRECT_CHARS = 512
-_HISTORY_LIMIT = 4
-_HISTORY_CHARS = 500
 _BLOCKING_CONTEXT_KEYS = (
     "agent_runtime_run_id",
     "attachment_upload_ids",
@@ -39,7 +37,7 @@ _BLOCKING_CONTEXT_KEYS = (
 )
 
 _ROUTER_PROMPT = (
-    "你是企业助手小X。只返回一个 JSON 对象。写入、混合请求、审批、续办、文件、"
+    "只返回一个 JSON 对象。写入、混合请求、审批、续办、文件、历史、记忆、身份、"
     '需要外部证据或无法完整处理时返回 {"action":"enterprise"}。'
     '纯对话或通用问题才可返回 {"action":"reply","reply":"简洁回复"}，不得声称已执行业务或猜测数据。'
 )
@@ -68,6 +66,12 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
         return False
     if any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
         return False
+    # The normal chat path resolves history from the authorized server store.
+    # Caller-provided history (including malformed declarations) is not evidence.
+    for key in ("_chat_history_messages", "recent_messages"):
+        history = context.get(key)
+        if history is not None and (not isinstance(history, list) or history):
+            return False
     from app.domain.context.session_context import planner_workflow_interrupt_reply
     from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
 
@@ -79,20 +83,13 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
     return True
 
 
-def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> list[dict[str, str]]:
-    system = _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
-    messages = [{"role": "system", "content": system}]
-    history = context.get("_chat_history_messages") or context.get("recent_messages") or []
-    for item in list(history)[-_HISTORY_LIMIT:]:
-        if not isinstance(item, dict):
-            continue
-        content = str(item.get("content") or "").strip()
-        if not content:
-            continue
-        role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
-        messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
-    messages.append({"role": "user", "content": str(body.message or "").strip()})
-    return messages
+def _messages(body: XcagiCompatChatBody, platform: bool) -> list[dict[str, str]]:
+    identity = "你是企业助手小X。" if platform else "你是企业助手。"
+    system = identity + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": str(body.message or "").strip()},
+    ]
 
 
 def _decision(response: Any) -> dict[str, Any] | None:
@@ -278,7 +275,7 @@ async def direct_reply(
     ):
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
-        messages = _messages(body, context, platform)
+        messages = _messages(body, platform)
         try:
             decision = _decision(await client.chat_completion(messages))
             correcting = platform and decision is not None and decision["action"] == "read" and not _valid_read(decision)

@@ -224,3 +224,35 @@ async def test_stream_falls_back_to_the_runtime(monkeypatch):
     events = [event async for event in stream.run(Mock(), _body(), ai_tier="standard")]
     assert backend.calls == 1
     assert events == [b"backend"]
+
+
+@pytest.mark.parametrize("key", ["_chat_history_messages", "recent_messages"])
+@pytest.mark.parametrize(
+    "history",
+    [[{"role": "assistant", "content": "SYNTHETIC_UNVERIFIED_PRIOR_REPLY"}], 7, 0, {}, "bad"],
+)
+async def test_direct_reply_defers_caller_history_before_model(monkeypatch, key, history):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    context = _context(**{key: history})
+    assert not lane.direct_reply_eligible(_body(), context)
+    assert await lane.direct_reply(Mock(), _body(), context) is None
+    call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "context",
+    [{}, {"recent_messages": None}, {"_chat_history_messages": [], "recent_messages": []}],
+)
+def test_empty_history_keeps_direct_eligibility(context):
+    assert lane.direct_reply_eligible(_body(), _context(**context))
+
+
+@pytest.mark.parametrize("platform", [False, True])
+def test_direct_router_uses_current_turn_and_defers_evidence_requests(platform):
+    messages = lane._messages(_body("你好"), platform)
+    assert [row["role"] for row in messages] == ["system", "user"]
+    assert messages[1]["content"] == "你好"
+    system = messages[0]["content"]
+    assert ("小X" in system) is platform
+    assert "历史、记忆、身份" in system
+    assert ('"action":"read"' in system) is platform
