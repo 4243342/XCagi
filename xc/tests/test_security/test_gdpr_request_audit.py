@@ -288,3 +288,58 @@ def test_receipt_float_guard_preserves_admin_projection(tmp_path, monkeypatch):
     assert math.isinf(list_audit_log_entries()["items"][0]["x"])
     assert "42" in export_audit_log_csv()
     assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"audit_id":42,"x":"\\ud800"}\n',
+        b'{"audit_id":42,"x":"\\udfff"}\n',
+        b'{"audit_id":42,"details":{"nested":["\\ud800"]}}\n',
+        b'{"audit_id":42,"\\ud800":1}\n',
+        b'{"audit_id":42,"x":"\xed\xa0\x80"}\n',
+        b'{"audit_id":42}\n{"audit_id":11,"x":"\\ud800"}\n',
+    ],
+)
+def test_unpaired_surrogates_make_receipt_source_unverified(tmp_path, monkeypatch, raw):
+    from app.domain.app_pure.audit_log_reader import AuditSourceUnavailable, read_audit_receipt
+
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    with pytest.raises(AuditSourceUnavailable, match="partial"):
+        read_audit_receipt(42)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"audit_id":42,"x":"中文😀"}\n'.encode(),
+        b'{"audit_id":42,"x":"\\ud83d\\ude00"}\n',
+        b'{"audit_id":42,"x":"\\ufffd"}\n',
+        b'{"audit_id":42,"x":"\\\\ud800"}\n',
+        b'{"audit_id":42,"details":[null,true,1,1.25]}\n',
+        b'\xef\xbb\xbf{"audit_id":42,"x":"valid"}\n',
+    ],
+)
+def test_receipt_unicode_guard_preserves_valid_text(tmp_path, monkeypatch, raw):
+    from app.domain.app_pure.audit_log_reader import read_audit_receipt
+
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    assert read_audit_receipt(42) == json.loads(raw)
+    assert read_audit_receipt(43) is None
+    assert path.read_bytes() == raw
+
+
+def test_receipt_unicode_guard_preserves_admin_projection(tmp_path, monkeypatch):
+    from app.domain.app_pure.audit_log_reader import list_audit_log_entries
+
+    path = tmp_path / "audit.jsonl"
+    raw = b'{"audit_id":42,"x":"\\ud800"}\n'
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    assert list_audit_log_entries()["items"] == [{"audit_id": 42, "x": "\ud800"}]
+    assert path.read_bytes() == raw

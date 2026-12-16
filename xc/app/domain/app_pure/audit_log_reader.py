@@ -122,6 +122,19 @@ def _finite_audit_float(value: str) -> float:
     return parsed
 
 
+def _validate_audit_unicode(value: Any) -> None:
+    """Reject strings the authoritative UTF-8 audit sink could not emit."""
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_audit_unicode(key)
+            _validate_audit_unicode(item)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_audit_unicode(item)
+
+
 def _scan_source(
     visit: Callable[[dict[str, Any]], None] | None = None,
     *,
@@ -174,6 +187,8 @@ def _scan_source(
                     if not isinstance(obj, dict):
                         incomplete = True
                         continue
+                    if reject_duplicate_keys:
+                        _validate_audit_unicode(obj)
                     if latest is not None and len(line) <= _INLINE_LINE_BYTES:
                         latest.append((start, line))
                     elif index is not None:
