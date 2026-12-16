@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -291,3 +294,46 @@ def test_operator_protocol_size_boundary(tmp_path, monkeypatch, size):
     else:
         payload = {"surface": "replanning_strategy"}
         assert evolution._configured_protocol() == (digest(payload), payload)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+@pytest.mark.parametrize("mode", ["fifo", "replace_fifo"])
+def test_operator_protocol_special_file_blocks_before_claim(tmp_path, mode):
+    path = tmp_path / "protocol.json"
+    if mode == "fifo":
+        os.mkfifo(path)
+    else:
+        path.write_text("{}", encoding="utf-8")
+    # Isolate the original potentially blocking open in a bounded subprocess.
+    script = """
+import os
+import sys
+from pathlib import Path
+from app.application import replanning_evolution as evolution
+
+path = Path(sys.argv[1])
+os.environ["MODSTORE_RETORT_RSI_PROTOCOL"] = str(path)
+if sys.argv[2] == "replace_fifo":
+    original_stat = Path.stat
+    def stat_then_replace(self, *args, **kwargs):
+        result = original_stat(self, *args, **kwargs)
+        if self == path:
+            self.unlink()
+            os.mkfifo(self)
+        return result
+    Path.stat = stat_then_replace
+
+result = evolution.run_replanning_candidate_tick(store=object())
+assert result["status"] == "BLOCKED", result
+assert result["reason"] == "replanning_protocol_or_original_source_unavailable", result
+assert result["error"] == "ValueError", result
+assert not result["automatically_applied"], result
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(path), mode],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert path.is_fifo()

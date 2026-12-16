@@ -500,9 +500,7 @@ def test_transient_authority_read_does_not_remove_original_source_grant(
     ['{"extra":' + "[" * 20000 + "0" + "]" * 20000 + "}", "{"],
     ids=["recursive-json", "invalid-json"],
 )
-def test_malformed_source_authority_does_not_block_healthy_tenant(
-    tmp_path, trusted_actor, raw
-):
+def test_malformed_source_authority_does_not_block_healthy_tenant(tmp_path, trusted_actor, raw):
     from app.application.dataset_rag.source_authority import AUTHORITY_KEY
     from app.db.models.neuro_event_log import NeuroEventLog
     from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
