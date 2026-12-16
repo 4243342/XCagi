@@ -598,3 +598,75 @@ def test_owned_lifecycle_close_preserves_cleanup_result(failed_ends, child_proof
     finally:
         for end in ends:
             end.close()
+
+
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("fault", [None, OSError, ValueError])
+@pytest.mark.parametrize("index", [0, 1])
+def test_supervisor_continues_cleanup_after_connection_close_failure(
+    monkeypatch, started, fault, index
+):
+    from app.application.agent_orchestrator import worker_process_lifecycle as lifecycle_module
+
+    peer, lifecycle = multiprocessing.Pipe()
+    ends = [multiprocessing.Pipe(), multiprocessing.Pipe()]
+    worker = SimpleNamespace(
+        pid=12345, sentinel=object(), exitcode=0, start=Mock(), close=Mock()
+    )
+    owner = SimpleNamespace(sentinel=object())
+    reap = Mock(return_value=True)
+    adopted = Mock(return_value=True)
+    namespace_matches = lambda: started
+    wrappers = [
+        SimpleNamespace(
+            close=Mock(
+                side_effect=fault("injected connection close failure")
+                if fault is not None and i == index
+                else pair[0].close
+            )
+        )
+        for i, pair in enumerate(ends)
+    ]
+    monkeypatch.setattr(
+        lifecycle_module,
+        "multiprocessing",
+        SimpleNamespace(
+            parent_process=lambda: owner,
+            get_context=lambda _: SimpleNamespace(Process=lambda **kwargs: worker),
+        ),
+    )
+    monkeypatch.setattr(
+        lifecycle_module,
+        "wait",
+        lambda items, timeout=None: [worker.sentinel] if worker.sentinel in items else [],
+    )
+    monkeypatch.setattr(lifecycle_module, "_reap_adopted_descendants", adopted)
+    try:
+        lifecycle_module.supervise_worker(
+            None, None, (), wrappers, lifecycle,
+            reap=reap, namespace_matches=namespace_matches, adopt=lambda: True,
+        )
+        assert all(wrapper.close.called for wrapper in wrappers)
+        assert lifecycle.closed
+        if started:
+            reap.assert_called_once_with(worker, allow_exited_root=True)
+            adopted.assert_called_once_with(namespace_matches)
+            worker.close.assert_called_once()
+        else:
+            reap.assert_not_called()
+            adopted.assert_not_called()
+        receipts = []
+        while peer.poll():
+            try:
+                receipts.append(json.loads(peer.recv_bytes()))
+            except EOFError:
+                break
+        closed = [receipt for receipt in receipts if receipt.get("kind") == "closed"]
+        assert len(closed) == 1
+        assert closed[0]["clean"] is (fault is None)
+    finally:
+        lifecycle.close()
+        peer.close()
+        for pair in ends:
+            for connection in pair:
+                connection.close()
