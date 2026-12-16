@@ -14,6 +14,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import AgentRun, SQLAlchemyAgentRunRepository
+from tests.fixtures import dispatcher_scenarios as scenarios
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.task_admission import (
     admission_sessions as admission_sessions,
@@ -785,7 +786,6 @@ def test_legacy_plan_admission_executes_once_across_sql_sessions(
 def test_unchanged_time_checks_preserve_the_complete_sql_snapshot(
     trusted_actor, monkeypatch, tmp_path, admission_sessions, request
 ):
-    from tests.test_application.test_task_dispatcher import _assert_time_ledger_dialect
     from tests.test_application.test_xiaox_plan_revisions import (
         _controlled_runtime_clock,
         _time_budget_bridge,
@@ -795,7 +795,7 @@ def test_unchanged_time_checks_preserve_the_complete_sql_snapshot(
     setup = _time_budget_bridge(
         trusted_actor, monkeypatch, tmp_path, ledger_factory=admission_sessions
     )
-    _assert_time_ledger_dialect(setup, request)
+    scenarios._assert_time_ledger_dialect(setup, request)
     before = setup.store.repository.get(setup.run.run_id).to_dict()
     clock[0] += 5.0
     assert setup.store.reconcile_active_time(setup.run.run_id).run.to_dict() == before
@@ -825,11 +825,6 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
         time_budget_write,
     )
     from app.infrastructure.xiaox.binding import XiaoxBindingStore
-    from tests.test_application.test_task_dispatcher import (
-        _admit_deferred_timed_child,
-        _assert_time_ledger_dialect,
-        _start_original_timed_attempt,
-    )
     from tests.test_application.test_xiaox_plan_revisions import (
         _controlled_runtime_clock,
         _time_budget_bridge,
@@ -840,8 +835,8 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
     setup = _time_budget_bridge(
         trusted_actor, monkeypatch, tmp_path, ledger_factory=admission_sessions
     )
-    _assert_time_ledger_dialect(setup, request)
-    child = _admit_deferred_timed_child(setup, monkeypatch)
+    scenarios._assert_time_ledger_dialect(setup, request)
+    child = scenarios._admit_deferred_timed_child(setup, monkeypatch)
     repository = setup.store.repository
     before = repository.get(setup.run.run_id).to_dict()
     original_get = repository.get
@@ -856,7 +851,7 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
             )
             if changed_record == "child":
                 queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
-                claim, _deadline = _start_original_timed_attempt(
+                claim, _deadline = scenarios._start_original_timed_attempt(
                     fresh, queue, child, owner="new-time-worker", lease_seconds=60.0
                 )
                 clock[0] = started + 5.0

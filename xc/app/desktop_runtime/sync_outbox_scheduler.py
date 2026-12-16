@@ -6,7 +6,7 @@
 （无积压不碰网络），保证离线期间的进度最终到达管理端。
 
 与 ``backup_scheduler`` 同范式：不引入新依赖，仅用 threading；
-``XCMAX_SYNC_AUTO_PUSH=0`` 可整体关闭。
+``XCMAX_SYNC_AUTO_PUSH=0`` 可整体关闭。仅在受信节点设置 XCMAX_SYNC_AUTO_PULL=1 开启增量拉取。
 """
 
 from __future__ import annotations
@@ -112,8 +112,30 @@ def _scheduler_loop(stop_event: threading.Event) -> None:
             push_pending_outbox_once()
         except RECOVERABLE_ERRORS as exc:
             logger.warning("sync outbox auto push failed (non-fatal): %s", exc)
+        if not stop_event.is_set() and os.environ.get("XCMAX_SYNC_AUTO_PULL") == "1":
+            try:
+                pull_pending_once()
+            except RECOVERABLE_ERRORS as exc:
+                logger.warning("sync auto pull unavailable (%s)", type(exc).__name__)
         if stop_event.wait(_interval_seconds()):
             return
+
+
+def pull_pending_once() -> None:
+    from app.application.xcmax_sync_app import apply_inbox, pull_from_remote
+
+    host = os.environ.get("XCMAX_REMOTE_HOST", "").strip()
+    if not host or not os.environ.get("XCMAX_SYNC_SHARED_SECRET", "").strip():
+        logger.warning("sync auto pull requires a configured peer")
+        return
+    result = pull_from_remote(remote_host=host, remote_port=int(os.environ.get("XCMAX_REMOTE_PORT", "9999")))
+    if "error" in result:
+        return
+    # An earlier pull may have committed its cursor before shutdown interrupted application.
+    applied = apply_inbox()
+    if result["pulled"] or applied.get("errors") or applied.get("conflicts"):
+        logger.info("sync pulled=%s applied=%s conflicts=%s errors=%s", result["pulled"],
+                    applied.get("applied"), applied.get("conflicts"), applied.get("errors"))
 
 
 def push_pending_outbox_once() -> dict[str, Any]:

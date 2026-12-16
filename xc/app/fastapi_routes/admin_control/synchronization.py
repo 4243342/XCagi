@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from collections.abc import AsyncIterator, Callable
 
 from anyio import Event, move_on_after
@@ -55,15 +57,28 @@ class Synchronization:
                 raise HTTPException(denied.status_code, "需要管理员会话")
         return uid, tenant, status_only
 
+    def _queue_status(self, db: SyncStore) -> dict:
+        from app.application.xcmax_sync_app import read_sync_meta
+        from app.fastapi_routes.xcmax_sync_peer_auth import SYNC_SECRET_ENV
+
+        info = db.get_status()
+        host = self._remote_host()
+        info["peer_configured"] = bool(host and os.environ.get(SYNC_SECRET_ENV, "").strip())
+        if info["peer_configured"]:
+            peer = read_sync_meta("peer_pull")
+            if isinstance(peer, dict) and peer.get("host") == host and peer.get("port") == self._remote_port():
+                info.update(last_pull_at=peer.get("at"), last_pull_ok=peer.get("ok"))
+        return info
+
     def _stream_page(self, subscriber: tuple[int, int | None, bool], cursor: int):
         from app.domain.shared_services.xcmax_sync_service import mobile_im_events
 
         uid, tenant, status_only = subscriber
         db = self._store()
         if status_only:
-            status = db.get_status()
+            status = self._queue_status(db)
             fields = (
-                "healthy",
+                "healthy", "peer_configured", "last_pull_at", "last_pull_ok",
                 "local_cursor",
                 "remote_cursor",
                 "outbox_count",
@@ -93,7 +108,7 @@ class Synchronization:
             try:
                 if self._stream_subscriber(request) != subscriber:
                     return
-                frame = self._stream_page(subscriber, cursor)
+                frame = await asyncio.to_thread(self._stream_page, subscriber, cursor)
                 cursor = frame["cursor"]
             except HTTPException:
                 return
@@ -107,8 +122,7 @@ class Synchronization:
     async def sync_status(self):
         """获取双向同步健康状态。"""
         try:
-            db = self._store()
-            info = db.get_status()
+            info = await asyncio.to_thread(lambda: self._queue_status(self._store()))
             return {"success": True, "data": info}
         except self._errors.recoverable() as exc:
             self._errors.logger.debug("sync_status db read failed: %s", exc)
@@ -133,7 +147,9 @@ class Synchronization:
         try:
             from app.application.xcmax_sync_app import push_outbox
 
-            result = push_outbox(remote_host=self._remote_host(), remote_port=self._remote_port())
+            result = await asyncio.to_thread(
+                push_outbox, remote_host=self._remote_host(), remote_port=self._remote_port()
+            )
             if (
                 not isinstance(result, dict)
                 or any(
@@ -211,8 +227,8 @@ class Synchronization:
         try:
             from app.application.xcmax_sync_app import apply_inbox, pull_from_remote
 
-            pull_result = pull_from_remote(
-                remote_host=self._remote_host(), remote_port=self._remote_port()
+            pull_result = await asyncio.to_thread(
+                pull_from_remote, remote_host=self._remote_host(), remote_port=self._remote_port()
             )
             if "error" in pull_result:
                 # Keep previously staged inbox entries for a later authorized retry.
@@ -226,7 +242,7 @@ class Synchronization:
             return JSONResponse({"success": False, "message": "同步拉取失败"}, status_code=500)
 
         try:
-            apply_result = apply_inbox()
+            apply_result = await asyncio.to_thread(apply_inbox)
         except self._errors.recoverable() as exc:
             self._errors.logger.warning("sync_pull inbox apply failed: %s", exc)
             apply_result = None
