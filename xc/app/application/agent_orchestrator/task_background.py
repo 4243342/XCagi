@@ -63,20 +63,17 @@ def apply_approved_step(
     approval_claims: dict[str, Any] | None = None,
 ) -> None:
     """Apply an already validated approval without performing storage I/O."""
-    from app.application.agent_orchestrator.approval_grant import _params_hash
+    from app.application.agent_orchestrator.approval_grant import _params_hash, approval_receipt_claims
 
-    context = merge_runtime_context(run, runtime_context)
+    updates = dict(runtime_context or {})
+    # The chat card identifies the approval UI. Keep the original execution source.
+    source = (run.metadata.get("runtime_context") or {}).get("source")
+    if source == "xiaox_runtime" and updates.get("source") == "chat_approval_card":
+        updates.pop("source")
+    context = merge_runtime_context(run, updates)
     run.metadata["runtime_context"] = context
-    from app.application.agent_orchestrator.approval_grant import (
-        approval_receipt_claims,
-    )
-
     receipt = run.metadata.get("approval_receipt")
-    receipt = (
-        dict(receipt)
-        if isinstance(receipt, dict) and receipt.get("step_id") == step.step_id
-        else {}
-    )
+    receipt = dict(receipt) if isinstance(receipt, dict) and receipt.get("step_id") == step.step_id else {}
     receipt.update(
         step_id=step.step_id,
         tool_id=step.tool_id,
