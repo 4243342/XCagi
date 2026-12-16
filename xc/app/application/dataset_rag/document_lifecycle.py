@@ -313,20 +313,6 @@ class DocumentLifecycle:
                 )
                 for chunk, section in zip(chunks, sections, strict=True)
             ]
-            if expected_content_hash is not None:
-                # A rollback must not publish a new version that cannot be read back.
-                candidate = _DatasetState(
-                    dataset_key, documents={doc_id: document}, chunks=retrieved_chunks
-                )
-                try:
-                    _document_text_locked(candidate, doc_id)
-                    if document_content_hash != expected_content_hash:
-                        raise ValueError("rollback content digest changed")
-                except ValueError:
-                    return {
-                        "success": False,
-                        "error_code": "dataset_version_text_integrity_unavailable",
-                    }
             # Q&A 索引增强：默认关闭，失败绝不影响入库。
             try:
                 from app.infrastructure.llm.question_gen import augment_chunks
@@ -472,6 +458,20 @@ class DocumentLifecycle:
                     ):
                         return {"success": False, "error_code": "dataset_chunk_review_required"}
                     document.disabled_chunk_keys = previous.disabled_chunk_keys
+                if expected_content_hash is not None:
+                    # Validate the final normalized rollback version before publishing.
+                    candidate = _DatasetState(
+                        dataset_key, documents={doc_id: document}, chunks=retrieved_chunks
+                    )
+                    try:
+                        _document_text_locked(candidate, doc_id)
+                        if document_content_hash != expected_content_hash:
+                            raise ValueError("rollback content digest changed")
+                    except ValueError:
+                        return {
+                            "success": False,
+                            "error_code": "dataset_version_text_integrity_unavailable",
+                        }
                 state.elt_deletions.pop(doc_id, None)
                 state.documents[doc_id] = document
                 state.chunks = [
