@@ -281,7 +281,13 @@ class OwnedWorker:
             clean = False
         finally:
             with self._read_lock:
-                self._lifecycle.close()
-            self._child_lifecycle.close()
+                try:
+                    self._lifecycle.close()
+                except (OSError, ValueError):
+                    clean = False
+            try:
+                self._child_lifecycle.close()
+            except (OSError, ValueError):
+                clean = False
             self.clean = clean
         return clean
