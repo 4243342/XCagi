@@ -321,6 +321,13 @@ def _receipt(result: DispatchResult, token: str) -> None:
     )
 
 
+def _matches_receipt_identity(actual: dict, expected: dict) -> bool:
+    return all(
+        type(actual.get(key)) is type(value) and actual.get(key) == value
+        for key, value in expected.items()
+    )
+
+
 def _validated_resume(
     args: argparse.Namespace,
     comments: list[dict[str, Any]],
@@ -344,7 +351,7 @@ def _validated_resume(
             "source_run_id": source_run_id,
             "source_run_attempt": source_run_attempt,
         }
-        if all(gate.get(key) == value for key, value in expected.items()):
+        if _matches_receipt_identity(gate, expected):
             return task_id
         raise ValueError("worker completion differs from its original approved request")
     for comment in comments:
@@ -374,9 +381,7 @@ def _validated_resume(
                     else {}
                 ),
             }
-            if isinstance(identity, dict) and all(
-                identity.get(k) == v for k, v in expected.items()
-            ):
+            if isinstance(identity, dict) and _matches_receipt_identity(identity, expected):
                 return task_id
     raise ValueError("恢复任务未匹配此 Issue、目标分支的可信工作流回执，拒绝重新派单")
 
@@ -408,6 +413,8 @@ def _ordinary_task(client: DispatchClient, args, comments: list[dict[str, Any]])
                 or identity.get("issue_number") != int(args.issue_number)
             ):
                 continue
+            if type(identity.get("issue_number")) is not int:
+                raise ValueError("ordinary issue receipt scope conflicts")
             task_id = identity.get("control_task_id")
             if not task_id:
                 continue

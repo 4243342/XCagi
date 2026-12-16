@@ -312,3 +312,74 @@ def test_resume_marker_healthy_and_plain_syntax_compatibility(monkeypatch, mode)
         assert dispatch._validated_resume(_resume_args(), comments) == TASK_ID
     else:
         assert dispatch._ordinary_task(client, _resume_args(), comments) == TASK_ID
+
+
+@pytest.mark.parametrize("number, bad", [(42, 42.0), (1, True)])
+@pytest.mark.parametrize("mode", ["explicit", "lookup"])
+def test_resume_marker_numeric_identity_type(monkeypatch, number, bad, mode):
+    args = _resume_args()
+    args.issue_number = number
+    identity = json.loads(_resume_json())
+    identity["issue_number"] = bad
+    comments = [_resume_marker(json.dumps(identity))]
+    client = dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+
+    def unexpected_lookup(*args):
+        pytest.fail("ambiguous receipt reached authoritative lookup")
+
+    monkeypatch.setattr(client, "find_issue", unexpected_lookup)
+    with pytest.raises(ValueError):
+        if mode == "explicit":
+            dispatch._validated_resume(args, comments)
+        else:
+            dispatch._ordinary_task(client, args, comments)
+
+
+@pytest.mark.parametrize(
+    "key, bad",
+    [("source_run_id", 123.0), ("source_run_attempt", True), ("issue_number", 42.0)],
+)
+@pytest.mark.parametrize("worker_proof", [False, True])
+def test_resume_source_identity_type(monkeypatch, key, bad, worker_proof):
+    args = _resume_args()
+    source = {"source_sha": SHA, "source_run_id": 123, "source_run_attempt": 1}
+    if worker_proof:
+        gate = {
+            "request_id": TASK_ID,
+            "repository": args.repo,
+            "issue_number": 42,
+            **source,
+        }
+        gate[key] = bad
+        args._worker_resume_proof = object()
+        monkeypatch.setattr(
+            dispatch.repair.publication, "require_live_publication", lambda proof: gate
+        )
+        comments = []
+    else:
+        identity = {**json.loads(_resume_json()), **source}
+        identity[key] = bad
+        comments = [_resume_marker(json.dumps(identity))]
+    with pytest.raises(ValueError):
+        dispatch._validated_resume(args, comments, **source)
+
+
+@pytest.mark.parametrize("worker_proof", [False, True])
+def test_resume_source_integer_identity_unchanged(monkeypatch, worker_proof):
+    args = _resume_args()
+    source = {"source_sha": SHA, "source_run_id": 123, "source_run_attempt": 1}
+    if worker_proof:
+        args._worker_resume_proof = object()
+        gate = {
+            "request_id": TASK_ID,
+            "repository": args.repo,
+            "issue_number": 42,
+            **source,
+        }
+        monkeypatch.setattr(
+            dispatch.repair.publication, "require_live_publication", lambda proof: gate
+        )
+        comments = []
+    else:
+        comments = [_resume_marker(json.dumps({**json.loads(_resume_json()), **source}))]
+    assert dispatch._validated_resume(args, comments, **source) == TASK_ID
