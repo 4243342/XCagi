@@ -185,7 +185,18 @@ exec "$(dirname "$0")/pip" "$@"
 
 
 @pytest.mark.parametrize(
-    "fault", ["rsync", "manifest", "source", "upgrade", "install", "engine", "restart", "missing", "inactive"]
+    "fault",
+    [
+        "rsync",
+        "manifest",
+        "source",
+        "upgrade",
+        "install",
+        "engine",
+        "restart",
+        "missing",
+        "inactive",
+    ],
 )
 @pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
 def test_failed_update_retries_same_commit(tmp_path, site, fault, first_sync):
