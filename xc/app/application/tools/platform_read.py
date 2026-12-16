@@ -13,7 +13,6 @@ from urllib.parse import urlencode
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-READ_SECONDS = 10.0
 _MARKET_KEYS = ("total", "pending", "listed", "restricted", "delisted")
 _DELIVERY_KEYS = (
     "purchased_accounts", "pending_install", "pending_first_login", "completed",
@@ -82,17 +81,21 @@ def _counts(value: Any, keys: tuple[str, ...]) -> dict[str, int]:
 
 
 async def _read(path: str, authorization: str) -> dict[str, Any]:
-    from app.fastapi_routes.market_account import _proxy_json
+    from app.application.tool_execution_deadline import check_invocation_deadline, remaining_invocation_seconds
+    from app.fastapi_routes.market_account import _market_http_timeout, _proxy_json
+
+    # HTTPX bounds each idle socket operation. A caller may own a tighter deadline.
+    check_invocation_deadline()
 
     result = await _proxy_json(
         "GET", path, authorization=authorization, return_error_payload=True,
-        sensitive=True, timeout=READ_SECONDS, retries=1,
+        sensitive=True, timeout=remaining_invocation_seconds(_market_http_timeout()), retries=1,
     )
     if not isinstance(result, dict) or result.get("__proxy_error__") or result.get("success") is False:
         status = result.get("status_code") if isinstance(result, dict) else getattr(result, "status_code", None)
         if status in (401, 403):
             raise ReadFailure("platform_read_permission_denied", "市场管理员登录或授权已失效。")
-        if status in (408, 504):
+        if status in (408, 504) or (status == 503 and not isinstance(result, dict)):
             raise ReadFailure("platform_read_timeout", "市场服务查询超时，请稍后重试。")
         detail = f"（HTTP {status}）" if type(status) is int else ""
         raise ReadFailure("platform_read_unavailable", f"市场服务查询失败{detail}，请稍后重试。")
@@ -277,18 +280,6 @@ def valid_observation(tool: str, action: str, params: dict, output: dict) -> boo
 
 
 async def execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
-    from app.application.tool_execution_deadline import remaining_invocation_seconds
-
-    try:
-        async with asyncio.timeout(remaining_invocation_seconds(READ_SECONDS)):
-            return await _execute_platform_read(tool_id, action, params, context)
-    except TimeoutError:
-        label = "运维状态" if action == "operations_health" else "市场商品" if tool_id == "market" else "客户交付"
-        return {"success": False, "error_code": "platform_read_timeout", "retryable": True,
-                "message": f"{label}接口读取超时（上限 10 秒），请稍后重试。"}
-
-
-async def _execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
     from app.application.agent_orchestrator.tool_permission import actor_tool_denial
     from app.application.agent_orchestrator.tool_spec import validate_tool_call
     from app.application.market_llm.authentication import authenticated_agent_session_id
@@ -330,7 +321,8 @@ async def _execute_platform_read(tool_id: str, action: str, params: dict, contex
         return {"success": False, "error_code": "platform_read_permission_denied",
                 "message": "当前平台管理员登录已失效。"}
     except TimeoutError:
-        raise
+        return {"success": False, "error_code": "platform_read_timeout",
+                "message": "市场接口长时间未响应，请稍后重试。"}
     except (RuntimeError, *RECOVERABLE_ERRORS) as exc:
         return {"success": False, "error_code": "platform_read_unavailable",
                 "message": "市场服务暂时不可用，请稍后重试。", "error_type": type(exc).__name__}
