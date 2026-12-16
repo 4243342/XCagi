@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.1.8",
-  "marketing_version": "1.0.1.8",
-  "download_version": "1.0.1.8",
+  "version_lock": "1.0.1.9",
+  "marketing_version": "1.0.1.9",
+  "download_version": "1.0.1.9",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.1.8-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.1.8-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.1.8-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.1.9-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.1.9-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.1.9-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,51 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.1.9",
+      "date": "2026-12-17",
+      "title": "每日候选 1.0.1.9",
+      "channel": "候选构建",
+      "notes": [
+        "新增：桌面工作台可通过角标切换官方管理中心，返回时保留原工作台，管理员仍需独立登录。",
+        "优化：授权经营统计可分项读取，并按真实处理进展显示状态。",
+        "优化：长篇诊断报告提供更充足的输出空间，保留截断提示。",
+        "优化：手机助手长文阅读、复制引用、快捷提问和工作台搜索更加便捷。",
+        "优化：手机导航、语音、发送与停止操作的位置更加一致。",
+        "修复：经营报告草稿在原会话完成确认及生成后，可下载查看或继续提出修改意见。",
+        "修复：刷新与手动停止按原任务处理，保留已确认的结果。",
+        "修复：合法工具检索及任务恢复时可能发生的提前停止与重复核对。",
+        "修复：已完成只读查询仍被错误扣留或显示核对中的问题。",
+        "修复：异常任务计时、预览及恢复回执的处理。",
+        "修复：浏览器及工具进程清理异常时保留真实回收状态。",
+        "修复：同步网络中断时保留原发送记录和读取位置。",
+        "优化：已配对的 Mac 节点可在授权范围内自动增量同步，单条异常回执不再挡住其他记录。",
+        "修复：收款前核对原账本并校验输入，防止异常记录影响结算。",
+        "修复：知识库来源权限与异常学习记录的处理。",
+        "修复：Excel 索引验收加强原单元格位置和当前写入核对。",
+        "修复：官方模块署名、企业模块展示及商品详情文字对比度。",
+        "修复：手机回复结束后旧停止按钮残留的问题。",
+        "优化：员工图谱及手机购买页面减少控件遮挡。",
+        "架构：复用宿主与商店公共实现，保留原业务数据和权益。",
+        "优化：减少工具参数校验、任务依赖及列表轮询中的重复工作。",
+        "交付：改善管理端独立更新及商城服务切换，减少对在途请求的影响。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "06434bc0c3a8261eec3cb0c70d04d84cd5349bba"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",
