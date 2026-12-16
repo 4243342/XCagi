@@ -1772,6 +1772,8 @@ describe('SSE rendering work bounds', () => {
       const textUpdates = deps.chatRequest.setLoadingProgress.mock.calls
         .filter(([text]) => text === '正在生成回复…')
       expect(textUpdates).toHaveLength(1)
+      expect(messages.value[0].streamStatus).toBe('ready')
+      expect(messages.value[0].streamingShell).toBeUndefined()
       expect(messages.value[0].content).toBe(response)
     } finally {
       stop()
