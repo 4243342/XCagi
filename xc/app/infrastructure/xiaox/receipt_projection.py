@@ -11,16 +11,10 @@ from typing import Any, NoReturn, cast
 
 from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 from app.application.agent_orchestrator.run_models import AgentRun, RunStatus
-from app.application.agent_orchestrator.run_repository import (
-    get_agent_run_repository,
-)
+from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-from app.application.agent_orchestrator.task_execution_repository import (
-    get_task_execution_repository,
-)
-from app.application.agent_orchestrator.task_execution_sql_repository import (
-    SQLAlchemyTaskExecutionRepository,
-)
+from app.application.agent_orchestrator.task_execution_repository import get_task_execution_repository
+from app.application.agent_orchestrator.task_execution_sql_repository import SQLAlchemyTaskExecutionRepository
 from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
@@ -35,6 +29,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     receipt_state,
     receipt_verified,
     runtime_failure_diagnostics,
+    verified_receipt_artifacts,
 )
 from app.domain.task_lifecycle.verification_schedule import valid_recovery_time
 from app.infrastructure.llm.response_completion import strict_json_loads
@@ -325,16 +320,8 @@ def project_receipt_state(
         return None
     result = base_runtime_result(run.run_id)
     for key in (
-        "thread_id",
-        "turn_id",
-        "rounds",
-        "trajectory",
-        "session_messages",
-        "run_events",
-        "output",
-        "goal_response",
-        "active_seconds",
-        "model_request_attempts",
+        "thread_id", "turn_id", "rounds", "trajectory", "session_messages", "run_events",
+        "output", "goal_response", "active_seconds", "model_request_attempts",
     ):
         if key in previous:
             result[key] = copy.deepcopy(previous[key])
@@ -345,10 +332,25 @@ def project_receipt_state(
         str(run.metadata.get("runtime_completion_mode") or "auto"),
         str(metadata.get("runtime_status") or "interrupted"),
     )
-    if result.get("exit_status") in {
-        "goal_verification_required",
-        "partial",
-    } and _continuation_ready(run, rows):
+    # The native turn ends at approval. Only its verified draft can now await review.
+    source_key = run.metadata.get("runtime_current_request_key")
+    request = (run.metadata.get("runtime_requests") or {}).get(source_key) or {}
+    original = request.get("result") or {}
+    if (
+        status == "failed" and metadata.get("runtime_status") == "failed"
+        and source_key and request.get("state") == "returned" and original.get("pending_approval") is True
+        and original.get("execution_state") == "waiting_user" and original.get("run_id") == run.run_id
+        and all(receipt_verified(row) for row in rows) and not result.get("reconciliation_required")
+        and verified_receipt_artifacts(
+            [row for row in rows if (row.get("draft_scope") or {}).get("request_key") == source_key], drafts=True
+        )
+    ):
+        status = "waiting_user"
+        result.update(
+            execution_state=status, exit_status=status, needs_user_input=True, pending_approval=False,
+            error="", output="Word 草稿已生成，请下载查看，或在原对话中提出修改意见。",
+        )
+    elif result.get("exit_status") in {"goal_verification_required", "partial"} and _continuation_ready(run, rows):
         # A completed child is new evidence for the same runtime, never proof
         # that every original goal is complete. The dispatcher owns continuation.
         status = "running"
@@ -392,12 +394,8 @@ def project_receipt_state(
             non_retryable=True, recovery={"state": "manual_reconciliation_required"}
         )
     projected.add_event(
-        "runtime.receipts.refreshed",
-        "已核对原业务任务回执",
-        {
-            "execution_state": result["execution_state"],
-            "business_completed": result["business_completed"],
-        },
+        "runtime.receipts.refreshed", "已核对原业务任务回执",
+        {key: result[key] for key in ("execution_state", "business_completed")},
     )
     return projected
 
