@@ -189,7 +189,7 @@ def _heartbeats(
         now = time.monotonic()
         if now >= next_heartbeat:
             next_heartbeat = now + interval
-            yield _progress(encode, "running", label)
+            yield _progress(encode, "heartbeat", label)
         wakeup.wait(max(0.0, next_heartbeat - time.monotonic()))
     yield from tool_lines()
     yield from note_lines()
