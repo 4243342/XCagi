@@ -581,6 +581,67 @@ def test_original_slot_rejects_incomplete_or_changed_receipts():
         assert not original_cron_order(detail, 77)
 
 
+@pytest.mark.parametrize(
+    ("record_id", "inner_id"),
+    [(77, 77.0), (1, True), (77, 78), (77, "77"), (77, None), (77, 77), (1, 1)],
+)
+def test_original_slot_requires_strict_source_identity(record_id, inner_id):
+    import json
+
+    from app.application.admin_control.cron_handoff import original_cron_order
+
+    detail = _deferred_slot()
+    detail["source_record"]["job_run_id"] = record_id
+    detail["tasks"][0]["source_record"] = {
+        **detail["source_record"],
+        "job_run_id": inner_id,
+    }
+    detail = json.loads(json.dumps(detail, ensure_ascii=False))
+    order = original_cron_order(detail, record_id)
+    if type(inner_id) is int and inner_id == record_id:
+        assert order["params"]["input"]["management_source_ref"] == detail["source_record"]
+    else:
+        assert order is None
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "changed_outer",
+        "changed_status",
+        "invalid_contract",
+        "nan_inner",
+        "surrogate_inner",
+        "deep_inner",
+        "deep_contract",
+    ],
+)
+def test_original_slot_rejects_malformed_source_digest(kind):
+    from app.application.admin_control.cron_handoff import original_cron_order
+
+    detail = _deferred_slot()
+    item = detail["tasks"][0]
+    if kind == "changed_outer":
+        detail["source_record"]["job_run_id"] = 78
+    elif kind == "changed_status":
+        item["status"] = "completed"
+    elif kind == "invalid_contract":
+        item["work_contract"] = None
+    elif kind == "nan_inner":
+        item["source_record"] = {**detail["source_record"], "job_run_id": float("nan")}
+    elif kind == "surrogate_inner":
+        item["source_record"] = {**detail["source_record"], "job_run_id": "\ud800"}
+    else:
+        nested = 0
+        for _ in range(20_000):
+            nested = [nested]
+        if kind == "deep_inner":
+            item["source_record"] = {**detail["source_record"], "extra": nested}
+        else:
+            item["work_contract"]["extra"] = nested
+    assert original_cron_order(detail, 77) is None
+
+
 def test_original_slot_goes_to_one_xiaox_task_with_live_source(runtime_entry, monkeypatch):
     from unittest.mock import AsyncMock
 
