@@ -364,7 +364,7 @@ def _profile_header(api, node, pid, url):
         role = api.text(item, "AXRole")
         if role == "AXStaticText":
             text = api.text(item, "AXValue")
-            number = re.fullmatch(r"(?:获赞\s*\S+\s*)?抖音号[：:]\s*([a-zA-Z0-9_.-]{3,64})", text.strip())
+            number = re.fullmatch(r"(?:获赞\s*\S+\s*)?抖音号[：:]\s*([a-zA-Z0-9_.-]{3,64})(?:\s+IP属地[：:]\s*\S+)?", text.strip())
             if number and api.text(node, "AXURL") == url:
                 return match[1], number[1]
         elif item == node or role in {"AXGroup", "AXScrollArea", "AXGenericContainer", "AXSection"}:

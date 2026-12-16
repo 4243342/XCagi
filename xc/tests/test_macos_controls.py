@@ -417,7 +417,7 @@ def test_douyin_profile_only_matches_the_top_document_and_header(observed):
     api, view = observed
     url = "https://www.douyin.com/user/profile_12345678"
     api.nodes[2] = {"AXRole": "AXWebArea", "AXURL": url, "children": [5]}
-    api.nodes[5] = {"AXRole": "AXStaticText", "AXValue": "获赞 15 抖音号： account_1"}
+    api.nodes[5] = {"AXRole": "AXStaticText", "AXValue": "获赞 15 抖音号： account_1 IP属地：北京"}
     api.text = lambda n, k: api.nodes[n].get(k, "")
     assert controls.document_profile(view) == ("profile_12345678", "account_1")
     api.nodes[2]["AXURL"] = url.replace(".com", ".com.example.org")
