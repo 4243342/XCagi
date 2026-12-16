@@ -556,3 +556,46 @@ def test_native_smart_search_preserves_original_authority(
     block = denied["results"]["excel_vector"]
     assert block["error_code"] == "excel_index_access_denied"
     assert block["http_status_code"] == 403 and block["hits"] == []
+
+@pytest.mark.parametrize(
+    "before,after,expected",
+    [
+        ({"A": ["x | B: y"], "B": [""]}, {"A": ["x"], "B": ["y"]}, "failed"),
+        ({"A": ["x"], "B": ["y"]}, {"A": ["x | B: y"], "B": [""]}, "failed"),
+        (
+            {"A": ["中文 | B: 价格"], "B": [""]},
+            {"A": ["中文"], "B": ["价格"]},
+            "failed",
+        ),
+        ({"A": ["x | B: y"], "B": [""]}, None, "verified"),
+    ],
+)
+def test_independent_readback_binds_cell_boundaries(
+    tmp_path, owners, monkeypatch, before, after, expected
+):
+    from types import SimpleNamespace
+
+    from app.application import excel_vector_app_service as services
+    from app.application.excel_vector_verification import capture_excel_vector, verify_excel_vector
+
+    store = SQLiteVectorStore(str(tmp_path / "verification.db"))
+    ingest = ExcelVectorIngestApplicationService(store, HashEmbedder(256))
+    search = ExcelVectorSearchApplicationService(store, HashEmbedder(256))
+    monkeypatch.setattr(services, "_excel_vector_ingest_service_instance", ingest)
+    monkeypatch.setattr(services, "_excel_vector_search_service_instance", search)
+    file = tmp_path / "original.xlsx"
+    pd.DataFrame(before).to_excel(file, index=False)
+    context = owners[0].context
+    step = SimpleNamespace(
+        action="execute", params={"file_path": str(file), "index_id": "original"}
+    )
+    baseline = capture_excel_vector(step, context)
+    assert not baseline.get("unavailable"), baseline
+    if after is not None:
+        pd.DataFrame(after).to_excel(file, index=False)
+    output = ingest.ingest_excel(str(file), index_id="original", runtime_context=context)
+    assert output["success"]
+    call = SimpleNamespace(metadata={"verification_contract": {"excel_vector_baseline": baseline}})
+    report = verify_excel_vector(step, call, output, context)
+    assert report["status"] == expected, report
+
