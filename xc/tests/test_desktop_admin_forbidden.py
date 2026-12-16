@@ -1,4 +1,4 @@
-"""桌面端禁止管理员登录 / 存量会话（管理端仅网页 SSOT）。"""
+"""仅本机隔离视图内的在线管理员可登录，平台管理 API 保持关闭。"""
 
 from __future__ import annotations
 
@@ -11,9 +11,10 @@ from app.application.desktop_admin_gate import (
     assert_desktop_allows_session_id,
     forbidden_payload,
     is_desktop_admin_api_path,
-    reject_admin_on_desktop,
 )
-from app.application.enterprise_login_flow import _reject_admin_on_desktop
+from app.application.desktop_admin_gate import (
+    reject_admin_on_desktop as _reject_admin_on_desktop,
+)
 
 
 def test_reject_admin_on_desktop_noop_for_enterprise() -> None:
@@ -22,7 +23,7 @@ def test_reject_admin_on_desktop_noop_for_enterprise() -> None:
 
 def test_reject_admin_on_desktop_noop_when_not_desktop() -> None:
     with patch(
-        "app.application.enterprise_login_flow._is_desktop_runtime",
+        "app.application.desktop_admin_gate.is_desktop_runtime",
         return_value=False,
     ):
         assert _reject_admin_on_desktop(session_id="s1", account_kind="admin") is None
@@ -32,7 +33,7 @@ def test_reject_admin_on_desktop_deletes_session() -> None:
     sm = MagicMock()
     with (
         patch(
-            "app.application.enterprise_login_flow._is_desktop_runtime",
+            "app.application.desktop_admin_gate.is_desktop_runtime",
             return_value=True,
         ),
         patch(
@@ -103,6 +104,20 @@ def test_forbidden_payload_shape() -> None:
     assert body["valid"] is False
 
 
-def test_gate_reject_alias() -> None:
-    with patch("app.application.desktop_admin_gate.is_desktop_runtime", return_value=False):
-        assert reject_admin_on_desktop(session_id="s", account_kind="admin") is None
+def test_local_admin_requires_host_and_current_market_identity() -> None:
+    from app.application.desktop_admin_gate import local_admin_request, verified_local_admin
+
+    meta = {"account_kind": "admin", "market_user_id": 41, "market_is_admin": True}
+    with patch("app.application.session_account_meta.load_session_account_meta", return_value=meta) as load:
+        assert not verified_local_admin("s")
+        token = local_admin_request.set(True)
+        try:
+            assert verified_local_admin("s")
+            load.assert_called_once_with("s", require_current_admin=True)
+            meta["impersonating_market_user_id"] = 8
+            assert not verified_local_admin("s")
+            meta.update(impersonating_market_user_id=None, market_user_id=None)
+            assert not verified_local_admin("s")
+        finally:
+            local_admin_request.reset(token)
+        assert not local_admin_request.get()

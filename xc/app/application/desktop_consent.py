@@ -65,7 +65,7 @@ def consent(actor: dict[str, Any], action: str, signature: str = "") -> str:
     global _pending
     key, session = _host_key(), _session(actor)
     if not key or not session:
-        raise PermissionError("请使用本机工作台的企业账号，检查是否已由设备管理员配置电脑控制")
+        raise PermissionError("请登录本机小X或企业工作台，并检查设备的电脑控制设置")
     with _lock:
         if action == "stop":
             if allows(actor):

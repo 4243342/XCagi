@@ -339,25 +339,27 @@ export function registerDesktopIpcHandlers(): void {
     },
   )
 
-  handleTrusted('xcagi:confirm-local-control', async (event, nonce: unknown) => {
+  async function confirmControl(nonce: unknown, admin = false) {
     const win = desktopRuntime.mainWindow
-    if (!win || event.sender !== win.webContents || event.senderFrame?.url === desktopRuntime.splashUrl ||
-      typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return ''
+    if (!win || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return ''
     const { response } = await dialog.showMessageBox(win, {
       type: 'question', buttons: ['取消', '允许本次登录使用'], defaultId: 0, cancelId: 0,
-      message: '允许当前工作台账号使用这台电脑？',
-      detail: '企业助手小C可以读取整个主屏。键鼠操作仍需任务审批。请先移开敏感窗口，可随时点击「停止控制」。',
+      message: admin ? '允许本机管理端小X使用这台电脑？' : '允许企业助手小C使用这台电脑？',
+      detail: '允许后可读取整个主屏。键鼠操作仍需任务审批。请先移开敏感窗口，可随时点击「停止控制」。',
     })
     if (response !== 1 || win.isDestroyed() || win !== desktopRuntime.mainWindow) return ''
     return createHmac('sha256', desktopWorkspaceToken).update('xcagi-control-v1:' + nonce).digest('hex')
-  })
+  }
+  handleTrusted('xcagi:confirm-local-control', (event, nonce: unknown) =>
+    event.sender === desktopRuntime.mainWindow?.webContents && event.senderFrame?.url !== desktopRuntime.splashUrl
+      ? confirmControl(nonce) : '')
 
   let adminCenter: ReturnType<typeof createAdminCenter> | undefined
   handleTrusted('xcagi:admin-center', (event, action: unknown) => {
     const win = desktopRuntime.mainWindow
     if (!win || event.sender !== win.webContents || event.senderFrame?.url === desktopRuntime.splashUrl) return { ok: false }
     if (!adminCenter) {
-      adminCenter = createAdminCenter(win)
+      adminCenter = createAdminCenter(win, confirmControl)
       win.once('closed', () => { adminCenter = undefined })
     }
     return adminCenter(action)

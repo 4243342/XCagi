@@ -39,14 +39,16 @@ _RUNTIME_KIND = (
 
 def assistant_identity(context: dict[str, Any]) -> str:
     """Both chat paths use the authenticated surface, never a username or prompt."""
-    from app.infrastructure.auth.agent_mod_scope import (
-        actor_binding_is_sealed,
-        company_control_session,
-    )
+    from app.infrastructure.auth.agent_mod_scope import actor_binding_is_sealed
+    from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS
 
     actor = context.get("_actor_authorization")
-    if isinstance(actor, dict) and actor_binding_is_sealed(actor) and company_control_session(actor):
-        return "你是修茈科技管理端助手小X。"
+    if isinstance(actor, dict) and actor_binding_is_sealed(actor):
+        # A Mac login has an ordinary local RBAC role even for a verified administrator.
+        market = actor["market_authorization"]
+        if (market["account_kind"] in ADMIN_ACCOUNT_KINDS and market["is_admin"]
+                and market["impersonating_owner_id"] is None):
+            return "你是修茈科技管理端助手小X。"
     return "你是 XCAGI 企业助手小C。"
 
 

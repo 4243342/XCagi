@@ -1,19 +1,16 @@
-"""桌面进程级禁止管理员会话与管理端 API（管理端仅网页 SSOT）。
-
-凡 ``is_desktop_mode()==True`` 的后端进程一律禁 admin，与请求来自 Electron
-或系统浏览器无关。
-"""
+"""桌面管理会话只供本机小X使用，平台管理 API 仍由服务器提供。"""
 
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 
-DESKTOP_ADMIN_FORBIDDEN_MESSAGE = "桌面端不支持管理员账号登录，请使用网页版管理端"
+DESKTOP_ADMIN_FORBIDDEN_MESSAGE = "请在管理中心选择「本机小X」或使用网页版管理端登录"
 DESKTOP_ADMIN_FORBIDDEN_CODE = "ADMIN_DESKTOP_FORBIDDEN"
 
 # 桌面进程上直接拒绝的管理端 API 前缀（双保险；具体路由仍应调用会话门禁）
@@ -61,18 +58,31 @@ def delete_session_quiet(session_id: str | None) -> None:
         logger.warning("desktop admin gate: delete_session failed: %s", exc)
 
 
+local_admin_request = ContextVar("local_admin_request", default=False)
+
+
+def verified_local_admin(session_id: str | None) -> bool:
+    if not local_admin_request.get() or not session_id:
+        return False
+    from app.application.session_account_meta import load_session_account_meta
+
+    meta = load_session_account_meta(session_id, require_current_admin=True) or {}
+    return (
+        meta.get("account_kind") == "admin"
+        and meta.get("market_is_admin") is True
+        and (meta.get("market_user_id") or 0) > 0
+        and meta.get("impersonating_market_user_id") is None
+    )
+
+
 def assert_desktop_allows_session(
     meta: dict[str, Any] | None,
     *,
     session_id: str | None = None,
 ) -> dict[str, Any] | None:
-    """若桌面进程且会话为 admin：删会话并返回 forbidden payload；否则 None。"""
-    if not is_desktop_runtime():
+    if not is_desktop_runtime() or not is_admin_account_kind((meta or {}).get("account_kind")):
         return None
-    kind = None
-    if isinstance(meta, dict):
-        kind = meta.get("account_kind")
-    if not is_admin_account_kind(kind):
+    if verified_local_admin(session_id):
         return None
     delete_session_quiet(session_id)
     return forbidden_payload()
@@ -108,12 +118,7 @@ def reject_admin_on_desktop(
 
 def is_desktop_admin_api_path(path: str) -> bool:
     p = str(path or "").strip()
-    if not p:
-        return False
-    for prefix in DESKTOP_ADMIN_API_PREFIXES:
-        if p == prefix or p.startswith(prefix + "/"):
-            return True
-    return False
+    return any(p == prefix or p.startswith(prefix + "/") for prefix in DESKTOP_ADMIN_API_PREFIXES)
 
 
 def purge_admin_sessions_on_desktop() -> int:
@@ -132,16 +137,9 @@ def purge_admin_sessions_on_desktop() -> int:
             )
             count = 0
             for row in rows:
-                sid = str(getattr(row, "session_id", "") or "").strip()
                 db.delete(row)
+                delete_session_quiet(row.session_id)
                 count += 1
-                if sid:
-                    try:
-                        from app.infrastructure.session import get_session_manager
-
-                        get_session_manager().delete_session(sid)
-                    except RECOVERABLE_ERRORS:
-                        pass
             if count:
                 db.commit()
                 logger.info("desktop admin gate: purged %d admin session row(s)", count)

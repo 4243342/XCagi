@@ -56,7 +56,7 @@ datas = []
 binaries = []
 for item in [
     "templates/vue-dist",
-    # 桌面企业包刻意不携带 admin-vue-dist（管理端仅网页 SSOT）。
+    "templates/admin-vue-dist",
     "static",
     "resources",
     "config",

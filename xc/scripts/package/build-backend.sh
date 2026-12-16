@@ -30,7 +30,7 @@ if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
   else
     echo "[info] 复用已有 templates/vue-dist（$(grep -oE 'index-[A-Za-z0-9_-]+\.js' templates/vue-dist/index.html | head -1 || echo 'unknown')）—— 如需重建请设 FHD_REBUILD_FRONTEND=1"
   fi
-  # 桌面包不构建 admin-console（管理端仅网页；进程级 is_desktop_mode 禁 /admin）
+  if [[ "$(uname -s)" == Darwin ]]; then npm --prefix admin-console run build; fi
 fi
 
 # 硬门禁：缺 Vite 产物会打出「白屏/无页面」桌面包（历史事故：只剩 static/sw.js）。

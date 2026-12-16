@@ -6,7 +6,10 @@ import { showAppToast } from '@/composables/useAppToast'
 
 const props = defineProps<{ login: boolean; signedIn: boolean }>()
 const emit = defineEmits<{ active: [value: boolean] }>()
-const shell = window.xcagiDesktop!
+const localAdmin = window.xcagiAdminControl
+const shell = window.xcagiDesktop
+const confirmControl = localAdmin?.confirm ?? shell?.confirmLocalControl
+const local = ref(false)
 const logo = import.meta.env.BASE_URL + 'startup/xc-logo-text.jpg'
 const active = ref(false)
 const failed = ref(false)
@@ -25,13 +28,14 @@ function unavailable() {
   setActive(false)
   failed.value = true
 }
-const unsubscribe = shell.onAdminCenterFailed?.(unavailable)
-async function switchTo(open: boolean) {
+const unsubscribe = shell?.onAdminCenterFailed?.(unavailable)
+async function switchTo(open: boolean, onMac = false) {
+  local.value = onMac
   const id = ++generation
   failed.value = false
   setActive(open)
   try {
-    const result = await shell.adminCenter!(open ? 'open' : props.signedIn && !props.login ? 'close' : 'reset')
+    const result = await shell!.adminCenter!(open ? (onMac ? 'local' : 'open') : props.signedIn && !props.login ? 'close' : 'reset')
     if (id !== generation) return
     loading.value = false
     if (!result.ok) unavailable()
@@ -47,16 +51,15 @@ const control = (action: 'prepare' | 'allow' | 'stop' | 'state', signature = '')
     { action, signature }, { retry: false })
 watch(() => props.signedIn && !props.login, async ready => {
   controlling.value = false
-  if (!ready || !shell.confirmLocalControl) return
+  if (!ready || !confirmControl) return
   try { controlling.value = (await control('state')).active }
   catch { showAppToast('未能读取本机控制状态，请检查工作台连接', 'warning') }
 }, { immediate: true })
 
 async function localControl() {
-  if (busy.value || !shell.confirmLocalControl) return
+  if (busy.value || !confirmControl) return
   busy.value = true
   try {
-    if (active.value) await switchTo(false)
     if (props.login || !props.signedIn) {
       showAppToast('请先登录本机工作台，再点击右下角「本机控制」', 'info')
       return
@@ -69,7 +72,7 @@ async function localControl() {
     }
     const { challenge } = await control('prepare')
     if (id !== generation || !challenge) return
-    const signature = await shell.confirmLocalControl(challenge)
+    const signature = await confirmControl(challenge)
     if (id !== generation || !signature) return
     controlling.value = (await control('allow', signature)).active
     if (!controlling.value || id !== generation) return
@@ -81,7 +84,7 @@ async function localControl() {
       !status.dependencies?.pyautogui || !status.dependencies?.pyperclip) {
       throw new Error('本机控制工具尚未就绪，请检查桌面组件和工作台账号')
     }
-    showAppToast('已连接企业助手小C，请在对话中输入操作目标。键鼠操作需审批。', 'info')
+    showAppToast(`已连接${localAdmin ? '管理端小X' : '企业助手小C'}，键鼠操作需审批。`, 'info')
     document.getElementById('messageInput')?.focus()
   } catch (e) {
     showAppToast(e instanceof Error ? e.message : '本机控制请求未完成，请检查工作台连接')
@@ -97,28 +100,28 @@ function reset() {
   ++generation
   setActive(false)
   failed.value = false
-  void shell.adminCenter!('reset')
+  void shell?.adminCenter?.('reset')
 }
 watch(() => props.login, reset)
 onBeforeUnmount(() => { unsubscribe?.(); reset() })
 </script>
 
 <template>
-  <div class="xc-switch" :class="{ login, active }">
+  <div class="xc-switch" :class="{ login, active, admin: localAdmin }">
     <div v-if="active" class="xc-center">
       <span v-if="loading" role="status">正在打开管理中心…</span>
       <footer>
-        <span>管理中心</span>
-        <button v-if="shell.confirmLocalControl" type="button" :disabled="busy || loading"
-          @click="localControl">{{ controlling ? '停止控制' : '本机控制' }}</button>
+        <span>{{ local ? '本机小X' : '管理中心' }}</span>
+        <button v-if="shell?.platform === 'darwin' && confirmControl" type="button" :disabled="loading"
+          @click="switchTo(true, !local)">{{ local ? '返回管理中心' : '本机小X' }}</button>
         <button type="button" @click="switchTo(false)">{{ login ? '返回登录页' : '返回工作台' }}</button>
       </footer>
     </div>
-    <button v-if="!active && !login && signedIn && !failed && shell.confirmLocalControl"
+    <button v-if="!active && !login && signedIn && !failed && confirmControl"
       class="local-control" type="button" :disabled="busy" :aria-pressed="controlling"
       @click="localControl">{{ controlling ? '停止控制' : '本机控制' }}</button>
     <button v-if="failed" class="retry" type="button" @click="switchTo(true)">管理中心未能打开，点击重试</button>
-    <button class="xc-toggle" type="button" aria-label="连续点击五次切换管理中心和工作台"
+    <button v-if="shell" class="xc-toggle" type="button" aria-label="连续点击五次切换管理中心和工作台"
       :aria-pressed="active" @click="tap" @blur="taps = 0" @keydown="$event.repeat && $event.preventDefault()">
       <img :src="logo" class="login-panel-logo" alt="" draggable="false">
     </button>
@@ -129,6 +132,7 @@ onBeforeUnmount(() => { unsubscribe?.(); reset() })
 .xc-switch { position: fixed; z-index: 2000; bottom: 8px; right: 8px; }
 button { display: block; background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
 .local-control { position: absolute; inset: 0 36px 0 auto; padding: 0 10px; border-radius: 14px; white-space: nowrap; font-size: 12px; color: var(--xc-color-text); background: var(--xc-color-surface, white); border: 1px solid #8883; }
+.admin .local-control { inset: auto 8px 8px auto; height: 32px; }
 .local-control[aria-pressed=true] { color: #fff; background: #b42318; }
 .xc-toggle { position: relative; width: 28px; height: 28px; border-radius: 8px; overflow: hidden; opacity: .66; touch-action: manipulation; user-select: none; }
 .login:not(.active) { bottom: 24px; right: 28px; }

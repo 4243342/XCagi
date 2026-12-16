@@ -57,12 +57,12 @@ async def test_custom_sample_not_reported_as_complete(monkeypatch):
     assert result["total"] == 200 and not result["stage_counts_complete"]
     read.assert_awaited_once_with("/api/customer-service/custom-deliveries/statistics?limit=100", "bound-token")
 
-def _market_admin(trusted_actor, monkeypatch, tenant):
+def _market_admin(trusted_actor, monkeypatch, tenant, role="admin"):
     from app.db.models.user import Session as UserSession
     from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
 
     monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: False)
-    actor = trusted_actor(tenant_id=tenant, role="admin", tier="admin")
+    actor = trusted_actor(tenant_id=tenant, role=role, tier="admin")
     with actor.factory.begin() as db:
         row = db.get(UserSession, actor.session_row_id)
         row.tenant_id = tenant
@@ -240,12 +240,13 @@ def test_delivery_overview_rejects_invalid_section_selection(sections):
     assert not validator.is_valid({"sections": sections})
 
 
-def test_assistant_identity_tracks_the_authenticated_surface(trusted_actor, monkeypatch):
+@pytest.mark.parametrize("role", ["user", "admin"])
+def test_assistant_identity_tracks_the_authenticated_surface(trusted_actor, monkeypatch, role):
     from app.application.agent_runtime.chat import assistant_identity
     from app.application.ai_chat.compat.direct_reply import _messages
     from app.application.ai_chat.compat.models import XcagiCompatChatBody
 
-    actor, admin = _market_admin(trusted_actor, monkeypatch, None)
+    actor, admin = _market_admin(trusted_actor, monkeypatch, 7, role)
     body = XcagiCompatChatBody(message="你是谁", mode="online", context={})
     # A local administrator role alone does not turn an enterprise chat into management.
     for context, name in ((actor.context, "小C"), (admin, "小X"), ({"role": "admin"}, "小C")):
