@@ -110,6 +110,7 @@ class DocumentLifecycle:
         version_label: str = "",
         idempotency_key: str = "",
         expected_source_version: int | None = None,
+        expected_content_hash: str | None = None,
         expected_document_snapshot: dict[str, Any] | None = None,
         source_write_guard: Callable[[], None] | None = None,
         preserve_source_authority: bool = True,
@@ -196,7 +197,7 @@ class DocumentLifecycle:
                 return {"success": False, "error_code": "dataset_source_authority_unavailable"}
         try:
             if text.strip():
-                extracted_text = text.strip()
+                extracted_text = text if expected_content_hash is not None else text.strip()
                 parser = "inline_text"
                 extract_metadata: dict[str, Any] = {}
             elif file_path.strip():
@@ -312,6 +313,20 @@ class DocumentLifecycle:
                 )
                 for chunk, section in zip(chunks, sections, strict=True)
             ]
+            if expected_content_hash is not None:
+                # A rollback must not publish a new version that cannot be read back.
+                candidate = _DatasetState(
+                    dataset_key, documents={doc_id: document}, chunks=retrieved_chunks
+                )
+                try:
+                    _document_text_locked(candidate, doc_id)
+                    if document_content_hash != expected_content_hash:
+                        raise ValueError("rollback content digest changed")
+                except ValueError:
+                    return {
+                        "success": False,
+                        "error_code": "dataset_version_text_integrity_unavailable",
+                    }
             # Q&A 索引增强：默认关闭，失败绝不影响入库。
             try:
                 from app.infrastructure.llm.question_gen import augment_chunks
