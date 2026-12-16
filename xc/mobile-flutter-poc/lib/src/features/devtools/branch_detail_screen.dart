@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../data/mobile_repository.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/we_ui.dart';
+import 'devtools_error_view.dart';
 
 /// 分支详情：commit 列表 + 合并/丢弃操作。
 class BranchDetailScreen extends StatefulWidget {
@@ -163,7 +164,7 @@ class _BranchDetailScreenState extends State<BranchDetailScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return _ErrorView(message: _error!, onRetry: _loadCommits);
+      return DevtoolsErrorView(message: _error!, onRetry: _loadCommits);
     }
     if (_commits.isEmpty) {
       return const Center(child: Text('该分支暂无提交记录'));
@@ -300,41 +301,6 @@ class _CommitRow extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ErrorView extends StatelessWidget {
-  const _ErrorView({required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.error_outline, size: 48, color: colors.danger),
-            const SizedBox(height: 12),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: colors.textSecondary),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh),
-              label: const Text('重试'),
-            ),
-          ],
-        ),
       ),
     );
   }

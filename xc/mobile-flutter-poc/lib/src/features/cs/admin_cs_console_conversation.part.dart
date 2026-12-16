@@ -73,29 +73,15 @@ class _AdminCsConversationScreenState
                   return Column(
                     children: [
                       Expanded(
-                        child: loading
-                            ? Center(
-                                child: CircularProgressIndicator(
-                                  color: colors.brand,
-                                ),
-                              )
-                            : _messages.isEmpty
-                                ? _AdminCsEmptyMessages(error: _error)
-                                : ListView.separated(
-                                    controller: _scrollController,
-                                    padding: const EdgeInsets.fromLTRB(
-                                      14,
-                                      12,
-                                      14,
-                                      16,
-                                    ),
-                                    itemCount: _messages.length,
-                                    separatorBuilder: (_, __) =>
-                                        const SizedBox(height: 7),
-                                    itemBuilder: (context, index) =>
-                                        _AdminCsBubble(
-                                            message: _messages[index]),
-                                  ),
+                        child: buildCsMessageList(
+                          loading: loading,
+                          color: colors.brand,
+                          empty: _AdminCsEmptyMessages(error: _error),
+                          controller: _scrollController,
+                          count: _messages.length,
+                          itemBuilder: (context, index) =>
+                              _AdminCsBubble(message: _messages[index]),
+                        ),
                       ),
                       _AdminCsInputBar(
                         controller: _controller,
@@ -123,7 +109,7 @@ class _AdminCsConversationScreenState
           _messages = messages;
           _error = null;
         });
-        _scrollToBottom();
+        scrollCsToBottom(_scrollController);
       }
       return messages;
     } catch (error) {
@@ -153,7 +139,7 @@ class _AdminCsConversationScreenState
       _sending = true;
       _messages = [..._messages, local];
     });
-    _scrollToBottom();
+    scrollCsToBottom(_scrollController);
 
     try {
       await widget.repository.replyAdminCs(
@@ -162,27 +148,10 @@ class _AdminCsConversationScreenState
       );
       await _refreshMessages();
     } catch (error) {
-      if (mounted) _showSnack(mobileErrorText(error));
+      if (mounted) showCsSnack(context, mobileErrorText(error));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
-  }
-
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-      );
-    });
-  }
-
-  void _showSnack(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
-    );
   }
 }
 

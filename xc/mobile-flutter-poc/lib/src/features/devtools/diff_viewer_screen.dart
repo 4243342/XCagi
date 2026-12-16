@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../data/mobile_repository.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/we_ui.dart';
+import 'devtools_error_view.dart';
 
 /// 分支改动查看器：展示结构化 diff（文件级新增/删除/修改统计）。
 class DiffViewerScreen extends StatefulWidget {
@@ -82,7 +83,7 @@ class _DiffViewerScreenState extends State<DiffViewerScreen> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return _ErrorView(message: _error!, onRetry: _loadDiff);
+      return DevtoolsErrorView(message: _error!, onRetry: _loadDiff);
     }
     final data = _data ?? const <String, Object?>{};
     final files = (data['files'] as List?) ?? const <Object?>[];
@@ -252,41 +253,6 @@ class _FileDiffRow extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ErrorView extends StatelessWidget {
-  const _ErrorView({required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.error_outline, size: 48, color: colors.danger),
-            const SizedBox(height: 12),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: colors.textSecondary),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.tonalIcon(
-              onPressed: onRetry,
-              icon: const Icon(Icons.refresh),
-              label: const Text('重试'),
-            ),
-          ],
-        ),
       ),
     );
   }
