@@ -54,24 +54,25 @@ def test_persisted_event_recursion_does_not_starve_other_observations(
     reopened = storage.LearningStore(factory)
     samples = reopened.samples(before["scope"], 0)
     assert [row["event_id"] for row in samples] == [
-        before["event_id"], bad["event_id"], after["event_id"]
+        before["event_id"],
+        bad["event_id"],
+        after["event_id"],
     ]
     assert samples[0]["eligible"] and samples[2]["eligible"]
     assert not samples[1]["eligible"]
-    assert samples[1]["source_validation"] == {
-        "status": "INVALID", "reason": "invalid_observation"
-    }
+    assert samples[1]["source_validation"] == {"status": "INVALID", "reason": "invalid_observation"}
     assert reopened.refresh_samples(before["scope"], samples) == samples
     assert reopened.samples(other["scope"], 0)[0]["eligible"]
     with factory() as db:
-        assert db.scalar(
-            select(NeuroEventLog.payload).where(NeuroEventLog.correlation_id == bad["event_id"])
-        ) == raw
+        assert (
+            db.scalar(
+                select(NeuroEventLog.payload).where(NeuroEventLog.correlation_id == bad["event_id"])
+            )
+            == raw
+        )
 
 
-def test_persisted_original_run_depth_invalidates_only_bound_sample(
-    persisted_ledger, monkeypatch
-):
+def test_persisted_original_run_depth_invalidates_only_bound_sample(persisted_ledger, monkeypatch):
     store, factory = persisted_ledger
     run = verified_run(monkeypatch)
     bind_decision(store, run)
@@ -85,12 +86,12 @@ def test_persisted_original_run_depth_invalidates_only_bound_sample(
         healthy = store.append(observation(99, mod_id="b"), session=db, attested=True)
     reopened = storage.LearningStore(factory)
     sample = next(
-        row for row in reopened.samples(bound["scope"], 0)
-        if row["event_id"] == bound["event_id"]
+        row for row in reopened.samples(bound["scope"], 0) if row["event_id"] == bound["event_id"]
     )
     assert not sample["eligible"]
     assert sample["source_validation"] == {
-        "status": "INVALID", "reason": "source_changed_or_missing"
+        "status": "INVALID",
+        "reason": "source_changed_or_missing",
     }
     assert reopened.samples(healthy["scope"], 0)[0]["eligible"]
     with factory() as db:
