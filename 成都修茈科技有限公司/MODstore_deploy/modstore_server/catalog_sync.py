@@ -20,11 +20,13 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from modstore_server.catalog_publication_policy import (
+    is_official_public_mod,
     is_private_package,
     stable_version,
 )
 from modstore_server.catalog_store import files_dir as xc_catalog_files_dir
 from modstore_server.catalog_store import load_store
+from modstore_server.enterprise_entitlements import ENTERPRISE_ASSIGNABLE_MODS
 from modstore_server.models import CatalogItem
 
 
@@ -89,6 +91,13 @@ def upsert_catalog_item_from_xc_package_dict(
     row = session.query(CatalogItem).filter(CatalogItem.pkg_id == pkg_id).first()
     if not row:
         row = CatalogItem(pkg_id=pkg_id, author_id=author_id, is_public=False)
+        if (
+            author_id is None
+            and pkg_id in ENTERPRISE_ASSIGNABLE_MODS
+            and is_official_public_mod(r)
+            and not r.get("license_scope")
+        ):
+            row.license_scope = "enterprise"
         session.add(row)
     elif author_id is not None:
         row.author_id = author_id

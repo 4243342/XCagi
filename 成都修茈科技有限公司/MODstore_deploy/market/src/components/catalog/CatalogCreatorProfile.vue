@@ -2,9 +2,10 @@
 import { computed } from 'vue'
 
 export type CatalogAuthor = {
-  id: number
+  id: number | null
   username: string
   avatar_initial?: string
+  official?: boolean
 }
 
 export type CatalogCreatorStats = {
@@ -52,7 +53,7 @@ const statItems = computed(() => {
   if (avg > 0) {
     items.push({ label: '均分', value: avg.toFixed(1) })
   }
-  return items
+  return props.author?.official ? items.filter(item => item.value !== '0') : items
 })
 </script>
 
@@ -64,7 +65,7 @@ const statItems = computed(() => {
         <div class="creator-profile__name-row">
           <h2 class="creator-profile__name">{{ displayName }}</h2>
           <button
-            v-if="author && !isSelf"
+            v-if="author?.id && !isSelf"
             type="button"
             class="creator-profile__follow"
             :class="{ 'creator-profile__follow--on': following }"
@@ -74,13 +75,14 @@ const statItems = computed(() => {
           </button>
         </div>
         <p class="creator-profile__bio">
-          <span>创作者</span>
+          <span>{{ author?.official ? '官方发布' : '创作者' }}</span>
           <span v-if="industry" class="creator-profile__sep">·</span>
           <span v-if="industry">{{ industry }}</span>
-          <span v-if="stats?.works_count != null" class="creator-profile__sep">·</span>
-          <span v-if="stats?.works_count != null">{{ stats.works_count }} 件公开作品</span>
+          <template v-if="stats?.works_count">
+            <span class="creator-profile__sep">·</span>{{ stats.works_count }} 件公开作品
+          </template>
         </p>
-        <ul class="creator-profile__stats">
+        <ul v-if="statItems.length" class="creator-profile__stats">
           <li v-for="st in statItems" :key="st.label" class="creator-profile__stat">
             <strong>{{ st.value }}</strong>
             <span>{{ st.label }}</span>
@@ -113,14 +115,15 @@ const statItems = computed(() => {
   margin-bottom: 1.5rem;
   padding: 20px 22px;
   border-radius: 14px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  color: var(--wb-text-primary);
+  background: var(--wb-surface-elevated);
+  border: 1px solid var(--wb-border-default);
 }
 
 .creator-profile__main {
   display: flex;
   gap: 18px;
-  align-items: flex-start;
+  align-items: center;
 }
 
 .creator-profile__avatar {
@@ -133,10 +136,8 @@ const statItems = computed(() => {
   justify-content: center;
   font-size: 1.75rem;
   font-weight: 700;
-  color: #e9d5ff;
-  background: linear-gradient(145deg, rgba(124, 58, 237, 0.45), rgba(59, 130, 246, 0.35));
-  border: 2px solid rgba(255, 255, 255, 0.15);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  color: var(--wb-text-primary);
+  background: var(--wb-accent-soft);
 }
 
 .creator-profile__info {
@@ -155,15 +156,14 @@ const statItems = computed(() => {
   margin: 0;
   font-size: 1.25rem;
   font-weight: 700;
-  color: #fff;
 }
 
 .creator-profile__follow {
   padding: 6px 16px;
   border-radius: 999px;
   border: none;
-  background: #fff;
-  color: #0a0a0a;
+  background: var(--wb-text-primary);
+  color: var(--wb-surface-elevated);
   font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
@@ -177,15 +177,14 @@ const statItems = computed(() => {
 }
 
 .creator-profile__follow--on {
-  background: rgba(255, 255, 255, 0.12);
-  color: rgba(255, 255, 255, 0.85);
-  border: 0.5px solid rgba(255, 255, 255, 0.2);
+  background: var(--wb-accent-soft);
+  color: var(--wb-text-primary);
 }
 
 .creator-profile__bio {
   margin: 6px 0 0;
   font-size: 0.85rem;
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--wb-text-secondary);
 }
 
 .creator-profile__sep {
@@ -210,12 +209,11 @@ const statItems = computed(() => {
 .creator-profile__stat strong {
   font-size: 1.05rem;
   font-weight: 700;
-  color: #fff;
 }
 
 .creator-profile__stat span {
   font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.45);
+  color: var(--wb-text-secondary);
 }
 
 .creator-profile__actions {
@@ -224,7 +222,7 @@ const statItems = computed(() => {
   gap: 10px;
   margin-top: 16px;
   padding-top: 16px;
-  border-top: 0.5px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--wb-border-default);
 }
 
 .creator-profile__action {
@@ -233,9 +231,9 @@ const statItems = computed(() => {
   gap: 6px;
   padding: 8px 18px;
   border-radius: 999px;
-  border: 0.5px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--wb-border-default);
+  background: var(--wb-surface-sunken);
+  color: var(--wb-text-primary);
   font-size: 0.88rem;
   font-weight: 500;
   cursor: pointer;
@@ -245,7 +243,7 @@ const statItems = computed(() => {
 }
 
 .creator-profile__action:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--wb-accent-soft);
 }
 
 .creator-profile__action:disabled {
@@ -256,7 +254,7 @@ const statItems = computed(() => {
 .creator-profile__action--like.creator-profile__action--on {
   background: rgba(248, 113, 113, 0.15);
   border-color: rgba(248, 113, 113, 0.4);
-  color: #fca5a5;
+  color: var(--wb-status-danger);
 }
 
 .creator-profile__action-icon {
@@ -278,12 +276,8 @@ const statItems = computed(() => {
     align-items: center;
     text-align: center;
   }
-  .creator-profile__name-row {
-    justify-content: center;
-  }
-  .creator-profile__stats {
-    justify-content: center;
-  }
+  .creator-profile__name-row,
+  .creator-profile__stats,
   .creator-profile__actions {
     justify-content: center;
   }

@@ -441,30 +441,40 @@ def _enrich_catalog_creator_profile(
     except _facade().RECOVERABLE_ERRORS as exc:
         _facade().logger.debug("creator stats skipped for catalog %s: %s", item.id, exc)
     works_count = 0
-    author_payload: _facade().Optional[_facade().Dict[str, _facade().Any]] = None
+    author_payload: dict[str, object] | None = None
+    catalog = _facade().CatalogItem
+    works = session.query(catalog).filter(*_facade()._market_catalog_visibility_filters())
     if item.author_id:
         try:
-            author = (
-                session.query(_facade().User).filter(_facade().User.id == item.author_id).first()
-            )
+            author = session.get(_facade().User, item.author_id)
             if author:
                 uname = str(author.username or "").strip() or f"用户{item.author_id}"
                 author_payload = {
                     "id": int(author.id),
                     "username": uname,
-                    "avatar_initial": (uname[0] if uname else "创").upper(),
+                    "avatar_initial": uname[0].upper(),
                 }
-            works_count = (
-                session.query(_facade().CatalogItem)
-                .filter(
-                    _facade().CatalogItem.author_id == item.author_id,
-                    _facade().CatalogItem.is_public.is_(True),
-                    _facade().CatalogItem.compliance_status != "delisted",
-                )
-                .count()
-            )
+            works_count = works.filter(catalog.author_id == item.author_id).count()
         except _facade().RECOVERABLE_ERRORS as exc:
             _facade().logger.debug("creator author skipped for catalog %s: %s", item.id, exc)
+    elif item.artifact == "mod" and _facade()._market_item_public(item):
+        from sqlalchemy import tuple_
+
+        from modstore_server.catalog_publication_policy import is_official_public_mod
+        from modstore_server.catalog_store import load_store
+
+        releases = {
+            (r.get("id"), r.get("version"), r["sha256"])
+            for r in load_store()["packages"]
+            if isinstance(r, dict) and is_official_public_mod(r)
+        }
+        if (item.pkg_id, item.version, item.sha256) in releases:
+            author_payload = {"id": None, "username": "修茈科技官方", "official": True}
+            works_count = works.filter(
+                catalog.author_id.is_(None),
+                catalog.artifact == "mod",
+                tuple_(catalog.pkg_id, catalog.version, catalog.sha256).in_(releases),
+            ).count()
     payload["author"] = author_payload
     payload["creator_stats"] = {
         "favorite_count": fav_count,
