@@ -218,7 +218,11 @@ def source_access(
             "source_authorized",
         ):
             return None
-        original = json.loads(row.payload)
+        try:
+            original = json.loads(row.payload)
+        except RecursionError as exc:
+            # Treat an unreadable grant like other malformed authorization JSON.
+            raise ValueError("source authority payload exceeds JSON nesting limit") from exc
     if not isinstance(original, dict) or any(original.get(k) != v for k, v in expected.items()):
         return None
     binding = original.get("actor_authorization")
