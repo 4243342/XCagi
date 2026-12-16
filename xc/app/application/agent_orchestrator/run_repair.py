@@ -19,8 +19,8 @@ from app.domain.task_lifecycle.machine import DEFAULT_MAX_ATTEMPTS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
-def _live_full_mode_owner(context: dict[str, Any]) -> bool:
-    """Verify the requesting owner at this step. A mode preference grants no authority."""
+def _live_full_mode_authorized(context: dict[str, Any], step: AgentStep) -> bool:
+    """Check live owner or local administrator authority for this step. A mode preference grants no authority."""
     from sqlalchemy import select
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -33,13 +33,20 @@ def _live_full_mode_owner(context: dict[str, Any]) -> bool:
     try:
         with get_host_db() as db:
             actor = _bound_actor(context, session=db)
-            market = context["_actor_authorization"]["market_authorization"]
+            binding = context["_actor_authorization"]
+            market = binding["market_authorization"]
+            if market.get("is_admin"):
+                from app.application.desktop_consent import permits_admin_action
+
+                return (
+                    (step.tool_id, step.action, step.risk) == ("desktop_automation", "computer_observe", "low")
+                    and permits_admin_action(binding, step.action)
+                )
             if (
                 actor.tier != "enterprise"
                 or not actor.tenant_id
                 or str(actor.tenant_id) != context.get("tenant_id")
                 or market.get("account_kind") not in {"", "enterprise"}
-                or market.get("is_admin")
                 or market.get("impersonating_owner_id") is not None
             ):
                 return False
@@ -459,7 +466,7 @@ class RunRepair:
         approval_mode = str(context.get("chat_approval_mode") or "").strip()
         if approval_mode not in {"auto", "full"}:
             return None
-        if approval_mode == "full" and not _live_full_mode_owner(context):
+        if approval_mode == "full" and not _live_full_mode_authorized(context, step):
             return None
         from app.domain.autonomy.autonomy_guard import get_autonomy_guard
         from app.domain.autonomy.risk_types import (
@@ -512,7 +519,7 @@ class RunRepair:
         return {
             "decision": "auto_approved",
             "reason": (
-                "chat_approval_mode=full: 当前企业所有者会话请求此模式，本步骤由共享自治策略自动决定"
+                "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
                 if approval_mode == "full"
                 else "chat_approval_mode=auto: 用户已对本轮开启自动审批"
             ),

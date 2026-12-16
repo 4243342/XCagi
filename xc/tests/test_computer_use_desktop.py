@@ -12,23 +12,7 @@ from PIL import Image
 
 from app.desktop_automation import computer_desktop as module
 from app.desktop_automation.computer_desktop import PyAutoGuiComputer
-from tests.fixtures.desktop_display import FakeGui
-
-
-class FakeClipboard:
-    def __init__(self):
-        self.text = "private original clipboard"
-        self.copied = []
-        self.formats = {13}
-        self.reads = 0
-
-    def paste(self):
-        self.reads += 1
-        return self.text
-
-    def copy(self, value):
-        self.text = value
-        self.copied.append(value)
+from tests.fixtures.desktop_display import FakeClipboard, FakeGui
 
 
 @pytest.fixture

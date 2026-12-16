@@ -285,6 +285,8 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     import hmac
 
     from app.application import desktop_consent as consent
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.application.agent_orchestrator.run_repair import RunRepair
     from app.application.capability_catalog import authorized_tool_specs
     from app.fastapi_routes.desktop_automation import DesktopConsent, desktop_control
 
@@ -310,10 +312,22 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     actor.request.scope["client"] = ("127.0.0.1", 1234)
     service = ComputerUseService(tmp_path)
     assert not service.invoke("computer_status", {}, actor.context)["success"]
+
+    observe = AgentStep(node_id="n", tool_id="desktop_automation", action="computer_observe", risk="low", idempotent=False)
+    full = dict(actor.context, chat_approval_mode="full")
+    assert not RunRepair.can_auto_execute(observe, full)
     challenge = desktop_control(DesktopConsent(action="prepare"), actor.request)["challenge"]
     signature = hmac.digest(b"test-host", f"xcagi-control-v1:{challenge}".encode(), "sha256").hex()
     allow = DesktopConsent(action="allow", signature=signature)
     assert desktop_control(allow, actor.request)["active"]
+    if role == "user":
+        assert RunRepair.can_auto_execute(observe, full)
+        assert not RunRepair.can_auto_execute(observe, actor.context)
+        assert not RunRepair.can_auto_execute(observe, dict(full, _credential_authorization={}))
+        assert not RunRepair.can_auto_execute(observe, dict(other.context, chat_approval_mode="full"))
+        inputs = copy.copy(observe)
+        inputs.action, inputs.risk = "computer_execute", "high"
+        assert not RunRepair.can_auto_execute(inputs, full)
     assert service.invoke("computer_status", {}, actor.context)["enabled"]
     from app.application.computer_use import invoke_computer_use
 
@@ -341,6 +355,7 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     assert not service.invoke("computer_status", {}, other.context)["success"]
     assert not service.invoke("computer_execute", {"target": "browser"}, actor.context)["success"]
     assert not desktop_control(DesktopConsent(action="stop"), actor.request)["active"]
+    assert not RunRepair.can_auto_execute(observe, full)
     assert not service.invoke("computer_status", {}, actor.context)["success"]
     from fastapi import HTTPException
 
