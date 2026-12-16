@@ -696,7 +696,9 @@ def test_response_transport_failure_preserves_sync_state(store, monkeypatch, dir
 
 @pytest.mark.parametrize("direction", ["push", "pull"])
 @pytest.mark.parametrize("failure", ["network-down", "network-unreachable", "tls"])
-def test_request_open_transport_failure_preserves_sync_state(store, monkeypatch, direction, failure):
+def test_request_open_transport_failure_preserves_sync_state(
+    store, monkeypatch, direction, failure
+):
     import errno
     import http.client
     import ssl

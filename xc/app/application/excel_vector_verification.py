@@ -105,6 +105,7 @@ def verify_excel_vector(step, call, output, context) -> dict[str, Any]:
             or len(row["chunks"]) != before["chunk_count"]
             or output.get("chunk_count") != before["chunk_count"]
             or _chunks_digest(row["chunks"]) != before["chunks_sha256"]
+            or not row["updated_at"] >= before["captured_at"]
             or (not before["index_id"] and row["created_at"] < before["captured_at"])
         ):
             return _report("failed", "excel_index_snapshot_mismatch", source)
