@@ -10,10 +10,7 @@ from app.domain.office_draft import (
     draft_action,
     draft_proposal,
 )
-from app.domain.task_lifecycle.agent_runtime_contract import (
-    canonical_digest,
-    goal_answers,
-)
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest, goal_answers
 
 
 def _draft_call(calls, child):
@@ -23,7 +20,7 @@ def _draft_call(calls, child):
     return None
 
 
-def original_scope(parent, request_key=None, *, for_approval=False):
+def original_scope(parent, request_key=None, *, approval_states=()):
     from app.infrastructure.workspace import workspace_root
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
@@ -35,11 +32,11 @@ def original_scope(parent, request_key=None, *, for_approval=False):
     # The worker returns its receipt before the original reviewer opens the card.
     result = request.get("result")
     awaiting = (
-        for_approval
+        parent.status in approval_states
         and pending.get("state") == request.get("state") == "returned"
         and isinstance(result, dict)
         and result.get("run_id") == parent.run_id
-        and parent.status == result.get("execution_state") == "waiting_user"
+        and result.get("execution_state") == "waiting_user"
         and result.get("pending_approval") is True
         and not result.get("reconciliation_required")
         and not parent.metadata.get("reconciliation_required")
@@ -164,7 +161,7 @@ def pending_approval_preview(child, principal, read_run):
         return None
     try:
         binding = XiaoxBinding(parent)
-        scope = original_scope(parent, for_approval=True)
+        scope = original_scope(parent, approval_states=("waiting_user",))
         row = _draft_call(binding.metadata.get("calls") or {}, child)
         if (
             row is None
@@ -224,7 +221,8 @@ def publish_approved_draft(params, context):
     store, binding, child = owned
     calls = binding.metadata.get("calls") or {}
     original = _draft_call(calls, child)
-    scope = original_scope(binding.run, for_approval=True)
+    # The signed approval can project the parent as running before the child writes.
+    scope = original_scope(binding.run, approval_states=("waiting_user", "running"))
     step = next(
         (step for step in child.steps if step.step_id == context.get("step_id")), None
     )
