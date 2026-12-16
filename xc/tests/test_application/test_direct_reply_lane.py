@@ -224,3 +224,22 @@ async def test_stream_falls_back_to_the_runtime(monkeypatch):
     events = [event async for event in stream.run(Mock(), _body(), ai_tier="standard")]
     assert backend.calls == 1
     assert events == [b"backend"]
+
+
+async def test_direct_memory_uses_only_authorized_records(monkeypatch):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"收到"}')
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: False)
+    owner = Mock(return_value="")
+    recall = Mock(return_value=[{"content": "先前已回复一条"}])
+    monkeypatch.setattr("app.application.agent_task_context.authorized_personal_memory_id", owner)
+    monkeypatch.setattr("app.application.user_memory.retrieve.recall_scoped_memories", recall)
+    context = _context(_actor_authorization={}, chat_memory_evidence="forged", _chat_memory_evidence_authorized=True)
+    await lane.direct_reply(Mock(), _body("之前回过吗"), context)
+    recall.assert_not_called()
+    assert "forged" not in str(call.await_args)
+    owner.return_value = "verified-owner"
+    await lane.direct_reply(Mock(), _body("之前回过吗"), context)
+    recall.assert_called_once_with("verified-owner", "之前回过吗", limit=3)
+    messages = call.await_args.args[0]
+    assert "先前已回复一条" in messages[-2]["content"]
+    assert messages[-1]["content"] == "之前回过吗" and "forged" not in str(messages)
