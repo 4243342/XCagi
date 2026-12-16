@@ -254,6 +254,17 @@ def test_native_mac_chord_clears_flags_even_on_failure(monkeypatch):
     gui.failSafeCheck.assert_called_once()
 
 
+@pytest.mark.parametrize("key", ["return", "enter"])
+def test_mac_single_key_uses_one_native_pair(monkeypatch, key):
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    post = Mock()
+    monkeypatch.setattr(controls, "post_key", post)
+    gui = Mock()
+    module.PyAutoGuiComputer()._press(gui, [key])
+    post.assert_called_once_with(gui, key, command=False)
+    gui.keyUp.assert_not_called()
+
+
 def test_mac_text_does_not_inherit_shortcut_flags(monkeypatch):
     import sys
     from unittest.mock import call

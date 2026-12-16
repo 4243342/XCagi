@@ -482,8 +482,8 @@ class PyAutoGuiComputer:
             raise _DesktopError("input_release_failed", "输入释放未确认，请人工检查按键或鼠标状态")
 
     def _press(self, gui: Any, keys: list[str]) -> None:
-        if self._use_native_capture and platform.system() == "Darwin" and keys[:-1] == ["command"]:
-            macos_controls.post_key(gui, keys[-1], command=True)
+        if self._use_native_capture and platform.system() == "Darwin" and keys[:-1] in ([], ["command"]):
+            macos_controls.post_key(gui, keys[-1], command=len(keys) == 2)
             return
         try:
             gui.press(keys[0]) if len(keys) == 1 else gui.hotkey(*keys)

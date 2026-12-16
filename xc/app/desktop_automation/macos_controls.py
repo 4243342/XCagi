@@ -37,7 +37,7 @@ def post_key(gui, key, *, command=False):
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
     finally:
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
-    time.sleep(gui.PAUSE if command else gui.DARWIN_CATCH_UP_TIME)
+    time.sleep(gui.PAUSE if command or len(key) > 1 else gui.DARWIN_CATCH_UP_TIME)
 
 
 def write_ascii(gui, text, cancelled):
