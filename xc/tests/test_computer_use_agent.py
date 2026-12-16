@@ -369,6 +369,25 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     if role == "user":
         assert ("desktop_automation", "computer_execute") in authorized_tool_specs(actor.context)
         assert ("desktop_automation", "open_app") not in authorized_tool_specs(actor.context)
+        from app.domain.shared_services import kellai_binding_store as wallet
+
+        monkeypatch.setattr(wallet, "_store_path", lambda: tmp_path / "binding.json")
+        scope, site = ("9", "7", "41"), "https://www.douyin.com"
+        peer = "test_profile_1234"
+        wallet.save_browser_account(scope, site, "service", owner_profile=peer, owner_number="owner")
+        assert service.invoke("computer_status", {}, actor.context)["kellai"] == {
+            "sites": [site], "login": "browser"
+        }
+        assert not wallet.browser_accounts(("9", "7", "42"))
+        assert wallet.browser_accounts(scope, (peer, "owner"))["role"] == "本人账号"
+        assert wallet.browser_accounts(scope, ("self", "service"))["role"] == "接待账号"
+        assert wallet.browser_accounts(scope, ("other", "owner"))["role"] == "未匹配"
+        assert wallet.browser_accounts(scope, (peer, "other"))["role"] == "未匹配"
+        assert not wallet.connection_credentials()
+        with pytest.raises(ValueError):
+            wallet.save_browser_account(scope, site + "/?key=unsafe", "service")
+        wallet.save_browser_account(scope, site, None)
+        assert not wallet.browser_accounts(scope)
     assert not service.invoke("computer_status", {}, other.context)["success"]
     assert not service.invoke("computer_execute", {"target": "browser"}, actor.context)["success"]
     assert not desktop_control(DesktopConsent(action="stop"), actor.request)["active"]

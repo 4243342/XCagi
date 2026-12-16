@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import tempfile
 from contextlib import contextmanager
@@ -12,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from app.desktop_runtime.desktop_runtime_paths import ensure_desktop_dirs
+from app.domain.browser_policy import canonical_origin
 from app.domain.shared_services import kellai_credentials as credentials
 from app.mod_sdk.audit import write_audit_event
+from app.utils.path_io.json_records import canonical_digest as evidence_hash
 from app.utils.process_lock import exclusive_file_lock
 
 PAIRING_TTL_MINUTES = 15
@@ -457,6 +460,56 @@ def outbound_grant(ticket: dict[str, Any], scope: str):
             raise
         _audit_required(connection, "use", "authorized", scope)
         yield token
+
+
+def _site(scope: tuple[str, str, str], url: str) -> str:
+    origin = canonical_origin(url, configured=True)
+    if not (origin.startswith("https://") and len(scope) == 3 and all(scope)):
+        raise ValueError("invalid local account scope")
+    return origin
+
+
+def save_browser_account(scope: tuple[str, str, str], url: str, account: str | None, *,
+                         owner_profile: str = "", owner_number: str = "") -> None:
+    """Operator-managed bookmarks. The browser owns login. None forgets only this site."""
+    origin = _site(scope, url)
+    with _locked():
+        state = _read()
+        sites = state.setdefault("browser_accounts", {}).setdefault(evidence_hash(scope), {})
+        if account is None:
+            sites.pop(origin, None)
+        else:
+            if not re.fullmatch(r"[a-zA-Z0-9_.-]{3,64}", account):
+                raise ValueError("invalid public account ID")
+            record = {"account": evidence_hash(account)}
+            if owner_profile or owner_number:
+                if (origin != "https://www.douyin.com" or owner_number == account
+                        or not re.fullmatch(r"[a-zA-Z0-9_.-]{3,64}", owner_number)
+                        or not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", owner_profile)):
+                    raise ValueError("invalid Douyin profile pair")
+                record["owner"] = evidence_hash([owner_profile, owner_number])
+            sites[origin] = record
+        _write(state)
+
+
+def browser_accounts(scope: tuple[str, str, str], profile=None) -> dict:
+    """Only return public origins or a page label. Never authorize a message or command."""
+    try:
+        sites = _read().get("browser_accounts", {}).get(evidence_hash(scope), {})
+    except credentials.KellaiCredentialError as exc:
+        raise ValueError("客来来账号记录不可读") from exc
+    if profile is None:
+        return {"sites": [url for url in sites if _site(scope, url) == url], "login": "browser"} if sites else {}
+    url = "https://www.douyin.com"
+    if not (record := sites.get(url)):
+        return {}
+    subject, number = profile
+    label = "未匹配"
+    if subject == "self" and record.get("account") == evidence_hash(number):
+        label = "接待账号"
+    elif subject != "self" and record.get("owner") == evidence_hash([subject, number]):
+        label = "本人账号"
+    return {"site": url, "role": label, "scope": "仅当前主页，不证明消息来源或授予权限"}
 
 
 def disconnect() -> dict[str, Any]:

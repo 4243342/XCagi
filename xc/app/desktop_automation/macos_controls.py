@@ -329,7 +329,7 @@ def observation_change(observation, image, frame):
     return "前台控件或定位目标发生变化，请重新观察"
 
 
-def _web_document(api, window, pid):
+def _web_document(api, window, pid, *, profile=False):
     # Only the top web area. Never inspect address suggestions, embedded frames or fields.
     stack = [window]
     for _ in range(_MAX_ELEMENTS):
@@ -340,13 +340,39 @@ def _web_document(api, window, pid):
             return ""
         role = api.text(node, "AXRole")
         if role == "AXWebArea":
-            return api.text(node, "AXURL")
+            url = api.text(node, "AXURL")
+            if not profile:
+                return url
+            return _profile_header(api, node, pid, url)
         if role in {"AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXTabGroup"}:
             stack.extend(reversed(api.children(node, _MAX_ELEMENTS)))
     return ""
 
 
-def document_origin(expected):
+def _profile_header(api, node, pid, url):
+    match = re.fullmatch(r"https://www\.douyin\.com/user/([a-zA-Z0-9_-]+)/?(?:[?#].*)?", url)
+    if not match:
+        return ""
+    # Read only the public profile header. Skip inputs, embedded frames and posts.
+    header = [node]
+    for _ in range(_MAX_ELEMENTS):
+        if not header:
+            break
+        item = header.pop()
+        if api.checked_pid(item) != pid:
+            return ""
+        role = api.text(item, "AXRole")
+        if role == "AXStaticText":
+            text = api.text(item, "AXValue")
+            number = re.fullmatch(r"(?:获赞\s*\S+\s*)?抖音号[：:]\s*([a-zA-Z0-9_.-]{3,64})", text.strip())
+            if number and api.text(node, "AXURL") == url:
+                return match[1], number[1]
+        elif item == node or role in {"AXGroup", "AXScrollArea", "AXGenericContainer", "AXSection"}:
+            header.extend(reversed(api.children(item, _MAX_ELEMENTS)))
+    return ""
+
+
+def _focused_document(expected, *, profile=False):
     """Read the focused window's document, never the editable address field."""
     from app.domain.browser_policy import canonical_origin
 
@@ -354,13 +380,21 @@ def document_origin(expected):
         pid, window = api.foreground()
         if (pid, _window_number(api, pid, window)) != (expected.get("process_id"), expected.get("window_handle")):
             return None
-        url = _web_document(api, window, pid) or api.text(window, "AXDocument") or api.text(window, "AXURL")
+        url = _web_document(api, window, pid, profile=profile)
         if not _focused(api, pid, window):
             return None
         try:
-            return canonical_origin(url)
+            return url if profile else canonical_origin(url or api.text(window, "AXDocument") or api.text(window, "AXURL"))
         except ValueError:
             return ""
+
+
+def document_origin(expected):
+    return _focused_document(expected)
+
+
+def document_profile(expected):
+    return _focused_document(expected, profile=True)
 
 
 def finish_navigation(result, assertion, expected, cancelled):

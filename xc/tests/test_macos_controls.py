@@ -411,3 +411,17 @@ def test_control_read_only_counts_for_matching_verified_navigation(monkeypatch):
     assert not results.navigation_read(read, [dict(nav, generation=3)], bool)
     assert not results.navigation_read(read, [dict(nav, params={"snapshot_id": "other"})], bool)
     assert not results.navigation_read(read, [], bool)
+
+
+def test_douyin_profile_only_matches_the_top_document_and_header(observed):
+    api, view = observed
+    url = "https://www.douyin.com/user/profile_12345678"
+    api.nodes[2] = {"AXRole": "AXWebArea", "AXURL": url, "children": [5]}
+    api.nodes[5] = {"AXRole": "AXStaticText", "AXValue": "获赞 15 抖音号： account_1"}
+    api.text = lambda n, k: api.nodes[n].get(k, "")
+    assert controls.document_profile(view) == ("profile_12345678", "account_1")
+    api.nodes[2]["AXURL"] = url.replace(".com", ".com.example.org")
+    assert not controls.document_profile(view)
+    api.nodes[2]["AXURL"] = url
+    api.nodes[5]["AXRole"] = "AXTextField"
+    assert not controls.document_profile(view)

@@ -365,10 +365,20 @@ class ComputerUseService:
             enabled = env_flag("XCAGI_COMPUTER_USE_ENABLED") or local
             if local and action == "computer_execute" and params.get("target") != "desktop":
                 return _failure("computer_permission_denied", "本机授权不包含浏览器自动化")
+            wallet_scope, sites = None, {}
+            if local and action in {"computer_status", "computer_observe"}:
+                actor = context["_actor_authorization"]
+                if desktop_consent.permits_admin_action(actor, action):
+                    from app.domain.shared_services.kellai_binding_store import browser_accounts
+
+                    wallet_scope = (str(actor["tenant_id"]), str(actor["user_id"]),
+                                    str(actor["market_authorization"]["session_owner_id"]))
+                    sites = browser_accounts(wallet_scope)
             if action == "computer_status":
                 return {
                     "success": True,
                     "enabled": enabled,
+                    **({"kellai": sites} if sites else {}),
                     "desktop_mode": is_desktop_mode(),
                     "application_capture_supported": False,
                     "dependencies": {
@@ -424,6 +434,13 @@ class ComputerUseService:
                     observation = self._desktop().observe(**params)
                     if not observation.get("success"):
                         return observation
+                    controls = observation.get("native_controls") or {}
+                    if sites and controls.get("source") == "ax" and controls.get("window_handle"):
+                        from app.desktop_automation.macos_controls import document_profile
+
+                        profile = document_profile(controls)
+                        if profile and (label := browser_accounts(wallet_scope, profile)):
+                            observation = {"kellai_profile": label, **observation}
                     return self._save_observation(owner, observation, params.get("grounding_query"), context.get("parent_run_id"))
             return self._execute(params, context, owner)
         except ProfileStoreUnavailable:
