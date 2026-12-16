@@ -329,6 +329,23 @@ def observation_change(observation, image, frame):
     return "前台控件或定位目标发生变化，请重新观察"
 
 
+def _web_document(api, window, pid):
+    # Only the top web area. Never inspect address suggestions, embedded frames or fields.
+    stack = [window]
+    for _ in range(_MAX_ELEMENTS):
+        if not stack:
+            break
+        node = stack.pop()
+        if api.checked_pid(node) != pid:
+            return ""
+        role = api.text(node, "AXRole")
+        if role == "AXWebArea":
+            return api.text(node, "AXURL")
+        if role in {"AXWindow", "AXGroup", "AXScrollArea", "AXSplitGroup", "AXTabGroup"}:
+            stack.extend(reversed(api.children(node, _MAX_ELEMENTS)))
+    return ""
+
+
 def document_origin(expected):
     """Read the focused window's document, never the editable address field."""
     from app.domain.browser_policy import canonical_origin
@@ -337,7 +354,7 @@ def document_origin(expected):
         pid, window = api.foreground()
         if (pid, _window_number(api, pid, window)) != (expected.get("process_id"), expected.get("window_handle")):
             return None
-        url = api.text(window, "AXDocument") or api.text(window, "AXURL")
+        url = _web_document(api, window, pid) or api.text(window, "AXDocument") or api.text(window, "AXURL")
         if not _focused(api, pid, window):
             return None
         try:
@@ -353,14 +370,14 @@ def finish_navigation(result, assertion, expected, cancelled):
     while not cancelled():
         try:
             origin = document_origin(expected)
-        except BOUNDARY_ERRORS:
-            break
+        except (ValueError, OSError):
+            origin = ""
         if origin is None:
-            break
+            return {**result, "message": "回读时已离开原窗口，未确认跳转"}
         if origin == assertion["expected"]:
             return {**result, "success": True, "verified": True, "status": "verified",
                     "verification": observed_assertion(assertion, origin)}
         if time.monotonic() >= deadline:
             break
         time.sleep(0.1)
-    return result
+    return {**result, "message": "未读到匹配的原窗口网页地址，未重复提交"}

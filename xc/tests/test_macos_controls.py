@@ -345,9 +345,22 @@ def test_navigation_receipt_checks_original_site_without_replaying(monkeypatch):
     original = {"status": "needs_verification", "success": False, "executed": True}
     read = Mock(side_effect=[None, "https://other.example.org", "https://example.org"])
     monkeypatch.setattr(controls, "document_origin", read)
-    assert controls.finish_navigation(original, assertion, {}, lambda: False) == original
+    assert not controls.finish_navigation(original, assertion, {}, lambda: False)["success"]
     result = controls.finish_navigation(original, assertion, {}, lambda: False)
     assert _assertion_matches(assertion, result["verification"], 0)
     assert "example.org" not in str(result)
-    assert controls.finish_navigation(original, assertion, {}, lambda: True) == original
+    assert not controls.finish_navigation(original, assertion, {}, lambda: True)["success"]
     assert read.call_count == 3
+
+
+def test_document_origin_ignores_address_bar_and_nested_web_content():
+    api = Mock()
+    api.checked_pid.return_value = 73
+    api.children.side_effect = lambda node, _: {1: [2, 3], 3: [4]}[node]
+    api.text.side_effect = lambda n, k: {
+        (1, "AXRole"): "AXWindow", (2, "AXRole"): "AXTextField",
+        (3, "AXRole"): "AXGroup", (4, "AXRole"): "AXWebArea",
+        (4, "AXURL"): "https://example.org/page",
+    }[n, k]
+    assert controls._web_document(api, 1, 73) == "https://example.org/page"
+    assert controls._web_document(api, 1, 99) == ""

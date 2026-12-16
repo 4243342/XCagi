@@ -10,6 +10,7 @@ import copy
 import json
 import logging
 import re
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -1044,8 +1045,14 @@ class XiaoxToolBridge:
 
             if isinstance(params.get("steps"), list):
                 params = {**params, "steps": [_desktop_keys(step) for step in params["steps"]]}
-            if "request_id" not in params and observed_desktop_batch(binding, params):
-                params = {**params, "request_id": params["snapshot_id"]}
+            if observed_desktop_batch(binding, params):
+                from app.domain.autonomy.computer_use_policy import navigation_assertion
+
+                params = {"request_id": params["snapshot_id"], **params}
+                steps = params.get("steps")
+                if sys.platform == "darwin" and "verification" not in params and navigation_assertion(steps) and len(steps) == 3:
+                    # Commit the edited location before Return, before freezing approval and deduplication.
+                    params["steps"] = [steps[0], steps[1], copy.deepcopy(steps[0]), steps[2]]
         office = (spec.tool_id, spec.action) == OFFICE_ACTION
         if office and set(params) == {"output_format", "prompt", "request"}:
             prompt = params["prompt"]

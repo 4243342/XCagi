@@ -111,7 +111,7 @@ class AXSession:
 
     def text(self, node, name):
         value = self.attr(node, name)
-        if name == "AXURL" and value and self.cf.CFGetTypeID(value) == self.cf.CFURLGetTypeID():
+        if name in {"AXURL", "AXDocument"} and value and self.cf.CFGetTypeID(value) == self.cf.CFURLGetTypeID():
             value = self.cf.CFURLGetString(value)
         if not value or self.cf.CFGetTypeID(value) != self.cf.CFStringGetTypeID():
             return ""
