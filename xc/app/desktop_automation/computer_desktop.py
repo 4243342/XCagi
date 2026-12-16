@@ -205,6 +205,8 @@ def _require_plain_text_clipboard() -> None:
 class PyAutoGuiComputer:
     """Thin synchronous adapter; the caller owns locks, stop state and replay prevention."""
 
+    browser_sites = ()
+
     def __init__(self, *, gui: Any = None, clipboard: Any = None) -> None:
         self._gui = gui
         self._use_native_capture = gui is None
@@ -311,8 +313,13 @@ class PyAutoGuiComputer:
                 if controls is not None:
                     observation["native_controls"] = controls
                     native = query is None and observation.get("capture_method") == "screencapturekit"
-                    if system == "Darwin" and (digest := macos_controls.window_digest(controls, image, native=native)):
-                        observation["window_digest"] = digest
+                    if system == "Darwin":
+                        digest = None
+                        if native and "https://www.douyin.com" in self.browser_sites:
+                            digest = macos_controls.web_editor_digest(controls)
+                        digest = digest or macos_controls.window_digest(controls, image, native=native)
+                        if digest:
+                            observation["window_digest"] = digest
             if query is not None:
                 observation["grounding"] = control_grounding.locate(
                     controls, image, query, grounding_mode, (observation["input_width"], observation["input_height"])
@@ -702,7 +709,12 @@ class PyAutoGuiComputer:
                 else:
                     steps = [{"action": "click", "x": current["x"], "y": current["y"]}]
             before, before_image = self._capture(gui)
-            if not _same_observation(before, expected):
+            editor = expected.get("window_digest", "").startswith("editor:")
+            if editor:
+                if (platform.system() != "Darwin" or not macos_controls.reply_batch(steps)
+                        or not _same_observation(before, expected, pixels=False)):
+                    return _failed("stale_observation", "当前回复框只支持单次输入与确认", status="stale_observation")
+            elif not _same_observation(before, expected):
                 change = "屏幕已经变化，请重新观察后规划"
                 if platform.system() == "Darwin" and _same_observation(before, expected, pixels=False):
                     change = macos_controls.keyboard_change(steps, expected, before_image)
@@ -772,6 +784,14 @@ class PyAutoGuiComputer:
                     )
                 if step["action"] in {"type", "press"}:
                     self._require_keyboard_target(expected)
+                    if editor and expected["window_digest"] != macos_controls.web_editor_digest(
+                        expected, steps[0]["text"] if completed else ""
+                    ):
+                        return _failed("stale_observation", "会话或草稿已变化，已停止输入",
+                                       status="outcome_unknown" if completed else "stale_observation",
+                                       uncertain=bool(completed), completed=completed)
+                if editor and cancelled():
+                    return _failed("cancelled", "输入已取消", status="cancelled", completed=completed)
                 started = True
                 restored, stopped = self._step(gui, step, previous, expected, cancelled=cancelled)
                 if restored is not None:

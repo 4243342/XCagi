@@ -431,7 +431,10 @@ class ComputerUseService:
                             "computer_application_capture_unsupported",
                             "当前宿主无法验证图像仅来自指定应用，未采集任何画面或控件。",
                         )
-                    observation = self._desktop().observe(**params)
+                    desktop = self._desktop()
+                    if sites:
+                        desktop.browser_sites = sites["sites"]
+                    observation = desktop.observe(**params)
                     if not observation.get("success"):
                         return observation
                     controls = observation.get("native_controls") or {}

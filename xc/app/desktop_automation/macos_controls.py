@@ -199,6 +199,66 @@ def window_digest(controls, image, *, native=False):
     return ("sc:" if native else "") + digest.hexdigest()
 
 
+def web_editor_digest(expected, draft=""):
+    """Bind a focused Douyin text area to its actual page, peer context and draft."""
+    with macos_ax.session() as api:
+        pid, window = api.foreground()
+        if identity(expected) != (_window_number(api, pid, window), pid):
+            return ""
+        system = api.own(api.ax.AXUIElementCreateSystemWide())
+        editor = api.attr(system, "AXFocusedUIElement")
+        if (not editor or api.checked_pid(editor) != pid or api.text(editor, "AXRole") != "AXTextArea"
+                or not api.equal(api.attr(editor, "AXWindow"), window)
+                or api.text(editor, "AXSubrole") == "AXSecureTextField"):
+            return ""
+        bounds = _bounds(api, editor, _size())
+        if not bounds or not api.hit(editor, bounds) or not api.attr(editor, "AXValue"):
+            return ""
+        node = editor
+        for _ in range(40):
+            node = api.attr(node, "AXParent")
+            if not node or api.checked_pid(node) != pid:
+                return ""
+            if api.text(node, "AXRole") == "AXWebArea":
+                break
+        else:
+            return ""
+        url = api.text(node, "AXURL")
+        if not url.startswith("https://www.douyin.com/") or url != _web_document(api, window, pid):
+            return ""
+        # Discard all page data after hashing. No clipboard, message or DOM content in the receipt.
+        digest = hashlib.sha256(json.dumps([pid, url, bounds, _identity(api, editor)]).encode())
+        pending, found = [node], False
+        for _ in range(1024):
+            if not pending:
+                break
+            current = pending.pop()
+            if api.checked_pid(current) != pid:
+                return ""
+            role = api.text(current, "AXRole")
+            if api.equal(current, editor):
+                digest.update(b"focused-editor")
+                found = True
+                continue
+            if role in _EDIT_ROLES or (current != node and role == "AXWebArea"):
+                continue
+            text = api.text(current, "AXValue") if role == "AXStaticText" else ""
+            link = api.text(current, "AXURL") if role == "AXLink" else ""
+            digest.update(json.dumps([role, text, link, api.text(current, "AXTitle")]).encode())
+            pending.extend(reversed(api.children(current, 1024)))
+        if (pending or not found or not _focused(api, pid, window)
+                or not api.equal(api.attr(system, "AXFocusedUIElement"), editor)
+                or api.text(editor, "AXValue").strip("\u200b\ufeff") != draft):
+            return ""
+        return "editor:" + digest.hexdigest()
+
+
+def reply_batch(steps):
+    return (len(steps) in (1, 2) and steps[0].get("action") == "type"
+            and not any(c in steps[0]["text"] for c in "\r\n\t")
+            and (len(steps) == 1 or steps[1] == {"action": "press", "keys": ["enter"]}))
+
+
 def keyboard_change(steps, expected, image):
     """An approved keyboard batch may ignore only changes outside its original window."""
     digest = expected.get("window_digest")
@@ -316,6 +376,8 @@ def observation_change(observation, image, frame):
     if not focus or foreground_identity() != focus:
         return "前台窗口已切换或无法识别，请聚焦目标窗口"
     digest = observation.get("window_digest", "")
+    if digest.startswith("editor:"):
+        return None if web_editor_digest(controls) == digest else "回复框或会话已切换"
     if digest.startswith("sc:"):
         if digest == window_digest(inspect_window_controls(), frame, native=True):
             return None

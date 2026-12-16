@@ -425,3 +425,24 @@ def test_douyin_profile_only_matches_the_top_document_and_header(observed):
     api.nodes[2]["AXURL"] = url
     api.nodes[5]["AXRole"] = "AXTextField"
     assert not controls.document_profile(view)
+
+
+def test_web_editor_pins_draft_peer_focus_and_no_extra_steps(observed):
+    api, view = observed
+    api.own, api.ax = lambda v: v, Mock()
+    api.attr = lambda n, k: {"AXFocusedUIElement": 5, "AXWindow": 1, "AXParent": 2, "AXValue": 7}[k]
+    api.nodes[2] = {"AXRole": "AXWebArea", "AXURL": "https://www.douyin.com/user/profile", "children": [5, 6]}
+    api.nodes[5] = {"AXRole": "AXTextArea", "AXValue": ""}
+    api.nodes[6] = {"AXRole": "AXStaticText", "AXValue": "peer A"}
+    api.text = lambda n, k: api.nodes[n].get(k, "")
+    initial = controls.web_editor_digest(view)
+    assert initial.startswith("editor:")
+    api.nodes[5]["AXValue"] = "你好"
+    assert not controls.web_editor_digest(view)
+    assert controls.web_editor_digest(view, "你好") == initial
+    api.nodes[6]["AXValue"] = "peer B"
+    assert controls.web_editor_digest(view, "你好") != initial
+    batch = [{"action": "type", "text": "你好"}, {"action": "press", "keys": ["enter"]}]
+    assert controls.reply_batch(batch)
+    assert not controls.reply_batch(batch + batch[1:])
+    assert not controls.reply_batch([{"action": "type", "text": "你好\n"}])
