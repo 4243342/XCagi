@@ -280,3 +280,20 @@ def test_mac_background_change_requires_unchanged_target_and_controls(monkeypatc
     assert not ax.unchanged_window(controls, original, latest, outside)
     latest.putpixel((2, 2), (2, 3, 4))
     assert not ax.unchanged_window(controls, original, latest, None)
+
+
+def test_exact_keyboard_window_pixels_independent_of_desktop_overlay(monkeypatch):
+    view = {"window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8],
+            "input_size": [16, 12], "controls": []}
+    screen = Image.new("RGB", (16, 12))
+    target = Image.new("RGB", (7, 7))
+    capture = Mock(return_value=target)
+    monkeypatch.setattr(controls.macos_capture, "window_image", capture)
+    monkeypatch.setattr(controls, "inspect_window_controls", lambda: view.copy())
+    expected = {**view, "window_digest": controls.window_digest(view, screen, native=True)}
+    capture.assert_called_once_with(3, 4)
+    screen.putpixel((3, 3), (1, 1, 1))
+    assert not controls.keyboard_change([{"action": "press"}], expected, screen)
+    assert controls.keyboard_change([{"action": "click"}], expected, screen)
+    target.putpixel((3, 3), (1, 1, 1))
+    assert controls.keyboard_change([{"action": "press"}], expected, screen)

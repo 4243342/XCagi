@@ -440,6 +440,7 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     params = dict(params, snapshot_id=observed["tool_calls"][0]["output"]["snapshot_id"])
     del params["request_id"]
+    params["steps"] = [{"action": "press", "keys": "Command+L"}, {"action": "press", "keys": "enter"}]
     _invoke(bridge, grant.mcp_token, "execute_action", {
         "call_id": "input", "tool_id": "desktop_automation", "action": "computer_execute", "params": params,
     })
@@ -450,4 +451,6 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     assert any(event.event_type == "step.auto_approved" for event in child.events), child.status
     assert child.steps[0].params["request_id"] == params["snapshot_id"]
     assert child.steps[0].output["executed"] is True, child.steps[0].output
-    assert [steps for steps, _ in adapter.calls] == [params["steps"]]
+    assert [steps for steps, _ in adapter.calls] == [[
+        {"action": "press", "keys": ["command", "l"]}, {"action": "press", "keys": ["enter"]},
+    ]]

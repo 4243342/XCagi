@@ -310,7 +310,8 @@ class PyAutoGuiComputer:
                     return _failed("controls_unavailable", "无法读取前台窗口的原生控件")
                 if controls is not None:
                     observation["native_controls"] = controls
-                    if system == "Darwin" and (digest := macos_controls.window_digest(controls, image)):
+                    native = query is None and observation.get("capture_method") == "screencapturekit"
+                    if system == "Darwin" and (digest := macos_controls.window_digest(controls, image, native=native)):
                         observation["window_digest"] = digest
             if query is not None:
                 observation["grounding"] = control_grounding.locate(
@@ -482,8 +483,6 @@ class PyAutoGuiComputer:
 
     def _press(self, gui: Any, keys: list[str]) -> None:
         if self._use_native_capture and platform.system() == "Darwin" and keys[:-1] == ["command"]:
-            # Bind the modifier to the character event. Separate modifier events
-            # do not reliably carry over to the next Quartz event in a worker.
             gui.failSafeCheck()
             code = gui.platformModule.keyboardMapping.get(keys[-1])
             if code is None:

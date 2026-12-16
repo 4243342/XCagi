@@ -8,7 +8,7 @@ import sys
 import time
 from collections import Counter
 
-from app.desktop_automation import macos_ax
+from app.desktop_automation import macos_ax, macos_capture
 from app.desktop_automation.control_grounding import normalized_text
 from app.utils.operational_errors import BOUNDARY_ERRORS
 
@@ -150,7 +150,7 @@ def identity(controls):
     return None
 
 
-def window_digest(controls, image):
+def window_digest(controls, image, *, native=False):
     """Bind the original AX tree and exact foreground pixels, never store the image."""
     if not identity(controls) or controls.get("truncated"):
         return None
@@ -171,9 +171,10 @@ def window_digest(controls, image):
             )) if item.get("control_type") == "RadioButton" else item
             for item in controls["controls"]
         ]
-    digest = hashlib.sha256(json.dumps([stable, image.size], sort_keys=True).encode())
-    digest.update(image.crop(box).tobytes())
-    return digest.hexdigest()
+    pixels = macos_capture.window_image(*identity(controls)) if native else image.crop(box)
+    digest = hashlib.sha256(json.dumps([stable, image.size, pixels.size], sort_keys=True).encode())
+    digest.update(pixels.tobytes())
+    return ("sc:" if native else "") + digest.hexdigest()
 
 
 def keyboard_change(steps, expected, image):
@@ -186,7 +187,7 @@ def keyboard_change(steps, expected, image):
         return "未能完整读取审批后的前台窗口，请将目标窗口置前后重新观察"
     if identity(controls) != identity(expected):
         return "审批后前台窗口已切换，请切回原窗口并重新观察"
-    if digest != window_digest(controls, image):
+    if digest != window_digest(controls, image, native=digest.startswith("sc:")):
         return "原窗口画面、位置或控件已变化，请重新观察"
     return None
 
@@ -292,6 +293,11 @@ def observation_change(observation, image, frame):
     focus = identity(controls)
     if not focus or foreground_identity() != focus:
         return "前台窗口已切换或无法识别，请聚焦目标窗口"
+    digest = observation.get("window_digest", "")
+    if digest.startswith("sc:"):
+        if digest == window_digest(inspect_window_controls(), frame, native=True):
+            return None
+        return "目标窗口内容或控件已变化，请重新观察"
     if unchanged_window(controls, image, frame, observation.get("grounding")):
         return None
     if not observation.get("window_digest"):

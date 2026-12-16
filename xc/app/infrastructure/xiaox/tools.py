@@ -1027,11 +1027,17 @@ class XiaoxToolBridge:
         refusal = {"success": False, "verified": False, "status": "not_started"}
         params = coerce_schema_scalars(spec.input_schema, params)
         if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
-            params.get("target") == "desktop" and "request_id" not in params
+            params.get("target") == "desktop"
         ):
             from app.application.agent_runtime.task_complexity import observed_desktop_batch
 
-            if observed_desktop_batch(binding, params):
+            if isinstance(params.get("steps"), list):
+                params = {**params, "steps": [
+                    dict(step, keys=[key.strip().lower() for key in step["keys"].split("+")] if step["keys"] != "+" else ["+"])
+                    if isinstance(step, dict) and step.get("action") == "press" and isinstance(step.get("keys"), str)
+                    else step for step in params["steps"]
+                ]}
+            if "request_id" not in params and observed_desktop_batch(binding, params):
                 params = {**params, "request_id": params["snapshot_id"]}
         office = (spec.tool_id, spec.action) == OFFICE_ACTION
         if office and set(params) == {"output_format", "prompt", "request"}:
