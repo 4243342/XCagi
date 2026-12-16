@@ -1,9 +1,12 @@
-"""Safe schema bootstrap for a completely empty local SQLite database."""
+"""Schema bootstrap and versioned migration shared with standalone startup."""
 
 from __future__ import annotations
 
 import sqlalchemy as sa
 from sqlalchemy.engine import Connection
+
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 
 
 def bootstrap_empty_sqlite(connection: Connection, metadata: sa.MetaData) -> bool:
@@ -37,4 +40,28 @@ def bootstrap_empty_sqlite(connection: Connection, metadata: sa.MetaData) -> boo
     return True
 
 
-__all__ = ["bootstrap_empty_sqlite"]
+def upgrade_unified_models_20261216(connection: Connection) -> None:
+    """Frozen Alembic revision body. Standalone startup never stamps other revisions."""
+    schema = sa.inspect(connection)
+    operations = Operations(MigrationContext.configure(connection))
+    for table, columns in {
+        "users": (
+            sa.Column("avatar_path", sa.String(512), nullable=False, server_default=""),
+            sa.Column("avatar_version", sa.Integer(), nullable=False, server_default="0"),
+        ),
+        "knowledge_collections": (
+            sa.Column("embedding_provider", sa.String(64), server_default=""),
+            sa.Column("embedding_source", sa.String(64), server_default=""),
+            sa.Column("chunk_config", sa.Text(), server_default=""),
+        ),
+    }.items():
+        if schema.has_table(table):
+            existing = {col["name"] for col in schema.get_columns(table)}
+            for column in columns:
+                if column.name not in existing:
+                    operations.add_column(
+                        table, column, if_not_exists=connection.dialect.name == "postgresql"
+                    )
+
+
+__all__ = ["bootstrap_empty_sqlite", "upgrade_unified_models_20261216"]

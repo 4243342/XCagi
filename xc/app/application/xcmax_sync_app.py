@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 
@@ -45,9 +46,18 @@ def apply_inbox(limit: int = 200, **kwargs: Any) -> Any:
 
 
 def pull_from_remote(*, remote_host: str, remote_port: int, **kwargs: Any) -> Any:
+    from app.db.xcmax_sync import SyncDb
     from app.domain.shared_services.xcmax_sync_service import pull_from_remote as _pull
 
-    return _pull(remote_host=remote_host, remote_port=remote_port, **kwargs)
+    result = _pull(remote_host=remote_host, remote_port=remote_port, **kwargs)
+    # A confirmed empty page proves contact, but must never advance the business cursor.
+    SyncDb.write_meta("peer_pull", {
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ok": "error" not in result,
+        "host": remote_host,
+        "port": remote_port,
+    })
+    return result
 
 
 def read_sync_meta(key: str) -> dict[str, Any]:

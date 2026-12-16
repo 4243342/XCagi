@@ -114,8 +114,8 @@
           <div class="card-header">
             <i class="fa fa-refresh card-icon" aria-hidden="true"></i>
             <h3>双向同步</h3>
-            <span class="status-badge" :class="syncStatus.state !== 'ready' ? 'badge-info' : syncStatus.healthy ? 'badge-ok' : 'badge-warn'">
-              {{ observationLabel(syncStatus.state) || (syncStatus.healthy ? '队列已清空' : '待同步') }}
+            <span class="status-badge" :class="syncStatus.state !== 'ready' ? 'badge-info' : syncStatus.healthy && syncStatus.lastPullOk === true ? 'badge-ok' : 'badge-warn'">
+              {{ observationLabel(syncStatus.state) || (syncStatus.healthy ? syncStatus.peer : '待同步') }}
             </span>
           </div>
           <div v-if="syncStatus.state === 'loading'" class="card-state card-state--skeleton" role="status" aria-busy="true">
@@ -124,6 +124,7 @@
           </div>
           <p v-else-if="syncStatus.state !== 'ready'" class="card-state" :class="`is-${syncStatus.state}`">{{ ({ error: '读取失败，请点右上角「刷新状态」重试' })[syncStatus.state] || '尚未读取，点右上角「刷新状态」获取' }}</p>
           <dl v-else class="card-info">
+            <dt>最近拉取</dt><dd>{{ syncStatus.lastPullAt || '—' }} · {{ syncStatus.peer }}</dd>
             <dt>本地游标</dt><dd>{{ syncStatus.localCursor ?? '—' }}</dd>
             <dt>已拉取服务器游标</dt><dd>{{ syncStatus.remoteCursor ?? '—' }}</dd>
             <dt>待发送</dt><dd>{{ syncStatus.outboxCount != null ? `${syncStatus.outboxCount} 条` : '—' }}</dd>
@@ -133,10 +134,10 @@
             <dt>冲突数</dt><dd>{{ syncStatus.conflictCount ?? '—' }}</dd>
           </dl>
           <div class="card-actions">
-            <button class="btn btn-primary btn-sm" :disabled="syncing || !remoteStatus.reachable" @click="triggerPush">
+            <button class="btn btn-primary btn-sm" :disabled="syncing || !remoteStatus.reachable || syncStatus.peerConfigured === false" @click="triggerPush">
               {{ syncing ? '推送中...' : '推送本地变更' }}
             </button>
-            <button class="btn btn-secondary btn-sm" :disabled="syncing || !remoteStatus.reachable" @click="triggerPull">
+            <button class="btn btn-secondary btn-sm" :disabled="syncing || !remoteStatus.reachable || syncStatus.peerConfigured === false" @click="triggerPull">
               拉取服务器变更
             </button>
           </div>
