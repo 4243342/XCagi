@@ -531,6 +531,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } else streamMessage.liveSteps = projected
         }
       }
+      let doneApplied = false
       let detachedImport = false
       const aiChatRound = useAiSdkChatRound({
         onEvent: (event) => {
@@ -542,7 +543,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         },
         onMessage: (message) => {
           if (detachedImport) return
-          if (earlyQueue || !canUpdateStream() || !streamMessage) return
+          if (doneApplied || earlyQueue || !canUpdateStream() || !streamMessage) return
           if (streamMessage.streamStatus !== 'streaming') streamMessage.streamStatus = 'streaming'
           if (!toolProjectionDirty) return
           latestToolParts = message.parts
@@ -582,7 +583,6 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       const ttsShouldSpeakThisMessage = ttsEnabled.value
       let receivedDone = false
       let completeArtifacts = () => {}
-      let doneApplied = false
       const applyDonePayload = () => {
         if (doneApplied || !isOwnerCurrent()) return
         doneApplied = true
@@ -772,7 +772,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             // 工具 parts 由 AI SDK 组装；旁路只处理控制面与既有业务刷新。
             if (canUpdateStream() && streamMessage) {
               if (ev.phase !== 'finished') delete streamMessage.waitingHint
-              const label = ev.label || (ev.phase === 'finished' ? '正在核对工具结果…' : '正在调用工具…')
+              const label = ev.label || (ev.phase === 'finished' ? '已收到工具结果' : '正在调用工具…')
               streamMessage.toolProgressLabel = label
               setLoadingProgress(label, requestScope.sessionId)
             }
@@ -795,6 +795,25 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } else if (ev.type === 'done') {
             doneResult = ev.result
             receivedDone = true
+            const payload = asPlannerPayload(doneResult)
+            const status = conversationStatus(payload)
+            if (!earlyQueue && !awaitingAuthorization && !sseError && !isRuntimeQueued(payload)
+              && (status === 'ready' || status === 'error') && payload.response) {
+              // The saved terminal frame owns the reply. EOF and history refresh can arrive later.
+              streamTextFromAi = false
+              flushToolProjection()
+              applyDonePayload()
+              if (streamMessage) {
+                streamMessage.streamStatus = status
+                delete streamMessage.streamingShell
+                delete streamMessage.toolProgressLabel
+                delete streamMessage.waitingHint
+              }
+              round.setStreaming(false)
+              round.setLoading(false)
+              window.clearTimeout(stallTimer)
+              window.clearTimeout(killTimer)
+            }
           } else if (ev.type === 'error') {
             consumeRoute(ev.route_metadata)
             streamRunId = ev.run_id || streamRunId
@@ -852,6 +871,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         streamTextFromAi = false
         cancelStreamFrame()
         if (Number(asRecord(err).status) === 401 && round.isActive()) void probeEnterpriseSession()
+        if (doneApplied && receivedDone && !streamTextFromAi && !streamMessage?.streamingShell) return
         // A durable admission already has an authenticated observer. An EOF or
         // history-save error on the submit connection must not replace its reply.
         if (earlyQueue) {
@@ -985,7 +1005,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         streamTextFromAi = false
         flushToolProjection()
         cancelStreamFrame()
-        if (streamMessage) streamMessage.streamStatus = streamMessage.workflowAction === 'failed' ? 'error' : 'ready'
+        if (streamMessage && streamMessage.streamStatus !== 'error') streamMessage.streamStatus = streamMessage.workflowAction === 'failed' ? 'error' : 'ready'
         if (canUpdateStream() && streamMessage) delete streamMessage.waitingHint
         if (!doneApplied && canUpdateStream() && streamMessage?.streamingShell) {
           const leftover = streamPlain.trim()
