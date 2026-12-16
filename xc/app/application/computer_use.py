@@ -439,6 +439,8 @@ class ComputerUseService:
         ):
             snapshot["window_handle"] = controls["window_handle"]
             snapshot["process_id"] = controls["process_id"]
+            if digest := observation.pop("window_digest", None):
+                snapshot["window_digest"] = digest
             if controls.get("source") == "ax" and controls.get("native_save_panel") is True:
                 snapshot["native_save_panel"] = True
         if "window_handle" in snapshot and not controls["truncated"]:

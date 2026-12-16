@@ -310,6 +310,8 @@ class PyAutoGuiComputer:
                     return _failed("controls_unavailable", "无法读取前台窗口的原生控件")
                 if controls is not None:
                     observation["native_controls"] = controls
+                    if system == "Darwin" and (digest := macos_controls.window_digest(controls, image)):
+                        observation["window_digest"] = digest
             if query is not None:
                 native = (
                     control_grounding.native_grounding(controls, query)
@@ -342,19 +344,16 @@ class PyAutoGuiComputer:
             if controls is not None or query is not None:
                 latest, frame = self._capture(gui)
                 if not _same_observation(latest, observation):
-                    if system == "Darwin" and controls:
-                        focus = controls.get("window_handle"), controls.get("process_id")
-                        if all(focus) and macos_controls.foreground_identity() == focus:
-                            if _same_observation(latest, observation, pixels=False) and macos_controls.unchanged_window(
-                                controls, image, frame, observation.get("grounding")
-                            ):
-                                return {**observation, **latest}
-                            if retry:
-                                fresh = self._observe_once(include_controls, query, grounding_mode, retry=False)
-                                native = fresh.get("native_controls") or {}
-                                if (native.get("window_handle"), native.get("process_id")) == focus:
-                                    if macos_controls.foreground_identity() == focus:
-                                        return fresh
+                    focus = macos_controls.identity(controls) if system == "Darwin" else None
+                    if focus and macos_controls.foreground_identity() == focus:
+                        if _same_observation(latest, observation, pixels=False) and macos_controls.unchanged_window(
+                            controls, image, frame, observation.get("grounding")
+                        ):
+                            return {**observation, **latest}
+                        if retry:
+                            fresh = self._observe_once(include_controls, query, grounding_mode, retry=False)
+                            if macos_controls.identity(fresh.get("native_controls")) == focus == macos_controls.foreground_identity():
+                                return fresh
                     return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
             return observation
         except _DesktopError as exc:
@@ -712,11 +711,11 @@ class PyAutoGuiComputer:
                     steps = [{"action": "click", "x": current["x"], "y": current["y"]}]
             before, before_image = self._capture(gui)
             if not _same_observation(before, expected):
-                return _failed(
-                    "stale_observation",
-                    "屏幕已经变化，请重新观察后规划",
-                    status="stale_observation",
-                )
+                change = "屏幕已经变化，请重新观察后规划"
+                if platform.system() == "Darwin" and _same_observation(before, expected, pixels=False):
+                    change = macos_controls.keyboard_change(steps, expected, before_image)
+                if change:
+                    return _failed("stale_observation", change, status="stale_observation")
             if platform.system() == "Darwin" and not MacDriver().accessibility_trusted():
                 return _failed("accessibility_required", "需要为桌面后端授予辅助功能权限")
             for step in steps:

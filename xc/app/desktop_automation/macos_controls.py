@@ -1,5 +1,7 @@
 """Bounded accessibility inspection and AXPress on the focused macOS window."""
 
+import hashlib
+import json
 import math
 import sys
 import time
@@ -126,11 +128,48 @@ def foreground_identity() -> tuple[int, int] | None:
     return None
 
 
+def identity(controls):
+    if controls and controls.get("window_handle") and controls.get("process_id"):
+        return controls["window_handle"], controls["process_id"]
+    return None
+
+
+def window_digest(controls, image):
+    """Bind the original AX tree and exact foreground pixels, never store the image."""
+    if not identity(controls) or controls.get("truncated"):
+        return None
+    bounds, size = controls.get("window_bounds"), controls.get("input_size")
+    if not bounds or not size:
+        return None
+    box = tuple(
+        (math.floor if i < 2 else math.ceil)(v * image.size[i % 2] / size[i % 2])
+        for i, v in enumerate(bounds)
+    )
+    digest = hashlib.sha256(json.dumps([controls, image.size], sort_keys=True).encode())
+    digest.update(image.crop(box).tobytes())
+    return digest.hexdigest()
+
+
+def keyboard_change(steps, expected, image):
+    """An approved keyboard batch may ignore only changes outside its original window."""
+    digest = expected.get("window_digest")
+    if not digest or any(step["action"] not in {"press", "type"} for step in steps):
+        return "屏幕已经变化，请重新观察后规划"
+    controls = inspect_window_controls()
+    if not controls or controls.get("truncated"):
+        return "未能完整读取审批后的前台窗口，请将目标窗口置前后重新观察"
+    if identity(controls) != identity(expected):
+        return "审批后前台窗口已切换，请切回原窗口并重新观察"
+    if digest != window_digest(controls, image):
+        return "原窗口画面、位置或控件已变化，请重新观察"
+    return None
+
+
 def unchanged_window(controls, before, after, grounding):
     """A new observation may use the latest full frame when only background pixels changed."""
     bounds = controls.get("window_bounds")
-    size = controls.get("input_size")
-    if not bounds or not size or controls.get("truncated") or before.size != after.size or not controls.get("window_handle"):
+    original = window_digest(controls, before)
+    if not original:
         return False
     if grounding and grounding.get("source") != "ax":
         point = grounding.get("candidate") or {}
@@ -139,11 +178,7 @@ def unchanged_window(controls, before, after, grounding):
             bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]
         ):
             return False
-    box = tuple(
-        (math.floor if i < 2 else math.ceil)(v * before.size[i % 2] / size[i % 2])
-        for i, v in enumerate(bounds)
-    )
-    return before.crop(box).tobytes() == after.crop(box).tobytes() and inspect_window_controls() == controls
+    return original == window_digest(inspect_window_controls(), after)
 
 
 def inspect_window_controls():

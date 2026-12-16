@@ -199,3 +199,35 @@ def test_transient_system_ax_requires_matching_focused_element_owner(monkeypatch
         with pytest.raises(macos_ax.AXReadError, match="not_onscreen"):
             macos_ax.AXSession.foreground(api)
     assert calls == ["quartz", "AXFocusedApplication", "AXFocusedUIElement", "AXWindow"]
+
+
+@pytest.mark.parametrize("change", ["background", "target", "focus", "geometry", "partial", "click"])
+def test_mac_keyboard_rechecks_exact_window_after_approval(monkeypatch, change):
+    from app.desktop_automation import computer_desktop as desktop
+    from tests.fixtures.desktop_display import FakeGui
+
+    gui = FakeGui()
+    adapter = desktop.PyAutoGuiComputer(gui=gui)
+    view = {"source": "ax", "window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8],
+            "input_size": [16, 12], "controls": [], "truncated": False}
+    monkeypatch.setattr(desktop.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(desktop, "_capture_allowed", lambda: None)
+    monkeypatch.setattr(desktop.MacDriver, "accessibility_trusted", lambda self: True)
+    monkeypatch.setattr(controls, "inspect_window_controls", lambda: view.copy())
+    monkeypatch.setattr(controls, "foreground_identity", lambda: controls.identity(view))
+    expected = adapter.observe(include_controls=True)
+    expected.update(window_handle=3, process_id=4)
+    gui.image.putpixel((2, 2) if change == "target" else (0, 0), (1, 2, 3))
+    if change == "focus":
+        view["window_handle"] += 1
+    if change == "geometry":
+        gui.input_size = (15, 12)
+    if change == "partial":
+        view["truncated"] = True
+    steps = [{"action": "press", "keys": ["esc"]}]
+    if change == "click":
+        steps.append({"action": "click", "x": 2, "y": 2})
+    result = adapter.execute(steps, None, expected, lambda: False)
+    assert bool(gui.calls) == (change == "background")
+    if not gui.calls:
+        assert result["code"] == "stale_observation"

@@ -258,7 +258,7 @@ def mcp_tool_definitions() -> list[Tool]:
             description=(
                 "用当前SDK推理提交原任务十二维复杂度及策略评估，不执行业务、不扩张目标或权限。"
                 "无参读取当前观察版本和授权能力，提交须匹配版本与摘要。纯回复无需额外识别调用。"
-                '每个维度的 evidence 都是原文字符串数组，如 ["用户原话"]，禁止传对象。'
+                '当前请求的 source_id 用 request。所有 evidence（含 persistent_goal）用字符串数组，如 ["用户原话"]。'
                 "collaboration.benefit 和 cost 填非负数字，说明写入 reason。"
             ),
             input_schema=complexity_tool_schema(),
