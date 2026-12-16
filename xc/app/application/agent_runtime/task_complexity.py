@@ -122,7 +122,7 @@ def complexity_tool_schema() -> dict[str, Any]:
     }
 
 
-def _observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
+def observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
     """A single device batch consumes this turn's observation. It grants no execution rights."""
     run = binding.run
     current = run.metadata.get(KEY) or {}
@@ -163,7 +163,7 @@ def recognition_instructions(run: Any) -> str:
     desktop = (
         "本机单窗口操作只需两次 execute_action。直接调 desktop_automation.computer_observe"
         "(include_controls=true)，无需搜索或预查状态。核实前台窗口后调 computer_execute(target=desktop，使用返回的 snapshot_id、"
-        "新 request_id 和一组 steps)。这种单次操作无需 assess_task 或登记计划。多目标任务仍按常规评估。"
+        "一组 steps，未指定 request_id 时使用本轮 snapshot_id)。这种单次操作无需 assess_task 或登记计划。多目标任务仍按常规评估。"
         if local_input_session(run) else ""
     )
     return (
@@ -517,7 +517,7 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
     )
     if blocked and not read_only:
         if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
-            _observed_desktop_batch(binding, params)
+            observed_desktop_batch(binding, params)
         ):
             return None
         from app.domain.office_draft import DRAFT, OFFICE_ACTION

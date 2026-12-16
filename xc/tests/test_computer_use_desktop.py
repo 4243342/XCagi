@@ -985,6 +985,19 @@ def test_mac_reobserves_only_the_original_window(desktop, monkeypatch, focus, su
     assert not gui.calls
 
 
+def test_mac_keyboard_digest_binds_tab_title_without_volatile_usage():
+    def digest(label):
+        return module.macos_controls.window_digest({
+            "window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10],
+            "controls": [{"control_type": "RadioButton", "name": label}],
+        }, Image.new("RGB", (20, 20)))
+
+    original = digest("tab - 内存使用量 - 16.8 MB")
+    assert original == digest("tab - 内存使用量 - 16.9 MB")
+    assert original != digest("other - 内存使用量 - 16.9 MB")
+    assert original != digest("tab 17 MB")
+
+
 def test_mac_background_change_requires_unchanged_target_and_controls(monkeypatch):
     ax = module.macos_controls
     controls = {"window_handle": 3, "process_id": 4, "window_bounds": [1, 1, 8, 8], "input_size": [10, 10]}

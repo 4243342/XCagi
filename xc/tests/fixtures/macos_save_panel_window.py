@@ -58,7 +58,9 @@ class Delegate(NSObject):
         panel.setCanCreateDirectories_(False)
         panel.setCanSelectHiddenExtension_(True)
         panel.setExtensionHidden_(False)
-        marker.write_text(str(os.getpid()), encoding="ascii")
+        pending = marker.with_suffix(".tmp")
+        pending.write_text(str(os.getpid()), encoding="ascii")
+        pending.replace(marker)
         panel.beginWithCompletionHandler_(self.completed_)
         panel.makeKeyAndOrderFront_(None)
 

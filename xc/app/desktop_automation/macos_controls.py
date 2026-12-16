@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import re
 import sys
 import time
 from collections import Counter
@@ -160,7 +161,17 @@ def window_digest(controls, image):
         (math.floor if i < 2 else math.ceil)(v * image.size[i % 2] / size[i % 2])
         for i, v in enumerate(bounds)
     )
-    digest = hashlib.sha256(json.dumps([controls, image.size], sort_keys=True).encode())
+    # Browser tabs expose live RAM usage in their AX label, even when the page,
+    # selection and visible pixels are unchanged. Retain the actual tab title.
+    stable = dict(controls)
+    if "controls" in controls:
+        stable["controls"] = [
+            dict(item, name=re.sub(
+                r" - (?:内存使用量|Memory usage) - [0-9.,]+ [KMGT]B$", "", item.get("name", "")
+            )) if item.get("control_type") == "RadioButton" else item
+            for item in controls["controls"]
+        ]
+    digest = hashlib.sha256(json.dumps([stable, image.size], sort_keys=True).encode())
     digest.update(image.crop(box).tobytes())
     return digest.hexdigest()
 

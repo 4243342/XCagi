@@ -1017,6 +1017,13 @@ class XiaoxToolBridge:
             raise
         refusal = {"success": False, "verified": False, "status": "not_started"}
         params = coerce_schema_scalars(spec.input_schema, params)
+        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
+            params.get("target") == "desktop" and "request_id" not in params
+        ):
+            from app.application.agent_runtime.task_complexity import observed_desktop_batch
+
+            if observed_desktop_batch(binding, params):
+                params = {**params, "request_id": params["snapshot_id"]}
         office = (spec.tool_id, spec.action) == OFFICE_ACTION
         if office and set(params) == {"output_format", "prompt", "request"}:
             prompt = params["prompt"]
