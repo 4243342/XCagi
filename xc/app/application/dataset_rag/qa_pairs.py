@@ -153,13 +153,12 @@ def _rows_from_text(text: str, *, strict: bool = False) -> list[tuple[Any, Any]]
             for row in csv.reader(io.StringIO(body), delimiter=delimiter)
             if any(str(cell or "").strip() for cell in row)
         ]
-    if (
-        rows
-        and {str(cell or "").strip().lower() for cell in rows[0][:2]}
-        <= (_HEADER_QUESTIONS | _HEADER_ANSWERS)
-        and len(rows[0]) >= 2
-    ):
-        rows = rows[1:]
+    if rows and len(rows[0]) >= 2:
+        first, second = (str(cell or "").strip().lower() for cell in rows[0][:2])
+        if (first in _HEADER_QUESTIONS and second in _HEADER_ANSWERS) or (
+            not strict and {first, second} <= (_HEADER_QUESTIONS | _HEADER_ANSWERS)
+        ):
+            rows = rows[1:]
     if strict and (not rows or any(len(row) < 2 for row in rows)):
         raise ValueError("qa pairs CSV/TSV requires question and answer rows")
     return [(row[0], row[1]) for row in rows if len(row) >= 2]

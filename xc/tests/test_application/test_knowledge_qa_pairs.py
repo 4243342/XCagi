@@ -323,3 +323,53 @@ def test_quoted_faq_and_json_editor_roundtrip(tmp_path, payload, question, answe
     reopened = _service(tmp_path)
     assert reopened.qa_pairs("kb-faq", access_context=_ctx())["pairs"] == before
     assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+@pytest.mark.parametrize(
+    "first",
+    [
+        ("question", "question"),
+        ("answer", "answer"),
+        ("问题", "问题"),
+        ("答案", "答案"),
+        ("q", "questions"),
+        ("a", "answers"),
+        ("answer", "question"),
+    ],
+)
+@pytest.mark.parametrize("with_tail", [False, True])
+def test_strict_faq_import_preserves_non_header_first_row(tmp_path, delimiter, first, with_tail) -> None:
+    service = _service(tmp_path)
+    rows = [first]
+    if with_tail:
+        rows.append(("真实问题", "真实答案"))
+    stream = io.StringIO(newline="")
+    csv.writer(stream, delimiter=delimiter).writerows(rows)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    expected = normalize_qa_pairs(rows, strict=True)
+    assert service.set_qa_pairs("kb-faq", stream.getvalue(), access_context=_ctx())["success"]
+    reopened = _service(tmp_path)
+    stored = reopened.qa_pairs("kb-faq", access_context=_ctx())["pairs"]
+    assert [{key: row[key] for key in ("qa_id", "question", "answer")} for row in stored] == expected
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+@pytest.mark.parametrize("header", [("question", "answer"), ("问题", "答案"), (" QUESTIONS ", " Answers "), ("q", "a")])
+def test_strict_faq_recognizes_ordered_header(delimiter, header) -> None:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, delimiter=delimiter)
+    writer.writerow(header)
+    with pytest.raises(ValueError):
+        normalize_qa_pairs(stream.getvalue(), strict=True)
+    writer.writerow(("真实问题", "真实答案"))
+    assert normalize_qa_pairs(stream.getvalue(), strict=True) == normalize_qa_pairs(
+        [("真实问题", "真实答案")], strict=True
+    )
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+def test_non_strict_faq_retains_legacy_header_behavior(delimiter) -> None:
+    stream = io.StringIO(newline="")
+    csv.writer(stream, delimiter=delimiter).writerows([("question", "questions"), ("真实问题", "真实答案")])
+    assert normalize_qa_pairs(stream.getvalue()) == normalize_qa_pairs([("真实问题", "真实答案")])
