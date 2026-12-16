@@ -257,7 +257,10 @@ def _assert_customer_service_chat_does_not_block_on_incident_publish(client, mon
         started["ok"] = True
         started_event.set()
 
-    monkeypatch.setattr("modstore_server.customer_service_api_helpers._publish_customer_ticket_incident", slow_publish)
+    monkeypatch.setattr(
+        "modstore_server.customer_service_api_helpers._publish_customer_ticket_incident",
+        slow_publish,
+    )
     with _as_user(user):
         t0 = time.time()
         r = client.post(

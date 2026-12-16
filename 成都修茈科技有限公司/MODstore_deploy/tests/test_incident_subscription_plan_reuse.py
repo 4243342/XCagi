@@ -5,7 +5,7 @@ import json
 import pytest
 
 import modstore_server.models as models
-from modstore_server import incident_routing, incident_dispatch
+from modstore_server import incident_dispatch, incident_routing
 from modstore_server.models_cs import CustomerServiceSession, CustomerServiceTicket
 from tests.test_incident_bus import admin_user, fresh_db  # noqa: F401
 

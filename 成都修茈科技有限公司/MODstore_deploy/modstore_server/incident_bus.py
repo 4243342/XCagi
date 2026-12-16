@@ -12,42 +12,20 @@ from pathlib import Path
 from typing import Any, Dict
 
 from modstore_server.customer_issue_intake import _persist_incident
-from modstore_server.incident_dispatch import (
-    _dispatch_incident_body as _dispatch_incident_body,
-)
+from modstore_server.incident_dispatch import _dispatch_incident_body as _dispatch_incident_body
 from modstore_server.incident_dispatch import (
     _dispatch_intake_routing_plan as _dispatch_intake_routing_plan,
 )
-from modstore_server.incident_routing import (
-    _BINDING_ONLY_EVENT_TYPES as _BINDING_ONLY_EVENT_TYPES,
-)
-from modstore_server.incident_routing import (
-    _NON_DISPATCH_EVENT_TYPES as _NON_DISPATCH_EVENT_TYPES,
-)
-from modstore_server.incident_routing import (
-    _admin_user_id as _admin_user_id,
-)
-from modstore_server.incident_routing import (
-    _catalog_employee_ids as _catalog_employee_ids,
-)
-from modstore_server.incident_routing import (
-    _extract_routing_plan as _extract_routing_plan,
-)
-from modstore_server.incident_routing import (
-    _incident_employee_input as _incident_employee_input,
-)
-from modstore_server.incident_routing import (
-    _incident_event_type as _incident_event_type,
-)
-from modstore_server.incident_routing import (
-    _incident_payload as _incident_payload,
-)
-from modstore_server.incident_routing import (
-    _parse_binding_event_key as _parse_binding_event_key,
-)
-from modstore_server.incident_routing import (
-    _routing_plan_owners as _routing_plan_owners,
-)
+from modstore_server.incident_routing import _BINDING_ONLY_EVENT_TYPES as _BINDING_ONLY_EVENT_TYPES
+from modstore_server.incident_routing import _NON_DISPATCH_EVENT_TYPES as _NON_DISPATCH_EVENT_TYPES
+from modstore_server.incident_routing import _admin_user_id as _admin_user_id
+from modstore_server.incident_routing import _catalog_employee_ids as _catalog_employee_ids
+from modstore_server.incident_routing import _extract_routing_plan as _extract_routing_plan
+from modstore_server.incident_routing import _incident_employee_input as _incident_employee_input
+from modstore_server.incident_routing import _incident_event_type as _incident_event_type
+from modstore_server.incident_routing import _incident_payload as _incident_payload
+from modstore_server.incident_routing import _parse_binding_event_key as _parse_binding_event_key
+from modstore_server.incident_routing import _routing_plan_owners as _routing_plan_owners
 from modstore_server.integrations.ops_action_handlers import EVENT_TYPES
 from modstore_server.models import (
     EmployeeTriggerBinding,
@@ -59,6 +37,7 @@ from modstore_server.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRO
 from modstore_server.platform_llm_scope import platform_llm_scoped
 
 logger = logging.getLogger(__name__)
+
 
 def _fingerprint(payload: Dict[str, Any], source: str) -> str:
     raw = json.dumps({"s": source, "p": payload}, sort_keys=True, ensure_ascii=False)
@@ -75,9 +54,7 @@ def _publish_stream_shadow(
 ) -> None:
     """Best-effort dual-write into Redis Streams (for real-time subscribers)."""
     try:
-        from modstore_server.eventing.redis_stream_bus import (
-            publish_event as publish_stream_event,
-        )
+        from modstore_server.eventing.redis_stream_bus import publish_event as publish_stream_event
 
         out = publish_stream_event(
             event_type=event_type,

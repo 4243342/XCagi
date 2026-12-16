@@ -13,6 +13,10 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
 from modstore_server import (
     employee_api,
     employee_executor,
@@ -37,9 +41,6 @@ from modstore_server.models import (
     WorkflowSandboxRun,
 )
 from modstore_server.services.employee import InProcessEmployeeRuntimeClient
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 
 @pytest.fixture

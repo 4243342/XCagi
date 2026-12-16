@@ -158,6 +158,7 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
     def build(
         *,
         holdout: bool = False,
+        historical=True,
         recall_event=None,
         exclude_event=None,
         defer_feedback=False,
@@ -194,6 +195,10 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
             if consumer._holdout({"extra": {"root_run_id": expected_root}}) is holdout:
                 break
         with monkeypatch.context() as outage:
+            if historical:
+                from tests.fixtures.xiaox_http_runtime import seed_pre_receipt_job
+
+                seed_pre_receipt_job(outage)
             if defer_feedback:
                 original = service.record_verified_run_feedback
 
@@ -217,6 +222,8 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
         assert result.get("business_completed") is True, result
         run = state.repository.get(result["run_id"])
         assert run.run_id == run.metadata["task_context"]["root_run_id"] == expected_root
+        if not historical:
+            return run
         assert run.metadata.get("replanning_local_outcomes")
         scope = storage.scope_for(run.metadata["replanning_decisions"][0])
         rows = store.replanning_samples(scope, limit=500)
@@ -235,6 +242,21 @@ def local_replanning_sources(dynamic_chat_runtime, monkeypatch, tmp_path):
         return sample
 
     return SimpleNamespace(build=build, store=store, repository=state.repository, runtime=state)
+
+
+def test_current_receipts_do_not_grant_independent_review_credit(local_replanning_sources):
+    source = local_replanning_sources
+    run = source.build(historical=False)
+    assert run.metadata["runtime_completion_basis"] == "receipts"
+    assert run.metadata["runtime_goal_verification"]["status"] == "not_required"
+    assert not source.runtime.model_requests
+    assert not run.metadata.get("replanning_local_outcomes")
+    scope = storage.scope_for(run.metadata["replanning_decisions"][0])
+    (sample,) = source.store.replanning_samples(scope, limit=500)
+    assert sample["extra"]["run_id"] == run.run_id
+    assert sample["reward"] is sample["success"] is None
+    assert not sample["eligible"]
+    assert not sample["extra"]["replanning_experience"]["training_eligible"]
 
 
 @pytest.mark.parametrize("defer_feedback", [False, True])

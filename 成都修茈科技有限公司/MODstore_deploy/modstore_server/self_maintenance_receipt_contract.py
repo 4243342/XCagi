@@ -25,17 +25,17 @@ def _sha(value: Any) -> str:
 
 
 def _merge_sha(value: Any) -> str:
-    value = _sha(value)
-    if not _COMMIT_RE.fullmatch(value):
+    normalized = _sha(value)
+    if not _COMMIT_RE.fullmatch(normalized):
         raise DeploymentReceiptError("invalid_merge_sha")
-    return value
+    return normalized
 
 
 def _environment(value: Any) -> str:
-    value = str(value or "").strip().lower()
-    if value not in _ENVIRONMENTS:
+    normalized = str(value or "").strip().lower()
+    if normalized not in _ENVIRONMENTS:
         raise DeploymentReceiptError("unsupported_environment")
-    return value
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -308,9 +308,9 @@ def correlated_verified_deploys(
 ) -> List[Dict[str, Any]]:
     """Only exact run/SHA/environment/workflow pairs are scoreable."""
 
-    rows = [dict(row) for row in rows if isinstance(row, Mapping)]
+    snapshots = [dict(row) for row in rows if isinstance(row, Mapping)]
     dispatched: set[tuple[str, str, str, str]] = set()
-    for row in rows:
+    for row in snapshots:
         if (
             row.get("event") == "deploy_dispatch"
             and row.get("ok") is True
@@ -325,7 +325,7 @@ def correlated_verified_deploys(
             if all(key) and _COMMIT_RE.fullmatch(key[1]):
                 dispatched.add(key)
     verified: List[Dict[str, Any]] = []
-    for row in rows:
+    for row in snapshots:
         if (
             row.get("event") != "post_deploy_verified"
             or row.get("ok") is not True

@@ -64,6 +64,9 @@ def pending_business_review(dynamic_chat_runtime, local_tools, monkeypatch, requ
     from app.infrastructure.tenant_scope import tenant_scope
     from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
 
+    from tests.fixtures.xiaox_http_runtime import seed_pre_receipt_job
+
+    seed_pre_receipt_job(monkeypatch)
     state = dynamic_chat_runtime
     state.dispatches = []
     name = "verification-only-customer"

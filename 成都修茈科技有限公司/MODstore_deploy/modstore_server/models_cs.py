@@ -289,13 +289,9 @@ def init_default_customer_service_standards() -> None:
                 .first()
             )
             if exists:
-                exists.name = row["name"]
-                exists.description = row["description"]
-                exists.rules_json = row["rules_json"]
-                exists.action_policy_json = row["action_policy_json"]
-                exists.risk_level = row["risk_level"]
-                exists.priority = row["priority"]
-                exists.auto_enabled = True
+                for field, value in {**row, "auto_enabled": True}.items():
+                    if field != "scenario":
+                        setattr(exists, field, value)
                 continue
             session.add(CustomerServiceStandard(**row))
         session.commit()

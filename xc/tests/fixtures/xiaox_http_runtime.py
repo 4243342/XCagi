@@ -518,6 +518,24 @@ def finish_queued_chat(state, ack):
     )
 
 
+def seed_pre_receipt_job(monkeypatch):
+    """Recreate the pre-#3077 parent schema before its first durable admission.
+
+    The real verifier, queue, ledger and subsequent resumes are unchanged.
+    Only use for scenarios requiring an independent review already in flight.
+    """
+    from app.application.agent_runtime import gateway
+
+    admit = gateway.admit_runtime_request
+
+    def admit_old_parent(run, key, digest, turn_id):
+        if not run.metadata.get("runtime_requests"):
+            assert run.metadata.pop("runtime_completion_basis") == "receipts"
+        return admit(run, key, digest, turn_id)
+
+    monkeypatch.setattr(gateway, "admit_runtime_request", admit_old_parent)
+
+
 @pytest.fixture
 def dynamic_chat_runtime(runtime_entry, monkeypatch):
     """Real prepare/SQL/MCP/verifier/gateway; only Xiaox SDK and upstream are fixtures."""

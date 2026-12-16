@@ -48,17 +48,13 @@ def test_reuse_session_pool_for_same_postgres_config_and_replace_on_change(monke
             assert base.get_session_factory() is first
             assert base.get_engine().pool is pool
         rotated = url.set(password="rotated@example")
-        monkeypatch.setenv(
-            "DATABASE_URL", rotated.render_as_string(hide_password=False)
-        )
+        monkeypatch.setenv("DATABASE_URL", rotated.render_as_string(hide_password=False))
         second = base.get_session_factory()
         assert second is not first
         assert engine.pool is not pool
         assert second.kw["bind"].url == rotated
         changed = rotated.update_query_dict({"options": "-csearch_path=two"})
-        monkeypatch.setenv(
-            "DATABASE_URL", changed.render_as_string(hide_password=False)
-        )
+        monkeypatch.setenv("DATABASE_URL", changed.render_as_string(hide_password=False))
         assert base.get_session_factory() is not second
         assert base.get_engine().url == changed
         assert compat._engine is base.get_engine()
@@ -70,9 +66,10 @@ def test_reuse_session_pool_for_same_postgres_config_and_replace_on_change(monke
 def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
     import ast
 
-    from modstore_server.db import catalog, identity, knowledge
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
+
+    from modstore_server.db import catalog, identity, knowledge
 
     owners = {}
     for path in Path(models.__file__).parent.rglob("*.py"):
@@ -82,10 +79,7 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
         for stmt in ast.walk(ast.parse(source)):
             if (
                 isinstance(stmt, ast.Assign)
-                and any(
-                    isinstance(t, ast.Name) and t.id == "__tablename__"
-                    for t in stmt.targets
-                )
+                and any(isinstance(t, ast.Name) and t.id == "__tablename__" for t in stmt.targets)
                 and isinstance(stmt.value, ast.Constant)
             ):
                 name = stmt.value.value
@@ -108,9 +102,7 @@ def test_single_table_owner_and_legacy_column_round_trip(monkeypatch):
     with factory.begin() as session:
         session.add(models.User(id=1, username="fixture", password_hash="unused"))
         session.add(
-            models.KnowledgeCollection(
-                id=1, name="fixture", owner_kind="user", owner_id="1"
-            )
+            models.KnowledgeCollection(id=1, name="fixture", owner_kind="user", owner_id="1")
         )
     with engine.begin() as conn:
         for table, columns in (
