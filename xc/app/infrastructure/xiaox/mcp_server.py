@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
 from app.infrastructure.xiaox.binding import XiaoxBindingError
-from app.infrastructure.xiaox.tools import XiaoxToolBridge, mcp_tool_definitions, schema_violation
+from app.infrastructure.xiaox.tools import XiaoxToolBridge, coerce_schema_scalars, mcp_tool_definitions, schema_violation
 
 MCP_PATH = "/api/agent-runtime/xiaox/mcp"
 @asynccontextmanager
@@ -56,6 +56,12 @@ def _assessment_numbers(arguments: dict[str, Any]) -> dict[str, Any]:
         return row
 
     assessment = dict(confidence(report))
+    collaboration = report.get("collaboration")
+    if isinstance(collaboration, dict):
+        assessment["collaboration"] = {
+            key: coerce_schema_scalars({"type": "number"}, value) if key in {"benefit", "cost"} else value
+            for key, value in collaboration.items()
+        }
     resources = assessment.get("resources")
     if isinstance(resources, dict):
         assessment["resources"] = confidence(resources)
