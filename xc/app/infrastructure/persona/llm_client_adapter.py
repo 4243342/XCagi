@@ -1,15 +1,4 @@
-"""L3 LLM 推断器的客户端适配器。
-
-``LlmInferencer`` 期望注入一个具备 ``async chat_completion(messages) -> dict``
-（OpenAI 原始 JSON 形态）的客户端，而本仓库现有的 LLM 客户端
-（``app.infrastructure.llm.client.get_openai_compatible_client``）是同步的
-``openai.OpenAI`` 单例。这里做一层薄适配：
-
-- 复用主对话已配置的云端凭证（OPENAI_API_KEY/BASE_URL/MODEL 或 MIMO_*），无需新增 key。
-- 用 ``asyncio.to_thread`` 把同步调用挪到线程池，避免阻塞事件循环。
-- offline 模式或未配置凭证时 ``get_openai_compatible_client`` 抛错，由 ``LlmInferencer``
-  的容错分支降级为中性值——L3 自然待命，不影响对话。
-"""
+"""供风格校准和前台只读分析共用的异步对话适配器。"""
 
 from __future__ import annotations
 
@@ -28,11 +17,6 @@ class PersonaLlmClient:
         self._max_tokens = max_tokens
 
     async def chat_completion(self, messages: list[dict]) -> dict[str, Any]:
-        """调用主对话的 LLM 做一次风格校准补全。
-
-        Returns:
-            OpenAI 原始形态 dict：``{"choices": [{"message": {"content": "..."}}]}``
-        """
         return await asyncio.to_thread(self._call_sync, messages)
 
     def _call_sync(self, messages: list[dict]) -> dict[str, Any]:
@@ -69,5 +53,8 @@ class PersonaLlmClient:
                 raise TimeoutError("Persona LLM API timed out") from exc
             except APIConnectionError as exc:
                 raise ConnectionError("Persona LLM API unavailable") from exc
-        content = resp.choices[0].message.content
-        return {"choices": [{"message": {"content": content}}]}
+        choice = resp.choices[0]
+        result: dict[str, Any] = {"message": {"content": choice.message.content}}
+        if reason := getattr(choice, "finish_reason", None):
+            result["finish_reason"] = reason
+        return {"choices": [result]}
