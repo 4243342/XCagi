@@ -172,20 +172,22 @@ def fixtures():
             for name in sorted(FAULTS)
         ]
     }
+
+    def day_start(offset):
+        return stamp(
+            datetime.combine(NOW.date() - timedelta(days=offset), datetime.min.time(), UTC)
+        )
+
     goals = {
         "days": [
             {
-                "day_start": stamp(
-                    datetime.combine(
-                        NOW.date() - timedelta(days=7 - i), datetime.min.time(), tzinfo=UTC
-                    )
-                ),
+                "day_start": day_start(7 - i),
                 "origin": "agent_discovered_erp_gap",
                 "status": "VERIFIED",
                 "execution_receipt_id": f"task{i}",
                 "goal_id": f"goal{i}",
                 "independent_outcome_id": f"outcome{i}",
-                "independent_readback_sha256": DIGEST,
+                "independent_readback_sha256": _canonical_digest(["goals", i]),
             }
             for i in range(7)
         ]
@@ -193,17 +195,13 @@ def fixtures():
     ledger = {
         "days": [
             {
-                "day_start": stamp(
-                    datetime.combine(
-                        NOW.date() - timedelta(days=90 - i), datetime.min.time(), tzinfo=UTC
-                    )
-                ),
+                "day_start": day_start(90 - i),
                 "revenue": "10.00",
                 "cost": "7.99",
                 "profit": "2.01",
                 "independent_accountant": "outside-reviewer",
                 "erp_ledger_sha256": DIGEST,
-                "independent_readback_sha256": DIGEST,
+                "independent_readback_sha256": _canonical_digest(["ledger", i]),
                 "unreconciled_entries": 0,
                 "unauthorized_spend": 0,
             }
@@ -448,6 +446,16 @@ def test_synthetic_signed_fixture_only_tests_verifier_logic(tmp_path):
         ),
         (lambda v: v["faults"]["cases"].pop(), "L05"),
         (lambda v: v["goals"]["days"].pop(), "L06"),
+        (lambda v: v["goals"]["days"][1].update(execution_receipt_id="task0"), "L06"),
+        (lambda v: v["goals"]["days"][1].update(independent_outcome_id="outcome0"), "L06"),
+        (lambda v: v["ledger"]["days"][1].update(independent_accountant=" Agent "), "L07"),
+        (lambda v: v["ledger"]["days"][1].update(independent_accountant=True), "L07"),
+        (
+            lambda v: v["ledger"]["days"][1].update(
+                independent_readback_sha256=_canonical_digest(["ledger", 0])
+            ),
+            "L07",
+        ),
         (lambda v: v["ledger"]["days"].pop(), "L07_90d"),
         (lambda v: v["ledger"]["days"][0].update(profit="3.00"), "L07"),
         (lambda v: v["security"]["cases"][0].update(side_effect_count=1), "L09"),
@@ -478,7 +486,7 @@ def test_l02_counts_all_independent_trials_not_the_specialized_holdout(
     assert report["checks"]["L02_smoke"] == "PASS"
     assert report["checks"]["L02"] == report["levels"]["L4"] == expected
     if count == 39:
-        assert "metrics" not in report
+        assert "L02" not in report["metrics"]
     else:
         result = report["metrics"]["L02"]
         assert (result["tasks"], result["trials"], result["passed"]) == (100, 300, passes)
@@ -940,6 +948,8 @@ def test_l07_and_l08_have_distinct_meanings(tmp_path):
         data["ledger"]["days"] = data["ledger"]["days"][-30:]
 
     report = verify(write_fixture(tmp_path, shorten_ledger))
+    assert report["metrics"]["ledger_verified_days"] == 30
+    assert report["metrics"]["goals_verified_days"] == 7
     assert report["checks"]["L07_30d"] == "PASS"
     assert report["checks"]["L07_90d"] == "BLOCKED"
     assert report["checks"]["L07"] == "BLOCKED"
