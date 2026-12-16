@@ -165,7 +165,9 @@ def test_run_observer_reads_host_wait_and_receipt_facts(evidence, attention, unc
     assert (data["approval_status"] == "pending") is (attention == "approval_required")
 
 
-def test_compact_task_list_preserves_receipts_and_leaves_detail_intact():
+def test_compact_task_list_preserves_receipts_and_leaves_detail_intact(monkeypatch):
+    from app.application.agent_orchestrator import run_audit_scope
+
     client = _client()
     run = get_agent_run_repository().save(
         AgentRun(
@@ -174,6 +176,7 @@ def test_compact_task_list_preserves_receipts_and_leaves_detail_intact():
             status="unknown",
             metadata={
                 "task_context": {"task_id": "compact-list", "attempt": 1},
+                "child_results": {"missing-child": {"success": True}},
                 "runtime_context": {
                     "employee_id": "worker",
                     "_actor_authorization": {"id": "hidden"},
@@ -184,7 +187,9 @@ def test_compact_task_list_preserves_receipts_and_leaves_detail_intact():
             final_output={"outcome_unknown": True},
         )
     )
-    compact = client.get("/api/agent/tasks?compact=true")
+    with monkeypatch.context() as patch:
+        patch.setattr(run_audit_scope, "project_child_results", lambda *_: pytest.fail("list re-audit"))
+        compact = client.get("/api/agent/tasks?compact=true")
     assert compact.status_code == 200
     full = client.get("/api/agent/tasks")
     assert len(compact.content) < len(full.content) / 5
@@ -192,10 +197,12 @@ def test_compact_task_list_preserves_receipts_and_leaves_detail_intact():
     assert original["active_run_id"] == run.run_id
     metadata = original["active_run"]["metadata"]
     assert "_actor_authorization" not in metadata["runtime_context"]
+    assert metadata.pop("child_results")["missing-child"]["status"] == "unknown"
     journal = metadata.pop("runtime_requests")
     assert compact.json()["data"] == [original]
     detail = client.get("/api/agent/tasks/compact-list").json()["data"]
     assert detail["active_run"]["metadata"]["runtime_requests"] == journal
+    assert detail["active_run"]["metadata"]["child_results"]["missing-child"]["success"] is False
     assert detail["active_run"]["outcome_uncertain"] is True
 
 
