@@ -1009,6 +1009,20 @@ class XiaoxToolBridge:
             exc.before_dispatch = True
             raise
         params = coerce_schema_scalars(spec.input_schema, params)
+        from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
+
+        if (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params:
+            # The draft renderer names its document from the approved title. A display
+            # name from the generic file contract must not become a destination.
+            name = params.get("output_name")
+            if isinstance(name, str) and name.lower().endswith(".docx") and not any(
+                part in name for part in ("/", "\\", ":", "..", "\0")
+            ):
+                params = {key: val for key, val in params.items() if key != "output_name"}
+            try:
+                draft_proposal(params)
+            except ValueError as exc:
+                raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         args["params"] = params
         if args.get("schema_digest") is None:
             digest = self._published_digest(binding, spec, args)
@@ -1111,13 +1125,6 @@ class XiaoxToolBridge:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"
         review, approval_preview = {}, ""
-        from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_proposal
-
-        if (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params:
-            try:
-                draft_proposal(params)
-            except ValueError as exc:
-                raise XiaoxBindingError("invalid_arguments", str(exc)) from exc
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
             from app.application.super_employee.engineering_action import (

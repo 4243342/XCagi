@@ -568,8 +568,11 @@ async def run_xiaox_agent(
             )
             budget_stop = runtime_budget_stop_reason(binding.metadata)
             discovery_stopped = (
-                budget_stop == "tool_loop_detected" and not rows
-                and binding.metadata.get("calls") == {} and not _model_unsettled(binding.metadata)
+                budget_stop == "tool_loop_detected" and not _has_blocking_receipt(rows)
+                and all(row.get("read_only") is True and _receipt_verified(row) for row in rows)
+                and all(call.get("read_only") is True and call.get("state") == "completed"
+                        for call in (binding.metadata.get("calls") or {}).values())
+                and not _model_unsettled(binding.metadata)
                 and not transport_outcome_unknown
                 and not binding.metadata.get("model_reconciliation_required")
             )
@@ -693,9 +696,9 @@ async def run_xiaox_agent(
                     output="等待原模型请求的终态与计量回执。",
                 )
             if discovery_stopped and not pending_model and result.get("reconciliation_required"):
-                # Preserve the missing native/model receipt. No action was dispatched.
+                # Preserve the missing native receipt and the independent stop reason.
                 result["error"] = result["output"] = (
-                    "工具检索未取得进展，已停止。本轮没有发起业务操作，模型结束回执尚未收到。"
+                    "工具调用未取得进展，已停止。本轮未发起业务写入，模型结束回执尚未收到。"
                 )
             if budget_stop:
                 result["planning_stop_reason"] = budget_stop
