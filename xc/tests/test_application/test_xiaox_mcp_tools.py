@@ -53,7 +53,7 @@ def test_assessment_numeric_strings_preserve_evidence_and_strict_contract():
         assert not validator.is_valid(_assessment_numbers(invalid))
     assert goal["score"] == "2" and goal["confidence"] == "0.95"
     for field, value in [("score", "6"), ("score", "1.0"), ("confidence", "1.01"),
-                         ("confidence", "NaN"), ("confidence", "99%"), ("extra", "1")]:
+                         ("confidence", "NaN"), ("confidence", "99%"), ("evidence", {"text": "原单"}), ("extra", "1")]:
         broken = copy.deepcopy(args)
         broken["assessment"]["dimensions"]["goal"][field] = value
         assert not validator.is_valid(_assessment_numbers(broken))

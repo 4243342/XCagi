@@ -133,6 +133,8 @@ def _production_server(app: Any):
                     "message": "工具参数不满足已发布的能力契约",
                     "schema_violation": schema_violation(error),
                 }
+                if params.name == "assess_task" and result["schema_violation"]["path"].endswith(".evidence"):
+                    result["message"] = '所有维度的 evidence 都须为原文字符串数组，如 ["用户原话"]。请一并修正后提交。'
                 result = await anyio.to_thread.run_sync(
                     bridge.reject_invalid_schema, token(), params.name, result
                 )
