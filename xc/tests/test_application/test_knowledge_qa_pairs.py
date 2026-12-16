@@ -373,3 +373,27 @@ def test_non_strict_faq_retains_legacy_header_behavior(delimiter) -> None:
     stream = io.StringIO(newline="")
     csv.writer(stream, delimiter=delimiter).writerows([("question", "questions"), ("真实问题", "真实答案")])
     assert normalize_qa_pairs(stream.getvalue()) == normalize_qa_pairs([("真实问题", "真实答案")])
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+@pytest.mark.parametrize("field", ["question", "answer"])
+def test_strict_faq_rejects_unquoted_double_quote_without_overwriting(tmp_path, delimiter, field) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    before = service.qa_pairs("kb-faq", access_context=_ctx())["pairs"]
+    row = ['bad"question', "valid"] if field == "question" else ["valid", 'bad"answer']
+    payload = delimiter.join(row)
+    with pytest.raises(ValueError, match="unquoted double quote"):
+        normalize_qa_pairs(payload, strict=True)
+    assert normalize_qa_pairs(payload) == normalize_qa_pairs([row])
+    with pytest.raises(ValueError):
+        normalize_qa_pairs(delimiter.join(["question", "answer"]) + "\n" + payload, strict=True)
+    assert _service(tmp_path).qa_pairs("kb-faq", access_context=_ctx())["pairs"] == before
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+def test_strict_faq_accepts_escaped_double_quotes(delimiter) -> None:
+    row = ['quoted "question"', 'quoted "answer"']
+    stream = io.StringIO(newline="")
+    csv.writer(stream, delimiter=delimiter).writerow(row)
+    assert normalize_qa_pairs(stream.getvalue(), strict=True) == normalize_qa_pairs([row], strict=True)
+

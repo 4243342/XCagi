@@ -181,6 +181,8 @@ def _strict_text_delimiter(text: str) -> str:
         elif char == '"' and field_start:
             quoted = True
             field_start = False
+        elif char == '"':
+            raise ValueError("qa pairs CSV/TSV contains an unquoted double quote")
         elif char in (",", "\t"):
             separators.add(char)
             field_start = True
