@@ -316,7 +316,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '处理这份文件');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('发送'));
+      await tester.tap(find.byTooltip('发送'));
       await tester.pumpAndSettle();
     }
 

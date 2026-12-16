@@ -42,7 +42,7 @@ python3 scripts/build_harmony_hap.py \
 - 固定联系人 / 员工头像 / 超级员工路由：见 [`FLUTTER_UNIFICATION.md`](FLUTTER_UNIFICATION.md)
 - 助手对话复用 [Flyer Chat](https://github.com/flyerhq/flutter_chat_ui) 的 `flutter_chat_ui 2.12.0`（Apache-2.0）与 `flutter_chat_core 2.9.1`（MIT），由现有会话控制器接入消息和流式更新。
 - 动效沿用 [Flutter animations 2.2.0](https://github.com/flutter/packages/tree/main/packages/animations)（BSD-3-Clause），圆角图标沿用 [Material Symbols 4.2960.0](https://github.com/timmaffett/material_symbols_icons)（Apache-2.0）。
-- 设计 token：`xc/config/mobile_design_tokens.json`。业务工作台复用 [Flutter Material 3.44.7](https://github.com/flutter/flutter/tree/3.44.7/packages/flutter/lib/src/material)（BSD-3-Clause）的列表、表单与动效组件。
+- 设计 token：`xc/config/mobile_design_tokens.json`。业务工作台复用 [Flutter Material 3.44.7](https://github.com/flutter/flutter/tree/3.44.7/packages/flutter/lib/src/material)（BSD-3-Clause）的悬浮按钮、列表与表单，聊天工具面板沿用 [Wolt Modal Sheet 0.11.0](https://github.com/woltapp/wolt_modal_sheet)（MIT）。
 - 错误文案：`lib/src/policy/mobile_error_policy.dart`（`mobileProductErrorMessage`）
 - Android 官网 APK 复用 [AOSP DownloadManager](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-8.0.0_r1/core/java/android/app/DownloadManager.java)（API 26 起，Apache-2.0）与系统安装器。按已装版本号检查更新，核对下载 APK 的包名和目标版本后交由系统安装器验证签名并确认安装。
 - iOS 通过 App Store 更新。MODstore 仅在对应版本公开后配置 `XCAGI_IOS_APP_STORE_ID` 和 `XCAGI_IOS_LATEST_VERSION_NAME`。客户端使用 [package_info_plus 8.3.1](https://pub.dev/packages/package_info_plus/versions/8.3.1)、[pub_semver 2.2.1](https://github.com/dart-lang/tools/tree/main/pkgs/pub_semver) 和 [url_launcher 6.3.2](https://github.com/flutter/packages/tree/main/packages/url_launcher)（均为 BSD-3-Clause）。

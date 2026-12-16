@@ -116,7 +116,7 @@ Future<void> _backgroundAndReturn(WidgetTester tester) async {
 Future<void> _send(WidgetTester tester) async {
   await tester.enterText(find.byType(TextField).last, '测试消息');
   await tester.pump();
-  await tester.tap(find.text('发送'));
+  await tester.tap(find.byTooltip('发送'));
   await tester.pumpAndSettle();
 }
 

@@ -171,18 +171,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child: Column(
             children: [
               WeTopBar(
-                title: '工作台',
+                title: '工作台', floating: true, background: AppTheme.colors(context).page,
                 titleWidget: AnimatedSwitcher(
                   duration: AppTheme.motionDuration(context),
                   transitionBuilder: (child, animation) => FadeScaleTransition(animation: animation, child: child),
                   child: _search == null
                       ? Align(alignment: Alignment.centerLeft, child: Text('工作台',
-                          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 23, fontWeight: FontWeight.w700)))
-                      : TextField(
+                          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 26, fontWeight: FontWeight.w700, letterSpacing: -.6)))
+                      : Padding(padding: const EdgeInsets.only(right: 10), child: TextField(
                           autofocus: true, textInputAction: TextInputAction.search,
-                          decoration: const InputDecoration(hintText: '搜索应用和工具', border: InputBorder.none),
+                          decoration: InputDecoration(
+                            filled: true, fillColor: AppTheme.colors(context).surface,
+                            prefixIcon: const Icon(Icons.search_rounded), hintText: '搜索应用和工具',
+                            border: const OutlineInputBorder(borderSide: BorderSide.none,
+                                borderRadius: BorderRadius.all(Radius.circular(32))),
+                          ),
                           onChanged: (value) => setState(() => _search = value.trim().toLowerCase()),
-                        ),
+                        )),
                 ),
                 actions: [
                   if (_search == null)
@@ -315,7 +320,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final colors = AppTheme.colors(context);
     final text = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
       child: OpenContainer<void>(
         closedElevation: 0, openElevation: 0,
         closedColor: colors.surface, openColor: colors.surface,
@@ -323,23 +328,23 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         transitionDuration: AppTheme.motionDuration(context, milliseconds: 360),
         openBuilder: (_, __) => _assistant(),
         closedBuilder: (context, open) => Ink(
-          decoration: BoxDecoration(gradient: LinearGradient(
-            begin: Alignment.topLeft, end: Alignment.bottomRight,
-            colors: [colors.surface, Color.alphaBlend(colors.brand.withValues(alpha: .10), colors.surface),
-              Color.alphaBlend(colors.brandGradientEnd.withValues(alpha: .24), colors.surface)],
+          decoration: BoxDecoration(gradient: RadialGradient(
+            center: Alignment.topLeft, radius: 2.9,
+            colors: [Color.alphaBlend(colors.brand.withValues(alpha: .18), colors.surface),
+              colors.surface, Color.alphaBlend(colors.brandGradientEnd.withValues(alpha: .14), colors.surface)],
           )),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 24, 32, 24),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
             child: Row(children: [
+              AssistantPortrait(widget.assistantName, size: 50),
+              const SizedBox(width: 16),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('问${widget.assistantName}', style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Flexible(child: Text('开启对话', style: text.labelLarge?.copyWith(color: colors.brand))),
-                  const SizedBox(width: 6), Icon(AppIcons.forward, size: 19, color: colors.brand),
-                ]),
+                const SizedBox(height: 4),
+                Text('开启对话', style: text.bodyMedium?.copyWith(color: colors.textSecondary)),
               ])),
-              AssistantPortrait(widget.assistantName, size: 64),
+              CircleAvatar(radius: 20, backgroundColor: colors.surface,
+                  child: Icon(AppIcons.forward, size: 22, color: colors.textPrimary)),
             ]),
           ),
         ),
@@ -519,6 +524,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       showArrow: !compact,
       subtitle: item.requiresDesktop ? '需要电脑执行 · $hint' : compact ? '' : item.subtitle,
       icon: item.icon,
+      iconColor: compact ? AppTheme.textPrimary : AppTheme.brand,
+      iconBg: compact ? AppTheme.page : AppTheme.brandContainer,
       onTap: () => _open(item),
       showDivider: false,
     );

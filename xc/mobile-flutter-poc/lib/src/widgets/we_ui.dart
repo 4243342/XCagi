@@ -8,72 +8,56 @@ part 'we_ui_dialog.part.dart';
 
 class WeTopBar extends StatelessWidget {
   const WeTopBar({
-    super.key,
-    required this.title,
-    this.titleWidget,
-    this.onBack,
-    this.showBack = false,
-    this.actions = const [],
-    this.height = 64,
+    super.key, required this.title, this.titleWidget, this.onBack,
+    this.showBack = false, this.actions = const [], this.height = 64,
+    this.floating = false, this.background,
   });
 
   final String title;
   final Widget? titleWidget;
   final VoidCallback? onBack;
-  final bool showBack;
+  final bool showBack, floating;
+  final Color? background;
   final List<Widget> actions;
   final double height;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
-    final textTheme = Theme.of(context).textTheme;
-    return Column(
-      children: [
-        Container(
-          key: ValueKey('we_top_bar_surface_$title'),
-          height: height,
-          color: colors.surface,
-          child: Row(
-            children: [
-              if (showBack || onBack != null)
-                IconButton(
-                  onPressed: onBack ?? () => Navigator.of(context).maybePop(),
-                  icon: const Icon(AppIcons.back, size: 24),
-                  color: colors.textPrimary,
-                  tooltip: '返回',
-                )
-              else
-                const SizedBox(width: 16),
-              Expanded(
-                child: titleWidget ??
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.titleMedium?.copyWith(
-                        color: colors.textPrimary,
-                      ),
-                    ),
-              ),
-              if (actions.isEmpty)
-                const SizedBox(width: 16)
-              else
-                Padding(
-                  padding: const EdgeInsets.only(right: 12),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-                ),
-            ],
-          ),
-        ),
-        Divider(
-          key: ValueKey('we_top_bar_divider_$title'),
-          height: 0.5,
-          thickness: 0.5,
-          color: colors.divider.withValues(alpha: 0.4),
-        ),
-      ],
-    );
+    final text = Theme.of(context).textTheme;
+    Widget group(Widget child) => floating
+        ? Material(
+            shape: StadiumBorder(side: BorderSide(color: colors.divider.withValues(alpha: .7), width: .6)),
+            color: colors.surface, shadowColor: Colors.black26, elevation: 2,
+            clipBehavior: Clip.antiAlias, child: child)
+        : child;
+    return Column(children: [
+      Container(
+        key: ValueKey('we_top_bar_surface_$title'),
+        height: height, color: background ?? colors.surface,
+        padding: EdgeInsets.symmetric(horizontal: floating ? 16 : 0),
+        child: Row(children: [
+          if (showBack || onBack != null) ...[
+            group(IconButton(
+              onPressed: onBack ?? () => Navigator.of(context).maybePop(),
+              icon: floating ? const Icon(Icons.arrow_back_ios_new_rounded, size: 19)
+                  : const Icon(AppIcons.back, size: 24),
+              color: colors.textPrimary, tooltip: '返回',
+            )),
+            if (floating) const SizedBox(width: 12),
+          ] else if (!floating) const SizedBox(width: 16),
+          Expanded(child: titleWidget ?? Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: text.titleMedium?.copyWith(color: colors.textPrimary,
+                  fontWeight: floating ? FontWeight.w600 : null))),
+          if (actions.isNotEmpty)
+            group(Row(mainAxisSize: MainAxisSize.min, children: actions)),
+          if (!floating) SizedBox(width: actions.isEmpty ? 16 : 12),
+        ]),
+      ),
+      if (!floating)
+        Divider(key: ValueKey('we_top_bar_divider_$title'), height: .5,
+            thickness: .5, color: colors.divider.withValues(alpha: .4)),
+    ]);
   }
 }
 
@@ -290,25 +274,27 @@ class WeActionIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
-    final tint = switch (icon) {
-      AppIcons.approval || AppIcons.plan || AppIcons.camera => colors.success,
-      AppIcons.talk || AppIcons.write || AppIcons.attach => colors.brandGradientEnd,
-      AppIcons.photo || AppIcons.notes => colors.warning,
-      _ => colors.brand,
+    final (top, base) = switch (icon) {
+      AppIcons.approval || AppIcons.plan || AppIcons.camera => (const Color(0xFF1FB79A), const Color(0xFF007F79)),
+      AppIcons.talk || AppIcons.write || AppIcons.attach => (const Color(0xFFAD7BFF), const Color(0xFF7341DC)),
+      AppIcons.photo || AppIcons.notes => (const Color(0xFFFFA149), const Color(0xFFE45923)),
+      _ => (const Color(0xFF629DFF), const Color(0xFF345DE9)),
     };
+    final size = tool ? 62.0 : 52.0;
     return Container(
       key: ValueKey(tool ? 'chat_tool_icon_box_$title' : 'we_cell_icon_box_$title'),
-      width: tool ? 62 : 54, height: tool ? 62 : 54,
-      decoration: BoxDecoration(
-        color: colors.brandContainer, borderRadius: BorderRadius.circular(18),
-        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [
-          Color.alphaBlend(tint.withValues(alpha: .06), colors.surface),
-          Color.alphaBlend(tint.withValues(alpha: .21), colors.surface),
-        ]),
-        border: Border.all(color: tint.withValues(alpha: .12)),
+      width: size, height: size,
+      decoration: ShapeDecoration(
+        color: tool ? Color.alphaBlend(top.withValues(alpha: .10), colors.surface) : null,
+        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(size * .38)),
+        gradient: tool ? null : LinearGradient(
+          begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [top, base]),
+        shadows: tool ? null : [BoxShadow(color: base.withValues(alpha: .23),
+          offset: const Offset(0, 5), blurRadius: 10, spreadRadius: -3)],
       ),
-      child: Icon(icon, key: ValueKey('we_cell_icon_$title'),
-          color: colors.brand, size: 27, fill: .28, weight: 460),
+      child: Icon(icon, key: ValueKey('we_cell_icon_$title'), size: 27,
+          color: tool ? (Theme.of(context).brightness == Brightness.dark ? top : base) : Colors.white,
+          fill: tool ? 0 : 1, weight: tool ? 380 : 440),
     );
   }
 }
