@@ -648,3 +648,56 @@ def test_identity_retirement_does_not_hold_other_scopes_or_release_capacity(monk
     )
     assert entries[(config.name, "old")] is retiring
     assert retiring.clean is clean
+
+
+@pytest.mark.parametrize("failed_index", [None, 0, 1, 2])
+@pytest.mark.parametrize("owned_clean", [True, False])
+def test_pipe_close_preserves_cleanup_boundary(tmp_path, failed_index, owned_clean):
+    import multiprocessing
+
+    worker = object.__new__(workers._BrowserWorker)
+    worker.cleanup_lock = threading.Lock()
+    worker.memory_lock = threading.Lock()
+    worker.stopped = threading.Event()
+    worker.lost = False
+    worker.clean = None
+    worker.memory_guard = None
+    worker.config = SimpleNamespace(timeout_seconds=5)
+    worker.executor = SimpleNamespace(_tool_cleanup_failed=False)
+    worker._owned = SimpleNamespace(close=Mock(return_value=owned_clean))
+    worker.folder = str(tmp_path / "worker")
+    Path(worker.folder).mkdir()
+    (Path(worker.folder) / "result").write_bytes(b"fixture")
+    worker.sender = threading.Thread(target=lambda: None)
+    worker.sender.start()
+    worker.sender.join()
+    pipes = [multiprocessing.Pipe(duplex=False) for _ in range(3)]
+    wrappers = []
+    try:
+        for index, (reader, _) in enumerate(pipes):
+            close = Mock(
+                side_effect=OSError("injected close failure")
+                if index == failed_index
+                else reader.close
+            )
+            wrappers.append(SimpleNamespace(close=close))
+        worker.commands, worker.control, worker.stream = wrappers
+        expected = owned_clean and failed_index is None
+        assert worker.close() is expected
+        assert worker.lost and worker.stopped.is_set()
+        assert worker.clean is expected
+        assert worker.executor._tool_cleanup_failed is (not expected)
+        assert Path(worker.folder).exists() is (not expected)
+        assert all(w.close.call_count == 1 for w in wrappers)
+        assert all(
+            reader.closed
+            for index, (reader, _) in enumerate(pipes)
+            if index != failed_index
+        )
+        assert worker.close() is expected
+        worker._owned.close.assert_called_once_with(observed=(), receipt_timeout=5.0)
+        assert all(w.close.call_count == 1 for w in wrappers)
+    finally:
+        for pair in pipes:
+            for endpoint in pair:
+                endpoint.close()
