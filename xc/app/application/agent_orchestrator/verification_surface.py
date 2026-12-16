@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 import time
 from dataclasses import asdict
 from typing import Any
@@ -141,6 +142,7 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                     exclude_none=True
                 )
             elif step.params.get("target") == "desktop":
+                from app.domain.autonomy.computer_use_policy import navigation_assertion
                 from app.application.desktop_file_readback import output_file_condition
                 from app.application.desktop_sales_readback import sales_transition
 
@@ -148,6 +150,10 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                     scope = "live_sales_order_state"
                 elif output_file_condition(step.params.get("steps", []), verification) is not None:
                     scope = "desktop_output_file"
+                elif sys.platform == "darwin" and verification is None:
+                    verification = navigation_assertion(step.params.get("steps"))
+                    if verification:
+                        scope = "recorded_document_origin"
             else:
                 raise ValueError("Unknown computer execution target")
             acceptance.update(
@@ -593,25 +599,14 @@ def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contr
             contract_sha256=contract["contract_sha256"],
         )
     if acceptance["scope"] == "recorded_visual_pixels" and isinstance(expected, dict):
-        pixels, values = expected.get("pixels"), observed.get("actual_pixels")
-        matched = bool(
-            isinstance(pixels, list)
-            and pixels
-            and isinstance(values, list)
-            and len(values) == len(pixels)
-            and type(observed.get("observed_at")) in {int, float}
-            and acceptance["frozen_at"] <= observed["observed_at"] <= time.time() + 5
-            and all(
-                isinstance(value, list)
-                and len(value) == 3
-                and all(
-                    type(channel) is int
-                    and 0 <= channel <= 255
-                    and abs(channel - wanted) <= pixel.get("tolerance", 0)
-                    for channel, wanted in zip(value, pixel["rgb"])
-                )
-                for pixel, value in zip(pixels, values)
-            )
+        from app.domain.autonomy.computer_use_policy import visual_pixels_match
+
+        matched = visual_pixels_match(expected, observed, acceptance)
+    elif acceptance["scope"] == "recorded_document_origin":
+        matched = (
+            actual.get("verified") is True and actual.get("executed") is True
+            and observed == output.get("verification")
+            and _assertion_matches(expected, observed, acceptance["frozen_at"])
         )
     elif acceptance["scope"] == "live_sales_order_state" and isinstance(expected, dict):
         from app.application.desktop_sales_readback import matches_live_state, sales_transition

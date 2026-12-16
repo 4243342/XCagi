@@ -327,3 +327,40 @@ def observation_change(observation, image, frame):
     if observation["window_digest"] != window_digest(controls, frame):
         return "前台窗口内画面持续变化，请等待画面稳定"
     return "前台控件或定位目标发生变化，请重新观察"
+
+
+def document_origin(expected):
+    """Read the focused window's document, never the editable address field."""
+    from app.domain.browser_policy import canonical_origin
+
+    with macos_ax.session() as api:
+        pid, window = api.foreground()
+        if (pid, _window_number(api, pid, window)) != (expected.get("process_id"), expected.get("window_handle")):
+            return None
+        url = api.text(window, "AXDocument") or api.text(window, "AXURL")
+        if not _focused(api, pid, window):
+            return None
+        try:
+            return canonical_origin(url)
+        except ValueError:
+            return ""
+
+
+def finish_navigation(result, assertion, expected, cancelled):
+    from app.domain.browser_receipt import observed_assertion
+
+    deadline = time.monotonic() + 3
+    while not cancelled():
+        try:
+            origin = document_origin(expected)
+        except BOUNDARY_ERRORS:
+            break
+        if origin is None:
+            break
+        if origin == assertion["expected"]:
+            return {**result, "success": True, "verified": True, "status": "verified",
+                    "verification": observed_assertion(assertion, origin)}
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    return result

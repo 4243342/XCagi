@@ -123,6 +123,17 @@ def _schema_array_items(schema: dict[str, Any]) -> Any:
     return None
 
 
+def _desktop_keys(step):
+    if not isinstance(step, dict) or step.get("action") != "press":
+        return step
+    keys = step.get("keys")
+    if isinstance(keys, list) and len(keys) == 1:
+        keys = keys[0]
+    if not isinstance(keys, str):
+        return step
+    return dict(step, keys=[key.strip().lower() for key in keys.split("+")] if keys != "+" else ["+"])
+
+
 def coerce_schema_scalars(schema: Any, value: Any) -> Any:
     """按 schema 声明的 integer/number 规范化纯数字字符串。
 
@@ -1032,11 +1043,7 @@ class XiaoxToolBridge:
             from app.application.agent_runtime.task_complexity import observed_desktop_batch
 
             if isinstance(params.get("steps"), list):
-                params = {**params, "steps": [
-                    dict(step, keys=[key.strip().lower() for key in step["keys"].split("+")] if step["keys"] != "+" else ["+"])
-                    if isinstance(step, dict) and step.get("action") == "press" and isinstance(step.get("keys"), str)
-                    else step for step in params["steps"]
-                ]}
+                params = {**params, "steps": [_desktop_keys(step) for step in params["steps"]]}
             if "request_id" not in params and observed_desktop_batch(binding, params):
                 params = {**params, "request_id": params["snapshot_id"]}
         office = (spec.tool_id, spec.action) == OFFICE_ACTION

@@ -24,7 +24,9 @@ from app.application import desktop_consent
 from app.desktop_automation.control_grounding import bind_text_target, bind_visual_target
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
-from app.domain.autonomy.computer_use_policy import normalize_computer_effect
+from app.domain.autonomy.computer_use_policy import (
+    desktop_readback_failure, navigation_assertion, normalize_computer_effect,
+)
 from app.domain.browser_receipt import evidence_hash as _fingerprint
 from app.utils.deployment import env_flag, is_desktop_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
@@ -722,6 +724,14 @@ class ComputerUseService:
                     result = finish_sales_readback(
                         result, transition, context, baseline_at, len(steps), cancelled
                     )
+                elif (
+                    sys.platform == "darwin" and expected and expected.get("window_handle")
+                    and verification is None and (assertion := navigation_assertion(steps))
+                    and desktop_readback_failure(result, len(steps)) is None
+                ):
+                    from app.desktop_automation.macos_controls import finish_navigation
+
+                    result = finish_navigation(result, assertion, expected, cancelled)
             except BOUNDARY_ERRORS:  # adapter boundary; input may already have occurred
                 result = _failure(
                     "computer_outcome_unknown",

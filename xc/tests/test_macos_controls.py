@@ -327,3 +327,27 @@ def test_exact_keyboard_window_pixels_independent_of_desktop_overlay(monkeypatch
     assert controls.keyboard_change([{"action": "click"}], expected, screen)
     target.putpixel((3, 3), (1, 1, 1))
     assert controls.keyboard_change([{"action": "press"}], expected, screen)
+
+
+def test_navigation_receipt_checks_original_site_without_replaying(monkeypatch):
+    from app.domain.autonomy.computer_use_policy import navigation_assertion
+    from app.application.agent_orchestrator.verification_surface import _assertion_matches
+    from app.infrastructure.xiaox.tools import _desktop_keys
+
+    focus = _desktop_keys({"action": "press", "keys": ["cmd+l"]})
+    enter = {"action": "press", "keys": ["enter"]}
+    typed = {"action": "type", "text": "https://example.org/"}
+    assertion = navigation_assertion([focus, typed, focus, enter])
+    assert assertion == navigation_assertion([focus, typed, enter])
+    assert assertion == {"kind": "document_origin", "expected": "https://example.org"}
+    assert navigation_assertion([focus, dict(typed, text="https://example.org/private"), enter]) is None
+    assert navigation_assertion([focus, typed, enter, enter]) is None
+    original = {"status": "needs_verification", "success": False, "executed": True}
+    read = Mock(side_effect=[None, "https://other.example.org", "https://example.org"])
+    monkeypatch.setattr(controls, "document_origin", read)
+    assert controls.finish_navigation(original, assertion, {}, lambda: False) == original
+    result = controls.finish_navigation(original, assertion, {}, lambda: False)
+    assert _assertion_matches(assertion, result["verification"], 0)
+    assert "example.org" not in str(result)
+    assert controls.finish_navigation(original, assertion, {}, lambda: True) == original
+    assert read.call_count == 3

@@ -180,7 +180,8 @@ def recognition_instructions(run: Any) -> str:
     desktop = (
         "本机单窗口操作只需两次 execute_action。直接调 desktop_automation.computer_observe"
         "(include_controls=true)，无需搜索或预查状态。核实前台窗口后调 computer_execute(target=desktop，使用返回的 snapshot_id、"
-        "一组 steps，未指定 request_id 时使用本轮 snapshot_id)。这种单次操作无需 assess_task 或登记计划。多目标任务仍按常规评估。"
+        "一组 steps，未指定 request_id 时使用本轮 snapshot_id)。Mac 浏览器地址栏输入网址后再用 command+l 选中现有网址、按 enter 提交，只提交一次。"
+        "press.keys 每个键单独列出。这种单次操作无需 assess_task 或登记计划。多目标任务仍按常规评估。"
         if local_input_session(run) else ""
     )
     return (

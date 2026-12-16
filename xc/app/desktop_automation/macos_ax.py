@@ -48,6 +48,8 @@ def _frameworks():
         (ax, "AXValueGetValue", C.c_bool, [P, C.c_uint32, P]),
         (cf, "CFRelease", None, [P]),
         (cf, "CFEqual", C.c_bool, [P, P]),
+        (cf, "CFURLGetTypeID", C.c_ulong, []),
+        (cf, "CFURLGetString", P, [P]),
         (cf, "CFGetTypeID", C.c_ulong, [P]),
         (cf, "CFStringGetTypeID", C.c_ulong, []),
         (cf, "CFStringCreateWithCString", P, [P, C.c_char_p, C.c_uint32]),
@@ -109,6 +111,8 @@ class AXSession:
 
     def text(self, node, name):
         value = self.attr(node, name)
+        if name == "AXURL" and value and self.cf.CFGetTypeID(value) == self.cf.CFURLGetTypeID():
+            value = self.cf.CFURLGetString(value)
         if not value or self.cf.CFGetTypeID(value) != self.cf.CFStringGetTypeID():
             return ""
         buffer = C.create_string_buffer(1025)
