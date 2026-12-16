@@ -1,5 +1,6 @@
 import { Notification, app, clipboard, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
+import { createAdminCenter } from './admin-center'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { networkInterfaces } from 'node:os'
@@ -336,6 +337,17 @@ export function registerDesktopIpcHandlers(): void {
       )
     },
   )
+
+  let adminCenter: ReturnType<typeof createAdminCenter> | undefined
+  handleTrusted('xcagi:admin-center', (event, action: unknown) => {
+    const win = desktopRuntime.mainWindow
+    if (!win || event.sender !== win.webContents || event.senderFrame?.url === desktopRuntime.splashUrl) return { ok: false }
+    if (!adminCenter) {
+      adminCenter = createAdminCenter(win)
+      win.once('closed', () => { adminCenter = undefined })
+    }
+    return adminCenter(action)
+  })
 
   handleTrusted('xcagi:open-window', (_event, payload: { url?: string } | undefined) => {
     const requested = payload && typeof payload.url === 'string' ? payload.url.trim() : ''
