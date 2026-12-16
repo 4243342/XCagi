@@ -397,6 +397,7 @@ export async function createWindow(): Promise<void> {
     }
   }
   const mainWindow = new BrowserWindow({ ...winOpts, webPreferences: {
+    additionalArguments: ['--xcagi-main-workspace'],
     preload: path.join(__dirname, 'preload.js'),
     contextIsolation: true,
     nodeIntegration: false,
