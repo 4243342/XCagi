@@ -288,8 +288,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     for (const [key, startedAt] of waitingSince) {
       const elapsedSec = Math.floor((now - startedAt) / 1000)
       if (elapsedSec < 1) continue
-      const hint = elapsedSec >= 8 ? ' 等待较久，可点击“停止回复”；操作可能仍在执行，请先到任务面板核对，勿重复提交。网络异常时请恢复连接后重试（故障编号：CHAT_WAIT）。' : ''
-      setLoadingProgress(`已发送请求，正在等待服务端响应（${elapsedSec}s）...${hint}`, key, 'waiting')
+      setLoadingProgress('正在等待回复（' + elapsedSec + ' 秒），可随时停止。', key, 'waiting')
     }
   }
 
