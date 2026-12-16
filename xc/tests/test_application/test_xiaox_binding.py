@@ -11,6 +11,7 @@ import pytest
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
+from tests.fixtures import dispatcher_scenarios as scenarios
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import make_binding as make_binding
 
@@ -730,7 +731,6 @@ def _original_timed_call(trusted_actor, monkeypatch, tmp_path):
         time_budget_write,
     )
     from tests.fixtures.xiaox_http_runtime import inventory_route, settle_original_goal
-    from tests.test_application.test_task_dispatcher import _admit_deferred_timed_child
     from tests.test_application.test_xiaox_plan_revisions import _time_budget_bridge
 
     setup = _time_budget_bridge(
@@ -740,7 +740,7 @@ def _original_timed_call(trusted_actor, monkeypatch, tmp_path):
         runtime_config={**inventory_route().runtime_identity(), "max_active_seconds": 40.0},
     )
     settle_original_goal(setup.store, setup.grant, [{"source": setup.run.message, "kind": "write"}])
-    child = _admit_deferred_timed_child(setup, monkeypatch)
+    child = scenarios._admit_deferred_timed_child(setup, monkeypatch)
     with time_budget_write(child.run_id):
         prepare_child_time(setup.store.repository, child)
         setup.store.repository.save(child)
@@ -782,8 +782,6 @@ def test_original_time_child_binding_cannot_be_removed_or_reassigned_by_sql_save
 def test_original_time_call_binding_allows_receipt_progress_and_next_admission(
     trusted_actor, monkeypatch, tmp_path
 ):
-    from tests.test_application.test_task_dispatcher import _admit_deferred_timed_child
-
     setup, child = _original_timed_call(trusted_actor, monkeypatch, tmp_path)
     store = setup.store
     first = store.receipt_snapshot(setup.run.run_id)[0]
@@ -795,7 +793,7 @@ def test_original_time_call_binding_allows_receipt_progress_and_next_admission(
     assert progress["receipt"]["child_updated_at"] == store.repository.get(child.run_id).updated_at
     assert progress["child_task_id"] == first["child_task_id"]
     assert progress["child_run_id"] == first["child_run_id"]
-    later = _admit_deferred_timed_child(setup, monkeypatch, call_id="next-admission")
+    later = scenarios._admit_deferred_timed_child(setup, monkeypatch, call_id="next-admission")
     assert later.run_id != child.run_id
     binding = store.reconcile_active_time(setup.run.run_id)
     assert set(binding.metadata["calls"]) == {"deferred-read", "next-admission"}
