@@ -8,11 +8,20 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
+from app.domain.office_draft import OFFICE_ACTION
 from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 
 if TYPE_CHECKING:
     from jsonschema import ValidationError
     from mcp.types import Tool
+
+
+WORD_DRAFT_HINT = (
+    '生成 Word 报告用 generate_office_document.execute。经营分析先用 execute_read 查授权的市场和交付总览，区分快照与当日增量。'
+    '直接把写好的正文按此结构传入 params，首次用 {"output_format":"docx","draft_publication":'
+    '{"title":"报告标题","paragraphs":["完整正文第一段","第二段"],"previous_version":null}}。'
+    '不传 prompt、request、文件名或路径，不另调 assess_task。等待原审批及制品回执。'
+)
 
 
 def schema_violation(error: ValidationError) -> dict[str, str | int | float | list[str]]:
@@ -321,15 +330,8 @@ def project_task_tool_definitions(
                 tool.input_schema["properties"][field] = {"type": "string"}
             tool.input_schema.pop("allOf", None)
             if tool.name == "execute_action" and selected:
-                from app.domain.office_draft import OFFICE_ACTION
-
                 if any((spec.tool_id, spec.action) == OFFICE_ACTION for spec in selected):
-                    tool.description += (
-                        " 生成可下载的 Word 报告直接用 tool_id=generate_office_document、action=execute。"
-                        "经营分析先通过 execute_read 查当前授权的市场和交付总览，区分当前快照和当日增量。"
-                        "把据实写好的标题和段落放入 params.draft_publication，首次 previous_version=null，"
-                        "output_format=docx，不传文件名、路径或模板。无需另调 assess_task；待审批时告知用户，收到制品回执后再交付。"
-                    )
+                    tool.description += " " + WORD_DRAFT_HINT
                 tool.input_schema["allOf"] = [
                     {
                         "if": {"required": ["tool_id", "action"], "properties": pair(spec)},
