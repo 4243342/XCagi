@@ -538,7 +538,6 @@ def test_unmet_file_goal_can_lack_complete_input_but_cannot_supply_fabricated_ci
     assert errors  # A real partial source still does not satisfy the original goal.
 
 
-
 @pytest.mark.parametrize("phase", ["execution", "verification"])
 @pytest.mark.parametrize(
     ("deadline", "expected"),
