@@ -536,3 +536,71 @@ def test_unmet_file_goal_can_lack_complete_input_but_cannot_supply_fabricated_ci
         file_evidence=file_evidence,
     )
     assert errors  # A real partial source still does not satisfy the original goal.
+
+
+
+@pytest.mark.parametrize("phase", ["execution", "verification"])
+@pytest.mark.parametrize(
+    ("deadline", "expected"),
+    [
+        pytest.param(10**400, 0.0, id="huge-integer"),
+        (True, 0.0),
+        (False, 0.0),
+        (-1, 0.0),
+        (None, 0.0),
+        ("123", 0.0),
+        (float("inf"), 0.0),
+        (float("nan"), 0.0),
+        (0, 0.0),
+        (123, 123.0),
+        (123.25, 123.25),
+        (1e308, 1e308),
+    ],
+)
+def test_phase_deadline_uses_original_finite_time_authority(tmp_path, phase, deadline, expected):
+    import sqlite3
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    run = SimpleNamespace(
+        metadata={JOB_KEY: {"job_id": "original", "generation": 3, "state": "running"}}
+    )
+    metadata = {
+        "active_phase": phase,
+        "generation": 3,
+        "deadline_at": 1000,
+        "execution_deadline_at": 500,
+    }
+    key = "deadline_at" if phase == "verification" else "execution_deadline_at"
+    metadata[key] = deadline
+    original = json.dumps(metadata, sort_keys=True)
+    db_path = tmp_path / "time.db"
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute("CREATE TABLE runtime (body TEXT)")
+        db.execute("INSERT INTO runtime VALUES (?)", (original,))
+        db.commit()
+    with closing(sqlite3.connect(db_path)) as db:
+        stored = db.execute("SELECT body FROM runtime").fetchone()[0]
+        metadata = json.loads(stored)
+        assert phase_deadline(run, metadata) == expected
+        assert json.dumps(metadata, sort_keys=True) == original
+        assert db.execute("SELECT body FROM runtime").fetchone()[0] == original
+
+
+def test_phase_deadline_keeps_original_fallback_and_verifier_identity():
+    from types import SimpleNamespace
+
+    run = SimpleNamespace(
+        metadata={JOB_KEY: {"job_id": "original", "generation": 3, "state": "running"}}
+    )
+    metadata = {
+        "active_phase": "verification",
+        "generation": 4,
+        "deadline_at": 1000,
+        "execution_deadline_at": 500,
+    }
+    assert phase_deadline(run, metadata) == 500.0
+    del metadata["execution_deadline_at"]
+    assert phase_deadline(run, metadata) == 1000.0
+    metadata["deadline_at"] = 10**400
+    assert phase_deadline(run, metadata) == 0.0
