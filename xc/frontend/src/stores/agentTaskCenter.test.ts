@@ -1409,6 +1409,24 @@ describe('shared office stream consistency', () => {
     }
   })
 
+  it('uses live snapshots without polling receipts until the drawer opens', async () => {
+    vi.useFakeTimers()
+    try {
+      store.start()
+      await store.refresh()
+      Stream.current.emit([task])
+      const reads = apiMock.listTasks.mock.calls.length
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(apiMock.listTasks).toHaveBeenCalledTimes(reads)
+      store.drawerOpen = true
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(apiMock.listTasks).toHaveBeenCalledTimes(reads + 1)
+    } finally {
+      store.stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps background startup offline and polls only after the page becomes visible', async () => {
     vi.useFakeTimers()
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')

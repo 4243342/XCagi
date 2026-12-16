@@ -744,7 +744,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') connectStream()
     if (typeof window !== 'undefined') {
       fallbackTimer = window.setInterval(() => {
-        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void refresh(false, true)
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        // The stream already updates badge counts. Only the open drawer needs full receipts.
+        if (connected.value && !stale.value && !drawerOpen.value) return
+        void refresh(false, true)
       }, 15000)
       window.addEventListener('focus', onForeground)
       document.addEventListener('visibilitychange', onForeground)
