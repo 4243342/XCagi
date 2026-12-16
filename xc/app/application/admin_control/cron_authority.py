@@ -11,7 +11,7 @@ from app.utils.path_io.json_records import canonical_digest
 
 
 class VerifiedOccurrence(dict):
-    """Only the market readback dependency creates this in-process type."""
+    """Only the host admission dependency constructs this type."""
 
 
 _admission: ContextVar[VerifiedOccurrence | None] = ContextVar("cron_admission", default=None)
@@ -63,6 +63,12 @@ def company_operator(context: dict[str, Any], designation: str | None) -> bool:
         and str(actor.id) == user
         and str(actor.tenant_id) == tenant
         and company_control_session(context["_actor_authorization"])
+    )
+
+
+def rehearsal_operator(context: dict) -> bool:
+    return designated_operator(context) and company_operator(
+        context, os.environ.get("XCAGI_COMPANY_DUTY_OPERATOR")
     )
 
 
@@ -130,12 +136,26 @@ def scoped_occurrence(
         return False
     saved = order["params"]
     inputs = saved.get("input") or {}
+    source = inputs.get("management_source_ref")
+    if not isinstance(source, dict):
+        return False
+    if source.get("kind") == "duty_burn_in":
+        from app.application.admin_control.cron_handoff import duty_rehearsal
+
+        if not rehearsal_operator(context):
+            return False
+        try:
+            if canonical_digest(duty_rehearsal(employee, source["day"])) != canonical_digest(order):
+                return False
+        except (KeyError, TypeError, ValueError, OSError):
+            return False
+    elif source.get("kind") != "cron":
+        return False
     if payload is not None and context.get("source") == "xiaox_runtime":
         # The workflow adapter projects these two transport fields after SQL admission.
         payload = {k: v for k, v in payload.items() if k not in {"source", "user_message"}}
     if (
         saved.get("employee_id") != employee
-        or (inputs.get("management_source_ref") or {}).get("kind") != "cron"
         or (params is not None and canonical_digest(params) != canonical_digest(saved))
         or (payload is not None and canonical_digest(payload) != canonical_digest(inputs))
         or (skill is not None and skill != inputs.get("management_skill_id"))
