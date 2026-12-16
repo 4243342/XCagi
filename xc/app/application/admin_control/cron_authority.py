@@ -97,15 +97,20 @@ def _original(context: dict) -> dict | None:
     original = metadata.get("runtime_context") or {}
     params = (metadata.get("_xiaox_input_data") or {}).get("employee_call")
     task_id = metadata.get("runtime_task_id")
+    if not isinstance(params, dict):
+        return None
+    try:
+        params_digest = runtime_digest(params)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
     if (
-        not isinstance(params, dict)
-        or not task_id
+        not task_id
         or original.get("source") != "xiaox_runtime"
         or original.get("tenant_id") != context["tenant_id"]
         or original.get("_actor_authorization") != context["_actor_authorization"]
         or metadata.get("runtime_type") != "xiaox"
         or metadata.get("runtime_allowed_actions") != ["employee.execute"]
-        or metadata.get("management_dispatch_sha256") != runtime_digest(params)
+        or metadata.get("management_dispatch_sha256") != params_digest
         or context.get("parent_task_id") != task_id
         or not context.get("task_id")
         or not any(
@@ -147,19 +152,24 @@ def scoped_occurrence(
         try:
             if canonical_digest(duty_rehearsal(employee, source["day"])) != canonical_digest(order):
                 return False
-        except (KeyError, TypeError, ValueError, OSError):
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError, OSError):
             return False
     elif source.get("kind") != "cron":
         return False
     if payload is not None and context.get("source") == "xiaox_runtime":
         # The workflow adapter projects these two transport fields after SQL admission.
         payload = {k: v for k, v in payload.items() if k not in {"source", "user_message"}}
-    if (
-        saved.get("employee_id") != employee
-        or (params is not None and canonical_digest(params) != canonical_digest(saved))
-        or (payload is not None and canonical_digest(payload) != canonical_digest(inputs))
-        or (skill is not None and skill != inputs.get("management_skill_id"))
-    ):
+    try:
+        if (
+            saved.get("employee_id") != employee
+            or (params is not None and canonical_digest(params) != canonical_digest(saved))
+            or (payload is not None and canonical_digest(payload) != canonical_digest(inputs))
+            or (skill is not None and skill != inputs.get("management_skill_id"))
+        ):
+            return False
+        fingerprint = occurrence_fingerprint(order, context["user_id"], context["tenant_id"])
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        # Invalid evidence is not authority to execute or verify the occurrence.
         return False
     from app.db import HostSessionLocal
     from app.db.models.task_lifecycle import TaskLifecycleIdempotency
@@ -169,6 +179,5 @@ def scoped_occurrence(
         return bool(
             row
             and row.task_id == order["task_id"]
-            and row.fingerprint
-            == occurrence_fingerprint(order, context["user_id"], context["tenant_id"])
+            and row.fingerprint == fingerprint
         )
