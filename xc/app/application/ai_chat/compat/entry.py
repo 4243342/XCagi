@@ -371,7 +371,9 @@ def _settle_dialogue_turn(body: XcagiCompatChatBody, payload: dict[str, Any], st
         logger.warning("dialogue turn settle failed", exc_info=True)
 
 
-def _persist_compat_chat_turn(body: XcagiCompatChatBody, payload: dict[str, Any]) -> None:
+def _persist_compat_chat_turn(
+    body: XcagiCompatChatBody, payload: dict[str, Any], *, loop: asyncio.AbstractEventLoop | None = None
+) -> None:
     from app.application import get_ai_chat_app_service
     from app.application.task_conversation_store import durable_user_id
     from app.domain.shared_services.conversation_service import ConversationRevisionError
@@ -418,6 +420,21 @@ def _persist_compat_chat_turn(body: XcagiCompatChatBody, payload: dict[str, Any]
             "message": "本轮结果已返回，但历史尚未保存，请仅重试保存。",
         }
         logger.warning("compat chat history persistence failed", exc_info=True)
+    if not payload.get("success") or context.get("memory_capture_enabled") is False:
+        return
+    if loop is None:
+        _capture_memory(str(owner), body, context, payload)
+    else:
+        # Transcript and turn status remain durable. Personal recall is best effort.
+        from contextvars import copy_context
+
+        loop.call_soon_threadsafe(
+            loop.run_in_executor, None, copy_context().run, _capture_memory,
+            str(owner), body, dict(context), dict(payload),
+        )
+
+
+def _capture_memory(owner: str, body: XcagiCompatChatBody, context: Context, payload: Payload) -> None:
     try:
         from app.application.agent_task_context import scoped_conversation_user_id
         from app.application.ai_chat.conversation_history import persist_recallable_chat_turn
@@ -432,12 +449,14 @@ def _persist_compat_chat_turn(body: XcagiCompatChatBody, payload: dict[str, Any]
                 "response": payload.get("response") or payload.get("message") or "",
             },
         )
-    except RECOVERABLE_ERRORS:
+    except (RuntimeError, *RECOVERABLE_ERRORS):
         logger.warning("compat chat memory capture failed", exc_info=True)
 
 
-def _record_stream_result(body: XcagiCompatChatBody, result: Payload, status: str) -> None:
-    _persist_compat_chat_turn(body, result)
+def _record_stream_result(
+    body: XcagiCompatChatBody, result: Payload, status: str, loop: asyncio.AbstractEventLoop
+) -> None:
+    _persist_compat_chat_turn(body, result, loop=loop)
     _settle_dialogue_turn(body, result, status)
 
 
@@ -486,8 +505,10 @@ async def execute_compat_chat(request: Request, body: XcagiCompatChatBody) -> Pa
         payload["route_metadata"] = metadata
     if payload.get("observation_timeout") is True:
         return payload
-    _persist_compat_chat_turn(body, payload)
-    _settle_dialogue_turn(body, payload, "completed" if payload.get("success") else "failed")
+    await asyncio.to_thread(
+        _record_stream_result, body, payload, "completed" if payload.get("success") else "failed",
+        asyncio.get_running_loop(),
+    )
     return payload
 
 
@@ -552,7 +573,9 @@ async def _prepared_chat_stream(
         nonlocal settled
         # A cancelled replay cannot cancel an SQL write already in a thread.
         # Drain it before releasing the producer or settling an interruption.
-        worker = asyncio.create_task(asyncio.to_thread(_record_stream_result, body, payload, status))
+        worker = asyncio.create_task(asyncio.to_thread(
+            _record_stream_result, body, payload, status, asyncio.get_running_loop()
+        ))
         try:
             await asyncio.shield(worker)
         except asyncio.CancelledError:
@@ -681,6 +704,11 @@ async def _prepared_chat_stream(
                                     )
                                     status = "unknown"
                                 await record_result(result, status)
+                                data = result.get("data")
+                                if isinstance(data, dict) and data.get("lane") in ("direct", "direct_read"):
+                                    for start in range(0, len(reply), 80):
+                                        yield _sse_event({"type": "token", "text": reply[start:start + 80],
+                                                          "turn_id": turn_id})
                             elif item.get("type") == "requires_token":
                                 if last_run_id:
                                     item.setdefault("run_id", last_run_id)
