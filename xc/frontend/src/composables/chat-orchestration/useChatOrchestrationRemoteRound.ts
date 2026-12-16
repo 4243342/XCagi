@@ -861,9 +861,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         }
         const timedOut = asRecord(err).name === 'AbortError'
         const errText = timedOut
-          ? streamRunId
-            ? '长时间未收到任务进度，正在恢复原任务。'
-            : '长时间未收到新回复，正在恢复连接。'
+          ? requestScope.signal?.aborted
+            ? '已停止等待，原任务可能仍在执行。'
+            : '长时间未收到新进度。'
           : errorMessage(err, '流式对话失败')
         const dropped = detachedImport || observationInterrupted || !sseError && (timedOut || err instanceof IncompletePlannerSseError
           || [408, 502, 503, 504].includes(Number(asRecord(err).status))

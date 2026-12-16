@@ -279,11 +279,9 @@ describe('useChatRequest', () => {
     vi.useFakeTimers()
     request.startWaitProgressTimer()
     vi.advanceTimersByTime(2000)
-    expect(request.loadingProgressText.value).toContain('已发送请求')
+    expect(request.loadingProgressText.value).toBe('正在等待回复（2 秒），可随时停止。')
     vi.advanceTimersByTime(8000)
-    expect(request.loadingProgressText.value).toContain('停止回复')
-    expect(request.loadingProgressText.value).toContain('勿重复提交')
-    expect(request.loadingProgressText.value).toContain('CHAT_WAIT')
+    expect(request.loadingProgressText.value).toBe('正在等待回复（10 秒），可随时停止。')
     expect(request.loadingProgressText.value).not.toContain('VITE_API_BASE_URL')
     request.stopLoadingProgress()
     vi.useRealTimers()
@@ -300,12 +298,12 @@ describe('useChatRequest', () => {
       vi.advanceTimersByTime(9000)
       expect(scoped.loadingProgressText.value).toBe('正在读取文件')
       deps.sessionId.value = 'session-2'
-      expect(scoped.loadingProgressText.value).toContain('9s')
+      expect(scoped.loadingProgressText.value).toContain('9 秒')
       scoped.stopLoadingProgress('session-1')
       scoped.startWaitProgressTimer('session-1')
       deps.sessionId.value = 'session-1'
       vi.advanceTimersByTime(1000)
-      expect(scoped.loadingProgressText.value).toContain('1s')
+      expect(scoped.loadingProgressText.value).toContain('1 秒')
     } finally {
       scoped.stopLoadingProgress('session-1')
       scoped.stopLoadingProgress('session-2')
@@ -493,16 +491,16 @@ describe('useChatRequest page cache', () => {
     const wrapper = mount(Root)
     await vi.advanceTimersByTimeAsync(1000)
     const whileVisible = request.loadingProgressText.value
-    expect(whileVisible).toContain('1s')
+    expect(whileVisible).toContain('1 秒')
     visible.value = false
     await wrapper.vm.$nextTick()
     await vi.advanceTimersByTimeAsync(5000)
     expect(request.loadingProgressText.value).toBe(whileVisible)
     visible.value = true
     await wrapper.vm.$nextTick()
-    expect(request.loadingProgressText.value).toContain('6s')
+    expect(request.loadingProgressText.value).toContain('6 秒')
     await vi.advanceTimersByTimeAsync(2000)
-    expect(request.loadingProgressText.value).toContain('8s')
+    expect(request.loadingProgressText.value).toContain('8 秒')
     visible.value = false
     await wrapper.vm.$nextTick()
     request.stopLoadingProgress()
