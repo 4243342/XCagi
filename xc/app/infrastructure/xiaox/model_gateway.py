@@ -56,7 +56,7 @@ from app.infrastructure.xiaox.model_tool_contract import (
     _validate_output_item,
     _validated_tool_frames,
 )
-from app.infrastructure.xiaox.policy import ModelRoute, RuntimePolicyError
+from app.infrastructure.xiaox.policy import ModelRoute, QualificationHostChanged, RuntimePolicyError
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -915,6 +915,8 @@ async def forward_responses(request: Request):
             if not callable(check):
                 raise RuntimePolicyError("Model capability qualification is unavailable")
             check(candidate, required)
+        except QualificationHostChanged as exc:
+            raise HTTPException(422, {"code": "qualification_host_changed"}) from exc
         except RuntimePolicyError as exc:
             raise HTTPException(
                 422,

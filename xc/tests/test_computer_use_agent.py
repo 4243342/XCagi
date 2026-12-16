@@ -402,7 +402,13 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: repo)
     parent = AgentRun(user_id=str(actor.user_id), message="操作前台窗口", status="running")
     parent.metadata.update(runtime_context=full, runtime_execution_mode="execute")
+    from app.application.agent_runtime.task_complexity import (
+        _observed_desktop_batch, initialize_complexity, recognition_instructions,
+    )
+
     _bind_goal(parent)
+    initialize_complexity(parent)
+    assert "computer_observe" in recognition_instructions(parent)
     repo.save(parent)
     store = XiaoxBindingStore(repo)
     grant = store.create(parent.run_id)
@@ -416,16 +422,21 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     image["native_controls"] = {"window_handle": 7, "process_id": 8, "truncated": True}
     monkeypatch.setattr(adapter, "observe", lambda **_: image)
     monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: adapter))
-    snapshot = ComputerUseService().invoke(
-        "computer_observe", {"include_controls": True}, dict(full, parent_run_id=parent.run_id)
-    )
-    params = dict(params, snapshot_id=snapshot["snapshot_id"])
-    _invoke(XiaoxToolBridge(store, agent), grant.mcp_token, "execute_action", {
+    bridge = XiaoxToolBridge(store, agent)
+    assert not _observed_desktop_batch(store.get(parent.run_id), params)
+    observed = _invoke(bridge, grant.mcp_token, "execute_action", {
+        "call_id": "observe", "tool_id": "desktop_automation",
+        "action": "computer_observe", "params": {"include_controls": True},
+    })
+    assert not _observed_desktop_batch(store.get(parent.run_id), params)
+    params = dict(params, snapshot_id=observed["tool_calls"][0]["output"]["snapshot_id"])
+    _invoke(bridge, grant.mcp_token, "execute_action", {
         "call_id": "input", "tool_id": "desktop_automation", "action": "computer_execute", "params": params,
     })
     calls = repo.get(parent.run_id).metadata["xiaox_runtime"]["calls"]
-    assert len(calls) == 1
-    child = repo.get(next(iter(calls.values()))["child_run_id"])
+    assert len(calls) == 2
+    assert not _observed_desktop_batch(store.get(parent.run_id), params)
+    child = repo.get(next(c["child_run_id"] for c in calls.values() if c["action"] == "computer_execute"))
     assert any(event.event_type == "step.auto_approved" for event in child.events), child.status
     assert child.steps[0].output["executed"] is True, child.steps[0].output
     assert [steps for steps, _ in adapter.calls] == [params["steps"]]

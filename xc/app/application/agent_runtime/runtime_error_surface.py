@@ -245,13 +245,17 @@ def apply_native_capability_rejection(result: dict[str, Any], *, pending_model: 
             for event in reversed(result.get("trajectory") or [])
             if event.get("event") == "turn/completed"
             and event.get("turn_id") == result.get("turn_id")
-            and event.get("native_error_code") == "model_capability_unverified"
+            and event.get("native_error_code") in ("model_capability_unverified", "qualification_host_changed")
         ),
         None,
     )
     if terminal is None:
         return False
-    message = "当前模型尚未完成本次请求所需能力的独立验收，原任务与回执已保留。"
+    message = (
+        "当前程序版本与验收记录不符。请重启客户端完成新版本验收，原任务与回执已保留。"
+        if terminal["native_error_code"] == "qualification_host_changed"
+        else "当前模型尚未完成本次请求所需能力的独立验收，原任务与回执已保留。"
+    )
     result.update(
         ok=False,
         business_completed=False,

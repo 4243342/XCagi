@@ -61,6 +61,10 @@ def qualification_host_identity() -> dict[str, str]:
     return {"git_sha": sha, "system": platform.system(), "machine": platform.machine()}
 
 
+class QualificationHostChanged(RuntimePolicyError):
+    """The original capability evidence belongs to a different runtime build."""
+
+
 class QualificationUpgradeRequired(RuntimePolicyError):
     """The exact route passed older checks but needs the new real probe once."""
 
@@ -551,7 +555,6 @@ class RuntimeSettings:
             or receipt.get("schema") != "xcmax.runtime-qualification.v1"
             or receipt.get("route_identity") != self.route.identity
             or receipt.get("codex_version") != CODEX_VERSION
-            or receipt.get("host_identity") != qualification_host_identity()
             or receipt.get("model_kind") != "real"
             or not isinstance(receipt.get("evidence_refs"), list)
             or not receipt["evidence_refs"]
@@ -560,6 +563,8 @@ class RuntimeSettings:
             or any(receipt["checks"].get(key) != "PASS" for key in QUALIFICATION_CHECKS[:-1])
         ):
             raise RuntimePolicyError("Exact route has not passed independent runtime qualification")
+        if receipt.get("host_identity") != qualification_host_identity():
+            raise QualificationHostChanged("Runtime build does not match its qualification")
         evidence = _verify_evidence(receipt, certificate)
         if QUALIFICATION_CHECKS[-1] not in receipt["checks"]:
             raise QualificationUpgradeRequired(
