@@ -36,6 +36,28 @@ def test_product_sheet_persists_chinese_price_and_preserves_tenant_scope(
     app.include_router(excel_extract.router)
     blueprints.register_fastapi_routes(app, MOD_ID)
     with TestClient(app) as client:
+        duplicate = Workbook()
+        duplicate.active.append(["product_code", "product_name", "单价", " 单价 "])
+        duplicate.active.append(["wrong-price", "防锈灰", 48, 0])
+        duplicate_stream = BytesIO()
+        duplicate.save(duplicate_stream)
+        resp = client.post(
+            "/api/excel/data/extract/upload?strict_headers=true",
+            files={"excel_file": ("duplicate.xlsx", duplicate_stream.getvalue())},
+            headers=owner.headers,
+        )
+        assert resp.status_code == 422, resp.text
+        assert "C、D" in resp.json()["message"]
+        assert "rows" not in resp.json()
+
+        legacy_file = client.post(
+            "/api/excel/data/extract/upload?strict_headers=true",
+            files={"excel_file": ("legacy.xls", b"legacy-format")},
+            headers=owner.headers,
+        )
+        assert legacy_file.status_code == 422
+        assert "另存为 .xlsx" in legacy_file.json()["message"]
+
         workbook = Workbook()
         sheet = workbook.active
         sheet.append(["product_code", "product_name", "单价"])
@@ -44,7 +66,7 @@ def test_product_sheet_persists_chinese_price_and_preserves_tenant_scope(
         stream = BytesIO()
         workbook.save(stream)
         reply = client.post(
-            "/api/excel/data/extract/upload",
+            "/api/excel/data/extract/upload?strict_headers=true",
             files={"excel_file": ("prices.xlsx", stream.getvalue())},
             headers=owner.headers,
         )

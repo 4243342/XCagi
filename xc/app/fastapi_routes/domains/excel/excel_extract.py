@@ -46,7 +46,7 @@ def _get_ai_product_parser():
     return get_ai_product_parser()
 
 
-def _extract_from_excel(file_path, sheet_name=None, header_row=1) -> tuple[dict, int]:
+def _extract_from_excel(file_path, sheet_name=None, header_row=1, *, strict_headers=False) -> tuple[dict, int]:
     try:
         from openpyxl import load_workbook
         from openpyxl.utils import get_column_letter
@@ -63,16 +63,21 @@ def _extract_from_excel(file_path, sheet_name=None, header_row=1) -> tuple[dict,
             ws = wb[wb.sheetnames[0]]
 
         headers: list[dict[str, Any]] = []
+        header_columns: dict[str, str] = {}
         for c in range(1, ws.max_column + 1):
             v = ws.cell(header_row, c).value
             if v is not None:
-                headers.append(
-                    {
-                        "column": get_column_letter(c),
-                        "column_index": c,
-                        "value": str(v).strip() if v else "",
-                    }
-                )
+                value = str(v).strip() if v else ""
+                column = get_column_letter(c)
+                previous_column = header_columns.get(value)
+                if strict_headers and value and previous_column:
+                    wb.close()
+                    return {
+                        "success": False,
+                        "message": f"第 {header_row} 行的 {previous_column}、{column} 列表头重复，请删除或重命名重复列后重新导入。",
+                    }, 422
+                header_columns[value] = column
+                headers.append({"column": column, "column_index": c, "value": value})
 
         rows = []
         for r in range(header_row + 1, ws.max_row + 1):
@@ -236,7 +241,8 @@ def extract_from_excel(data: dict[str, Any] = Body(default_factory=dict)):
 
 
 def _extract_uploaded_excel(
-    filename: str, body: bytes, sheet_name: str | None, header_row: int, parse_mode: str
+    filename: str, body: bytes, sheet_name: str | None, header_row: int, parse_mode: str,
+    strict_headers: bool = False,
 ) -> JSONResponse:
     # Validate the existing output root before creating a per-request directory.
     target = resolve_elt_output_path(Path(TEMP_EXCEL_DIR) / filename)
@@ -248,7 +254,9 @@ def _extract_uploaded_excel(
         if mode in ("attendance_detail", "attendance", "考勤明细"):
             result, status = _extract_attendance_detail_roster(file_path, sheet_name)
         else:
-            result, status = _extract_from_excel(file_path, sheet_name, header_row)
+            result, status = _extract_from_excel(
+                file_path, sheet_name, header_row, strict_headers=strict_headers,
+            )
         return JSONResponse(result, status_code=status)
 
 
@@ -258,10 +266,16 @@ async def extract_upload(
     sheet_name: str | None = Form(default=None),
     header_row: int = Form(default=1),
     parse_mode: str = Form(default=""),
+    strict_headers: bool = False,
 ):
     try:
         if excel_file is None or not excel_file.filename:
             return JSONResponse({"success": False, "message": "请上传 Excel 文件"}, status_code=400)
+        if strict_headers and not excel_file.filename.lower().endswith(".xlsx"):
+            return JSONResponse(
+                {"success": False, "message": "请将产品表另存为 .xlsx 格式后重新导入"},
+                status_code=422,
+            )
         if not excel_file.filename.lower().endswith((".xlsx", ".xls")):
             return JSONResponse(
                 {"success": False, "message": "只支持 .xlsx 和 .xls 格式"}, status_code=400
@@ -273,7 +287,7 @@ async def extract_upload(
         filename = f"extract_{timestamp}_{upload_name}"
         body = await excel_file.read()
         return await run_in_threadpool(
-            _extract_uploaded_excel, filename, body, sheet_name, header_row, parse_mode
+            _extract_uploaded_excel, filename, body, sheet_name, header_row, parse_mode, strict_headers
         )
     except RECOVERABLE_ERRORS:
         logger.exception("上传并提取 Excel 数据失败")

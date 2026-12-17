@@ -893,7 +893,7 @@ describe('ProductsView.coverage', () => {
       await state.handleImport(event)
       await flushPromises()
       const firstCall = mockApiPost.mock.calls[0]
-      expect(firstCall[0]).toBe('/api/excel/data/extract/upload')
+      expect(firstCall[0]).toBe('/api/excel/data/extract/upload?strict_headers=true')
       expect(firstCall[2].headers).toEqual({ 'Content-Type': 'multipart/form-data' })
       const secondCall = mockApiPost.mock.calls[1]
       expect(secondCall[0]).toBe('/api/mod/xcagi-erp-domain-bridge/products/import-sheet')

@@ -152,11 +152,8 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
       final file = await openFile(acceptedTypeGroups: [
         XTypeGroup(
             label: 'Excel',
-            extensions: _products ? ['xlsx', 'xls'] : ['xlsx'],
-            uniformTypeIdentifiers: const [
-              'org.openxmlformats.spreadsheetml.sheet',
-              'com.microsoft.excel.xls'
-            ])
+            extensions: const ['xlsx'],
+            uniformTypeIdentifiers: const ['org.openxmlformats.spreadsheetml.sheet'])
       ]);
       if (file == null || !mounted || !_session.active) return;
       if (await file.length() > 16 * 1024 * 1024) {
@@ -166,7 +163,7 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
       Map<String, Object?> result;
       if (_products) {
         final extracted = await _session.upload(
-            'api/excel/data/extract/upload', bytes, file.name,
+            'api/excel/data/extract/upload?strict_headers=true', bytes, file.name,
             field: 'excel_file');
         final rows = _maps(extracted['rows']);
         if (rows.isEmpty) throw StateError('没有识别到数据，请检查表头和内容');

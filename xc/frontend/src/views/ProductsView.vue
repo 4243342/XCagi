@@ -10,7 +10,7 @@
           <input
             ref="importExcelInput"
             type="file"
-            accept=".xlsx,.xls"
+            accept=".xlsx"
             style="display:none"
             @change="handleImport"
           >
@@ -322,7 +322,7 @@ const handleImport = async (e) => {
     // 1. 上传并提取Excel数据 (使用 extract/upload 端点)
     const formData = new FormData();
     formData.append('excel_file', file);
-    const extractRes = await api.post('/api/excel/data/extract/upload', formData, {
+    const extractRes = await api.post('/api/excel/data/extract/upload?strict_headers=true', formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
 

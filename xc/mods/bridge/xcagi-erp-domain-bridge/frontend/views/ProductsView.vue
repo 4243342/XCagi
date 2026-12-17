@@ -10,7 +10,7 @@
           <input
             ref="importExcelInput"
             type="file"
-            accept=".xlsx,.xls"
+            accept=".xlsx"
             style="display:none"
             @change="handleImport"
           >
@@ -414,7 +414,10 @@ const handleImport = async (e) => {
     if (useAttendanceDetailImport.value) {
       formData.append('parse_mode', 'attendance_detail');
     }
-    const extractRes = await api.post('/api/excel/data/extract/upload', formData, {
+    const extractPath = useAttendanceDetailImport.value
+      ? '/api/excel/data/extract/upload'
+      : '/api/excel/data/extract/upload?strict_headers=true';
+    const extractRes = await api.post(extractPath, formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
 
