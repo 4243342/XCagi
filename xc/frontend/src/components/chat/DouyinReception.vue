@@ -44,7 +44,7 @@ async function start() {
     active.value = true
     pending.value = false
     status.value = '请在独立抖音窗口登录接待号'
-    let count = 0, reviews = 0
+    let count = 0, reviews = 0, reason = ''
     const tick = async () => {
       if (generation !== id) return
       try {
@@ -56,7 +56,7 @@ async function start() {
           const decision = await request({ ...event, profile, scope })
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
-          if (decision.review === 'yes') reviews++
+          if (decision.review) { reviews++; reason = decision.review }
           let receipt = await host.reception(decision)
           if (generation !== id) return
           if (receipt.action === 'claim') {
@@ -76,7 +76,7 @@ async function start() {
           status.value = receipt.status
         }
         if (count) status.value += ' · 已确认 ' + count + ' 条'
-        if (reviews) status.value += ' · 待人工处理 ' + reviews + ' 条'
+        if (reviews) status.value += ' · 待人工处理 ' + reviews + ' 条（' + reason + '）'
         timer = setTimeout(tick, 3000)
       } catch (e) { fail(e) }
     }

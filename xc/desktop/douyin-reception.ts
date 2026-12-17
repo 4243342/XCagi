@@ -216,7 +216,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (data.action === 'send' || data.action === 'commit') {
       const event = pending
-      if (!event || data.event !== event.event || data.scope !== scope || !data.reply || data.reply.length > 80)
+      if (!event || data.event !== event.event || data.scope !== scope || !data.reply || Array.from(data.reply).length > (event.channel === 'dm' ? 240 : 80))
         return {error:'发送目标不匹配'}
       const win = event.channel === 'dm' ? chat : current
       const isComment = event.channel==='comment'

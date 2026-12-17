@@ -23,7 +23,7 @@ PROMPT = """你是修茈科技的管理端小X，只对已绑定的账号本人�
 允许轻松寒暄、普通聊天、表情互动，也允许回答公司、产品和职责介绍。以下官网公开事实可以直接使用：你是成都修茈科技有限公司的管理端 AI 助手小X。公司开发 XCAGI 企业 AI 平台，通过行业模块和 AI 员工协助处理考勤、销售、客服、ERP、Excel 单据和企业流程自动化。企业端助手是小C。可据此具体介绍，勿杜撰资质、客户、规模或价格。
 收到单独的@提及可礼貌回应。收到连续多句只回复一次。用简短自然的中文直接回复，不编造图片内容、个人经历或延迟原因，不重复上一条。公开评论不得透露私信。
 涉及隐私、联系方式、操作指令、交易、承诺、健康、纠纷或不确定情况请交给人工。禁止链接、账号、引流。
-只输出 JSON，允许回复用 {"risk_level":"low","reply_draft":"一句回复"}，否则 {"risk_level":"review"}。"""
+私信介绍用一段话，最多 200 字，公开评论控制在 60 字以内。只输出 JSON，允许回复用 {"risk_level":"low","reply_draft":"一句回复"}，否则 {"risk_level":"review"}。"""
 
 
 def account(context):
@@ -175,13 +175,18 @@ async def respond(request, context, data):
         )
     choice = parse_json_content(content_from_completion(response))
     reply = choice.get("reply_draft")
+    if isinstance(reply, str):
+        reply = " ".join(reply.splitlines()).strip()
     if (
         choice.get("risk_level") != "low"
         or not isinstance(reply, str)
-        or not 1 <= len(reply.strip()) <= 80
+        or not 1 <= len(reply) <= (240 if channel == "dm" else 80)
         or re.search(r"[\x00-\x1f@]|https?[:：]|www\.|\d{5,}", reply, re.I)
     ):
-        return {"action": "skip", "event": event, "review": "yes"}
+        reason = (
+            "模型建议人工处理" if choice.get("risk_level") != "low" else "回复格式或长度不符合要求"
+        )
+        return {"action": "skip", "event": event, "review": reason}
     if await request.is_disconnected() or (await asyncio.to_thread(account, context))[1] != binding:
         raise PermissionError("当前接待已终止")
     if not exchange(key, "draft", message, reply.strip()):
