@@ -287,6 +287,10 @@ class MarketGateway:
                 },
                 status_code=status_code,
             )
+        if local_level and method == "PUT":
+            from app.application.desktop_consent import revoke_on_downgrade
+
+            await asyncio.to_thread(revoke_on_downgrade, request, payload, platform=True)
         return payload
 
     async def _xcmax_market_proxy_impl(self, request: Request, subpath: str):

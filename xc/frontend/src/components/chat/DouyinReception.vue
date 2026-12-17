@@ -96,11 +96,11 @@ async function start() {
 </script>
 
 <template>
-  <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '抖音接待' }}</button>
+  <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '自动接待' }}</button>
   <dialog ref="panel" aria-label="小X抖音接待">
     <strong>小X · 抖音自动回复</strong>
     <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
-    <p>默认需要 L5。主管理员开启全权限自动后可覆盖等级限制。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
+    <p>L5 起可自动接待。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
     <label>本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p role="status">{{ status }}</p>
     <footer><button type="button" @click="panel?.close()">收起</button>

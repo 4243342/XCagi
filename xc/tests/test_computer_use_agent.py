@@ -282,13 +282,24 @@ def desktop_actor(tmp_path, monkeypatch):
 def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     desktop_actor, monkeypatch, tmp_path, role
 ):
+    import asyncio
     import hmac
+    from unittest.mock import AsyncMock
 
     from app.application import desktop_consent as consent
     from app.application.agent_orchestrator.run_models import AgentStep
     from app.application.agent_orchestrator.run_repair import RunRepair
     from app.application.capability_catalog import authorized_tool_specs
-    from app.fastapi_routes.desktop_automation import DesktopConsent, desktop_control
+    from app.fastapi_routes import desktop_automation, workspace_prefs_routes
+    from app.fastapi_routes.desktop_automation import DesktopConsent
+
+    def desktop_control(body, request):
+        return asyncio.run(desktop_automation.desktop_control(body, request))
+
+    current = {"owner_id": "tenant:9", "level": 6, "effective_autonomy_level": 3}
+    monkeypatch.setattr(workspace_prefs_routes, "get_enterprise_intelligence", AsyncMock(return_value=current))
+    platform = AsyncMock(return_value=3)
+    monkeypatch.setattr(consent, "platform_level", platform)
 
     monkeypatch.setattr(consent, "_pending", None)
     monkeypatch.setenv("XCAGI_DESKTOP_WORKSPACE_TOKEN", "test-host")
@@ -316,6 +327,12 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
     observe = AgentStep(node_id="n", tool_id="desktop_automation", action="computer_observe", risk="low", idempotent=False)
     full = dict(actor.context, chat_approval_mode="full")
     assert not RunRepair.can_auto_execute(observe, full)
+    from fastapi import HTTPException
+
+    assert desktop_control(DesktopConsent(action="state"), actor.request)["level"] == 3
+    with pytest.raises(HTTPException, match="L4"):
+        desktop_control(DesktopConsent(action="prepare"), actor.request)
+    current["effective_autonomy_level"] = platform.return_value = 4
     challenge = desktop_control(DesktopConsent(action="prepare"), actor.request)["challenge"]
     signature = hmac.digest(b"test-host", f"xcagi-control-v1:{challenge}".encode(), "sha256").hex()
     allow = DesktopConsent(action="allow", signature=signature)
@@ -390,13 +407,14 @@ def test_native_consent_scopes_the_real_agent_to_one_desktop_login(
         assert not wallet.browser_accounts(scope)
     assert not service.invoke("computer_status", {}, other.context)["success"]
     assert not service.invoke("computer_execute", {"target": "browser"}, actor.context)["success"]
+    current["effective_autonomy_level"] = platform.return_value = 3
+    assert not desktop_control(DesktopConsent(action="state"), actor.request)["active"]
     assert not desktop_control(DesktopConsent(action="stop"), actor.request)["active"]
     if role == "user":
         assert not RunRepair.can_auto_execute(inputs, active)
     assert not RunRepair.can_auto_execute(observe, full)
     assert not service.invoke("computer_status", {}, actor.context)["success"]
-    from fastapi import HTTPException
-
+    current["effective_autonomy_level"] = platform.return_value = 4
     with pytest.raises(HTTPException):
         desktop_control(allow, actor.request)
     monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "0")
@@ -422,7 +440,9 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     parent = AgentRun(user_id=str(actor.user_id), message="操作前台窗口", status="running")
     parent.metadata.update(runtime_context=full, runtime_execution_mode="execute")
     from app.application.agent_runtime.task_complexity import (
-        observed_desktop_batch, initialize_complexity, recognition_instructions,
+        initialize_complexity,
+        observed_desktop_batch,
+        recognition_instructions,
     )
 
     _bind_goal(parent)

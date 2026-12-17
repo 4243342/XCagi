@@ -45,19 +45,30 @@ async function switchTo(open: boolean, onMac = false) {
 }
 const router = useRouter()
 const controlling = ref(false)
+const available = ref(false)
 const busy = ref(false)
 const control = (action: 'prepare' | 'allow' | 'stop' | 'state', signature = '') =>
-  api.post<{ active: boolean; challenge: string }>('/api/desktop/automation/control',
+  api.post<{ active: boolean; challenge: string; level: number }>('/api/desktop/automation/control',
     { action, signature }, { retry: false })
-watch(() => props.signedIn && !props.login, async ready => {
-  controlling.value = false
-  if (!ready || !confirmControl) return
-  try { controlling.value = (await control('state')).active }
-  catch { showAppToast('未能读取本机控制状态，请检查工作台连接', 'warning') }
-}, { immediate: true })
+let controlRevision = 0
+async function refreshControl() {
+  const id = ++controlRevision
+  available.value = controlling.value = false
+  if (!props.signedIn || props.login || !confirmControl) return
+  try {
+    const state = await control('state')
+    if (id !== controlRevision) return
+    available.value = state.level >= 4
+    controlling.value = state.active
+  } catch {
+    if (id === controlRevision) showAppToast('未能读取本机控制状态，请检查工作台连接', 'warning')
+  }
+}
+watch(() => props.signedIn && !props.login, refreshControl, { immediate: true })
+if (shell && !localAdmin) window.addEventListener('xcagi:workspace-level-changed', refreshControl)
 
 async function localControl() {
-  if (busy.value || !confirmControl) return
+  if (busy.value || !available.value || !confirmControl) return
   busy.value = true
   try {
     if (props.login || !props.signedIn) return
@@ -100,7 +111,12 @@ function reset() {
   void shell?.adminCenter?.('reset')
 }
 watch(() => props.login, reset)
-onBeforeUnmount(() => { unsubscribe?.(); reset() })
+onBeforeUnmount(() => {
+  controlRevision++
+  window.removeEventListener('xcagi:workspace-level-changed', refreshControl)
+  unsubscribe?.()
+  reset()
+})
 </script>
 
 <template>
@@ -114,7 +130,7 @@ onBeforeUnmount(() => { unsubscribe?.(); reset() })
         <button type="button" @click="switchTo(false)">{{ login ? '返回登录页' : '返回工作台' }}</button>
       </footer>
     </div>
-    <button v-if="!active && !login && signedIn && !failed && confirmControl"
+    <button v-if="!active && !login && signedIn && !failed && confirmControl && available"
       class="local-control" type="button" :disabled="busy" :aria-pressed="controlling"
       @click="localControl">{{ controlling ? '停止控制' : '本机控制' }}</button>
     <button v-if="failed" class="retry" type="button" @click="switchTo(true)">管理中心未能打开，点击重试</button>

@@ -17,6 +17,41 @@ _lock = threading.Lock()
 _pending: tuple[str, str] | None = None
 
 
+def effective_level(snapshot: Any, *, platform: bool) -> int:
+    if not isinstance(snapshot, dict) or snapshot.get("success") is False:
+        return 0
+    if platform:
+        if isinstance(snapshot.get("data"), dict):
+            snapshot = snapshot["data"]
+        if not isinstance(snapshot.get("identity_id"), str) or not snapshot["identity_id"].strip():
+            return 0
+        value = snapshot.get("level")
+    elif str(snapshot.get("owner_id")).startswith("tenant:"):
+        value = snapshot.get("effective_autonomy_level")
+    else:
+        value = snapshot.get("level")
+        limit = snapshot.get("entitled_autonomy_level")
+        if type(limit) is not int or type(value) is not int or value > limit:
+            return 0
+    return value if type(value) is int and 1 <= value <= 6 else 0
+
+
+async def platform_level(request: Any) -> int:
+    from app.fastapi_routes.xcmax_admin import _market_admin_proxy
+
+    snapshot = await _market_admin_proxy(request, "GET", "/api/agent/butler/life/intelligence")
+    return effective_level(snapshot, platform=True)
+
+
+def revoke_on_downgrade(request: Any, snapshot: Any, platform: bool = False) -> None:
+    if _host_key() and effective_level(snapshot, platform=platform) < 4:
+        from app.application.agent_orchestrator.runtime_context import request_runtime_context
+
+        actor = request_runtime_context(request).get("_actor_authorization") or {}
+        if _session(actor):
+            consent(actor, "stop")
+
+
 def _grant_file() -> Path:
     return get_desktop_data_dir() / "computer-use" / "desktop.grant"
 

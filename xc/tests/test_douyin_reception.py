@@ -55,16 +55,20 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
     with monkeypatch.context() as scoped:
         scoped.setattr(reception, "primary_admin", lambda ctx: True)
         level.reset_mock()
-        assert (await reception.respond(None, {}, dict(data, chat_approval_mode="full")))["action"] == "listen"
-        level.assert_not_awaited()
-        with pytest.raises(PermissionError, match="L5"):
-            await reception.respond(None, {}, dict(data, chat_approval_mode="manual"))
+        for action in ("open", "bind"):
+            with pytest.raises(PermissionError, match="L5"):
+                await reception.respond(None, {}, dict(data, action=action, chat_approval_mode="full"))
+        assert level.await_count == 2
     level.return_value["level"] = 5
     assert (await reception.respond(None, {}, data))["action"] == "listen"
     key = ("bound", "comment", "a" * 64)
     event = dict(data, action="draft", channel=key[1], event=key[2], message="hi")
     assert reception.exchange(key, "draft", "hi", "hello")
+    level.return_value["level"] = 4
+    with pytest.raises(PermissionError, match="L5"):
+        await reception.respond(None, {}, dict(event, action="claim", reply="hello"))
     assert reception.exchange(key, "claim", reply="hello")
+    level.return_value["level"] = 6
     # A delayed platform confirmation must never re-enter the sending path.
     assert (await reception.respond(None, {}, event))["action"] == "readback"
     assert (await reception.respond(None, {}, event))["action"] == "readback"

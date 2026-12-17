@@ -257,8 +257,8 @@
         </template>
         <template #action-list>
           <div class="composer-primary-actions" @mousedown.stop>
-            <DouyinReception v-if="localAdmin && account.isAdminAccount && account.localUserId !== null" :key="String(account.localUserId)" />
-            <DesktopWorkspaceSwitch v-if="localAdmin" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
+            <DouyinReception v-if="localAdmin && account.isAdminAccount && account.localUserId !== null && (intelligencePicker?.level ?? 0) >= 5" :key="String(account.localUserId)" />
+            <DesktopWorkspaceSwitch v-if="localAdmin && (intelligencePicker?.level ?? 0) >= 4" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
             <EnterpriseIntelligencePicker :platform="adminConsole" ref="intelligencePicker" />
             <button
               type="button"

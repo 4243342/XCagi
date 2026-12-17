@@ -247,11 +247,16 @@ async def owner_reply(request, context, binding, channel, event, message, histor
 
 
 async def respond(request, context, data, background=None):
-    from app.fastapi_routes.xcmax_admin import _market_admin_proxy
+    from app.application.desktop_consent import platform_level
+
+    async def require_level():
+        if await platform_level(request) < 5:
+            raise PermissionError("自动接待需要 L5 或以上")
 
     scope, binding = await asyncio.to_thread(account, context)
     action = data.get("action")
     if action == "open":
+        await require_level()
         return {"scope": binding, "authority": "primary" if primary_admin(context) else "admin"}
     if (
         data.get("scope") != binding
@@ -267,6 +272,8 @@ async def respond(request, context, data, background=None):
     ):
         raise ValueError("缺少原始来信标识")
     if action in ("receipt", "claim"):
+        if action == "claim":
+            await require_level()
         if action == "claim" and data.get("recovery") == "confirmed":
             action = "reclaim"
         if not exchange(key, action, reply=data.get("reply")):
@@ -288,18 +295,7 @@ async def respond(request, context, data, background=None):
             return {"action": "skip", "event": event}
         if draft and draft[1] == "processing":
             return {"action": "skip", "event": event, "review": "原任务已登记，请在小X会话查看进度"}
-    override = data.get("chat_approval_mode") == "full" and primary_admin(context)
-    if not override:
-        level = await _market_admin_proxy(request, "GET", "/api/agent/butler/life/intelligence")
-        if isinstance(level, dict) and isinstance(level.get("data"), dict):
-            level = level["data"]
-        if (
-            not isinstance(level, dict)
-            or not level.get("identity_id")
-            or type(level.get("level")) is not int
-            or level["level"] not in (5, 6)
-        ):
-            raise PermissionError("请先确认小X智能等级达到 L5，再开启接待")
+    await require_level()
     if action == "bind":
         if background is not None:
             background.add_task(

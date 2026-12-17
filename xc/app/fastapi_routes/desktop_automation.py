@@ -35,11 +35,26 @@ class DesktopConsent(BaseModel):
 
 
 @router.post("/control")
-def desktop_control(body: DesktopConsent, request: Request):
+async def desktop_control(body: DesktopConsent, request: Request):
     if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
         raise HTTPException(status_code=403, detail="只能在本机工作台使用电脑控制")
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.fastapi_routes.workspace_prefs_routes import get_enterprise_intelligence
+
     actor = request_runtime_context(request).get("_actor_authorization") or {}
+    level = 0
+    if body.action != "stop":
+        if local_admin_request.get():
+            level = await desktop_consent.platform_level(request)
+        else:
+            snapshot = await get_enterprise_intelligence(request, Response())
+            level = desktop_consent.effective_level(snapshot, platform=False)
     try:
+        if level < 4 and body.action != "stop":
+            if desktop_consent._session(actor):
+                desktop_consent.consent(actor, "stop")
+            if body.action != "state":
+                raise PermissionError("本机控制需要 L4 或以上")
         challenge = (
             ""
             if body.action == "state"
@@ -47,7 +62,7 @@ def desktop_control(body: DesktopConsent, request: Request):
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return {"success": True, "challenge": challenge, "active": desktop_consent.allows(actor)}
+    return {"success": True, "level": level, "challenge": challenge, "active": desktop_consent.allows(actor)}
 
 
 @router.post("/reception")

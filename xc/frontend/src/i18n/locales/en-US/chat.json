@@ -105,7 +105,7 @@
     "approvalAuto": "Auto",
     "approvalFull": "Full auto",
     "approvalFullCancel": "Cancel",
-    "approvalFullConfirm": "This conversation and verified owner messages share the approval mode. The primary administrator can override the default reception level and routine medium-risk approval preference. Critical high-risk actions or actions without valid authorization remain blocked or require human approval. Select this mode again after changing accounts or conversations, leaving the page or turning approval mode off. Enable full auto approval?",
+    "approvalFullConfirm": "This conversation and verified owner messages share the approval mode. The primary administrator can override routine medium-risk approval preferences. Local control requires L4 and automatic replies require L5. Critical high-risk actions or actions without valid authorization remain blocked or require human approval. Select this mode again after changing accounts or conversations, leaving the page or turning approval mode off. Enable full auto approval?",
     "taskTab": "Tasks",
     "conversationTab": "Chats",
     "newConversation": "New chat",

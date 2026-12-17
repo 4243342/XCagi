@@ -6,9 +6,9 @@ XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。W
 
 候选计划复用 [OR-Tools v9.15](https://github.com/google/or-tools/tree/v9.15)（`ortools==9.15.6755`，[Apache-2.0](https://github.com/google/or-tools/blob/v9.15/LICENSE)）；简单有限候选直接比较，复杂约束由 CP-SAT 求解。权责、48 项落点及验收边界见 [流程 SSOT §15](docs/architecture/PROCESS_FLOW_SSOT.md#15-wg06-候选计划评估与最优选择)。
 
-管理中心沿用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（[MIT](https://github.com/electron/electron/blob/v45.5.0/LICENSE)）的 WebContentsView，隔离官方管理页与 Mac 本机小X。右下角连点五次 XC 标志切换，管理员在线登录，本机弹窗独立确认电脑控制。抖音接待使用同版 Electron 的隔离 BrowserWindow 和独立登录分区，按客来来绑定范围识别本人。使用内置 Chromium MutationObserver 唤醒接待，页面变动只触发重读，不直接触发发送。默认 L5 以上可在本机小X开启接待，保留管理端和抖音窗口。关闭即停。绑定本人的私信使用管理员原有的对话、任务和授权入口，公开评论不带入私有上下文。按当前租户和用户将已读回的互动同步到现有 MemoryV2，昵称与历史只用于对话，未核清的发送不自动重试。
+管理中心沿用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（[MIT](https://github.com/electron/electron/blob/v45.5.0/LICENSE)）的 WebContentsView，隔离官方管理页与 Mac 本机小X。右下角连点五次 XC 标志切换，管理员在线登录，本机弹窗独立确认电脑控制。抖音接待使用同版 Electron 的隔离 BrowserWindow 和独立登录分区，按客来来绑定范围识别本人。使用内置 Chromium MutationObserver 唤醒接待，页面变动只触发重读，不直接触发发送。本机控制从 L4 开放，自动接待从 L5 开放，主管理员同样适用。开启接待时，保留管理端和抖音窗口。关闭即停。绑定本人的私信使用管理员原有的对话、任务和授权入口，公开评论不带入私有上下文。按当前租户和用户将已读回的互动同步到现有 MemoryV2，昵称与历史只用于对话，未核清的发送不自动重试。
 
-宿主可通过 `XCAGI_PRIMARY_ADMIN` 指定一位主管理员，值为 `租户ID:平台用户ID`，留空不提升权限。仅匹配当前平台管理员的非代管会话，在「全权限自动」下覆盖默认接待等级与已登记的常规中风险审批偏好。私信须由 Electron 核实本人链接后才能沿用审批模式。强制审批、本机授权与租户边界继续生效。
+宿主可通过 `XCAGI_PRIMARY_ADMIN` 指定一位主管理员，值为 `租户ID:平台用户ID`，留空不提升权限。仅匹配当前平台管理员的非代管会话，在「全权限自动」下覆盖已登记的常规中风险审批偏好。私信须由 Electron 核实本人链接后才能沿用审批模式。强制审批、本机授权与租户边界继续生效。
 
 ## 快速入口
 
