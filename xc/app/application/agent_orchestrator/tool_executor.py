@@ -194,8 +194,8 @@ def _execute_catalog(
         trusted_original,
     )
     from app.application.agent_orchestrator.worker_repository import WorkerLeaseLost
-    from app.application.tool_execution_deadline import check_invocation_deadline
     from app.application.dataset_rag.store_identity import StoreIdentityError
+    from app.application.tool_execution_deadline import check_invocation_deadline
     from app.desktop_runtime.database_generation_registry import GenerationObservationError
     from app.infrastructure.tenant_scope import tenant_scope
     from app.mod_sdk.catalog_product_store import (
