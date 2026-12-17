@@ -69,8 +69,9 @@ function surface(profile: string, action: string, expected: string, reply: strin
   const id = JSON.stringify(records.slice(0, count < 0 ? records.length : count + 1))
   if (action === 'verify') return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
     records.length > 1 && records[1][0] === 'in' && records[1][1] === JSON.parse(expected)[0][1]) }
-  if (action === 'send') {
+  if (action === 'send' || action === 'confirm') {
     if (id !== expected || direction !== 'in') return { error: '来信有变化，未发送' }
+    if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
   return { number, id, message, direction, channel: 'dm', status: '本人私信已连接' }
@@ -209,9 +210,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         if (!live() || (win !== self && win !== peer)) return {error:'接待已停止'}
         await delay(250)
         if (!live() || win.isDestroyed() || (win!==self && win!==peer)) return {error:'操作已停止'}
-        const focused = await win.webContents.executeJavaScriptInIsolatedWorld(1001,[{code:
-          'location.origin === "https://www.douyin.com" && (document.activeElement?.value || document.activeElement?.innerText || "").replace(/[\\u200b\\ufeff]/g,"").trim() === '+JSON.stringify(data.reply)}])
-        if (!focused || !live() || win.isDestroyed()) return {error:'发送前输入焦点或草稿已变化'}
+        const check = await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
+        if (check.state!=='ready' || !live() || win.isDestroyed()) return {error:check.error || '发送前输入焦点或草稿已变化'}
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
       } else return {error:result.error || '无法确认发送目标'}

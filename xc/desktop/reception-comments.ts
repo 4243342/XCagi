@@ -71,16 +71,29 @@ export function comments(profile: string, action: string, original: string, repl
     return {error:'找不到原评论的回复按钮'}
   }
   if (action==='verify') {
-    const parent = row.parentElement
-    const ok = parent && !/发送失败|重试|发布中/.test(text(parent)) &&
-      visible(parent,'span,p,div').some(e=>!row.contains(e) && text(e)===reply &&
-        !e.closest('[contenteditable="true"]'))
-    return {visible:String(Boolean(ok))}
+    // A reply can be a sibling in a nested thread. Never accept quoted text or the composer.
+    for (let parent = row.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+      if (visible(parent,'a[href]').filter(a=>linked(a) && text(a) && !text(a).startsWith('@')).length !== 1) break
+      if (/发送失败|重试|发布中/.test(text(parent))) break
+      if (visible(parent,'span,p,div').some(e=>!row.contains(e) && text(e)===reply &&
+          !e.closest('[contenteditable="true"]') && !e.querySelector('textarea,[contenteditable="true"]') &&
+          e.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING)) return {visible:'true'}
+    }
+    return {visible:'false'}
   }
-  if (action!=='submit' || !label(row,'回复中')) return {error:'未选中目标评论'}
-  const fields = visible(row,'[contenteditable="true"],textarea')
-  if (fields.length!==1 || !collapse(text(row)).includes('回复@'+name)) return {error:'无法确认评论收件人或专属输入框'}
+  if (!['submit','confirm'].includes(action) || !label(row,'回复中')) return {error:'未选中目标评论'}
+  // Douyin places its reply editor below the list, outside the selected row.
+  const fields = visible(document.body,'[contenteditable="true"],textarea').filter(e=>document.activeElement===e)
+  if (fields.length !== 1) return {error:'原评论没有唯一聚焦的编辑器'}
   const field = fields[0]
+  let box = field.parentElement
+  while (box && !box.contains(row) && !collapse(text(box)).includes('回复@'+name+':')) box=box.parentElement
+  if (!box || box.contains(row) || !(field.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING))
+    return {error:'回复栏与原评论作者不符'}
+  const quote = visible(box,'img[alt]').map(e=>e.getAttribute('alt')).filter(t=>t?.startsWith('[')).join('')
+  const excerpt = collapse(text(box)).split('回复@'+name+':')[1] || ''
+  if (quote!==message && !excerpt.startsWith(collapse(message))) return {error:'回复栏引用内容不符'}
+  if (action==='confirm') return {state:((field as HTMLTextAreaElement).value || text(field))===reply?'ready':'changed'}
   if (text(field) || (field as HTMLTextAreaElement).value) return {error:'评论有未发送草稿'}
   field.focus()
   if (document.activeElement!==field || !document.execCommand('insertText',false,reply)
