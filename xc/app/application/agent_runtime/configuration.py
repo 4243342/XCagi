@@ -339,7 +339,7 @@ def _qualified_settings(
                         "ok": False,
                         "error_code": "runtime_qualification_evidence_missing",
                     }
-            failure = _qualification_failure(result, retry_hint=retry_hint)
+            failure = _qualification_failure({**result, **binding}, retry_hint=retry_hint)
             _write_private(
                 attempt,
                 json.dumps(

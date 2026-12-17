@@ -99,6 +99,19 @@ def _personal_recall(context: Context, query: str) -> str:
     return ""
 
 
+def _awaiting_follow_target(body, context):
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.application.tools.douyin_follow import MISSING_TARGET
+    from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+    if body.source in ("douyin_guest", "douyin_comment") or not local_admin_request.get() or not primary_admin(context):
+        return False
+    history = context.get("_chat_history_messages") or context.get("recent_messages") or []
+    last = history[-1] if isinstance(history, list) and history else None
+    return (isinstance(last, dict) and last.get("role") == "assistant"
+            and str(last.get("content") or "").strip().endswith(MISSING_TARGET))
+
+
 def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> list[dict[str, str]]:
     from app.application.agent_runtime.chat import assistant_identity, xiaox_admin
 
@@ -137,6 +150,12 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
             continue
         role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
         messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
+    if _awaiting_follow_target(body, context):
+        system_note = (
+            "上一轮已询问抖音目标。若本条只补充昵称、抖音号或主页，直接用 douyin_follow 查询，"
+            "不要转 enterprise。昵称按原文传 kind=name，check=true。若已换话题，按新请求处理。"
+        )
+        messages[0]["content"] += system_note
     messages.append({"role": "user", "content": str(body.message or "").strip()})
     return messages
 
@@ -454,6 +473,9 @@ async def direct_reply(
         if not decision or decision["action"] == "enterprise":
             return None
         if decision["action"] == "douyin_follow":
+            # Only a fresh explicit command above can turn a clarification into a write.
+            if _awaiting_follow_target(body, context):
+                decision = {**decision, "check": True}
             payload = await _follow_reply(request, body, context, decision, on_read)
         elif decision["action"] == "read":
             if not platform or not _valid_read(decision):

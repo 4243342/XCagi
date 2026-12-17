@@ -315,3 +315,35 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
             await asyncio.gather(waiting, return_exceptions=True)
     finally:
         follow.local_admin_request.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_follow_clarification_is_read_only_and_scoped_to_last_reply(monkeypatch):
+    import json
+
+    from app.application.ai_chat.compat.direct_reply import _awaiting_follow_target, direct_reply
+    from app.application.tools import douyin_follow as follow
+    from app.domain.douyin_follow import explicit_command
+    from tests.test_application.test_direct_reply_lane import _body, _patch_answer
+
+    body = _body("示例昵称")
+    body.source = "douyin_dm"
+    command = explicit_command("查关注昵称 示例昵称")
+    assert command == dict(action="douyin_follow", kind="name", target=body.message, check=True)
+    answer = _patch_answer(monkeypatch, json.dumps(dict(command, check=False)))
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    execute = AsyncMock(return_value=("candidate", "仅查询"))
+    monkeypatch.setattr(follow, "execute", execute)
+    last = {"role": "assistant", "content": "任务未完成。" + follow.MISSING_TARGET}
+    context = dict(recent_messages=[last], chat_approval_mode="full")
+    token = follow.local_admin_request.set(True)
+    try:
+        result = await direct_reply(None, body, context)
+        assert "补充昵称" in answer.await_args.args[0][0]["content"]
+        assert result["data"]["follow_status"] == "candidate"
+        execute.assert_awaited_once_with(None, context, body.message, command)
+        assert not _awaiting_follow_target(body, dict(context, recent_messages=[last, {"role": "user"}]))
+        body.source = "douyin_comment"
+        assert not _awaiting_follow_target(body, context)
+    finally:
+        follow.local_admin_request.reset(token)

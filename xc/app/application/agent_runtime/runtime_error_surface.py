@@ -81,6 +81,13 @@ def _qualification_failure(
             or "修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。"
         )
     )
+    if code == "runtime_model_probe_failed":
+        if not retry_hint:
+            hint = "若仍失败，请从原账号的模型设置重试。命令行仅适用于已登录同一实例的企业或个人账号。"
+        host = result.get("host_identity")
+        sha = host.get("git_sha") if isinstance(host, dict) else None
+        if isinstance(sha, str) and re.fullmatch("[0-9a-f]{40}", sha):
+            hint = f"该记录对应版本 {sha[:9]}，请先核对当前版本的验收状态。" + hint
     return RuntimeSetupError(
         code,
         _QUALIFICATION_ERRORS[code] + _RECEIPT_PROBLEMS.get(receipt_problem, "") + hint,

@@ -865,3 +865,12 @@ def test_unselected_legacy_alias_symlink_blocks_account_setup(account, tmp_path)
     assert exc.value.code == "runtime_storage_invalid"
     assert account.attempts == []
     assert not list(target.iterdir())
+
+
+def test_probe_error_identifies_the_failed_build_and_preserves_deployment_advice():
+    attempt = dict(error_code="runtime_model_probe_failed", host_identity={"git_sha": "abcd" * 10})
+    error = configuration._qualification_failure(attempt)
+    assert "abcdabcda" in str(error) and "xcagi-brain" not in str(error)
+    assert "--deployment" in str(configuration._qualification_failure(attempt, retry_hint="--deployment"))
+    attempt["host_identity"]["git_sha"] = "private"
+    assert "private" not in str(configuration._qualification_failure(attempt))

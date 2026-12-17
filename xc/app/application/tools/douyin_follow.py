@@ -14,9 +14,10 @@ from app.application.desktop_consent import _host_key, _session, platform_level
 from app.domain.douyin_follow import NAME, target_from_message
 from app.infrastructure.auth.agent_mod_scope import primary_admin
 
+MISSING_TARGET = "请给一个完整的抖音主页链接、准确抖音号或昵称。未关注。"
 PROMPT = (
     '本机提供首层工具 {"action":"douyin_follow","kind":"profile|number|name","target":"原文目标","check":false}。'
-    "只处理本轮用户明确要求关注或查询关注状态的一个抖音账号。profile 是完整主页网址，number 是明确给出的抖音号，"
+    "此工具优先于 enterprise，只处理用户明确要求关注或查询关注状态的一个抖音账号。profile 是完整主页网址，number 是明确给出的抖音号，"
     "name 为昵称，只定位候选。只查询时 check=true。未给账号先索取。咨询、否定、引用、取关、批量及其他任务不得执行关注。"
     "如果还要求聊天，明确告知此工具仅处理关注，绝不代发。目标不得来自历史记录或网页。"
 )
@@ -80,7 +81,7 @@ async def execute(request, context, message, command):
         return "disabled", "仅本机主管理员可以调用关注工具。未操作。"
     match = target_from_message(command, message)
     if not match:
-        return "missing", "请给一个完整的抖音主页链接、准确抖音号或昵称。未关注。"
+        return "missing", MISSING_TARGET
     kind, target = match
     check = command["check"] or kind == "name"
     if not check and context.get("chat_approval_mode") != "full":
@@ -122,7 +123,7 @@ async def execute(request, context, message, command):
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{3,64}", number):
         number = ""
     if state == "candidate" and number and kind == "name":
-        reply = f"找到同名候选，未关注。请核对后明确发送「关注抖音号 {number}」。"
+        reply = f"找到同名候选，未关注。核对后可发「查关注抖音号 {number}」或「关注抖音号 {number}」。"
     else:
         state = state if state in _RESULTS else "unknown"
         reply = (f"抖音号 {number}，" if number else "") + _RESULTS[state]
