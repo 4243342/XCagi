@@ -489,6 +489,9 @@ def save_browser_account(scope: tuple[str, str, str], url: str, account: str | N
                     raise ValueError("invalid Douyin profile pair")
                 record["owner"] = evidence_hash([owner_profile, owner_number])
                 record["profile"] = owner_profile
+            previous = sites.get(origin, {})
+            if record.get("owner") and all(previous.get(k) == record[k] for k in ("account", "owner")):
+                record["guests"] = previous.get("guests", [])
             sites[origin] = record
         _write(state)
 
@@ -500,22 +503,44 @@ def browser_reception_scope(scope):
     return evidence_hash([scope, record["account"], record["owner"]])
 
 
-def reception_profile(scope, binding: str, *, verified: tuple[str, str] | None = None) -> str:
-    """Restore only the public bookmark. Never use it as proof of ownership."""
+@contextmanager
+def _reception_record(scope, binding):
     with _locked():
         state = _read()
         record = state.get("browser_accounts", {}).get(evidence_hash(scope), {}).get("https://www.douyin.com")
         if (not record or not record.get("owner") or not record.get("account")
                 or evidence_hash([scope, record["account"], record["owner"]]) != binding):
             raise PermissionError("客来来绑定已变更，请重新开启接待")
+        before = record.copy()
+        yield record
+        if record != before:
+            _write(state)
+
+
+def chat_contacts(scope, binding, operation="list", profiles=()):
+    """Public bookmarks under one owner pair. Guests cannot replace either account."""
+    with _reception_record(scope, binding) as record:
+        guests = set(record.get("guests", []))
+        if operation in ("add", "remove"):
+            if not record.get("profile") or not profiles or any(
+                not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", p) or p == record["profile"] for p in profiles
+            ):
+                raise ValueError("请提供好友的完整抖音主页，不能填写本人主页")
+            (guests.update if operation == "add" else guests.difference_update)(profiles)
+            record["guests"] = sorted(guests)
+        elif operation != "list":
+            raise ValueError("不支持的好友操作")
+        return sorted(guests)
+
+
+def reception_profile(scope, binding: str, *, verified: tuple[str, str] | None = None) -> str:
+    with _reception_record(scope, binding) as record:
         if verified is not None:
             profile, number = verified
             if (not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", profile)
                     or record["owner"] != evidence_hash([profile, number])):
                 raise PermissionError("本人主页与客来来绑定不符")
-            if record.get("profile") != profile:
-                record["profile"] = profile
-                _write(state)
+            record["profile"] = profile
         saved = record.get("profile") or ""
         return saved if re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", saved) else ""
 

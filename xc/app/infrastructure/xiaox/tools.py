@@ -739,15 +739,26 @@ class XiaoxToolBridge:
                         name = "execute_action"
                         if not params:
                             arguments["params"] = {"include_controls": True}
-                        # Refresh a failed capture only. Never regenerate an input attempt.
+                        # Each verified input changes the screen. Re-observing it
+                        # must not replay a snapshot from before that input.
                         from app.application.agent_runtime.task_complexity import stale_desktop_read
 
-                        previous = max(
-                            (binding.metadata.get("calls") or {}).values(),
-                            key=lambda call: call.get("created_at", ""), default={},
-                        )
-                        if stale_desktop_read(previous.get("receipt") or {}):
-                            arguments.setdefault("call_id", "observe_" + canonical_digest(previous["child_run_id"]))
+                        calls = (binding.metadata.get("calls") or {}).values()
+                        changes = [
+                            call for call in calls
+                            if call.get("generation") == binding.metadata["generation"]
+                            and call.get("tool_id") == "desktop_automation"
+                            and (stale_desktop_read(call.get("receipt") or {}) or (
+                                call.get("action") == "computer_execute" and call.get("state") == "completed"
+                                and (call.get("receipt") or {}).get("execution_receipt_verified") is True
+                                and not call["receipt"].get("reconciliation_required")
+                            ))
+                        ]
+                        if changes:
+                            last = max(changes, key=lambda call: call.get("created_at", ""))
+                            arguments.setdefault("call_id", "observe_" + canonical_digest([
+                                last["child_run_id"], arguments["params"], arguments.get("goal_node_id"),
+                            ])[:48])
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
             if name in {
@@ -863,13 +874,25 @@ class XiaoxToolBridge:
             if employee_spec is not None and employees[offset:end]:
                 published.append(employee_spec)
             self._remember_contracts(binding, published)
+            next_step = ("选择相符的契约直接执行，不要重复搜索已有能力。" if page else "没有匹配动作，不重复相同查询。")
+            if offset == 0:
+                from app.application.desktop_consent import device_guidance, local_input_session
+
+                hint = device_guidance(binding.context)
+                if hint and binding.metadata.get("allowed_actions") is None:
+                    entries = self._published_entries(binding.metadata)
+                    if canonical_digest(["desktop_automation", "computer_observe"]) in entries:
+                        next_step += (
+                            "如结果与网页或应用任务无关，停止检索，调用 execute_action，"
+                            'tool_id="desktop_automation",action="computer_observe",params={"include_controls":true}。'
+                            "根据控件和最新 snapshot_id 决定是否调用 computer_execute。"
+                        ) if local_input_session(binding.run) else hint
+                    else:
+                        next_step += "当前任务没有发布桌面观察能力。若确需界面操作，请检查本次登录的本机控制授权。"
             return {
                 "success": True,
                 "capabilities": [self._contract_for_run(binding, spec) for spec in page],
-                "next_step": (
-                    "选择已返回的契约直接执行，按回执调整计划。不要重复搜索已有能力。"
-                    if page else "没有匹配的动作。调整计划或说明缺少的能力，不重复相同查询。"
-                ),
+                "next_step": next_step,
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "employees": [
@@ -1006,10 +1029,20 @@ class XiaoxToolBridge:
         saved = self.store.record_call(
             binding.run_id, call_id, child_run_id=receipt.get("run_id", ""), receipt=receipt
         )
+        from app.domain.autonomy.computer_use_policy import desktop_progress
         from app.infrastructure.xiaox.receipts import call_feedback
 
+        receipt = saved.metadata["calls"][call_id]["receipt"]
+        guidance = {}
+        if desktop_progress(receipt):
+            guidance["next_step"] = (
+                "已得到当前窗口快照。结合控件和最新 snapshot_id 决定操作；同一窗口预计出现新按钮时，"
+                '可传 verification={"new_button":"完整按钮名"}。'
+                if call["action"] == "computer_observe" else
+                "已确认原窗口出现预期按钮。重新观察当前界面，继续原目标。不能重复提交或宣称业务已完成。"
+            )
         return {
-            **saved.metadata["calls"][call_id]["receipt"],
+            **receipt, **guidance,
             "call_id": call_id,
             "feedback": call_feedback(saved, call_id),
         }

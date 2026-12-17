@@ -334,6 +334,12 @@ def project_task_tool_definitions(
             if tool.name == "execute_action" and selected:
                 if any((spec.tool_id, spec.action) == OFFICE_ACTION for spec in selected):
                     tool.description += " " + WORD_DRAFT_HINT
+                if any((spec.tool_id, spec.action) == ("desktop_automation", "computer_observe") for spec in selected):
+                    tool.description += (
+                        " 网页/应用任务可直接观察界面，无需先检索专用接口。"
+                        'tool_id="desktop_automation",action="computer_observe",params={"include_controls":true}。'
+                        "操作仅在授权内按当前界面进行，操作后重新观察。"
+                    )
                 tool.input_schema["allOf"] = [
                     {
                         "if": {"required": ["tool_id", "action"], "properties": pair(spec)},

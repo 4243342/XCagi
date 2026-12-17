@@ -82,10 +82,10 @@ def exchange(key, action, message="", reply=""):
                 "INSERT OR IGNORE INTO replies VALUES (?,?,?,'processing',?,'',?)",
                 (*key, message, datetime.now(UTC).isoformat()),
             ).rowcount
-        if action == "complete":
+        if action in ("review", "complete"):
             return db.execute(
-                "UPDATE replies SET state='draft',reply=? WHERE scope=? AND channel=? AND event=? AND state='processing'",
-                (reply, *key),
+                "UPDATE replies SET state=?,reply=? WHERE scope=? AND channel=? AND event=? AND state='processing'",
+                ("draft" if action == "complete" else action, reply, *key),
             ).rowcount
         if action == "draft":
             return db.execute(
@@ -107,7 +107,7 @@ def recalled_totals(context):
     """Local verified counters only. Never project private messages into another chat."""
     if not (ComputerUseService().root / "reception.sqlite3").is_file():
         return ""
-    _, scope = account(context)
+    identity, scope = account(context)
     with closing(connect()) as db:
         counts = dict(
             db.execute(
@@ -116,11 +116,13 @@ def recalled_totals(context):
                 (scope,),
             )
         )
-    if not counts:
-        return ""
+        review = db.execute(
+            "SELECT count(*) FROM replies WHERE scope=? AND channel='dm' AND state='review'", (scope,)
+        ).fetchone()[0]
+    guests = wallet.chat_contacts(identity, scope)
     return (
         f"抖音本人接待，本机自动回复记录共私信 {counts.get('dm', 0)} 条，评论 {counts.get('comment', 0)} 条。"
-        "此为原会话读回后的当前统计，历史消息只代表当时，不包含手动接待。"
+        f"当前仅聊天好友 {len(guests)} 位。另有{review}条私信的任务未回传，需查看原任务。历史消息只代表当时，不包含手动接待。"
     )
 
 
@@ -196,16 +198,62 @@ def inbox_approval(data, binding, message):
     """Only the native observer can attest the author link of this exact message."""
     from app.application.desktop_consent import _host_key
 
-    mode = data.get("chat_approval_mode")
-    if mode not in ("auto", "full") or data.get("channel") != "dm" or not (key := _host_key()):
-        return {}
-    payload = f"xcagi-inbox-v1:{binding}:{data['event']}:{message}".encode()
-    if data.get("media"):
-        payload += b":" + hashlib.sha256(data["media"].encode()).hexdigest().encode()
-    signature = hmac.digest(key, payload, "sha256").hex()
-    return {"chat_approval_mode": mode} if hmac.compare_digest(
-        signature.encode(), data.get("proof", "").encode()
-    ) else {}
+    channel = data.get("channel")
+    if channel not in ("dm", "guest") or not (key := _host_key()):
+        return None
+    mode = data.get("chat_approval_mode") or "manual"
+    digest = hashlib.sha256(data.get("media", "").encode()).hexdigest()
+    payload = f"xcagi-inbox-v2:{binding}:{channel}:{data.get('guest', '')}:{mode}:{data['event']}:{digest}:{message}"
+    signature = hmac.digest(key, payload.encode(), "sha256").hex()
+    if not hmac.compare_digest(signature.encode(), data.get("proof", "").encode()):
+        return None
+    if channel == "dm" and mode in ("auto", "full"):
+        return {"chat_approval_mode": mode}
+    return {}
+
+
+def task_reply(result):
+    """The chat runtime already projects its business receipts into user-facing text."""
+    state = result.get("execution_state")
+    if result.get("requires_reconciliation"):
+        if result.get("execution_started") is False:
+            return "本轮未开始执行，模型回执待核对。请在本机小X查看原任务。"
+        return "任务结果待核对，请打开小X原任务查看回执，暂勿重新提交。"
+    if result.get("requires_confirmation") or result.get("pending_approval"):
+        return "任务在等待审批，请在本机小X审批工作台确认原任务。"
+    text = result.get("response") or result.get("message")
+    if result.get("needs_user_input") or state == "waiting_user":
+        return text or "任务等待补充信息，请在本机小X查看原任务。"
+    if state in ("queued", "running"):
+        return "任务已排队，尚未完成。" if state == "queued" else "任务仍在执行，进度可在本机小X查看。"
+    if result.get("success") is True and state not in ("failed", "blocked", "cancelled"):
+        return text
+    return "任务未完成。" + (text if isinstance(text, str) and text else "请在本机小X查看原任务记录。")
+
+
+def reconcile_inbox(context, binding):
+    """Recover terminal runs after interruption. Never submit, resend or mark visible."""
+    from app.db.models.agent import AgentRunRecord as Run
+    from app.db.session import get_db
+
+    with closing(connect()) as db:
+        pending = dict(db.execute(
+            "SELECT event, message FROM replies WHERE scope=? AND channel='dm' AND state='processing'",
+            (binding,),
+        ))
+    if not pending:
+        return
+    with tenant_scope(int(context["tenant_id"])), get_db() as db:
+        rows = db.query(Run.status, Run.payload_json).filter(
+            Run.user_id == str(context["user_id"]), Run.message.in_(set(pending.values())),
+            Run.status.in_(("failed", "completed", "blocked", "cancelled")),
+        )
+        for status, payload in rows:
+            ctx = (json.loads(payload).get("metadata") or {}).get("runtime_context") or {}
+            turn = ctx.get("turn_id")
+            if (turn in pending and ctx.get("conversation_id") == "douyin-" + binding
+                    and all(str(ctx.get(k)) == str(context[k]) for k in ("tenant_id", "user_id"))):
+                exchange((binding, "dm", turn), "review", reply=status)
 
 
 async def owner_reply(request, context, binding, channel, event, message, history, approval=None):
@@ -231,7 +279,7 @@ async def owner_reply(request, context, binding, channel, event, message, histor
     with ai_feature_channel(SMART_CHAT):
         if channel == "dm":
             result = await execute_compat_chat(request, body)
-            return result.get("response") if result.get("success") else None
+            return task_reply(result)
         # Public surfaces use the same dialogue protocol, without private memory or tools.
         messages = _messages(
             body,
@@ -259,10 +307,15 @@ async def respond(request, context, data, background=None):
 
     scope, binding = await asyncio.to_thread(account, context)
     action = data.get("action")
-    if action == "open":
+    if action in ("open", "contacts"):
         await require_level()
+        if action == "contacts":
+            if not primary_admin(context) or data.get("scope") != binding:
+                raise PermissionError("请用原主管理员账号管理好友")
+            await asyncio.to_thread(wallet.chat_contacts, scope, binding, data.get("operation"), [data.get("profile", "")])
         profile = await asyncio.to_thread(wallet.reception_profile, scope, binding)
-        return {"scope": binding, "profile": profile, "authority": "primary" if primary_admin(context) else "admin"}
+        return {"scope": binding, "profile": profile, "authority": "primary" if primary_admin(context) else "admin",
+                "guests": json.dumps(await asyncio.to_thread(wallet.chat_contacts, scope, binding))}
     if (
         data.get("scope") != binding
         or wallet.browser_accounts(scope, ("self", data.get("service")))["role"] != "接待账号"
@@ -271,9 +324,15 @@ async def respond(request, context, data, background=None):
     ):
         raise PermissionError("接待号或本人主页与客来来绑定不符，未开启自动回复")
     channel, event = data.get("channel"), data.get("event", "")
-    key = binding, channel, event
+    guest = data.get("guest", "")
+    if channel == "guest":
+        if not guest or guest not in await asyncio.to_thread(wallet.chat_contacts, scope, binding):
+            raise PermissionError("仅聊天好友授权已变更")
+    elif guest:
+        raise PermissionError("接待身份不匹配")
+    key = wallet.evidence_hash([binding, guest]) if guest else binding, channel, event
     if action != "bind" and (
-        channel not in {"dm", "comment"} or not re.fullmatch("[a-f0-9]{64}", event)
+        channel not in {"dm", "comment", "guest"} or not re.fullmatch("[a-f0-9]{64}", event)
     ):
         raise ValueError("缺少原始来信标识")
     if action in ("receipt", "claim"):
@@ -283,12 +342,15 @@ async def respond(request, context, data, background=None):
             action = "reclaim"
         if not exchange(key, action, reply=data.get("reply")):
             raise ValueError("发送记录不匹配，已停止")
-        if action == "receipt" and background is not None:
+        if action == "receipt" and not guest and background is not None:
             background.add_task(sync_memory, context, binding, event)
         return {"action": "recorded"}
     message = data.get("message", "").strip()
     if action != "bind" and (action != "draft" or not 0 < len(message) <= 500):
         raise ValueError("来信不适合直接回复")
+    options = inbox_approval(data, binding, message) if channel in ("dm", "guest") else {}
+    if action == "draft" and options is None:
+        return {"action": "skip", "event": event, "review": "未能核实私信发送者或审批模式已变化，未执行"}
     draft = None
     if action == "draft":
         with closing(connect()) as db:
@@ -298,6 +360,8 @@ async def respond(request, context, data, background=None):
             ).fetchone()
         if draft and draft[1] == "visible":
             return {"action": "skip", "event": event}
+        if draft and draft[1] == "review":
+            return {"action": "skip", "event": event, "review": "原任务已结束，未重发，请在小X查看记录"}
         if draft and draft[1] == "processing":
             return {"action": "skip", "event": event, "review": "原任务已登记，请在小X会话查看进度"}
     await require_level()
@@ -309,7 +373,9 @@ async def respond(request, context, data, background=None):
             background.add_task(
                 sync_memory, context, binding, alias=data.get("alias", "").strip()[:60]
             )
-        return {"action": "listen", "scope": binding}
+            background.add_task(reconcile_inbox, context, binding)
+        return {"action": "listen", "scope": binding,
+                "guests": json.dumps(await asyncio.to_thread(wallet.chat_contacts, scope, binding))}
     if draft and (
         draft[1] == "draft" or (channel == "comment" and draft[1] in ("reserved", "unconfirmed"))
     ):
@@ -324,7 +390,6 @@ async def respond(request, context, data, background=None):
         history = exchange(key, "history")
     except ExistingReply:
         return {"action": "skip", "event": event}
-    options = inbox_approval(data, binding, message)
     if data.get("media"):
         try:
             urls = json.loads(data["media"])
@@ -337,24 +402,31 @@ async def respond(request, context, data, background=None):
             {"kind": u[5:].split("/", 1)[0], "data_url": u} for u in urls
         ]
     # Reserve before invoking the shared agent. A second observer cannot launch the same task.
-    if channel == "dm" and not exchange(key, "admit", message):
+    if not exchange(key, "admit", message):
         return {"action": "skip", "event": event}
-    reply = await owner_reply(
-        request, context, binding, channel, event, message, history, options
-    )
-    if not isinstance(reply, str) or not reply.strip():
-        return {"action": "skip", "event": event, "review": "请在小X原会话查看处理状态"}
-    reply = " ".join(reply.splitlines()).strip()
-    from app.application.persy_memory_app_service import _SENSITIVE_PATTERN
+    try:
+        reply = await owner_reply(request, context, key[0], channel, event, message, history, options)
+        if not isinstance(reply, str) or not reply.strip():
+            return {"action": "skip", "event": event, "review": "请在小X原会话查看处理状态"}
+        reply = " ".join(reply.splitlines()).strip()
+        from app.application.persy_memory_app_service import _SENSITIVE_PATTERN
 
-    if (
-        len(reply) > (240 if channel == "dm" else 80)
-        or redact_text(reply) != reply
-        or _SENSITIVE_PATTERN.search(reply)
-    ):
-        return {"action": "skip", "event": event, "review": "回复含受保护内容或超出渠道长度"}
-    if await request.is_disconnected() or (await asyncio.to_thread(account, context))[1] != binding:
-        raise PermissionError("当前接待已终止")
-    if not exchange(key, "complete" if channel == "dm" else "draft", message, reply):
-        raise ValueError("重复来信，已停止发送")
-    return {"action": "send", "event": event, "scope": binding, "reply": reply.strip()}
+        if redact_text(reply) != reply or _SENSITIVE_PATTERN.search(reply):
+            if channel != "dm":
+                return {"action": "skip", "event": event, "review": "回复含受保护内容"}
+            reply = "回复含受保护内容，请在本机小X查看原任务。"
+        if len(reply) > 240 and channel == "dm":
+            reply = reply[:213] + "…（完整内容请在本机小X查看）"
+        if channel != "dm" and len(reply) > 80:
+            return {"action": "skip", "event": event, "review": "回复超出渠道长度"}
+        if await request.is_disconnected() or (await asyncio.to_thread(account, context))[1] != binding:
+            raise PermissionError("当前接待已终止")
+        if not exchange(key, "complete", message, reply):
+            raise ValueError("重复来信，已停止发送")
+        decision = {"action": "send", "event": event, "scope": binding, "reply": reply}
+        if channel == "dm":
+            decision["guests"] = json.dumps(await asyncio.to_thread(wallet.chat_contacts, scope, binding))
+        return decision
+    finally:
+        # Only a still-processing row can transition. Drafts and receipts stay immutable.
+        exchange(key, "review")

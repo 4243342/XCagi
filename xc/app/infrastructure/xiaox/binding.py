@@ -680,7 +680,10 @@ class XiaoxBindingStore:
             or result.get("status") in {"claimed", "running", "waiting_user", "waiting_approval"}
         )
         observation = _tool_observation(name, result)
-        outcome = canonical_digest([name, observation])
+        from app.domain.autonomy.computer_use_policy import desktop_progress
+
+        screen = desktop_progress(result) if name in {"execute_action", "execute_read"} else ""
+        outcome = canonical_digest(["screen", screen] if screen else [name, observation])
         # Goal routing is checked by claim_call; changing it is not business progress.
         record = build_observation_record(
             name,
@@ -735,7 +738,7 @@ class XiaoxBindingStore:
                 and result.get("verified") is True
                 and result.get("status") == "completed"
             )
-            if verified and outcome not in seen:
+            if (verified or screen) and outcome not in seen:
                 no_business_progress = 0
             elif execution or name in {"capability_search", "capability_describe"}:
                 # A matching describe + verified replay is one stalled attempt.

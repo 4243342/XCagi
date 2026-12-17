@@ -10,9 +10,35 @@ const { approvalContext, state } = useApprovalMode()
 const host = window.xcagiAdminControl!
 const panel = ref<HTMLDialogElement>()
 const url = ref('')
+const guest = ref('')
+const guests = ref<string[]>([])
+const binding = ref('')
+const contactStatus = ref('')
+const profileFromUrl = (text: string) => text.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)?.[1]
+function readContacts(saved: Data) {
+  if (saved.guests) guests.value = JSON.parse(saved.guests)
+}
+async function changeContact(remove?: string) {
+  const profile = remove || profileFromUrl(guest.value)
+  if (!profile) { contactStatus.value = '请粘贴完整抖音主页链接'; return }
+  const id = generation
+  loading.value = true
+  try {
+    const saved = await request({ action:'contacts', operation:remove ? 'remove' : 'add', scope:binding.value, profile })
+    if (id !== generation) return
+    if (saved.error || saved.scope !== binding.value) throw new Error(saved.error || '接待身份已改变')
+    readContacts(saved)
+    guest.value = ''
+    contactStatus.value = remove ? '已移除' : '已保存，仅接待新私信'
+  } catch (e) {
+    if (id === generation) contactStatus.value = e instanceof Error ? e.message : '未能更新好友'
+  } finally {
+    if (id === generation) loading.value = false
+  }
+}
 const legacy = ref(false)
 const loading = ref(false)
-const status = ref('只接待客来来已绑定的本人。启动时可选择是否处理最近未回复的来信。')
+const status = ref('接待客来来已绑定的本人和仅聊天好友。启动时可选择是否处理最近未回复的来信。')
 const active = ref(false)
 const pending = ref(false)
 let generation = 0
@@ -22,7 +48,8 @@ const request = (data: Data) => api.post<Data>('/api/desktop/automation/receptio
 function stop() {
   generation++
   clearTimeout(timer)
-  url.value = ''
+  url.value = binding.value = contactStatus.value = guest.value = ''
+  guests.value = []
   legacy.value = loading.value = primary.value = active.value = pending.value = false
   status.value = '已停止接待'
   void host.reception({ action: 'stop' })
@@ -43,6 +70,9 @@ async function openPanel() {
     if (id !== generation) return
     if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新打开')
     if (saved.error || !saved.scope) throw new Error(saved.error || '未取得接待授权')
+    primary.value = saved.authority === 'primary'
+    binding.value = saved.scope
+    readContacts(saved)
     legacy.value = !saved.profile
     status.value = saved.profile ? '已从客来来读取接待号与本人主页。' : '旧绑定缺少主页地址，核对成功后将自动保存。'
   } catch (e) {
@@ -62,11 +92,14 @@ async function start() {
     showAppToast(status.value, 'warning')
   }
   try {
-    const { scope, error, authority, profile: saved } = await request({ action: 'open' })
+    const config = await request({ action: 'open' })
+    const { scope, error, authority, profile: saved } = config
     if (!scope || error) throw new Error(error || '未取得接待授权')
     if (generation !== id) return
     if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新打开')
-    const profile = saved || url.value.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)?.[1]
+    readContacts(config)
+    binding.value = scope
+    const profile = saved || profileFromUrl(url.value)
     if (!profile) {
       pending.value = false
       legacy.value = true
@@ -84,16 +117,17 @@ async function start() {
     const tick = async () => {
       if (generation !== id) return
       try {
-        const event = await host.reception({ action: 'observe' })
+        const event = await host.reception({ action: 'observe', guests:JSON.stringify(guests.value), ...approvalContext() })
         if (generation !== id) return
         if (event.error) throw new Error(event.error)
         status.value = event.status
         if (event.action) {
           const started = performance.now()
           if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新开启接待')
-          const decision = await request({ ...event, profile, scope, ...approvalContext() })
+          const decision = await request({ ...event, profile, scope, ...(event.channel==='dm' ? approvalContext() : {}) })
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
+          readContacts(decision)
           if (decision.review) { reviews++; reason = decision.review }
           let receipt = await host.reception(decision)
           if (generation !== id) return
@@ -132,6 +166,15 @@ async function start() {
     <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
     <p>L5 起可自动接待。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
     <label v-if="legacy && !active">本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
+    <details v-if="primary && !legacy && binding">
+      <summary>仅聊天好友 · {{ guests.length }}</summary>
+      <p>只接待新私信，不执行任务，不使用你的个人记忆。保存主页不会自动关注或主动发信。</p>
+      <div v-for="slug in guests" :key="slug" class="friend"><span>{{ slug }}</span>
+        <button type="button" :disabled="loading" @click="changeContact(slug)">移除</button></div>
+      <div class="friend"><input v-model="guest" aria-label="好友抖音主页" placeholder="https://www.douyin.com/user/…" />
+        <button type="button" :disabled="loading || !guest.trim()" @click="changeContact()">添加</button></div>
+      <span role="status">{{ contactStatus }}</span>
+    </details>
     <p role="status">{{ status }}</p>
     <footer><button type="button" @click="panel?.close()">收起</button>
     <button v-if="active || pending" type="button" @click="stop">停止接待</button>
@@ -146,6 +189,9 @@ dialog { margin:auto; width:min(420px,90vw); border:0; border-radius:20px; paddi
 dialog::backdrop { background:#13203355 }
 p { line-height:1.6; margin:16px 0 }
 input { box-sizing:border-box; margin-top:6px; padding:10px; width:100%; border:1px solid #8885; border-radius:10px; color:inherit; background:transparent }
+.friend { display:flex; align-items:center; gap:8px; margin-block:6px }
+.friend span { overflow-wrap:anywhere; flex:1 }
+summary { cursor:pointer }
 footer { display:flex; justify-content:flex-end; gap:8px }
 footer button:last-child { background:#225ce1; color:white }
 </style>

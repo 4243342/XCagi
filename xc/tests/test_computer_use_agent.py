@@ -458,14 +458,21 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
 
     adapter = Adapter()
     image = adapter.observe()
-    image["native_controls"] = {"window_handle": 7, "process_id": 8, "truncated": True}
+    image["native_controls"] = {"window_handle": 7, "process_id": 8, "truncated": False, "controls": []}
+    button = {"name": "返回", "automation_id": "btn", "control_type": "Button", "enabled": True}
+    after = dict(image, grounding={"status": "candidate", "source": "ax", "candidates": [button]},
+                 native_controls=dict(image["native_controls"], controls=[button]))
+    adapter.result.update(steps_completed=2, success=False, verified=False, status="needs_verification")
     frames = iter([{"success": False, "status": "failed", "code": "stale_observation",
-                    "executed": False, "message": "窗口变化"}, image])
+                    "executed": False, "message": "窗口变化"}, image, after, after])
     monkeypatch.setattr(adapter, "observe", lambda **_: next(frames))
     monkeypatch.setattr(ComputerUseService, "_desktop", staticmethod(lambda: adapter))
     bridge = XiaoxToolBridge(store, agent)
     assert not observed_desktop_batch(store.get(parent.run_id), params)
-    bridge.list_tool_definitions(grant.mcp_token)
+    tools = bridge.list_tool_definitions(grant.mcp_token)
+    assert "computer_observe" in next(t.description for t in tools if t.name == "execute_action")
+    result = bridge.invoke(grant.mcp_token, "capability_search", {"query": "抖音 关注 用户 私信"})
+    assert "computer_observe" in result["next_step"]
     missing = bridge.invoke(grant.mcp_token, "execute_action", {
         "tool_id": "desktop_automation", "action": "computer_execute",
         "params": {key: value for key, value in params.items() if key != "snapshot_id"},
@@ -479,12 +486,22 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     params = dict(params, snapshot_id=observed["tool_calls"][0]["output"]["snapshot_id"])
     del params["request_id"]
+    params["verification"] = {"new_button": "返回"}
     params["steps"] = [{"action": "press", "keys": "Command+L"}, {"action": "press", "keys": "enter"}]
-    _invoke(bridge, grant.mcp_token, "execute_action", {
+    submitted = _invoke(bridge, grant.mcp_token, "execute_action", {
         "call_id": "input", "tool_id": "desktop_automation", "action": "computer_execute", "params": params,
     })
     calls = repo.get(parent.run_id).metadata["xiaox_runtime"]["calls"]
     assert len(calls) == 3
+    from app.domain.autonomy.computer_use_policy import desktop_progress
+
+    assert "new_button" in observed["next_step"]
+    assert "重新观察" in submitted["next_step"]
+    assert desktop_progress(observed)
+    assert desktop_progress(calls["input"]["receipt"])
+    assert not calls["input"]["receipt"]["business_effect_verified"]
+    refreshed = bridge.invoke(grant.mcp_token, "execute_read", read)
+    assert refreshed["tool_calls"][0]["output"]["snapshot_id"] != params["snapshot_id"]
     assert not observed_desktop_batch(store.get(parent.run_id), params)
     child = repo.get(next(c["child_run_id"] for c in calls.values() if c["action"] == "computer_execute"))
     assert any(event.event_type == "step.auto_approved" for event in child.events), child.status
@@ -493,3 +510,20 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
     assert [steps for steps, _ in adapter.calls] == [[
         {"action": "press", "keys": ["command", "l"]}, {"action": "press", "keys": ["enter"]},
     ]]
+
+def test_button_readback_never_crosses_windows_or_retries_input():
+    from types import SimpleNamespace
+
+    from app.application.computer_use import _read_new_button
+
+    button = {"name": "打开", "automation_id": "id", "control_type": "Button", "enabled": True}
+    frame = {"success": True, "grounding": {"status": "candidate", "source": "ax", "candidates": [button]},
+             "native_controls": {"truncated": False, "window_handle": 12, "process_id": 7}}
+    adapter = SimpleNamespace(observe=lambda **kwargs: frame)
+    result = dict(status="needs_verification", executed=True, steps_completed=1, verified=False, success=False)
+    expected = dict(window_handle=11, process_id=7)
+    assert not _read_new_button(adapter, result, expected, "打开", 1, lambda: False)["verified"]
+    expected["window_handle"] = 12
+    assert not _read_new_button(adapter, result, expected, "打开", 1, lambda: True)["verified"]
+    assert not _read_new_button(adapter, result, expected, "打开", 2, lambda: False)["verified"]
+    assert _read_new_button(adapter, result, expected, "打开", 1, lambda: False)["verified"]

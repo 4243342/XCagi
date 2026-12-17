@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -35,6 +37,7 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
 
     level = AsyncMock(return_value={"level": 4, "identity_id": "x"})
     monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", level)
+    monkeypatch.setattr(reception.wallet, "chat_contacts", lambda *a: [])
     monkeypatch.setattr(reception, "account", lambda ctx: (("t", "u", "o"), "bound"))
     monkeypatch.setattr(reception.wallet, "reception_profile", lambda *a, **kw: "peer")
     labels = {("self", "service"): "接待账号", ("peer", "owner"): "本人账号"}
@@ -122,6 +125,11 @@ async def test_owner_uses_one_chat_and_reserves_before_dispatch(store, monkeypat
     }
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
 
+    monkeypatch.setattr(reception.wallet, "chat_contacts", lambda *a: [])
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    assert (await reception.respond(request, {}, event))["action"] == "skip"
+    event["proof"] = proof("bound", event["event"], event["message"], "manual")
+
     async def execute(req, body):
         assert req is request and body.message == event["message"]
         assert body.context["turn_id"] == event["event"]
@@ -138,7 +146,8 @@ async def test_owner_uses_one_chat_and_reserves_before_dispatch(store, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_public_channel_never_opens_private_chat(monkeypatch):
+@pytest.mark.parametrize("channel", ["comment", "guest"])
+async def test_public_channel_never_opens_private_chat(monkeypatch, channel):
     from contextlib import nullcontext
 
     from app.application.agent_runtime import chat
@@ -158,21 +167,27 @@ async def test_public_channel_never_opens_private_chat(monkeypatch):
         "recent_messages": [{"content": "private_text"}],
     }
     assert (
-        await reception.owner_reply(None, context, "bound", "comment", "a" * 64, "你好", [])
+        await reception.owner_reply(None, context, "bound", channel, "a" * 64, "你好", [])
         == "你好"
     )
     assert "private_text" not in str(model.await_args)
     run.assert_not_awaited()
 
 
+def proof(scope, event, message, mode):
+    digest = hashlib.sha256(b"").hexdigest()
+    body = f"xcagi-inbox-v2:{scope}:dm::{mode}:{event}:{digest}:{message}"
+    return hmac.digest(b"fixture", body.encode(), "sha256").hex()
+
+
 def test_private_approval_requires_the_original_author_event_and_message(monkeypatch):
-    import hmac
 
     monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
     data = {"channel": "dm", "event": "a", "chat_approval_mode": "full"}
     assert not reception.inbox_approval(data, "binding", "hello")
-    data["proof"] = hmac.digest(b"fixture", b"xcagi-inbox-v1:binding:a:hello", "sha256").hex()
+    data["proof"] = proof("binding", "a", "hello", "full")
     assert reception.inbox_approval(data, "binding", "hello") == {"chat_approval_mode": "full"}
+    assert reception.inbox_approval(dict(data, chat_approval_mode="auto"), "binding", "hello") is None
     assert not reception.inbox_approval(data, "other", "hello")
     assert not reception.inbox_approval(data, "binding", "changed")
     assert not reception.inbox_approval(dict(data, channel="comment"), "binding", "hello")
@@ -201,3 +216,38 @@ def test_wallet_remembers_only_the_verified_public_profile(tmp_path, monkeypatch
     wallet.save_browser_account(scope, site, None)
     with pytest.raises(PermissionError):
         wallet.reception_profile(scope, binding)
+
+def test_reception_releases_failed_task_without_replaying(store):
+    key = ("binding", "dm", "b" * 64)
+    assert reception.exchange(key, "admit", "hello")
+    assert reception.exchange(key, "review")
+    assert not reception.exchange(key, "admit", "hello")
+    assert not reception.exchange(key, "complete", reply="late")
+    assert "审批" in reception.task_reply({"requires_confirmation": True})
+    assert "工具停止" in reception.task_reply({"execution_state": "blocked", "response": "工具停止"})
+    assert "待核对" in reception.task_reply({"success": True, "requires_reconciliation": True})
+
+
+@pytest.mark.asyncio
+async def test_chat_contacts_scoped_to_pair_and_current_approval(tmp_path, monkeypatch):
+    wallet = reception.wallet
+    monkeypatch.setattr(wallet, "_store_path", lambda: tmp_path / "binding.json")
+    scope, site = ("t", "u", "o"), "https://www.douyin.com"
+    peer, friend = "owner_profile_12345", "chat_friend_123456"
+    wallet.save_browser_account(scope, site, "service", owner_profile=peer, owner_number="owner")
+    binding = wallet.browser_reception_scope(scope)
+    monkeypatch.setattr(reception, "account", lambda ctx: (scope, binding))
+    monkeypatch.setattr(reception, "primary_admin", lambda ctx: ctx.get("primary"))
+    monkeypatch.setattr("app.application.desktop_consent.platform_level", AsyncMock(return_value=5))
+    command = dict(action="contacts", scope=binding, operation="add", profile=friend)
+    with pytest.raises(PermissionError):
+        await reception.respond(None, {}, command)
+    assert not wallet.chat_contacts(scope, binding)
+    await reception.respond(None, {"primary": True}, command)
+    assert wallet.chat_contacts(scope, binding) == [friend]
+    with pytest.raises(ValueError):
+        wallet.chat_contacts(scope, binding, "add", [peer])
+    wallet.save_browser_account(scope, site, "changed", owner_profile=peer, owner_number="owner")
+    with pytest.raises(PermissionError):
+        wallet.chat_contacts(scope, binding)
+    assert not wallet.chat_contacts(scope, wallet.browser_reception_scope(scope))

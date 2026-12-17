@@ -420,11 +420,13 @@ def _run_runtime_chat(
     )
     try:
         from app.application.agent_runtime.gateway import run_runtime_task
+        from app.application.desktop_consent import device_guidance
 
         result = run_runtime_task(
             task=message,
             system_prompt=assistant_identity(context)
             + _INSTRUCTIONS
+            + device_guidance(context)
             + (_SMALL_TALK_INSTRUCTIONS if reply_only else ""),
             runtime_context=context,
             history=[] if reply_only else context.get("_chat_history_messages") or [],

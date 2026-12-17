@@ -13,6 +13,7 @@ import os
 from typing import Any
 
 from app.application.desktop_consent import local_input_session
+from app.domain.autonomy.computer_use_policy import desktop_progress
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
     goal_answers,
@@ -163,7 +164,7 @@ def observed_desktop_batch(binding: Any, params: dict[str, Any]) -> bool:
     return (
         last["action"] == "computer_observe" and (last.get("params") or {}).get("include_controls") is True
         and last.get("generation") == binding.metadata.get("generation")
-        and receipt.get("execution_receipt_verified") is True and receipt.get("success") is True
+        and receipt.get("execution_receipt_verified") is True and (receipt.get("success") is True or bool(desktop_progress(receipt)))
         and not receipt.get("reconciliation_required")
         and any(
             (item.get("output") or {}).get("snapshot_id") == params["snapshot_id"]
@@ -178,10 +179,11 @@ def recognition_instructions(run: Any) -> str:
     import json
 
     desktop = (
-        "本机单窗口操作只需两次 execute_action。直接调 desktop_automation.computer_observe"
+        "有界面可操作时不依赖专用接口。网页或应用任务直接用 execute_action 调 desktop_automation.computer_observe"
         "(include_controls=true)，无需搜索或预查状态。核实前台窗口后调 computer_execute(target=desktop，使用返回的 snapshot_id、"
         "一组 steps，未指定 request_id 时使用本轮 snapshot_id)。Mac 浏览器地址栏输入网址后再用 command+l 选中现有网址、按 enter 提交，只提交一次。"
-        "press.keys 每个键单独列出。这种单次操作无需 assess_task 或登记计划。多目标任务仍按常规评估。"
+        '预计同一窗口出现新按钮时用 verification={"new_button":"预期的唯一按钮名称"}，只证明界面变化，不能据此宣布业务成功。'
+        "press.keys 每个键单独列出。单次操作无需 assess_task 或登记计划。多步交互先评估，按界面变化循环观察、操作、核对，操作后用新快照，不能重复提交。"
         if local_input_session(run) else ""
     )
     return (
@@ -603,7 +605,7 @@ def observe_complexity(
             else "execution_environment_changed"
             if result.get("success") is False
             and not result.get("pending_approval")
-            and not stale_desktop_read(result)
+            and not stale_desktop_read(result) and not desktop_progress(result)
             and result.get("error_code") not in {
                 "complexity_assessment_required", "complexity_plan_required", "desktop_observation_required"
             }
