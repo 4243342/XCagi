@@ -122,22 +122,32 @@ class MarketGateway:
             )
             is not None
         )
-        # Only the signed local admin view can address 小X's own level.
-        local_level = False
-        if path == "/api/agent/butler/life/intelligence" and method in {"GET", "PUT"}:
-            from app.application.desktop_admin_gate import verified_local_admin
+        from app.application.desktop_admin_gate import local_admin_request, verified_local_admin
+
+        local_level = path == "/api/agent/butler/life/intelligence" and method in {"GET", "PUT"}
+        local_delivery = (
+            local_admin_request.get() and method == "GET"
+            and getattr(request.state, "local_delivery_target", None) == path.partition("?")[0]
+        )
+        local_bound = False
+        if local_level or local_delivery:
             from app.infrastructure.auth.dependencies import session_id_from_request
 
-            local_level = await asyncio.to_thread(verified_local_admin, session_id_from_request(request))
+            local_bound = await asyncio.to_thread(verified_local_admin, session_id_from_request(request))
+            if local_delivery and not local_bound:
+                return JSONResponse(
+                    {"success": False, "message": "交付中心需要有效的管理员本人会话，请退出代管或重新登录。"},
+                    status_code=403,
+                )
         session_bound = (
-            local_level
+            local_bound
             or duty_command
             or duty_read
             or sensitive
             or dashboard_market
             or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
-        if local_level:
+        if local_bound:
             from app.fastapi_routes.xcmax_admin_auth import require_admin_account_session
 
             gate = await asyncio.to_thread(require_admin_account_session, request)
@@ -287,7 +297,7 @@ class MarketGateway:
                 },
                 status_code=status_code,
             )
-        if local_level and method == "PUT":
+        if local_bound and local_level and method == "PUT":
             from app.application.desktop_consent import revoke_on_downgrade
 
             await asyncio.to_thread(revoke_on_downgrade, request, payload, platform=True)
@@ -331,7 +341,9 @@ class MarketGateway:
                     {"success": False, "message": "员工自治服务读取超时，请重试"},
                     status_code=504,
                 )
-        if request.url.query and (
+        if method == "GET" and api_path == "/api/customer-service/custom-deliveries" and "limit" in request.query_params:
+            api_path += "?" + urlencode({"limit": request.query_params["limit"]})
+        elif request.url.query and (
             api_path == "/api/admin/catalog" or api_path in _DASHBOARD_MARKET_PATHS
         ):
             api_path += "?" + request.url.query

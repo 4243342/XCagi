@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.application.desktop_admin_gate import (
     DESKTOP_ADMIN_FORBIDDEN_CODE,
     DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
@@ -121,3 +123,54 @@ def test_local_admin_requires_host_and_current_market_identity() -> None:
         finally:
             local_admin_request.reset(token)
         assert not local_admin_request.get()
+
+
+@pytest.mark.asyncio
+async def test_signed_delivery_reads_use_only_current_market_session(monkeypatch):
+    import hmac
+    from unittest.mock import AsyncMock
+
+    import httpx
+    from fastapi import FastAPI
+
+    from app.fastapi_routes.xcmax_admin import router
+    from app.middleware.desktop_admin_gate import DesktopAdminForbiddenMiddleware
+
+    app = FastAPI()
+    app.include_router(router)
+    app.add_middleware(DesktopAdminForbiddenMiddleware)
+    key = b"x" * 64
+    meta = {"account_kind": "admin", "market_is_admin": True, "market_user_id": 41}
+    resolve = AsyncMock(return_value="test-bound")
+    proxy = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: True)
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: key)
+    monkeypatch.setattr("app.application.session_account_meta.load_session_account_meta", lambda *a, **kw: meta)
+    monkeypatch.setattr("app.application.market_account.resolve_valid_market_access_token", resolve)
+    monkeypatch.setattr("app.application.market_account._proxy_json", proxy)
+
+    def signed(url, method="GET"):
+        payload = f"xcagi-admin-v1:{method}:/api/xcmax/{url.partition('?')[0]}"
+        return {"X-XCAGI-Local-Admin": hmac.digest(key, payload.encode(), "sha256").hex(), "X-Session-ID": "current"}
+
+    users = "admin/market/users"
+    roster = users + "?limit=200&offset=0&is_enterprise=true"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1/api/xcmax/") as c:
+        for url, upstream in (
+            (roster, "/api/admin/users?limit=200&offset=0&is_enterprise=true"),
+            ("admin/customer-deliveries/standard", "/api/admin/customer-deliveries/standard?limit=500"),
+            ("admin/customer-deliveries/trial", "/api/admin/customer-deliveries/trial?limit=500"),
+            ("market-proxy/customer-service/custom-deliveries?limit=100", "/api/customer-service/custom-deliveries?limit=100"),
+        ):
+            assert (await c.get(url)).status_code == 403
+            assert (await c.get(url, headers=signed(url))).status_code == 200
+            resolve.assert_called_with("current", allow_latest=False)
+            assert proxy.await_args.args == ("GET", upstream)
+            assert proxy.await_args.kwargs["authorization"] == "Bearer test-bound"
+        assert (await c.get(users, headers=signed(users))).status_code == 403
+        assert (await c.get(roster + "&is_enterprise=false", headers=signed(roster))).status_code == 403
+        assert (await c.post(users, headers=signed(users, "POST"))).status_code == 403
+        assert (await c.get(roster, headers=signed("admin/customer-deliveries/trial"))).status_code == 403
+        meta["impersonating_market_user_id"] = 42
+        assert (await c.get(roster, headers=signed(roster))).status_code == 403
+        assert proxy.await_count == resolve.await_count == 4
