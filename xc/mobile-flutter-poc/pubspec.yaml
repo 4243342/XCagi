@@ -1,7 +1,7 @@
 name: xcagi_flutter_poc
 description: XCAGI mobile client for iOS and Android (Flutter).
 publish_to: "none"
-version: 1.0.1+10
+version: 1.0.2+10
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
