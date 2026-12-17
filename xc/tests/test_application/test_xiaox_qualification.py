@@ -83,6 +83,29 @@ def test_model_egress_denies_before_any_connection_and_pins_route(monkeypatch):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("failure", ["connect", "read"])
+async def test_gateway_reconnect_only_before_sending_model_post(monkeypatch, failure):
+    import httpcore
+    from unittest.mock import AsyncMock
+
+    transport = qualification.IndependentModelTransport(route())
+    stream = httpcore.AsyncMockStream([b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"])
+    stream.write = AsyncMock()
+    if failure == "read":
+        stream.read = AsyncMock(side_effect=httpcore.ReadError("response interrupted"))
+    attempts = [httpcore.ConnectError("gateway offline"), stream] if failure == "connect" else [stream]
+    connect = AsyncMock(side_effect=attempts)
+    monkeypatch.setattr(transport._http._pool._network_backend, "connect_tcp", connect)
+    async with httpx.AsyncClient(transport=transport) as client:
+        if failure == "read":
+            with pytest.raises(httpx.ReadError):
+                await client.post(route().base_url + "/responses", content=b"probe")
+        else:
+            assert (await client.post(route().base_url + "/responses", content=b"probe")).status_code == 200
+    assert connect.await_count == len(attempts)
+    assert sum(call.args[0].startswith(b"POST ") for call in stream.write.await_args_list) == 1
+
+
 def test_probe_audits_rejected_replay_and_has_no_production_tool_surface(tmp_path):
     probe = probe_at(tmp_path)
     first = {"nonce": probe.nonce, "step": 1}

@@ -19,6 +19,14 @@
         @click="mobileChatPanelOpen = true"
       >{{ $t('chat.taskTab') }} / {{ $t('chat.conversationTab') }}</button>
     </div>
+    <div v-if="localAdmin && account.isAdminAccount && (runtime.failed || runtime.busy || retryRuntime)"
+      class="chat-cache-warning chat-composer-status" role="status">
+      {{ runtime.message }}
+      <button v-if="!runtime.busy" type="button" class="btn btn-secondary btn-sm"
+        @click="retryRuntime ? runtime.retry() : runtime.refresh()">
+        {{ retryRuntime ? '重新验收模型（可能计费）' : '刷新验收状态' }}
+      </button>
+    </div>
     <div v-if="cacheError" class="chat-cache-warning chat-composer-status chat-composer-status--error" role="alert">
       {{ cacheError }} <button type="button" class="btn btn-secondary btn-sm" @click="retryMessagesCache">重试本机保存</button>
     </div>
@@ -379,6 +387,7 @@ import ChatModelRecovery from '@/components/chat/ChatModelRecovery.vue'
 import ChatSidePanel from '@/components/chat/ChatSidePanel.vue'
 import ChatInputToolbar from '@/components/chat/ChatInputToolbar.vue'
 import ChatSpeechToggle from '@/components/chat/ChatSpeechToggle.vue'
+import { useAccountRuntimeStore } from '@/stores/accountRuntime'
 import { useAccountProfileStore } from '@/stores/accountProfile'
 import DouyinReception from '@/components/chat/DouyinReception.vue'
 import DesktopWorkspaceSwitch from '@/components/shell/DesktopWorkspaceSwitch.vue'
@@ -427,6 +436,9 @@ const router = useRouter()
 const adminConsole = import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1'
 const localAdmin = adminConsole && Boolean(window.xcagiAdminControl)
 const account = useAccountProfileStore()
+const runtime = useAccountRuntimeStore()
+const retryRuntime = computed(() => runtime.status?.managed_by === 'account' &&
+  ['failed', 'interrupted', 'required'].includes(runtime.status.qualification))
 const shellReady = inject(startupReadyKey, null)
 const modsStore = useModsStore()
 const { mods: modsFromStore } = storeToRefs(modsStore)

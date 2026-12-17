@@ -46,11 +46,24 @@ export function inspectFollow(kind:string, target:string, submit:boolean, expect
     if (root.querySelector('a[href*="/video/"]') || (text(root).match(/抖音号\s*[：:]/g)||[]).length!==1) break
     // In the web profile, the relationship can be a styled label beside 私信.
     // Never treat the 关注 counter or bio as an action.
-    const label = (el:HTMLElement) => text(el).replace(/\s+/g,'')
+    const label = (el:HTMLElement) => {
+      const value = text(el).replace(/\s+/g,'')
+      if (value) return value
+      const hint = (el.getAttribute('aria-label') || el.title || '').trim()
+      return /^(已关注|互相关注|已互关|已申请|已请求|等待通过)$/.test(hint) ? hint : ''
+    }
     const controls = Array.from(root.querySelectorAll<HTMLElement>('button,[role="button"],span,div'))
       .filter(el=>visible(el) && /^(?:[+＋]?关注|回关|已关注|互相关注|已互关|已申请|已请求|等待通过|私信)$/.test(label(el)))
     detail = [...new Set(controls.map(label))].join(',') || 'controls'
     const message = controls.find(el=>label(el)==='私信')
+    // Some profiles expose relationship state only in the action beside 私信.
+    // Only read an explicit relationship, never infer it from an icon or friend count.
+    for (let bar=message?.parentElement; bar && bar!==root && !numberOf(bar); bar=bar.parentElement) {
+      if (/粉丝|获赞|作品|\d/.test(text(bar)) || bar.querySelector('h1,a[href]')) break
+      const labels = Array.from(bar.querySelectorAll<HTMLElement>('[aria-label],[title]')).filter(visible)
+      if (labels.some(el=>[el.title,el.getAttribute('aria-label')].some(hint=>
+        hint && /^(已关注|互相关注|已互关|取消关注)$/.test(hint.trim())))) return {state:'already',number}
+    }
     let area = message?.parentElement
     while (area && area!==root && !controls.some(el=>area!.contains(el) && label(el)!=='私信'))
       area = area.parentElement
