@@ -293,3 +293,30 @@ def test_overlong_faq_suffix_collision_rejected_before_dedupe(field, limit) -> N
     with pytest.raises(ValueError, match="exceeds"):
         normalize_qa_pairs(rows, strict=True)
     assert len(normalize_qa_pairs(rows)) == 1
+
+
+@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_nul_character_in_faq_rejected_without_mutating_snapshot(
+    tmp_path, replace: bool, as_json: bool
+) -> None:
+    service = _service(tmp_path)
+    initial = [{"question": "发货周期", "answer": "3天内发货"}]
+    assert service.set_qa_pairs("kb-faq", initial, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+
+    colliding = [
+        {"question": "A", "answer": "B\x00C"},
+        {"question": "A\x00B", "answer": "C"},
+    ]
+    payload = json.dumps(colliding, ensure_ascii=False) if as_json else colliding
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert "NUL" in result["message"]
+    assert (tmp_path / "datasets.json").read_bytes() == before
+
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 1
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
