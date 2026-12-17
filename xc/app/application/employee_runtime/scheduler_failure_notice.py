@@ -155,6 +155,13 @@ def _project(repository, snapshot, *, result_ready=False):
         ):
             # An unreadable enrollment is not a confirmed withdrawal.
             return False
+        # A damaged timestamp cannot prove revocation of the original grant.
+        try:
+            registered_at = datetime.fromisoformat(saved["registered_at"])
+            if registered_at.utcoffset() is None:
+                return False
+        except (KeyError, TypeError, ValueError):
+            return False
         context = cron.renew_registered_context(registered)
         cron._assert_registration_matches(
             registration,
