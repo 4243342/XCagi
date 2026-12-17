@@ -8,12 +8,10 @@ from sqlalchemy import event
 
 from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.result_verification import (
-    freeze_verification_contract,
     verified_step_output,
 )
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
-from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.enterprise_cognition.execution import EnterpriseExecutionService
 from app.application.enterprise_cognition.goals import GoalService
 from app.application.enterprise_cognition.service import EnterpriseCognitionService
@@ -22,85 +20,27 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_task_complexity
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
-from tests.test_application.test_enterprise_acceptance import _seed_order
+from tests.test_application.test_enterprise_acceptance import case_for, delivery_goal, setup_order
 from tests.test_application.test_sales_verification_readback import verify
-from tests.test_application.test_verification_readback import invocation
 
 
 @pytest.fixture
-def cognition(dynamic_chat_runtime, monkeypatch, tmp_path):
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+def cognition(dynamic_chat_runtime, monkeypatch):
     state = dynamic_chat_runtime
-    state.inventory_requirements = lambda prompt: [
-        {
-            "source": prompt["original_request"]["text"],
-            "kind": "constraint",
-            "acceptance": "保留原订单和审批边界；实际交付效果须由绑定objective的原业务回执核验。",
-        },
-        {
-            "source_id": "objective",
-            "source": prompt["host_scope"]["constraints"]["objective"],
-            "kind": "write",
-        },
-    ]
     actor = state.actor
-    monkeypatch.setattr("app.db.SessionLocal", actor.factory)
-    order_id, item_id, warehouse_id, _ = _seed_order(actor)
+    order_id, *_ = setup_order(state, monkeypatch)
     repository = state.repository
     goals = GoalService(actor.factory)
     execution = EnterpriseExecutionService(
         goals=goals,
         orchestrator=AgentOrchestrator(repository=repository),
     )
-    state.actions = [
-        {
-            "tool_id": "sales",
-            "action": "confirm",
-            "params": {"order_id": order_id},
-            "call_id": "confirm",
-        }
-    ]
     service = EnterpriseCognitionService(goals=goals, execution=execution)
     monkeypatch.setattr(
         "app.application.tools.enterprise_cognition.get_cognition_service", lambda: service
     )
-    definition = {
-        "goal_id": "deliver-order",
-        "objective": "将原订单待交付数量减为0",
-        "entity_type": "order",
-        "entity_id": str(order_id),
-        "metric": "remaining_quantity",
-        "unit": "件",
-        "direction": "decrease",
-        "target": "0",
-    }
+    definition = delivery_goal(order_id, "deliver-order", "将原订单待交付数量减为0")
     return actor, repository, definition
-
-
-def case_for(cognition, action, params):
-    actor, repository, _ = cognition
-    case = invocation(actor, tool="enterprise_cognition", action=action, params=params)
-    task_id = "original-parent-task"
-    case.run.metadata["runtime_context"]["task_id"] = task_id
-    case.run.metadata["runtime_context"]["workspace_id"] = task_id
-    case.run.metadata["task_context"] = {
-        "task_id": task_id,
-        "tenant_id": str(actor.tenant_id),
-        "attempt": 1,
-    }
-    case.context["task_id"] = task_id
-    case.context["workspace_id"] = task_id
-    freeze_verification_contract(
-        case.run,
-        case.step,
-        case.call,
-        get_tool_action_spec("enterprise_cognition", action),
-        case.context,
-    )
-    repository.save(case.run)
-    return case
 
 
 def test_goal_binding_is_read_from_the_original_owner_without_creating_another_goal(cognition):
@@ -135,8 +75,9 @@ def test_goal_claim_without_original_persisted_binding_is_not_verified(cognition
     )
 
 
+@pytest.mark.parametrize("options", [{}, {"ai_cost_budget_units": 100000}])
 def test_plan_verifies_only_original_child_admission_and_preserves_business_approval(
-    cognition, dynamic_chat_runtime
+    cognition, dynamic_chat_runtime, options
 ):
     state = dynamic_chat_runtime
     actor, repository, definition = cognition
@@ -145,12 +86,17 @@ def test_plan_verifies_only_original_child_admission_and_preserves_business_appr
     params = {
         "goal_id": definition["goal_id"],
         "request_id": "original-plan",
+        **options,
         "message": "审批原订单交付方案",
     }
     case = case_for(cognition, "plan", params)
     output = AgentToolExecutor().execute(case.step, runtime_context=case.context)
     assert output["success"], output
     assert not output["pending_approval"]
+    if options:
+        case.step.params["ai_cost_budget_units"] += 1
+        assert not verify(case, output)["accepted"]
+        case.step.params["ai_cost_budget_units"] -= 1
     result = verify(case, output)
     assert result["accepted"], result
     evidence = result["checks"][0]["evidence"]
@@ -180,8 +126,6 @@ def test_plan_verifies_only_original_child_admission_and_preserves_business_appr
     # its admission neither completes the pending business nor changes the child.
     # A fresh read of the same admitted task can now say queued. Generic
     # execution normalization must not turn that known admission into unknown.
-    from types import SimpleNamespace
-
     from app.application.agent_orchestrator.tool_executor import execute_with_tool_deadline
     from app.application.agent_orchestrator.verification_recovery import (
         reverify_run,
@@ -214,15 +158,7 @@ def test_plan_verifies_only_original_child_admission_and_preserves_business_appr
     assert len(state.assessments) == 1
     assert state.assessments[0]["success"] is True, state.assessments
     assert state.assessments[0]["complexity"]["status"] == "assessed"
-    result = (waiting.final_output or {}).get("xiaox_result") or {}
-    assert waiting.status == "waiting_user", {
-        "status": waiting.status,
-        "execution_state": result.get("execution_state"),
-        "exit_status": result.get("exit_status"),
-        "error_code": result.get("error_code"),
-        "error": result.get("error"),
-        "output": result.get("output"),
-    }
+    assert waiting.status == "waiting_user", waiting.final_output
     business_child_id = waiting.metadata["xiaox_runtime"]["calls"]["confirm"]["child_run_id"]
     business_child = repository.get(business_child_id)
     assert business_child.steps[0].risk == "high" and not business_child.tool_calls
@@ -265,8 +201,6 @@ def test_plan_cannot_verify_a_foreign_or_missing_task_with_a_pending_flag(cognit
 def test_original_executor_deadline_step_and_verifier_preserve_only_child_admission(
     cognition, dynamic_chat_runtime
 ):
-    from types import SimpleNamespace
-
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
     actor, repository, definition = cognition
@@ -329,7 +263,6 @@ def test_admission_normalization_never_accepts_unproven_or_uncertain_execution(
     cognition, monkeypatch, changed
 ):
     import time
-    from types import SimpleNamespace
 
     from app.application.agent_orchestrator.tool_executor import execute_with_tool_deadline
     from app.application.agent_orchestrator.verification_cognition import (

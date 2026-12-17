@@ -37,6 +37,8 @@ def normalize_qa_pairs(raw: Any, *, strict: bool = False) -> list[dict[str, str]
     for question, answer in rows:
         question = str(question or "").strip()
         answer = str(answer or "").strip()
+        if strict and ("\x00" in question or "\x00" in answer):
+            raise ValueError("QA question and answer must not contain NUL characters")
         if strict and len(question) > MAX_QUESTION_CHARS:
             raise ValueError(f"QA question exceeds {MAX_QUESTION_CHARS} characters")
         if strict and len(answer) > MAX_ANSWER_CHARS:

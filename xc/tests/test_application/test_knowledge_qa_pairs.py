@@ -404,3 +404,47 @@ def test_strict_faq_accepts_escaped_double_quotes(delimiter) -> None:
     stream = io.StringIO(newline="")
     csv.writer(stream, delimiter=delimiter).writerow(row)
     assert normalize_qa_pairs(stream.getvalue(), strict=True) == normalize_qa_pairs([row], strict=True)
+
+
+@pytest.mark.parametrize("fmt", ["list", "json", "csv", "tsv"])
+@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("rows", [
+    [{"question": "A", "answer": "B\x00C"}],
+    [{"question": "A\x00B", "answer": "C"}],
+    [{"question": "A", "answer": "B\x00C"}, {"question": "A\x00B", "answer": "C"}],
+])
+def test_nul_faq_write_rejects_before_persistence(tmp_path, fmt, replace, rows) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS[:1], access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    if fmt == "json":
+        payload = json.dumps(rows)
+    elif fmt in {"csv", "tsv"}:
+        stream = io.StringIO(newline="")
+        csv.writer(stream, delimiter="\t" if fmt == "tsv" else ",").writerows(
+            (row["question"], row["answer"]) for row in rows
+        )
+        payload = stream.getvalue()
+    else:
+        payload = rows
+    with pytest.raises(ValueError, match="NUL"):
+        normalize_qa_pairs(payload, strict=True)
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert "NUL" in result["message"]
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 2
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+def test_nul_faq_legacy_read_and_normal_identity_unchanged() -> None:
+    rows = [{"question": "A", "answer": "B\x00C"}, {"question": "A\x00B", "answer": "C"}]
+    legacy = normalize_qa_pairs(rows)
+    assert len(legacy) == 2 and legacy[0]["qa_id"] == legacy[1]["qa_id"]
+    normal = [{"question": "A", "answer": "B"}, {"question": "A", "answer": "B"}]
+    assert normalize_qa_pairs(normal, strict=True) == normalize_qa_pairs(normal)
+    assert len(normalize_qa_pairs(normal, strict=True)) == 1
+    assert normalize_qa_pairs([], strict=True) == []
+

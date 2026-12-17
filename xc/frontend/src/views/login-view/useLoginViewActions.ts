@@ -75,6 +75,9 @@ export function useLoginViewActions(
     const message =
       (typeof r.message === 'string' && r.message.trim()) || (errObj && typeof errObj.message === 'string' && errObj.message.trim()) || ''
 
+    if (errorCode === 'ADMIN_DESKTOP_FORBIDDEN' && window.xcagiDesktop?.adminCenter) {
+      return '请连续点击右下角 XC 标志五次，切换到管理中心登录。'
+    }
     // Login page shows only a short inline reason — no error IDs / diagnostics.
     let out = message || t('login.errLoginFailed')
 
