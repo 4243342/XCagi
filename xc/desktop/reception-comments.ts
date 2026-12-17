@@ -46,7 +46,7 @@ export function comments(profile: string, action: string, original: string, repl
       return bell ? { x:String(Math.round(bell.left+bell.width/2)),y:String(Math.round(bell.top+bell.height/2)),
         status:'等待互动通知' } : {status:'未找到通知入口'}
     }
-    const list: {id:string,message:string}[] = []
+    const list: {id:string,message:string,at:number}[] = []
     // The same @mention can occur more than once, even without a thumbnail. Keep
     // the oldest key byte-for-byte compatible and never use the changing relative time.
     const occurrences = new Map<string,number>()
@@ -58,7 +58,10 @@ export function comments(profile: string, action: string, original: string, repl
         if (!type) continue
         if (visible(row,'a[href]').filter(a=>linked(a) && text(a)).length!==1) break
         const meta = value.slice(type.index)
-        if (!/刚刚|\d+分钟前|\d+小时前|\d{1,2}:\d{2}/.test(meta) || /\d{1,2}-\d{1,2}/.test(meta)) break
+        const time = meta.match(/刚刚|(\d+)(分钟|小时)前|(\d{1,2}):(\d{2})/)
+        if (!time || /昨天|前天|\d{1,2}-\d{1,2}/.test(meta)) break
+        const at = time[3] ? new Date().setHours(+time[3],+time[4],0,0)
+          : Date.now() - Number(time[1] || 0)*(time[2]==='小时'?3600000:60000)
         // Exclude the rendered author line, including changing presence and relationship badges.
         // Keep the exact comment text even if its first word happens to be a badge label.
         const line = author.getBoundingClientRect()
@@ -86,7 +89,7 @@ export function comments(profile: string, action: string, original: string, repl
           node.click()
           return {state:'opened'}
         }
-        list.push({id,message})
+        list.push({id,message,at})
         break
       }
     }

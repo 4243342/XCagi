@@ -42,7 +42,20 @@ async function surface(profile: string, action: string, expected: string, reply:
     .reverse().find(e => e.textContent?.includes(s) && visible(e) && text(e) === s)
   const number = document.body.innerText.match(/抖音号\s*[：:]\s*([\w.-]+)/)?.[1]
   if (!number) return { status: '等待登录或读取抖音号' }
-  if (action === 'identify') return { number, role: self ? 'self' : 'peer', alias: document.querySelector('h1')?.innerText.trim() || '' }
+  if (action === 'identify') {
+    let unread = ''
+    if (self) {
+      const icon = label(document.body,'消息')
+      if (icon) unread = '0'
+      for (let row=icon?.parentElement; row && row!==document.body; row=row.parentElement) {
+        const value = text(row).replace(/\s/g,'')
+        if (value==='消息') continue
+        unread = value.match(/^消息[（(]?(\d+)[+）)]*$/)?.[1] || unread
+        break
+      }
+    }
+    return { number, role:self?'self':'peer', unread, alias:document.querySelector('h1')?.innerText.trim() || '' }
+  }
   const editors = (root: HTMLElement) => all(root, '[contenteditable="true"],textarea')
   const submit = (editor: HTMLElement, area: HTMLElement): Data => {
     if (!reply || text(editor) || (editor as HTMLTextAreaElement).value) return { error: '已有草稿，未覆盖' }
@@ -188,7 +201,8 @@ async function surface(profile: string, action: string, expected: string, reply:
     if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
-  return { number, id, message, direction, channel: 'dm', source, linked: String(linked), status: '本人私信已连接' }
+  const draft = text(editor) || (editor as HTMLTextAreaElement).value
+  return { number, id, message, direction, clean:String(!draft && boundDialog), channel: 'dm', source, linked: String(linked), status: '本人私信已连接' }
 }
 
 function site(partition: Electron.Session, url: string, show: boolean) {
@@ -215,7 +229,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   const followed = new Set<string>()
   const seen = new Set<string>()
   const ready = new Set<string>()
-  let catchup = false, latestDM = false
+  let catchup = false, latestDM = false, listenAt = 0, unread = -1, reopening = false
   const delay = (ms: number) => new Promise(resolve=>setTimeout(resolve,ms))
   const stop = () => {
     const windows = [self, peer, reader, ...guests.values()]
@@ -226,7 +240,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     seen.clear()
     ready.clear()
     commentNotice = ''
-    catchup = latestDM = false
+    catchup = latestDM = reopening = false
+    unread = -1
     for (const w of windows) if (w && !w.isDestroyed()) w.destroy()
   }
   admin.once('destroyed', stop)
@@ -344,7 +359,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (!live() || current!==self) return {status:'等待本机连接恢复'}
     }
     const reading = data.action==='observe' && listening && peer
-    const [me, snapshot] = await Promise.all([inspect(current,'identify'),reading && inspect(reading,ready.has('dm') ? 'read' : 'open')])
+    const [me, snapshot] = await Promise.all([inspect(current,'identify'),reading && inspect(reading,ready.has('dm') && !reopening ? 'read' : 'open')])
     if (!me.number) return data.action==='send' ? {error:'接待号未确认'} : {status:me.status || '等待接待主页'}
     if (me.role !== 'self') return {error:'请返回接待号主页'}
     if (!live() || current !== self) return {status:'等待本机连接恢复'}
@@ -361,6 +376,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (owner && owner !== other.number) return {error:'本人账号已改变'}
     owner = other.number
     if (data.action === 'listen' && data.scope === scope && !listening) {
+      listenAt = Date.now()
       listening = true
       current.webContents.setAudioMuted(true)
       chat.webContents.setAudioMuted(true)
@@ -528,6 +544,18 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }
     const dm = snapshot || await inspect(chat,'read')
+    if (dm.id && dm.number===owner && me.unread) {
+      const increased = unread>=0 && Number(me.unread)>unread
+      if (unread<0 || increased || reopening) console.info('[小X接待] 私信同步', reopening?'已重连':increased?'未读增加':'已建立',dm.direction)
+      unread = Number(me.unread)
+      if (increased && !reopening && dm.clean==='true' && seen.has(hash('dm'+dm.id))) {
+        // The badge is only a wakeup. Re-read the original bound profile, preserving seen IDs.
+        reopening = true
+        await chat.loadURL(origin+'/user/'+profile)
+        return {status:'正在同步本人会话'}
+      }
+      reopening = false
+    }
     const notes = await notifications(current)
     if (current!==self || !live()) return {status:'等待本机连接恢复'}
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
@@ -561,6 +589,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       events.push({...item,channel,guest})
     }
     collect(dm)
+    if (dm.direction==='out' && dm.id) seen.add(hash('dm'+dm.id))
     let connected = 0
     for (const [slug, win] of guests) {
       const item = await inspect(win, ready.has(slug) ? 'read' : 'open')
@@ -576,7 +605,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const event = hash(channel + guest + item.id)
       if (seen.has(event)) continue
       seen.add(event)
-      if (channel==='comment' && !ready.has(channel) && !catchup) continue
+      // The notification shell can appear before its rows. Never treat late history as new.
+      if (channel==='comment' && !catchup && (!ready.has(channel) || !(Number(item.at)>=listenAt))) continue
       ready.add(channel)
       detected = Date.now()
       let media = ''

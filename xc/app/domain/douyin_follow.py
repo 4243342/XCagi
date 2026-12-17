@@ -7,7 +7,7 @@ NAME = "douyin_follow"
 
 def explicit_command(message):
     """Only an entire single-target command skips the semantic router."""
-    fan = re.fullmatch(r"查粉丝(?:昵称)?[：: ]+([^\s/\\?#]{1,48})", message.strip())
+    fan = re.fullmatch(r"查粉丝(?:昵称)?[：: ]*([^\s/\\?#]{1,48})", message.strip())
     if fan:
         return {"action": NAME, "kind": "fan", "target": fan[1], "check": True}
     name = re.fullmatch(r"查关注昵称[：: ]+([^\s/\\?#]{1,48})", message.strip())

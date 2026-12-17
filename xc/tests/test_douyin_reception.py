@@ -388,6 +388,7 @@ def test_follower_lookup_never_grants_follow_authority():
     from app.domain.douyin_follow import explicit_command, fan_continuation, target_from_message
 
     cmd = explicit_command("查粉丝 示例昵称")
+    assert explicit_command("查粉丝示例昵称") == cmd
     assert target_from_message(cmd, "查粉丝 示例昵称") == ("fan", "示例昵称")
     assert not target_from_message(dict(cmd, check=False), "查粉丝 示例昵称")
     prior = [{"role": "assistant", "content": "要关注“示例昵称”吗？"}]
