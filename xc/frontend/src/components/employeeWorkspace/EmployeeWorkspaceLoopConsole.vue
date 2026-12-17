@@ -35,7 +35,7 @@ import { employeeIdOfTask, taskEmployeeIds } from '@/utils/workflowEmployeeTaskS
 
 const props = withDefaults(defineProps<{ initialPane?: string; archiveOnly?: boolean }>(), { initialPane: 'flow', archiveOnly: false })
 const store = useAgentTaskCenterStore()
-const { tasks, selectedTask, selectedTaskId, loading, error, selectedDetailRead, runtime, runtimeConfirmed, actionPending, connected, stale } = storeToRefs(store)
+const { tasks, compactDetailHeartbeat, selectedTask, selectedTaskId, loading, error, selectedDetailRead, runtime, runtimeConfirmed, actionPending, connected, stale } = storeToRefs(store)
 const route = useRoute()
 const router = useRouter()
 const workspacePath = route.path
@@ -378,13 +378,13 @@ function openConversation() {
   })
 }
 // An active task may never return to the latest 200 entries. Use the existing
-// list heartbeat, rate-limited across SSE bursts, without another polling timer.
+// list or compact-stream heartbeat, rate-limited across SSE bursts, without another polling timer.
 let lastDetailCheckAt = 0
 watch(selectedDetailRead, read => {
   if (read.status === 'ready' || read.retryOutsideList) lastDetailCheckAt = Date.now()
 }, { immediate: true, flush: 'sync' })
 // Partial lists can still trigger an independent detail read without marking the list verified.
-watch(tasks, () => {
+watch([tasks, compactDetailHeartbeat], () => {
   const now = Date.now()
   const detail = selected.value
   if (!workspaceActive || document.visibilityState === 'hidden' || historical.value || loadingHistory.value

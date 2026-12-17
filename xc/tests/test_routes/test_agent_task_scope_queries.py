@@ -238,7 +238,9 @@ def _fresh_task_view_caches(monkeypatch):
 @pytest.mark.parametrize(
     "error_type", [None, RuntimeError, asyncio.CancelledError, KeyboardInterrupt, SystemExit]
 )
-def test_concurrent_snapshot_callers_share_one_builder_and_retry_failures(monkeypatch, error_type):
+@pytest.mark.parametrize("ttl", [0, 1])
+def test_concurrent_snapshot_callers_share_one_builder_and_retry_failures(monkeypatch, error_type, ttl):
+    monkeypatch.setattr(task_routes, "_SNAPSHOTS", task_routes._TaskViewCache[str](ttl))
     repository = InMemoryAgentRunRepository()
     key = task_routes._task_view_key(repository, _cache_principal())
     start, release, looked_up = Barrier(8), Event(), Event()
@@ -281,7 +283,7 @@ def test_concurrent_snapshot_callers_share_one_builder_and_retry_failures(monkey
             else:
                 assert future.result(timeout=5) == "one snapshot"
     assert builds == ["build"]
-    if failure is not None:
+    if failure is not None or not ttl:
         assert key not in task_routes._SNAPSHOTS._entries
         assert task_routes._cached_task_snapshot(key, lambda: "recovered") == "recovered"
 

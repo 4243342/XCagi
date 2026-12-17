@@ -944,6 +944,45 @@ it.each(['running', 'waiting_input', 'queued', 'paused', 'failed', 'completed', 
   },
 )
 
+it.each(['active', 'hidden', 'terminal', 'in-list', 'detached'])(
+  'keeps selected detail current on compact-stream heartbeats without list reads (%s)', async mode => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const status = mode === 'terminal' ? 'completed' : 'running'
+      const original = { ...task, status, active_run: { ...task.active_run, status } }
+      api.listTasks.mockResolvedValue({ success: true, data: mode === 'in-list' ? [original] : [] })
+      api.getTask.mockReset().mockResolvedValue({ success: true, data: original })
+      const store = await setup({ task: task.task_id })
+      expect(api.getTask).toHaveBeenCalledOnce()
+      const reads = api.listTasks.mock.calls.length
+      if (mode === 'hidden') visibility.mockReturnValue('hidden')
+      if (mode === 'detached') await wrapper.vm.$router.replace({ query: {} })
+      api.getTask.mockResolvedValue({ success: true, data: {
+        ...original, status: 'completed', title: '原任务完成',
+        active_run: { ...original.active_run, status: 'completed' },
+      } })
+      for (const elapsed of [1000, 14000, 15000]) {
+        await vi.advanceTimersByTimeAsync(elapsed)
+        store.compactDetailHeartbeat++
+        await flushPromises()
+        if (elapsed === 1000) expect(api.getTask).toHaveBeenCalledOnce()
+      }
+      expect(api.listTasks).toHaveBeenCalledTimes(reads)
+      expect(api.getTask).toHaveBeenCalledTimes(mode === 'active' ? 2 : 1)
+      if (mode === 'active') {
+        expect(api.getTask.mock.calls[1][0]).toBe(task.task_id)
+        expect(wrapper.text()).toContain('原任务完成')
+      }
+      expect(api.createTask).not.toHaveBeenCalled()
+      expect(api.continueRun).not.toHaveBeenCalled()
+    } finally {
+      visibility.mockRestore()
+      vi.useRealTimers()
+    }
+  },
+)
+
 it.each(['timeout', 'offline', 'restart', 'persistent', 'switched', 'missing', 'invalid'])(
   'bounds recovery after a verified task outside the list loses its heartbeat (%s)', async mode => {
     vi.useFakeTimers()
