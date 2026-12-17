@@ -195,6 +195,7 @@ def _execute_catalog(
     )
     from app.application.agent_orchestrator.worker_repository import WorkerLeaseLost
     from app.application.tool_execution_deadline import check_invocation_deadline
+    from app.application.dataset_rag.store_identity import StoreIdentityError
     from app.desktop_runtime.database_generation_registry import GenerationObservationError
     from app.infrastructure.tenant_scope import tenant_scope
     from app.mod_sdk.catalog_product_store import (
@@ -243,7 +244,7 @@ def _execute_catalog(
         return verify_catalog_action(params, context, release=existing is None)
     except (WorkerLeaseLost, TimeoutError, PermissionError):
         raise
-    except RECOVERABLE_ERRORS + (GenerationObservationError,):
+    except RECOVERABLE_ERRORS + (GenerationObservationError, StoreIdentityError):
         if claim is not None:
             try:
                 ledger.mark_unknown(claim, context)

@@ -82,9 +82,12 @@ def _read_store(path: Path, expected_store_id: str | None) -> dict[str, Any]:
                 raise ValueError("store changed during read")
         if len(data) > MAX_STORE_BYTES:
             raise ValueError("store exceeds limit")
-        raw = json.loads(
-            data, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float
-        )
+        try:
+            raw = json.loads(
+                data, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float
+            )
+        except RecursionError:
+            raise StoreIdentityError("dataset binding unavailable") from None
         if (
             not isinstance(raw, dict)
             or type(raw.get("version")) is not int
