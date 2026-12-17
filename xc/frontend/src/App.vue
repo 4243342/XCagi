@@ -1,4 +1,5 @@
 <script setup>
+import DesktopWorkspaceSwitch from '@/components/shell/DesktopWorkspaceSwitch.vue'
 import MainLayout from './components/MainLayout.vue'
 import LegacyFloatPanels from '@/components/shell/LegacyFloatPanels.vue'
 import AppGlobalProviders from '@/components/shell/AppGlobalProviders.vue'
@@ -18,6 +19,8 @@ import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { useRoute, useRouter } from 'vue-router'
 import { findRouteScrollRoot, RouteScrollMemory } from '@/utils/routeScrollMemory'
 
+const desktopCenter = window.xcagiDesktop?.adminCenter
+const centerActive = ref(false)
 const viewPending = ref(false)
 const { hideChrome, appReady, startupVisible, startupError, startupStage, retryStartup, cancelStartup, isAdminConsoleSpa } = useAppBoot(viewPending)
 const startupPanel = ref(null)
@@ -129,7 +132,10 @@ const routeReadinessHandlers = computed(() => {
       </div>
     </div>
   </section>
-  <div class="app-shell" data-testid="startup-workspace" :inert="startupVisible || undefined"
+  <DesktopWorkspaceSwitch v-if="desktopCenter && !startupVisible && (!hideChrome || currentRoute.name === 'login')"
+    :key="cacheScope" :login="currentRoute.name === 'login'" :signed-in="Boolean(account.localUserId || account.marketUserId)"
+    @active="centerActive = $event" />
+  <div class="app-shell" data-testid="startup-workspace" :inert="startupVisible || centerActive || undefined"
     :aria-hidden="startupVisible || undefined" :aria-busy="startupVisible || undefined"
     :class="{ 'is-ready': appReady || hideChrome, 'app-shell--bare': hideChrome }">
     <LegacyFloatPanels v-if="!hideChrome" />

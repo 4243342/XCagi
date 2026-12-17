@@ -76,7 +76,9 @@ def request_context_capacity(request_id: str, request: dict[str, Any]) -> dict[s
     observed_at = receipt.get("observed_at")
     attempt = _count(request.get("attempt")) or None
     measured = (
-        route is not None
+        isinstance(request_id, str)
+        and bool(request_id.strip())
+        and route is not None
         and attempt is not None
         and request.get("state") == "completed"
         and request.get("model_identity_verified") is True

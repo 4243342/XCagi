@@ -251,7 +251,10 @@ class ModelRouter:
         if not path.exists():
             return None
         with path.open("r", encoding="utf-8") as f:
-            return cast("dict[str, Any] | None", json.load(f))
+            try:
+                return cast("dict[str, Any] | None", json.load(f))
+            except RecursionError as err:
+                raise ValueError("model routing JSON exceeds decoder nesting limit") from err
 
     @staticmethod
     def _resolve_repo_root() -> Path | None:
