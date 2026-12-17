@@ -75,7 +75,7 @@
             <div class="digest-html" v-html="sanitizeHtml(digestDetail.body_html || digestDetail.body_text || '')"></div>
             <details class="raw-block">
               <summary>查看投递结果 JSON</summary>
-              <pre>{{ formatJson(digestDetail.delivery || []) }}</pre>
+              <pre>{{ JSON.stringify(digestDetail.delivery ?? [], null, 2) }}</pre>
             </details>
           </template>
           <p v-else class="empty-hint">请选择左侧摘要记录。</p>
