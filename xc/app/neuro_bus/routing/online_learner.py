@@ -140,8 +140,8 @@ class OnlineLearner:
         if (self.purpose == "routing" or propensity is not None) and (
             isinstance(propensity, bool)
             or not isinstance(propensity, (int, float))
-            or not math.isfinite(propensity)
             or not 0 < propensity <= 1
+            or not math.isfinite(propensity)
         ):
             raise ValueError("logged behavior probability must be positive")
         if type(success) is not bool:
@@ -189,8 +189,8 @@ class OnlineLearner:
         if (
             isinstance(reward, bool)
             or not isinstance(reward, (int, float))
-            or not math.isfinite(reward)
             or not 0 <= reward <= 1
+            or not math.isfinite(reward)
             or (not ss and reward != 0)
         ):
             raise ValueError("learning reward must be finite and between zero and one")
