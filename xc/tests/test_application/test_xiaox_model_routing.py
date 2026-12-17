@@ -87,7 +87,6 @@ def qualified_routes(account, monkeypatch):
     return primary, alternate, discovery
 
 
-
 @pytest.mark.parametrize("opening,closing", [("[", "]"), ('{"x":', "}")])
 @pytest.mark.parametrize("enabled", ["0", "1"])
 def test_deep_local_routing_json_preserves_defaults_and_env(
