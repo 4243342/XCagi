@@ -1,7 +1,9 @@
 """Local 小X: match the wallet, use the bound model, reserve once, learn on readback only."""
 
 import asyncio
+import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -198,6 +200,8 @@ def inbox_approval(data, binding, message):
     if mode not in ("auto", "full") or data.get("channel") != "dm" or not (key := _host_key()):
         return {}
     payload = f"xcagi-inbox-v1:{binding}:{data['event']}:{message}".encode()
+    if data.get("media"):
+        payload += b":" + hashlib.sha256(data["media"].encode()).hexdigest().encode()
     signature = hmac.digest(key, payload, "sha256").hex()
     return {"chat_approval_mode": mode} if hmac.compare_digest(
         signature.encode(), data.get("proof", "").encode()
@@ -316,11 +320,23 @@ async def respond(request, context, data, background=None):
         history = exchange(key, "history")
     except ExistingReply:
         return {"action": "skip", "event": event}
+    options = inbox_approval(data, binding, message)
+    if data.get("media"):
+        try:
+            urls = json.loads(data["media"])
+        except (TypeError, ValueError):
+            urls = None
+        if (channel != "dm" or not isinstance(urls, list) or not 1 <= len(urls) <= 8
+                or not all(isinstance(u, str) and u.startswith(("data:image/", "data:video/")) for u in urls)):
+            return {"action": "skip", "event": event, "review": "无法识别来信画面"}
+        options["multimodal_attachments"] = [
+            {"kind": u[5:].split("/", 1)[0], "data_url": u} for u in urls
+        ]
     # Reserve before invoking the shared agent. A second observer cannot launch the same task.
     if channel == "dm" and not exchange(key, "admit", message):
         return {"action": "skip", "event": event}
     reply = await owner_reply(
-        request, context, binding, channel, event, message, history, inbox_approval(data, binding, message)
+        request, context, binding, channel, event, message, history, options
     )
     if not isinstance(reply, str) or not reply.strip():
         return {"action": "skip", "event": event, "review": "请在小X原会话查看处理状态"}

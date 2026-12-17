@@ -29,7 +29,7 @@ export function arm(root: HTMLElement, profile?: string, fallback = 3000) {
 }
 
 // Runs in Chromium's isolated world. Only rendered website controls are used.
-function surface(profile: string, action: string, expected: string, reply: string, watch: typeof arm): Data {
+async function surface(profile: string, action: string, expected: string, reply: string, watch: typeof arm): Promise<Data> {
   const path = '/user/' + profile
   const self = location.pathname === '/user/self'
   if (location.origin !== 'https://www.douyin.com' || (!self && location.pathname !== path))
@@ -77,6 +77,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
   let linked = true
   const records: string[][] = []
   const positions: DOMRect[] = []
+  const media = new Map<number, HTMLImageElement | HTMLVideoElement>()
   for (const avatar of avatars.slice(0, 8)) {
     const bounds = avatar.getBoundingClientRect()
     const side = bounds.left < frame.left + frame.width/2 ? 'in' : 'out'
@@ -84,12 +85,24 @@ function surface(profile: string, action: string, expected: string, reply: strin
     if (side==='in' && author && (author.origin!==location.origin || author.pathname!==path))
       return {number, status:'来信头像与绑定主页不一致，未接待'}
     let row = avatar.parentElement
-    while (row && row !== chat && !text(row) && all(row,'img').length < 2) row = row.parentElement
-    if (!row || row === chat || row.getBoundingClientRect().height > 240) continue
-    const body = text(row).replace(/\s*(已读|未读)$/, '').trim() || all(row,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
+    while (row && row !== chat && !text(row) && all(row,'img,video').length < 2) row = row.parentElement
+    if (!row || row === chat || row.getBoundingClientRect().height > frame.height) continue
+    const asset = side === 'in' && all(row,'video,img').find(el => {
+      const box = el.getBoundingClientRect()
+      return el !== avatar && Math.max(box.width, box.height) >= 80 && !el.closest('a[href*="/user/"]')
+    })
+    let tag = '', fingerprint = ''
+    if (asset instanceof HTMLImageElement || asset instanceof HTMLVideoElement) {
+      tag = asset instanceof HTMLVideoElement ? '[视频]' : '[图片]'
+      media.set(records.length, asset)
+      const source = (asset.currentSrc || asset.src).split('?')[0]
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
+      fingerprint = Array.from(new Uint8Array(digest)).join('.')
+    }
+    const body = tag || text(row).replace(/\s*(已读|未读)$/, '').trim() || all(row,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
     if (side==='in' && !author && !records.some(([direction])=>direction==='out')) linked = false
     positions.push(row.getBoundingClientRect())
-    records.push([side,body])
+    records.push(fingerprint ? [side,body,fingerprint] : [side,body])
   }
   if (!records.length) return { number, status: '等待可辨识的私信记录' }
   const direction = records[0][0]
@@ -106,6 +119,46 @@ function surface(profile: string, action: string, expected: string, reply: strin
   const message = incoming.reverse().map(item=>item[1]).join('\n')
   const latest = records[0][1]
   const id = JSON.stringify(records.slice(0, count < 0 ? records.length : count + 1))
+  if (action === 'media') {
+    if (id !== expected || direction !== 'in' || !linked) return {error:'来信画面来源未确认'}
+    const urls: string[] = []
+    try {
+      for (const [i, asset] of media) {
+        if (i >= Number(reply)) continue
+        if (!asset.isConnected || !visible(asset)) throw Error()
+        if (asset instanceof HTMLImageElement) {
+          await asset.decode()
+          const canvas = document.createElement('canvas')
+          const scale = Math.min(1, 1600 / Math.max(asset.naturalWidth, asset.naturalHeight))
+          canvas.width = Math.round(asset.naturalWidth * scale)
+          canvas.height = Math.round(asset.naturalHeight * scale)
+          canvas.getContext('2d')!.drawImage(asset, 0, 0, canvas.width, canvas.height)
+          urls.unshift(canvas.toDataURL('image/jpeg', 0.9))
+        } else {
+          const src = new URL(asset.currentSrc)
+          if (src.origin !== location.origin && !(src.protocol === 'https:' &&
+            /\.(douyinvod|douyin|bytecdn)\.com$/.test(src.hostname))) throw Error()
+          const r = await fetch(src, {credentials:'omit', redirect:'error', signal:AbortSignal.timeout(15000)})
+          const size = Number(r.headers.get('content-length'))
+          if (!r.ok || !size || size > 12*1024*1024 || !/^video\/(mp4|webm|quicktime)$/.test(r.headers.get('content-type') || '')) {
+            await r.body?.cancel()
+            throw Error()
+          }
+          const blob = await r.blob()
+          if (blob.size !== size) throw Error()
+          urls.unshift(await new Promise<string>((resolve,reject) => {
+            const file = new FileReader()
+            file.onload = () => resolve(String(file.result))
+            file.onerror = reject
+            file.readAsDataURL(blob)
+          }))
+        }
+        if (urls.reduce((n,s) => n + s.length, 0) > 24*1024*1024) throw Error()
+      }
+      if (urls.length) return {media:JSON.stringify(urls)}
+    } catch { return {error:'抖音画面不可读取或过大，请在小X对话上传原文件'} }
+    return {error:'来信画面已变化'}
+  }
   if (action === 'verify') return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
     records.length > 1 && records[1][0] === 'in' && records[1][1] === JSON.parse(expected)[0][1]) }
   if (action === 'send' || action === 'confirm') {
@@ -430,6 +483,12 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         const fresh = rows.slice(0,split).reverse().map(r=>r[1]).join('\n')
         if (dm.message.endsWith(fresh)) dm.message = fresh
       }
+      let n = 0
+      while (n < rows.length && rows[n][0] === 'in') {
+        n++
+        if (rows.slice(0,n).reverse().map(r=>r[1]).join('\n') === dm.message) break
+      }
+      if (rows.slice(0,n).some(r => r[2])) dm.mediaCount = String(n)
       events.push(dm)
     }
     if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2)) events.push({...item,channel:'comment'})
@@ -441,11 +500,17 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (!ready.has(channel) && !catchup && !(latestDM && channel==='dm')) continue
       ready.add(channel)
       detected = Date.now()
+      let media = ''
+      if (channel === 'dm' && item.mediaCount) {
+        const read = await inspect(chat,'media',item.id,item.mediaCount)
+        if (current !== self || !live() || !read.media) return {status:read.error || '未取得来信画面'}
+        media = read.media
+      }
       pending = {channel,id:item.id,event}
       console.info('[小X接待] 已识别本人来信',channel,'条数',channel==='dm'?item.message.split('\n').length:1,'变化至识别ms',woke ? detected-woke : '未计时')
       const proof = channel==='dm' && item.linked==='true' ? createHmac('sha256', desktopWorkspaceToken)
-        .update('xcagi-inbox-v1:' + scope + ':' + event + ':' + item.message.trim()).digest('hex') : ''
-      return {action:'draft',event,service,owner,channel,proof,message:item.message,status:'小X正在生成回复'}
+        .update('xcagi-inbox-v1:' + scope + ':' + event + ':' + item.message.trim() + (media ? ':' + hash(media) : '')).digest('hex') : ''
+      return {action:'draft',event,service,owner,channel,proof,media,message:item.message,status:'小X正在生成回复'}
     }
     if (dm.id) ready.add('dm')
     if (notes.list) ready.add('comment')

@@ -245,9 +245,9 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
         retainVisibleReceipts()
         staged = true
         // Register only accepted files, and never carry a late receipt into the next turn.
-        const accepted = new Set(res.rows.map(row => row.filename))
+        const accepted = new Set(res.rows.filter(row => row.kind !== 'video' && row.kind !== 'image').map(row => row.filename))
         const files = list.filter(file => accepted.has(file.webkitRelativePath || file.name))
-        void withUploadDeadline(background => uploadChatArtifactsDetailed(
+        if (files.length) void withUploadDeadline(background => uploadChatArtifactsDetailed(
           files, () => !background.aborted && isCurrent(), receipts => {
             const pending = [...res.rows]
             for (const receipt of receipts) {

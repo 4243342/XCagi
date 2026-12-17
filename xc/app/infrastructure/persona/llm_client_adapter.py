@@ -27,15 +27,19 @@ class PersonaLlmClient:
             resolve_chat_model,
         )
 
+        from app.application.workflow.multimodal_user_content import messages_have_image_parts
+
         client = get_openai_compatible_client()
-        model = resolve_chat_model()
+        # Let the authenticated account resolve its signed vision route before selecting a text model.
+        native = getattr(client, "is_modstore_openai_compatible", False) is True
+        model = None if native and messages_have_image_parts(messages) else resolve_chat_model()
         create = client.chat.completions.create
         from app.infrastructure.chat_stream_lifetime import current_lifetime
         from app.infrastructure.llm.model_admission import admit_model_call, model_call_slot
 
         lifetime = current_lifetime.get()
         options = {}
-        if lifetime is not None and getattr(client, "is_modstore_openai_compatible", False) is True:
+        if lifetime is not None and native:
             # The adapter strips the callback and fires it for content, never for keepalives.
             options["_processing_status"] = lifetime.publish_model_activity
 

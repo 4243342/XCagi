@@ -92,7 +92,7 @@
     "ttsToggle": "语音播报",
     "ttsOn": "语音播报已开启",
     "ttsOff": "语音播报已关闭",
-    "uploadTitle": "上传 Excel、Word（.docx）、图片或 PDF",
+    "uploadTitle": "上传 Excel、Word（.docx）、图片、视频或 PDF",
     "uploadAttachment": "上传附件",
     "officeDocking": "解析办公文件",
     "officeDockingBusy": "文件解析中",

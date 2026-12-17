@@ -245,3 +245,37 @@ async def test_direct_memory_uses_only_authorized_records(monkeypatch):
     turn = json.loads(messages[-1]["content"])
     assert "先前已回复一条" in turn["reference"]
     assert turn["request"] == "之前回过吗" and "forged" not in str(messages)
+
+
+@pytest.mark.asyncio
+async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch):
+    import base64
+    import io
+
+    import av
+    from PIL import Image
+
+    buf = io.BytesIO()
+    with av.open(buf, mode="w", format="mp4") as video:
+        stream = video.add_stream("libx264", rate=3)
+        stream.width = stream.height = 64
+        for color in ("red", "green", "blue"):
+            video.mux(stream.encode(av.VideoFrame.from_image(Image.new("RGB", (64, 64), color))))
+        video.mux(stream.encode())
+    clip = base64.b64encode(buf.getvalue()).decode()
+    context = _context(multimodal_attachments=[{"kind": "video", "data_url": "data:video/mp4;base64," + clip}])
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"ok"}')
+    assert (await lane.direct_reply(Mock(), _body("看视频"), context))["success"]
+    parts = call.await_args.args[0][-1]["content"]
+    frames = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+    pixels = [Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).getpixel((2, 2)) for url in frames]
+    assert [rgb.index(max(rgb)) for rgb in pixels] == [0, 1, 2]
+    assert clip not in str(context)
+
+
+@pytest.mark.asyncio
+async def test_invalid_pixels_never_go_to_text_model(monkeypatch):
+    call = _patch_answer(monkeypatch, "")
+    context = _context(multimodal_attachments=[{"kind": "image", "data_url": "data:image/png;base64,AAAA"}])
+    assert (await lane.direct_reply(Mock(), _body("看图"), context))["error_code"] == "vision_decode"
+    call.assert_not_called()

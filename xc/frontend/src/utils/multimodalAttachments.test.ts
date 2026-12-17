@@ -59,3 +59,10 @@ describe('multimodalAttachments', () => {
     if (r.ok) expect(r.rows[0].kind).toBe('pdf')
   })
 })
+
+it('normalizes movie MIME even when the file picker reports none', async () => {
+  const result = await filesToMultimodalRows([makeFile('01.mov', '')])
+  expect(result).toMatchObject({ ok: true, rows: [
+    { kind: 'video', mime_type: 'video/quicktime', data_url: expect.stringMatching(/^data:video\/quicktime;/) },
+  ] })
+})

@@ -807,8 +807,8 @@ function confirmDestructiveScope(payload: { text: string; idempotencyKey: string
 const composerDragOver = ref(false)
 let composerDragDepth = 0
 
-const COMPOSER_ACCEPT_RE = /\.(xlsx|xlsm|pdf|jpe?g|png|webp|gif|txt|log)$/i
-const COMPOSER_ACCEPT_MIME = /^(image\/(jpeg|png|webp|gif)|application\/pdf|text\/plain)/i
+const COMPOSER_ACCEPT_RE = /\.(xlsx|xlsm|pdf|jpe?g|png|webp|gif|mp4|mov|m4v|webm|txt|log)$/i
+const COMPOSER_ACCEPT_MIME = /^(image\/(jpeg|png|webp|gif)|video\/(mp4|quicktime|x-m4v|webm)|application\/pdf|text\/plain)/i
 function isComposerAcceptedFile(file: File): boolean {
   return isChatWordAttachment(file.name) || COMPOSER_ACCEPT_RE.test(file.name) || COMPOSER_ACCEPT_MIME.test(file.type || '')
 }
@@ -862,7 +862,7 @@ async function onComposerDrop(e: DragEvent) {
   }
   const accepted = files.filter(isComposerAcceptedFile)
   if (!accepted.length) {
-    await addAndSaveMessage('[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、PDF 或包含它们的文件夹', 'ai')
+    await addAndSaveMessage('[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、视频、PDF 或包含它们的文件夹', 'ai')
     return
   }
   // The picker snapshots these files and applies the existing session/identity guard.

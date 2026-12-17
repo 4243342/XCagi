@@ -175,3 +175,4 @@ def test_private_approval_requires_the_original_author_event_and_message(monkeyp
     assert not reception.inbox_approval(data, "binding", "changed")
     assert not reception.inbox_approval(dict(data, channel="comment"), "binding", "hello")
     assert not reception.inbox_approval(dict(data, event="b"), "binding", "hello")
+    assert not reception.inbox_approval(dict(data, media="changed"), "binding", "hello")
