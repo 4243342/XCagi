@@ -140,7 +140,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     const check = reader = site(current.webContents.session, origin + '/user/self', false)
     check.webContents.setAudioMuted(true)
     try {
-      let opened = false
+      let opened = false, last = ''
       for (let i=0; i<35 && current===self && check===reader; i++) {
         await delay(500)
         if (!live()) await recover()
@@ -151,7 +151,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           if (!notes.list) continue
           opened = (await inspect(check,'comment:reopen',id)).state==='opened'
           if (opened) console.info('[小X接待] 已独立重开原评论')
-        } else if ((await inspect(check,'comment:published',id,reply)).visible==='true') return true
+        } else {
+          const proof = await inspect(check,'comment:published',id,reply)
+          if (proof.visible==='true') return true
+          if (proof.state && last!==proof.state) console.info('[小X接待] 独立核对',last=proof.state)
+        }
       }
       return false
     } finally {
@@ -215,12 +219,20 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       pending = undefined
       return {status:'已跳过已登记来信'}
     }
-    if (data.action === 'send' || data.action === 'commit') {
+    if (['send','commit','readback'].includes(data.action)) {
       const event = pending
       if (!event || data.event !== event.event || data.scope !== scope || !data.reply || Array.from(data.reply).length > (event.channel === 'dm' ? 240 : 80))
         return {error:'发送目标不匹配'}
       const win = event.channel === 'dm' ? chat : current
       const isComment = event.channel==='comment'
+      const receipt = () => ({action:'receipt',service,owner,channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'})
+      if (data.action==='readback') {
+        pending=undefined
+        if (!isComment || !await published(current,event.id,data.reply)) return {status:'待核对，未重复发送'}
+        if (current!==self || !live()) return {error:'接待已停止'}
+        console.info('[小X接待] 既有评论已独立读回')
+        return receipt()
+      }
       let result: Data
       if (data.action === 'commit') {
         if (!event.reply || event.reply !== data.reply) return {error:'草稿已变化'}
@@ -290,21 +302,34 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
       } else return {error:result.error || '无法确认发送目标'}
-      for (let i=0; i<8; i++) {
-        await new Promise(resolve=>setTimeout(resolve,500))
-        if ((await inspect(win,isComment?'comment:verify':'verify',event.id,data.reply)).visible === 'true') {
-          if (isComment) {
-            if (!await published(current,event.id,data.reply)) {
-              console.warn('[小X接待] 新窗口未确认评论，已暂停')
-              if (current===self) await dialog.showMessageBox(main, {type:'warning',message:'新窗口未确认评论发布，请查看抖音原页。',buttons:['保留待核对并停止']})
-              return {error:'新窗口未确认评论发布，已暂停，勿重发'}
+      if (isComment) {
+        // Verification belongs to the account holder. Keep the source page while they finish.
+        let waiting = false
+        while (current===self && !current.isDestroyed()) {
+          await delay(750)
+          if (!live()) await recover()
+          const state = await inspect(current,'comment:challenge')
+          if (state.state==='waiting') {
+            if (!waiting) {
+              current.show()
+              console.info('[小X接待] 等待抖音本人验证')
             }
+            waiting=true
+            continue
+          }
+          if (await published(current,event.id,data.reply)) {
             if (current!==self || !live()) return {error:'接待已停止'}
             void current.loadURL(origin + '/user/self').catch(()=>undefined)
+            console.info('[小X接待] 评论已独立读回')
+            return receipt()
           }
-          console.info('[小X接待] 原会话已读回',event.channel)
-          return {action:'receipt',service,owner,channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'}
+          if ((await inspect(current,'comment:challenge')).state!=='waiting') break
         }
+        return {error:'新窗口未确认评论，保留记录，下次仅核对不重发'}
+      }
+      for (let i=0;i<8;i++) {
+        await delay(500)
+        if ((await inspect(win,'verify',event.id,data.reply)).visible==='true') return receipt()
       }
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }

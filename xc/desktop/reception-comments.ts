@@ -6,6 +6,11 @@ export function comments(profile: string, action: string, original: string, repl
     .filter(e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden')
   const text = (e: HTMLElement) => (e.innerText || '').replace(/[\u200b\ufeff]/g,'').trim()
   const label = (root: HTMLElement, s: string) => visible(root,'button,span,div').filter(e=>text(e)===s).at(-1)
+  if (action==='challenge') {
+    const needed = /使用原设备扫码|为确保是本人操作抖音账号|扫码验证，以确保为本人操作/.test(text(document.body)) ||
+      visible(document.body,'iframe').some(el=>/验证码|安全验证|captcha|verify/i.test(el.title+' '+el.id))
+    return {state:needed?'waiting':'clear'}
+  }
   const linked = (el: HTMLElement) => {
     const target = new URL((el as HTMLAnchorElement).href)
     return target.origin === origin && target.pathname === '/user/' + profile
@@ -72,22 +77,37 @@ export function comments(profile: string, action: string, original: string, repl
     if (button) {button.click();return {state:'targeted'}}
     return {error:'找不到原评论的回复按钮'}
   }
-  if (action==='verify' || action==='published') {
-    // A reply can be a sibling in a nested thread. Never accept quoted text or the composer.
+  if (action==='published') {
+    // The author badge and image-backed emoji are rendered separately from text.
+    const selfName = collapse(document.querySelector('h1')?.innerText || '')
+    if (!selfName) return {state:'no-profile'}
+    const after = (a:HTMLElement,b:HTMLElement) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_PRECEDING)
+    const body = (el:HTMLElement) => {
+      const copy = el.cloneNode(true) as HTMLElement
+      copy.querySelectorAll('img[alt]').forEach(img=>img.replaceWith(img.getAttribute('alt') || ''))
+      return (copy.textContent || '').trim()
+    }
+    let state = 'no-thread'
     for (let parent = row.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (visible(parent,'a[href]').filter(a=>linked(a) && text(a) && !text(a).startsWith('@')).length !== 1) break
       if (/发送失败|重试|发布中/.test(text(parent))) break
-      const expand = visible(parent,'button,span,div').filter(e=>/^展开\s*\d+\s*条回复$/.test(text(e))).at(-1)
-      if (action==='published' && expand) { expand.click(); return {visible:'false'} }
-      const selfName = document.querySelector('h1')?.innerText.trim()
-      if (visible(parent,'span,p,div').some(e=>!row.contains(e) && text(e)===reply &&
-          !e.closest('[contenteditable="true"]') && !e.querySelector('textarea,[contenteditable="true"]') &&
-          (e.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) &&
-          (action==='verify' || visible(parent,'a[href]').some(a=>!row.contains(a) && text(a)===selfName &&
-            (a.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) &&
-            (a.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))))) return {visible:'true'}
+      const expand = visible(parent,'button,span,div').filter(e=>after(e,row) && /^展开\s*\d+\s*条回复$/.test(text(e))).at(-1)
+      if (expand) { expand.click(); return {state:'expanded'} }
+      const authors = visible(parent,'a[href]').filter(a=>after(a,row) && !row.contains(a) && text(a) && !text(a).startsWith('@'))
+      if (!authors.length) continue
+      state = 'author-mismatch'
+      for (const [i,author] of authors.entries()) {
+        if (![selfName,selfName+'作者'].includes(collapse(text(author)))) continue
+        state='reply-mismatch'
+        const next = authors[i+1]
+        if (visible(parent,'span,p,div').some(e=>after(e,author) && !e.contains(author) && (!next || after(next,e)) &&
+            !e.closest('[contenteditable="true"]') && !e.querySelector('textarea,[contenteditable="true"]') &&
+            (text(e)===reply || body(e)===reply))) return {visible:'true'}
+      }
+      // Only match inside the original thread, not following top-level comments.
+      break
     }
-    return {visible:'false'}
+    return {state}
   }
   if (!['submit','confirm'].includes(action) || !label(row,'回复中')) return {error:'未选中目标评论'}
   // Douyin places its reply editor below the list, outside the selected row.

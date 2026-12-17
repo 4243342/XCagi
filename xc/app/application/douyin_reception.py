@@ -155,12 +155,12 @@ async def respond(request, context, data):
         raise ValueError("来信不适合直接回复")
     with closing(connect()) as db:
         draft = db.execute(
-            "SELECT reply,state FROM replies WHERE scope=? AND channel=? AND event=? AND message=? AND state IN ('draft','unconfirmed')",
+            "SELECT reply,state FROM replies WHERE scope=? AND channel=? AND event=? AND message=? AND state IN ('draft','unconfirmed','reserved')",
             (*key, message),
         ).fetchone()
     if draft and (draft[1] == "draft" or channel == "comment"):
         return {
-            "action": "send",
+            "action": "readback" if draft[1] == "reserved" else "send",
             "event": event,
             "scope": binding,
             "reply": draft[0],

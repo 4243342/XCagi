@@ -54,6 +54,15 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
         await reception.respond(None, {}, data)
     level.return_value["level"] = 5
     assert (await reception.respond(None, {}, data))["action"] == "listen"
+    key = ("bound", "comment", "a" * 64)
+    event = dict(data, action="draft", channel=key[1], event=key[2], message="hi")
+    assert reception.exchange(key, "draft", "hi", "hello")
+    assert reception.exchange(key, "claim", reply="hello")
+    # A delayed platform confirmation must never re-enter the sending path.
+    assert (await reception.respond(None, {}, event))["action"] == "readback"
+    assert (await reception.respond(None, {}, event))["action"] == "readback"
+    assert reception.exchange(key, "receipt", reply="hello")
+    assert (await reception.respond(None, {}, event))["action"] == "skip"
 
 
 def test_recovery_requires_unconfirmed_comment_and_original_reply(store):
