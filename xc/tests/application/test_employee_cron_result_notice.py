@@ -235,6 +235,11 @@ def test_only_new_opted_in_verified_original_result_notifies(
             else:
                 enrollment["context"] = invalid
             variants.append(json.dumps(enrollment))
+        for invalid in (None, [], {}, "", "invalid", "2026-12-16", "2026-12-16T00:00:00"):
+            variants.append(json.dumps({**json.loads(saved), "registered_at": invalid}))
+        enrollment = json.loads(saved)
+        enrollment.pop("registered_at")
+        variants.append(json.dumps(enrollment))
         for damaged in variants:
             with actor.factory.begin() as db:
                 cron._registration_record(db, job, actor.context).preference_value = damaged
