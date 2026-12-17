@@ -15,6 +15,7 @@ import { useLoginViewSession } from './login-view/useLoginViewSession'
 import { useLoginViewQr } from './login-view/useLoginViewQr'
 import { useLoginViewActions } from './login-view/useLoginViewActions'
 
+const desktopCenter = window.xcagiDesktop?.adminCenter
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
@@ -310,26 +311,8 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
-      <img
-        class="login-panel-logo"
-        :src="`${baseUrl}startup/xc-logo-text.jpg`"
-        width="64"
-        height="64"
-        alt=""
-        aria-hidden="true"
-        decoding="async"
-        style="
-          position: absolute;
-          right: 28px;
-          bottom: 24px;
-          width: 64px;
-          height: 64px;
-          max-width: 64px;
-          max-height: 64px;
-          object-fit: contain;
-          pointer-events: none;
-        "
-      />
+      <img v-if="!desktopCenter" class="login-panel-logo" :src="`${baseUrl}startup/xc-logo-text.jpg`"
+        width="64" height="64" alt="" aria-hidden="true" decoding="async" />
     </section>
   </main>
 </template>

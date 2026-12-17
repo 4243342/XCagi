@@ -4,6 +4,6 @@
 
 [project]
 name = "xcagi-runtime"
-version = "1.0.1.8"
+version = "1.0.2.0"
 description = "XCAGI 运行时发行元数据"
 requires-python = ">=3.11"

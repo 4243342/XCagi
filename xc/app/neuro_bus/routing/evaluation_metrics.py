@@ -143,13 +143,13 @@ def _eligible_sample(row: dict[str, Any], *, monitoring: bool = False) -> bool:
         )
         and not isinstance(reward, bool)
         and isinstance(reward, (int, float))
-        and math.isfinite(reward)
         and 0 <= reward <= 1
+        and math.isfinite(reward)
         and (row["success"] is True or reward == 0)
         and not isinstance(recorded, bool)
         and isinstance(recorded, (int, float))
-        and math.isfinite(recorded)
         and time.time() - MAX_SAMPLE_AGE_SECONDS <= recorded <= time.time() + 60
+        and math.isfinite(recorded)
     )
 
 

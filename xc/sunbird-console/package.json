@@ -1,7 +1,7 @@
 {
   "name": "xcmax-sunbird-console",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "engines": {
     "node": ">=18.18.0"

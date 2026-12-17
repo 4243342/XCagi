@@ -203,25 +203,22 @@ jobs:
           import json
           import os
           from pathlib import Path
-          from scripts.dev.autonomy_operating_gate import STABILITY_CHECKS, stability_report
+          from scripts.dev.autonomy_operating_gate import blocked_report
           from scripts.dev.autonomy_stability_evidence import discover_stability_source
           from scripts.release.build_closure_reports import _github_api
 
           sha = os.environ['RELEASE_SHA']
-          report = stability_report(
-              sha, dict.fromkeys(STABILITY_CHECKS, 'BLOCKED'),
-              dict.fromkeys(STABILITY_CHECKS, 'original independent evidence has not been validated'), {}, {},
-          )
-          # Always preserve a blocked verdict, even if discovery/download fails.
-          (Path(os.environ['RUNNER_TEMP']) / 'agent-stability-report.json').write_text(
-              json.dumps(report, indent=2) + '\n', encoding='utf-8',
-          )
+          profiles = ['agent-stability']
           if os.environ.get('AUDIT_PROFILE') == 'autonomy':
-              from scripts.dev.autonomy_operating_gate import evaluate
-              verdict = evaluate(Path(os.environ['RUNNER_TEMP']), sha, None)
-              (Path(os.environ['RUNNER_TEMP']) / 'autonomy-report.json').write_text(
-                  json.dumps(verdict, indent=2) + '\n', encoding='utf-8',
-              )
+              profiles.append('autonomy')
+
+          def blocked(reason):
+              for profile in profiles:
+                  path = Path(os.environ['RUNNER_TEMP']) / f'{profile}-report.json'
+                  report = blocked_report(sha, profile, reason)
+                  path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+
+          blocked('original independent evidence has not been validated')
           requested = os.environ.get('SOURCE_RUN_ID', '')
           try:
               if requested and (not requested.isascii() or not requested.isdigit() or int(requested) <= 0):
@@ -230,10 +227,7 @@ jobs:
                   os.environ['GITHUB_REPOSITORY'], sha, _github_api,
               )
           except ValueError as exc:
-              report['blockers'] = dict.fromkeys(STABILITY_CHECKS, str(exc))
-              (Path(os.environ['RUNNER_TEMP']) / 'agent-stability-report.json').write_text(
-                  json.dumps(report, indent=2) + '\n', encoding='utf-8',
-              )
+              blocked(str(exc))
               raise
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write(f'run_id={source}\n')

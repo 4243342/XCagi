@@ -18,6 +18,8 @@ interface Window {
   xcagiDesktop?: {
     platform: NodeJS.Platform
     versions: Record<string, string>
+    adminCenter?: (action: 'open' | 'close' | 'reset') => Promise<{ ok: boolean }>
+    onAdminCenterFailed?: (callback: () => void) => () => void
     getAppIdentity?: () => Promise<{
       name?: string
       version?: string
