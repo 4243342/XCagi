@@ -142,13 +142,17 @@ class _TaskViewCache(Generic[_Value]):
             future.set_exception(exc)
             raise
         with self._lock:
-            self._entries[key] = (time.monotonic(), future)
+            if self._ttl:
+                self._entries[key] = (time.monotonic(), future)
+            else:
+                self._entries.pop(key)  # Only overlapping readers share this build.
         future.set_result(value)
         return value
 
 
 _BACKFILL_DONE = _TaskViewCache[None](_BACKFILL_TTL_SECONDS)
 _SNAPSHOTS = _TaskViewCache[str](_SNAPSHOT_TTL_SECONDS)
+_COMPACT_READS = _TaskViewCache[bytes](0)
 
 
 def _task_view_key(repository: AgentRunRepository, principal: AgentPrincipal) -> _TaskCacheKey:
@@ -598,11 +602,12 @@ def list_agent_tasks(
     include_archived: bool = Query(default=False),
     principal: AgentPrincipal = Depends(require_agent_principal),
     compact: bool = False,
-) -> dict[str, Any] | JSONResponse:
-    try:
-        repository = get_agent_run_repository()
+) -> dict[str, Any] | Response:
+    def read(storage: object | None = None) -> dict[str, Any]:
         _backfill_task_records(repository, principal)
-        with task_state_snapshot(repository, get_task_execution_repository()) as (runs, queue):
+        with task_state_snapshot(
+            repository, get_task_execution_repository(), expected_storage=storage
+        ) as (runs, queue):
             orchestrator = AgentOrchestrator(repository=runs)
             tasks = scoped_tasks(
                 orchestrator,
@@ -616,22 +621,31 @@ def list_agent_tasks(
             run_ids = [task.active_run_id for task in tasks if task.active_run_id]
             active_runs = runs.get_many(run_ids)
             controls = runs.latest_task_controls(run_ids)
-            return success(
-                [
-                    _task_envelope(
-                        orchestrator,
-                        task,
-                        include_runs=False,
-                        executions=executions,
-                        active_runs=active_runs,
-                        controls=controls,
-                        viewer=principal,
-                        compact=compact,
-                    )
-                    for task in tasks
-                ],
-                count=len(tasks),
-            )
+            rows = [
+                _task_envelope(
+                    orchestrator,
+                    task,
+                    include_runs=False,
+                    executions=executions,
+                    active_runs=active_runs,
+                    controls=controls,
+                    viewer=principal,
+                    compact=compact,
+                )
+                for task in tasks
+            ]
+        return success(rows, count=len(rows))
+
+    try:
+        repository = get_agent_run_repository()
+        if not compact:
+            return read()
+        owner, storage, identity = _task_view_key(repository, principal)
+        key = (owner, (storage, limit, include_archived), identity)
+        # success() already produced JSON-safe, redacted data. Encode once in the
+        # sync worker, never walk a large task history on the ASGI event loop.
+        body = _COMPACT_READS.get(key, lambda: bytes(JSONResponse(read(storage)).body))
+        return Response(body, media_type="application/json")
     except RECOVERABLE_ERRORS:
         return internal_error_response("list agent tasks")
 
