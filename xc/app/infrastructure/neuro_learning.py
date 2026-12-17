@@ -104,14 +104,22 @@ def validate_run_source(record: Any, *, decode: Callable[[str], Any]):
 
 
 def valid_features(value: Any) -> bool:
-    return (
-        isinstance(value, list)
-        and len(value) == 16
-        and all(
-            isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item)
-            for item in value
+    # Training and evaluation both convert these values to float32.
+    max_feature = 3.4028234663852886e38
+    try:
+        return (
+            isinstance(value, list)
+            and len(value) == 16
+            and all(
+                isinstance(item, (int, float))
+                and not isinstance(item, bool)
+                and -max_feature <= item <= max_feature
+                and math.isfinite(item)
+                for item in value
+            )
         )
-    )
+    except OverflowError:
+        return False
 
 
 def logged_propensity(row: dict[str, Any]) -> float | None:
@@ -125,8 +133,8 @@ def logged_propensity(row: dict[str, Any]) -> float | None:
         or any(
             isinstance(value, bool)
             or not isinstance(value, (int, float))
-            or not math.isfinite(value)
             or not 0 <= value <= 1
+            or not math.isfinite(value)
             for value in probabilities
         )
         or not math.isclose(sum(probabilities), 1.0, abs_tol=1e-9)

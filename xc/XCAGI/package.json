@@ -1,6 +1,6 @@
 {
   "name": "xcagi-frontend",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "兼容入口：前端测试与 lint 统一委派到 ../frontend",
   "scripts": {
