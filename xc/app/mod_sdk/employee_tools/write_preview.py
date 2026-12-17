@@ -401,6 +401,9 @@ def _snapshot_pair(
             return None
         data = strict_json_loads(meta_path.read_bytes())
         created = _snapshot_created_at(data, snapshot_id)
+        now = datetime.now(UTC)
+        if created > now:
+            return None
     except (OSError, TypeError, ValueError, KeyError, RecursionError):
         return None
     try:
@@ -414,7 +417,7 @@ def _snapshot_pair(
     except SnapshotBudgetBlocked:
         return data, backup
     if "max_age_seconds" in limits:
-        data["retention_window_elapsed"] = (datetime.now(UTC) - created).total_seconds() > limits[
+        data["retention_window_elapsed"] = (now - created).total_seconds() > limits[
             "max_age_seconds"
         ]
     return data, backup

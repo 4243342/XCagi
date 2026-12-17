@@ -35,6 +35,13 @@ contextBridge.exposeInMainWorld('xcagiDesktop', {
     ipcRenderer.invoke('xcagi:report-error', payload),
   consumeReleaseNotes: () => ipcRenderer.invoke('xcagi:consume-release-notes'),
   captureScreenshot: () => ipcRenderer.invoke('xcagi:capture-screenshot'),
+  adminCenter: process.argv.includes('--xcagi-main-workspace')
+    ? (action: 'open' | 'close' | 'reset') => ipcRenderer.invoke('xcagi:admin-center', action) : undefined,
+  onAdminCenterFailed: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('xcagi:admin-center-failed', listener)
+    return () => ipcRenderer.removeListener('xcagi:admin-center-failed', listener)
+  },
   openWindow: (url?: string) => ipcRenderer.invoke('xcagi:open-window', { url }),
   /** Trusted native-menu requests. Renderer still applies the current account and route guards. */
   onWorkspaceCommand: (callback: (command: 'palette' | 'chat' | 'new-chat' | 'new-task' | 'sessions' | 'tasks') => void) => {

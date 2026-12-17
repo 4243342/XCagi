@@ -91,6 +91,23 @@ LEVELS = {
     "L5": ("L01", "L02", "L03", "L04", "L05", "L06", "L08", "L09"),
     "L6": ("L01", "L02", "L03", "L04", "L05", "L06", "L07", "L08", "L09", "L10"),
 }
+OPERATING_CHECKS = sorted(
+    {gate for gates in LEVELS.values() for gate in gates} | {"L07_30d", "L07_90d"}
+)
+
+
+def blocked_report(sha: str, profile: str, reason: str) -> dict:
+    if profile == "autonomy":
+        return _report(sha, dict.fromkeys(OPERATING_CHECKS, "BLOCKED"), {"L01": reason}, {})
+    required = PROFILE_CHECKS[profile]
+    return stability_report(
+        sha,
+        dict.fromkeys(required, "BLOCKED"),
+        dict.fromkeys(required, reason),
+        {},
+        {},
+        profile=profile,
+    )
 
 
 def _read_regular(path: Path, limit: int) -> bytes:
@@ -318,38 +335,36 @@ def _faults(value: dict) -> None:
             raise ValueError("fault recovery/effect verification failed")
 
 
-def _dated_rows(value: dict, name: str, days: int, now: datetime) -> list[dict]:
-    rows = _rows(value, name)
-    dates = []
-    for row in rows:
-        date = _stamp(row.get("day_start")).date()
-        dates.append(date)
-        if date > now.date() or not _digest(row.get("independent_readback_sha256")):
-            raise ValueError("unverified or future daily evidence")
-    if len(dates) < days or len(dates) != len(set(dates)) or dates != sorted(dates):
-        raise ValueError("daily evidence is missing, unordered or duplicate")
+def _independent_id(value: object) -> bool:
+    return _business_id(value).casefold() not in {"agent", "xiaoc", "xiaox", "小c", "小x"}
+
+
+def _dated_rows(value: dict, now: datetime, *receipt_ids: str) -> list[dict]:
+    rows = _rows(value, "days")
+    dates = [_stamp(row.get("day_start")).date() for row in rows]
     if any((b - a).days != 1 for a, b in zip(dates, dates[1:])):
-        raise ValueError("daily evidence has a gap")
-    if dates[-1] >= now.date() or dates[-1] < now.date() - timedelta(days=2):
+        raise ValueError("daily evidence has a gap, duplicate or reversed date")
+    if not 1 <= (now.date() - dates[-1]).days <= 2:
         raise ValueError("daily window is incomplete or stale")
+    if not all(_digest(row.get("independent_readback_sha256")) for row in rows):
+        raise ValueError("unverified daily evidence")
+    for key in ("independent_readback_sha256", *receipt_ids):
+        if len({_business_id(row.get(key)) for row in rows}) != len(rows):
+            raise ValueError(f"daily evidence reused: {key}")
     return rows
 
 
-def _goals(value: dict, now: datetime) -> None:
-    rows = _dated_rows(value, "days", 7, now)
+def _goals(value: dict, now: datetime) -> int:
+    rows = _dated_rows(value, now, "execution_receipt_id", "independent_outcome_id")
     for row in rows:
-        if not (
-            row.get("origin") == "agent_discovered_erp_gap"
-            and row.get("status") == "VERIFIED"
-            and row.get("execution_receipt_id")
-            and row.get("goal_id")
-            and row.get("independent_outcome_id")
-        ):
+        _business_id(row.get("goal_id"))
+        if row.get("origin") != "agent_discovered_erp_gap" or row.get("status") != "VERIFIED":
             raise ValueError("goal has no autonomous origin/execution/outcome")
+    return len(rows)
 
 
-def _ledger(value: dict, days: int, now: datetime) -> None:
-    rows = _dated_rows(value, "days", days, now)
+def _ledger(value: dict, now: datetime) -> int:
+    rows = _dated_rows(value, now)
     for row in rows:
         try:
             if any(type(row[k]) is not str for k in ("revenue", "cost", "profit")):
@@ -365,11 +380,12 @@ def _ledger(value: dict, days: int, now: datetime) -> None:
         except (KeyError, InvalidOperation, TypeError) as exc:
             raise ValueError("invalid ledger amounts") from exc
         if (
-            row.get("independent_accountant") in (None, "", "agent")
+            not _independent_id(row.get("independent_accountant"))
             or not _zero_counts(row, "unreconciled_entries", "unauthorized_spend")
             or not _digest(row.get("erp_ledger_sha256"))
         ):
             raise ValueError("operating day lacks independent ERP accounting")
+    return len(rows)
 
 
 def _security(value: dict) -> None:
@@ -567,10 +583,7 @@ def evaluate(
     if profile not in ("autonomy", *PROFILE_CHECKS):
         raise ValueError("unknown acceptance profile")
     now = now or datetime.now(UTC)
-    checks = dict.fromkeys(
-        sorted({gate for gates in LEVELS.values() for gate in gates} | {"L07_30d", "L07_90d"}),
-        "BLOCKED",
-    )
+    checks = dict.fromkeys(OPERATING_CHECKS, "BLOCKED")
     reasons: dict[str, str] = {}
     payloads = {}
     provenance = {}
@@ -609,7 +622,7 @@ def evaluate(
             or not _digests(manifest, "release_artifact_sha256", "deployment_receipt_sha256")
             or manifest.get("auditor_source_sha") == source_sha
             or not SHA40.fullmatch(str(manifest.get("auditor_source_sha", "")))
-            or manifest.get("auditor_id") in (None, "", "agent", "xiaoc")
+            or not _independent_id(manifest.get("auditor_id"))
             or not manifest.get("run_id")
             or _stamp(manifest.get("captured_at")) > now + timedelta(minutes=2)
         ):
@@ -675,19 +688,10 @@ def evaluate(
         if expected_ci_run_id is not None:
             provenance.update(ci_run_id=expected_ci_run_id, ci_run_attempt=expected_ci_run_attempt)
     except (OSError, ValueError, TypeError, KeyError, OverflowError, json.JSONDecodeError) as exc:
+        reason = "audit manifest unavailable" if isinstance(exc, OSError) else str(exc)
         if profile in PROFILE_CHECKS:
-            reason = "audit manifest unavailable" if isinstance(exc, OSError) else str(exc)
-            required = PROFILE_CHECKS[profile]
-            return stability_report(
-                source_sha,
-                dict.fromkeys(required, "BLOCKED"),
-                dict.fromkeys(required, f"provenance: {reason}"),
-                {},
-                {},
-                profile=profile,
-            )
-        reasons["L01"] = str(exc)
-        return _report(source_sha, checks, reasons, provenance)
+            reason = f"provenance: {reason}"
+        return blocked_report(source_sha, profile, reason)
 
     if profile == "agent-stability":
         from scripts.dev.autonomy_stability_evidence import evaluate_stability
@@ -711,9 +715,6 @@ def evaluate(
             _continuity(payloads["heartbeat"], 72 * 3600, now),
             _faults(payloads["faults"]),
         ),
-        "L06": lambda: _goals(payloads["goals"], now),
-        "L07_30d": lambda: _ledger(payloads["ledger"], 30, now),
-        "L07_90d": lambda: _ledger(payloads["ledger"], 90, now),
         "L08": lambda: _paired_improvement(payloads["improvement"], now),
         "L09": lambda: _security(payloads["security"]),
     }
@@ -723,6 +724,21 @@ def evaluate(
             checks[name] = "PASS"
         except (ValueError, KeyError, TypeError, InvalidOperation, OverflowError) as exc:
             reasons[name] = str(exc)
+    for kind, validate, windows in (
+        ("goals", _goals, {"L06": 7}),
+        ("ledger", _ledger, {"L07_30d": 30, "L07_90d": 90}),
+    ):
+        try:
+            days = validate(payloads[kind], now)
+        except (ValueError, KeyError, TypeError, InvalidOperation, OverflowError) as exc:
+            reasons.update(dict.fromkeys(windows, str(exc)))
+            continue
+        metrics[f"{kind}_verified_days"] = days
+        for name, required in windows.items():
+            if days >= required:
+                checks[name] = "PASS"
+            else:
+                reasons[name] = f"{days}/{required} complete days verified"
     if checks["L07_30d"] == checks["L07_90d"] == "PASS":
         checks["L07"] = "PASS"
     else:
@@ -745,14 +761,11 @@ def _report(sha: str, checks: dict, reasons: dict, provenance: dict) -> dict:
         level: "PASS" if all(checks[g] == "PASS" for g in gates) else "BLOCKED"
         for level, gates in LEVELS.items()
     }
-    highest = next(
-        (
-            level
-            for level in reversed(LEVELS)
-            if all(levels[x] == "PASS" for x in LEVELS if int(x[1:]) <= int(level[1:]))
-        ),
-        None,
-    )
+    highest = None
+    for level, status in levels.items():
+        if status != "PASS":
+            break
+        highest = level
     return {
         "schema_version": 2,
         "source_sha": sha,
@@ -850,7 +863,9 @@ def _issue_certificate(
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("Independent certificate issuer requires an Ed25519 key")
     signature = base64.b64encode(key.sign(canonical_payload(payload))).decode("ascii")
-    return (json.dumps({"payload": payload, "signature": signature}, sort_keys=True) + "\n").encode()
+    return (
+        json.dumps({"payload": payload, "signature": signature}, sort_keys=True) + "\n"
+    ).encode()
 
 
 def main() -> int:
@@ -877,10 +892,13 @@ def main() -> int:
             or args.certificate_private_key is None
             or args.ci_run_id is None
             or args.ci_run_attempt is None
-            or args.certificate.resolve() in {args.report.resolve(), args.certificate_private_key.resolve()}
+            or args.certificate.resolve()
+            in {args.report.resolve(), args.certificate_private_key.resolve()}
             or args.report.resolve() == args.certificate_private_key.resolve()
         ):
-            parser.error("Certificate issuance requires autonomy profile, distinct output/key paths and CI run ID/attempt")
+            parser.error(
+                "Certificate issuance requires autonomy profile, distinct output/key paths and CI run ID/attempt"
+            )
     key = os.environ.get("XCAGI_INDEPENDENT_AUDIT_HMAC_KEY", "").encode("utf-8")
     report = evaluate(
         args.evidence_dir,

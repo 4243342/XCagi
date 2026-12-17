@@ -317,7 +317,14 @@ class PersyMemoryGraphMixin:
                 }
         memory = result.get("memory") if isinstance(result, dict) else None
         if isinstance(memory, dict):
-            result = {**result, "memory": _public_memory_record(memory, scope_name)}
+            from app.application.enterprise_cognition.memory_reference import (
+                sanitize_erp_memory_view,
+            )
+
+            public = _public_memory_record(memory, scope_name)
+            # Cleanup remains authorized independently of the ERP source read.
+            # Recheck the source at the response boundary, including retries.
+            result = {**result, "memory": sanitize_erp_memory_view(public, access)}
         return cast("dict[str, Any]", result)
 
     def _find_memory_owner(

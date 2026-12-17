@@ -16,6 +16,7 @@ from app.domain.ports.embedder import EmbedderPort, HashEmbedder
 from app.infrastructure.persistence.pg_vector_store import PgVectorStore
 from app.infrastructure.persistence.sqlite_vector_store import SQLiteVectorStore
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.path_io.json_records import canonical_digest
 from app.utils.path_io.path_utils import get_app_data_dir
 
 # HashEmbedder 实现已下沉至 app.domain.ports.embedder（本模块仍 re-export，
@@ -154,19 +155,24 @@ class ExcelVectorIngestApplicationService:
 
             row_records = list(df.itertuples(index=False, name=None))
 
+            rendered_records: list[tuple[str, str]] = []
+
             # 行级分块：对精准定位最有效
             for row_idx, row in enumerate(row_records, start=1):
-                row_pairs = []
-                for col, cell in zip(columns, row):
+                cells = []
+                for position, (col, cell) in enumerate(zip(columns, row)):
                     if pd.isna(cell):
                         continue
                     value = str(cell).strip()
                     if value:
-                        row_pairs.append(f"{col}: {value}")
-                if not row_pairs:
+                        cells.append((position, col, value))
+                rendered = " | ".join(f"{col}: {value}" for _, col, value in cells)
+                cells_digest = canonical_digest(cells)
+                rendered_records.append((rendered, cells_digest))
+                if not cells:
                     continue
 
-                row_text = f"sheet={sheet_name}; row={row_idx}; " + " | ".join(row_pairs)
+                row_text = f"sheet={sheet_name}; row={row_idx}; " + rendered
                 chunks.append(
                     ExcelVectorChunk(
                         chunk_id=uuid.uuid4().hex,
@@ -176,6 +182,7 @@ class ExcelVectorIngestApplicationService:
                             "sheet": sheet_name,
                             "chunk_type": "row",
                             "row_index": row_idx,
+                            "cells_sha256": cells_digest,
                             "columns": columns[:50],
                         },
                     )
@@ -183,21 +190,12 @@ class ExcelVectorIngestApplicationService:
 
             # 窗口分块：提升跨行问题召回能力
             for start in range(0, len(row_records), self._chunk_window_size):
-                part = row_records[start : start + self._chunk_window_size]
-                if not part:
-                    continue
-
-                rendered_rows: list[str] = []
-                for rel_idx, record in enumerate(part, start=1):
-                    items = []
-                    for col, cell in zip(columns, record):
-                        if pd.isna(cell):
-                            continue
-                        value = str(cell).strip()
-                        if value:
-                            items.append(f"{col}: {value}")
-                    if items:
-                        rendered_rows.append(f"row={start + rel_idx}; " + " | ".join(items))
+                part = rendered_records[start : start + self._chunk_window_size]
+                rendered_rows = [
+                    f"row={start + rel_idx}; {rendered}"
+                    for rel_idx, (rendered, _) in enumerate(part, start=1)
+                    if rendered
+                ]
 
                 if not rendered_rows:
                     continue
@@ -216,6 +214,7 @@ class ExcelVectorIngestApplicationService:
                             "chunk_type": "window",
                             "row_start": start + 1,
                             "row_end": start + len(part),
+                            "cells_sha256": canonical_digest([digest for _, digest in part]),
                             "columns": columns[:50],
                         },
                     )
