@@ -4,7 +4,8 @@ import { createHmac, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { desktopWorkspaceToken } from './backend-env'
 import { DEFAULT_PORT } from './desktop-config'
-import { hasVerifiedDesktopBackend } from './runtime-state'
+import { desktopRuntime, hasVerifiedDesktopBackend, isLiveDesktopBackend } from './runtime-state'
+import { waitForBackendPing } from './backend-process'
 
 const remotePortal = 'https://www.xiu-ci.com/admin/'
 
@@ -68,8 +69,19 @@ export function createAdminCenter(win: BrowserWindow, confirm: (nonce: unknown, 
     const page = current.webContents
     if (local) {
       const origin = new URL(portal).origin
-      const live = () => view === current && !page.isDestroyed() && hasVerifiedDesktopBackend()
-      page.session.webRequest.onBeforeSendHeaders((req, done) => {
+      const owner = desktopRuntime.backendProcess
+      const attached = () => view === current && !page.isDestroyed() && desktopRuntime.backendProcess === owner
+      const live = () => attached() && hasVerifiedDesktopBackend()
+      let recovering: Promise<void> | undefined
+      async function recover() {
+        if (live() || !attached() || !isLiveDesktopBackend(owner)) return
+        recovering ??= waitForBackendPing(DEFAULT_PORT).catch(() => {
+          console.warn('[admin] 未恢复本机后端身份，操作已暂停')
+        }).finally(() => { recovering = undefined })
+        await recovering
+      }
+      page.session.webRequest.onBeforeSendHeaders(async (req, done) => {
+        if (!live() && new URL(req.url).origin === origin) await recover()
         if (!live() || new URL(req.url).origin !== origin) return done({ cancel: true })
         if (req.webContentsId === page.id && req.frame === page.mainFrame &&
             page.getURL().startsWith(portal) && new URL(req.url).pathname.startsWith('/api/')) {
@@ -78,7 +90,7 @@ export function createAdminCenter(win: BrowserWindow, confirm: (nonce: unknown, 
         }
         done({ requestHeaders: req.requestHeaders })
       })
-      reception(win, page, () => live() && page.getURL().startsWith(portal))
+      reception(win, page, () => live() && page.getURL().startsWith(portal), recover)
       page.ipc.handle('xcagi:admin-control', async (event, nonce: unknown) => {
         if (!live() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal)) return ''
         const signature = await confirm(nonce, true)

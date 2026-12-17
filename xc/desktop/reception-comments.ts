@@ -62,9 +62,11 @@ export function comments(profile: string, action: string, original: string, repl
       break
     }
   }
-  if (matches.length!==1) return {status:'等待唯一匹配的原评论'}
+  if (matches.length!==1) return {status:'等待唯一匹配的原评论',state:'matches-'+matches.length}
   const {row,name}=matches[0]
   if (action==='target') {
+    if (reply && visible(document.body,'span,p,div').some(e=>text(e)===reply && !e.closest('[contenteditable="true"]')))
+      return {error:'当前作品已有相同回复，未重复发送'}
     if (/展开.*回复|已回复/.test(text(row.parentElement || row))) return {error:'原评论已有回复，请人工核对'}
     const button = label(row,'回复')
     if (button) {button.click();return {state:'targeted'}}
@@ -93,10 +95,10 @@ export function comments(profile: string, action: string, original: string, repl
   const quote = visible(box,'img[alt]').map(e=>e.getAttribute('alt')).filter(t=>t?.startsWith('[')).join('')
   const excerpt = collapse(text(box)).split('回复@'+name+':')[1] || ''
   if (quote!==message && !excerpt.startsWith(collapse(message))) return {error:'回复栏引用内容不符'}
-  if (action==='confirm') return {state:((field as HTMLTextAreaElement).value || text(field))===reply?'ready':'changed'}
-  if (text(field) || (field as HTMLTextAreaElement).value) return {error:'评论有未发送草稿'}
-  field.focus()
-  if (document.activeElement!==field || !document.execCommand('insertText',false,reply)
-      || ((field as HTMLTextAreaElement).value || text(field))!==reply) return {error:'未确认评论输入'}
-  return {state:'enter'}
+  const draft = (field as HTMLTextAreaElement).value || text(field)
+  if (action==='confirm') return draft===reply ? {state:'ready'} :
+    {error:'评论输入发生变化，未提交',state:'changed-'+draft.length+'-'+reply.length}
+  if (draft===reply) return {state:'enter'}
+  if (draft) return {error:'评论有未发送草稿'}
+  return {state:'insert'}
 }

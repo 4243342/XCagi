@@ -92,7 +92,7 @@ function site(partition: Electron.Session, url: string, show: boolean) {
   return win
 }
 
-export function reception(main: BrowserWindow, admin: Electron.WebContents, live: () => boolean) {
+export function reception(main: BrowserWindow, admin: Electron.WebContents, live: () => boolean, recover: () => Promise<void>) {
   let self: BrowserWindow | undefined, peer: BrowserWindow | undefined
   let scope = '', profile = '', service = '', owner = '', listening = false
   let pending: Data | undefined
@@ -126,7 +126,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (e.senderFrame !== admin.mainFrame) return {error:'管理窗口已关闭'}
     if (data.action === 'stop') { stop(); return {} }
     if (!live() && data.action!=='observe') {
-      for (let i=0; !live() && i<12; i++) await delay(500)
+      await recover()
     }
     if (!live()) return data.action==='observe' ? {status:'等待本机连接恢复'} : {error:'本机连接中断，未操作'}
     if (data.action === 'open') {
@@ -194,12 +194,25 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         if (result.state!=='opened') return {error: result.error || '找不到原评论入口'}
         for(let n=0;n<15;n++){
           await delay(400)
-          result = await inspect(win,'comment:target',event.id)
+          result = await inspect(win,'comment:target',event.id,data.reply)
           if(result.state==='targeted'||result.error) break
         }
         if(result.state!=='targeted') return {error: result.error || '未确认原评论作者和内容'}
         await delay(450)
         result=await inspect(win,'comment:submit',event.id,data.reply)
+        if (result.state==='insert' && live() && current===self) {
+          // Use Chromium's editing pipeline so the controlled editor retains the text after rendering.
+          await win.webContents.insertText(data.reply)
+          result = {state:'enter'}
+        }
+        if (result.state==='enter') {
+          await delay(450)
+          const prepared=await inspect(win,'comment:confirm',event.id,data.reply)
+          if (prepared.state!=='ready') {
+            console.info('[小X接待] 评论未提交',prepared.state,prepared.status,prepared.error)
+            return {error:prepared.error || prepared.status || '评论尚未就绪'}
+          }
+        }
       } else result = await inspect(win,'send',event.id,data.reply)
       if (result.state === 'enter') {
         if (data.action === 'send') {
@@ -211,7 +224,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         await delay(250)
         if (!live() || win.isDestroyed() || (win!==self && win!==peer)) return {error:'操作已停止'}
         const check = await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
-        if (check.state!=='ready' || !live() || win.isDestroyed()) return {error:check.error || '发送前输入焦点或草稿已变化'}
+        if (check.state!=='ready' || !live() || win.isDestroyed()) {
+          console.info('[小X接待] 发送前已停止',event.channel,check.state,check.status,check.error)
+          return {error:check.error || check.status || '发送前输入焦点或草稿已变化'}
+        }
+        console.info('[小X接待] 提交',event.channel)
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
       } else return {error:result.error || '无法确认发送目标'}
@@ -239,7 +256,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
     if (dm.id && dm.direction==='in' && dm.message) events.push(dm)
-    if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2)) events.push({...item,channel:'comment'})
+    if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2).reverse()) events.push({...item,channel:'comment'})
     for (const item of events) {
       const channel = item.channel
       const event = hash(channel + item.id)
