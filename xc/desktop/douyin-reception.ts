@@ -74,6 +74,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
       (Math.abs(b.left - frame.left) < 54 || Math.abs(b.right - frame.right) < 54)
   }).sort((a,b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
   const records: string[][] = []
+  const positions: DOMRect[] = []
   for (const avatar of avatars.slice(0, 8)) {
     const bounds = avatar.getBoundingClientRect()
     const side = bounds.left < frame.left + frame.width/2 ? 'in' : 'out'
@@ -81,12 +82,21 @@ function surface(profile: string, action: string, expected: string, reply: strin
     while (row && row !== chat && !text(row) && all(row,'img').length < 2) row = row.parentElement
     if (!row || row === chat || row.getBoundingClientRect().height > 240) continue
     const body = text(row).replace(/\s*(已读|未读)$/, '').trim() || all(row,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
+    positions.push(row.getBoundingClientRect())
     records.push([side,body])
   }
   if (!records.length) return { number, status: '等待可辨识的私信记录' }
   const direction = records[0][0]
   const count = records.findIndex(([side])=>side==='out')
   const incoming = records.slice(0,count<0 ? records.length : count)
+  // Preserve the full conversation fingerprint for send confirmation, but do not
+  // fold an older unanswered turn across a displayed time separator into this one.
+  if (action==='read' && incoming.length>1) {
+    const times = all(chat,'span,div,time').filter(e=>
+      /^(?:今天|昨天|星期.?)?\s*\d{1,2}:\d{2}$/.test(text(e))).map(e=>e.getBoundingClientRect().top)
+    const boundary = incoming.findIndex((_,i)=>i>0 && times.some(y=>y>=positions[i].bottom && y<positions[i-1].top))
+    if (boundary>0) incoming.length = boundary
+  }
   const message = incoming.reverse().map(item=>item[1]).join('\n')
   const latest = records[0][1]
   const id = JSON.stringify(records.slice(0, count < 0 ? records.length : count + 1))
@@ -396,7 +406,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
     if (dm.id && dm.direction==='in' && dm.message) events.push(dm)
-    if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2).reverse()) events.push({...item,channel:'comment'})
+    if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2)) events.push({...item,channel:'comment'})
     for (const item of events) {
       const channel = item.channel
       const event = hash(channel + item.id)
@@ -405,7 +415,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (!ready.has(channel) && !catchup) continue
       detected = Date.now()
       pending = {channel,id:item.id,event}
-      console.info('[小X接待] 已识别本人来信',channel,'变化至识别ms',woke ? detected-woke : '未计时')
+      console.info('[小X接待] 已识别本人来信',channel,'条数',channel==='dm'?item.message.split('\n').length:1,'变化至识别ms',woke ? detected-woke : '未计时')
       return {action:'draft',event,service,owner,channel,message:item.message,status:'小X正在生成回复'}
     }
     if (dm.id) ready.add('dm')

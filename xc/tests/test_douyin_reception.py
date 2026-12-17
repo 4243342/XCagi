@@ -62,7 +62,9 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
     assert (await reception.respond(None, {}, event))["action"] == "readback"
     assert (await reception.respond(None, {}, event))["action"] == "readback"
     assert reception.exchange(key, "receipt", reply="hello")
+    level.reset_mock()
     assert (await reception.respond(None, {}, event))["action"] == "skip"
+    level.assert_not_awaited()
 
 
 def test_recovery_requires_unconfirmed_comment_and_original_reply(store):

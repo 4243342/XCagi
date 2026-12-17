@@ -25,7 +25,10 @@ export function comments(profile: string, action: string, original: string, repl
         status:'等待互动通知' } : {status:'未找到通知入口'}
     }
     const list: {id:string,message:string}[] = []
-    for (const author of anchors) {
+    // The same @mention can occur more than once, even without a thumbnail. Keep
+    // the oldest key byte-for-byte compatible and never use the changing relative time.
+    const occurrences = new Map<string,number>()
+    for (const author of anchors.reverse()) {
       let row = author.parentElement
       for (let i=0; row && i<7; i++, row=row.parentElement) {
         const value = text(row)
@@ -39,7 +42,11 @@ export function comments(profile: string, action: string, original: string, repl
         if (!message || message.length>500) break
         const thumb = visible(row,'img').filter(e=>!e.closest('a')).at(-1) as HTMLImageElement|undefined
         const work = thumb?.src ? new URL(thumb.src).pathname.split('~')[0] : ''
-        const id = JSON.stringify([profile,type[0],message,work])
+        const parts = [profile,type[0],message,work]
+        const base = JSON.stringify(parts)
+        const earlier = occurrences.get(base) || 0
+        occurrences.set(base, earlier+1)
+        const id = earlier ? JSON.stringify([...parts,earlier]) : base
         if (action!=='read' && id===original) {
           if (action==='locate' && text(row).includes('已回复')) return {error:'此条已回复'}
           const node = visible(row,'div,span').filter(e=>text(e).includes(type[0])).at(-1)
@@ -52,7 +59,7 @@ export function comments(profile: string, action: string, original: string, repl
       }
     }
     if (action==='read') watch(document.body,profile)
-    return {list:JSON.stringify(list),status:'已监听互动通知'}
+    return {list:JSON.stringify(list.reverse()),status:'已监听互动通知'}
   }
   const [, , message] = JSON.parse(original)
   const matches: { row: HTMLElement; name:string }[] = []
