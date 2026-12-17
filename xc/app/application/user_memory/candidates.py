@@ -177,7 +177,8 @@ class CandidateMemory:
                 _advance_revision(record, updated, action="deleted", at=now)
                 memory.memory_v2_records[index] = updated
                 retired_ids.append(updated["memory_id"])
-        if (
+        # Personal history is durable. Bound retrieval separately from employee retention.
+        if expected_scope != "user" and (
             sum(row.get("status") in {"pending", "active"} for row in memory.memory_v2_records)
             >= self.ports.max_records()
         ):

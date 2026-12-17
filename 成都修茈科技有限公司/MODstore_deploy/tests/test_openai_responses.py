@@ -339,6 +339,7 @@ async def test_sdk_preserves_wire_settles_once_and_replays_even_after_route_expi
         "missing-usage",
         "estimated-usage",
         "http-400",
+        "http-402",
         "http-500",
         "minimax-other-2056",
         "other-vendor-2056",
@@ -616,6 +617,14 @@ async def test_proxy_quota_denial_requires_native_single_attempt_counters(
         ),
         (
             "minimax",
+            402,
+            "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
+            "litellm.PaymentRequiredError: AnthropicException - "
+            'b\'{"type":"error","error":{"type":"insufficient_balance_error",'
+            '"message":"insufficient balance (1008)"}}\'',
+        ),
+        (
+            "minimax",
             429,
             "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
             "litellm.RateLimitError: AnthropicException - "
@@ -658,8 +667,8 @@ async def test_terminal_refusal_is_recoverable_by_request_id(
         assert (await _request_state(db))["state"] == "completed"
     else:
         result = await billed["call"]()
-        assert result.status_code == status
-    assert (await billed["call"]()).status_code == status
+        assert result.status_code == (429 if status == 402 else status)
+    assert (await billed["call"]()).status_code == (429 if status == 402 else status)
     terminal = await _request_state(db)
     assert terminal["client_request_id"] == KEY and terminal["state"] == "completed"
     assert terminal["rejection"] == {
