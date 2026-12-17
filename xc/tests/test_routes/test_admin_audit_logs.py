@@ -277,7 +277,7 @@ def test_audit_deep_page_reads_only_current_index_window_and_cleans_up(tmp_path,
         indices.append(index)
         return index
 
-    real_path_open = Path.open
+    real_path_open = open
 
     def tracking_path_open(target, *args, **kwargs):
         if target == path:
@@ -285,7 +285,7 @@ def test_audit_deep_page_reads_only_current_index_window_and_cleans_up(tmp_path,
         return real_path_open(target, *args, **kwargs)
 
     monkeypatch.setattr(tempfile, "TemporaryFile", tracking_temporary_file)
-    monkeypatch.setattr(Path, "open", tracking_path_open)
+    monkeypatch.setattr(audit_log_reader, "open", tracking_path_open, raising=False)
 
     data = audit_log_reader.list_audit_log_entries(limit=10, offset=120)
 
@@ -441,7 +441,7 @@ def test_audit_scan_detects_mutation_outside_requested_page(tmp_path, monkeypatc
     )
     path.write_bytes(original)
     monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
-    real_open = Path.open
+    real_open = open
     mutated = False
 
     class MutatingDuringScan:
@@ -477,7 +477,7 @@ def test_audit_scan_detects_mutation_outside_requested_page(tmp_path, monkeypatc
             return MutatingDuringScan(stream)
         return stream
 
-    monkeypatch.setattr(Path, "open", mutating_open)
+    monkeypatch.setattr(audit_log_reader, "open", mutating_open, raising=False)
     data = audit_log_reader.list_audit_log_entries()
     assert data["source_status"] == "unavailable"
     assert data["items"] == [] and data["total"] == 0
@@ -489,7 +489,7 @@ def test_audit_source_read_oserror_remains_unavailable(tmp_path, monkeypatch):
     path = tmp_path / "audit.jsonl"
     path.write_bytes(b'{"audit_id":1}\n{"audit_id":2}\n')
     monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
-    real_open = Path.open
+    real_open = open
 
     class FailingAfterFirstRead:
         def __init__(self, stream):
@@ -521,7 +521,7 @@ def test_audit_source_read_oserror_remains_unavailable(tmp_path, monkeypatch):
             return FailingAfterFirstRead(stream)
         return stream
 
-    monkeypatch.setattr(Path, "open", failing_open)
+    monkeypatch.setattr(audit_log_reader, "open", failing_open, raising=False)
     data = audit_log_reader.list_audit_log_entries()
     assert data["source_status"] == "unavailable"
     assert data["items"] == [] and data["total"] == 0
