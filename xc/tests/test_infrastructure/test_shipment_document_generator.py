@@ -109,3 +109,50 @@ def test_host_writes_workbook_from_template_data_without_importing_resource_code
         assert "26-12-00001A" in workbook.active["A2"].value
     finally:
         workbook.close()
+
+
+
+def test_fixed_customer_template_never_overwrites_detail_with_totals(tmp_path, monkeypatch):
+    from openpyxl import Workbook, load_workbook
+
+    from app.infrastructure.documents.shipment_workbook import ShipmentDocumentGenerator
+
+    path = tmp_path / "customer.xlsx"
+    output = tmp_path / "outputs"
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet["G3"] = "数量/KG"
+    worksheet.merge_cells("A15:D15")
+    worksheet.merge_cells("D16:I16")
+    workbook.save(path)
+    workbook.close()
+    generator = ShipmentDocumentGenerator(output_dir=str(output))
+    monkeypatch.setattr(generator, "_find_template", lambda _: str(path))
+    rows = [
+        dict(model_number=f"规格{i:02}", name=f"货品{i:02}", quantity_tins=i,
+             tin_spec=2, quantity_kg=2 * i, unit_price=3, amount=6 * i)
+        for i in range(1, 14)
+    ]
+
+    def build(count):
+        return generator.generate_document(
+            "", {"products": rows[:count], "date": "2026-12-18"},
+            custom_order_number=f"TEST-{count}",
+        )
+
+    doc = build(11)
+    actual = load_workbook(doc.filepath)
+    try:
+        sheet = actual.active
+        assert [sheet.cell(14, c).value for c in (1, 4, 5, 7, 9)] == [
+            "规格11", "货品11", 11, 22, 66
+        ]
+        assert [sheet.cell(15, c).value for c in (1, 5, 7)] == ["合计", 66, 132]
+        assert sheet["D16"].value == 396
+    finally:
+        actual.close()
+    before = set(output.iterdir())
+    for count in (12, 13):
+        with pytest.raises(ValueError, match=f"收到 {count} 条"):
+            build(count)
+        assert set(output.iterdir()) == before
