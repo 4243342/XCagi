@@ -352,7 +352,7 @@ async def direct_reply(
 
     if not visual:
         from app.application.desktop_admin_gate import local_admin_request
-        from app.application.tools.douyin_follow import explicit_command
+        from app.domain.douyin_follow import explicit_command
         from app.infrastructure.auth.agent_mod_scope import primary_admin
 
         if local_admin_request.get() and primary_admin(context) and (command := explicit_command(body.message)):

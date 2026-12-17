@@ -259,6 +259,7 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
     import json
 
     from app.application.tools import douyin_follow as follow
+    from app.domain.douyin_follow import explicit_command, target_from_message
     from tests.test_application.test_direct_reply_lane import _body, _patch_answer
     from app.application.ai_chat.compat.direct_reply import direct_reply
 
@@ -275,9 +276,9 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
     ctx = dict(primary=True, turn_id="one", chat_approval_mode="full")
     token = follow.local_admin_request.set(True)
     try:
-        assert not follow.target_from_message(command, "请关注另外一个人")
-        assert not follow.target_from_message(command, message + " " + target)
-        assert not follow.target_from_message(dict(command, target="wrong", kind="number"), "昵称 wrong")
+        assert not target_from_message(command, "请关注另外一个人")
+        assert not target_from_message(command, message + " " + target)
+        assert not target_from_message(dict(command, target="wrong", kind="number"), "昵称 wrong")
         assert (await follow.execute(None, {}, message, command))[0] == "disabled"
         assert (await follow.execute(None, dict(ctx, chat_approval_mode="manual"), message, command))[0] == "manual"
         async def dispatch(context):
@@ -301,8 +302,8 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
         assert not follow._calls
         model.assert_not_awaited()
         assert not reply["data"]["model_called"]
-        assert not follow.explicit_command("不要" + message)
-        assert follow.explicit_command("查关注抖音号 abc123")["check"]
+        assert not explicit_command("不要" + message)
+        assert explicit_command("查关注抖音号 abc123")["check"]
         assert (await follow.execute(None, ctx, message, command))[0] == "offline"
         waiting = asyncio.create_task(follow.receive(ctx, "bound", {"action": "follow_wait"}))
         await asyncio.sleep(0)

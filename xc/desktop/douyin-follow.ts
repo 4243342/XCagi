@@ -38,25 +38,45 @@ export function inspectFollow(kind:string, target:string, submit:boolean, expect
   if (location.pathname!=='/user/'+target) return {state:'changed'}
   const heading = document.querySelector<HTMLElement>('h1')
   if (!heading || !visible(heading)) return {state:'loading'}
+  let detail='header'
   for (let root=heading.parentElement; root && root!==document.body; root=root.parentElement) {
     const number = numberOf(root)
     if (!number) continue
     if (expected && expected!==number) return {state:'changed'}
     if (root.querySelector('a[href*="/video/"]') || (text(root).match(/抖音号\s*[：:]/g)||[]).length!==1) break
-    const buttons = Array.from(root.querySelectorAll<HTMLElement>('button,[role="button"]')).filter(el=>
-      visible(el) && /^(?:[+＋]?\s*关注|回关|已关注|互相关注|已申请|已请求|等待通过)$/.test(text(el)))
-    if (!buttons.length) continue
-    if (buttons.length!==1) return {state:'ambiguous'}
-    const button = buttons[0], label = text(button)
-    if (['已关注','互相关注'].includes(label)) return {state:'already',number}
-    if (['已申请','已请求','等待通过'].includes(label)) return {state:'pending',number}
+    // In the web profile, the relationship can be a styled label beside 私信.
+    // Never treat the 关注 counter or bio as an action.
+    const label = (el:HTMLElement) => text(el).replace(/\s+/g,'')
+    const controls = Array.from(root.querySelectorAll<HTMLElement>('button,[role="button"],span,div'))
+      .filter(el=>visible(el) && /^(?:[+＋]?关注|回关|已关注|互相关注|已互关|已申请|已请求|等待通过|私信)$/.test(label(el)))
+    detail = [...new Set(controls.map(label))].join(',') || 'controls'
+    const message = controls.find(el=>label(el)==='私信')
+    let area = message?.parentElement
+    while (area && area!==root && !controls.some(el=>area!.contains(el) && label(el)!=='私信'))
+      area = area.parentElement
+    const group = area && area!==root && !numberOf(area) && !area.querySelector('h1,a[href]') &&
+      !/粉丝|获赞|作品|\d/.test(text(area)) ? area : null
+    const buttons = new Set<HTMLElement>()
+    for (const el of controls) {
+      if (label(el)==='私信' || (group && !group.contains(el))) continue
+      const button = el.closest<HTMLElement>('button,[role="button"]')
+      if (button) {
+        if (label(button)===label(el)) buttons.add(button)
+      } else if (group && !controls.some(other=>el!==other && el.contains(other)) &&
+        (getComputedStyle(el).cursor==='pointer' || /^(已|互相|等待)/.test(label(el)))) buttons.add(el)
+    }
+    if (!buttons.size) continue
+    if (buttons.size!==1) return {state:'ambiguous'}
+    const [button] = buttons
+    if (['已关注','互相关注','已互关'].includes(label(button))) return {state:'already',number}
+    if (['已申请','已请求','等待通过'].includes(label(button))) return {state:'pending',number}
     if (button.matches(':disabled,[aria-disabled="true"]')) return {state:'unavailable',number}
     if (!submit) return {state:'available',number}
     if (!expected || !button.isConnected || button.closest('a[href]')) return {state:'changed'}
     button.click()
     return {state:'clicked',number}
   }
-  return {state:'loading'}
+  return {state:'loading',detail}
 }
 
 export async function follow(data:Data, scope:string, service:string, open:(url:string)=>BrowserWindow,

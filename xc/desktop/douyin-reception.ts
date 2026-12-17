@@ -362,10 +362,15 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       current.webContents.setAudioMuted(true)
       chat.webContents.setAudioMuted(true)
       const args = ['profile',profile,false,owner].map(v=>JSON.stringify(v)).join(',')
-      const relation = await chat.webContents.executeJavaScriptInIsolatedWorld(1001, [
+      const inspectRelation = async ():Promise<Data> => chat.webContents.executeJavaScriptInIsolatedWorld(1001, [
         {code:'('+inspectFollow.toString()+')('+args+')'}
       ]).catch(()=>({state:'unavailable'}))
-      console.info('[小X接待] 本人主页关注状态只读',relation.state)
+      let relation = await inspectRelation()
+      if (relation.state==='loading' && !chat.isDestroyed()) {
+        await delay(350)
+        relation = await inspectRelation()
+      }
+      console.info('[小X接待] 本人主页关注状态只读',relation.state,relation.detail || '')
       await inspect(chat,'open')
       return {status:'已绑定，正在建立接待基线',relation:relation.state}
     }
