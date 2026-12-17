@@ -58,7 +58,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   const waitingSince = new Map<string, number>()
   let waitProgressTicker: number | undefined
   let chatPageActive = true
-  const { state: approvalModeState } = useApprovalMode()
+  const approval = useApprovalMode()
   const progressKey = (target?: string) => String(target || sessionId?.value || '').trim() || 'default'
   const loadingProgressText = computed(() => progressBySession.value[progressKey()] || '处理中...')
   const queuedBatches = new Map<string, { messages: string[]; timer: number }>()
@@ -67,8 +67,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   // must never borrow the approval mode of a different authenticated scope.
   function approvalContext(scope?: ChatRequestScope): Record<string, unknown> {
     if (scope?.isCurrent?.() === false || (scope?.identity && scope.identity !== resolveChatIdentity())) return {}
-    const { enabled, mode } = approvalModeState
-    return enabled && (mode === 'auto' || mode === 'full') ? { chat_approval_mode: mode } : {}
+    return approval.approvalContext()
   }
 
   function runtimeContext(session: string, scope?: ChatRequestScope): Record<string, unknown> {

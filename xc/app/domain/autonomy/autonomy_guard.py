@@ -295,6 +295,15 @@ class AutonomyGuard:
         if risk == RiskLevel.LOW and allow_auto:
             automatic_decision = "allow"
             automatic_reason = "LOW risk action is registered for automatic execution"
+        elif (
+            risk == RiskLevel.MEDIUM and session_scope == "primary_admin"
+            and source == "agent_orchestrator.chat_auto_approval"
+            and spec and spec.get("allow_auto_execute") is not False
+            and not spec.get("approval") and not self._policy.requires_write_approval_for_spec(spec)
+            and not self._policy.requires_write_approval(tool_id, operation)
+            and (autonomous_spec or {}).get("allow_auto_execute") is not False
+        ):
+            automatic_reason = "primary_admin: 主管理员本轮授权优先于默认中风险审批偏好"
         elif risk == RiskLevel.MEDIUM and allow_auto:
             if self.medium_risk_policy == MediumRiskPolicy.AUTO_APPROVE:
                 automatic_reason = "medium_risk_policy=auto_approve"

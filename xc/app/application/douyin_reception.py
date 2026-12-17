@@ -1,6 +1,7 @@
 """Local 小X: match the wallet, use the bound model, reserve once, learn on readback only."""
 
 import asyncio
+import hmac
 import logging
 import os
 import re
@@ -15,6 +16,7 @@ from app.application.ai_feature_isolation import SMART_CHAT, ai_feature_channel
 from app.application.computer_use import ComputerUseService
 from app.application.modstore_conversation_app import request_model_scope
 from app.domain.shared_services import kellai_binding_store as wallet
+from app.infrastructure.auth.agent_mod_scope import primary_admin
 from app.infrastructure.llm.model_admission import model_rate_limit_scope
 from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 from app.infrastructure.tenant_scope import tenant_scope
@@ -188,7 +190,21 @@ def sync_memory(context, binding, event="", alias=""):
         logger.info("小X接待 MemoryV2 已核对 %d 新增 %d", len(rows), created)
 
 
-async def owner_reply(request, context, binding, channel, event, message, history):
+def inbox_approval(data, binding, message):
+    """Only the native observer can attest the author link of this exact message."""
+    from app.application.desktop_consent import _host_key
+
+    mode = data.get("chat_approval_mode")
+    if mode not in ("auto", "full") or data.get("channel") != "dm" or not (key := _host_key()):
+        return {}
+    payload = f"xcagi-inbox-v1:{binding}:{data['event']}:{message}".encode()
+    signature = hmac.digest(key, payload, "sha256").hex()
+    return {"chat_approval_mode": mode} if hmac.compare_digest(
+        signature.encode(), data.get("proof", "").encode()
+    ) else {}
+
+
+async def owner_reply(request, context, binding, channel, event, message, history, approval=None):
     from app.application.ai_chat.compat.direct_reply import _decision, _messages
     from app.application.ai_chat.compat.entry import execute_compat_chat
 
@@ -201,6 +217,7 @@ async def owner_reply(request, context, binding, channel, event, message, histor
         message=message,
         source="douyin_" + channel,
         context={
+            **((approval or {}) if channel == "dm" else {}),
             "conversation_id": "douyin-" + binding,
             "turn_id": event,
             "recent_messages": recent,
@@ -235,7 +252,7 @@ async def respond(request, context, data, background=None):
     scope, binding = await asyncio.to_thread(account, context)
     action = data.get("action")
     if action == "open":
-        return {"scope": binding}
+        return {"scope": binding, "authority": "primary" if primary_admin(context) else "admin"}
     if (
         data.get("scope") != binding
         or wallet.browser_accounts(scope, ("self", data.get("service")))["role"] != "接待账号"
@@ -271,16 +288,18 @@ async def respond(request, context, data, background=None):
             return {"action": "skip", "event": event}
         if draft and draft[1] == "processing":
             return {"action": "skip", "event": event, "review": "原任务已登记，请在小X会话查看进度"}
-    level = await _market_admin_proxy(request, "GET", "/api/agent/butler/life/intelligence")
-    if isinstance(level, dict) and isinstance(level.get("data"), dict):
-        level = level["data"]
-    if (
-        not isinstance(level, dict)
-        or not level.get("identity_id")
-        or type(level.get("level")) is not int
-        or level["level"] not in (5, 6)
-    ):
-        raise PermissionError("请先确认小X智能等级达到 L5，再开启接待")
+    override = data.get("chat_approval_mode") == "full" and primary_admin(context)
+    if not override:
+        level = await _market_admin_proxy(request, "GET", "/api/agent/butler/life/intelligence")
+        if isinstance(level, dict) and isinstance(level.get("data"), dict):
+            level = level["data"]
+        if (
+            not isinstance(level, dict)
+            or not level.get("identity_id")
+            or type(level.get("level")) is not int
+            or level["level"] not in (5, 6)
+        ):
+            raise PermissionError("请先确认小X智能等级达到 L5，再开启接待")
     if action == "bind":
         if background is not None:
             background.add_task(
@@ -304,7 +323,9 @@ async def respond(request, context, data, background=None):
     # Reserve before invoking the shared agent. A second observer cannot launch the same task.
     if channel == "dm" and not exchange(key, "admit", message):
         return {"action": "skip", "event": event}
-    reply = await owner_reply(request, context, binding, channel, event, message, history)
+    reply = await owner_reply(
+        request, context, binding, channel, event, message, history, inbox_approval(data, binding, message)
+    )
     if not isinstance(reply, str) or not reply.strip():
         return {"action": "skip", "event": event, "review": "请在小X原会话查看处理状态"}
     reply = " ".join(reply.splitlines()).strip()

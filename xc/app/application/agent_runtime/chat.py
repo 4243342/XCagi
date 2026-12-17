@@ -39,15 +39,9 @@ _RUNTIME_KIND = (
 
 def xiaox_admin(context: dict[str, Any]) -> bool:
     """Derive the assistant and owner role from the same sealed, non-delegated session."""
-    from app.infrastructure.auth.agent_mod_scope import actor_binding_is_sealed
-    from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS
+    from app.infrastructure.auth.agent_mod_scope import verified_market_admin
 
-    actor = context.get("_actor_authorization")
-    if not isinstance(actor, dict) or not actor_binding_is_sealed(actor):
-        return False
-    market = actor["market_authorization"]
-    return (market["account_kind"] in ADMIN_ACCOUNT_KINDS and market["is_admin"] is True
-            and market["impersonating_owner_id"] is None)
+    return verified_market_admin(context.get("_actor_authorization"))
 
 
 def assistant_identity(context: dict[str, Any]) -> str:

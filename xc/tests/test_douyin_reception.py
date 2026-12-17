@@ -52,6 +52,13 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
     level.assert_not_called()
     with pytest.raises(PermissionError, match="L5"):
         await reception.respond(None, {}, data)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(reception, "primary_admin", lambda ctx: True)
+        level.reset_mock()
+        assert (await reception.respond(None, {}, dict(data, chat_approval_mode="full")))["action"] == "listen"
+        level.assert_not_awaited()
+        with pytest.raises(PermissionError, match="L5"):
+            await reception.respond(None, {}, dict(data, chat_approval_mode="manual"))
     level.return_value["level"] = 5
     assert (await reception.respond(None, {}, data))["action"] == "listen"
     key = ("bound", "comment", "a" * 64)
@@ -150,3 +157,17 @@ async def test_public_channel_never_opens_private_chat(monkeypatch):
     )
     assert "private_text" not in str(model.await_args)
     run.assert_not_awaited()
+
+
+def test_private_approval_requires_the_original_author_event_and_message(monkeypatch):
+    import hmac
+
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    data = {"channel": "dm", "event": "a", "chat_approval_mode": "full"}
+    assert not reception.inbox_approval(data, "binding", "hello")
+    data["proof"] = hmac.digest(b"fixture", b"xcagi-inbox-v1:binding:a:hello", "sha256").hex()
+    assert reception.inbox_approval(data, "binding", "hello") == {"chat_approval_mode": "full"}
+    assert not reception.inbox_approval(data, "other", "hello")
+    assert not reception.inbox_approval(data, "binding", "changed")
+    assert not reception.inbox_approval(dict(data, channel="comment"), "binding", "hello")
+    assert not reception.inbox_approval(dict(data, event="b"), "binding", "hello")

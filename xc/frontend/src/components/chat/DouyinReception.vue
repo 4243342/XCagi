@@ -2,7 +2,11 @@
 import { onBeforeUnmount, onDeactivated, ref } from 'vue'
 import { api } from '@/api/core'
 import { showAppToast } from '@/composables/useAppToast'
+import { useApprovalMode } from '@/composables/useApprovalMode'
+import { resolveChatIdentity } from '@/utils/chatStorageKeys'
 
+const primary = ref(false)
+const { approvalContext, state } = useApprovalMode()
 const host = window.xcagiAdminControl!
 const panel = ref<HTMLDialogElement>()
 const url = ref('')
@@ -16,7 +20,7 @@ const request = (data: Data) => api.post<Data>('/api/desktop/automation/receptio
 function stop() {
   generation++
   clearTimeout(timer)
-  active.value = pending.value = false
+  primary.value = active.value = pending.value = false
   status.value = '已停止接待'
   void host.reception({ action: 'stop' })
 }
@@ -26,6 +30,7 @@ async function start() {
   const match = url.value.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)
   if (!match) { status.value = '请粘贴本人抖音主页的完整网址'; return }
   const profile = match[1]
+  const identity = resolveChatIdentity()
   const id = ++generation
   pending.value = true
   const fail = (e: unknown) => {
@@ -35,12 +40,13 @@ async function start() {
     showAppToast(status.value, 'warning')
   }
   try {
-    const { scope, error } = await request({ action: 'open' })
+    const { scope, error, authority } = await request({ action: 'open' })
     if (!scope || error) throw new Error(error || '未取得接待授权')
     if (generation !== id) return
     const result = await host.reception({ action: 'open', scope, profile })
     if (generation !== id) return
     if (result.error) throw new Error(result.error)
+    primary.value = authority === 'primary'
     active.value = true
     pending.value = false
     status.value = '请在独立抖音窗口登录接待号'
@@ -54,7 +60,8 @@ async function start() {
         status.value = event.status
         if (event.action) {
           const started = performance.now()
-          const decision = await request({ ...event, profile, scope })
+          if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新开启接待')
+          const decision = await request({ ...event, profile, scope, ...approvalContext() })
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
           if (decision.review) { reviews++; reason = decision.review }
@@ -92,7 +99,8 @@ async function start() {
   <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '抖音接待' }}</button>
   <dialog ref="panel" aria-label="小X抖音接待">
     <strong>小X · 抖音自动回复</strong>
-    <p>需要 L5 或以上。已绑定本人的私信与管理端共用小X和个人记忆。公开评论不读取私密内容。任务沿用管理端权限和审批。关闭接待窗口或离开本机对话即停止。</p>
+    <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
+    <p>默认需要 L5。主管理员开启全权限自动后可覆盖等级限制。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
     <label>本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p role="status">{{ status }}</p>
     <footer><button type="button" @click="panel?.close()">收起</button>

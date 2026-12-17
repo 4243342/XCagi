@@ -16,6 +16,7 @@ from app.application.agent_orchestrator.run_usage import RunUsageLedger
 from app.application.agent_orchestrator.runtime_dependencies import RuntimeDependencies
 from app.domain.task_lifecycle.failure_protocol import recovery_decision
 from app.domain.task_lifecycle.machine import DEFAULT_MAX_ATTEMPTS
+from app.infrastructure.auth.agent_mod_scope import primary_admin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
@@ -39,7 +40,7 @@ def _live_full_mode_authorized(context: dict[str, Any], step: AgentStep) -> bool
                 from app.application.desktop_consent import permits_admin_action
 
                 if step.tool_id != "desktop_automation":
-                    return False
+                    return primary_admin(context)
                 if step.action == "computer_observe" and step.risk == "low":
                     return permits_admin_action(binding, step.action)
                 return (
@@ -483,9 +484,10 @@ class RunRepair:
 
         guard = get_autonomy_guard()
         session_input = (step.tool_id, step.action) == ("desktop_automation", "computer_execute")
-        if session_input and (approval_mode != "full" or not (
-            context["_actor_authorization"]["market_authorization"].get("is_admin") is True
-        )):
+        if session_input and (
+            approval_mode != "full"
+            or context["_actor_authorization"]["market_authorization"].get("is_admin") is not True
+        ):
             return None
         if waiting_continuation:
             spec = guard.get_action_spec(step.tool_id, step.action)
@@ -496,6 +498,8 @@ class RunRepair:
                 or str(step.risk).lower() not in {"low", "medium"}
             ):
                 return None
+        override = approval_mode == "full" and step.tool_id != "desktop_automation" and primary_admin(context)
+        scope = "desktop_session" if session_input else "primary_admin" if override else None
         evaluate = guard.preview if preview else guard.evaluate
         try:
             decision = evaluate(
@@ -507,7 +511,7 @@ class RunRepair:
                 context,
                 action_id=f"auto_approval:{step.step_id}",
                 source="agent_orchestrator.chat_auto_approval",
-                **({"session_scope": "desktop_session"} if session_input else {}),
+                **({"session_scope": scope} if scope else {}),
             )
         except ProhibitedActionError:
             return None
@@ -533,7 +537,8 @@ class RunRepair:
         return {
             "decision": "auto_approved",
             "reason": (
-                "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
+                "chat_approval_mode=full: 主管理员在当前授权范围内自动审批"
+                if override else "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
                 if approval_mode == "full"
                 else "chat_approval_mode=auto: 用户已对本轮开启自动审批"
             ),

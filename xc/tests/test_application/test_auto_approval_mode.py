@@ -130,3 +130,33 @@ def test_auto_mode_never_bypasses_hard_boundary():
         {"chat_approval_mode": "auto"},
     )
     assert decision is None
+
+
+def test_primary_admin_policy_uses_live_host_designation_and_full_mode(monkeypatch, trusted_actor):
+    from app.db.models.user import Session
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope, primary_admin
+
+    actor = trusted_actor(tenant_id=7, role="user", tier="admin")
+    with actor.factory.begin() as db:
+        row = db.get(Session, actor.session_row_id)
+        row.tenant_id, row.account_kind = 7, "admin"
+        row.market_is_admin, row.market_user_id = True, 41
+    binding = bind_agent_actor_scope(session_id=actor.session_id, user_id=str(actor.user_id))
+    ctx = dict(actor.context, _actor_authorization=binding, chat_approval_mode="full")
+    decide = RunRepair.auto_execution_decision
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:42")
+    assert decide(_step(), ctx, preview=True) is None
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:41")
+    assert primary_admin(ctx)
+    assert decide(_step(), ctx, preview=True)["decision"] == "auto_approved"
+    for changes in ({"tenant_id": "8"}, {"mod_id": "another"}, {"_credential_authorization": {}},
+                    {"_actor_authorization": dict(binding, role="admin")}):
+        assert not primary_admin({**ctx, **changes})
+    for mode in ("auto", "manual"):
+        assert decide(_step(), dict(ctx, chat_approval_mode=mode), preview=True) is None
+    for step in (_step("unknown", "action"), _step("desktop_automation", "computer_execute", "high"),
+                 _step("employee", "execute", "high")):
+        assert decide(step, ctx, preview=True) is None
+    with actor.factory.begin() as db:
+        db.get(Session, actor.session_row_id).market_is_admin = False
+    assert decide(_step(), ctx, preview=True) is None

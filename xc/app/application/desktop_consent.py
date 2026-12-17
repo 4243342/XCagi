@@ -67,16 +67,14 @@ def allows(actor: dict[str, Any], *, inputs: bool = False) -> bool:
 def permits_admin_action(actor: dict[str, Any], action: str, *, inputs: bool = False) -> bool:
     """Authorize only the live local admin's computer tools, never other RBAC permissions."""
     from app.application.computer_use import COMPUTER_ACTIONS
-    from app.infrastructure.auth.agent_mod_scope import actor_binding_is_sealed
+    from app.infrastructure.auth.agent_mod_scope import verified_market_admin
 
     market = actor.get("market_authorization") or {}
     return (
         action in COMPUTER_ACTIONS
-        and market.get("account_kind") == "admin"
-        and market.get("is_admin") is True
+        and verified_market_admin(actor)
         and (market.get("session_owner_id") or 0) > 0
         and market.get("account_owner_id") in (None, market["session_owner_id"])
-        and actor_binding_is_sealed(actor)
         and allows(actor, inputs=inputs)
     )
 

@@ -453,7 +453,11 @@ def actor_tool_denial(
                     action=action,
                     reason="memory_owner_mismatch",
                 )
-        if getattr(actor, "role", "") == "admin":
+        from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+        if getattr(actor, "role", "") == "admin" or (
+            tool_id != "desktop_automation" and ctx.get("chat_approval_mode") == "full" and primary_admin(ctx)
+        ):
             return None
         if tool_id == "desktop_automation":
             from app.application.desktop_consent import permits_admin_action

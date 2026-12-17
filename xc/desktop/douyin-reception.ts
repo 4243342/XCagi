@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, session } from 'electron'
 import { comments } from './reception-comments'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
+import { desktopWorkspaceToken } from './backend-env'
 
 type Data = Record<string, string>
 const origin = 'https://www.douyin.com'
@@ -73,6 +74,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
     return b.bottom <= rect.top && b.width >= 24 && b.width <= 54 && Math.abs(b.width-b.height) < 2 &&
       (Math.abs(b.left - frame.left) < 54 || Math.abs(b.right - frame.right) < 54)
   }).sort((a,b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
+  let linked = true
   const records: string[][] = []
   const positions: DOMRect[] = []
   for (const avatar of avatars.slice(0, 8)) {
@@ -85,6 +87,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
     while (row && row !== chat && !text(row) && all(row,'img').length < 2) row = row.parentElement
     if (!row || row === chat || row.getBoundingClientRect().height > 240) continue
     const body = text(row).replace(/\s*(已读|未读)$/, '').trim() || all(row,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
+    if (side==='in' && !author && !records.some(([direction])=>direction==='out')) linked = false
     positions.push(row.getBoundingClientRect())
     records.push([side,body])
   }
@@ -110,7 +113,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
     if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
-  return { number, id, message, direction, channel: 'dm', status: '本人私信已连接' }
+  return { number, id, message, direction, channel: 'dm', linked: String(linked), status: '本人私信已连接' }
 }
 
 function site(partition: Electron.Session, url: string, show: boolean) {
@@ -216,7 +219,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const { response } = await dialog.showMessageBox(main, {
         type:'question', buttons:['取消','仅接待新消息','同时处理未回复来信','只补最新私信'], defaultId:0, cancelId:0,
         message:'允许小X在独立抖音窗口自动回复本人？',
-        detail:'仅回复绑定本人。开启后接待新消息。只补最新私信会跳过更早的内容。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。私信接入当前管理员的小X对话与任务，沿用现有权限和审批。已读回的互动写入个人记忆。公开评论不读取私密内容。关闭窗口停止。'
+        detail:'仅回复绑定本人。开启后接待新消息。只补最新私信会跳过更早的内容。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。核实发件人的私信沿用本机当前审批模式。主管理员选择全权限自动时，普通任务可直接执行。已读回的互动写入个人记忆。公开评论不读取私密内容。关闭窗口停止。'
       })
       if (![1,2,3].includes(response) || !live() || self) return {error:'未启用'}
       catchup = response === 2
@@ -440,7 +443,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       detected = Date.now()
       pending = {channel,id:item.id,event}
       console.info('[小X接待] 已识别本人来信',channel,'条数',channel==='dm'?item.message.split('\n').length:1,'变化至识别ms',woke ? detected-woke : '未计时')
-      return {action:'draft',event,service,owner,channel,message:item.message,status:'小X正在生成回复'}
+      const proof = channel==='dm' && item.linked==='true' ? createHmac('sha256', desktopWorkspaceToken)
+        .update('xcagi-inbox-v1:' + scope + ':' + event + ':' + item.message.trim()).digest('hex') : ''
+      return {action:'draft',event,service,owner,channel,proof,message:item.message,status:'小X正在生成回复'}
     }
     if (dm.id) ready.add('dm')
     if (notes.list) ready.add('comment')
