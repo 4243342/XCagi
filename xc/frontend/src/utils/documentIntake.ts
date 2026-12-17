@@ -56,7 +56,7 @@ export const CHAT_WORD_ATTACHMENT_SUFFIX = '.docx'
 
 const RULES: Record<DocumentIntakeIntent, IntakeRule> = {
   context: {
-    extensions: new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf', '.log', '.txt']),
+    extensions: new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.mov', '.m4v', '.webm', '.pdf', '.log', '.txt']),
     convertible: new Set(),
     dedupe: false,
     maxFileBytes: CONTEXT_MAX_FILE_BYTES,

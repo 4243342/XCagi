@@ -305,7 +305,7 @@
             <textarea
               v-model="qaPairsDraft"
               rows="4"
-              placeholder="每行一对：问题,答案（也支持制表符分隔）"
+              placeholder="JSON 问答数组（[] 清空）；也支持无歧义的两列 CSV/TSV"
               aria-label="问答对"
             ></textarea>
             <div class="ask-dock__synonym-actions">
@@ -871,18 +871,18 @@ async function saveSynonyms(): Promise<void> {
 }
 
 function formatQaPairs(pairs: Array<{ question?: string; answer?: string }>): string {
-  return pairs
-    .map((pair) => `${pair.question || ''}\t${pair.answer || ''}`)
-    .join('\n')
+  return JSON.stringify(pairs.map((pair) => ({ question: pair.question || '', answer: pair.answer || '' })), null, 2)
 }
 
 async function toggleQaPairs(): Promise<void> {
   qaPairsOpen.value = !qaPairsOpen.value
   qaPairsMessage.value = ''
   if (!qaPairsOpen.value) return
+  qaPairsDraft.value = ''
   try {
     const result = await knowledgeBaseApi.qaPairs(activeDatasetId.value)
-    qaPairItems.value = result.pairs || []
+    if (!result.success || !Array.isArray(result.pairs)) throw new Error('FAQ load failed')
+    qaPairItems.value = result.pairs
     qaPairsDraft.value = formatQaPairs(qaPairItems.value)
   } catch {
     qaPairsMessage.value = '问答对加载失败'

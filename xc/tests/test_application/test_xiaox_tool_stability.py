@@ -676,6 +676,7 @@ def test_unprojected_action_is_not_started_and_creates_no_child(bridge_setup):
     )
     assert result["status"] == "not_started"
     assert result["error_code"] == "capability_not_projected"
+    assert "next_call" not in result
     assert result["retryable"] is False
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
 
@@ -779,6 +780,11 @@ def test_discovery_alone_does_not_publish_task_read_projection(bridge_setup):
     )
     assert rejected["error_code"] == "capability_not_projected"
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+    corrected = rejected["next_call"]
+    assert corrected["name"] == "execute_action"
+    result = setup.bridge.invoke(setup.grant.mcp_token, corrected["name"], corrected["arguments"])
+    assert result["verified"] is True
+    assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1
 
 
 @pytest.mark.parametrize("mixed,limit", [(False, 6), (True, 6), (False, 3)])
@@ -842,3 +848,16 @@ def test_interactive_call_budget_is_durable_and_does_not_reset(trusted_actor):
             run.run_id, "execute_action", {}, generation=renewed.binding.metadata["generation"]
         )
     assert error.value.code == "tool_call_budget_exhausted"
+
+
+def test_followup_projects_authorized_customer_read_without_discovery(trusted_actor, monkeypatch, tmp_path):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read", customer_names=("fixture-customer",),
+        message="现在呢", history=[{"role": "user", "content": "查询客户档案"},
+                                {"role": "assistant", "content": "未完成"}],
+    )
+    token = setup.grant.mcp_token
+    setup.bridge.list_tool_definitions(token)
+    result = setup.bridge.invoke(token, "execute_read", {"tool_id": "customers", "action": "query", "params": {}})
+    assert result["verified"] is True
+    assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1

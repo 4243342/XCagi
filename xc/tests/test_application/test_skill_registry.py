@@ -692,3 +692,30 @@ def test_valid_unicode_skill_metadata_preserves_selection(tmp_path, monkeypatch)
     rules, selection = skill_rule_selection("库存", loaded)
     assert rules == ["技能「😀」：正常"]
     assert json.dumps(selection, ensure_ascii=False).encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        r'{"\ud800":"disabled"}',
+        r'{"\udfff":"manual_only"}',
+        r'{"healthy":"disabled","\ud800":"manual_only"}',
+        '{"bad\udcff":"disabled"}',
+    ],
+)
+@pytest.mark.parametrize("message", ["stock", "/skill healthy"])
+def test_invalid_unicode_override_rejects_skill_selection(config, message, monkeypatch):
+    skills = [Skill("healthy", "", ("stock",), "guidance")]
+    # Model a raw platform environment value without relying on its encoding.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "environ", {"XCAGI_AGENT_SKILL_OVERRIDES": config})
+        with pytest.raises(SkillSelectionError, match="覆盖配置无效"):
+            skill_rules(message, skills)
+
+
+def test_valid_unicode_override_preserves_manual_only_selection(monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILL_OVERRIDES", r'{"\ud83d\ude00":"manual_only"}')
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    skills = [Skill("😀", "", ("stock",), "guidance")]
+    assert skill_rules("stock", skills) == []
+    assert skill_rules("/skill 😀", skills) == ["技能「😀」：guidance"]

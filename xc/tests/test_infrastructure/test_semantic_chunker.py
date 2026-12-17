@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.infrastructure.rag.semantic_chunker import Chunk, SemanticChunker
 
 
@@ -44,3 +46,27 @@ class TestSemanticChunker:
         text = "A。B。C。"
         chunks = chunker.split_by_semantic(text)
         assert [chunk.text for chunk in chunks] == ["A。B。", "C。"]
+
+    @pytest.mark.parametrize("separator", [" ", "\n", "\n\n", "\t", "\r\n", "\u3000"])
+    @pytest.mark.parametrize("edge", ["", "  "])
+    def test_semantic_chunks_preserve_original_coordinates(self, separator, edge):
+        text = edge + "A" * 120 + "." + separator + "B" * 120 + "." + edge
+        chunker = SemanticChunker(
+            embedder=lambda s: [1.0, 0.0] if "A" in s else [0.0, 1.0]
+        )
+        chunks = chunker.split_by_semantic(text)
+        assert len(chunks) == 2
+        assert all(c.text == text[c.char_start:c.char_end] for c in chunks)
+        assert "".join(c.text for c in chunks) == text
+
+    @pytest.mark.parametrize("min_chars", [1, 100, 500])
+    def test_semantic_merge_preserves_original_coordinates(self, min_chars):
+        text = "  A.\nB.\tC.  "
+        chunker = SemanticChunker(
+            embedder=lambda s: [1.0, 0.0] if "A" in s else [0.0, 1.0],
+            min_chunk_chars=min_chars,
+        )
+        chunks = chunker.split_by_semantic(text)
+        assert chunks
+        assert all(c.text == text[c.char_start:c.char_end] for c in chunks)
+        assert "".join(c.text for c in chunks) == text

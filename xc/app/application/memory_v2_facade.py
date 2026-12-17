@@ -184,7 +184,9 @@ def _proposed_memory_matches(policy, params, record, conflicts) -> bool:
     )
 
 
-def _memory_mutation_matches(policy, step, before: dict[str, Any], record) -> bool:
+def _memory_mutation_matches(
+    policy, step, before: dict[str, Any], record, records, conflict_digest
+) -> bool:
     correction = step.params.get("correction")
     correction = correction if isinstance(correction, dict) else {}
     no_change = (
@@ -273,6 +275,15 @@ def _memory_mutation_matches(policy, step, before: dict[str, Any], record) -> bo
         expected["fingerprint"] = policy.fingerprint(
             str(expected["memory_type"]), str(expected["key"]), expected.get("value")
         )
+        conflicts = relation_write_conflicts(records, expected)
+        if canonical_hash(conflicts) != conflict_digest:
+            return False
+        if conflicts and expected.get("status") == "active":
+            return False
+        if conflicts:
+            expected["conflict_review"] = conflicts
+        else:
+            expected.pop("conflict_review", None)
     return _memory_revision_time_valid(record) and canonical_hash(record) == canonical_hash(
         expected
     )
@@ -308,6 +319,16 @@ def capture_memory_baseline(step, context) -> dict[str, Any]:
         else:
             target = str(step.params.get("memory_id") or step.params.get("id") or "").strip()
             matches = [row for row in records if row.get("memory_id") == target]
+            if len(matches) == 1 and step.action in {"confirm", "correct"}:
+                # Freeze conflicts for the effective value before the writer runs.
+                candidate = dict(matches[0])
+                if step.action == "confirm":
+                    correction = step.params.get("correction")
+                    if isinstance(correction, dict) and "value" in correction:
+                        candidate["value"] = correction["value"]
+                elif step.params.get("value") is not None:
+                    candidate["value"] = step.params["value"]
+                conflicts = relation_write_conflicts(records, candidate)
         if len(matches) > 1:
             raise ValueError("memory snapshot contains ambiguous identities")
         return {
@@ -418,7 +439,10 @@ def verify_memory_mutation(step, call, output, context) -> dict[str, Any]:
             return _report("failed", "result_memory_revision_mismatch", source)
         valid = record["memory_id"] == str(
             step.params.get("memory_id") or step.params.get("id") or ""
-        ).strip() and _memory_mutation_matches(policy, step, before, record)
+        ).strip() and _memory_mutation_matches(
+            policy, step, before, record, memory.memory_v2_records,
+            baseline.get("relation_conflicts_sha256"),
+        )
     owned_preferences = {
         key: item
         for key, item in memory.preferences.items()

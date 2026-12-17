@@ -383,3 +383,40 @@ def test_resume_source_integer_identity_unchanged(monkeypatch, worker_proof):
     else:
         comments = [_resume_marker(json.dumps({**json.loads(_resume_json()), **source}))]
     assert dispatch._validated_resume(args, comments, **source) == TASK_ID
+
+@pytest.mark.parametrize("bad", [None, False, 0, 0.0, [], {}, "   "])
+def test_ordinary_receipt_invalid_task_identity(monkeypatch, bad):
+    identity = json.loads(_resume_json())
+    identity["control_task_id"] = bad
+    client = dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+
+    def unexpected_lookup(*args):
+        pytest.fail("malformed task identity reached authoritative lookup")
+
+    monkeypatch.setattr(client, "find_issue", unexpected_lookup)
+    with pytest.raises(ValueError, match="ordinary issue receipt scope conflicts"):
+        dispatch._ordinary_task(client, _resume_args(), [_resume_marker(json.dumps(identity))])
+
+
+def test_ordinary_receipt_missing_task_identity(monkeypatch):
+    identity = json.loads(_resume_json())
+    del identity["control_task_id"]
+    client = dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+
+    def unexpected_lookup(*args):
+        pytest.fail("missing task identity reached authoritative lookup")
+
+    monkeypatch.setattr(client, "find_issue", unexpected_lookup)
+    with pytest.raises(ValueError, match="ordinary issue receipt scope conflicts"):
+        dispatch._ordinary_task(client, _resume_args(), [_resume_marker(json.dumps(identity))])
+
+
+@pytest.mark.parametrize("task", [None, {"id": TASK_ID}])
+def test_ordinary_receipt_empty_task_identity_uses_original_lookup(monkeypatch, task):
+    identity = json.loads(_resume_json())
+    identity["control_task_id"] = ""
+    client = dispatch.DispatchClient("https://example.invalid", "synthetic-token")
+    monkeypatch.setattr(client, "find_issue", lambda *args: task)
+    assert dispatch._ordinary_task(
+        client, _resume_args(), [_resume_marker(json.dumps(identity))]
+    ) == (TASK_ID if task else "")

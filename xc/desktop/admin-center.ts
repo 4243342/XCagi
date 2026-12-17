@@ -1,12 +1,19 @@
+import { reception } from './douyin-reception'
 import { WebContentsView, session, type BrowserWindow, type Session } from 'electron'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { desktopWorkspaceToken } from './backend-env'
+import { DEFAULT_PORT } from './desktop-config'
+import { desktopRuntime, hasVerifiedDesktopBackend, isLiveDesktopBackend } from './runtime-state'
+import { waitForBackendPing } from './backend-process'
 
-const portal = 'https://www.xiu-ci.com/admin/'
+const remotePortal = 'https://www.xiu-ci.com/admin/'
 
 // The remote console never inherits the workspace preload, credentials or local API.
-export function createAdminCenter(win: BrowserWindow) {
+export function createAdminCenter(win: BrowserWindow, confirm: (nonce: unknown, admin: boolean) => Promise<string>) {
   let view: WebContentsView | undefined
   let isolated: Session | undefined
+  let localSession: Session | undefined
   const layout = () => {
     const [width, height] = win.getContentSize()
     const zoom = win.webContents.getZoomFactor()
@@ -23,6 +30,11 @@ export function createAdminCenter(win: BrowserWindow) {
         if (!win.webContents.isDestroyed()) win.setTitle(win.webContents.getTitle())
       }
       if (!current.webContents.isDestroyed()) current.webContents.close()
+    }
+    if (localSession) {
+      localSession.webRequest.onBeforeSendHeaders(null)
+      void localSession.clearData().catch(() => console.warn('本机管理会话清理失败'))
+      localSession = undefined
     }
     if (reset && isolated) {
       void isolated.clearData().catch(() => console.warn('管理中心临时数据清理失败'))
@@ -41,15 +53,50 @@ export function createAdminCenter(win: BrowserWindow) {
       close(action === 'reset')
       return { ok: true }
     }
-    if (action !== 'open' || view) return { ok: false }
-    isolated ??= session.fromPartition('admin-' + randomUUID(), { cache: false })
+    const local = action === 'local'
+    if (action !== 'open' && !local) return { ok: false }
+    if (view) close(false)
+    if (local && (process.platform !== 'darwin' || !hasVerifiedDesktopBackend())) return { ok: false }
+    const portal = local ? `http://127.0.0.1:${DEFAULT_PORT}/admin/` : remotePortal
+    const partition = () => session.fromPartition('admin-' + randomUUID(), { cache: false })
     const current = new WebContentsView({ webPreferences: {
-      session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      session: local ? (localSession = partition()) : (isolated ??= partition()),
+      ...(local && { preload: join(__dirname, 'admin-control-preload.js') }),
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
     } })
     view = current
-    win.setTitle('XCAGI · 管理中心')
+    win.setTitle(local ? 'XCAGI · 本机小X' : 'XCAGI · 管理中心')
     const page = current.webContents
-    // Keep the one interactive XC logo in the host footer, including after a reload.
+    if (local) {
+      const origin = new URL(portal).origin
+      const owner = desktopRuntime.backendProcess
+      const attached = () => view === current && !page.isDestroyed() && desktopRuntime.backendProcess === owner
+      const live = () => attached() && hasVerifiedDesktopBackend()
+      let recovering: Promise<void> | undefined
+      async function recover() {
+        if (live() || !attached() || !isLiveDesktopBackend(owner)) return
+        recovering ??= waitForBackendPing(DEFAULT_PORT).catch(() => {
+          console.warn('[admin] 未恢复本机后端身份，操作已暂停')
+        }).finally(() => { recovering = undefined })
+        await recovering
+      }
+      page.session.webRequest.onBeforeSendHeaders(async (req, done) => {
+        if (!live() && new URL(req.url).origin === origin) await recover()
+        if (!live() || new URL(req.url).origin !== origin) return done({ cancel: true })
+        if (req.webContentsId === page.id && req.frame === page.mainFrame &&
+            page.getURL().startsWith(portal) && new URL(req.url).pathname.startsWith('/api/')) {
+          req.requestHeaders['X-XCAGI-Local-Admin'] = createHmac('sha256', desktopWorkspaceToken)
+            .update('xcagi-admin-v1:' + req.method + ':' + new URL(req.url).pathname).digest('hex')
+        }
+        done({ requestHeaders: req.requestHeaders })
+      })
+      reception(win, page, () => live() && page.getURL().startsWith(portal), recover)
+      page.ipc.handle('xcagi:admin-control', async (event, nonce: unknown) => {
+        if (!live() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal)) return ''
+        const signature = await confirm(nonce, true)
+        return live() && event.senderFrame === page.mainFrame ? signature : ''
+      })
+    }
     page.on('dom-ready', () => {
       void page.insertCSS('img.login-panel-logo { display: none !important }')
         .catch(() => { if (view === current) console.warn('管理中心角标样式未加载') })

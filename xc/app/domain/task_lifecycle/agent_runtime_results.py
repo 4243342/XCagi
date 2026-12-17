@@ -20,6 +20,8 @@ from app.domain.task_lifecycle.results import (
     execution_result_proven_not_executed,
     execution_result_states,
     verification_supports_business_completion,
+    verified_document_navigation,
+    navigation_read,
 )
 
 READ_FAILURE_MESSAGE = "业务数据读取未完成，统计结果不完整。请重新查询。"
@@ -166,7 +168,7 @@ def receipt_state(row: dict[str, Any]) -> str:
     return state
 
 
-def receipt_verified(row: dict[str, Any]) -> bool:
+def receipt_verified(row: dict[str, Any], *, peers=()) -> bool:
     """Only host-backed, settled receipts can be presented as verified operations."""
     receipt = row.get("receipt")
     if not isinstance(receipt, dict):
@@ -186,8 +188,11 @@ def receipt_verified(row: dict[str, Any]) -> bool:
         and receipt.get("task_id") == row["child_task_id"]
         and receipt_state(row) == "completed"
         and receipt.get("success") is True
-        and receipt.get("verified") is True
-        and verification_supports_business_completion(receipt.get("verification"))
+        and (
+            (receipt.get("verified") is True and verified_document_navigation(row))
+            or (verification_supports_business_completion(receipt.get("verification"))
+                and (receipt.get("verified") is True or (bool(peers) and navigation_read(row, peers, receipt_verified))))
+        )
         and not execution_result_error(receipt)
     )
 
@@ -563,7 +568,7 @@ def classify_runtime_result(
             "task_id": row.get("child_task_id"),
             "success": receipt_state(row) == "completed"
             and (row.get("receipt") or {}).get("success") is True,
-            "verified": receipt_verified(row),
+            "verified": receipt_verified(row, peers=rows),
             "execution_state": receipt_state(row),
         }
         for row in rows
@@ -672,7 +677,7 @@ def classify_runtime_result(
             output=question,
         )
         return "waiting_user"
-    verified_rows = [row for row in rows if receipt_verified(row)]
+    verified_rows = [row for row in rows if receipt_verified(row, peers=rows)]
     report = metadata.get("goal_verification")
     if not isinstance(report, dict):
         report = {}

@@ -73,7 +73,8 @@ class IndependentModelTransport(httpx.AsyncBaseTransport):
 
     def __init__(self, route: ModelRoute) -> None:
         self._endpoint = httpx.URL(route.base_url + "/responses")
-        self._http = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
+        # HTTPX retries TCP/TLS setup only, before any POST bytes can be sent.
+        self._http = httpx.AsyncHTTPTransport(retries=1, trust_env=False)
         self.connections_attempted = 0
         self.denied = 0
 

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,14 @@ def _table_to_markdown(rows: Any, *, max_rows: int = 200) -> str:
     if len(all_rows) > max_rows:
         lines.append(f"\n（表格已截断，仅保留前 {max_rows} 行）")
     return "\n".join(lines)
+
+
+def _excel_row_text(values: Iterable[Any]) -> str:
+    """Keep column positions, including blanks, through text chunking."""
+    cells = [str(value).strip() if value is not None else "" for value in values]
+    if not any(cells):
+        return ""
+    return json.dumps([cell or None for cell in cells], ensure_ascii=False)
 
 
 class DocumentParser:
@@ -304,17 +313,9 @@ class DocumentParser:
                     if index >= max_rows_per_sheet:
                         sheet_lines.append(f"... truncated after {max_rows_per_sheet} rows")
                         break
-                    cells: list[str] = []
-                    for col_index, cell in enumerate(row or ()):
-                        if col_index >= max_cols:
-                            break
-                        if cell is None:
-                            continue
-                        text = str(cell).strip()
-                        if text:
-                            cells.append(text)
-                    if cells:
-                        sheet_lines.append("\t".join(cells))
+                    line = _excel_row_text((row or ())[:max_cols])
+                    if line:
+                        sheet_lines.append(line)
                         row_count += 1
                 if sheet_lines:
                     parts.append(f"[sheet {sheet.title}]\n" + "\n".join(sheet_lines))
@@ -342,17 +343,12 @@ class DocumentParser:
             sheet_lines: list[str] = []
             nrows = min(int(sheet.nrows), max_rows_per_sheet)
             for row_index in range(nrows):
-                cells: list[str] = []
                 ncols = min(int(sheet.ncols), max_cols)
-                for col_index in range(ncols):
-                    value = sheet.cell_value(row_index, col_index)
-                    if value is None or value == "":
-                        continue
-                    text = str(value).strip()
-                    if text:
-                        cells.append(text)
-                if cells:
-                    sheet_lines.append("\t".join(cells))
+                line = _excel_row_text(
+                    sheet.cell_value(row_index, col_index) for col_index in range(ncols)
+                )
+                if line:
+                    sheet_lines.append(line)
                     row_count += 1
             if int(sheet.nrows) > max_rows_per_sheet:
                 sheet_lines.append(f"... truncated after {max_rows_per_sheet} rows")

@@ -11,10 +11,10 @@ from fastapi.responses import JSONResponse
 
 from app.application.desktop_admin_gate import (
     DESKTOP_ADMIN_FORBIDDEN_CODE,
-    DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
     delete_session_quiet,
     forbidden_payload,
     is_admin_account_kind,
+    local_admin_request,
 )
 from app.application.desktop_admin_gate import (
     is_desktop_runtime as _is_desktop_runtime,
@@ -32,20 +32,6 @@ from app.domain.auth import AccountKind
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-
-
-def _reject_admin_on_desktop(
-    *,
-    session_id: str | None,
-    account_kind: str | None,
-) -> dict[str, Any] | None:
-    """桌面嵌入式后端禁止管理员会话（管理端仅网页 SSOT）。"""
-    if not is_admin_account_kind(account_kind):
-        return None
-    if not _is_desktop_runtime():
-        return None
-    delete_session_quiet(session_id)
-    return forbidden_payload()
 
 
 def _login_client_http_status(upstream_status: int) -> int:
@@ -336,16 +322,12 @@ async def run_market_first_login(
     background_tasks: BackgroundTasks | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     """企业 SKU：市场先行，再本地 session + finalize。"""
-    # 桌面端：显式 admin 入口直接拒绝（即使市场可达也不开管理员会话）
-    if str(account_kind).strip().lower() == "admin" and _is_desktop_runtime():
-        return {
-            "success": False,
-            "message": DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
-            "error": {
-                "code": DESKTOP_ADMIN_FORBIDDEN_CODE,
-                "message": DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
-            },
-        }, None
+    desktop_admin = is_admin_account_kind(account_kind) and _is_desktop_runtime()
+    if desktop_admin and (
+        not local_admin_request.get() or sku != "enterprise" or not password
+        or market_result is not None or not login_market_fn or invitation_code
+    ):
+        return forbidden_payload(), None
 
     login_username = username
     if sku == "enterprise":
@@ -354,7 +336,7 @@ async def run_market_first_login(
             market_result = await login_market_fn(username, password)
             logger.info("enterprise market-first login completed")
         if not (market_result or {}).get("success"):
-            if account_kind == "admin" and password:
+            if account_kind == "admin" and password and not desktop_admin:
                 # 市场不可达的本地管理员应急登录：不阻断于本地 MFA
                 local_admin = auth_app_service.login(username, password, enforce_mfa=False)
                 user_role = str((local_admin.get("user") or {}).get("role") or "")
@@ -398,14 +380,18 @@ async def run_market_first_login(
                             or "市场不可达，已使用本地管理员会话"
                         ),
                     }
-                    denied = _reject_admin_on_desktop(
-                        session_id=str(session_id) if session_id else None,
-                        account_kind="admin",
-                    )
-                    if denied is not None:
-                        return denied, None
                     return local_admin, None
             return None, market_auth_error_response(market_result or {})
+        if desktop_admin:
+            from app.application.surface_audit_demo_account import is_local_demo_market_token
+
+            token = str(market_result.get("token") or "").strip()
+            if (
+                market_result.get("is_market_admin") is not True
+                or not token or is_local_demo_market_token(token)
+                or not extract_market_user_blob(market_result).get("id")
+            ):
+                return forbidden_payload(), None
         kind_err = validate_account_kind_for_market(
             account_kind,
             is_enterprise=bool((market_result or {}).get("is_enterprise")),

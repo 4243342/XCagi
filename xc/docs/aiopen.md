@@ -249,7 +249,7 @@ XCAGI_COMPUTER_USE_VLM_LIVE=1 uv run --locked --extra dev --extra ml --with torc
 
 `verification` 缺失或不成立时，动作即使已发出也不返回成功；桌面像素条件仅证明视觉状态，不能代替业务结果核验。发生中断或回执未知时保留原 `request_id`，用 `computer_result {"request_id":"..."}` 读取回执并核对实际效果，不生成新请求重放原输入。`computer_stop` 记录停止请求，在执行检查点生效，返回 `stop_requested` 不代表操作系统已经停止。额外防重放回执只保存摘要和效果元数据；完整工具输出仍遵循既有 Agent 任务审计存储规则，可能包含截图和页面内容。
 
-可选包缺失、权限未满足或没有活动桌面时应报告能力不可用。桌面构建前设置 `XCAGI_BUNDLE_COMPUTER_USE=1`，既有 `build-backend.sh` / `.ps1` 才会安装 `computer-use` extra，并由 PyInstaller 收集 Playwright driver 和桌面依赖；默认构建保持原有依赖。此开关不下载或内嵌 Chromium：运行时使用已部署的匹配浏览器，或通过上述可执行文件路径配置受控 Chromium。源码回归和打包配置检查不代表 Windows/macOS 安装包真机验收通过。组件来源、固定版本和许可见 [README 开源组件选型](../README.md#开源组件选型)。
+可选包缺失、权限未满足或没有活动桌面时应报告能力不可用。macOS 默认随包安装桌面驱动和 RapidOCR，可通过 `XCAGI_BUNDLE_COMPUTER_USE=0` 关闭。其他平台通过 `XCAGI_BUNDLE_COMPUTER_USE=1` 启用打包。Mac 管理中心点「本机小X」并在线登录管理员账号，企业用户直接登录小C工作台。选择「本机控制」并确认本次授权。管理端小X在「全权限自动」对话内可按本次授权直接操作键鼠，手动和普通自动仍逐次审批。电脑指令在本机对话提交，远端管理页面无法调用本机 IPC。退出登录、重启桌面端或点击「停止控制」后授权失效。已有设备策略优先。此开关不下载或内嵌 Chromium：运行时使用已部署的匹配浏览器，或通过上述可执行文件路径配置受控 Chromium。源码回归和打包配置检查不代表 Windows/macOS 安装包真机验收通过。组件来源、固定版本和许可见 [README 开源组件选型](../README.md#开源组件选型)。
 
 同一连接按 FIFO 串行执行。超时或调用取消时，服务端发送 `{"type":"cancel","id":"<hex>"}`；前端在下一次副作用前检查取消与截止时间，上传取文件使用可取消请求。已经发出的点击或网络请求不能撤销，超时必须先核对，不能自动重放。回执必须包含布尔 `success`；缺失或类型错误不能当成功。`ref` 失效时拒绝调用，不回退到 `selector`/`text` 猜另一个控件。输入值、口令、验证码与私密字段不进入光标操作日志。
 

@@ -93,9 +93,13 @@ def _include_enterprise_dedicated_cs(request: Request, db) -> bool:
 
 
 def _require_admin_customer_service_session(request: Request, db) -> JSONResponse | None:
-    from app.application.desktop_admin_gate import forbidden_payload, is_desktop_runtime
+    from app.application.desktop_admin_gate import (
+        forbidden_payload,
+        is_desktop_runtime,
+        verified_console_read,
+    )
 
-    if is_desktop_runtime():
+    if is_desktop_runtime() and not verified_console_read(request):
         return JSONResponse(forbidden_payload(), status_code=403)
     if _is_admin_customer_service_session(request, db):
         return None

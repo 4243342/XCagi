@@ -43,7 +43,38 @@ def primary_image() -> Image.Image | None:
     quartz = importlib.import_module("Quartz")
     foundation = importlib.import_module("Foundation")
     rect = quartz.CGDisplayBounds(quartz.CGMainDisplayID())
-    image = _capture_image(capture, rect)
+    return _rgb(_capture_image(capture, rect), quartz, foundation)
+
+
+def window_image(handle: int, pid: int) -> Image.Image:
+    """Capture only the already focused on-screen window for local fingerprinting."""
+    import ScreenCaptureKit as kit
+
+    content = _capture_image(
+        lambda _, done: kit.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
+            True, True, done
+        ), None,
+    )
+    window = next((w for w in content.windows() if w.windowID() == handle
+                   and w.owningApplication().processID() == pid), None)
+    if window is None:
+        raise OSError("Focused window no longer visible")
+    target = kit.SCContentFilter.alloc().initWithDesktopIndependentWindow_(window)
+    config = kit.SCStreamConfiguration.alloc().init()
+    config.setShowsCursor_(False)
+    config.setIgnoreShadowsSingleWindow_(True)
+    size = window.frame().size
+    config.setWidth_(int(size.width))
+    config.setHeight_(int(size.height))
+    image = _capture_image(
+        lambda source, done: kit.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+            source, config, done
+        ), target,
+    )
+    return _rgb(image, importlib.import_module("Quartz"), importlib.import_module("Foundation"))
+
+
+def _rgb(image, quartz, foundation):
     width, height = quartz.CGImageGetWidth(image), quartz.CGImageGetHeight(image)
     if not (1 <= width <= 32768 and 1 <= height <= 32768 and width * height <= 40_000_000):
         raise ValueError("invalid primary display capture size")

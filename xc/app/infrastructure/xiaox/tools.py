@@ -10,6 +10,7 @@ import copy
 import json
 import logging
 import re
+import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
@@ -28,7 +29,11 @@ from app.application.agent_orchestrator.unified_task import create_unified_task
 from app.application.capability_catalog import capability_contract, capability_search_scores
 from app.domain.office_draft import DRAFT, OFFICE_ACTION, draft_action, draft_proposal
 from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
-from app.domain.workbook_write_contract import WORKBOOK_READER, WORKBOOK_WRITE_REVIEW, WORKBOOK_WRITER
+from app.domain.workbook_write_contract import (
+    WORKBOOK_READER,
+    WORKBOOK_WRITE_REVIEW,
+    WORKBOOK_WRITER,
+)
 from app.infrastructure.xiaox.binding import (
     XiaoxBinding,
     XiaoxBindingError,
@@ -117,6 +122,17 @@ def _schema_array_items(schema: dict[str, Any]) -> Any:
                 if isinstance(branch, dict) and "items" in branch:
                     return branch["items"]
     return None
+
+
+def _desktop_keys(step):
+    if not isinstance(step, dict) or step.get("action") != "press":
+        return step
+    keys = step.get("keys")
+    if isinstance(keys, list) and len(keys) == 1:
+        keys = keys[0]
+    if not isinstance(keys, str):
+        return step
+    return dict(step, keys=[key.strip().lower() for key in keys.split("+")] if keys != "+" else ["+"])
 
 
 def coerce_schema_scalars(schema: Any, value: Any) -> Any:
@@ -454,6 +470,22 @@ class XiaoxToolBridge:
                     query,
                     ((".".join(k), s.description, s.owner_mod_id or "") for k, s in candidates.items()),
                 )
+                # Resolve omitted subjects only for the initial read projection.
+                # Earlier messages never rank writes or change an explicit search.
+                history = binding.run.metadata.get("_xiaox_history")
+                if inline_only and not binding.run.metadata.get("runtime_hierarchy") and isinstance(history, list):
+                    prior = " ".join(
+                        str(turn.get("content") or "")[:80] for turn in reversed(history[-16:])
+                        if isinstance(turn, dict) and turn.get("role") == "user"
+                    )[:200]
+                    if prior:
+                        hints = capability_search_scores(prior, (
+                            (".".join(k), s.description, s.owner_mod_id or "")
+                            for k, s in candidates.items() if host_read_eligible(s)
+                        ))
+                        for key, weight in hints.items():
+                            if weight > 0 and not scores.get(key):
+                                scores[key] = 1
                 candidates = {
                     key: spec for key, spec in candidates.items()
                     if scores.get(".".join(key), 0) > 0 or ".".join(key) in preferred_actions
@@ -523,6 +555,11 @@ class XiaoxToolBridge:
         if not plan and (actor.get("market_authorization") or {}).get("account_kind") == "admin":
             # These are ranking hints only. visible_actions still resolves the live actor,
             # allowed actions, tenant and schema independently for every projection.
+            from app.application.desktop_consent import permits_admin_action
+
+            if permits_admin_action(actor, "computer_status"):
+                preferred.update(("desktop_automation.computer_status", "desktop_automation.computer_observe",
+                                  "desktop_automation.computer_execute"))
             preferred.update(("market.overview", "delivery.overview", ".".join(OFFICE_ACTION)))
         if plan:
             try:
@@ -658,6 +695,26 @@ class XiaoxToolBridge:
             )
         return result
 
+    def _guide_discovered_read(self, binding: XiaoxBinding, args: dict, result: dict) -> None:
+        """An unprojected read stays rejected. Only suggest a published, live read-only call."""
+        identity = [args.get("tool_id"), args.get("action")]
+        digest = self._published_entries(binding.metadata).get(canonical_digest(identity))
+        if not digest or args.get("schema_digest", digest) != digest:
+            return
+        try:
+            spec = self.authorized_action_spec(binding, args, describe=True)
+        except XiaoxBindingError:
+            return
+        if not host_read_eligible(spec) or digest != spec.schema_digest:
+            return
+        params = coerce_schema_scalars(spec.input_schema, args["params"])
+        if action_schema_violation(spec, params):
+            return
+        result.update(
+            message="已找到只读契约。不要重复搜索或使用 execute_read，按 next_call 调用 execute_action。",
+            next_call={"name": "execute_action", "arguments": {**args, "params": params, "schema_digest": digest}},
+        )
+
     def reject_invalid_schema(
         self, token: str, name: str, result: dict[str, Any]
     ) -> dict[str, Any]:
@@ -708,7 +765,36 @@ class XiaoxToolBridge:
                 # Expand before policy, validation, idempotency and receipt accounting.
                 arguments["params"] = original
             if name in {"execute_action", "execute_read"} and isinstance(arguments.get("params"), dict):
-                self.action_parameters(arguments)
+                params = self.action_parameters(arguments)
+                if (arguments.get("tool_id"), arguments.get("action")) == ("desktop_automation", "computer_observe"):
+                    from app.application.desktop_consent import local_input_session
+
+                    if local_input_session(binding.run):
+                        # A live observation is read-only but not cacheable. Use the regular
+                        # action path with its published digest, live scope and approval checks.
+                        name = "execute_action"
+                        if not params:
+                            arguments["params"] = {"include_controls": True}
+                        # Each verified input changes the screen. Re-observing it
+                        # must not replay a snapshot from before that input.
+                        from app.application.agent_runtime.task_complexity import stale_desktop_read
+
+                        calls = (binding.metadata.get("calls") or {}).values()
+                        changes = [
+                            call for call in calls
+                            if call.get("generation") == binding.metadata["generation"]
+                            and call.get("tool_id") == "desktop_automation"
+                            and (stale_desktop_read(call.get("receipt") or {}) or (
+                                call.get("action") == "computer_execute" and call.get("state") == "completed"
+                                and (call.get("receipt") or {}).get("execution_receipt_verified") is True
+                                and not call["receipt"].get("reconciliation_required")
+                            ))
+                        ]
+                        if changes:
+                            last = max(changes, key=lambda call: call.get("created_at", ""))
+                            arguments.setdefault("call_id", "observe_" + canonical_digest([
+                                last["child_run_id"], arguments["params"], arguments.get("goal_node_id"),
+                            ])[:48])
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
             if name in {
@@ -744,8 +830,10 @@ class XiaoxToolBridge:
                         "message": str(exc),
                         "retryable": exc.code == "capability_catalog_unavailable",
                     }
+                    if exc.code == "capability_not_projected":
+                        self._guide_discovered_read(binding, arguments, result)
                     self.store.observe_tool_result(
-                        binding.run_id, name, arguments, result,
+                        binding.run_id, "execute_read", arguments, result,
                         generation=binding.metadata["generation"],
                     )
                     return result
@@ -824,13 +912,26 @@ class XiaoxToolBridge:
             if employee_spec is not None and employees[offset:end]:
                 published.append(employee_spec)
             self._remember_contracts(binding, published)
+            next_step = ("选中后直接用 execute_action，传 tool_id、action、params，不必再 describe。"
+                         "execute_read 仅支持首层列出的只读项。" if page else "没有匹配动作，不重复相同查询。")
+            if offset == 0:
+                from app.application.desktop_consent import device_guidance, local_input_session
+
+                hint = device_guidance(binding.context)
+                if hint and binding.metadata.get("allowed_actions") is None:
+                    entries = self._published_entries(binding.metadata)
+                    if canonical_digest(["desktop_automation", "computer_observe"]) in entries:
+                        next_step += (
+                            "如结果与网页或应用任务无关，停止检索，调用 execute_action，"
+                            'tool_id="desktop_automation",action="computer_observe",params={"include_controls":true}。'
+                            "根据控件和最新 snapshot_id 决定是否调用 computer_execute。"
+                        ) if local_input_session(binding.run) else hint
+                    else:
+                        next_step += "当前任务没有发布桌面观察能力。若确需界面操作，请检查本次登录的本机控制授权。"
             return {
                 "success": True,
                 "capabilities": [self._contract_for_run(binding, spec) for spec in page],
-                "next_step": (
-                    "选择已返回的契约直接执行，按回执调整计划。不要重复搜索已有能力。"
-                    if page else "没有匹配的动作。调整计划或说明缺少的能力，不重复相同查询。"
-                ),
+                "next_step": next_step,
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "employees": [
@@ -967,10 +1068,20 @@ class XiaoxToolBridge:
         saved = self.store.record_call(
             binding.run_id, call_id, child_run_id=receipt.get("run_id", ""), receipt=receipt
         )
+        from app.domain.autonomy.computer_use_policy import desktop_progress
         from app.infrastructure.xiaox.receipts import call_feedback
 
+        receipt = saved.metadata["calls"][call_id]["receipt"]
+        guidance = {}
+        if desktop_progress(receipt):
+            guidance["next_step"] = (
+                "已得到当前窗口快照。结合控件和最新 snapshot_id 决定操作；同一窗口预计出现新按钮时，"
+                '可传 verification={"new_button":"完整按钮名"}。'
+                if call["action"] == "computer_observe" else
+                "已确认原窗口出现预期按钮。重新观察当前界面，继续原目标。不能重复提交或宣称业务已完成。"
+            )
         return {
-            **saved.metadata["calls"][call_id]["receipt"],
+            **receipt, **guidance,
             "call_id": call_id,
             "feedback": call_feedback(saved, call_id),
         }
@@ -999,6 +1110,21 @@ class XiaoxToolBridge:
             raise
         refusal = {"success": False, "verified": False, "status": "not_started"}
         params = coerce_schema_scalars(spec.input_schema, params)
+        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute") and (
+            params.get("target") == "desktop"
+        ):
+            from app.application.agent_runtime.task_complexity import observed_desktop_batch
+
+            if isinstance(params.get("steps"), list):
+                params = {**params, "steps": [_desktop_keys(step) for step in params["steps"]]}
+            if observed_desktop_batch(binding, params):
+                from app.domain.autonomy.computer_use_policy import navigation_assertion
+
+                params = {"request_id": params["snapshot_id"], **params}
+                steps = params.get("steps")
+                if sys.platform == "darwin" and "verification" not in params and navigation_assertion(steps) and len(steps) == 3:
+                    # Commit the edited location before Return, before freezing approval and deduplication.
+                    params["steps"] = [steps[0], steps[1], copy.deepcopy(steps[0]), steps[2]]
         office = (spec.tool_id, spec.action) == OFFICE_ACTION
         if office and set(params) == {"output_format", "prompt", "request"}:
             prompt = params["prompt"]

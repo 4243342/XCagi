@@ -107,9 +107,20 @@ def _assert_memory_run(
     }
 
 
-@pytest.mark.parametrize("omit_conflict", [False, True])
+@pytest.mark.parametrize(
+    "omit_conflict, review",
+    [
+        (True, None),
+        (False, None),
+        (False, "confirm_cleared"),
+        (False, "correct_cleared"),
+        (False, "correct_conflicting"),
+        (False, "confirm_conflicting"),
+        (False, "correct_tampered"),
+    ],
+)
 def test_memory_v2_proposal_readback_preserves_pending_relation_conflict(
-    tmp_path, monkeypatch, authenticated_memory_client, omit_conflict, request
+    tmp_path, monkeypatch, authenticated_memory_client, omit_conflict, review, request
 ) -> None:
     import app.domain.shared_services.user_memory_service as memory_mod
 
@@ -199,6 +210,56 @@ def test_memory_v2_proposal_readback_preserves_pending_relation_conflict(
             assert candidate["conflict_review"] == [
                 {"memory_id": first_id, "revision": active["revision"]}
             ]
+            if review is None:
+                return
+            candidate_id = candidate["memory_id"]
+            path = tmp_path / "memory" / "memory_store.json"
+            owner = scoped_personal_memory_id(authenticated_memory_client.context)
+            if review.endswith("_cleared"):
+                removed = client.delete(f"/memory/v2/{first_id}")
+                assert removed.status_code == 200, removed.json()
+            if review == "correct_tampered":
+                service = memory_mod.get_user_memory_service()
+                correct = service.correct_memory
+
+                def omit_review(*args, **kwargs):
+                    output = correct(*args, **kwargs)
+                    record = dict(output["memory"])
+                    assert record.pop("conflict_review")
+                    persisted = json.loads(path.read_text())
+                    stored = _stored_memory(persisted, owner, candidate_id)
+                    assert stored.pop("conflict_review")
+                    path.write_text(json.dumps(persisted))
+                    return {**output, "memory": record}
+
+                monkeypatch.setattr(service, "correct_memory", Mock(side_effect=omit_review))
+            if review.startswith("confirm"):
+                response = client.post(f"/memory/v2/{candidate_id}/confirm", json={"user_id": "7"})
+            else:
+                response = client.patch(
+                    f"/memory/v2/{candidate_id}", json={"user_id": "7", "value": relation("Charlie")}
+                )
+            persisted = json.loads(path.read_text())
+            stored = _stored_memory(persisted, owner, candidate_id)
+            if review == "confirm_conflicting":
+                assert response.status_code == 202, response.json()
+                assert stored == candidate
+                return
+            if review == "correct_tampered":
+                assert response.status_code == 202, response.json()
+                call = repo.get(response.json()["run_id"]).tool_calls[0]
+                assert call.output["success"] is True
+                assert call.metadata["verification"]["code"] == "result_memory_effect_mismatch"
+                return
+            assert response.status_code == 200, response.json()
+            assert stored == response.json()["memory"]
+            assert stored["revision"] == candidate["revision"] + 1
+            assert stored["history"][-1]["previous"]["conflict_review"] == candidate["conflict_review"]
+            if review == "correct_conflicting":
+                assert stored["status"] == "pending"
+                assert stored["conflict_review"] == candidate["conflict_review"]
+            else:
+                assert "conflict_review" not in stored
     finally:
         memory_mod.reset_user_memory_service()
 

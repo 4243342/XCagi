@@ -157,18 +157,11 @@ class _AdminAssets(StaticFiles):
 
 
 def mount_admin_console_static(app: FastAPI) -> None:
-    """挂载管理端 Vite 产物到 ``/admin``，避免未启动 dev server 时落入企业端 SPA。
+    from app.application.desktop_consent import _host_key
+    from app.utils.deployment import is_desktop_mode
 
-    SSOT：管理端仅网页。桌面嵌入式后端（``is_desktop_mode``）不挂载 ``/admin``。
-    """
-    try:
-        from app.utils.deployment import is_desktop_mode
-
-        if is_desktop_mode():
-            logger.info("桌面模式跳过 /admin 挂载（管理端仅网页 SSOT）")
-            return
-    except RECOVERABLE_ERRORS as e:
-        logger.debug("desktop mode probe for admin mount skipped: %s", e)
+    if is_desktop_mode() and len(_host_key()) != 64:
+        return
 
     admin_dist = os.path.join(get_base_dir(), "templates", "admin-vue-dist")
     if not os.path.isdir(admin_dist):

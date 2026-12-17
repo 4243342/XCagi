@@ -161,12 +161,13 @@ class AutonomyGuard:
         return self._policy.assess_employee_risk(manifest, handlers, payload)
 
     def preview(
-        self, action: Any, context: dict[str, Any], *, action_id: str, source: str
+        self, action: Any, context: dict[str, Any], *, action_id: str, source: str,
+        session_scope: str | None = None,
     ) -> RiskDecision:
         """Read the current policy and cooldown without recording a grant before execution."""
         preview = copy.copy(self)
         preview._preview_only = True
-        return preview.evaluate(action, context, action_id=action_id, source=source)
+        return preview.evaluate(action, context, action_id=action_id, source=source, session_scope=session_scope)
 
     def evaluate(
         self,
@@ -175,6 +176,7 @@ class AutonomyGuard:
         *,
         action_id: str | None = None,
         source: str = "runtime",
+        session_scope: str | None = None,
     ) -> RiskDecision:
         ctx = dict(context or {})
         action_name, explicit_level, tool_id, operation, metadata = self._normalize_action(action)
@@ -293,6 +295,15 @@ class AutonomyGuard:
         if risk == RiskLevel.LOW and allow_auto:
             automatic_decision = "allow"
             automatic_reason = "LOW risk action is registered for automatic execution"
+        elif (
+            risk == RiskLevel.MEDIUM and session_scope == "primary_admin"
+            and source == "agent_orchestrator.chat_auto_approval"
+            and spec and spec.get("allow_auto_execute") is not False
+            and not spec.get("approval") and not self._policy.requires_write_approval_for_spec(spec)
+            and not self._policy.requires_write_approval(tool_id, operation)
+            and (autonomous_spec or {}).get("allow_auto_execute") is not False
+        ):
+            automatic_reason = "primary_admin: 主管理员本轮授权优先于默认中风险审批偏好"
         elif risk == RiskLevel.MEDIUM and allow_auto:
             if self.medium_risk_policy == MediumRiskPolicy.AUTO_APPROVE:
                 automatic_reason = "medium_risk_policy=auto_approve"
@@ -311,6 +322,13 @@ class AutonomyGuard:
                         context=ctx,
                     )
                 automatic_reason = "medium_risk_policy=cooldown_60min; first action in window"
+        elif (
+            risk == RiskLevel.HIGH and source == "agent_orchestrator.chat_auto_approval"
+            and session_scope == "desktop_session" and (spec or {}).get("approval") == session_scope
+            and (spec or {}).get("allow_auto_execute") is not False
+        ):
+            # Native approval is evaluated by the host, never taken from model arguments.
+            automatic_reason = "desktop_session: 本机授权与当前全权限自动会话匹配"
         elif (
             risk == RiskLevel.HIGH
             and action_name == "apply_release_to_cvm"

@@ -174,6 +174,7 @@ async function selectLevel(level: number | null) {
     }
     if (stillCurrent()) {
       snapshot.value = saved
+      if (!props.platform) window.dispatchEvent(new Event('xcagi:workspace-level-changed'))
     }
   } catch {
     if (!stillCurrent()) return

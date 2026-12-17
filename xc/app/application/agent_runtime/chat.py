@@ -36,9 +36,21 @@ _RUNTIME_KIND = (
     "xiaox" if RuntimePolicyError.__module__.startswith("app.infrastructure.xiaox.") else "codex"
 )
 
+
+def xiaox_admin(context: dict[str, Any]) -> bool:
+    """Derive the assistant and owner role from the same sealed, non-delegated session."""
+    from app.infrastructure.auth.agent_mod_scope import verified_market_admin
+
+    return verified_market_admin(context.get("_actor_authorization"))
+
+
+def assistant_identity(context: dict[str, Any]) -> str:
+    return "你是修茈科技管理端助手小X。" if xiaox_admin(context) else "你是 XCAGI 企业助手小C。"
+
+
 _INSTRUCTIONS = (
-    "你是 XCMAX 企业助手小C。只有确需企业数据、实际操作或续办原业务任务时，才发现当前账号的企业能力并按契约调用。"
-    "企业动作只能通过受控工具执行，权限、审批、幂等和执行证据由 XCMAX 管理。"
+    "只有确需企业数据、实际操作或续办原业务任务时，才发现当前账号的企业能力并按契约调用。"
+    "企业动作只能通过受控工具执行，权限、审批、幂等和执行证据由 XCAGI 管理。"
     "等待审批时报告原任务状态，不把用户普通文字当作审批凭据。缺少必要信息时使用 request_input。"
     "可在对话内完成的方案、草案和修订（如行程、预算拆分、文案）直接交付，不查询企业能力或登记业务子任务。"
     "最终正文以成稿开头，不写打算检索、检索了什么或为何未调用企业工具。修订时沿用已知条件，只改用户指定部分，"
@@ -408,10 +420,14 @@ def _run_runtime_chat(
     )
     try:
         from app.application.agent_runtime.gateway import run_runtime_task
+        from app.application.desktop_consent import device_guidance
 
         result = run_runtime_task(
             task=message,
-            system_prompt=_INSTRUCTIONS + (_SMALL_TALK_INSTRUCTIONS if reply_only else ""),
+            system_prompt=assistant_identity(context)
+            + _INSTRUCTIONS
+            + device_guidance(context)
+            + (_SMALL_TALK_INSTRUCTIONS if reply_only else ""),
             runtime_context=context,
             history=[] if reply_only else context.get("_chat_history_messages") or [],
             input_data=(

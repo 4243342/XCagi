@@ -19,6 +19,14 @@
         @click="mobileChatPanelOpen = true"
       >{{ $t('chat.taskTab') }} / {{ $t('chat.conversationTab') }}</button>
     </div>
+    <div v-if="localAdmin && account.isAdminAccount && (runtime.failed || runtime.busy || retryRuntime)"
+      class="chat-cache-warning chat-composer-status" role="status">
+      {{ runtime.message }}
+      <button v-if="!runtime.busy" type="button" class="btn btn-secondary btn-sm"
+        @click="retryRuntime ? runtime.retry() : runtime.refresh()">
+        {{ retryRuntime ? '重新验收模型（可能计费）' : '刷新验收状态' }}
+      </button>
+    </div>
     <div v-if="cacheError" class="chat-cache-warning chat-composer-status chat-composer-status--error" role="alert">
       {{ cacheError }} <button type="button" class="btn btn-secondary btn-sm" @click="retryMessagesCache">重试本机保存</button>
     </div>
@@ -257,6 +265,8 @@
         </template>
         <template #action-list>
           <div class="composer-primary-actions" @mousedown.stop>
+            <DouyinReception v-if="localAdmin && account.isAdminAccount && account.localUserId !== null && (intelligencePicker?.level ?? 0) >= 5" :key="String(account.localUserId)" />
+            <DesktopWorkspaceSwitch v-if="localAdmin && (intelligencePicker?.level ?? 0) >= 4" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
             <EnterpriseIntelligencePicker :platform="adminConsole" ref="intelligencePicker" />
             <button
               type="button"
@@ -377,6 +387,10 @@ import ChatModelRecovery from '@/components/chat/ChatModelRecovery.vue'
 import ChatSidePanel from '@/components/chat/ChatSidePanel.vue'
 import ChatInputToolbar from '@/components/chat/ChatInputToolbar.vue'
 import ChatSpeechToggle from '@/components/chat/ChatSpeechToggle.vue'
+import { useAccountRuntimeStore } from '@/stores/accountRuntime'
+import { useAccountProfileStore } from '@/stores/accountProfile'
+import DouyinReception from '@/components/chat/DouyinReception.vue'
+import DesktopWorkspaceSwitch from '@/components/shell/DesktopWorkspaceSwitch.vue'
 import EnterpriseIntelligencePicker from '@/components/chat/EnterpriseIntelligencePicker.vue'
 import { XSender } from 'vue-element-plus-x'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
@@ -420,6 +434,11 @@ const props = withDefaults(
 
 const router = useRouter()
 const adminConsole = import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1'
+const localAdmin = adminConsole && Boolean(window.xcagiAdminControl)
+const account = useAccountProfileStore()
+const runtime = useAccountRuntimeStore()
+const retryRuntime = computed(() => runtime.status?.managed_by === 'account' &&
+  ['failed', 'interrupted', 'required'].includes(runtime.status.qualification))
 const shellReady = inject(startupReadyKey, null)
 const modsStore = useModsStore()
 const { mods: modsFromStore } = storeToRefs(modsStore)
@@ -800,8 +819,8 @@ function confirmDestructiveScope(payload: { text: string; idempotencyKey: string
 const composerDragOver = ref(false)
 let composerDragDepth = 0
 
-const COMPOSER_ACCEPT_RE = /\.(xlsx|xlsm|pdf|jpe?g|png|webp|gif|txt|log)$/i
-const COMPOSER_ACCEPT_MIME = /^(image\/(jpeg|png|webp|gif)|application\/pdf|text\/plain)/i
+const COMPOSER_ACCEPT_RE = /\.(xlsx|xlsm|pdf|jpe?g|png|webp|gif|mp4|mov|m4v|webm|txt|log)$/i
+const COMPOSER_ACCEPT_MIME = /^(image\/(jpeg|png|webp|gif)|video\/(mp4|quicktime|x-m4v|webm)|application\/pdf|text\/plain)/i
 function isComposerAcceptedFile(file: File): boolean {
   return isChatWordAttachment(file.name) || COMPOSER_ACCEPT_RE.test(file.name) || COMPOSER_ACCEPT_MIME.test(file.type || '')
 }
@@ -855,7 +874,7 @@ async function onComposerDrop(e: DragEvent) {
   }
   const accepted = files.filter(isComposerAcceptedFile)
   if (!accepted.length) {
-    await addAndSaveMessage('[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、PDF 或包含它们的文件夹', 'ai')
+    await addAndSaveMessage('[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、视频、PDF 或包含它们的文件夹', 'ai')
     return
   }
   // The picker snapshots these files and applies the existing session/identity guard.

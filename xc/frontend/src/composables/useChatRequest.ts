@@ -58,7 +58,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   const waitingSince = new Map<string, number>()
   let waitProgressTicker: number | undefined
   let chatPageActive = true
-  const { state: approvalModeState } = useApprovalMode()
+  const approval = useApprovalMode()
   const progressKey = (target?: string) => String(target || sessionId?.value || '').trim() || 'default'
   const loadingProgressText = computed(() => progressBySession.value[progressKey()] || '处理中...')
   const queuedBatches = new Map<string, { messages: string[]; timer: number }>()
@@ -67,8 +67,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   // must never borrow the approval mode of a different authenticated scope.
   function approvalContext(scope?: ChatRequestScope): Record<string, unknown> {
     if (scope?.isCurrent?.() === false || (scope?.identity && scope.identity !== resolveChatIdentity())) return {}
-    const { enabled, mode } = approvalModeState
-    return enabled && (mode === 'auto' || mode === 'full') ? { chat_approval_mode: mode } : {}
+    return approval.approvalContext()
   }
 
   function runtimeContext(session: string, scope?: ChatRequestScope): Record<string, unknown> {
@@ -87,6 +86,17 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     linkedExcel?: { json: string; parts: string[]; linked: boolean }
   }
   const artifactBatches = new Map<string, TurnArtifactBatch>()
+  // Hold only the most recent inline media in memory. Retries never consume the next draft.
+  let latestMedia: { batch: TurnArtifactBatch; rows: unknown[] } | undefined
+  function applyMedia(context: Record<string, unknown>, parts: string[], batch: TurnArtifactBatch, draft: boolean) {
+    if (!draft) {
+      if (latestMedia?.batch === batch) context.multimodal_attachments = latestMedia.rows
+      return
+    }
+    consumeMultimodalIntoPlannerContext(context, parts)
+    const rows = context.multimodal_attachments
+    if (Array.isArray(rows) && rows.some(r => r.kind === 'video' || r.kind === 'image')) latestMedia = { batch, rows }
+  }
   function artifactsForTurn(session: string, turn: string, options?: PlannerChatOptions, scope?: ChatRequestScope) {
     const retryOf = options?.retryOf
     const identity = scope?.identity || ''
@@ -153,7 +163,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     const isActive = progressKey() === progressKey(scopedSessionId)
     const { batch: artifactBatch, includeDraft } = artifactsForTurn(scopedSessionId, turnId, plannerOpts, scope)
     const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch, includeDraft)
-    if (includeDraft) consumeMultimodalIntoPlannerContext(contextPayload, contextParts)
+    applyMedia(contextPayload, contextParts, artifactBatch, includeDraft)
     const linkedCount = compactHistory.length + (hasExcelContext ? 1 : 0)
     if (isActive) lastRequestContextSummary.value = `已关联上下文：${contextParts.join(' + ')}（共 ${linkedCount}）`
     return {
@@ -243,7 +253,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     const contextParts = [`最近对话 ${compactHistory.length} 条`]
     const { batch: artifactBatch, includeDraft } = artifactsForTurn(scopedSessionId, turnId, undefined, scope)
     const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch, includeDraft)
-    if (includeDraft) consumeMultimodalIntoPlannerContext(contextPayload, contextParts)
+    applyMedia(contextPayload, contextParts, artifactBatch, includeDraft)
     const linkedCount = compactHistory.length + (hasExcelContext ? 1 : 0)
     lastRequestContextSummary.value = `已关联上下文：${contextParts.join(' + ')}（共 ${linkedCount}）`
     const reqOpts = { signal: fetchOptions.signal }
@@ -328,6 +338,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       cancelPendingChatBatch()
       waitingSince.clear()
       artifactBatches.clear()
+      latestMedia = undefined
       progressBySession.value = {}
     })
   }

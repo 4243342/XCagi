@@ -12,23 +12,7 @@ from PIL import Image
 
 from app.desktop_automation import computer_desktop as module
 from app.desktop_automation.computer_desktop import PyAutoGuiComputer
-from tests.fixtures.desktop_display import FakeGui
-
-
-class FakeClipboard:
-    def __init__(self):
-        self.text = "private original clipboard"
-        self.copied = []
-        self.formats = {13}
-        self.reads = 0
-
-    def paste(self):
-        self.reads += 1
-        return self.text
-
-    def copy(self, value):
-        self.text = value
-        self.copied.append(value)
+from tests.fixtures.desktop_display import FakeClipboard, FakeGui
 
 
 @pytest.fixture
@@ -173,6 +157,18 @@ def test_unknown_exception_after_input_is_never_retried(desktop):
     assert result["may_have_executed"] is True
     assert len(desktop[1].calls) == 1
     assert "private data" not in str(result)
+
+
+@pytest.mark.parametrize("name", ["cmd", "Command", "⌘"])
+def test_mac_command_alias_preserves_original_step(desktop, monkeypatch, name):
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module, "_capture_allowed", lambda: None)
+    monkeypatch.setattr(module.MacDriver, "accessibility_trusted", lambda self: True)
+    keys = [name, "a"]
+    result = run(desktop, [{"action": "press", "keys": keys}])
+    assert result["steps_completed"] == 1 and keys == [name, "a"]
+    assert desktop[1].calls[0] == ("hotkey", ("command", "a"), {})
+    assert desktop[1].calls[-1] == ("key_up", "command", False)
 
 
 def test_failsafe_releases_hotkeys_and_stays_enabled(desktop):
@@ -952,3 +948,23 @@ def test_ocr_far_edge_stays_inside_scaled_input():
 def test_capture_rejects_dimensions_outside_input_contract(desktop):
     desktop[1].image = Image.new("RGB", (32769, 1))
     assert desktop[0].observe()["code"] == "capture_invalid"
+
+
+@pytest.mark.parametrize("focus,success", [((5, 7), True), ((6, 7), False)])
+def test_mac_reobserves_only_the_original_window(desktop, monkeypatch, focus, success):
+    computer, gui, _, _ = desktop
+    monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(module, "_capture_allowed", lambda: None)
+    monkeypatch.setattr(module.macos_controls, "foreground_identity", lambda: focus)
+
+    def controls():
+        gui.image.putpixel((0, 0), (3, 4, 5))
+        return {"source": "ax", "window_handle": 5, "process_id": 7, "controls": []}
+
+    monkeypatch.setattr(module.macos_controls, "inspect_window_controls", controls)
+    result = computer.observe(include_controls=True)
+    assert result["success"] is success
+    if not success:
+        assert "前台窗口" in result["message"]
+        assert result["screen_change"]["bounds"] == [0, 0, 1, 1]
+    assert not gui.calls

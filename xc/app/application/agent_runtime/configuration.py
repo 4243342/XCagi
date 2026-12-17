@@ -339,7 +339,7 @@ def _qualified_settings(
                         "ok": False,
                         "error_code": "runtime_qualification_evidence_missing",
                     }
-            failure = _qualification_failure(result, retry_hint=retry_hint)
+            failure = _qualification_failure({**result, **binding}, retry_hint=retry_hint)
             _write_private(
                 attempt,
                 json.dumps(
@@ -587,6 +587,7 @@ def get_account_runtime_settings(
     task_routing: bool = False,
     routing_request: RoutingRequest | None = None,
     routing_scope: RoutingScope | None = None,
+    initial_queue_claim: bool = False,
 ) -> RuntimeSettings:
     """Called only after the gateway verifies the actor and any existing task owner."""
     settings, scope, prepared, pinned = _account_runtime_inputs(owner, previous)
@@ -634,17 +635,39 @@ def get_account_runtime_settings(
             if _route_setup_unavailable(settings, attempt):
                 raise _qualification_failure(attempt)
         return settings  # Staging freezes the route without paid model calls.
-    settings, fresh = _qualified_settings(
-        settings,
-        owner_scope=scope,
-        evidence={
-            **prepared.snapshot["runtime"],
-            "vision": routing_request is not None
-            and "vision" in routing_request.required_capabilities,
-        },
-        retry=retry,
-        refresh_stale=previous is None,
-    )
+    try:
+        settings, fresh = _qualified_settings(
+            settings,
+            owner_scope=scope,
+            evidence={
+                **prepared.snapshot["runtime"],
+                "vision": routing_request is not None
+                and "vision" in routing_request.required_capabilities,
+            },
+            retry=retry,
+            refresh_stale=previous is None,
+        )
+    except RuntimeSetupError as exc:
+        # Only a confirmed pre-generation refusal may replace the first setup.
+        # A resume, pinned route, BYOK or unsettled receipt retains its binding.
+        if (
+            exc.code not in {"runtime_model_account_overdue", "runtime_model_quota_exhausted"}
+            or not task_routing or pinned or route.key_source != "platform"
+            or (previous is not None and not initial_queue_claim)
+            or not get_model_router().enabled
+        ):
+            raise
+        primary, _, default, fixed = _account_runtime_inputs(owner)
+        if fixed or primary.route is None or primary.route.identity != route.identity:
+            raise
+        alternate = account_task_routes(owner, primary, default, None, routing_request, routing_scope)
+        if alternate.route is None or alternate.route.identity == route.identity:
+            raise
+        replace(primary, authorized_fallbacks=(replace(alternate, authorized_fallbacks=()),))
+        return get_account_runtime_settings(
+            owner, previous=alternate.route.runtime_identity(), task_routing=True,
+            routing_request=routing_request, routing_scope=routing_scope,
+        )
     if fresh:
         # Qualification can consume most of the short-lived route-token TTL.
         # Refresh the same snapshot before business execution, never the default.
@@ -831,6 +854,10 @@ def runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
         ) from exc
 
 
-def get_account_runtime_status(owner: str) -> dict[str, Any]:
-    settings, _, _, _ = _account_runtime_inputs(owner)
+def get_account_runtime_status(owner: str, *, for_task: bool = False) -> dict[str, Any]:
+    settings, _, prepared, pinned = _account_runtime_inputs(owner)
+    if for_task and not pinned:
+        from app.application.agent_runtime.model_feedback import account_task_routes
+
+        settings = account_task_routes(owner, settings, prepared, None)
     return runtime_qualification_status(settings)

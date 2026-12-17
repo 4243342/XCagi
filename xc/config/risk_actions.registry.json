@@ -3182,7 +3182,7 @@
         "computer_execute": {
           "risk": "high",
           "idempotent": false,
-          "approval": "always",
+          "approval": "desktop_session",
           "requires_write_approval": true,
           "required_params": [
             "request_id",

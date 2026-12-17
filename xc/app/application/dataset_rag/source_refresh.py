@@ -210,7 +210,8 @@ class DatasetSourceRefresh:
             }
         chunk_strategy = str(metadata.pop("chunk_strategy", "") or "semantic")
         chunk_size = int(metadata.pop("chunk_size", 500) or 500)
-        chunk_overlap = int(metadata.pop("chunk_overlap", 50) or 50)
+        raw_overlap = metadata.pop("chunk_overlap", 50)
+        chunk_overlap = int(50 if raw_overlap is None or raw_overlap == "" else raw_overlap)
         for key in (
             "document_content_hash",
             "document_version",
@@ -220,6 +221,11 @@ class DatasetSourceRefresh:
         ):
             metadata.pop(key, None)
         metadata.update(extra_metadata)
+        metadata.update(
+            chunk_strategy=chunk_strategy,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
         metadata["last_source_sync_at"] = synced_at
         result = self._documents.ingest_document(
             dataset_id=dataset_key,

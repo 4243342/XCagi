@@ -13,7 +13,8 @@ import pytest
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-from app.application.agent_runtime import gateway
+from app.application.agent_runtime import configuration, gateway
+from app.application.agent_runtime import model_feedback as routing
 from app.infrastructure.xiaox.policy import (
     CODEX_VERSION,
     QUALIFICATION_CHECKS,
@@ -26,6 +27,7 @@ from tests.fixtures.xiaox_qualification import synthetic_qualification
 from tests.fixtures.xiaox_runtime import (
     setup_gateway as setup_gateway,
 )
+from tests.test_application.test_xiaox_account_configuration import account as account
 
 
 def test_unqualified_or_changed_route_never_starts_runtime(setup_gateway):
@@ -202,3 +204,26 @@ def test_resume_rechecks_route_authority_inside_the_sql_claim(setup_gateway, mon
     )
     assert changed and denied["error_code"] == "runtime_changed"
     assert len(state.calls) == 1
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_first_setup_can_qualify_same_account_backup_on_refusal(account, monkeypatch, queued):
+    from app.infrastructure.xiaox import qualification
+
+    primary = configuration.get_account_runtime_settings("41", qualify=False)
+    monkeypatch.setattr(routing.FailoverDiscovery, "candidates",
+                        lambda *_: [("litellm", "team-model"), ("litellm", "backup")])
+    qualify = qualification.qualify_runtime
+
+    def probe(settings, **kwargs):
+        account.succeeds = settings.route.model == "litellm/backup"
+        account.error_code = None if account.succeeds else "runtime_model_quota_exhausted"
+        return qualify(settings, **kwargs)
+
+    monkeypatch.setattr(qualification, "qualify_runtime", probe)
+    selected = configuration.get_account_runtime_settings(
+        "41", previous=primary.route.runtime_identity() if queued else None,
+        initial_queue_claim=queued, task_routing=True,
+    )
+    assert selected.require_qualified().model == "litellm/backup"
+    assert len(account.attempts) == 2

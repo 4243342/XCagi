@@ -1,6 +1,6 @@
 """将 ``runtime_context["multimodal_attachments"]`` 转为 OpenAI 兼容的 user ``content``。
 
-前端上传图片 / PDF 后，在 ``context`` 中附带 ``multimodal_attachments``（见字段说明）。
+前端上传图片 / 视频 / PDF 后，在 ``context`` 中附带 ``multimodal_attachments``（见字段说明）。
 无附件时返回纯字符串，与历史行为一致；有附件时返回 ``content`` 数组（text + image_url）。
 """
 
@@ -10,6 +10,7 @@ import base64
 import binascii
 import io
 import logging
+from itertools import islice
 import re
 from collections.abc import Callable
 from typing import Any
@@ -25,6 +26,7 @@ _MAX_PDF_PAGES = 10
 _MAX_OCR_TEXT_CHARS = 16_000
 
 _ALLOWED_IMAGE_MIME = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
+_VIDEO_FORMATS = {"video/mp4": "mov", "video/quicktime": "mov", "video/x-m4v": "mov", "video/webm": "matroska"}
 _ALLOWED_PDF_MIME = frozenset({"application/pdf"})
 
 
@@ -57,27 +59,99 @@ def _decode_data_url(data_url: str) -> tuple[bytes, str]:
     return raw_bytes, mime
 
 
-def _maybe_downscale_image_jpeg(raw: bytes, mime: str) -> tuple[str, str]:
-    """过大图片压成 JPEG data URL，降低 token / 限流风险。失败则回退原图 base64 data URL。"""
-    try:
-        from PIL import Image
-    except RECOVERABLE_ERRORS:
-        b64 = base64.standard_b64encode(raw).decode("ascii")
-        return f"data:{mime};base64,{b64}", mime
+def _jpeg(image, edge: int) -> str:
+    image.thumbnail((edge, edge))
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, format="JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
+
+def _maybe_downscale_image_jpeg(raw: bytes, mime: str, *, strict=False) -> tuple[str, str]:
     try:
-        im = Image.open(io.BytesIO(raw))
-        im = im.convert("RGB")
-        im.thumbnail((2048, 2048))
-        buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=85, optimize=True)
-        out = buf.getvalue()
-        b64 = base64.standard_b64encode(out).decode("ascii")
-        return f"data:image/jpeg;base64,{b64}", "image/jpeg"
-    except RECOVERABLE_ERRORS as exc:
-        logger.debug("image downscale skipped: %s", exc)
-        b64 = base64.standard_b64encode(raw).decode("ascii")
-        return f"data:{mime};base64,{b64}", mime
+        from PIL import Image, ImageOps
+    except ImportError:
+        if strict:
+            raise
+        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"), mime
+    try:
+        with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP", "GIF"]) as im:
+            if im.width * im.height > 32_000_000:
+                raise ValueError("oversized image")
+            ImageOps.exif_transpose(im, in_place=True)
+            return _jpeg(im, 2048), "image/jpeg"
+    except Image.DecompressionBombError as exc:
+        raise ValueError("oversized image") from exc
+    except RECOVERABLE_ERRORS:
+        if strict:
+            raise
+        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"), mime
+
+
+def _video_parts(raw: bytes, mime: str, samples: int, index: int):
+    """Seek within a local container only. Label decoded presentation times, not seek targets."""
+    import av
+    from PIL import Image, ImageDraw, ImageFont
+
+    with av.open(io.BytesIO(raw), format=_VIDEO_FORMATS[mime], options={"protocol_whitelist": "pipe"}) as clip:
+        if not clip.streams.video:
+            raise ValueError("no video")
+        stream = clip.streams.video[0]
+        if not 0 < stream.width * stream.height <= 16_777_216 or not stream.time_base:
+            raise ValueError("invalid video dimensions")
+        stream.thread_count = 2
+        start = stream.start_time or 0
+        duration = stream.duration or int((clip.duration or 0) / av.time_base / stream.time_base)
+        if duration <= 0:
+            raise ValueError("missing duration")
+        last = None
+        frames = []
+        for i in range(samples):
+            target = start + int(duration * 0.98 * i / (samples - 1))
+            if i:
+                clip.seek(target, stream=stream, backward=True)
+            frame = None
+            for decoded in islice(clip.decode(stream), 360):
+                if decoded.pts is not None:
+                    frame = decoded
+                    if frame.pts >= target:
+                        break
+            if frame is None or (last is not None and frame.pts <= last):
+                continue
+            last = frame.pts
+            t = float((last - start) * stream.time_base)
+            if frame.width * frame.height > 16_777_216:
+                raise ValueError("oversized frame")
+            im = frame.to_image()
+            if frame.rotation:
+                im = im.rotate(frame.rotation, expand=True)
+            im.thumbnail((624, 448))
+            frames.append((f"{t:.3f}s", im))
+    if not frames:
+        raise ValueError("no decodable frames")
+    # Keep time and pixels together even when a provider groups all image parts.
+    columns = min(len(frames), 2 if len(frames) <= 6 else 3)
+    width = max(192, max(im.width for _, im in frames)) + 8
+    height = max(im.height for _, im in frames) + 52
+    board = Image.new("RGB", (columns * width, ((len(frames) + columns - 1) // columns) * height), "#242424")
+    draw = ImageDraw.Draw(board)
+    font = ImageFont.load_default(size=26)
+    for i, (stamp, im) in enumerate(frames):
+        x, y = (i % columns) * width, (i // columns) * height
+        draw.text((x + 6, y + 6), f"{i+1}  {stamp}", font=font, fill="white")
+        board.paste(im, (x + (width - im.width) // 2, y + 44))
+    yield {"type": "text", "text": (
+        f"附件{index} 视频抽帧（无音频），共{len(frames)}帧。按行从左到右读取每格上方的序号和时间。"
+        "同一画面可能连续出现，勿把空白格当成帧。采样时间：" + "、".join(t for t, _ in frames)
+    )}
+    yield {"type": "image_url", "image_url": {"url": _jpeg(board, 2048), "detail": "high"}}
+
+
+def is_visual(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return item.get("kind") in ("image", "video") or str(
+        item.get("mime_type") or item.get("mime") or str(item.get("data_url") or "")[:16].removeprefix("data:")
+    ).lower().startswith(("image/", "video/"))
 
 
 def _pdf_bytes_to_text(raw: bytes, filename: str) -> str:
@@ -119,6 +193,7 @@ def _pdf_bytes_to_text(raw: bytes, filename: str) -> str:
 def build_openai_user_content(
     user_message: str,
     runtime_context: dict[str, Any] | None,
+    *, strict: bool = False,
 ) -> str | list[dict[str, Any]]:
     """返回 ``str``（无附件）或 ``list``（多模态，OpenAI chat.completions 格式）。"""
     msg = (user_message or "").strip()
@@ -133,7 +208,10 @@ def build_openai_user_content(
     if msg:
         parts.append({"type": "text", "text": msg})
 
-    for item in raw_list[:_MAX_ATTACHMENTS]:
+    if strict and len(raw_list) > _MAX_ATTACHMENTS:
+        raise ValueError("too many attachments")
+    samples = max(2, 10 // len(raw_list))
+    for index, item in enumerate(raw_list[:_MAX_ATTACHMENTS], 1):
         if not isinstance(item, dict):
             continue
         filename = (
@@ -144,6 +222,8 @@ def build_openai_user_content(
         b64_field = str(item.get("data_base64") or "").strip()
         kind = str(item.get("kind") or "").strip().lower()
 
+        if strict and (max(len(data_url), len(b64_field)) > 20_000_000 or not (data_url.startswith("data:") or b64_field)):
+            raise ValueError("invalid inline attachment")
         raw_bytes: bytes
         mime: str
         try:
@@ -163,12 +243,24 @@ def build_openai_user_content(
                 )
                 continue
         except (binascii.Error, ValueError, TypeError) as exc:
+            if strict:
+                raise
             parts.append({"type": "text", "text": f"\n[跳过附件 {filename}: {exc}]\n"})
             continue
 
         if mime_in and mime == "application/octet-stream":
             mime = mime_in
 
+        if mime in _VIDEO_FORMATS:
+            try:
+                parts.extend(list(_video_parts(raw_bytes, mime, samples, index)))
+            except (ImportError, *RECOVERABLE_ERRORS):
+                if strict:
+                    raise
+                parts.append({"type": "text", "text": f"[跳过无法解码的视频 {filename}]"})
+            continue
+        if strict and is_visual(item) and mime not in _ALLOWED_IMAGE_MIME:
+            raise ValueError("unsupported visual format")
         if kind == "pdf" or mime in _ALLOWED_PDF_MIME:
             parts.append({"type": "text", "text": "\n" + _pdf_bytes_to_text(raw_bytes, filename)})
             continue
@@ -182,7 +274,9 @@ def build_openai_user_content(
             )
             continue
 
-        url, out_mime = _maybe_downscale_image_jpeg(raw_bytes, mime)
+        url, out_mime = _maybe_downscale_image_jpeg(raw_bytes, mime, strict=strict)
+        if strict:
+            parts.append({"type": "text", "text": f"附件{index} 图片"})
         parts.append({"type": "image_url", "image_url": {"url": url, "detail": "auto"}})
         if out_mime != mime:
             logger.debug("image re-encoded %s -> %s (%s)", mime, out_mime, filename)

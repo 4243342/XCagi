@@ -40,10 +40,39 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     model_unsettled,
     withhold_runtime_output,
 )
-from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
+from app.infrastructure.xiaox.binding import (
+    XiaoxBindingError,
+    XiaoxBindingStore,
+    validate_model_routes,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def first_queue_claim(run, turn_id):
+    queued = run.metadata.get("_xiaox_queued_request") or {}
+    state = run.metadata.get("xiaox_runtime") or {}
+    return (
+        queued.get("state") == "queued" and queued.get("worker_turn_id") == turn_id
+        and queued.get("generation") == state.get("generation") == 0
+        and state.get("runtime_status") == "not_started" and not state.get("calls")
+        and not state.get("runtime_config") and len(run.metadata.get("runtime_requests", {})) == 1
+    )
+
+
+def switch_initial_route(run, turn_id, previous, route, authorized_routes):
+    """Recheck the initial, unpaid business turn under the original queue claim lock."""
+    if not first_queue_claim(run, turn_id) or run.metadata.get("runtime_route") != previous:
+        raise XiaoxBindingError("binding_conflict", "原任务已开始，不能更换模型")
+    validate_model_routes(run, [previous["route_identity"], *(
+        row["route_identity"] for row in previous.get("fallback_routes", [])
+    )])
+    run.metadata.update(runtime_route_identity=route.identity,
+                        runtime_route=route.runtime_identity(),
+                        runtime_authorized_model_routes=authorized_routes)
+    run.add_event("runtime.model.switched", "供应商额度不足，已切换备用模型。",
+                  {"from": previous["model"], "to": route.model})
 
 
 def admit_runtime_request(run: AgentRun, key: str, digest: str, turn_id: str) -> None:

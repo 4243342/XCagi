@@ -20,10 +20,15 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
-from app.desktop_automation.control_grounding import bind_text_target, bind_visual_target
+from app.application import desktop_consent
+from app.desktop_automation.control_grounding import (
+    bind_text_target, bind_visual_target, button_names, new_button, read_new_button, validate_query,
+)
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
-from app.domain.autonomy.computer_use_policy import normalize_computer_effect
+from app.domain.autonomy.computer_use_policy import (
+    desktop_readback_failure, navigation_assertion, normalize_computer_effect,
+)
 from app.domain.browser_receipt import evidence_hash as _fingerprint
 from app.utils.deployment import env_flag, is_desktop_mode
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
@@ -166,6 +171,10 @@ class ComputerUseService:
         except AgentModAuthorizationError as exc:
             raise PermissionError("Computer Use requires a bound actor") from exc
         user, tenant = str(actor.id), str(actor.tenant_id or "")
+        if tenant and str(context.get("tenant_id") or "") == tenant and desktop_consent.allows(
+            context.get("_actor_authorization") or {}
+        ):
+            return _fingerprint([tenant, user, context["_actor_authorization"]["session_row_id"]])
         if (
             not tenant
             or str(context.get("tenant_id") or "") != tenant
@@ -178,7 +187,7 @@ class ComputerUseService:
     @staticmethod
     def _approved(
         params: dict[str, Any], context: dict[str, Any], *, action: str = "computer_execute"
-    ) -> tuple[AgentRun, AgentStep]:
+    ) -> tuple[AgentRun, AgentStep, bool]:
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.tool_permission import approval_execution_denial
 
@@ -209,6 +218,24 @@ class ComputerUseService:
             and receipt.get("action") == action
             and bool(receipt.get("approved_by"))
         ) or (dispatch.get("approved_step_id") == step_id and bool(dispatch.get("approved_by")))
+        automatic = not approved and action == "computer_execute" and step is not None
+        if automatic:
+            from app.application.agent_orchestrator.run_repair import RunRepair
+            from app.infrastructure.xiaox.receipts import action_parent
+
+            parent = action_parent(context)
+            approved = bool(
+                parent and stored.get("chat_approval_mode") == "full"
+                and parent[1].context.get("chat_approval_mode") == "full"
+                and parent[1].run.metadata.get("runtime_execution_mode") == "execute"
+                and any(
+                    call.get("child_run_id") == run.run_id and call.get("params") == params
+                    and call.get("action") == action and call.get("tool_id") == step.tool_id
+                    for call in parent[1].metadata["calls"].values()
+                )
+                and any(e.event_type == "step.auto_approved" and e.data.get("step_id") == step_id for e in run.events)
+                and RunRepair.auto_execution_decision(step, stored, preview=True)
+            )
         if (
             not approved
             or step is None
@@ -218,7 +245,7 @@ class ComputerUseService:
             or approval_execution_denial("desktop_automation", action, context)
         ):
             raise PermissionError("Computer Use 动作与已批准任务不一致")
-        return run, step
+        return run, step, automatic
 
     def _profile_action(self, action: str, params: dict[str, Any], context: dict[str, Any]) -> dict:
         if not context.get("user_id"):
@@ -229,7 +256,7 @@ class ComputerUseService:
         if action == "open_app":
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with FileLock(str(self.root / "device.lock"), timeout=0):
-                run, step = self._approved(params, context, action=action)
+                run, step, _ = self._approved(params, context, action=action)
                 metadata = run.metadata["plan"].get("metadata") or {}
                 target = None
                 # Historical steps named only the registered app. New plans also bind its bundle.
@@ -325,14 +352,35 @@ class ComputerUseService:
         try:
             if action in {"list", "open_app", "app_status"}:
                 return self._profile_action(action, params, context)
-            owner = self._owner(context)
+            try:
+                owner = self._owner(context)
+            except PermissionError:
+                if not is_desktop_mode():
+                    return _failure(
+                        "computer_permission_denied",
+                        "当前任务在服务器上运行。请在 Mac 管理中心选择「本机小X」，登录后点「本机控制」。",
+                    )
+                raise
             if action not in COMPUTER_ACTIONS:
                 return _failure("computer_action_invalid", "未知 Computer Use 动作")
-            enabled = env_flag("XCAGI_COMPUTER_USE_ENABLED")
+            local = desktop_consent.allows(context.get("_actor_authorization") or {})
+            enabled = env_flag("XCAGI_COMPUTER_USE_ENABLED") or local
+            if local and action == "computer_execute" and params.get("target") != "desktop":
+                return _failure("computer_permission_denied", "本机授权不包含浏览器自动化")
+            wallet_scope, sites = None, {}
+            if local and action in {"computer_status", "computer_observe"}:
+                actor = context["_actor_authorization"]
+                if desktop_consent.permits_admin_action(actor, action):
+                    from app.domain.shared_services.kellai_binding_store import browser_accounts
+
+                    wallet_scope = (str(actor["tenant_id"]), str(actor["user_id"]),
+                                    str(actor["market_authorization"]["session_owner_id"]))
+                    sites = browser_accounts(wallet_scope)
             if action == "computer_status":
                 return {
                     "success": True,
                     "enabled": enabled,
+                    **({"kellai": sites} if sites else {}),
                     "desktop_mode": is_desktop_mode(),
                     "application_capture_supported": False,
                     "dependencies": {
@@ -368,8 +416,6 @@ class ComputerUseService:
                         "computer_params_invalid", "桌面观察参数无效；视觉定位需要目标描述"
                     )
                 if "grounding_query" in params:
-                    from app.desktop_automation.control_grounding import validate_query
-
                     validate_query(params["grounding_query"])
                 self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with FileLock(str(self.root / "device.lock"), timeout=0):
@@ -385,10 +431,20 @@ class ComputerUseService:
                             "computer_application_capture_unsupported",
                             "当前宿主无法验证图像仅来自指定应用，未采集任何画面或控件。",
                         )
-                    observation = self._desktop().observe(**params)
+                    desktop = self._desktop()
+                    if sites:
+                        desktop.browser_sites = sites["sites"]
+                    observation = desktop.observe(**params)
                     if not observation.get("success"):
                         return observation
-                    return self._save_observation(owner, observation, params.get("grounding_query"))
+                    controls = observation.get("native_controls") or {}
+                    if sites and controls.get("source") == "ax" and controls.get("window_handle"):
+                        from app.desktop_automation.macos_controls import document_profile
+
+                        profile = document_profile(controls)
+                        if profile and (label := browser_accounts(wallet_scope, profile)):
+                            observation = {"kellai_profile": label, **observation}
+                    return self._save_observation(owner, observation, params.get("grounding_query"), context.get("parent_run_id"))
             return self._execute(params, context, owner)
         except ProfileStoreUnavailable:
             return _failure("desktop_profiles_unavailable", "应用档案不可用")
@@ -405,9 +461,11 @@ class ComputerUseService:
         except RECOVERABLE_ERRORS:
             return _failure("computer_unavailable", "Computer Use 依赖、身份服务或回执存储不可用")
 
-    def _save_observation(self, owner: str, observation: dict, query: str | None) -> dict:
+    def _save_observation(self, owner: str, observation: dict, query: str | None, parent: str | None = None) -> dict:
         snapshot_id = uuid.uuid4().hex
         snapshot = {key: observation[key] for key in _OBSERVATION_FIELDS}
+        if parent:
+            snapshot["parent_run_id"] = parent
         if query:
             binding = bind_text_target(query, observation)
             if binding is not None:
@@ -423,9 +481,12 @@ class ComputerUseService:
         ):
             snapshot["window_handle"] = controls["window_handle"]
             snapshot["process_id"] = controls["process_id"]
+            if digest := observation.pop("window_digest", None):
+                snapshot["window_digest"] = digest
             if controls.get("source") == "ax" and controls.get("native_save_panel") is True:
                 snapshot["native_save_panel"] = True
         if "window_handle" in snapshot and not controls["truncated"]:
+            snapshot["button_names"] = button_names(controls)
             snapshot["button_ids"] = [
                 item["automation_id"]
                 for item in controls["controls"]
@@ -540,9 +601,9 @@ class ComputerUseService:
                         "computer_request_conflict", "request_id 已绑定其他任务或步骤，未执行"
                     )
                 return self._control("computer_result", {"request_id": request_id}, owner, context)
-            self._approved(params, context)
+            _, _, automatic = self._approved(params, context)
             expected = None
-            transition = None
+            transition = button = None
             file_condition = None
             mac_panel = False
             output_path = None
@@ -559,6 +620,11 @@ class ComputerUseService:
                     or not 0 <= time.time() - expected.get("created_at", 0) <= 120
                 ):
                     return _failure("stale_observation", "请重新观察桌面后再批准动作")
+                if automatic and (
+                    expected.get("parent_run_id") != context.get("parent_run_id")
+                    or not expected.get("window_handle") or not expected.get("process_id")
+                ):
+                    return _failure("stale_observation", "请在当前任务重新观察前台窗口，开启 include_controls 后再操作")
                 from app.application.desktop_file_readback import (
                     output_file_condition,
                     supports_native_save_as,
@@ -568,6 +634,10 @@ class ComputerUseService:
                     sales_transition,
                 )
 
+                if verification and set(verification) == {"new_button"}:
+                    button = new_button(verification, expected)
+                    if not button:
+                        return _failure("desktop_baseline_unavailable", "按钮已存在或控件树不完整，未操作")
                 file_condition = output_file_condition(steps, verification)
                 mac_panel = (
                     file_condition is not None
@@ -609,7 +679,7 @@ class ComputerUseService:
 
             run = get_agent_run_repository().get(str(context.get("run_id") or ""))
             record["binding"] = execution_surface_binding(run, params, context) if run else {}
-            if (transition is not None or file_condition is not None) and not record["binding"]:
+            if (transition is not None or file_condition is not None or button) and not record["binding"]:
                 return _failure(
                     "computer_verification_contract_unavailable", "无法绑定原桌面核验契约"
                 )
@@ -639,7 +709,10 @@ class ComputerUseService:
                     str(context.get("run_id") or "")
                 )
                 return (
-                    not env_flag("XCAGI_COMPUTER_USE_ENABLED")
+                    not (
+                        env_flag("XCAGI_COMPUTER_USE_ENABLED")
+                        or desktop_consent.allows(context.get("_actor_authorization") or {}, inputs=automatic)
+                    )
                     or self._path(owner, "stop", request_id).exists()
                     or bool(command and command.action in {"pause", "cancel"})
                 )
@@ -653,7 +726,7 @@ class ComputerUseService:
                     result = adapter.execute(
                         steps,
                         None
-                        if transition is not None or file_condition is not None
+                        if transition is not None or file_condition is not None or button
                         else verification,
                         cancelled=cancelled,
                         **({"expected": expected} if expected is not None else {}),
@@ -670,12 +743,22 @@ class ComputerUseService:
                         {**context, **record["binding"]},
                         cancelled,
                     )
+                elif button:
+                    result = read_new_button(adapter, result, expected, button, len(steps), cancelled)
                 elif transition is not None:
                     from app.application.desktop_sales_readback import finish_sales_readback
 
                     result = finish_sales_readback(
                         result, transition, context, baseline_at, len(steps), cancelled
                     )
+                elif (
+                    sys.platform == "darwin" and expected and expected.get("window_handle")
+                    and verification is None and (assertion := navigation_assertion(steps))
+                    and desktop_readback_failure(result, len(steps)) is None
+                ):
+                    from app.desktop_automation.macos_controls import finish_navigation
+
+                    result = finish_navigation(result, assertion, expected, cancelled)
             except BOUNDARY_ERRORS:  # adapter boundary; input may already have occurred
                 result = _failure(
                     "computer_outcome_unknown",
@@ -744,4 +827,7 @@ class ComputerUseService:
 def invoke_computer_use(
     action: str, params: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
-    return ComputerUseService().invoke(action, params, context)
+    local = bool(desktop_consent._host_key())
+    result = ComputerUseService().invoke(action, params, context)
+    # A native grant permits local inspection, never relaying the display to a model.
+    return _metadata(result) if local else result

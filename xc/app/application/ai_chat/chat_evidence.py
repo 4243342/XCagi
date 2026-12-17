@@ -234,6 +234,28 @@ def _clearable_dataset_ids(tenant: str, access: Any) -> list[str]:
     return sorted(ids)
 
 
+def personal_evidence(owner: str, message: str, context: dict[str, Any]) -> str:
+    """Shared by authorized chat, task planning and verified private inboxes."""
+    from app.application.agent_runtime.chat import xiaox_admin
+    from app.application.ai_chat.dialogue_memory import _redact_input
+    from app.application.user_memory.retrieve import recall_scoped_memories
+    from app.domain.shared_services.user_memory_service import get_user_memory_service
+    from app.infrastructure.memory.mem0_backend import format_recalled_memories
+
+    hits = recall_scoped_memories(owner, message, limit=3)
+    parts = [format_recalled_memories(hits, max_chars=1200)]
+    if xiaox_admin(context):
+        from app.application.douyin_reception import recalled_totals
+        try:
+            parts.append(recalled_totals(context))
+        except PermissionError:
+            pass  # No active owner binding.
+    summary = get_user_memory_service().format_memory_v2_for_prompt(user_id=owner, max_items=6)
+    if summary and "无已确认记忆" not in summary:
+        parts.append(summary)
+    return _redact_input("\n".join(filter(None, parts))[:3000])
+
+
 def prepare_chat_evidence(
     request: Request, context: dict[str, Any], message: str
 ) -> dict[str, Any]:
@@ -301,22 +323,7 @@ def prepare_chat_evidence(
         if authorized_memory is not None:
             memory_user_id, _memory_access = authorized_memory
             result["_chat_memory_evidence_authorized"] = True
-            from app.application.user_memory.retrieve import recall_scoped_memories
-            from app.domain.shared_services.user_memory_service import get_user_memory_service
-            from app.infrastructure.memory.mem0_backend import format_recalled_memories
-
-            summaries = []
-            confirmed = get_user_memory_service().format_memory_v2_for_prompt(
-                user_id=memory_user_id, max_items=6
-            )
-            if confirmed and "无已确认记忆" not in confirmed:
-                summaries.append(confirmed)
-            result["chat_memory_evidence"] = "\n".join(summaries)[:3000]
-            hits = recall_scoped_memories(memory_user_id, message, limit=3)
-            recalled = format_recalled_memories(hits)
-            if recalled:
-                summaries.append(recalled)
-            result["chat_memory_evidence"] = "\n".join(summaries)[:3000]
+            result["chat_memory_evidence"] = personal_evidence(memory_user_id, message, context)
     except RECOVERABLE_ERRORS:
         logger.warning("chat personal memory recall unavailable", exc_info=True)
     if not tenant:

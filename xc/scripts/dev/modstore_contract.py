@@ -23,8 +23,8 @@ def contract_root() -> Path:
 # The reviewed server and modman package have independent pins.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # Reviewed #3100 catalog and #3099 shared legacy database migration.
-    "modstore_server": "39a62bdbdb23f8da8b1d5a163fa7458b745e1b1f",
+    # #3136 adds vision metadata and confirmed MiniMax 402 handling to the #3100 / #3099 tree.
+    "modstore_server": "de2de22f002150ba8388f9611c214a34e16772ea",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

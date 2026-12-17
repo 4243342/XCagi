@@ -187,6 +187,13 @@ def test_export_import_carries_pairs(tmp_path) -> None:
         "question\nonly one column",
         "question,answer\n",
         "question,answer\nvalid,answer\ninvalid",
+        "question,answer,extra\nvalid,answer,extra",
+        "审批规则\t仅管理员\t禁止外发",
+        "订单,状态\t已完成,禁止退款",
+        '问题,"未闭合',
+        "问题,答案,",
+        "问题\t答案\t",
+        "question,answer\nvalid,answer\n,,",
         '[{"question": "missing answer"}]',
         "",
     ],
@@ -293,3 +300,206 @@ def test_overlong_faq_suffix_collision_rejected_before_dedupe(field, limit) -> N
     with pytest.raises(ValueError, match="exceeds"):
         normalize_qa_pairs(rows, strict=True)
     assert len(normalize_qa_pairs(rows)) == 1
+
+
+@pytest.mark.parametrize(
+    ("payload", "question", "answer"),
+    [
+        ('订单,"已完成\t禁止退款"', "订单", "已完成\t禁止退款"),
+        ('订单\t"已完成,禁止退款"', "订单", "已完成,禁止退款"),
+        ('"订单,状态"\t"仅管理员\t禁止外发\n禁止退款"', "订单,状态", "仅管理员\t禁止外发\n禁止退款"),
+        ('"订单\n状态","含有""引号"""', "订单\n状态", '含有"引号"'),
+    ],
+)
+def test_quoted_faq_and_json_editor_roundtrip(tmp_path, payload, question, answer) -> None:
+    service = _service(tmp_path)
+    pair = {"question": question, "answer": answer}
+    assert service.set_qa_pairs("kb-faq", [pair], access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    before = service.qa_pairs("kb-faq", access_context=_ctx())["pairs"]
+    assert service.set_qa_pairs("kb-faq", payload, access_context=_ctx())["success"]
+    editor_text = json.dumps([pair], ensure_ascii=False, indent=2)
+    assert service.set_qa_pairs("kb-faq", editor_text, access_context=_ctx())["success"]
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["pairs"] == before
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+@pytest.mark.parametrize(
+    "first",
+    [
+        ("question", "question"),
+        ("answer", "answer"),
+        ("问题", "问题"),
+        ("答案", "答案"),
+        ("q", "questions"),
+        ("a", "answers"),
+        ("answer", "question"),
+    ],
+)
+@pytest.mark.parametrize("with_tail", [False, True])
+def test_strict_faq_import_preserves_non_header_first_row(tmp_path, delimiter, first, with_tail) -> None:
+    service = _service(tmp_path)
+    rows = [first]
+    if with_tail:
+        rows.append(("真实问题", "真实答案"))
+    stream = io.StringIO(newline="")
+    csv.writer(stream, delimiter=delimiter).writerows(rows)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    expected = normalize_qa_pairs(rows, strict=True)
+    assert service.set_qa_pairs("kb-faq", stream.getvalue(), access_context=_ctx())["success"]
+    reopened = _service(tmp_path)
+    stored = reopened.qa_pairs("kb-faq", access_context=_ctx())["pairs"]
+    assert [{key: row[key] for key in ("qa_id", "question", "answer")} for row in stored] == expected
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+@pytest.mark.parametrize("header", [("question", "answer"), ("问题", "答案"), (" QUESTIONS ", " Answers "), ("q", "a")])
+def test_strict_faq_recognizes_ordered_header(delimiter, header) -> None:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, delimiter=delimiter)
+    writer.writerow(header)
+    with pytest.raises(ValueError):
+        normalize_qa_pairs(stream.getvalue(), strict=True)
+    writer.writerow(("真实问题", "真实答案"))
+    assert normalize_qa_pairs(stream.getvalue(), strict=True) == normalize_qa_pairs(
+        [("真实问题", "真实答案")], strict=True
+    )
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+def test_non_strict_faq_retains_legacy_header_behavior(delimiter) -> None:
+    stream = io.StringIO(newline="")
+    csv.writer(stream, delimiter=delimiter).writerows([("question", "questions"), ("真实问题", "真实答案")])
+    assert normalize_qa_pairs(stream.getvalue()) == normalize_qa_pairs([("真实问题", "真实答案")])
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+@pytest.mark.parametrize("field", ["question", "answer"])
+def test_strict_faq_rejects_unquoted_double_quote_without_overwriting(tmp_path, delimiter, field) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS[:1], access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    row = ['bad"question', "valid"] if field == "question" else ["valid", 'bad"answer']
+    payload = delimiter.join(row)
+    with pytest.raises(ValueError, match="unquoted double quote"):
+        normalize_qa_pairs(payload, strict=True)
+    assert normalize_qa_pairs(payload) == normalize_qa_pairs([row])
+    header_payload = delimiter.join(["question", "answer"]) + "\n" + payload
+    for invalid in (payload, header_payload):
+        for replace in (True, False):
+            result = service.set_qa_pairs("kb-faq", invalid, replace=replace, access_context=_ctx())
+            assert result["success"] is False
+            assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 2
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+def test_strict_faq_accepts_escaped_double_quotes(delimiter) -> None:
+    row = ['quoted "question"', 'quoted "answer"']
+    stream = io.StringIO(newline="")
+    csv.writer(stream, delimiter=delimiter).writerow(row)
+    assert normalize_qa_pairs(stream.getvalue(), strict=True) == normalize_qa_pairs([row], strict=True)
+
+
+@pytest.mark.parametrize("fmt", ["list", "json", "csv", "tsv"])
+@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("rows", [
+    [{"question": "A", "answer": "B\x00C"}],
+    [{"question": "A\x00B", "answer": "C"}],
+    [{"question": "A", "answer": "B\x00C"}, {"question": "A\x00B", "answer": "C"}],
+])
+def test_nul_faq_write_rejects_before_persistence(tmp_path, fmt, replace, rows) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS[:1], access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    if fmt == "json":
+        payload = json.dumps(rows)
+    elif fmt in {"csv", "tsv"}:
+        stream = io.StringIO(newline="")
+        csv.writer(stream, delimiter="\t" if fmt == "tsv" else ",").writerows(
+            (row["question"], row["answer"]) for row in rows
+        )
+        payload = stream.getvalue()
+    else:
+        payload = rows
+    with pytest.raises(ValueError, match="NUL"):
+        normalize_qa_pairs(payload, strict=True)
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert "NUL" in result["message"]
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 2
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+def test_nul_faq_legacy_read_and_normal_identity_unchanged() -> None:
+    rows = [{"question": "A", "answer": "B\x00C"}, {"question": "A\x00B", "answer": "C"}]
+    legacy = normalize_qa_pairs(rows)
+    assert len(legacy) == 2 and legacy[0]["qa_id"] == legacy[1]["qa_id"]
+    normal = [{"question": "A", "answer": "B"}, {"question": "A", "answer": "B"}]
+    assert normalize_qa_pairs(normal, strict=True) == normalize_qa_pairs(normal)
+    assert len(normalize_qa_pairs(normal, strict=True)) == 1
+    assert normalize_qa_pairs([], strict=True) == []
+
+@pytest.mark.parametrize("payload", [
+    '[{"question":"first","question":"second","answer":"valid"}]',
+    '[{"question":"valid","answer":"first","answer":"second"}]',
+    '{"question":"valid","answer":"valid","nested":{"key":1,"key":2}}',
+    r'[{"question":"first","\u0071uestion":"second","answer":"valid"}]',
+    "[" * 10000 + "0" + "]" * 10000,
+    '{"question":"valid","answer":' + "[" * 10000 + "0" + "]" * 10000 + "}",
+])
+@pytest.mark.parametrize("replace", [True, False])
+def test_ambiguous_or_recursive_faq_json_preserves_snapshot(tmp_path, payload, replace) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS[:1], access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    with pytest.raises(ValueError, match="qa pairs JSON is not valid"):
+        normalize_qa_pairs(payload, strict=True)
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 2
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+def test_strict_faq_json_preserves_valid_and_legacy_duplicate_behavior() -> None:
+    assert normalize_qa_pairs(json.dumps(_PAIRS), strict=True) == normalize_qa_pairs(_PAIRS, strict=True)
+    assert normalize_qa_pairs("[]", strict=True) == []
+    payload = '[{"question":"first","question":"second","answer":"valid"}]'
+    assert normalize_qa_pairs(payload) == normalize_qa_pairs([("second", "valid")])
+
+
+@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_nul_character_in_faq_rejected_without_mutating_snapshot(
+    tmp_path, replace: bool, as_json: bool
+) -> None:
+    service = _service(tmp_path)
+    initial = [{"question": "发货周期", "answer": "3天内发货"}]
+    assert service.set_qa_pairs("kb-faq", initial, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+
+    colliding = [
+        {"question": "A", "answer": "B\x00C"},
+        {"question": "A\x00B", "answer": "C"},
+    ]
+    payload = json.dumps(colliding, ensure_ascii=False) if as_json else colliding
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert "NUL" in result["message"]
+    assert (tmp_path / "datasets.json").read_bytes() == before
+
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 1
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2

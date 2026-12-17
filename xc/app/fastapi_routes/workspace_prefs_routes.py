@@ -204,7 +204,11 @@ async def set_enterprise_intelligence(body: IntelligenceUpdate, request: Request
     saved = await run_sync(
         _save_intelligence, body, actor_id, snapshot, session_id_from_request(request)
     )
-    return await _with_subscription(actor_id, saved)
+    from app.application.desktop_consent import revoke_on_downgrade
+
+    snapshot = await _with_subscription(actor_id, saved)
+    await run_sync(revoke_on_downgrade, request, snapshot)
+    return snapshot
 
 
 def _model_snapshot(owner: str, editable: bool, prefs: dict[str, Any]) -> dict[str, Any]:

@@ -60,13 +60,18 @@ def _host_skill_overrides() -> dict[str, str]:
     raw = os.environ.get("XCAGI_AGENT_SKILL_OVERRIDES", "").strip()
     if not raw:
         return {}
-    if len(raw.encode("utf-8")) > 16 * 1024:
+    try:
+        raw_size = len(raw.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise SkillSelectionError("宿主技能覆盖配置无效") from exc
+    if raw_size > 16 * 1024:
         raise SkillSelectionError("宿主技能覆盖配置超过容量限制")
 
     def normalize(pairs):
         result = {}
         for name, mode in pairs:
             name = name.strip()
+            name.encode("utf-8")
             key = name.casefold()
             if (
                 not 1 <= len(name) <= _MAX_NAME_CHARS

@@ -133,6 +133,7 @@ class FailoverDiscovery:
     read_catalog: Callable[[], Payload | None]
     client: SyncClientFactory
     resolved_default: Payload | None = None
+    prefer_platform: bool = False
 
     def _fetch(self, path: str) -> Payload | None:
         try:
@@ -156,11 +157,16 @@ class FailoverDiscovery:
             "off",
         }:
             return [(primary_provider, primary_model)]
+        default = self.resolved_default
+        if self.prefer_platform:
+            hint = (self._fetch("/api/llm/admin/runtime-route") or {}).get("effective")
+            if isinstance(hint, dict):
+                default = hint
         return build_chat_failover_candidates(
             primary_provider=primary_provider,
             primary_model=primary_model,
             status_payload=self._fetch("/api/llm/status"),
             catalog_payload=self.read_catalog(),
-            resolved_default=self.resolved_default or self._fetch("/api/llm/resolve-chat-default"),
+            resolved_default=default or self._fetch("/api/llm/resolve-chat-default"),
             max_attempts=chat_failover_max_attempts(),
         )
