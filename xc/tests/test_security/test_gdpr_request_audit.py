@@ -343,3 +343,45 @@ def test_receipt_unicode_guard_preserves_admin_projection(tmp_path, monkeypatch)
     monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
     assert list_audit_log_entries()["items"] == [{"audit_id": 42, "x": "\ud800"}]
     assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("operation", ["receipt", "list", "csv"])
+def test_audit_source_fifo_replacement_does_not_wait_for_writer(tmp_path, monkeypatch, operation):
+    import os
+    import stat
+
+    from app.domain.app_pure import audit_log_reader as reader
+
+    if not hasattr(os, "mkfifo") or not hasattr(os, "O_NONBLOCK"):
+        pytest.skip("POSIX FIFO required")
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(b'{"audit_id":42}\n')
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    real_open = open
+    real_os_open = os.open
+
+    def replace_before_open(target, *args, **kwargs):
+        assert target == path
+        path.unlink()
+        os.mkfifo(path)
+        return real_open(target, *args, **kwargs)
+
+    def guard_open(name, flags, *args, **kwargs):
+        if os.fspath(name) == os.fspath(path):
+            # Fail rather than hang if a future regression drops the flag.
+            assert flags & os.O_NONBLOCK
+        return real_os_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(reader, "open", replace_before_open, raising=False)
+    monkeypatch.setattr(os, "open", guard_open)
+    if operation == "list":
+        result = reader.list_audit_log_entries()
+        assert result["source_status"] == "unavailable"
+        assert result["items"] == [] and result["total"] == 0
+    else:
+        with pytest.raises(reader.AuditSourceUnavailable, match="unavailable"):
+            if operation == "receipt":
+                reader.read_audit_receipt(42)
+            else:
+                reader.export_audit_log_csv()
+    assert stat.S_ISFIFO(path.stat().st_mode)
