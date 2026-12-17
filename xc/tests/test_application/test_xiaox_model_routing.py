@@ -87,6 +87,44 @@ def qualified_routes(account, monkeypatch):
     return primary, alternate, discovery
 
 
+@pytest.mark.parametrize("opening,closing", [("[", "]"), ('{"x":', "}")])
+@pytest.mark.parametrize("enabled", ["0", "1"])
+def test_deep_local_routing_json_preserves_defaults_and_env(
+    tmp_path, monkeypatch, opening, closing, enabled
+):
+    from app.infrastructure.llm.model_router import ModelRouter
+
+    config = tmp_path / "routing.json"
+    payload = '{"small_model":"ignored","unused":' + opening * 10000 + "0" + closing * 10000 + "}"
+    config.write_text(payload, encoding="utf-8")
+    original = config.read_bytes()
+    monkeypatch.setenv("FHD_MODEL_ROUTING_ENABLED", enabled)
+    monkeypatch.setenv("FHD_MODEL_LARGE", "env-large")
+
+    status = ModelRouter(str(config)).status()
+
+    assert status["enabled"] is (enabled == "1")
+    assert status["small_model"] == "deepseek-chat"
+    assert status["large_model"] == "env-large"
+    assert status["default_tier"] == "small"
+    assert status["qualified_selections"] == 0
+    assert config.read_bytes() == original
+
+
+def test_routing_programming_recursion_is_not_config_decode_failure(tmp_path, monkeypatch):
+    from app.infrastructure.llm.model_router import ModelRouter
+
+    config = tmp_path / "routing.json"
+    config.write_text("{}", encoding="utf-8")
+
+    def fail(*args):
+        raise RecursionError("programming error")
+
+    monkeypatch.setattr(ModelRouter, "_validate_tier", fail)
+    with pytest.raises(RecursionError, match="programming error"):
+        ModelRouter(str(config))
+
+
 @pytest.mark.parametrize("literal", ["1e309", "-1e309"])
 def test_nonfinite_model_routing_counts_use_existing_defaults(tmp_path, literal):
     from app.infrastructure.llm.model_router import ModelRouter

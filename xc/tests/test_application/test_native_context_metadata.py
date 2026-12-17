@@ -1,5 +1,7 @@
 """Malformed persisted context facts remain unknown without aborting projection."""
 
+import json
+
 import pytest
 
 from app.domain.task_lifecycle.native_context import (
@@ -127,3 +129,41 @@ def test_context_observation_requires_original_positive_attempt(attempt, kind, v
     assert result["recent_input_ratio"] == (0.0024 if valid else None)
     assert result["observed_at"] == (2 if valid else None)
     assert result["usage_basis"] == ("responses.usage.input_tokens" if valid else None)
+
+
+@pytest.mark.parametrize(
+    ("request_id", "valid"),
+    [("", False), (" ", False), ("\t\n", False), ("\u3000", False),
+     ("original", True), ("model_" + "a" * 32, True), ("legacy-请求", True)],
+)
+@pytest.mark.parametrize(
+    ("kind", "verified"), [("responses", False), ("market", True), ("litellm", True)]
+)
+def test_context_observation_requires_nonblank_original_request_id(request_id, valid, kind, verified):
+    row = {
+        "state": "completed", "model_identity_verified": True, "attempt": 1,
+        "gateway_kind": kind, "gateway_attempts_verified": verified,
+        "route_identity": "a" * 64, "_context_window": 5000,
+        "_context_compact_at": 4000, "_context_input_kind": "text",
+        "_context_input_receipt": {
+            "basis": "responses.usage.input_tokens", "count": 12, "observed_at": 2,
+        },
+        "usage": {"prompt_tokens": 12, "completion_tokens": 1, "total_tokens": 13},
+    }
+    # Model the real persisted model_requests mapping, including malformed keys.
+    raw = json.dumps({request_id: row}, ensure_ascii=False, sort_keys=True)
+    stored = json.loads(raw)
+    key, request = next(iter(stored.items()))
+    result = request_context_capacity(key, request)
+    assert json.dumps(stored, ensure_ascii=False, sort_keys=True) == raw
+    assert result["request_id"] == key
+    assert result["window_capacity"] == 5000
+    assert result["route_identity"] == "a" * 64
+    assert result["auto_compact_at"] == 4000
+    assert result["attempt"] == 1
+    assert result["current_remaining"] is None
+    assert result["status"] == ("observed" if valid else "unknown")
+    assert result["recent_input"] == (12 if valid else None)
+    assert result["recent_input_ratio"] == (0.0024 if valid else None)
+    assert result["usage_basis"] == ("responses.usage.input_tokens" if valid else None)
+    assert result["observed_at"] == (2 if valid else None)

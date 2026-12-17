@@ -34,6 +34,9 @@ describe('preview confirmation receipt integration (#2975)', () => {
     { outcome: 'succeeded' },
     { outcome: 'failed' },
     { outcome: [] },
+    { confirmable: 'false' }, { confirmable: 0 }, { confirmable: [] },
+    { committed: 'true' }, { committed: 1 }, { committed: {} },
+    { effect: 0 }, { effect: [] }, { effect: {} },
   ])('does not expose a destructive confirmation for conflicting evidence %j', inner => {
     const wrapper = mountPreview(inner)
     expect(wrapper.find('[data-testid="chat-destructive-preview"]').exists()).toBe(false)
