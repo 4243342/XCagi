@@ -757,3 +757,37 @@ def test_open_sync_request_preserves_http_error_identity(monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as caught:
         service._open_sync_request(opener, req, timeout=10)
     assert caught.value is error
+
+
+@pytest.mark.parametrize("invalid", [2**63, str(2**63), 10**100, str(10**100)])
+def test_out_of_range_pull_cursor_preserves_checkpoint_and_recovers(store, monkeypatch, invalid):
+    from io import BytesIO
+
+    from app.domain.shared_services import xcmax_sync_service as svc
+
+    db, path = store
+    assert db.store_pulled_changes([_change(1)]) == 1
+    page = [_change(2), _change(invalid)]
+    with pytest.raises(ValueError, match="signed-64-bit"):
+        db.store_pulled_changes(page)
+    assert _physical_state(path) == (["1"], 1)
+    replies = iter([page, [_change(2)]])
+    monkeypatch.setattr(
+        svc,
+        "_open_sync_request",
+        lambda *a, **k: BytesIO(json.dumps({"success": True, "data": next(replies)}).encode()),
+    )
+    result = svc.pull_from_remote("127.0.0.1", 9999)
+    assert result["pulled"] == 0 and "signed-64-bit" in result["error"]
+    assert _physical_state(path) == (["1"], 1)
+    assert svc.pull_from_remote("127.0.0.1", 9999)["pulled"] == 1
+    assert _physical_state(path) == (["1", "2"], 2)
+
+
+@pytest.mark.parametrize("cursor", [2**63 - 1, str(2**63 - 1)])
+def test_maximum_sqlite_pull_cursor_is_durable_and_replay_safe(store, cursor):
+    db, path = store
+    page = [_change(cursor)]
+    assert db.store_pulled_changes(page) == 1
+    assert xcmax_sync.SyncDb().store_pulled_changes(page) == 0
+    assert _physical_state(path) == ([str(cursor)], int(cursor))
