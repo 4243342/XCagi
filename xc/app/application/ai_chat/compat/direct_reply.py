@@ -291,6 +291,10 @@ async def direct_reply(
     attachments = context.get("multimodal_attachments")
     visual = isinstance(attachments, list) and any(map(is_visual, attachments))
     eligible = direct_reply_eligible(body, context)
+    if visual and context.get("retry_of"):
+        eligible = direct_reply_eligible(body, {
+            k: v for k, v in context.items() if k not in ("retry_of", "idempotency_key")
+        })
     if not visual and not eligible:
         return None
     from app.application.agent_orchestrator.chat_trace import attach_chat_trace_run
@@ -362,8 +366,10 @@ async def direct_reply(
                     evidence = decision.get("evidence") or decision.get("reply")
                     if not isinstance(evidence, str) or not evidence.strip():
                         return _failure("未取得可用于任务的画面信息。", "vision_empty", lane="vision")
+                    from .runtime import resolve_file_context
+
                     context["file_context"] = {
-                        **(context.get("file_context") or {}), "untrusted_visual_observations": evidence[:12000],
+                        **resolve_file_context(context), "untrusted_visual_observations": evidence[:12000],
                     }
                     return None
             correcting = platform and decision is not None and decision["action"] == "read" and not _valid_read(decision)
@@ -380,7 +386,15 @@ async def direct_reply(
         except (APIError, RuntimeError, *RECOVERABLE_ERRORS) as exc:
             logger.warning("direct decision unavailable: %s", type(exc).__name__)
             if visual:
-                return _failure("视觉模型调用失败，本轮未读到画面。请检查账号的视觉模型配置。", "vision_unavailable", lane="vision")
+                status = getattr(exc, "status_code", None)
+                logger.warning("vision request failed, status=%s", status)
+                detail = {
+                    400: "账号没有可用的视觉模型，或模型不接受本次附件。",
+                    401: "账号登录已失效，请重新登录。",
+                    403: "当前账号无权调用该视觉模型。",
+                    429: "视觉模型当前繁忙，请稍后重试。",
+                }.get(status, "视觉模型暂时不可用，请稍后重试。")
+                return _failure("本轮未读到画面。" + detail, "vision_unavailable", lane="vision")
             return None
         if correcting and decision and decision["action"] == "reply":
             return None

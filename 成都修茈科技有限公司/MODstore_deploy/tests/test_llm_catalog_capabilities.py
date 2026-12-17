@@ -420,7 +420,8 @@ async def test_gateway_alias_limits_use_all_visible_deployments_and_hide_credent
         return {
             "model_name": alias,
             "litellm_params": {"model": model, "api_key": "secret", "api_base": "private"},
-            "model_info": {"max_input_tokens": input_limit, "max_output_tokens": 4096},
+            "model_info": {"max_input_tokens": input_limit, "max_output_tokens": 4096,
+                           "supports_vision": input_limit is not None},
         }
 
     def payload(url, _kwargs):
@@ -445,6 +446,9 @@ async def test_gateway_alias_limits_use_all_visible_deployments_and_hide_credent
     assert error is None
     detailed = llm_catalog._models_detailed("litellm", [row["id"] for row in records], records)
     by_id = {row["id"]: row["model_capabilities"] for row in detailed}
+    operations = {row["id"]: row["capabilities"]["operations"] for row in detailed}
+    assert "vision" in operations["code-alias"]
+    assert "vision" not in operations["unknown-alias"]
     assert by_id["code-alias"] == {
         "max_input_tokens": 65536,
         "max_output_tokens": 4096,

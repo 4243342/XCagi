@@ -92,7 +92,7 @@
     "ttsToggle": "Voice playback",
     "ttsOn": "Voice playback on",
     "ttsOff": "Voice playback off",
-    "uploadTitle": "Upload Excel, Word (.docx), image, or PDF",
+    "uploadTitle": "Upload Excel, Word (.docx), image, video, or PDF",
     "uploadAttachment": "Upload attachment",
     "officeDocking": "Parse office file",
     "officeDockingBusy": "Parsing file",

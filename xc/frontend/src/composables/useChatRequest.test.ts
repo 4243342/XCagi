@@ -36,6 +36,20 @@ describe('useChatRequest', () => {
     request = useChatRequest(makeDeps())
   })
 
+  it('reuses media only on the original session and turn retry', () => {
+    const deps = makeDeps()
+    const rows = [{ kind: 'video', data_url: 'data:video/mp4;base64,AA==' }]
+    deps.consumeMultimodalIntoPlannerContext.mockImplementation(ctx => { ctx.multimodal_attachments = rows })
+    const api = useChatRequest(deps)
+    const scope = { sessionId: 'session-1', turnId: 'a' }
+    api.buildPlannerChatRequestPayload('看视频', undefined, scope)
+    const retry = (sessionId: string) => api.buildPlannerChatRequestPayload(
+      '看视频', { retryOf: 'a' }, { sessionId, turnId: 'b' }).body.context
+    expect(retry('session-1')).toMatchObject({ multimodal_attachments: rows })
+    expect(retry('other')).not.toHaveProperty('multimodal_attachments')
+    expect(deps.consumeMultimodalIntoPlannerContext).toHaveBeenCalledOnce()
+  })
+
   it('returns request API', () => {
     expect(typeof request.buildPlannerChatRequestPayload).toBe('function')
     expect(typeof request.requestChatByMode).toBe('function')

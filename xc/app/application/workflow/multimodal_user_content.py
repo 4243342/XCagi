@@ -69,13 +69,19 @@ def _jpeg(image, edge: int) -> str:
 def _maybe_downscale_image_jpeg(raw: bytes, mime: str, *, strict=False) -> tuple[str, str]:
     try:
         from PIL import Image, ImageOps
-
+    except ImportError:
+        if strict:
+            raise
+        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"), mime
+    try:
         with Image.open(io.BytesIO(raw), formats=["JPEG", "PNG", "WEBP", "GIF"]) as im:
             if im.width * im.height > 32_000_000:
                 raise ValueError("oversized image")
             ImageOps.exif_transpose(im, in_place=True)
             return _jpeg(im, 2048), "image/jpeg"
-    except (ImportError, *RECOVERABLE_ERRORS):
+    except Image.DecompressionBombError as exc:
+        raise ValueError("oversized image") from exc
+    except RECOVERABLE_ERRORS:
         if strict:
             raise
         return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"), mime
@@ -111,6 +117,8 @@ def _video_parts(raw: bytes, mime: str, samples: int, index: int):
                 continue
             last = frame.pts
             t = float((last - start) * stream.time_base)
+            if frame.width * frame.height > 16_777_216:
+                raise ValueError("oversized frame")
             im = frame.to_image()
             if frame.rotation:
                 im = im.rotate(frame.rotation, expand=True)
