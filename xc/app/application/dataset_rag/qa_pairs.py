@@ -13,6 +13,7 @@ import io
 import json
 from typing import Any
 
+from app.application.dataset_rag.store_identity import _pairs
 from app.infrastructure.rag import RetrievedChunk
 
 MAX_QA_PAIRS = 2000
@@ -132,7 +133,11 @@ def _rows_from_text(text: str, *, strict: bool = False) -> list[tuple[Any, Any]]
         return []
     if body[0] in "[{":
         try:
-            decoded = json.loads(body)
+            decoded = json.loads(body, object_pairs_hook=_pairs if strict else None)
+        except RecursionError as exc:
+            if not strict:
+                raise
+            raise ValueError("qa pairs JSON is not valid") from exc
         except ValueError as exc:
             raise ValueError("qa pairs JSON is not valid") from exc
         return _coerce_rows(decoded, strict=strict)

@@ -448,3 +448,32 @@ def test_nul_faq_legacy_read_and_normal_identity_unchanged() -> None:
     assert len(normalize_qa_pairs(normal, strict=True)) == 1
     assert normalize_qa_pairs([], strict=True) == []
 
+@pytest.mark.parametrize("payload", [
+    '[{"question":"first","question":"second","answer":"valid"}]',
+    '[{"question":"valid","answer":"first","answer":"second"}]',
+    '{"question":"valid","answer":"valid","nested":{"key":1,"key":2}}',
+    r'[{"question":"first","\u0071uestion":"second","answer":"valid"}]',
+    "[" * 10000 + "0" + "]" * 10000,
+    '{"question":"valid","answer":' + "[" * 10000 + "0" + "]" * 10000 + "}",
+])
+@pytest.mark.parametrize("replace", [True, False])
+def test_ambiguous_or_recursive_faq_json_preserves_snapshot(tmp_path, payload, replace) -> None:
+    service = _service(tmp_path)
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS[:1], access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    with pytest.raises(ValueError, match="qa pairs JSON is not valid"):
+        normalize_qa_pairs(payload, strict=True)
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 2
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+def test_strict_faq_json_preserves_valid_and_legacy_duplicate_behavior() -> None:
+    assert normalize_qa_pairs(json.dumps(_PAIRS), strict=True) == normalize_qa_pairs(_PAIRS, strict=True)
+    assert normalize_qa_pairs("[]", strict=True) == []
+    payload = '[{"question":"first","question":"second","answer":"valid"}]'
+    assert normalize_qa_pairs(payload) == normalize_qa_pairs([("second", "valid")])
