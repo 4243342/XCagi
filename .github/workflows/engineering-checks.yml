@@ -163,6 +163,9 @@ jobs:
           tests/routes/test_mod_store_routes.py
           tests/test_application/test_super_employee_history_index.py
           tests/test_application/test_mcp_tools.py
+          tests/test_application/test_goal_verification_budget.py::test_phase_deadline_uses_original_finite_time_authority
+          tests/test_application/test_goal_verification_budget.py::test_phase_deadline_keeps_original_fallback_and_verifier_identity
+          tests/test_application/test_tool_process_cleanup.py::test_supervisor_continues_cleanup_after_connection_close_failure
           tests/test_routes/test_mobile_component_boundaries.py
           tests/test_routes/test_mobile_api_extensions_ext3.py
           tests/test_routes/test_mobile_api_extensions_ext2.py
@@ -177,6 +180,15 @@ jobs:
           assert suites and all(suite.get(key) == "0" for suite in suites for key in ("failures", "errors", "skipped"))
           cases = [case for suite in suites for case in suite.findall("testcase")]
           assert sum(case.get("name", "").startswith("test_corrupt_payload_cannot_be_hidden_by_terminal[") for case in cases) == 12
+          assert sum(case.get("name", "").startswith("test_supervisor_continues_cleanup_after_connection_close_failure[") for case in cases) == 12
+          deadline_names = [case.get("name", "") for case in cases
+                            if case.get("classname", "").endswith(".test_goal_verification_budget")
+                            and case.get("name", "").startswith("test_phase_deadline_")]
+          finite_names = [name for name in deadline_names
+                          if name.startswith("test_phase_deadline_uses_original_finite_time_authority[")]
+          assert len(finite_names) == len(set(finite_names)) == 24
+          assert deadline_names.count("test_phase_deadline_keeps_original_fallback_and_verifier_identity") == 1
+          assert len(deadline_names) == 25
           PY
       - name: Preserve integrated runtime test evidence
         if: always()
@@ -733,7 +745,8 @@ jobs:
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_legacy_recursive_row_is_quarantined_and_sql_continues \
-            tests/test_neuro_bus/test_learning_checkpoint_isolation.py
+            tests/test_neuro_bus/test_learning_checkpoint_isolation.py \
+            tests/test_neuro_bus/test_learning_sample_numeric_bounds.py
           python - <<'PY'
           import os
           from pathlib import Path
@@ -765,6 +778,27 @@ jobs:
               case.find(tag) is None
               for case in recursive_cases for tag in ("skipped", "failure", "error")
           )
+          numeric_cases = [
+              case for case in report.iter("testcase")
+              if case.attrib.get("classname", "").endswith(".test_learning_sample_numeric_bounds")
+          ]
+          expected_numeric = {
+              "test_invalid_sample": 24,
+              "test_valid_sample": 1,
+              "test_zero_probability_not_invented": 1,
+              "test_reject_features_outside_float32": 6,
+              "test_direct_window_preserves_healthy_sample": 4,
+              "test_direct_invalid_numeric_rejected": 12,
+              "test_accept_finite_float32_bounds": 5,
+          }
+          numeric_names = [case.attrib["name"] for case in numeric_cases]
+          assert len(numeric_names) == len(set(numeric_names)) == sum(expected_numeric.values())
+          for test, count in expected_numeric.items():
+              assert sum(name == test or name.startswith(test + "[") for name in numeric_names) == count, test
+          assert all(
+              case.find(tag) is None
+              for case in numeric_cases for tag in ("skipped", "failure", "error")
+          ), "Learning numeric boundary scenarios must all pass"
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/knowledge-original-acl.xml" \
             tests/test_routes/test_knowledge_standalone_approval.py

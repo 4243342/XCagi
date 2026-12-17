@@ -183,6 +183,19 @@ describe('conflicting preview identity and confirmation evidence (#2975)', () =>
   })
 
   it.each([
+    { confirmable: 'false' }, { confirmable: 0 }, { confirmable: [] },
+    { committed: 'true' }, { committed: 1 }, { committed: {} },
+    { effect: 0 }, { effect: [] }, { effect: {} },
+  ])('rejects malformed explicit inner preview fields %j', other => {
+    for (const data of [{ execution: other }, { data: { execution: other } }]) {
+      const record = readChatExecution({ execution: preview, data })
+      expect(record).toMatchObject({ effect: 'unknown', outcome: 'unknown' })
+      expect(chatFailureRecoveryText(record)).toContain('不要重复提交')
+    }
+  })
+
+  it.each([
+    { execution: preview, data: { execution: { confirmable: null, committed: null, effect: null } } },
     { execution: preview, data: { execution: { outcome: null } } },
     { execution: preview, data: { execution: { outcome: '' } } },
     { execution: preview, data: { execution: { outcome: 'none' } } },
