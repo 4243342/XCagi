@@ -543,8 +543,8 @@ class SyncDb:
             if isinstance(value, bool) or not isinstance(value, (int, str)):
                 raise ValueError("sync changes require an integer cursor")
             cursor = int(value)
-            if cursor <= 0 or (ids and cursor <= ids[-1]):
-                raise ValueError("sync change cursors must be positive and increasing")
+            if not 0 < cursor < 2**63 or (ids and cursor <= ids[-1]):
+                raise ValueError("sync change cursors must be positive signed-64-bit integers and increasing")
             ids.append(cursor)
 
         now = datetime.now().isoformat(timespec="seconds")
