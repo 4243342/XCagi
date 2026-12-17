@@ -21,7 +21,7 @@ val injectedVersionCode: Int =
 val injectedVersionName: String =
     (project.findProperty("androidVersionName") as String?)?.takeIf { it.isNotBlank() }
         ?: System.getenv("XCAGI_ANDROID_VERSION_NAME")?.takeIf { it.isNotBlank() }
-        ?: "1.0.1.9"
+        ?: "1.0.2.0"
 
 android {
     namespace = "com.xiuci.xcagi.mobile"

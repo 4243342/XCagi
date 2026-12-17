@@ -152,7 +152,12 @@ def _scan_source(
         path_info = target.stat()
         if not stat.S_ISREG(path_info.st_mode):
             return "unavailable", [], 0
-        with target.open("rb") as fh:
+        # The path can change after stat; do not block on a substituted FIFO.
+        with open(
+            target,
+            "rb",
+            opener=lambda name, flags: os.open(name, flags | getattr(os, "O_NONBLOCK", 0)),
+        ) as fh:
             opened_info = os.fstat(fh.fileno())
             if not stat.S_ISREG(opened_info.st_mode) or not _same_file(path_info, opened_info):
                 return "unavailable", [], 0
