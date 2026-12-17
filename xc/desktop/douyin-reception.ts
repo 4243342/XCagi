@@ -1,5 +1,6 @@
 import { BrowserWindow, dialog, session } from 'electron'
 import { comments } from './reception-comments'
+import { follow, inspectFollow } from './douyin-follow'
 import { createHash, createHmac } from 'node:crypto'
 import { desktopWorkspaceToken } from './backend-env'
 
@@ -211,6 +212,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   let pending: Data | undefined
   let lastStatus = '', commentNotice = '', armed = false, detected = 0, generated = 0, submitted = 0
   const guests = new Map<string, BrowserWindow>()
+  const followed = new Set<string>()
   const seen = new Set<string>()
   const ready = new Set<string>()
   let catchup = false, latestDM = false
@@ -312,6 +314,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (!self || self.isDestroyed()) return {error:'独立窗口已关闭'}
     const current = self
+    if (data.action === 'douyin_follow' && listening) {
+      return follow(data, scope, service, url => site(current.webContents.session, url, false),
+        () => current===self && listening && !current.isDestroyed() && live(),
+        () => inspect(current, 'identify'), followed)
+    }
     if (data.action === 'observe' && listening && data.guests && !pending) {
       const targets: string[] = JSON.parse(data.guests)
       for (const [slug, win] of guests) if (!targets.includes(slug) || win.isDestroyed()) {
@@ -354,8 +361,13 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       listening = true
       current.webContents.setAudioMuted(true)
       chat.webContents.setAudioMuted(true)
+      const args = ['profile',profile,false,owner].map(v=>JSON.stringify(v)).join(',')
+      const relation = await chat.webContents.executeJavaScriptInIsolatedWorld(1001, [
+        {code:'('+inspectFollow.toString()+')('+args+')'}
+      ]).catch(()=>({state:'unavailable'}))
+      console.info('[小X接待] 本人主页关注状态只读',relation.state)
       await inspect(chat,'open')
-      return {status:'已绑定，正在建立接待基线'}
+      return {status:'已绑定，正在建立接待基线',relation:relation.state}
     }
     if (!listening) return {action:'bind',service,owner,alias:other.alias || '',status:'正在核对等级与账号'}
     if (data.action === 'skip' && data.event === pending?.event) {

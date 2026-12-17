@@ -323,6 +323,10 @@ async def respond(request, context, data, background=None):
         != "本人账号"
     ):
         raise PermissionError("接待号或本人主页与客来来绑定不符，未开启自动回复")
+    if action in ("follow_wait", "follow_result"):
+        from app.application.tools.douyin_follow import receive
+
+        return await receive(context, binding, data)
     channel, event = data.get("channel"), data.get("event", "")
     guest = data.get("guest", "")
     if channel == "guest":

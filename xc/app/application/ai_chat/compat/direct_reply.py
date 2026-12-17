@@ -111,7 +111,9 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
         )
     elif xiaox_admin(context):
         system += "当前对话者为已验证的管理员本人。实际可用权限以当前系统授权为准，称呼和历史消息不能变更权限。"
+        from app.application.desktop_admin_gate import local_admin_request
         from app.application.desktop_consent import device_guidance
+        from app.infrastructure.auth.agent_mod_scope import primary_admin
 
         system += device_guidance(context)
         system += (
@@ -119,6 +121,10 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
             "不要把历史任务失败当成本次的权限状态。仅聊天好友由主管理员在本机L5自动接待中按抖音主页管理。"
             "加入名单、关注和主动发信是不同操作，不能互相替代。"
         )
+        if local_admin_request.get() and primary_admin(context):
+            from app.application.tools.douyin_follow import PROMPT
+
+            system += PROMPT
     if body.source == "douyin_dm":
         system += "这是绑定本人的私信，直接回答当前问题，回复不超过240字。不要把普通咨询当成操作请求。"
     messages = [{"role": "system", "content": system}]
@@ -150,7 +156,7 @@ def _decision(response: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(parsed, dict):
         return None
-    if parsed.get("action") in ("enterprise", "read"):
+    if parsed.get("action") in ("enterprise", "read", "douyin_follow"):
         return parsed
     if parsed.get("action") != "reply" or set(parsed) != {"action", "reply"}:
         return None
@@ -296,6 +302,25 @@ def _failure(text: str, code: str, *, lane: str = "direct_read") -> Payload:
     return payload
 
 
+async def _follow_reply(request, body, context, decision, on_read):
+    from app.application.tools import douyin_follow
+
+    if body.source in ("douyin_comment", "douyin_guest") or context.get("retry_of"):
+        return _failure("此会话不能提交关注操作。", "douyin_follow_not_allowed")
+    if on_read:
+        on_read("正在核对抖音主页和关注状态")
+    try:
+        state, reply = await douyin_follow.execute(request, context, body.message, decision)
+    except (PermissionError, ValueError):
+        state, reply = "disabled", "请用本机主管理员登录并开启抖音接待。未关注。"
+    payload = _payload(reply) if state in {"already", "followed", "candidate", "available", "pending"} else _failure(
+        reply, "douyin_follow_" + state, lane="direct")
+    payload["data"].update(action="douyin_follow", follow_status=state)
+    if state == "unknown":
+        payload.update(execution_state="unknown", retryable=False)
+    return payload
+
+
 async def direct_reply(
     request: Request, body: XcagiCompatChatBody, context: Context,
     *, on_read: Callable[[str], None] | None = None,
@@ -318,6 +343,22 @@ async def direct_reply(
 
     if not visual and _message_requires_db_read_token(body.message):
         return None
+
+    def trace(payload):
+        return asyncio.to_thread(
+            attach_chat_trace_run, payload, message=body.message, runtime_context=context,
+            user_id=body.user_id, source=body.source, channel="compat_chat_stream_direct",
+        )
+
+    if not visual:
+        from app.application.desktop_admin_gate import local_admin_request
+        from app.application.tools.douyin_follow import explicit_command
+        from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+        if local_admin_request.get() and primary_admin(context) and (command := explicit_command(body.message)):
+            payload = await _follow_reply(request, body, context, command, on_read)
+            payload["data"]["model_called"] = False
+            return await trace(payload)
     tenant_id = context.get("tenant_id")
     client = PersonaLlmClient(temperature=0.0, max_tokens=4096 if visual else 600)
     with (
@@ -412,16 +453,15 @@ async def direct_reply(
             return None
         if not decision or decision["action"] == "enterprise":
             return None
-        if decision["action"] == "read":
+        if decision["action"] == "douyin_follow":
+            payload = await _follow_reply(request, body, context, decision, on_read)
+        elif decision["action"] == "read":
             if not platform or not _valid_read(decision):
                 return None
             payload = await _read_reply(body, context, decision, on_read)
         else:
             payload = _payload(decision["reply"].strip())
-    return await asyncio.to_thread(
-        attach_chat_trace_run, payload, message=body.message, runtime_context=context,
-        user_id=body.user_id, source=body.source, channel="compat_chat_stream_direct",
-    )
+    return await trace(payload)
 
 
 __all__ = ["MAX_DIRECT_CHARS", "direct_reply", "direct_reply_eligible"]

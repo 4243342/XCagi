@@ -14,6 +14,7 @@ const guest = ref('')
 const guests = ref<string[]>([])
 const binding = ref('')
 const contactStatus = ref('')
+const relation = ref('')
 const profileFromUrl = (text: string) => text.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)?.[1]
 function readContacts(saved: Data) {
   if (saved.guests) guests.value = JSON.parse(saved.guests)
@@ -42,14 +43,17 @@ const status = ref('接待客来来已绑定的本人和仅聊天好友。启动
 const active = ref(false)
 const pending = ref(false)
 let generation = 0
+let toolStream: AbortController | undefined
 let timer: ReturnType<typeof setTimeout>
 type Data = Record<string, string>
 const request = (data: Data) => api.post<Data>('/api/desktop/automation/reception', data, { retry: false })
 function stop() {
   generation++
+  toolStream?.abort()
   clearTimeout(timer)
   url.value = binding.value = contactStatus.value = guest.value = ''
   guests.value = []
+  relation.value = ''
   legacy.value = loading.value = primary.value = active.value = pending.value = false
   status.value = '已停止接待'
   void host.reception({ action: 'stop' })
@@ -79,6 +83,27 @@ async function openPanel() {
     if (id === generation) status.value = e instanceof Error ? e.message : '读取客来来失败'
   } finally {
     if (id === generation) loading.value = false
+  }
+}
+async function followTools(id: number, binding: Data, identity: string) {
+  toolStream?.abort()
+  const stream = toolStream = new AbortController()
+  const current = () => generation === id && identity === resolveChatIdentity() && !stream.signal.aborted
+  while (current()) {
+    try {
+      const call = await api.post<Data>('/api/desktop/automation/reception', { ...binding, action:'follow_wait' },
+        { retry:false, signal:stream.signal, timeoutMs:30000, quiet:true })
+      if (!current()) return
+      if (call.action === 'idle') continue
+      if (call.action !== 'douyin_follow') throw new Error(call.error || '等待关注工具连接')
+      const result = await host.reception({ ...call, ...approvalContext() })
+      if (result.action !== 'follow_result') throw new Error(result.error || '未取得关注回执')
+      if (identity === resolveChatIdentity()) await request({ ...binding, ...result })
+    } catch (error) {
+      if (!current()) return
+      contactStatus.value = error instanceof Error ? error.message : '关注工具暂时不可用'
+      await new Promise(resolve => setTimeout(resolve, 3000))
+    }
   }
 }
 async function start() {
@@ -131,6 +156,10 @@ async function start() {
           if (decision.review) { reviews++; reason = decision.review }
           let receipt = await host.reception(decision)
           if (generation !== id) return
+          if (decision.action === 'listen' && !receipt.error && primary.value) {
+            relation.value = ({already:'已关注本人账号',pending:'本人关注申请待通过',available:'未关注本人账号'} as Data)[receipt.relation] || ''
+            void followTools(id, { scope, profile, service:event.service, owner:event.owner }, identity)
+          }
           if (receipt.action === 'claim') {
             const claim = await request({ ...receipt, scope, profile })
             if (generation !== id) return
@@ -166,6 +195,7 @@ async function start() {
     <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
     <p>L5 起可自动接待。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
     <label v-if="legacy && !active">本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
+    <p v-if="primary && active">{{ relation ? relation + '。' : '' }}发送「关注抖音号 账号」或「关注 主页链接」可直接关注。昵称仅查候选，不会发私信。</p>
     <details v-if="primary && !legacy && binding">
       <summary>仅聊天好友 · {{ guests.length }}</summary>
       <p>只接待新私信，不执行任务，不使用你的个人记忆。保存主页不会自动关注或主动发信。</p>

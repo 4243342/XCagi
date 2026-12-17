@@ -251,3 +251,66 @@ async def test_chat_contacts_scoped_to_pair_and_current_approval(tmp_path, monke
     with pytest.raises(PermissionError):
         wallet.chat_contacts(scope, binding)
     assert not wallet.chat_contacts(scope, wallet.browser_reception_scope(scope))
+
+
+@pytest.mark.asyncio
+async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_current_turn(store, monkeypatch):
+    import asyncio
+    import json
+
+    from app.application.tools import douyin_follow as follow
+    from tests.test_application.test_direct_reply_lane import _body, _patch_answer
+    from app.application.ai_chat.compat.direct_reply import direct_reply
+
+    monkeypatch.setattr(reception, "account", lambda _: ((), "bound"))
+    monkeypatch.setattr(follow, "_session", lambda _: "current")
+    monkeypatch.setattr(follow, "_host_key", lambda: b"fixture")
+    monkeypatch.setattr(follow, "primary_admin", lambda c: c.get("primary"))
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", follow.primary_admin)
+    monkeypatch.setattr(follow, "platform_level", AsyncMock(return_value=5))
+    target = "https://www.douyin.com/user/this_is_a_profile"
+    command = dict(action="douyin_follow", kind="profile", target=target, check=False)
+    message = "关注 " + target
+    model = _patch_answer(monkeypatch, json.dumps(command))
+    ctx = dict(primary=True, turn_id="one", chat_approval_mode="full")
+    token = follow.local_admin_request.set(True)
+    try:
+        assert not follow.target_from_message(command, "请关注另外一个人")
+        assert not follow.target_from_message(command, message + " " + target)
+        assert not follow.target_from_message(dict(command, target="wrong", kind="number"), "昵称 wrong")
+        assert (await follow.execute(None, {}, message, command))[0] == "disabled"
+        assert (await follow.execute(None, dict(ctx, chat_approval_mode="manual"), message, command))[0] == "manual"
+        async def dispatch(context):
+            waiting = asyncio.create_task(follow.receive(context, "bound", {"action": "follow_wait"}))
+            await asyncio.sleep(0)
+            task = asyncio.create_task(direct_reply(None, _body(message), context))
+            request = await asyncio.wait_for(waiting, 2)
+            assert request["signature"] == follow._sign(request["payload"])
+            action = json.loads(request["payload"])
+            assert action["target"] == "this_is_a_profile"
+            assert not action["check"]
+            current = json.dumps(dict(id=action["id"], state="followed", number="fixture"))
+            result = dict(action="follow_result", result=current, signature=follow._sign(current, result=True))
+            with pytest.raises(PermissionError):
+                await follow.receive(context, "bound", dict(result, signature=request["signature"]))
+            await follow.receive(context, "bound", result)
+            return await task
+
+        reply = await dispatch(ctx)
+        assert reply["data"]["follow_status"] == "followed" and "重新打开主页" in reply["response"]
+        assert not follow._calls
+        model.assert_not_awaited()
+        assert not reply["data"]["model_called"]
+        assert not follow.explicit_command("不要" + message)
+        assert follow.explicit_command("查关注抖音号 abc123")["check"]
+        assert (await follow.execute(None, ctx, message, command))[0] == "offline"
+        waiting = asyncio.create_task(follow.receive(ctx, "bound", {"action": "follow_wait"}))
+        await asyncio.sleep(0)
+        try:
+            assert (await follow.execute(None, ctx, message, command))[0] == "followed"
+            assert not waiting.done()
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+    finally:
+        follow.local_admin_request.reset(token)
