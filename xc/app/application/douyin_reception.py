@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 
 from app.application.agent_task_context import authorized_personal_memory_id
 from app.application.computer_use import ComputerUseService
