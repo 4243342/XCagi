@@ -144,6 +144,11 @@ def _production_server(app: Any):
                     "message": "工具参数不满足已发布的能力契约",
                     "schema_violation": schema_violation(error),
                 }
+                if params.name == "execute_read":
+                    result["message"] = (
+                        "execute_read 必填 tool_id、action、params 对象，不传 schema_digest。"
+                        "检索或描述得到的契约用 execute_action，保留原参数和调用标识，不重复检索。"
+                    )
                 if params.name == "assess_task" and result["schema_violation"]["path"].endswith(".evidence"):
                     result["message"] = '所有维度的 evidence 都须为原文字符串数组，如 ["用户原话"]。请一并修正后提交。'
                 result = await anyio.to_thread.run_sync(

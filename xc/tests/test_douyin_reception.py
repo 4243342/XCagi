@@ -430,3 +430,38 @@ def test_follower_lookup_never_grants_follow_authority():
     prior.insert(0, {"role": "user", "content": "示例昵称"})
     assert fan_continuation("在你粉丝里面有", {"recent_messages": prior}) == cmd
     assert not fan_continuation("在你粉丝里面有，直接关注", {"recent_messages": prior})
+
+
+@pytest.mark.asyncio
+async def test_owner_followup_uses_delivered_topic_after_failed_turns(store, monkeypatch):
+    from app.application.ai_chat.compat import direct_reply as lane, entry
+    from app.application.tools import platform_read
+
+    topic = "现在我有多少客户"
+    for i, text in enumerate([topic, "你去管理端看呀", "根因是什么", "那你解决这个问题呀"]):
+        key = "pair", "dm", str(i)
+        assert reception.exchange(key, "draft", text, "未取得客户统计")
+        assert reception.exchange(key, "claim", reply="未取得客户统计")
+        assert reception.exchange(key, "receipt", reply="未取得客户统计")
+    assert reception.exchange(("pair", "dm", "unsent"), "draft", "私人草稿", "未发送")
+    history = reception.exchange(("pair", "dm", "new"), "history")
+    monkeypatch.setattr(platform_read, "platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(lane, "_personal_recall", lambda *args: "")
+    monkeypatch.setattr("app.application.agent_orchestrator.chat_trace.attach_chat_trace_run",
+                        lambda payload, **kw: payload)
+    async def classify(messages):
+        assert messages[1]["content"] == topic
+        assert messages[-1]["content"] == "现在呢"
+        assert "未发送" not in str(messages)
+        return {"choices": [{"message": {"content": '{"action":"read","queries":["enterprise_customers"]}'}}]}
+    monkeypatch.setattr(lane.PersonaLlmClient, "chat_completion", AsyncMock(side_effect=classify))
+    read = AsyncMock(return_value={"success": True, "data": {"enterprise_customers": 47}})
+    monkeypatch.setattr(platform_read, "execute_platform_read", read)
+
+    async def route(request, body):
+        return await lane.direct_reply(request, body, {**body.context, "_actor_authorization": {}})
+    monkeypatch.setattr(entry, "execute_compat_chat", route)
+    reply = await reception.owner_reply(None, {}, "pair", "dm", "new", "现在呢", history)
+    assert reply == "企业客户 47 位。"
+    assert read.await_count == 1 and read.await_args.args[:3] == (
+        "delivery", "overview", {"sections": ["enterprise_customers"]})

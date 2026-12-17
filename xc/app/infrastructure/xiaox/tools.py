@@ -470,6 +470,22 @@ class XiaoxToolBridge:
                     query,
                     ((".".join(k), s.description, s.owner_mod_id or "") for k, s in candidates.items()),
                 )
+                # Resolve omitted subjects only for the initial read projection.
+                # Earlier messages never rank writes or change an explicit search.
+                history = binding.run.metadata.get("_xiaox_history")
+                if inline_only and not binding.run.metadata.get("runtime_hierarchy") and isinstance(history, list):
+                    prior = " ".join(
+                        str(turn.get("content") or "")[:80] for turn in reversed(history[-16:])
+                        if isinstance(turn, dict) and turn.get("role") == "user"
+                    )[:200]
+                    if prior:
+                        hints = capability_search_scores(prior, (
+                            (".".join(k), s.description, s.owner_mod_id or "")
+                            for k, s in candidates.items() if host_read_eligible(s)
+                        ))
+                        for key, weight in hints.items():
+                            if weight > 0 and not scores.get(key):
+                                scores[key] = 1
                 candidates = {
                     key: spec for key, spec in candidates.items()
                     if scores.get(".".join(key), 0) > 0 or ".".join(key) in preferred_actions
@@ -679,6 +695,26 @@ class XiaoxToolBridge:
             )
         return result
 
+    def _guide_discovered_read(self, binding: XiaoxBinding, args: dict, result: dict) -> None:
+        """An unprojected read stays rejected. Only suggest a published, live read-only call."""
+        identity = [args.get("tool_id"), args.get("action")]
+        digest = self._published_entries(binding.metadata).get(canonical_digest(identity))
+        if not digest or args.get("schema_digest", digest) != digest:
+            return
+        try:
+            spec = self.authorized_action_spec(binding, args, describe=True)
+        except XiaoxBindingError:
+            return
+        if not host_read_eligible(spec) or digest != spec.schema_digest:
+            return
+        params = coerce_schema_scalars(spec.input_schema, args["params"])
+        if action_schema_violation(spec, params):
+            return
+        result.update(
+            message="已找到只读契约。不要重复搜索或使用 execute_read，按 next_call 调用 execute_action。",
+            next_call={"name": "execute_action", "arguments": {**args, "params": params, "schema_digest": digest}},
+        )
+
     def reject_invalid_schema(
         self, token: str, name: str, result: dict[str, Any]
     ) -> dict[str, Any]:
@@ -794,8 +830,10 @@ class XiaoxToolBridge:
                         "message": str(exc),
                         "retryable": exc.code == "capability_catalog_unavailable",
                     }
+                    if exc.code == "capability_not_projected":
+                        self._guide_discovered_read(binding, arguments, result)
                     self.store.observe_tool_result(
-                        binding.run_id, name, arguments, result,
+                        binding.run_id, "execute_read", arguments, result,
                         generation=binding.metadata["generation"],
                     )
                     return result
@@ -874,7 +912,8 @@ class XiaoxToolBridge:
             if employee_spec is not None and employees[offset:end]:
                 published.append(employee_spec)
             self._remember_contracts(binding, published)
-            next_step = ("选择相符的契约直接执行，不要重复搜索已有能力。" if page else "没有匹配动作，不重复相同查询。")
+            next_step = ("选中后直接用 execute_action，传 tool_id、action、params，不必再 describe。"
+                         "execute_read 仅支持首层列出的只读项。" if page else "没有匹配动作，不重复相同查询。")
             if offset == 0:
                 from app.application.desktop_consent import device_guidance, local_input_session
 

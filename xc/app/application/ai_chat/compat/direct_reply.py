@@ -27,7 +27,6 @@ from .protocols import Context, Payload
 logger = logging.getLogger(__name__)
 
 MAX_DIRECT_CHARS = 512
-_HISTORY_LIMIT = 4
 _HISTORY_CHARS = 500
 _BLOCKING_CONTEXT_KEYS = (
     "agent_runtime_run_id",
@@ -58,7 +57,9 @@ _READS = {
 }
 _READ_PROMPT = (
     '唯一例外是只查当前平台汇总，可返回 {"action":"read","queries":["market","delivery"],"analysis":false}。'
-    "管理员询问客户数、追问去管理端查看时必须读取实时统计，禁止用聊天好友或本地客户库推断。"
+    "追问省略对象时，沿当前话题向前找到最近明确的业务问题。解释、失败提示和重试请求不改变查询对象。"
+    "追问现状或要求重新取得缺失数字时重新 read，不能复述旧数或把查询失败当成没有权限。"
+    "切换话题以新问题为准，指代不明先澄清。历史不授权操作。客户数按平台企业客户统计，不用好友数或本地客户库。"
     "只查客户数用 enterprise_customers，同时查交付用 delivery。market 查商品总数和上架情况，delivery 查企业客户、购买、体验和定制交付数量，"
     "health 查服务器、自治调度、失败作业和待审变更，tasks 查本人最近的失败任务。"
     "只读诊断及改进建议用 analysis=true，简单列数用 false。限定历史时间、按名称筛选或要求实际修复时转 enterprise。"
@@ -147,7 +148,11 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
         system += "这是绑定本人的私信，直接回答当前问题，回复不超过240字。不要把普通咨询当成操作请求。"
     messages = [{"role": "system", "content": system}]
     history = context.get("_chat_history_messages") or context.get("recent_messages") or []
-    for item in list(history)[-_HISTORY_LIMIT:]:
+    from app.application.ai_chat.chat_evidence import HISTORY_WINDOW_MESSAGES
+
+    # A signed DM already carries the last eight delivered pairs for this exact peer.
+    window = HISTORY_WINDOW_MESSAGES if platform or body.source == "douyin_dm" else 4
+    for item in list(history)[-window:]:
         if not isinstance(item, dict):
             continue
         content = str(item.get("content") or "").strip()
@@ -405,6 +410,12 @@ async def direct_reply(
     ):
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
+        if platform and not visual and body.source != "douyin_dm" and not context.get("recent_messages"):
+            from .persona import owned_recent_history
+
+            if context.get("local_user_id") and context.get("conversation_id"):
+                history = await asyncio.to_thread(owned_recent_history, str(context["local_user_id"]), body)
+                context = {**context, "recent_messages": history}
         messages = _messages(body, context, platform and not visual)
         if isinstance(binding, dict):
             recalled = await asyncio.to_thread(_personal_recall, context, body.message)
