@@ -244,18 +244,19 @@ def _goal(goal_id, context):
 def _plan(run, step, data, context, goal):
     from app.application.agent_orchestrator.business_harness import harness_event_context
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.domain.enterprise_cognition.contracts import PlanRequest
+    from app.domain.enterprise_cognition.goals import plan_identity
 
     repository = get_agent_run_repository()
-    task_id = (
-        "enterprise_"
-        + canonical_hash(
-            [
-                int(context["tenant_id"]),
-                str(context["user_id"]),
-                str(context.get("mod_id") or ""),
-                step.params["request_id"],
-            ]
-        )[:40]
+    params = PlanRequest.model_validate(step.params)
+    parent_task = (run.metadata.get("task_context") or {}).get("task_id") or context.get("task_id")
+    task_id, expected = plan_identity(
+        goal,
+        params.request_id,
+        params.message,
+        {"parent_run_id": run.run_id, "parent_task_id": parent_task},
+        params.prior_outcome_run_id,
+        params.ai_cost_budget_units,
     )
     task = repository.get_task(
         user_id=str(context["user_id"]), tenant_id=str(context["tenant_id"]), task_id=task_id
@@ -266,16 +267,17 @@ def _plan(run, step, data, context, goal):
         return None
     runtime = child.metadata.get("runtime_context") or {}
     binding = runtime.get("enterprise_cognition") or {}
-    parent_task = (run.metadata.get("task_context") or {}).get("task_id") or context.get("task_id")
-    expected = canonical_hash(
-        {
-            "goal": goal["binding_sha256"],
-            "message": step.params["message"],
-            "task_id": task_id,
-            "parent_run_id": run.run_id,
-            "parent_task_id": parent_task,
-        }
-    )
+    if params.ai_cost_budget_units is not None:
+        budget = child.metadata.get("ai_cost_budget_units")
+        if type(budget) is not int or not 0 <= budget <= params.ai_cost_budget_units:
+            return None
+    prior = None
+    if params.prior_outcome_run_id is not None:
+        from app.application.enterprise_cognition.outcomes import decision_feedback
+
+        prior = decision_feedback(repository.get(params.prior_outcome_run_id), goal)
+    if canonical_hash(binding.get("prior_outcome")) != canonical_hash(prior):
+        return None
     historical_approval = data.get("status") == "waiting_user" and any(
         event.event_type in {"task.approval_required", "step.waiting_user"}
         and event.run_id == child.run_id
@@ -293,7 +295,7 @@ def _plan(run, step, data, context, goal):
         constraints = runtime.get("_runtime_goal_constraints") or {}
         if (
             child.intent != "xiaox.runtime"
-            or child.message != step.params["message"]
+            or child.message != params.message
             or child.metadata.get("runtime_task_id") != task_id
             or constraints.get("goal_binding_sha256") != goal["binding_sha256"]
             or constraints.get("request_sha256") != expected
@@ -333,7 +335,12 @@ def _plan(run, step, data, context, goal):
 def _observation(step, data, context):
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_task_context import scoped_personal_memory_id
-    from app.application.enterprise_cognition.outcomes import _execution_evidence, _frozen, _time
+    from app.application.enterprise_cognition.outcomes import (
+        _execution_evidence,
+        _frozen,
+        _time,
+        skipped_memory_receipt,
+    )
     from app.application.memory_v2_facade import get_user_memory_service
 
     original = get_agent_run_repository().get(step.params["run_id"])
@@ -348,6 +355,15 @@ def _observation(step, data, context):
     if not observed or any(data.get(key) != value for key, value in observed.items()):
         return None
     _execution_evidence(original, _time(binding.get("bound_at")))
+    evidence = {
+        "run_id": original.run_id,
+        "observation_id": observed["observation_id"],
+        "attribution": "not_inferred",
+    }
+    if data.get("memory_status") == "skipped":
+        if canonical_hash(data) == canonical_hash(skipped_memory_receipt(original, observed)):
+            return {**evidence, "memory_status": "skipped"}
+        return None
     owner = scoped_personal_memory_id(
         {"tenant_id": scope[1], "actor_id": scope[0], "mod_id": scope[2]}
     )
@@ -372,13 +388,7 @@ def _observation(step, data, context):
         for row in revisions
     ):
         return None
-    return {
-        "run_id": original.run_id,
-        "observation_id": observed["observation_id"],
-        "memory_id": candidate["memory_id"],
-        "memory_status": candidate["status"],
-        "attribution": "not_inferred",
-    }
+    return {**evidence, "memory_id": candidate["memory_id"], "memory_status": candidate["status"]}
 
 
 def verify_cognition_result(run, step, output: dict, context: dict) -> dict:

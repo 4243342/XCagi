@@ -181,9 +181,10 @@ def phase_deadline(run: Any, metadata: dict[str, Any]) -> float:
     deadline = metadata.get("deadline_at")
     if not active_verification_job_id(run, metadata):
         deadline = metadata.get("execution_deadline_at", deadline)
-    if not isinstance(deadline, (int, float)) or not math.isfinite(deadline):
+    try:
+        return _seconds(deadline)
+    except ValueError:
         return 0.0
-    return float(deadline)
 
 
 import copy

@@ -7,7 +7,6 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
@@ -16,8 +15,13 @@ from app.application.enterprise_cognition.goals import (
     get_goal_service,
     metric_value,
 )
-from app.domain.enterprise_cognition.goals import GoalDispatchReceiptError
+from app.domain.enterprise_cognition.goals import (
+    GoalDispatchReceiptError,
+    plan_identity,
+    write_denial,
+)
 from app.domain.enterprise_cognition.world_observation import delivery_scenario, public_snapshot
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.infrastructure.auth.agent_mod_scope import validate_actor_context
 
 _ORDER_ACTIONS = frozenset({"confirm", "deliver", "invoice", "payment", "cancel", "credit_note"})
@@ -58,8 +62,8 @@ def validate_goal_action(
         raise GoalBindingError("enterprise_goal_scope_changed")
     if (tool_id, action) == ("enterprise_cognition", "plan"):
         raise GoalBindingError("recursive_goal_plan_forbidden")
-    if not read_only and (goal.get("source") or {}).get("operating_signal"):
-        raise GoalBindingError("operating_signal_review_is_read_only")
+    if not read_only and (reason := write_denial(binding)):
+        raise GoalBindingError(reason)
     if not read_only and not (
         goal.get("entity_type") == "order"
         and tool_id == "sales"
@@ -220,25 +224,8 @@ class EnterpriseExecutionService:
         context = copy.deepcopy(runtime_context)
         self._identity(context, tenant_id, actor_id, mod_id)
         goal = self.goals.get(goal_id, tenant_id=tenant_id, actor_id=actor_id, mod_id=mod_id)
-        task_id = "enterprise_" + canonical_hash([tenant_id, actor_id, mod_id, request_id])[:40]
-        digest = canonical_hash(
-            {
-                "goal": goal["binding_sha256"],
-                "message": message,
-                **(
-                    {"prior_outcome_run_id": prior_outcome_run_id}
-                    if prior_outcome_run_id is not None
-                    else {}
-                ),
-                **(
-                    {"ai_cost_budget_units": ai_cost_budget_units}
-                    if ai_cost_budget_units is not None
-                    else {}
-                ),
-                "task_id": task_id,
-                "parent_run_id": context.get("parent_run_id"),
-                "parent_task_id": context.get("parent_task_id"),
-            }
+        task_id, digest = plan_identity(
+            goal, request_id, message, context, prior_outcome_run_id, ai_cost_budget_units
         )
         binding_args = {
             "task_id": task_id,
@@ -356,7 +343,7 @@ class EnterpriseExecutionService:
             "requires_approval": True,
             "allowed_write_actions": (
                 []
-                if goal["source"].get("operating_signal")
+                if write_denial(context["enterprise_cognition"])
                 else sorted(f"sales.{action}" for action in _ORDER_ACTIONS)
             ),
         }
@@ -370,7 +357,7 @@ class EnterpriseExecutionService:
                 "world_scenario 只是条件算术推演，不证明库存、可交付性、发生概率或批准；"
                 "不得将假设当作业务事实或执行回执。"
                 "如提供 prior_outcome，比较其已核对指标、原任务模型成本与本次最新读数再选行动；"
-                "历史观测不能证明因果，也不能转为本期利润或可用资金。"
+                "本次已达标则只读复核。历史观测不能证明因果，也不能转为本期利润或可用资金。"
             ),
             runtime_context=context,
             input_data={
