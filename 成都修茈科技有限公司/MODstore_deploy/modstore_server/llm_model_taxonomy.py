@@ -399,6 +399,15 @@ def discover_model_capabilities(
 
     if "image" in inputs and "text" in outputs:
         operations.add("vision")
+    if provider == "litellm" and isinstance(raw.get("_gateway_vision"), bool):
+        if raw["_gateway_vision"]:
+            inputs.update(("image", "text"))
+            outputs.add("text")
+            operations.update(("chat", "vision"))
+        else:
+            inputs.discard("image")
+            operations.discard("vision")
+        evidence.append("gateway_vision")
     fallback_category = classify_model(provider, model_id)
     category = _category_from_profile(fallback_category, inputs, outputs, operations)
     origin = str(raw.get("_catalog_origin") or "").strip()

@@ -416,9 +416,13 @@ def _ordinary_task(client: DispatchClient, args, comments: list[dict[str, Any]])
             if type(identity.get("issue_number")) is not int:
                 raise ValueError("ordinary issue receipt scope conflicts")
             task_id = identity.get("control_task_id")
-            if not task_id:
+            if task_id == "":
                 continue
-            if not isinstance(task_id, str) or identity.get("base_branch") != args.base_branch:
+            if (
+                not isinstance(task_id, str)
+                or not task_id.strip()
+                or identity.get("base_branch") != args.base_branch
+            ):
                 raise ValueError("ordinary issue receipt scope conflicts")
             receipted.add(task_id)
     if len(receipted) > 1:

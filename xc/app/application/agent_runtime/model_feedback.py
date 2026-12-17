@@ -497,29 +497,55 @@ def account_task_routes(
     # original authorization even after a configuration switch changes.
     if not router.enabled:
         return settings
+    attempt = read_qualification_attempt(
+        settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
+    )
+    unavailable = _route_setup_unavailable(settings, attempt)
+    if not attempt:
+        # An upgrade invalidates a PASS, but it does not top up the provider
+        # or settle a pending hold. Only use the last same-account refusal to
+        # prefer another route, never as a certificate or as permission to retry.
+        archive = settings.qualification_file.parent.parent
+        last = max(
+            (p for p in archive.glob("*/setup-attempt.json") if not p.is_symlink() and not p.parent.is_symlink()),
+            key=lambda p: p.stat().st_mtime_ns, default=None,
+        )
+        if last:
+            prior = read_qualification_attempt(last, last.with_name("qualification.json"))
+            unavailable = prior.get("route_identity") == route.identity and (
+                bool(prior.get("pending_request_id"))
+                or prior.get("error_code") in {"runtime_model_quota_exhausted", "runtime_model_account_overdue"}
+            )
+    cold = None
     primary_fallbacks: list[RuntimeSettings] = []
     discovery = FailoverDiscovery(
         prepared.connection,
         lambda: discovery._fetch("/api/llm/catalog"),
         httpx_sync_client,
         {"provider": prepared.route[0], "model": prepared.route[1]},
+        prefer_platform=unavailable,
     )
     for candidate_choice in discovery.candidates(*prepared.route):
         if candidate_choice == prepared.route:
             continue
         try:
             candidate, _, _, _ = _account_runtime_inputs(owner, selected_candidate=candidate_choice)
-            candidate.require_qualified()
-            if routing_request is not None:
-                candidate.require_capabilities(routing_request.required_capabilities)
-            assert candidate.qualification_file is not None
+            assert candidate.route is not None and candidate.qualification_file is not None
             attempt_path = candidate.qualification_file.with_name("setup-attempt.json")
             if attempt_path.exists():
                 attempt = read_qualification_attempt(attempt_path, candidate.qualification_file)
-                if _route_setup_unavailable(candidate, attempt) or qualification_refresh_due(
-                    attempt
-                ):
+                if _route_setup_unavailable(candidate, attempt):
                     continue
+            if unavailable and not attempt_path.exists() and cold is None:
+                # Stage a cold route only. Worker qualification still precedes inference.
+                replace(settings, authorized_fallbacks=(candidate,))
+                if not routing_request or router.fits_task_budget(routing_request, candidate.route):
+                    cold = candidate
+            candidate.require_qualified()
+            if routing_request is not None:
+                candidate.require_capabilities(routing_request.required_capabilities)
+            if attempt_path.exists() and qualification_refresh_due(attempt):
+                continue
             try:
                 replace(settings, authorized_fallbacks=(*primary_fallbacks, candidate))
                 primary_fallbacks.append(candidate)
@@ -536,11 +562,8 @@ def account_task_routes(
         if len(fallbacks) == 2:
             break
     if not fallbacks:
-        return settings
-    attempt = read_qualification_attempt(
-        settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
-    )
-    if _route_setup_unavailable(settings, attempt):
+        return cold or settings
+    if unavailable:
         # Even a previous PASS cannot make a currently unsettled setup healthy.
         # Only the candidate list for this independent new task changes.
         candidates = fallbacks

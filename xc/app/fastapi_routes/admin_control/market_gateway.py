@@ -122,18 +122,41 @@ class MarketGateway:
             )
             is not None
         )
+        from app.application.desktop_admin_gate import verified_console_read, verified_local_admin
+
+        local_read = verified_console_read(request)
+        if local_read:
+            prefix = "/api/xcmax/market-proxy/"
+            source = request.url.path
+            if method != "GET" or (
+                source.startswith(prefix) and path.partition("?")[0] != "/api/" + source.removeprefix(prefix)
+            ):
+                return JSONResponse({"success": False, "message": "查询与授权目标不一致"}, status_code=403)
+        local_level = False
+        if path == "/api/agent/butler/life/intelligence" and method in {"GET", "PUT"}:
+            from app.infrastructure.auth.dependencies import session_id_from_request
+
+            local_level = await asyncio.to_thread(verified_local_admin, session_id_from_request(request))
         session_bound = (
-            duty_command
+            local_level
+            or local_read
+            or duty_command
             or duty_read
             or sensitive
             or dashboard_market
             or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
-        if session_bound:
+        if local_level:
+            from app.fastapi_routes.xcmax_admin_auth import require_admin_account_session
+
+            gate = await asyncio.to_thread(require_admin_account_session, request)
+            if gate is not None:
+                return gate
+        elif session_bound and (not local_read or sensitive or duty_read):
             gate = require_live_market_admin_session(request)
             if gate is not None:
                 return _platform_config_response(gate) if sensitive else gate
-        elif require_admin_session:
+        elif require_admin_session and not local_read:
             # The gate reads the live local session from the database.
             gate = (
                 await asyncio.to_thread(self._gate, request)
@@ -192,7 +215,7 @@ class MarketGateway:
         monitor_read = (
             method.upper() == "GET" and path.split("?", 1)[0] == "/api/ops/self-maintenance/status"
         )
-        if not authorization and not monitor_read:
+        if not authorization and (local_read or not monitor_read):
             if sensitive:
                 return _platform_config_response(None, 401)
             return JSONResponse(
@@ -273,6 +296,10 @@ class MarketGateway:
                 },
                 status_code=status_code,
             )
+        if local_level and method == "PUT":
+            from app.application.desktop_consent import revoke_on_downgrade
+
+            await asyncio.to_thread(revoke_on_downgrade, request, payload, platform=True)
         return payload
 
     async def _xcmax_market_proxy_impl(self, request: Request, subpath: str):
@@ -313,7 +340,9 @@ class MarketGateway:
                     {"success": False, "message": "员工自治服务读取超时，请重试"},
                     status_code=504,
                 )
-        if request.url.query and (
+        if method == "GET" and api_path == "/api/customer-service/custom-deliveries" and "limit" in request.query_params:
+            api_path += "?" + urlencode({"limit": request.query_params["limit"]})
+        elif request.url.query and (
             api_path == "/api/admin/catalog" or api_path in _DASHBOARD_MARKET_PATHS
         ):
             api_path += "?" + request.url.query

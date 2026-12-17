@@ -57,12 +57,12 @@ async def test_custom_sample_not_reported_as_complete(monkeypatch):
     assert result["total"] == 200 and not result["stage_counts_complete"]
     read.assert_awaited_once_with("/api/customer-service/custom-deliveries/statistics?limit=100", "bound-token")
 
-def _market_admin(trusted_actor, monkeypatch, tenant):
+def _market_admin(trusted_actor, monkeypatch, tenant, role="admin"):
     from app.db.models.user import Session as UserSession
     from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
 
     monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: False)
-    actor = trusted_actor(tenant_id=tenant, role="admin", tier="admin")
+    actor = trusted_actor(tenant_id=tenant, role=role, tier="admin")
     with actor.factory.begin() as db:
         row = db.get(UserSession, actor.session_row_id)
         row.tenant_id = tenant
@@ -238,3 +238,52 @@ def test_delivery_overview_rejects_invalid_section_selection(sections):
     assert validator.is_valid({})
     assert validator.is_valid({"sections": ["enterprise_customers", "standard"]})
     assert not validator.is_valid({"sections": sections})
+
+
+@pytest.mark.parametrize("role", ["user", "admin"])
+def test_assistant_identity_tracks_the_authenticated_surface(trusted_actor, monkeypatch, role):
+    from app.application.agent_runtime.chat import assistant_identity
+    from app.application.ai_chat.compat.direct_reply import _messages
+    from app.application.ai_chat.compat.models import XcagiCompatChatBody
+
+    actor, admin = _market_admin(trusted_actor, monkeypatch, 7, role)
+    body = XcagiCompatChatBody(message="你是谁", mode="online", context={})
+    # A local administrator role alone does not turn an enterprise chat into management.
+    for context, name in ((actor.context, "小C"), (admin, "小X"), ({"role": "admin"}, "小C")):
+        assert name in assistant_identity(context)
+        assert name in _messages(body, context, False)[0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["user", "admin"])
+async def test_local_primary_admin_reads_only_remote_aggregates(trusted_actor, monkeypatch, role):
+    from app.application import desktop_admin_gate as gate
+    from app.application.ai_chat.compat.direct_reply import _facts, _observe
+    from app.db.models.user import Session
+
+    actor, ctx = _market_admin(trusted_actor, monkeypatch, 7, role)
+    monkeypatch.setattr(gate, "is_desktop_runtime", lambda: True)
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:41")
+    assert not platform_read.platform_read_allowed(ctx)
+    token = gate.local_admin_request.set(True)
+    try:
+        assert platform_read.platform_read_allowed(ctx)
+        assert not platform_read.platform_read_allowed({**ctx, "tenant_id": 8})
+        assert not platform_read.platform_read_allowed({**ctx, "active_mod_id": "other"})
+        assert actor_tool_denial("market", "operations_health", ctx, {})
+        assert actor_tool_denial("delivery", "standard_query", ctx, {})
+        assert actor_tool_denial("market", "overview", ctx, {}) is None
+        monkeypatch.setattr("app.application.market_account.resolve_valid_market_access_token",
+                            AsyncMock(return_value="fixture"))
+        read = AsyncMock(return_value={"total": 46})
+        monkeypatch.setattr(platform_read, "_read", read)
+        key = "enterprise_customers"
+        result = await _observe(key, ctx)
+        assert result == {key: 46}
+        assert "企业客户 46" in _facts({key: result})
+        assert read.await_count == 1 and read.await_args.args[0].endswith("is_enterprise=true")
+        with actor.factory.begin() as db:
+            db.get(Session, actor.session_row_id).market_is_admin = False
+        assert not platform_read.platform_read_allowed(ctx)
+    finally:
+        gate.local_admin_request.reset(token)

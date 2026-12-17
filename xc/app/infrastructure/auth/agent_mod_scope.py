@@ -118,6 +118,39 @@ def _actor_binding(
     return binding
 
 
+def verified_market_admin(binding: Any) -> bool:
+    from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS
+
+    if not isinstance(binding, dict) or not actor_binding_is_sealed(binding):
+        return False
+    market = binding.get("market_authorization") or {}
+    return (
+        market.get("account_kind") in ADMIN_ACCOUNT_KINDS
+        and market.get("is_admin") is True
+        and market.get("impersonating_owner_id") is None
+    )
+
+
+def primary_admin(context: dict[str, Any]) -> bool:
+    """Host designation is scoped to a tenant and the authenticated platform owner."""
+    actor = context.get("_actor_authorization")
+    if not verified_market_admin(actor) or actor["tier"] != "admin":
+        return False
+    market = actor["market_authorization"]
+    tenant, owner = actor["tenant_id"], market["session_owner_id"]
+    return (
+        type(owner) is int and owner > 0
+        and market["account_owner_id"] in (None, owner)
+        and bool(tenant) and actor["execution_tenant_id"] == tenant == str(market["session_tenant_id"])
+        and str(context.get("tenant_id")) == tenant
+        and str(context.get("user_id")) == actor["user_id"]
+        and str(context.get("actor_id", actor["user_id"])) == actor["user_id"]
+        and not (actor["mod_id"] or context.get("mod_id") or context.get("active_mod_id"))
+        and "_credential_authorization" not in context and "_mod_authorization" not in context
+        and os.environ.get("XCAGI_PRIMARY_ADMIN") == f"{tenant}:{owner}"
+    )
+
+
 def company_control_session(binding: dict[str, Any] | None) -> bool:
     """Inspect an actor binding just created or revalidated against host SQL."""
     from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS, ADMIN_ROLES

@@ -82,6 +82,7 @@ def _make_bridge(
     customer_names,
     message="执行企业任务",
     requirements=None,
+    history=None,
 ):
     from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 
@@ -91,6 +92,8 @@ def _make_bridge(
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     run = AgentRun(user_id=str(actor.user_id), message=message, status="running")
     run.metadata["runtime_context"] = actor.context
+    if history:
+        run.metadata["_xiaox_history"] = history
     _bind_goal(run, kind=kind, requirements=requirements)
     repository.save(run)
     store = XiaoxBindingStore(repository)

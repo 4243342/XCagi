@@ -781,3 +781,90 @@ def test_catalog_receipt_batch_boundary_and_fresh_read(catalog):
         with pytest.raises(ValueError, match="proof differs"):
             store.receipt_payload(db, keys[-1])
         db.rollback()
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "wrong_id", "malformed", "array_depth", "object_depth", "sql_depth"]
+)
+def test_damaged_knowledge_preserves_original_catalog_receipt(catalog, damage):
+    from app.application.agent_orchestrator.run_models import ToolCall
+    from app.application.agent_orchestrator.verification_readback import verify_independent_result
+    from app.application.workflow.plan_store import OWNED_KNOWLEDGE_CONTROL_KEY
+
+    c = catalog
+    run, body = prepare(c)
+    output, run = dispatch(c, run)
+    assert output["success"] is True
+    path = c.factory.knowledge.path
+    original_bytes = path.read_bytes()
+    original_control = None
+    nested_array = b'{"extra":' + b"[" * 10000 + b"0" + b"]" * 10000 + b"}"
+    nested_object = b'{"extra":' + b'{"x":' * 10000 + b"0" + b"}" * 10000 + b"}"
+    if damage == "missing":
+        path.unlink()
+    elif damage == "wrong_id":
+        raw = json.loads(original_bytes)
+        raw["store_id"] = str(uuid4())
+        path.write_text(json.dumps(raw), encoding="utf-8")
+    elif damage == "sql_depth":
+        with sqlite3.connect(c.factory.target) as db:
+            original_control = db.execute(
+                "SELECT runtime_context FROM workflow_plans WHERE plan_id=?",
+                (OWNED_KNOWLEDGE_CONTROL_KEY,),
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE workflow_plans SET runtime_context=? WHERE plan_id=?",
+                (nested_array.decode(), OWNED_KNOWLEDGE_CONTROL_KEY),
+            )
+    else:
+        path.write_bytes(
+            {"malformed": b"{", "array_depth": nested_array, "object_depth": nested_object}[damage]
+        )
+    damaged_bytes = path.read_bytes() if path.exists() else None
+    before = authority_images(c)
+    root = "/api/elt/owned-mixed-v1/products"
+    edit = f"{root}/edits/{body['operation_id']}"
+    requests = [
+        ("GET", root, {}),
+        ("GET", f"{root}/{c.pid}", {}),
+        ("GET", edit, {}),
+        ("GET", f"{edit}/verification", {}),
+        ("POST", f"{edit}/reconciliation", {"json": {"confirmed": True}}),
+        ("POST", f"{root}/{c.pid}/edits", {"json": body}),
+    ]
+    for method, url, kwargs in requests:
+        response = c.client.request(method, url, headers=c.actor.headers, **kwargs)
+        assert response.status_code == 409, response.text
+        receipt = response.json()
+        assert receipt["outcome"] == "unknown"
+        assert receipt["retryable"] is False
+        assert receipt["reconciliation_required"] is True
+    replay = AgentToolExecutor().execute(run.steps[0], runtime_context=action_context(run))
+    assert replay["outcome"] == "unknown"
+    assert replay["retryable"] is False
+    step = run.steps[0]
+    call = ToolCall(
+        step_id=step.step_id,
+        node_id=step.node_id,
+        tool_id=step.tool_id,
+        action=step.action,
+        params=deepcopy(step.params),
+    )
+    checked = verify_independent_result(
+        run=run, step=step, call=call, output=output, context=action_context(run)
+    )
+    assert checked["status"] == "inconclusive", checked
+    assert authority_images(c) == before
+    assert (path.read_bytes() if path.exists() else None) == damaged_bytes
+    if original_control is not None:
+        with sqlite3.connect(c.factory.target) as db:
+            db.execute(
+                "UPDATE workflow_plans SET runtime_context=? WHERE plan_id=?",
+                (original_control, OWNED_KNOWLEDGE_CONTROL_KEY),
+            )
+    else:
+        path.write_bytes(original_bytes)
+    restored = c.client.get(f"{edit}/verification", headers=c.actor.headers)
+    assert restored.status_code == 200, restored.text
+    assert store.verify_operation(c.actor.principal, body["operation_id"])["run_id"] == run.run_id
+    assert len(rows(c)) == 2

@@ -192,6 +192,8 @@ def _native_gateway_rejection(message: Any) -> dict[str, Any]:
     except (ValueError, UnicodeDecodeError, RecursionError):
         return {}
     detail = envelope.get("detail") if isinstance(envelope, dict) else None
+    if isinstance(detail, dict) and detail.get("code") == "qualification_host_changed":
+        return {"native_error_code": "qualification_host_changed"}
     if not isinstance(detail, dict) or detail.get("code") != "model_capability_unverified":
         return {}
     required = detail.get("required")

@@ -61,6 +61,10 @@ def qualification_host_identity() -> dict[str, str]:
     return {"git_sha": sha, "system": platform.system(), "machine": platform.machine()}
 
 
+class QualificationHostChanged(RuntimePolicyError):
+    """The original capability evidence belongs to a different runtime build."""
+
+
 class QualificationUpgradeRequired(RuntimePolicyError):
     """The exact route passed older checks but needs the new real probe once."""
 
@@ -483,6 +487,15 @@ class RuntimeSettings:
             ):
                 raise RuntimePolicyError("Fallback capacity cannot shrink the original task")
 
+    def route_snapshot(self) -> dict[str, Any]:
+        assert self.route is not None
+        snapshot = self.route.runtime_identity()
+        if self.authorized_fallbacks:
+            snapshot["fallback_routes"] = [
+                item.route.runtime_identity() for item in self.authorized_fallbacks if item.route
+            ]
+        return snapshot
+
     def authorized_route_identities(self) -> list[str]:
         identities = []
         for settings in (self, *self.authorized_fallbacks):
@@ -551,7 +564,6 @@ class RuntimeSettings:
             or receipt.get("schema") != "xcmax.runtime-qualification.v1"
             or receipt.get("route_identity") != self.route.identity
             or receipt.get("codex_version") != CODEX_VERSION
-            or receipt.get("host_identity") != qualification_host_identity()
             or receipt.get("model_kind") != "real"
             or not isinstance(receipt.get("evidence_refs"), list)
             or not receipt["evidence_refs"]
@@ -560,6 +572,8 @@ class RuntimeSettings:
             or any(receipt["checks"].get(key) != "PASS" for key in QUALIFICATION_CHECKS[:-1])
         ):
             raise RuntimePolicyError("Exact route has not passed independent runtime qualification")
+        if receipt.get("host_identity") != qualification_host_identity():
+            raise QualificationHostChanged("Runtime build does not match its qualification")
         evidence = _verify_evidence(receipt, certificate)
         if QUALIFICATION_CHECKS[-1] not in receipt["checks"]:
             raise QualificationUpgradeRequired(
@@ -754,10 +768,10 @@ def resume_ready_xiaox_runs(
     from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
     from app.infrastructure.xiaox.lifecycle import canonical_digest
     from app.infrastructure.xiaox.queued_runtime import enqueue_resume, stage_queued_request
-    from app.infrastructure.xiaox.receipt_projection import (
+    from app.infrastructure.xiaox.receipt_projection import refresh_xiaox_receipts
+    from app.infrastructure.xiaox.receipt_projection_admission import (
         _continuation_ready,
         projection_allowed,
-        refresh_xiaox_receipts,
     )
     from app.infrastructure.xiaox.receipts import resume_error
     from app.utils.operational_errors import RECOVERABLE_ERRORS

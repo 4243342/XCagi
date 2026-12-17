@@ -131,7 +131,7 @@ def _stage_summary(run: Any) -> str:
         facts.append(f"已结束 {len(turns)} 轮执行")
     if not facts:
         return ""
-    return "阶段性总结：" + "；".join(facts) + "。小C正在继续原任务，业务结果尚未确认。"
+    return "阶段性总结：" + "；".join(facts) + "。原任务仍在执行，业务结果尚未确认。"
 
 
 def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] | None:

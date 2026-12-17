@@ -8,6 +8,7 @@ from typing import Any, NoReturn, cast
 
 from fastapi import BackgroundTasks, HTTPException
 
+from app.application.desktop_admin_gate import reject_admin_on_desktop
 from app.application.tenant_rbac_app_service import TenantIdentityError
 from app.domain.auth import AccountKind
 from app.infrastructure.billing.saas_plans import PERSONAL_PLAN_ID
@@ -345,7 +346,7 @@ async def finalize_enterprise_login(
         except RECOVERABLE_ERRORS:
             logger.exception("account_mod_binding fallback on login failed")
 
-    denied = flow._reject_admin_on_desktop(
+    denied = reject_admin_on_desktop(
         session_id=str(session_id) if session_id else None,
         account_kind=str(result.get("account_kind") or account_kind or ""),
     )

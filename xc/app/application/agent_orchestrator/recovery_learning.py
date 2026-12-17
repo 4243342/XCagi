@@ -427,7 +427,10 @@ def _rows(repository: AgentRunRepository, current: AgentRun) -> list[AgentRun]:
     scope = _scope(current)
     rows = {
         row.run_id: row
-        for row in repository.list_recent(user_id=scope[0], tenant_id=scope[1], limit=500)
+        for row in repository.list_recent(
+            user_id=scope[0], tenant_id=scope[1], limit=500,
+            matches=lambda row: _scope(row) == scope,
+        )
         if _scope(row) == scope
     }
     rows[current.run_id] = current

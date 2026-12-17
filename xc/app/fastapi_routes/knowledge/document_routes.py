@@ -175,9 +175,9 @@ class DocumentRoutes:
             if req.tags:
                 metadata["tags"] = list(req.tags)
             if extra_metadata:
-                metadata.setdefault("chunk_strategy", req.chunk_strategy)
-                metadata.setdefault("chunk_size", req.chunk_size)
-                metadata.setdefault("chunk_overlap", req.chunk_overlap)
+                metadata["chunk_strategy"] = req.chunk_strategy
+                metadata["chunk_size"] = req.chunk_size
+                metadata["chunk_overlap"] = req.chunk_overlap
             if req.acl:
                 metadata["acl"] = req.acl
             if extra_metadata:

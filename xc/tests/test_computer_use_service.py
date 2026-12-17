@@ -540,10 +540,8 @@ def test_catalog_declares_approval_no_automatic_input_retry():
     assert spec.risk == "high" and not spec.idempotent and spec.retry["max_attempts"] == 1
     source = Path(__file__).resolve().parents[1] / "config/risk_actions.registry.json"
     registry = json.loads(source.read_text())
-    assert (
-        registry["tools"]["desktop_automation"]["actions"]["computer_execute"]["approval"]
-        == "always"
-    )
+    policy = registry["tools"]["desktop_automation"]["actions"]["computer_execute"]
+    assert policy["approval"] == "desktop_session" and policy["requires_write_approval"] is True
 
 
 @pytest.mark.parametrize("truncated", [False, True])

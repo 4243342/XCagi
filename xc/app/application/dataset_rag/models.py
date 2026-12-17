@@ -362,11 +362,54 @@ def _resolve_document_for_version(
 
 
 def _document_text_locked(state: _DatasetState, document_id: str) -> str:
+    """Reconstruct only a complete version whose original digest can be proved."""
+    doc = state.documents.get(document_id)
     chunks = [
         chunk
         for chunk in state.chunks
         if isinstance(chunk.metadata, dict)
-        and str(chunk.metadata.get("document_id") or "") == document_id
+        and chunk.metadata.get("document_id") == document_id
     ]
-    chunks.sort(key=lambda item: (item.char_start, item.chunk_index))
-    return "\n".join(chunk.text for chunk in chunks if chunk.text)
+    if (
+        doc is None
+        or doc.document_id != document_id
+        or doc.disabled_chunk_keys
+        or not chunks
+        or len(chunks) != doc.chunk_count
+        or any(
+            type(chunk.char_start) is not int
+            or type(chunk.char_end) is not int
+            or not isinstance(chunk.text, str)
+            or chunk.char_start < 0
+            or chunk.char_end <= chunk.char_start
+            or chunk.char_end > doc.text_length
+            or len(chunk.text) != chunk.char_end - chunk.char_start
+            or chunk.source != doc.source
+            or chunk.metadata.get("dataset_id") != state.dataset_id
+            or chunk.metadata.get("source") != doc.source
+            or chunk.metadata.get("tenant_id") != doc.tenant_id
+            or type(chunk.metadata.get("document_version")) is not int
+            or chunk.metadata.get("document_version") != doc.version
+            or chunk.metadata.get("document_content_hash")
+            != doc.metadata.get("document_content_hash")
+            for chunk in chunks
+        )
+    ):
+        raise ValueError("document version text integrity unavailable")
+    chunks.sort(key=lambda item: (item.char_start, item.char_end))
+    text = ""
+    for chunk in chunks:
+        start, end = chunk.char_start, chunk.char_end
+        if start > len(text) or text[start:min(end, len(text))] != chunk.text[
+            : min(end, len(text)) - start
+        ]:
+            raise ValueError("document version text integrity unavailable")
+        if end > len(text):
+            text += chunk.text[len(text) - start :]
+    if (
+        len(text) != doc.text_length
+        or hashlib.sha256(text.encode("utf-8")).hexdigest()
+        != doc.metadata.get("document_content_hash")
+    ):
+        raise ValueError("document version text integrity unavailable")
+    return text

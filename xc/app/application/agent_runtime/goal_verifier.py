@@ -669,10 +669,13 @@ def _verify_runtime_goal_batch(
                 break
             recorded_segment = False
             try:
-                decoded = json.loads(
-                    goal_json_text(output_text), object_pairs_hook=unique_goal_json
-                )
-                json.dumps(decoded, allow_nan=False)
+                try:
+                    decoded = json.loads(
+                        goal_json_text(output_text), object_pairs_hook=unique_goal_json
+                    )
+                    json.dumps(decoded, allow_nan=False)
+                except RecursionError as exc:
+                    raise ValueError("Goal review JSON exceeds decoder nesting limit") from exc
                 if isinstance(decoded, dict) and isinstance(decoded.get("goals"), list):
                     if len(decoded["goals"]) > 64:
                         diagnostic["state"] = "goal_limit_exceeded"
@@ -682,7 +685,10 @@ def _verify_runtime_goal_batch(
                         )
                         return _finish_report(report)
                 decoded = _normalize_review_provenance(decoded, contract)
-                wire_review = copy.deepcopy(decoded)
+                try:
+                    wire_review = copy.deepcopy(decoded)
+                except RecursionError as exc:
+                    raise ValueError("Goal review JSON exceeds copy nesting limit") from exc
                 if wire_validator is not None:
                     if not wire_validator.is_valid(decoded):
                         raise ValueError("Invalid goal review references")

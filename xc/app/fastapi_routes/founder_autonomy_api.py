@@ -132,6 +132,10 @@ async def _build_and_publish_founder_autonomy(
             "loops": True,
         },
     )
+    from app.application.desktop_admin_gate import verified_console_read
+
+    if verified_console_read(request):
+        return snapshot, {"published": False}
     publication = write_public_founder_autonomy_projection(snapshot)
     if not publication.get("ok"):
         logger.warning(

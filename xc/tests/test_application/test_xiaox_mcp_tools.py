@@ -38,15 +38,30 @@ def test_assessment_numeric_strings_preserve_evidence_and_strict_contract():
     goal = report["dimensions"]["goal"]
     goal.update(score="2", confidence="0.95", evidence=["0.5"])
     report["confidence"] = "1"
+    report["collaboration"].update(needed="false", benefit="0", cost="2.5")
+    report["persistent_goal"].update(requested="false", evidence='["原单"]')
+    report["dimensions"]["time"]["evidence"] = "原单"
     assert not validator.is_valid(args)
     fixed = _assessment_numbers(args)
     validator.validate(fixed)
     parsed = ComplexityAssessment.model_validate(fixed["assessment"])
     assert parsed.dimensions.goal.score == 2 and parsed.dimensions.goal.confidence == 0.95
     assert parsed.confidence == 1 and parsed.dimensions.goal.evidence == ["0.5"]
+    assert (parsed.collaboration.benefit, parsed.collaboration.cost) == (0, 2.5)
+    assert report["collaboration"]["benefit"] == "0"
+    assert not parsed.collaboration.needed and not parsed.persistent_goal.requested
+    assert parsed.persistent_goal.evidence == parsed.dimensions.time.evidence == ["原单"]
+    for field, value in (("requested", "yes"), ("evidence", "[bad"), ("evidence", "[{}]")):
+        broken = copy.deepcopy(args)
+        broken["assessment"]["persistent_goal"][field] = value
+        assert not validator.is_valid(_assessment_numbers(broken))
+    for value in ("无", "NaN", "-1", "1000000000.01"):
+        invalid = copy.deepcopy(args)
+        invalid["assessment"]["collaboration"]["benefit"] = value
+        assert not validator.is_valid(_assessment_numbers(invalid))
     assert goal["score"] == "2" and goal["confidence"] == "0.95"
     for field, value in [("score", "6"), ("score", "1.0"), ("confidence", "1.01"),
-                         ("confidence", "NaN"), ("confidence", "99%"), ("extra", "1")]:
+                         ("confidence", "NaN"), ("confidence", "99%"), ("evidence", {"text": "原单"}), ("extra", "1")]:
         broken = copy.deepcopy(args)
         broken["assessment"]["dimensions"]["goal"][field] = value
         assert not validator.is_valid(_assessment_numbers(broken))

@@ -35,6 +35,7 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
 from app.application.agent_orchestrator.worker_repository import task_state_snapshot
+from app.application.dataset_rag.store_identity import StoreIdentityError
 from app.domain.shared_services.conversation_service import ConversationRevisionError
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.fastapi_routes.domains.agent.artifact_routes import (
@@ -108,7 +109,7 @@ def list_catalog_products(
 ):
     try:
         return {"success": True, **read_products(principal, keyword=keyword)}
-    except RECOVERABLE_ERRORS:
+    except RECOVERABLE_ERRORS + (StoreIdentityError,):
         return _catalog_unavailable()
 
 
@@ -133,7 +134,7 @@ def lookup_catalog_edit(
                 "request_digest": claim["request_digest"],
             },
         }
-    except RECOVERABLE_ERRORS:
+    except RECOVERABLE_ERRORS + (StoreIdentityError,):
         return _catalog_unavailable()
 
 
@@ -143,7 +144,7 @@ def verify_catalog_edit(
 ):
     try:
         return _success(verify_operation(principal, operation_id))
-    except RECOVERABLE_ERRORS:
+    except RECOVERABLE_ERRORS + (StoreIdentityError,):
         return _catalog_unavailable()
 
 
@@ -159,7 +160,7 @@ def reconcile_catalog_edit(
         # Same original owner and current full WRITE grants; verify existing
         # source evidence only. This never dispatches or retries a source effect.
         return _success(reconcile_operation(principal, operation_id))
-    except RECOVERABLE_ERRORS:
+    except RECOVERABLE_ERRORS + (StoreIdentityError,):
         return _catalog_unavailable()
 
 
@@ -169,7 +170,7 @@ def get_catalog_product(
 ):
     try:
         return _success(read_products(principal, product_id=product_id))
-    except RECOVERABLE_ERRORS:
+    except RECOVERABLE_ERRORS + (StoreIdentityError,):
         return _catalog_unavailable()
 
 
@@ -182,7 +183,7 @@ def post_catalog_edit(
     try:
         run = create_edit(principal, product_id, body)
         return JSONResponse(_run_response(run, principal=principal), status_code=202)
-    except RECOVERABLE_ERRORS:
+    except RECOVERABLE_ERRORS + (StoreIdentityError,):
         return _catalog_unavailable()
 
 

@@ -1,7 +1,8 @@
 import { Notification, app, clipboard, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { createAdminCenter } from './admin-center'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
+import { desktopWorkspaceToken } from './backend-env'
 import fs from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { APP_NAME, DEFAULT_PORT, isDesktopPackaged, readPackagedAppVersion } from './desktop-config'
@@ -338,12 +339,29 @@ export function registerDesktopIpcHandlers(): void {
     },
   )
 
+  async function confirmControl(nonce: unknown, admin = false) {
+    const win = desktopRuntime.mainWindow
+    if (!win || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) return ''
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['取消', '允许本次登录使用'], defaultId: 0, cancelId: 0,
+      message: admin ? '允许本机管理端小X使用这台电脑？' : '允许企业助手小C使用这台电脑？',
+      detail: admin
+        ? '允许后小X可以查看主屏。在「全权限自动」对话中，小X可直接使用本机键鼠，其他模式仍逐次审批。请先移开敏感窗口，可随时点「停止控制」。'
+        : '允许后可读取整个主屏。键鼠操作仍需任务审批。请先移开敏感窗口，可随时点击「停止控制」。',
+    })
+    if (response !== 1 || win.isDestroyed() || win !== desktopRuntime.mainWindow) return ''
+    return createHmac('sha256', desktopWorkspaceToken).update((admin ? 'xcagi-admin-input-v2:' : 'xcagi-control-v1:') + nonce).digest('hex')
+  }
+  handleTrusted('xcagi:confirm-local-control', (event, nonce: unknown) =>
+    event.sender === desktopRuntime.mainWindow?.webContents && event.senderFrame?.url !== desktopRuntime.splashUrl
+      ? confirmControl(nonce) : '')
+
   let adminCenter: ReturnType<typeof createAdminCenter> | undefined
   handleTrusted('xcagi:admin-center', (event, action: unknown) => {
     const win = desktopRuntime.mainWindow
     if (!win || event.sender !== win.webContents || event.senderFrame?.url === desktopRuntime.splashUrl) return { ok: false }
     if (!adminCenter) {
-      adminCenter = createAdminCenter(win)
+      adminCenter = createAdminCenter(win, confirmControl)
       win.once('closed', () => { adminCenter = undefined })
     }
     return adminCenter(action)

@@ -2,11 +2,15 @@
 
 XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。Windows 与 macOS 共用由 `main` 构建的宿主；客户定制通过版本化 Mod、账号权益和数据归属隔离交付。
 
+小X视觉输入复用 [PyAV 17.1.0](https://github.com/PyAV-Org/PyAV/tree/v17.1.0)（BSD-3-Clause）做视频解码和时间定位，复用 [Pillow 13.0.0](https://github.com/python-pillow/Pillow/tree/13.0.0)（MIT-CMU）处理图片方向与缩放。
+
 本页只保留入口。功能、版本、架构和发布事实在既有 SSOT 中维护，避免重复说明漂移。
 
 候选计划复用 [OR-Tools v9.15](https://github.com/google/or-tools/tree/v9.15)（`ortools==9.15.6755`，[Apache-2.0](https://github.com/google/or-tools/blob/v9.15/LICENSE)）；简单有限候选直接比较，复杂约束由 CP-SAT 求解。权责、48 项落点及验收边界见 [流程 SSOT §15](docs/architecture/PROCESS_FLOW_SSOT.md#15-wg06-候选计划评估与最优选择)。
 
-管理中心沿用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（[MIT](https://github.com/electron/electron/blob/v45.5.0/LICENSE)）的 WebContentsView，在桌面窗口内隔离加载官方管理页。登录页或工作台右下角连点五次 XC 标志可切换，管理员身份由管理端独立验证。
+管理中心沿用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（[MIT](https://github.com/electron/electron/blob/v45.5.0/LICENSE)）的 WebContentsView，隔离官方管理页与 Mac 本机小X。右下角连点五次 XC 标志切换，管理员在线登录，本机弹窗独立确认电脑控制。抖音接待使用同版 Electron 的隔离 BrowserWindow 和独立登录分区，按客来来绑定范围识别本人。使用内置 Chromium MutationObserver 唤醒接待，页面变动只触发重读，不直接触发发送。本机控制从 L4 开放，自动接待从 L5 开放，主管理员同样适用。开启接待时，保留管理端和抖音窗口。关闭即停。绑定本人的私信使用管理员原有的对话、任务和授权入口，公开评论不带入私有上下文。按当前租户和用户将已读回的互动同步到现有 MemoryV2，昵称与历史只用于对话，未核清的发送不自动重试。
+
+宿主可通过 `XCAGI_PRIMARY_ADMIN` 指定一位主管理员，值为 `租户ID:平台用户ID`，留空不提升权限。仅匹配当前平台管理员的非代管会话，在「全权限自动」下覆盖已登记的常规中风险审批偏好。私信须由 Electron 核实本人链接后才能沿用审批模式。强制审批、本机授权与租户边界继续生效。
 
 ## 快速入口
 
@@ -78,6 +82,8 @@ Para 首次派工先核对 `/api/health` 的 `task_request_recovery_version=1`�
 工具回执复用现有 `app/domain/task_lifecycle/results.py`、SQL 幂等账本及 LangGraph，统一首次执行、已观察工具记录、后继节点与历史恢复的 unknown 语义；普通业务 `data.status` 不冒充执行状态。LangGraph 检查点包使用仓库带回补的版本，源码基线与补丁见 `packages/xcagi_langgraph_*/PROVENANCE.json`，不是声明上游发行了同名 fork 版本。[MCP Python SDK 2.3.0](https://github.com/modelcontextprotocol/python-sdk/tree/77001c96f9507be0f4d009b83210a384a5e08bda) 与 [jsonschema 4.26.0](https://github.com/python-jsonschema/jsonschema/tree/v4.26.0)（均为 MIT）承接工具参数校验和 `isError` 回执，校验详情只返回字段路径、约束和缺少的字段名。账号、审批、原任务身份和副作用核对属于产品适配，不重建通用代理或编排引擎。完整缺口及验收边界见 [自治手册](../docs/autonomy.md#自主编程与工具执行)。
 
 客来来工作区复用前端 lockfile 已固定的 [Vue 3.5.45](https://github.com/vuejs/core/tree/v3.5.45)、[Pinia 4.1.0](https://github.com/vuejs/pinia/tree/v4.1.0)、[Element Plus 2.14.8](https://github.com/element-plus/element-plus/tree/2.14.8)（均为 MIT）。采用现有 tabs、table、switch、状态 store 和请求工具，不搬入 React/Tauri 页面或新增渠道 SDK；渠道协议仍由客来来统一负责。
+
+macOS 的组合键与目标窗口比对复用 [PyObjC Quartz 和 ScreenCaptureKit 13.0](https://github.com/ronaldoussoren/pyobjc)（MIT，版本见 uv.lock），将修饰标志和按键一起发送，已定位的抖音回复框使用原生 Unicode 输入，保留原剪贴板。
 
 Computer Use 在现有 `desktop_automation` 工具内复用 [Playwright Python 1.65.1](https://github.com/microsoft/playwright-python/tree/v1.65.1)（Apache-2.0）、[PyAutoGUI 0.9.54](https://pypi.org/project/PyAutoGUI/0.9.54/)（[BSD-3-Clause 源码](https://github.com/asweigart/pyautogui)）及 [Pyperclip 1.9.0](https://pypi.org/project/pyperclip/1.9.0/)（[BSD-3-Clause 源码](https://github.com/asweigart/pyperclip)），版本与传递依赖锁于 `pyproject.toml` 的 `computer-use` extra 和 `uv.lock`。 Unicode 剪贴板输入仅接受可确认的纯文本格式；Linux 需 `xclip` 枚举格式，图片、富文本及未知格式均拒绝覆盖。浏览器使用独立 Context，桌面使用主屏截图、鼠标键盘与剪贴板；沿用 Agent 审批、租户归属与 `run_id`，不另建 Agent。启用条件、安装及核验边界见 [AIOPEN 的 Computer Use 说明](docs/aiopen.md#computer-use桌面与浏览器执行器)；源码回归不代表安装包或 Windows/macOS 真机验收通过。
 
@@ -260,7 +266,7 @@ AIOPEN、Workflow、员工与小 C 的可执行能力统一投影现有 `ToolAct
 
 统一执行继续复用已有 LangGraph、SQLAlchemy 任务仓储、审批工作台和工具幂等账本。产品胶水只负责有效账号/租户/Mod/凭据绑定、同一能力契约投影、原任务回执和独立业务读回，不增加第二个调度器、权限引擎或企业数据存储。客来来适配使用已有 HTTPX 0.28.1 固定本机连接，供应方 gitlink 保留已整合的 `d680714fae8917f692e261c67856e5d266cafb05`，包含原 PR #2 后续修复；已受理不等于送达，核验必须读取原消息与回执。实现、回归入口与尚未取得的供应方/部署证据见 [流程 SSOT §2.4](docs/architecture/PROCESS_FLOW_SSOT.md#24-能力契约与调用方迁移t03t12)。
 
-桌面语音沿用 [HTTPX 0.28.1](https://github.com/encode/httpx/tree/0.28.1)（BSD-3-Clause）和 websockets 16.1（BSD-3-Clause），由 XCAGI 绑定配置的出站地址。通话断句使用 [Pipecat Smart Turn v3.2 CPU](https://huggingface.co/pipecat-ai/smart-turn-v3/commit/f766f81d3cfdf7737ac64aad813d91bbfd56bf93)（BSD-2-Clause），桌面后端构建校验并打包固定权重。
+小X验收与模型网关共用的 HTTPX 0.28.1 仅在建连失败时重连一次，发送请求后不重发。桌面语音沿用 [HTTPX 0.28.1](https://github.com/encode/httpx/tree/0.28.1)（BSD-3-Clause）和 websockets 16.1（BSD-3-Clause），由 XCAGI 绑定配置的出站地址。通话断句使用 [Pipecat Smart Turn v3.2 CPU](https://huggingface.co/pipecat-ai/smart-turn-v3/commit/f766f81d3cfdf7737ac64aad813d91bbfd56bf93)（BSD-2-Clause），桌面后端构建校验并打包固定权重。
 
 扫描件与图片兜底复用 [RapidOCR](https://github.com/RapidAI/RapidOCR) `rapidocr-onnxruntime` `1.4.4`（Apache-2.0，ONNX，无 torch）：仅在 pdfplumber 提取不到文本的页面渲染后识别，`XCAGI_PDF_OCR=off` 可关闭，默认最多处理 30 个空页；同时支持直接导入 png/jpg/webp/bmp 图片。文本版 PDF 仍走 pdfplumber 的文本与表格。
 

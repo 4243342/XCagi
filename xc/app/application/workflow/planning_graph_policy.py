@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.application import desktop_consent
 from app.application.workflow.clarification_inputs import action_input_metadata
 from app.application.workflow.clarification_node import build_clarify_node, needs_clarification
 from app.application.workflow.tool_profile import RETIRED_PLANNER_TOOLS
@@ -17,7 +18,9 @@ from app.application.workflow.workflow_types import (
 from app.utils.deployment import env_flag
 
 
-def filter_registry_for_profile(tool_registry: dict[str, Any], profile: str) -> dict[str, Any]:
+def filter_registry_for_profile(
+    tool_registry: dict[str, Any], profile: str, *, actor: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """
     - normal：剔除 pro_only 工具与动作（普通界面走槽位/共享工具）。
     - pro_default：剔除 normal_only 工具与动作（全专业链路不暴露纯普通槽位工具）。
@@ -42,6 +45,7 @@ def filter_registry_for_profile(tool_registry: dict[str, Any], profile: str) -> 
                 tool_id == "desktop_automation"
                 and aname in {"computer_observe", "computer_execute"}
                 and not env_flag("XCAGI_COMPUTER_USE_ENABLED")
+                and not desktop_consent.allows(actor or {})
             ):
                 continue
             av = str(ameta.get("availability") or "shared").strip().lower()

@@ -1,8 +1,4 @@
-"""Bounded primary-display input through PyAutoGUI; authorization belongs to the host.
-
-Action coordinates use PyAutoGUI's input space; pixel assertions use screenshot
-pixels. A matched pixel is visual evidence only, never proof of a business result.
-"""
+"""Primary display automation. Input uses PyAutoGUI points, pixel checks use screenshot pixels."""
 
 from __future__ import annotations
 
@@ -116,7 +112,9 @@ def _capture_allowed() -> None:
         raise _DesktopError("screen_permission_required", "需要为桌面后端授予屏幕录制权限")
 
 
-def _uses_clipboard(step: dict) -> bool:
+def _uses_clipboard(step: dict, expected: dict) -> bool:
+    if platform.system() == 'Darwin' and expected.get('window_digest', '').startswith('editor:'):
+        return False
     return step["action"] == "type" and not step["text"].isascii()
 
 
@@ -124,31 +122,7 @@ def _clipboard_formats() -> set[int | str]:
     """Read advertised formats only; never convert, empty or claim the clipboard."""
     system = platform.system()
     if system == "Windows":
-        win_ctypes: Any = ctypes  # Windows-only symbols are absent from Linux type stubs.
-        api = win_ctypes.WinDLL("user32", use_last_error=True)
-        api.OpenClipboard.argtypes, api.OpenClipboard.restype = [ctypes.c_void_p], ctypes.c_int
-        api.CloseClipboard.argtypes, api.CloseClipboard.restype = [], ctypes.c_int
-        api.EnumClipboardFormats.argtypes = [ctypes.c_uint]
-        api.EnumClipboardFormats.restype = ctypes.c_uint
-        if not api.OpenClipboard(None):
-            raise OSError("clipboard format access unavailable")
-        formats: set[int | str] = set()
-        try:
-            current = 0
-            for _ in range(64):
-                win_ctypes.set_last_error(0)
-                current = api.EnumClipboardFormats(current)
-                if not current:
-                    if win_ctypes.get_last_error():
-                        raise OSError("clipboard format enumeration failed")
-                    return formats
-                if current in formats:
-                    break
-                formats.add(current)
-            raise OSError("clipboard format enumeration incomplete")
-        finally:
-            if not api.CloseClipboard():
-                raise OSError("clipboard format access did not close")
+        return windows_controls.clipboard_formats()
     if system == "Darwin":
         board = importlib.import_module("AppKit").NSPasteboard.generalPasteboard()
         revision = board.changeCount()
@@ -208,6 +182,8 @@ def _require_plain_text_clipboard() -> None:
 
 class PyAutoGuiComputer:
     """Thin synchronous adapter; the caller owns locks, stop state and replay prevention."""
+
+    browser_sites = ()
 
     def __init__(self, *, gui: Any = None, clipboard: Any = None) -> None:
         self._gui = gui
@@ -288,6 +264,11 @@ class PyAutoGuiComputer:
         grounding_query: str | None = None,
         grounding_mode: str = "text",
     ) -> dict[str, Any]:
+        return self._observe_once(include_controls, grounding_query, grounding_mode, retry=True)
+
+    def _observe_once(
+        self, include_controls: bool, grounding_query: str | None, grounding_mode: str, *, retry: bool
+    ) -> dict[str, Any]:
         try:
             if grounding_mode not in ("text", "visual") or (
                 grounding_mode == "visual" and grounding_query is None
@@ -309,40 +290,31 @@ class PyAutoGuiComputer:
                     return _failed("controls_unavailable", "无法读取前台窗口的原生控件")
                 if controls is not None:
                     observation["native_controls"] = controls
+                    if system == "Darwin":
+                        macos_controls.bind_window(observation, image, query, self.browser_sites)
             if query is not None:
-                native = (
-                    control_grounding.native_grounding(controls, query)
-                    if controls is not None
-                    else None
+                observation["grounding"] = control_grounding.locate(
+                    controls, image, query, grounding_mode, (observation["input_width"], observation["input_height"])
                 )
-                if native is not None:
-                    observation["grounding"] = native
-                else:
-                    input_size = (observation["input_width"], observation["input_height"])
-                    try:
-                        observation["grounding"] = control_grounding.ground_text(
-                            image, query, input_size
-                        )
-                    except BOUNDARY_ERRORS:
-                        # OCR is optional; retain the screenshot without a fabricated candidate.
-                        observation["grounding"] = {
-                            "source": "local_ocr",
-                            "status": "unavailable",
-                        }
-                    if grounding_mode == "visual" and observation["grounding"]["status"] in (
-                        "no_reliable_match", "unavailable"
-                    ):
-                        from app.desktop_automation.visual_grounding import ground_visual
-
-                        observation["grounding"] = ground_visual(image, query, input_size)
-                    if controls is not None:
-                        observation["grounding"] = control_grounding.guard_pixel_grounding(
-                            observation["grounding"], controls, input_size
-                        )
             if controls is not None or query is not None:
-                latest, _ = self._capture(gui)
+                latest, frame = self._capture(gui)
                 if not _same_observation(latest, observation):
-                    return _failed("stale_observation", "定位期间屏幕发生变化，请重新观察")
+                    focus = macos_controls.identity(controls) if system == "Darwin" else None
+                    reason = "定位期间屏幕发生变化，请重新观察"
+                    if not _same_observation(latest, observation, pixels=False):
+                        reason = "定位期间显示分辨率或坐标系变化，请重新观察"
+                    elif system == "Darwin" and controls is not None:
+                        reason = macos_controls.observation_change(observation, image, frame)
+                        if not reason:
+                            return {**observation, **latest}
+                        if retry and focus and macos_controls.foreground_identity() == focus:
+                            fresh = self._observe_once(include_controls, query, grounding_mode, retry=False)
+                            if not fresh.get("success") or (
+                                macos_controls.identity(fresh.get("native_controls")) == focus == macos_controls.foreground_identity()
+                            ):
+                                return fresh
+                            reason = "重新观察时前台窗口发生切换"
+                    return {**_failed("stale_observation", reason), "screen_change": _screen_change(image, frame)}
             return observation
         except _DesktopError as exc:
             return _failed(exc.code, str(exc))
@@ -350,6 +322,12 @@ class PyAutoGuiComputer:
             return _failed("invalid_input", "桌面定位查询无效")
         except BOUNDARY_ERRORS:
             return _failed("observation_unavailable", "桌面观察失败")
+
+    @staticmethod
+    def _key_name(key: str) -> str:
+        if platform.system() == "Darwin" and key.casefold() in {"cmd", "command", "⌘"}:
+            return "command"
+        return key
 
     def _validate(self, gui: Any, steps: Any, verification: Any, expected: Any) -> list[dict]:
         if not isinstance(expected, dict) or expected.get("coordinate_space") != "input":
@@ -436,7 +414,7 @@ class PyAutoGuiComputer:
                 if (
                     not isinstance(keys, list)
                     or not 1 <= len(keys) <= 4
-                    or any(not isinstance(k, str) or k not in gui.KEYBOARD_KEYS for k in keys)
+                    or any(not isinstance(k, str) or self._key_name(k) not in gui.KEYBOARD_KEYS for k in keys)
                 ):
                     raise _DesktopError("invalid_input", "按键组合需要 1–4 个有效键名")
         if verification is None:
@@ -483,6 +461,9 @@ class PyAutoGuiComputer:
             raise _DesktopError("input_release_failed", "输入释放未确认，请人工检查按键或鼠标状态")
 
     def _press(self, gui: Any, keys: list[str]) -> None:
+        if self._use_native_capture and platform.system() == "Darwin" and keys[:-1] in ([], ["command"]):
+            macos_controls.post_key(gui, keys[-1], command=len(keys) == 2)
+            return
         try:
             gui.press(keys[0]) if len(keys) == 1 else gui.hotkey(*keys)
         finally:
@@ -544,8 +525,10 @@ class PyAutoGuiComputer:
             finally:
                 self._release(gui, button=button)
         elif action == "press":
-            self._press(gui, step["keys"])
-        elif not _uses_clipboard(step):
+            self._press(gui, [self._key_name(key) for key in step["keys"]])
+        elif not _uses_clipboard(step, expected):
+            if self._use_native_capture and platform.system() == "Darwin":
+                return None, macos_controls.write_text(gui, step["text"], cancelled)
             gui.write(step["text"], interval=0)
         else:
             clip = self._clipboard
@@ -554,8 +537,7 @@ class PyAutoGuiComputer:
             try:
                 clip.copy(step["text"])
                 keys = ["command" if platform.system() == "Darwin" else "ctrl", "v"]
-                # Clipboard writes may block. Recheck the original stop authority
-                # before issuing the separate keyboard side effect.
+                # Recheck cancellation after clipboard I/O and before paste.
                 stopped = cancelled()
                 if not stopped:
                     if self._clipboard_text() != step["text"]:
@@ -638,7 +620,7 @@ class PyAutoGuiComputer:
                 return _failed("cancelled", "桌面操作已停止", status="cancelled")
             gui = self._load()
             pixels = self._validate(gui, steps, verification, expected)
-            if any(_uses_clipboard(step) for step in steps):
+            if any(_uses_clipboard(step, expected) for step in steps):
                 self._clipboard_text()
             text_query = None
             step = steps[0]
@@ -699,12 +681,18 @@ class PyAutoGuiComputer:
                 else:
                     steps = [{"action": "click", "x": current["x"], "y": current["y"]}]
             before, before_image = self._capture(gui)
-            if not _same_observation(before, expected):
-                return _failed(
-                    "stale_observation",
-                    "屏幕已经变化，请重新观察后规划",
-                    status="stale_observation",
-                )
+            editor = expected.get("window_digest", "").startswith("editor:")
+            if editor:
+                steps = macos_controls.reply_steps(steps, expected["window_digest"])
+                if (platform.system() != "Darwin" or not steps
+                        or not _same_observation(before, expected, pixels=False)):
+                    return _failed("stale_observation", "当前回复框只支持单次输入与确认", status="stale_observation")
+            elif not _same_observation(before, expected):
+                change = "屏幕已经变化，请重新观察后规划"
+                if platform.system() == "Darwin" and _same_observation(before, expected, pixels=False):
+                    change = macos_controls.keyboard_change(steps, expected, before_image)
+                if change:
+                    return _failed("stale_observation", change, status="stale_observation")
             if platform.system() == "Darwin" and not MacDriver().accessibility_trusted():
                 return _failed("accessibility_required", "需要为桌面后端授予辅助功能权限")
             for step in steps:
@@ -747,10 +735,8 @@ class PyAutoGuiComputer:
                         return _failed("control_unavailable", "原按钮不可用或任务已停止")
                     completed += 1
                     continue
-                previous = self._clipboard_text() if _uses_clipboard(step) else None
-                # Every spatial action is tied to the approved screen, not merely its size.
-                # After a prior effect, a changed screen requires a fresh observation and
-                # separate approval; the partial effect remains non-replayable.
+                previous = self._clipboard_text() if _uses_clipboard(step, expected) else None
+                # New pixels require new approval. Never replay a partial effect.
                 if step["action"] in _COORDINATE_ACTIONS:
                     latest, latest_image = self._capture(gui)
                     if not _same_observation(latest, expected):
@@ -771,6 +757,14 @@ class PyAutoGuiComputer:
                     )
                 if step["action"] in {"type", "press"}:
                     self._require_keyboard_target(expected)
+                    if editor and expected["window_digest"] != macos_controls.web_editor_digest(
+                        expected, steps[0]["text"] if completed else None
+                    ):
+                        return _failed("stale_observation", "会话或草稿已变化，已停止输入",
+                                       status="outcome_unknown" if completed else "stale_observation",
+                                       uncertain=bool(completed), completed=completed)
+                if editor and cancelled():
+                    return _failed("cancelled", "输入已取消", status="cancelled", completed=completed)
                 started = True
                 restored, stopped = self._step(gui, step, previous, expected, cancelled=cancelled)
                 if restored is not None:

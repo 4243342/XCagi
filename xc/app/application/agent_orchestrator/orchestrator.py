@@ -91,7 +91,9 @@ def _execution_registry(context: dict[str, Any], plan: PlanGraph | None = None) 
                 }
             )
         }
-    return filter_registry_for_profile(registry, resolve_tool_execution_profile(context))
+    return filter_registry_for_profile(
+        registry, resolve_tool_execution_profile(context), actor=context.get("_actor_authorization")
+    )
 
 
 def _authorized_step_matches_plan(run: AgentRun, step: AgentStep) -> bool:

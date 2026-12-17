@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import importlib
 import sys
 import time
@@ -237,3 +238,31 @@ def invoke_observed_button(
             raise RuntimeError("native invocation outcome is unknown") from exc
         # Includes incomplete traversal, stale controls and unsupported patterns.
         return False
+
+
+def clipboard_formats() -> set[int | str]:
+    win_ctypes: Any = ctypes  # Windows-only symbols are absent from Linux type stubs.
+    api = win_ctypes.WinDLL("user32", use_last_error=True)
+    api.OpenClipboard.argtypes, api.OpenClipboard.restype = [ctypes.c_void_p], ctypes.c_int
+    api.CloseClipboard.argtypes, api.CloseClipboard.restype = [], ctypes.c_int
+    api.EnumClipboardFormats.argtypes = [ctypes.c_uint]
+    api.EnumClipboardFormats.restype = ctypes.c_uint
+    if not api.OpenClipboard(None):
+        raise OSError("clipboard format access unavailable")
+    formats: set[int | str] = set()
+    try:
+        current = 0
+        for _ in range(64):
+            win_ctypes.set_last_error(0)
+            current = api.EnumClipboardFormats(current)
+            if not current:
+                if win_ctypes.get_last_error():
+                    raise OSError("clipboard format enumeration failed")
+                return formats
+            if current in formats:
+                break
+            formats.add(current)
+        raise OSError("clipboard format enumeration incomplete")
+    finally:
+        if not api.CloseClipboard():
+            raise OSError("clipboard format access did not close")

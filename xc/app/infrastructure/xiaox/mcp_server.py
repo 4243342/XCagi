@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
 from app.infrastructure.xiaox.binding import XiaoxBindingError
-from app.infrastructure.xiaox.tools import XiaoxToolBridge, mcp_tool_definitions, schema_violation
+from app.infrastructure.xiaox.tools import XiaoxToolBridge, coerce_schema_scalars, mcp_tool_definitions, schema_violation
 
 MCP_PATH = "/api/agent-runtime/xiaox/mcp"
 @asynccontextmanager
@@ -42,23 +42,40 @@ class McpSessionResponse(Response):
 
 
 def _assessment_numbers(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Normalize only unambiguous SDK decimal strings before both strict validators."""
+    """Normalize SDK literals on assessment fields only, before both strict validators."""
     from app.domain.task_lifecycle.task_complexity import DIMENSIONS
 
     report = arguments.get("assessment")
     if not isinstance(report, dict):
         return arguments
 
-    def confidence(row: dict[str, Any]) -> dict[str, Any]:
+    def normalize(row, *, flag=None, evidence=False):
+        result = dict(row)
         raw = row.get("confidence")
         if isinstance(raw, str) and re.fullmatch(r"(?:0(?:[.][0-9]{1,12})?|1(?:[.]0{1,12})?)", raw):
-            return {**row, "confidence": float(raw)}
-        return row
+            result["confidence"] = float(raw)
+        if flag and row.get(flag) in ("true", "false"):
+            result[flag] = row[flag] == "true"
+        quote = row.get("evidence")
+        if evidence and isinstance(quote, str) and quote.strip():
+            if quote.lstrip().startswith("["):
+                try:
+                    result["evidence"] = json.loads(quote)
+                except (ValueError, RecursionError):
+                    pass
+            elif not quote.lstrip().startswith("{"):
+                result["evidence"] = [quote]
+        return result
 
-    assessment = dict(confidence(report))
-    resources = assessment.get("resources")
-    if isinstance(resources, dict):
-        assessment["resources"] = confidence(resources)
+    assessment = normalize(report)
+    for key, flag in (("persistent_goal", "requested"), ("resources", None), ("collaboration", "needed")):
+        if isinstance(report.get(key), dict):
+            assessment[key] = normalize(report[key], flag=flag, evidence=key != "collaboration")
+    collaboration = assessment.get("collaboration")
+    if isinstance(collaboration, dict):
+        for key in ("benefit", "cost"):
+            if key in collaboration:
+                collaboration[key] = coerce_schema_scalars({"type": "number"}, collaboration[key])
     dimensions = assessment.get("dimensions")
     if isinstance(dimensions, dict):
         normalized = dict(dimensions)
@@ -67,7 +84,7 @@ def _assessment_numbers(arguments: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(row, dict):
                 continue
             score = row.get("score")
-            normalized[key] = confidence(row)
+            normalized[key] = normalize(row, evidence=True)
             if isinstance(score, str) and re.fullmatch("[0-5]", score):
                 normalized[key] = {**normalized[key], "score": int(score)}
         assessment["dimensions"] = normalized
@@ -127,6 +144,13 @@ def _production_server(app: Any):
                     "message": "工具参数不满足已发布的能力契约",
                     "schema_violation": schema_violation(error),
                 }
+                if params.name == "execute_read":
+                    result["message"] = (
+                        "execute_read 必填 tool_id、action、params 对象，不传 schema_digest。"
+                        "检索或描述得到的契约用 execute_action，保留原参数和调用标识，不重复检索。"
+                    )
+                if params.name == "assess_task" and result["schema_violation"]["path"].endswith(".evidence"):
+                    result["message"] = '所有维度的 evidence 都须为原文字符串数组，如 ["用户原话"]。请一并修正后提交。'
                 result = await anyio.to_thread.run_sync(
                     bridge.reject_invalid_schema, token(), params.name, result
                 )

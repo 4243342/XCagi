@@ -61,7 +61,9 @@ from app.infrastructure.xiaox.policy import (
 )
 from app.infrastructure.xiaox.queued_runtime import (
     admit_runtime_request,
+    first_queue_claim,
     record_runtime_request_result,
+    switch_initial_route,
 )
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from app.node_role import passive_node_enabled
@@ -419,6 +421,7 @@ async def run_runtime_task_async(
             start_paused or start_queued or (parent is not None and parent.status == "blocked")
         )
         failure_stage = "runtime_setup"
+        first_claim = False
         explicit_settings = settings is not None
         settings = settings or runtime_settings()
         required_capabilities = required_model_capabilities({"input": [input_data, history]})
@@ -436,6 +439,9 @@ async def run_runtime_task_async(
                     "runtime_changed", "原任务缺少模型路由绑定，请恢复原部署配置。"
                 )
             options = {"qualify": False} if deferred else {}
+            if parent is not None and not deferred and first_queue_claim(parent, context["turn_id"]):
+                first_claim = True
+                options["initial_queue_claim"] = True
             from app.application.agent_runtime.model_feedback import RoutingScope
             from app.infrastructure.llm.model_router import RoutingRequest
 
@@ -471,7 +477,10 @@ async def run_runtime_task_async(
         if route is None or settings.runtime_root is None:
             raise RuntimePolicyError("Xiaox model route and private runtime_root are required")
         authorized_routes = settings.authorized_route_identities()
-        if is_resume and parent is not None:
+        switched = first_claim and previous and (
+            route.identity != previous.get("route_identity")
+        )
+        if is_resume and parent is not None and not switched:
             validate_model_routes(parent, authorized_routes)
         failure_stage = "runtime_admission"
         queue = None
@@ -498,20 +507,7 @@ async def run_runtime_task_async(
                 runtime_context=context,
                 runtime_route_identity=route.identity,
                 runtime_authorized_model_routes=authorized_routes,
-                runtime_route={
-                    **route.runtime_identity(),
-                    **(
-                        {
-                            "fallback_routes": [
-                                item.route.runtime_identity()
-                                for item in settings.authorized_fallbacks
-                                if item.route is not None
-                            ]
-                        }
-                        if settings.authorized_fallbacks
-                        else {}
-                    ),
-                },
+                runtime_route=settings.route_snapshot(),
                 runtime_gate_required=gate is not None,
                 runtime_instruction_digest=instruction_digest,
                 runtime_decomposition_policy=policy,
@@ -632,6 +628,8 @@ async def run_runtime_task_async(
             def claim(run: AgentRun, _metadata: dict[str, Any]) -> None:
                 nonlocal admitted
                 admitted = False
+                if switched:
+                    switch_initial_route(run, context["turn_id"], previous, route, authorized_routes)
                 validate_model_routes(run, authorized_routes)
                 requests = run.metadata.setdefault("runtime_requests", {})
                 if request_key in requests:

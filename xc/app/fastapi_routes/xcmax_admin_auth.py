@@ -29,12 +29,13 @@ def require_market_admin_session(request: Request) -> JSONResponse | None:
         assert_desktop_allows_session,
         forbidden_payload,
         is_desktop_runtime,
+        verified_console_read,
     )
     from app.application.session_account_meta import load_session_account_meta
     from app.fastapi_routes.domains.misc.helpers import _session_id_from_request
 
     if is_desktop_runtime():
-        return JSONResponse(forbidden_payload(), status_code=403)
+        return None if verified_console_read(request) else JSONResponse(forbidden_payload(), status_code=403)
 
     sid = _session_id_from_request(request)
     if not sid:
@@ -81,11 +82,15 @@ def admin_approver_from_session(request: Request) -> str:
 
 def require_live_market_admin_session(request: Request) -> JSONResponse | None:
     """Bind privileged market operations to a live, non-impersonating administrator."""
-    from app.application.desktop_admin_gate import forbidden_payload, is_desktop_runtime
+    from app.application.desktop_admin_gate import (
+        forbidden_payload,
+        is_desktop_runtime,
+        verified_console_read,
+    )
     from app.application.session_account_meta import load_session_account_meta
     from app.infrastructure.auth.dependencies import get_logged_in_user, session_id_from_request
 
-    if is_desktop_runtime():
+    if is_desktop_runtime() and not verified_console_read(request):
         return JSONResponse(forbidden_payload(), status_code=403)
     try:
         user = get_logged_in_user(request)

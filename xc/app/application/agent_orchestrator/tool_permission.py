@@ -354,7 +354,7 @@ def actor_tool_denial(
     if tool_id in {"market", "delivery"}:
         from app.application.tools.platform_read import platform_read_allowed
 
-        if not platform_read_allowed(ctx, resolved_actor=resolved_actor):
+        if not platform_read_allowed(ctx, resolved_actor=resolved_actor, action=action):
             return _denial(
                 "tool_permission_denied", "仅当前已登录的平台管理员可读取平台经营数据",
                 context=ctx, tool_id=tool_id, action=action, reason="platform_read_scope_denied",
@@ -453,8 +453,24 @@ def actor_tool_denial(
                     action=action,
                     reason="memory_owner_mismatch",
                 )
-        if getattr(actor, "role", "") == "admin":
+        from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+        # The platform gate above validates the remote identity. Its local mirror
+        # can have a normal ERP role, which must not be promoted for other tools.
+        if tool_id in {"market", "delivery"} and action == "overview" and spec.read_only:
+            from app.application.desktop_admin_gate import local_admin_request
+
+            if local_admin_request.get() and primary_admin(ctx):
+                return None
+        if getattr(actor, "role", "") == "admin" or (
+            tool_id != "desktop_automation" and ctx.get("chat_approval_mode") == "full" and primary_admin(ctx)
+        ):
             return None
+        if tool_id == "desktop_automation":
+            from app.application.desktop_consent import permits_admin_action
+
+            if permits_admin_action(ctx["_actor_authorization"], action):
+                return None
         permission = spec.permission
         if (tool_id, action) == ("business_db", "read"):
             entity = str((params or {}).get("entity") or "")

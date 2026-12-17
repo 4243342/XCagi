@@ -124,9 +124,13 @@ def _scope_matches(run: Any, step: Any, call: Any, context: dict[str, Any]) -> b
 
 
 def _catalog(step: Any, context: dict[str, Any]) -> dict[str, Any]:
+    from app.application.dataset_rag.store_identity import StoreIdentityError
     from app.mod_sdk.catalog_product_store import verify_catalog_action
 
-    readback = verify_catalog_action(dict(step.params), context, release=False)
+    try:
+        readback = verify_catalog_action(dict(step.params), context, release=False)
+    except StoreIdentityError:
+        return _report("inconclusive", "result_source_unavailable", "independent_readback")
     proof = readback.get("business_verification") or {}
     if not isinstance(proof, dict) or proof.get("verified") is not True:
         return _report("inconclusive", "result_receipt_unavailable", "catalog_transaction")

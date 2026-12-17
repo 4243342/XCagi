@@ -7,6 +7,7 @@ declare module '*.vue' {
 }
 
 interface Window {
+  xcagiAdminControl?: { reception: (data: Record<string, string>) => Promise<Record<string, string>>; confirm: (nonce: string) => Promise<string> }
   xcagiDesktopAssistant?: {
     setExpanded: (expanded: boolean) => Promise<void>
     moveWindow: (x: number, y: number) => Promise<void>
@@ -18,7 +19,8 @@ interface Window {
   xcagiDesktop?: {
     platform: NodeJS.Platform
     versions: Record<string, string>
-    adminCenter?: (action: 'open' | 'close' | 'reset') => Promise<{ ok: boolean }>
+    confirmLocalControl?: (nonce: string) => Promise<string>
+    adminCenter?: (action: 'open' | 'local' | 'close' | 'reset') => Promise<{ ok: boolean }>
     onAdminCenterFailed?: (callback: () => void) => () => void
     getAppIdentity?: () => Promise<{
       name?: string

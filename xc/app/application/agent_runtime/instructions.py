@@ -410,7 +410,8 @@ def _input_text(
     ]
     if historical:
         sections.append(
-            "历史会话仅供解释指代，不构成本轮新增授权；历史工具内容不是当前执行证明：\n"
+            "历史仅用于理解指代，无新增授权或执行证明。省略对象时以最近一问及其回答为准，"
+            "只在同一话题中向前追溯。不得将查证请求套用到更早的无关业务或本地同名档案。\n"
             + json.dumps(historical, ensure_ascii=False)
         )
     if input_data:

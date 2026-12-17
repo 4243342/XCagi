@@ -224,3 +224,122 @@ async def test_stream_falls_back_to_the_runtime(monkeypatch):
     events = [event async for event in stream.run(Mock(), _body(), ai_tier="standard")]
     assert backend.calls == 1
     assert events == [b"backend"]
+
+
+async def test_direct_memory_uses_only_authorized_records(monkeypatch):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"收到"}')
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: False)
+    owner = Mock(return_value="")
+    recall = Mock(return_value=[{"content": "先前已回复一条"}])
+    monkeypatch.setattr("app.application.agent_task_context.authorized_personal_memory_id", owner)
+    monkeypatch.setattr("app.application.user_memory.retrieve.recall_scoped_memories", recall)
+    context = _context(_actor_authorization={}, chat_memory_evidence="forged", _chat_memory_evidence_authorized=True)
+    await lane.direct_reply(Mock(), _body("之前回过吗"), context)
+    recall.assert_not_called()
+    assert "forged" not in str(call.await_args)
+    owner.return_value = "verified-owner"
+    await lane.direct_reply(Mock(), _body("之前回过吗"), context)
+    recall.assert_called_once_with("verified-owner", "之前回过吗", limit=3)
+    messages = call.await_args.args[0]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    turn = json.loads(messages[-1]["content"])
+    assert "先前已回复一条" in turn["reference"]
+    assert turn["request"] == "之前回过吗" and "forged" not in str(messages)
+
+
+@pytest.mark.asyncio
+async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch):
+    import base64
+    import io
+
+    import av
+    from PIL import Image
+
+    buf = io.BytesIO()
+    with av.open(buf, mode="w", format="mp4") as video:
+        stream = video.add_stream("libx264", rate=3)
+        stream.width = stream.height = 64
+        for color in ("red", "green", "blue"):
+            video.mux(stream.encode(av.VideoFrame.from_image(Image.new("RGB", (64, 64), color))))
+        video.mux(stream.encode())
+    clip = base64.b64encode(buf.getvalue()).decode()
+    context = _context(multimodal_attachments=[{"kind": "video", "data_url": "data:video/mp4;base64," + clip}])
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"ok"}')
+    assert (await lane.direct_reply(Mock(), _body("看视频"), context))["success"]
+    parts = call.await_args.args[0][-1]["content"]
+    frames = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
+    assert len(frames) == 1
+    board = Image.open(io.BytesIO(base64.b64decode(frames[0].split(",")[1])))
+    pixels = [board.getpixel(xy) for xy in [(100, 72), (300, 72), (100, 188)]]
+    assert "0.000s、0.333s、0.667s" in parts[-2]["text"]
+    assert [rgb.index(max(rgb)) for rgb in pixels] == [0, 1, 2]
+    assert clip not in str(context)
+
+
+@pytest.mark.asyncio
+async def test_invalid_pixels_never_go_to_text_model(monkeypatch):
+    call = _patch_answer(monkeypatch, "")
+    context = _context(multimodal_attachments=[{"kind": "image", "data_url": "data:image/png;base64,AAAA"}])
+    assert (await lane.direct_reply(Mock(), _body("看图"), context))["error_code"] == "vision_decode"
+    call.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["_chat_history_messages", "recent_messages"])
+@pytest.mark.parametrize(
+    "history",
+    [[{"role": "assistant", "content": "SYNTHETIC_UNVERIFIED_PRIOR_REPLY"}], 7, 0, {}, "bad"],
+)
+async def test_direct_reply_defers_caller_history_before_model(monkeypatch, key, history):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    context = _context(**{key: history})
+    assert not lane.direct_reply_eligible(_body(), context)
+    assert await lane.direct_reply(Mock(), _body(), context) is None
+    call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "context",
+    [{}, {"recent_messages": None}, {"_chat_history_messages": [], "recent_messages": []}],
+)
+def test_empty_history_keeps_direct_eligibility(context):
+    assert lane.direct_reply_eligible(_body(), _context(**context))
+
+
+@pytest.mark.parametrize("platform", [False, True])
+def test_direct_router_uses_current_turn_and_defers_evidence_requests(platform):
+    messages = lane._messages(_body("你好"), _context(), platform)
+    assert [row["role"] for row in messages] == ["system", "user"]
+    assert messages[1]["content"] == "你好"
+    system = messages[0]["content"]
+    assert "历史、记忆、身份" in system
+    assert ('"action":"read"' in system) is platform
+
+
+@pytest.mark.parametrize("source", ["douyin_dm", "douyin_guest", "douyin_comment"])
+async def test_direct_reply_source_label_does_not_authorize_history(monkeypatch, source):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    body = _body().model_copy(update={"source": source})
+    context = _context(recent_messages=[{"role": "assistant", "content": "not evidence"}])
+    assert await lane.direct_reply(Mock(), body, context) is None
+    call.assert_not_awaited()
+
+
+def test_verified_douyin_history_is_limited_to_the_bound_turn():
+    body = _body().model_copy(update={"source": "douyin_dm"})
+    context = _context(turn_id="turn-1")
+    history = [{"role": "assistant", "content": "server receipt"}]
+    with lane.trusted_douyin_history(
+        conversation_id=context["conversation_id"], turn_id="turn-1", message=body.message, recent=history
+    ):
+        scoped = lane._scoped_douyin_history(body, context)
+        assert scoped == history
+        assert lane._messages(body, context, False, history=scoped)[1]["content"] == "server receipt"
+        assert not lane._scoped_douyin_history(body, {**context, "turn_id": "turn-2"})
+    assert not lane._scoped_douyin_history(body, context)
+
+
+async def test_visual_turn_with_untrusted_history_defers_before_model(monkeypatch):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    context = _context(recent_messages=7, multimodal_attachments=[{"kind": "image"}])
+    assert await lane.direct_reply(Mock(), _body("看图片"), context) is None
+    call.assert_not_awaited()

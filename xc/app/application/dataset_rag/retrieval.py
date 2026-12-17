@@ -147,7 +147,7 @@ def _auto_rerank_available() -> bool:
 
 
 def _anchors_only(rows: list[dict[str, Any]]) -> None:
-    # Source metadata may itself contain context, even with explicit expansion disabled.
+    # Persisted source metadata is not authority for query-time derived context.
     for row in rows:
         for name in ("context", "context_mode", "sheet_context", "table_context"):
             row["metadata"].pop(name, None)
@@ -169,8 +169,8 @@ def _attach_query_contexts(
             spans = highlight_spans(str(row.get("text") or ""), query_text)
             if spans:
                 row.setdefault("metadata", {})["highlights"] = spans
+    _anchors_only(rows)
     if anchors_only:
-        _anchors_only(rows)
         return
     _attach_document_contexts(rows, scope_chunks)
     if expand_section:

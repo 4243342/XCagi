@@ -73,5 +73,10 @@ export function useApprovalMode() {
     }
   }
 
-  return { state, setEnabled, setMode, beginFullConfirmation, invalidateFullConfirmation }
+  function approvalContext(): Record<string, string> {
+    const { enabled, mode } = state
+    return enabled && (mode === 'auto' || mode === 'full') ? { chat_approval_mode: mode } : {}
+  }
+
+  return { state, setEnabled, setMode, beginFullConfirmation, invalidateFullConfirmation, approvalContext }
 }

@@ -117,6 +117,69 @@ def verification_supports_business_completion(report: Any) -> bool:
     return True
 
 
+def navigation_read(row, peers, verified):
+    """An observed screen is a prerequisite only for its own verified navigation."""
+    if row.get("read_only") is not True or row.get("tool_id") != "desktop_automation":
+        return False
+    receipt = row["receipt"]
+    calls = receipt.get("tool_calls")
+    if not (
+        row.get("action") in ("computer_observe", "computer_status")
+        and receipt.get("execution_receipt_verified") is True and receipt.get("contract_checked") is True
+        and receipt.get("business_effect_verified") is False
+        and isinstance(calls, list) and len(calls) == 1 and isinstance(calls[0], dict)
+        and calls[0].get("status") == "completed" and calls[0].get("action") == row["action"]
+        and isinstance(calls[0].get("output"), dict) and calls[0]["output"].get("success") is True
+    ):
+        return False
+    return any(
+        isinstance(other, dict) and other.get("action") == "computer_execute" and other.get("generation") == row.get("generation")
+        and other.get("state") == "completed" and verified(other) and verified_document_navigation(other)
+        and (row["action"] == "computer_status" or (
+            calls[0]["output"].get("snapshot_id")
+            and calls[0]["output"]["snapshot_id"] == other["params"].get("snapshot_id")
+        ))
+        for other in peers
+    )
+
+
+def verified_document_navigation(row: dict) -> bool:
+    """Only the original, bound computer call can finish a navigation request."""
+    from app.domain.autonomy.computer_use_policy import navigation_assertion
+    from app.domain.browser_receipt import evidence_hash
+
+    receipt = row.get("receipt")
+    if not isinstance(receipt, dict):
+        return False
+    params = row.get("params")
+    calls = receipt.get("tool_calls")
+    if (
+        (row.get("tool_id"), row.get("action")) != ("desktop_automation", "computer_execute")
+        or receipt.get("verification_scope") != "visible_page_assertion"
+        or receipt.get("execution_receipt_verified") is not True
+        or receipt.get("business_effect_verified") is not False
+        or not isinstance(params, dict) or params.get("target") != "desktop"
+        or not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
+    ):
+        return False
+    call = calls[0]
+    meta = call.get("metadata")
+    if not isinstance(meta, dict):
+        return False
+    contract = meta.get("verification_contract")
+    if not isinstance(contract, dict) or not isinstance(contract.get("surface_acceptance"), dict):
+        return False
+    acceptance = contract["surface_acceptance"]
+    return (
+        acceptance.get("scope") == "recorded_document_origin"
+        and acceptance.get("assertion") == navigation_assertion(params.get("steps"))
+        and contract.get("input_sha256") == evidence_hash(params)
+        and call.get("call_id") == contract.get("call_id")
+        and call.get("status") == "completed"
+        and verification_supports_surface_completion(meta.get("verification"), contract, call.get("output"))
+    )
+
+
 def verification_supports_surface_completion(report: Any, contract: Any, output: Any) -> bool:
     """Qualify one original, independently read browser postcondition.
 
@@ -138,7 +201,47 @@ def verification_supports_surface_completion(report: Any, contract: Any, output:
     if not isinstance(check, dict) or not isinstance(condition, dict):
         return False
     evidence = check.get("evidence")
-    if not isinstance(evidence, dict) or set(evidence) != {
+    if not isinstance(evidence, dict):
+        return False
+    try:
+        if not (
+            all(report.get(key) == contract.get(key) for key in ("scope", "step_id", "call_id"))
+            and report.get("contract_sha256") == contract.get("contract_sha256")
+            == evidence.get("contract_sha256")
+            == evidence_hash({k: v for k, v in contract.items() if k != "contract_sha256"})
+            and report.get("report_sha256") == evidence_hash({k: v for k, v in report.items() if k != "report_sha256"})
+            and report.get("evidence_sha256") == evidence_hash(checks)
+            and report.get("output_sha256") == evidence_hash(output)
+        ):
+            return False
+    except (TypeError, ValueError):
+        return False
+    if acceptance.get("scope") == "recorded_document_origin":
+        observed = output.get("verification")
+        request = acceptance.get("effect_request_id")
+        frozen = acceptance.get("frozen_at")
+        return bool(
+            (contract.get("tool_id"), contract.get("action")) == ("desktop_automation", "computer_execute")
+            and contract.get("read_only") is False
+            and report.get("protocol") == contract.get("protocol") == "xcagi.result-verification.v1"
+            and report.get("accepted") is True and report.get("status") == "verified"
+            and report.get("code") == "result_verified"
+            and (check.get("check_id"), check.get("source"), check.get("status")) == ("computer_effect", "computer_effect", "passed")
+            and evidence.get("verification_scope") == acceptance["scope"]
+            and evidence.get("params_sha256") == contract.get("input_sha256") and contract.get("input_sha256")
+            and evidence.get("business_effect_verified") is acceptance.get("business_effect_verified") is False
+            and isinstance(request, str) and request == output.get("request_id") == evidence.get("request_id") and request
+            and output.get("success") is True and output.get("verified") is True and output.get("executed") is True
+            and not execution_result_error(output) and not execution_result_requires_reconciliation(output)
+            and isinstance(observed, dict) and observed.get("status") == "passed"
+            and observed.get("kind") == condition.get("kind") == "document_origin"
+            and isinstance(condition.get("expected"), str) and condition["expected"]
+            and observed.get("assertion_sha256") == evidence_hash(condition)
+            and observed.get("expected_sha256") == observed.get("observed_sha256") == evidence_hash(condition["expected"])
+            and type(frozen) in (float, int) and type(observed.get("observed_at")) in (float, int)
+            and 0 < frozen <= observed["observed_at"] and math.isfinite(observed["observed_at"])
+        )
+    if set(evidence) != {
         "verification_scope",
         "current_state_verified",
         "business_effect_verified",
@@ -211,25 +314,7 @@ def verification_supports_surface_completion(report: Any, contract: Any, output:
         for value in digests
     ):
         return False
-    try:
-        return bool(
-            all(report.get(key) == contract.get(key) for key in ("scope", "step_id", "call_id"))
-            and report.get("contract_sha256")
-            == contract.get("contract_sha256")
-            == evidence["contract_sha256"]
-            == evidence_hash(
-                {key: value for key, value in contract.items() if key != "contract_sha256"}
-            )
-            and report.get("report_sha256")
-            == evidence_hash(
-                {key: value for key, value in report.items() if key != "report_sha256"}
-            )
-            and report.get("evidence_sha256") == evidence_hash(checks)
-            and report.get("output_sha256") == evidence_hash(output)
-            and evidence["assertion_sha256"] == evidence_hash(condition)
-        )
-    except (TypeError, ValueError):
-        return False
+    return evidence["assertion_sha256"] == evidence_hash(condition)
 
 
 def verification_supports_owned_screen_completion(report: Any, contract: Any, output: Any) -> bool:

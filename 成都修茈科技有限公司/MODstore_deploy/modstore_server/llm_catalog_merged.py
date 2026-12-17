@@ -338,6 +338,7 @@ async def _litellm_deployment_capabilities(client, base_url, api_key, items, tim
         capabilities = public_model_capabilities(
             {**info, "resolved_model": params.get("model"), "source": "litellm_model_info"},
         )
+        capabilities["supports_vision"] = info.get("supports_vision")
         capabilities.update(codex_deployment_identity(info, params))
         groups.setdefault(row["model_name"], []).append(capabilities)
     for item in items:
@@ -352,6 +353,11 @@ async def _litellm_deployment_capabilities(client, base_url, api_key, items, tim
             for key in ("context_window", "max_input_tokens", "max_output_tokens")
             if all(key in row for row in deployments)
         }
+        # One alias can balance across heterogeneous deployments. Never advertise a
+        # visual operation unless each deployment can receive the same image parts.
+        flags = [row.get("supports_vision") for row in deployments]
+        if any(isinstance(flag, bool) for flag in flags):
+            item["_gateway_vision"] = all(flag is True for flag in flags)
         declared = public_model_capabilities(item)
         for key in ("context_window", "max_input_tokens", "max_output_tokens"):
             if key in declared:

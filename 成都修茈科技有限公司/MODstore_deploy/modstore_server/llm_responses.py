@@ -236,6 +236,25 @@ def _confirmed_rejection(error: APIStatusError, upstream_vendor: str) -> str | N
     if not isinstance(message, str):
         return None
     vendor = upstream_vendor.casefold()
+    if error.status_code == 402:
+        # Only a provider refusal before generation. A platform wallet 402 is final.
+        prefix = "litellm.PaymentRequiredError: AnthropicException - "
+        if message.startswith(prefix):
+            encoded = message.removeprefix(prefix)
+            if encoded.startswith("b'") and encoded.endswith("'"):
+                encoded = encoded[2:-1]
+            try:
+                detail = json.loads(encoded).get("error")
+            except (AttributeError, ValueError):
+                return None
+        if (
+            vendor == "minimax"
+            and isinstance(detail, dict)
+            and detail.get("type") == "insufficient_balance_error"
+            and detail.get("message") == "insufficient balance (1008)"
+        ):
+            return _QUOTA_REJECTED
+        return None
     if error.status_code == 400 and vendor == "moonshot":
         # LiteLLM may forward the Kimi error object or wrap it in its adapter message.
         prefix = "litellm.BadRequestError: OpenAIException - "
