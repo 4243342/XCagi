@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.1.9",
-  "marketing_version": "1.0.1.9",
-  "download_version": "1.0.1.9",
+  "version_lock": "1.0.2.0",
+  "marketing_version": "1.0.2.0",
+  "download_version": "1.0.2.0",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.1.9-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.1.9-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.1.9-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.2.0-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.2.0-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.2.0-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,40 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.2.0",
+      "date": "2026-12-18",
+      "title": "每日候选 1.0.2.0",
+      "channel": "候选构建",
+      "notes": [
+        "安全：企业业务来源权限撤销后，记忆清理回执继续核对当前授权，不再返回不应显示的原内容。",
+        "修复：任务执行及核验遇到异常历史期限时，保留原任务并按有效期限处理。",
+        "修复：工具进程关闭异常时继续回收其他资源，保留尚未核实的状态。",
+        "修复：缺少有效原请求身份的模型用量记录不再被视为已核实。",
+        "修复：文件撤销时拒绝时间异常的快照，保留原文件和备份。",
+        "修复：定时成果通知的登记信息异常时保留待核对状态，不误判取消订阅。",
+        "修复：跨端同步遇到超出支持范围的编号时保留原同步位置，避免中断后丢失进度。",
+        "修复：聊天确认预览出现相互矛盾的执行回执时暂停确认，等待原任务核对。",
+        "修复：自主学习在筛选样本时隔离异常数值，减少单条损坏记录阻断学习。",
+        "修复：本地模型路由配置异常时沿既有降级流程处理，保留原授权及模型选择约束。",
+        "修复：审计来源异常时避免读取长时间阻塞，保留原文件身份核验。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "37e299626764d65c4c1c3eb3d9c79bc9e266a830"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",
