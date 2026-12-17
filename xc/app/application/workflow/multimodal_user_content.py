@@ -90,6 +90,7 @@ def _maybe_downscale_image_jpeg(raw: bytes, mime: str, *, strict=False) -> tuple
 def _video_parts(raw: bytes, mime: str, samples: int, index: int):
     """Seek within a local container only. Label decoded presentation times, not seek targets."""
     import av
+    from PIL import Image, ImageDraw, ImageFont
 
     with av.open(io.BytesIO(raw), format=_VIDEO_FORMATS[mime], options={"protocol_whitelist": "pipe"}) as clip:
         if not clip.streams.video:
@@ -103,6 +104,7 @@ def _video_parts(raw: bytes, mime: str, samples: int, index: int):
         if duration <= 0:
             raise ValueError("missing duration")
         last = None
+        frames = []
         for i in range(samples):
             target = start + int(duration * 0.98 * i / (samples - 1))
             if i:
@@ -122,10 +124,26 @@ def _video_parts(raw: bytes, mime: str, samples: int, index: int):
             im = frame.to_image()
             if frame.rotation:
                 im = im.rotate(frame.rotation, expand=True)
-            yield {"type": "text", "text": f"附件{index} 视频抽帧 {t:.3f}s（无音频）"}
-            yield {"type": "image_url", "image_url": {"url": _jpeg(im, 896), "detail": "auto"}}
-        if last is None:
-            raise ValueError("no decodable frames")
+            im.thumbnail((624, 448))
+            frames.append((f"{t:.3f}s", im))
+    if not frames:
+        raise ValueError("no decodable frames")
+    # Keep time and pixels together even when a provider groups all image parts.
+    columns = min(len(frames), 2 if len(frames) <= 6 else 3)
+    width = max(192, max(im.width for _, im in frames)) + 8
+    height = max(im.height for _, im in frames) + 52
+    board = Image.new("RGB", (columns * width, ((len(frames) + columns - 1) // columns) * height), "#242424")
+    draw = ImageDraw.Draw(board)
+    font = ImageFont.load_default(size=26)
+    for i, (stamp, im) in enumerate(frames):
+        x, y = (i % columns) * width, (i // columns) * height
+        draw.text((x + 6, y + 6), f"{i+1}  {stamp}", font=font, fill="white")
+        board.paste(im, (x + (width - im.width) // 2, y + 44))
+    yield {"type": "text", "text": (
+        f"附件{index} 视频抽帧（无音频），共{len(frames)}帧。按行从左到右读取每格上方的序号和时间。"
+        "同一画面可能连续出现，勿把空白格当成帧。采样时间：" + "、".join(t for t, _ in frames)
+    )}
+    yield {"type": "image_url", "image_url": {"url": _jpeg(board, 2048), "detail": "high"}}
 
 
 def is_visual(item: Any) -> bool:

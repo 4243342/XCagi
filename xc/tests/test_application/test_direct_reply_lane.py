@@ -268,7 +268,10 @@ async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch
     assert (await lane.direct_reply(Mock(), _body("看视频"), context))["success"]
     parts = call.await_args.args[0][-1]["content"]
     frames = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
-    pixels = [Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))).getpixel((2, 2)) for url in frames]
+    assert len(frames) == 1
+    board = Image.open(io.BytesIO(base64.b64decode(frames[0].split(",")[1])))
+    pixels = [board.getpixel(xy) for xy in [(100, 72), (300, 72), (100, 188)]]
+    assert "0.000s、0.333s、0.667s" in parts[-2]["text"]
     assert [rgb.index(max(rgb)) for rgb in pixels] == [0, 1, 2]
     assert clip not in str(context)
 
