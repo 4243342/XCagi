@@ -1,11 +1,12 @@
 /** Runs in the isolated Douyin world, with no access to the administrator or Node. */
-export function comments(profile: string, action: string, original: string, reply: string): Record<string,string> {
+export function comments(profile: string, action: string, original: string, reply: string, watch: (root:HTMLElement,profile:string)=>void): Record<string,string> {
   const origin = 'https://www.douyin.com'
   if (location.origin !== origin || location.pathname !== '/user/self') return {error:'请保留接待号主页'}
   const visible = (root: HTMLElement, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector))
     .filter(e => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden')
   const text = (e: HTMLElement) => (e.innerText || '').replace(/[\u200b\ufeff]/g,'').trim()
-  const label = (root: HTMLElement, s: string) => visible(root,'button,span,div').filter(e=>text(e)===s).at(-1)
+  const label = (root: HTMLElement, s: string) => Array.from(root.querySelectorAll<HTMLElement>('button,span,div'))
+    .reverse().find(e=>e.textContent?.includes(s) && e.getClientRects().length && getComputedStyle(e).visibility!=='hidden' && text(e)===s)
   if (action==='challenge') {
     const needed = /使用原设备扫码|为确保是本人操作抖音账号|扫码验证，以确保为本人操作/.test(text(document.body)) ||
       visible(document.body,'iframe').some(el=>/验证码|安全验证|captcha|verify/i.test(el.title+' '+el.id))
@@ -15,7 +16,7 @@ export function comments(profile: string, action: string, original: string, repl
     const target = new URL((el as HTMLAnchorElement).href)
     return target.origin === origin && target.pathname === '/user/' + profile
   }
-  const anchors = visible(document.body,'a[href]').filter(e=>linked(e) && text(e))
+  const anchors = visible(document.body,'a[href*="/user/'+profile+'"]').filter(e=>linked(e) && text(e))
   const collapse = (t: string) => t.replace(/\s+/g,'')
   if (['read','locate','reopen'].includes(action)) {
     if (!label(document.body,'互动消息')) {
@@ -50,6 +51,7 @@ export function comments(profile: string, action: string, original: string, repl
         break
       }
     }
+    if (action==='read') watch(document.body,profile)
     return {list:JSON.stringify(list),status:'已监听互动通知'}
   }
   const [, , message] = JSON.parse(original)

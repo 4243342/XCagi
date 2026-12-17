@@ -6,8 +6,29 @@ type Data = Record<string, string>
 const origin = 'https://www.douyin.com'
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 
+// Arm in the same isolated-world task as the read, so arrivals between IPC calls are retained.
+// A mutation is only a wakeup. Identity, content and send permission always come from a fresh read.
+export function arm(root: HTMLElement, profile?: string, fallback = 3000) {
+  const world = window as Window & { wake?: Promise<number>; cancel?: () => void }
+  world.cancel?.()
+  world.wake = new Promise(resolve => {
+    const finish = (at = 0) => { observer.disconnect(); clearTimeout(timer); resolve(at) }
+    const observer = new MutationObserver(changes => {
+      if (!profile || changes.some(change => {
+        const selector = 'a[href*="/user/' + profile + '"]'
+        const el = change.target instanceof Element ? change.target : change.target.parentElement
+        return el?.closest(selector) || Array.from(change.addedNodes).some(node =>
+          node instanceof Element && (node.matches(selector) || node.querySelector(selector)))
+      })) finish(Date.now())
+    })
+    const timer = setTimeout(finish, fallback)
+    world.cancel = finish
+    observer.observe(root, {childList:true, subtree:true, characterData:true})
+  })
+}
+
 // Runs in Chromium's isolated world. Only rendered website controls are used.
-function surface(profile: string, action: string, expected: string, reply: string): Data {
+function surface(profile: string, action: string, expected: string, reply: string, watch: typeof arm): Data {
   const path = '/user/' + profile
   const self = location.pathname === '/user/self'
   if (location.origin !== 'https://www.douyin.com' || (!self && location.pathname !== path))
@@ -15,7 +36,8 @@ function surface(profile: string, action: string, expected: string, reply: strin
   const visible = (e: HTMLElement) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
   const all = (root: HTMLElement, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(visible)
   const text = (e: HTMLElement) => e.innerText?.replace(/[\u200b\ufeff]/g, '').trim() || ''
-  const label = (root: HTMLElement, s: string) => all(root, 'span,button,div,a').filter(e => text(e) === s).at(-1)
+  const label = (root: HTMLElement, s: string) => Array.from(root.querySelectorAll<HTMLElement>('span,button,div,a'))
+    .reverse().find(e => e.textContent?.includes(s) && visible(e) && text(e) === s)
   const number = document.body.innerText.match(/抖音号\s*[：:]\s*([\w.-]+)/)?.[1]
   if (!number) return { status: '等待登录或读取抖音号' }
   if (action === 'identify') return { number, role: self ? 'self' : 'peer' }
@@ -29,7 +51,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
       return { error: '草稿不一致，未提交' }
     return { state: 'enter' }
   }
-  if (self) return {number}
+  if (self) return {number,role:'self'}
   const name = document.querySelector('h1')?.innerText.trim() || ''
   const fields = editors(document.body).filter(e => e.getBoundingClientRect().width > 100 &&
     (e.getAttribute('placeholder') === '发送消息' || e.parentElement?.innerText.includes('发送消息') ||
@@ -44,6 +66,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
   while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
   if (!chat || chat === document.body || chat.getBoundingClientRect().width > rect.width + 360)
     return { number, status: '等待核对本人会话标题' }
+  if (action === 'read' || action === 'verify') watch(chat, undefined, action === 'read' ? 3000 : 500)
   const frame = chat.getBoundingClientRect()
   const avatars = all(chat, 'img').filter(e => {
     const b = e.getBoundingClientRect()
@@ -70,7 +93,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
   if (action === 'verify') return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
     records.length > 1 && records[1][0] === 'in' && records[1][1] === JSON.parse(expected)[0][1]) }
   if (action === 'send' || action === 'confirm') {
-    if (id !== expected || direction !== 'in') return { error: '来信有变化，未发送' }
+    if (id !== expected || direction !== 'in') return { state: 'changed', error: '来信有变化，未发送' }
     if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
@@ -96,7 +119,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   let self: BrowserWindow | undefined, peer: BrowserWindow | undefined, reader: BrowserWindow | undefined
   let scope = '', profile = '', service = '', owner = '', listening = false
   let pending: Data | undefined
-  let lastStatus = ''
+  let lastStatus = '', armed = false, detected = 0, generated = 0, submitted = 0
   const seen = new Set<string>()
   const ready = new Set<string>()
   let catchup = false
@@ -105,7 +128,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     const windows = [self, peer, reader]
     self = peer = reader = pending = undefined
     scope = service = owner = profile = ''
-    listening = false
+    listening = armed = false
     seen.clear()
     ready.clear()
     catchup = false
@@ -120,8 +143,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (page.isLoadingMainFrame() || !page.getURL().startsWith(origin + '/')) return {status:'等待抖音登录'}
     const comment = action.startsWith('comment:')
     const args = [profile,action.replace('comment:',''),id,reply].map(v=>JSON.stringify(v)).join(',')
-    return page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ')'}])
+    return page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ',' + arm.toString() + ')'}])
   }
+  const wake = (w: BrowserWindow): Promise<number> =>
+    w.webContents.executeJavaScriptInIsolatedWorld(1001, [{code:'window.wake || 0'}])
   async function notifications(current: BrowserWindow) {
     const notes = await inspect(current,'comment:read')
     if (notes.x && notes.y && !current.isDestroyed()) {
@@ -191,7 +216,14 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (!self || self.isDestroyed()) return {error:'独立窗口已关闭'}
     const current = self
     if (data.action === 'observe' && pending) return {error:'原来信无法确认，请核对后重新开启'}
-    const me = await inspect(current, 'identify')
+    let woke = 0
+    if (data.action === 'observe' && armed && peer) {
+      armed = false
+      woke = await Promise.race([wake(current), wake(peer)])
+      if (!live() || current!==self) return {status:'等待本机连接恢复'}
+    }
+    const reading = data.action==='observe' && listening && peer
+    const [me, snapshot] = await Promise.all([inspect(current,'identify'),reading && inspect(reading,'read')])
     if (!me.number) return data.action==='send' ? {error:'接待号未确认'} : {status:me.status || '等待接待主页'}
     if (me.role !== 'self') return {error:'请返回接待号主页'}
     if (!live() || current !== self) return {status:'等待本机连接恢复'}
@@ -202,9 +234,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (service !== me.number) return {error:'接待账号已改变'}
     const chat = peer
-    const other = await inspect(chat, 'identify')
+    const other = snapshot || await inspect(chat, 'identify')
     if (!other.number) return data.action==='send' ? {error:'本人主页未确认'} : {status:'等待本人主页'}
-    if (other.role !== 'peer') return {error:'本人主页不匹配'}
+    if (snapshot ? other.role==='self' : other.role !== 'peer') return {error:'本人主页不匹配'}
     if (owner && owner !== other.number) return {error:'本人账号已改变'}
     owner = other.number
     if (data.action === 'listen' && data.scope === scope && !listening) {
@@ -221,11 +253,15 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (['send','commit','readback'].includes(data.action)) {
       const event = pending
+      if (data.action==='send') generated = Date.now()
       if (!event || data.event !== event.event || data.scope !== scope || !data.reply || Array.from(data.reply).length > (event.channel === 'dm' ? 240 : 80))
         return {error:'发送目标不匹配'}
       const win = event.channel === 'dm' ? chat : current
       const isComment = event.channel==='comment'
-      const receipt = () => ({action:'receipt',service,owner,channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'})
+      const receipt = () => {
+        if (data.action==='commit') console.info('[小X接待] 已读回',event.channel,'读回ms',Date.now()-submitted,'识别至读回ms',Date.now()-detected)
+        return {action:'receipt',service,owner,channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'}
+      }
       if (data.action==='readback') {
         pending=undefined
         if (!isComment || !await published(current,event.id,data.reply)) return {status:'待核对，未重复发送'}
@@ -283,22 +319,27 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
             return {error:prepared.error || prepared.status || '评论尚未就绪'}
           }
         }
-      } else result = await inspect(win,'send',event.id,data.reply)
+      } else {
+        result = await inspect(win,'send',event.id,data.reply)
+        if (result.state==='changed') {
+          pending = undefined
+          return {status:'来信有更新，正在合并'}
+        }
+      }
       if (result.state === 'enter') {
         if (data.action === 'send') {
           event.reply = data.reply
           return {action:'claim',service,owner,channel:event.channel,event:event.event,reply:data.reply,recovery:event.recovery || ''}
         }
         // Never send a global key. Only submit the draft to its own web contents.
-        if (!live() || (win !== self && win !== peer)) return {error:'接待已停止'}
-        await delay(250)
         if (!live() || win.isDestroyed() || (win!==self && win!==peer)) return {error:'操作已停止'}
         const check = await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
         if (check.state!=='ready' || !live() || win.isDestroyed()) {
           console.info('[小X接待] 发送前已停止',event.channel,check.state,check.status,check.error)
           return {error:check.error || check.status || '发送前输入焦点或草稿已变化'}
         }
-        console.info('[小X接待] 提交',event.channel)
+        submitted = Date.now()
+        console.info('[小X接待] 提交',event.channel,'生成ms',generated-detected,'准备ms',submitted-generated)
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
       } else return {error:result.error || '无法确认发送目标'}
@@ -327,13 +368,15 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         }
         return {error:'新窗口未确认评论，保留记录，下次仅核对不重发'}
       }
-      for (let i=0;i<8;i++) {
-        await delay(500)
-        if ((await inspect(win,'verify',event.id,data.reply)).visible==='true') return receipt()
-      }
+      do {
+        const proof = await inspect(win,'verify',event.id,data.reply)
+        if (proof.visible==='true') return receipt()
+        if (proof.visible==='false') await wake(win)
+        else await delay(500)
+      } while (Date.now()-submitted < 4000 && current===self)
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }
-    const dm = await inspect(chat,'read')
+    const dm = snapshot || await inspect(chat,'read')
     const notes = await notifications(current)
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
@@ -345,8 +388,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (seen.has(event)) continue
       seen.add(event)
       if (!ready.has(channel) && !catchup) continue
+      detected = Date.now()
       pending = {channel,id:item.id,event}
-      console.info('[小X接待] 已识别本人来信',channel,item.message.length,channel==='dm'?JSON.parse(item.id).map(([s,t]:string[])=>s+t.length).join(','):'')
+      console.info('[小X接待] 已识别本人来信',channel,'变化至识别ms',woke ? detected-woke : '未计时')
       return {action:'draft',event,service,owner,channel,message:item.message,status:'小X正在生成回复'}
     }
     if (dm.id) ready.add('dm')
@@ -356,6 +400,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       lastStatus = status
       console.info('[小X接待]',status)
     }
-    return {status}
+    armed = Boolean(dm.id && notes.list)
+    return {status, watch:armed ? 'ready' : ''}
   })
 }

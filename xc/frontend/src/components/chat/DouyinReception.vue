@@ -44,7 +44,7 @@ async function start() {
     active.value = true
     pending.value = false
     status.value = '请在独立抖音窗口登录接待号'
-    let count = 0, reviews = 0, reason = ''
+    let count = 0, reviews = 0, reason = '', elapsed = ''
     const tick = async () => {
       if (generation !== id) return
       try {
@@ -53,6 +53,7 @@ async function start() {
         if (event.error) throw new Error(event.error)
         status.value = event.status
         if (event.action) {
+          const started = performance.now()
           const decision = await request({ ...event, profile, scope })
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
@@ -71,13 +72,15 @@ async function start() {
             const record = await request({ ...receipt, scope, profile })
             if (record.action !== 'recorded') throw new Error(record.error || '回执尚未写入，勿重发')
             count++
+            elapsed = ' · 最近一条从识别到记录 ' + ((performance.now() - started) / 1000).toFixed(1) + ' 秒'
           }
           if (generation !== id) return
           status.value = receipt.status
         }
-        if (count) status.value += ' · 已确认 ' + count + ' 条'
+        if (count) status.value += ' · 已确认 ' + count + ' 条' + elapsed
         if (reviews) status.value += ' · 待人工处理 ' + reviews + ' 条（' + reason + '）'
-        timer = setTimeout(tick, 3000)
+        if (event.watch || event.action) void tick()
+        else timer = setTimeout(tick, 3000)
       } catch (e) { fail(e) }
     }
     void tick()
