@@ -91,10 +91,11 @@
           <div class="success-icon">✓</div>
           <h2 class="success-title">支付成功</h2>
           <p v-if="isCustomDeliveryOrder" class="success-desc">定制交付收款已确认，生产员工将自动开始本次新增开发。</p>
-          <p v-else-if="isAccountLicenseOrder" class="success-desc">你的 XCAGI 方案已生效，请回到 XCAGI 登录。</p>
+          <p v-else-if="isAccountLicenseOrder" class="success-desc">下载并打开 XCAGI 企业版，使用本次下单账号登录。已经安装的客户可直接打开应用。</p>
           <p v-else class="success-desc">你购买的内容已到账，可以开始使用。</p>
           <div class="success-actions">
             <router-link v-if="isCustomDeliveryOrder" to="/deliveries" class="btn btn-primary">返回我的交付</router-link>
+            <a v-else-if="isAccountLicenseOrder" href="/download" class="btn btn-primary">下载 XCAGI 企业版</a>
             <router-link to="/wallet" class="btn btn-primary">查看订单与账户</router-link>
             <router-link :to="{ name: 'wallet-purchased' }" class="btn btn-ghost">查看已购内容</router-link>
             <router-link :to="planSelectionRoute" class="btn btn-ghost">继续选购</router-link>

@@ -357,6 +357,7 @@ describe('AccountLicensePlansView', () => {
     await wrapper.get('.license-card button').trigger('click')
     expect(apiMock.paymentCheckout).not.toHaveBeenCalled()
     expect(wrapper.get('a[href="/orders"]').text()).toBe('查看购买订单')
+    expect(wrapper.get('a[href="/download"]').text()).toBe('下载 XCAGI 企业版')
   })
 
   it('preserves the software purchase through login even when the page had no selected plan', async () => {
