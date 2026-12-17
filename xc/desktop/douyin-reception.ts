@@ -93,7 +93,7 @@ function site(partition: Electron.Session, url: string, show: boolean) {
 }
 
 export function reception(main: BrowserWindow, admin: Electron.WebContents, live: () => boolean, recover: () => Promise<void>) {
-  let self: BrowserWindow | undefined, peer: BrowserWindow | undefined
+  let self: BrowserWindow | undefined, peer: BrowserWindow | undefined, reader: BrowserWindow | undefined
   let scope = '', profile = '', service = '', owner = '', listening = false
   let pending: Data | undefined
   let lastStatus = ''
@@ -102,8 +102,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   let catchup = false
   const delay = (ms: number) => new Promise(resolve=>setTimeout(resolve,ms))
   const stop = () => {
-    const windows = [self, peer]
-    self = peer = pending = undefined
+    const windows = [self, peer, reader]
+    self = peer = reader = pending = undefined
     scope = service = owner = profile = ''
     listening = false
     seen.clear()
@@ -114,13 +114,49 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   admin.once('destroyed', stop)
   admin.on('did-start-navigation', e => { if (e.isMainFrame && !e.isSameDocument) stop() })
   async function inspect(win: BrowserWindow, action: string, id = '', reply = ''): Promise<Data> {
-    if (win.isDestroyed() || ![self,peer].includes(win)) throw Error('接待已停止')
+    if (win.isDestroyed() || ![self,peer,reader].includes(win)) throw Error('接待已停止')
     if (!live()) return {status:'等待本机连接恢复'}
     const page = win.webContents
     if (page.isLoadingMainFrame() || !page.getURL().startsWith(origin + '/')) return {status:'等待抖音登录'}
     const comment = action.startsWith('comment:')
     const args = [profile,action.replace('comment:',''),id,reply].map(v=>JSON.stringify(v)).join(',')
     return page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ')'}])
+  }
+  async function notifications(current: BrowserWindow) {
+    const notes = await inspect(current,'comment:read')
+    if (notes.x && notes.y && !current.isDestroyed()) {
+      const point={x:Number(notes.x),y:Number(notes.y)}
+      current.webContents.sendInputEvent({type:'mouseMove',...point})
+      await delay(350)
+      if (live() && !current.isDestroyed() && (await inspect(current,'comment:read')).x) {
+        current.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point})
+        current.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point})
+      }
+    }
+    return notes
+  }
+  // Keep the writing page alive. Its optimistic preview cannot prove publication.
+  async function published(current: BrowserWindow, id: string, reply: string) {
+    const check = reader = site(current.webContents.session, origin + '/user/self', false)
+    check.webContents.setAudioMuted(true)
+    try {
+      let opened = false
+      for (let i=0; i<35 && current===self && check===reader; i++) {
+        await delay(500)
+        if (!live()) await recover()
+        if (!opened) {
+          const me = await inspect(check,'identify')
+          if (me.number!==service || me.role!=='self') continue
+          const notes = await notifications(check)
+          if (!notes.list) continue
+          opened = (await inspect(check,'comment:reopen',id)).state==='opened'
+        } else if ((await inspect(check,'comment:published',id,reply)).visible==='true') return true
+      }
+      return false
+    } finally {
+      if (check===reader) reader = undefined
+      if (!check.isDestroyed()) check.destroy()
+    }
   }
   admin.ipc.handle('xcagi:reception', async (e, data: Data): Promise<Data> => {
     if (e.senderFrame !== admin.mainFrame) return {error:'管理窗口已关闭'}
@@ -235,7 +271,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       for (let i=0; i<8; i++) {
         await new Promise(resolve=>setTimeout(resolve,500))
         if ((await inspect(win,isComment?'comment:verify':'verify',event.id,data.reply)).visible === 'true') {
-          if (isComment) void current.loadURL(origin + '/user/self').catch(()=>undefined)
+          if (isComment) {
+            if (!await published(current,event.id,data.reply)) return {error:'新窗口未确认评论发布，已暂停，勿重发'}
+            if (current!==self || !live()) return {error:'接待已停止'}
+            void current.loadURL(origin + '/user/self').catch(()=>undefined)
+          }
           console.info('[小X接待] 原会话已读回',event.channel)
           return {action:'receipt',service,owner,channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'}
         }
@@ -243,16 +283,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }
     const dm = await inspect(chat,'read')
-    const notes = await inspect(current,'comment:read')
-    if (notes.x && notes.y && !current.isDestroyed()) {
-      const point={x:Number(notes.x),y:Number(notes.y)}
-      current.webContents.sendInputEvent({type:'mouseMove',...point})
-      await delay(350)
-      if (live() && !current.isDestroyed() && (await inspect(current,'comment:read')).x) {
-        current.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point})
-        current.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point})
-      }
-    }
+    const notes = await notifications(current)
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
     if (dm.id && dm.direction==='in' && dm.message) events.push(dm)

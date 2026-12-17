@@ -12,7 +12,7 @@ export function comments(profile: string, action: string, original: string, repl
   }
   const anchors = visible(document.body,'a[href]').filter(e=>linked(e) && text(e))
   const collapse = (t: string) => t.replace(/\s+/g,'')
-  if (action === 'read' || action === 'locate') {
+  if (['read','locate','reopen'].includes(action)) {
     if (!label(document.body,'互动消息')) {
       const bell = label(document.body,'通知')?.getBoundingClientRect()
       return bell ? { x:String(Math.round(bell.left+bell.width/2)),y:String(Math.round(bell.top+bell.height/2)),
@@ -34,8 +34,8 @@ export function comments(profile: string, action: string, original: string, repl
         const thumb = visible(row,'img').filter(e=>!e.closest('a')).at(-1) as HTMLImageElement|undefined
         const work = thumb?.src ? new URL(thumb.src).pathname.split('~')[0] : ''
         const id = JSON.stringify([profile,type[0],message,work])
-        if (action==='locate' && id===original) {
-          if (text(row).includes('已回复')) return {error:'此条已回复'}
+        if (action!=='read' && id===original) {
+          if (action==='locate' && text(row).includes('已回复')) return {error:'此条已回复'}
           const node = visible(row,'div,span').filter(e=>text(e).includes(type[0])).at(-1)
           if (!node) break
           node.click()
@@ -72,14 +72,20 @@ export function comments(profile: string, action: string, original: string, repl
     if (button) {button.click();return {state:'targeted'}}
     return {error:'找不到原评论的回复按钮'}
   }
-  if (action==='verify') {
+  if (action==='verify' || action==='published') {
     // A reply can be a sibling in a nested thread. Never accept quoted text or the composer.
     for (let parent = row.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (visible(parent,'a[href]').filter(a=>linked(a) && text(a) && !text(a).startsWith('@')).length !== 1) break
       if (/发送失败|重试|发布中/.test(text(parent))) break
+      const expand = visible(parent,'button,span,div').filter(e=>/^展开\s*\d+\s*条回复$/.test(text(e))).at(-1)
+      if (action==='published' && expand) { expand.click(); return {visible:'false'} }
+      const selfName = document.querySelector('h1')?.innerText.trim()
       if (visible(parent,'span,p,div').some(e=>!row.contains(e) && text(e)===reply &&
           !e.closest('[contenteditable="true"]') && !e.querySelector('textarea,[contenteditable="true"]') &&
-          e.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING)) return {visible:'true'}
+          (e.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) &&
+          (action==='verify' || visible(parent,'a[href]').some(a=>!row.contains(a) && text(a)===selfName &&
+            (a.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING) &&
+            (a.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING))))) return {visible:'true'}
     }
     return {visible:'false'}
   }

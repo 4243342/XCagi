@@ -44,7 +44,7 @@ async function start() {
     active.value = true
     pending.value = false
     status.value = '请在独立抖音窗口登录接待号'
-    let count = 0
+    let count = 0, reviews = 0
     const tick = async () => {
       if (generation !== id) return
       try {
@@ -56,6 +56,7 @@ async function start() {
           const decision = await request({ ...event, profile, scope })
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
+          if (decision.review === 'yes') reviews++
           let receipt = await host.reception(decision)
           if (generation !== id) return
           if (receipt.action === 'claim') {
@@ -75,6 +76,7 @@ async function start() {
           status.value = receipt.status
         }
         if (count) status.value += ' · 已确认 ' + count + ' 条'
+        if (reviews) status.value += ' · 待人工处理 ' + reviews + ' 条'
         timer = setTimeout(tick, 3000)
       } catch (e) { fail(e) }
     }
@@ -87,7 +89,7 @@ async function start() {
   <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '抖音接待' }}</button>
   <dialog ref="panel" aria-label="小X抖音接待">
     <strong>小X · 抖音自动回复</strong>
-    <p>需要 L5 或以上。仅回复本人的日常私信和评论，遇到敏感请求或无法确认发送时暂停。关闭接待窗口或离开本机对话即停止。</p>
+    <p>需要 L5 或以上。只回答本人的日常互动和公开业务咨询，敏感请求留给人工，发送不明时暂停。关闭接待窗口或离开本机对话即停止。</p>
     <label>本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p role="status">{{ status }}</p>
     <footer><button type="button" @click="panel?.close()">收起</button>
