@@ -228,7 +228,7 @@ class MobileBuildConfig {
   static const modstoreBaseUrl = 'https://xiu-ci.com';
   static const enterpriseFhdBaseUrl = 'https://xiu-ci.com/fhd-api';
   static const versionCode = 10;
-  static const versionName = '1.0.1.9';
+  static const versionName = '1.0.2.0';
   static const displayVersion = 'v$versionName';
 }
 
