@@ -37,7 +37,8 @@ export function comments(profile: string, action: string, original: string, repl
         if (visible(row,'a[href]').filter(a=>linked(a) && text(a)).length!==1) break
         const meta = value.slice(type.index)
         if (!/刚刚|\d+分钟前|\d+小时前|\d{1,2}:\d{2}/.test(meta) || /\d{1,2}-\d{1,2}/.test(meta)) break
-        const body = value.slice(0,type.index).trim().replace(text(author),'').replace(/^\s*在线/,'').trim()
+        const body = value.slice(0,type.index).trim().replace(text(author),'').trim()
+          .replace(/^(?:(?:在线|互相关注|朋友|已关注)\s+)+(?=\S)/,'').replace(/^在线(?=@)/,'').trim()
         const message = body || visible(row,'img[alt]').map(e=>e.getAttribute('alt')).filter(t=>t?.startsWith('[')).join('')
         if (!message || message.length>500) break
         const thumb = visible(row,'img').filter(e=>!e.closest('a')).at(-1) as HTMLImageElement|undefined

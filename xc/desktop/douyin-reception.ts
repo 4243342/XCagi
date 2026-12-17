@@ -132,7 +132,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   let lastStatus = '', armed = false, detected = 0, generated = 0, submitted = 0
   const seen = new Set<string>()
   const ready = new Set<string>()
-  let catchup = false
+  let catchup = false, latestDM = false
   const delay = (ms: number) => new Promise(resolve=>setTimeout(resolve,ms))
   const stop = () => {
     const windows = [self, peer, reader]
@@ -141,7 +141,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     listening = armed = false
     seen.clear()
     ready.clear()
-    catchup = false
+    catchup = latestDM = false
     for (const w of windows) if (w && !w.isDestroyed()) w.destroy()
   }
   admin.once('destroyed', stop)
@@ -210,12 +210,13 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (data.action === 'open') {
       if (self || !/^[a-f0-9]{64}$/.test(data.scope) || !/^[\w-]{16,128}$/.test(data.profile)) return {error:'请核对绑定'}
       const { response } = await dialog.showMessageBox(main, {
-        type:'question', buttons:['取消','仅接待新消息','同时处理未回复来信'], defaultId:0, cancelId:0,
+        type:'question', buttons:['取消','仅接待新消息','同时处理未回复来信','只补最新私信'], defaultId:0, cancelId:0,
         message:'允许小X在独立抖音窗口自动回复本人？',
-        detail:'仅回复绑定本人。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。用当前模型生成，按账号隔离记忆。关闭窗口停止。'
+        detail:'仅回复绑定本人。开启后接待新消息。只补最新私信会跳过更早的内容。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。用当前模型生成，按账号隔离记忆。关闭窗口停止。'
       })
-      if (![1,2].includes(response) || !live() || self) return {error:'未启用'}
+      if (![1,2,3].includes(response) || !live() || self) return {error:'未启用'}
       catchup = response === 2
+      latestDM = response === 3
       scope = data.scope
       profile = data.profile
       const partition = session.fromPartition('persist:douyin-' + scope)
@@ -346,12 +347,14 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       } else {
         result = await inspect(win,'send',event.id,data.reply)
         if (result.state==='changed') {
+          seen.delete(event.event)
           pending = undefined
           return {status:'来信有更新，正在合并'}
         }
       }
       if (result.state === 'enter') {
         if (data.action === 'send') {
+          console.info('[小X接待] 草稿就绪',event.channel,'准备编辑器ms',Date.now()-generated)
           event.reply = data.reply
           return {action:'claim',service,owner,channel:event.channel,event:event.event,reply:data.reply,recovery:event.recovery || ''}
         }
@@ -405,14 +408,25 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (current!==self || !live()) return {status:'等待本机连接恢复'}
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
-    if (dm.id && dm.direction==='in' && dm.message) events.push(dm)
+    if (dm.id && dm.direction==='in' && dm.message) {
+      const rows: string[][] = JSON.parse(dm.id)
+      // A previous baseline or review belongs to an older turn. Keep the full ID for confirmation.
+      const split = rows.findIndex((_,i)=>i>0 && seen.has(hash('dm'+JSON.stringify(rows.slice(i)))))
+      if (latestDM && !ready.has('dm')) dm.message = rows[0][1]
+      else if (split>0) {
+        const fresh = rows.slice(0,split).reverse().map(r=>r[1]).join('\n')
+        if (dm.message.endsWith(fresh)) dm.message = fresh
+      }
+      events.push(dm)
+    }
     if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2)) events.push({...item,channel:'comment'})
     for (const item of events) {
       const channel = item.channel
       const event = hash(channel + item.id)
       if (seen.has(event)) continue
       seen.add(event)
-      if (!ready.has(channel) && !catchup) continue
+      if (!ready.has(channel) && !catchup && !(latestDM && channel==='dm')) continue
+      ready.add(channel)
       detected = Date.now()
       pending = {channel,id:item.id,event}
       console.info('[小X接待] 已识别本人来信',channel,'条数',channel==='dm'?item.message.split('\n').length:1,'变化至识别ms',woke ? detected-woke : '未计时')
