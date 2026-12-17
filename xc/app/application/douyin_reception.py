@@ -360,19 +360,28 @@ async def manage_contacts(request, context, binding, command):
     names = [t for t in targets if not t.startswith("https://")]
     ids = [t.rstrip("/").split("/")[-1] for t in targets if t.startswith("https://")]
     if names:
-        matches = await resolve_contacts(context, binding, names)
+        # Resolve both the literal name and a possible list in one authenticated snapshot.
+        parts = {n: re.split(r"以及|还有|和|跟", n) for n in names}
+        candidates = list(dict.fromkeys([*names, *(p for group in parts.values() for p in group if p)]))
+        matches = await resolve_contacts(context, binding, candidates)
         if matches is None:
             return "未读到完整关注列表，未修改。可发「添加聊天好友 完整抖音主页链接」。"
-        missing = [name for name, match in zip(names, matches) if not match]
-        if missing:
-            return "以下昵称未找到或有重名，本次未修改。请改用主页链接。" + "、".join(missing)
-        ids.extend(matches)
+        found = dict(zip(candidates, matches, strict=True))
+        selected = []
+        for name, group in parts.items():
+            split = len(group) > 1 and all(found.get(part) for part in group)
+            if bool(found[name]) == split:
+                return f"「{name}」未找到或有多种匹配，本次未修改。请用顿号分隔或提供主页链接。"
+            selected.extend(group if split else [name])
+        names = list(dict.fromkeys(selected))
+        ids.extend(found[n] for n in names)
     if (await request.is_disconnected() or await platform_level(request) < 5
             or (await asyncio.to_thread(account, context))[1] != binding):
         raise PermissionError("接待状态变化，未操作")
     before = set(contacts)
     try:
-        await asyncio.to_thread(wallet.chat_contacts, scope, binding, "add", ids)
+        if not set(ids) <= before:
+            await asyncio.to_thread(wallet.chat_contacts, scope, binding, "add", ids)
     except ValueError:
         return "好友不能是本人账号，请核对主页。本次未添加。"
     saved = set(await asyncio.to_thread(wallet.chat_contacts, scope, binding))

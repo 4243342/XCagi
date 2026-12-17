@@ -123,6 +123,7 @@ export function following(names:string[], service:string, opened:boolean):Data {
       users.get(id)!.add(text(a))
     }
     if (users.size!==Number(count)) continue
+    if (names.some(name=>[...users.values()].filter(labels=>labels.has(name)).length>1)) return {state:'ambiguous'}
     const ids=names.map(name=>{
       const hits=[...users].filter(([,labels])=>labels.has(name))
       return hits.length===1?hits[0][0]:''

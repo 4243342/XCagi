@@ -286,6 +286,11 @@ async def test_chat_contacts_scoped_to_pair_and_current_approval(store, tmp_path
     assert wallet.chat_contacts(scope, binding) == [friend, *ids]
     assert (await reception.respond(request, actor, event))["reply"] == result["reply"]
     resolve.assert_awaited_once_with(actor, binding, ["示例甲", "示例乙"])
+    resolve.return_value = ["", *ids]
+    natural = chat_contacts_command("添加好友示例甲和示例乙")
+    assert "新增 0 位，共 3 位" in await reception.manage_contacts(request, actor, binding, natural)
+    resolve.return_value = ["contact_example_03", *ids]
+    assert "未修改" in await reception.manage_contacts(request, actor, binding, natural)
     resolve.return_value = ["contact_example_03", ""]
     reply = await reception.manage_contacts(request, actor, binding, ("add", ["丙", "丁"]))
     assert "未修改" in reply and wallet.chat_contacts(scope, binding) == [friend, *ids]
