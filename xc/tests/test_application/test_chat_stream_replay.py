@@ -806,7 +806,12 @@ async def test_replay_idle_timeout_measures_time_since_last_event(monkeypatch, m
         assert chunks == [chat_routes._replay_line(row) for row in rows]
     elif mode == "idle":
         assert clock == 750
-        assert chunks == [b": replay idle timeout\n\n"]
+        assert len(chunks) == 1
+        assert b"STREAM_INTERRUPTED" in chunks[0]
+        assert b'"execution_outcome": "unknown"' in chunks[0]
+        assert b'"requires_reconciliation": true' in chunks[0]
+        assert replay.lease_alive(turn, **scope)
+        assert replay.finish_status(turn, **scope) is None
     else:
         assert clock == 250
         assert len(chunks) == 1 and b"STREAM_INTERRUPTED" in chunks[0]

@@ -261,7 +261,12 @@ async def _follow_replay(
             yield _replay_error_line("REPLAY_UNAVAILABLE", "断线续传服务暂不可用，请稍后重试。")
             return
         if time.monotonic() > deadline:
-            yield b": replay idle timeout\n\n"
+            if not saw_terminal:
+                yield _replay_error_line(
+                    "STREAM_INTERRUPTED",
+                    "等待对话进度超时，执行结果待核对，请查看原任务，勿重复提交。",
+                    unknown=True,
+                )
             return
         idle_ticks += 1
         if idle_ticks % 150 == 0:
