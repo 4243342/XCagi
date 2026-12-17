@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { desktopWorkspaceToken } from './backend-env'
 
 type Data = Record<string, string>
-type Command = { issued:number; id:string; scope:string; tool:string; kind:'profile'|'number'|'name'; target:string; check:boolean }
+type Command = { issued:number; id:string; scope:string; tool:string; kind:'profile'|'number'|'name'|'fan'; target:string; check:boolean }
 const origin = 'https://www.douyin.com'
 const sign = (s:string, result=false) => createHmac('sha256',desktopWorkspaceToken)
   .update((result ? 'xcagi-follow-result-v1:' : 'xcagi-follow-v1:')+s).digest('hex')
@@ -93,17 +93,28 @@ export function inspectFollow(kind:string, target:string, submit:boolean, expect
 }
 
 export async function follow(data:Data, scope:string, service:string, open:(url:string)=>BrowserWindow,
-  live:()=>boolean, account:()=>Promise<Data>, used:Set<string>):Promise<Data> {
+  live:()=>boolean, account:()=>Promise<Data>, used:Set<string>, fan:(name:string)=>Promise<Data>):Promise<Data> {
   const raw=data.payload || '', actual=Buffer.from(data.signature || ''), expected=Buffer.from(sign(raw))
   if (!scope || !live() || actual.length!==expected.length || !timingSafeEqual(actual,expected)) return {error:'关注指令无效'}
   const cmd:Command=JSON.parse(raw)
   if (cmd.scope!==scope || cmd.tool!=='douyin_follow' || !/^[a-f0-9]{32}$/.test(cmd.id)
       || !Number.isSafeInteger(cmd.issued) || Date.now()-cmd.issued>30000 || cmd.issued>Date.now()+1000
-      || !['profile','name','number'].includes(cmd.kind) || used.has(cmd.id)) return {error:'重复或过期的关注请求'}
+      || !['profile','name','number','fan'].includes(cmd.kind) || used.has(cmd.id)) return {error:'重复或过期的关注请求'}
   used.add(cmd.id)
-  const finish = (state:string,number='') => {
-    const result=JSON.stringify({id:cmd.id,state,number})
+  const finish = (state:string,number='',slug='') => {
+    const result=JSON.stringify({id:cmd.id,state,number,slug})
     return {action:'follow_result',result,signature:sign(result,true)}
+  }
+  if (cmd.kind==='fan') {
+    if (cmd.check!==true) return finish('changed')
+    try {
+      const found=await fan(cmd.target)
+      const me=await account()
+      if (!live() || me.role!=='self' || me.number!==service) return finish('changed')
+      return finish(found.state || 'fan_missing','',found.slug)
+    } catch {
+      return finish('unavailable')
+    }
   }
   const url = (slug:string) => origin+'/user/'+slug
   let slug = cmd.kind==='profile' ? cmd.target : '', number='', attempted=false

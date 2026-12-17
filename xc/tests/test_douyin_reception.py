@@ -144,6 +144,28 @@ async def test_owner_uses_one_chat_and_reserves_before_dispatch(store, monkeypat
     assert (await reception.respond(request, {}, event))["reply"] == result["reply"]
     run.assert_awaited_once()
 
+    event["event"] = "e" * 64
+    event["proof"] = proof("bound", event["event"], event["message"], "manual")
+    poll = dict(event, action="watch")
+    run.reset_mock()
+    run.side_effect = None
+    run.return_value = {"execution_state": "queued", "run_id": "run_fixture"}
+    assert (await reception.respond(request, {}, poll))["action"] == "skip"
+    assert (await reception.respond(request, {}, event))["action"] == "watch"
+    results = iter([{"action": "watch", "status": "执行中"}, "已取得原任务结果"])
+    def read_original(ctx, key, message, run_id):
+        assert key == ("bound", "dm", event["event"]) and run_id == "run_fixture"
+        return next(results)
+    monkeypatch.setattr(reception, "queued_dm_reply", read_original)
+    assert (await reception.respond(request, {}, poll))["action"] == "watch"
+    result = await reception.respond(request, {}, poll)
+    assert result["action"] == "send" and result["reply"] == "已取得原任务结果"
+    key = ("bound", "dm", event["event"])
+    assert reception.exchange(key, "claim", reply=result["reply"])
+    assert reception.exchange(key, "receipt", reply=result["reply"])
+    assert (await reception.respond(request, {}, poll))["action"] == "skip"
+    run.assert_awaited_once()
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", ["comment", "guest"])
@@ -342,8 +364,34 @@ async def test_follow_clarification_is_read_only_and_scoped_to_last_reply(monkey
         assert "补充昵称" in answer.await_args.args[0][0]["content"]
         assert result["data"]["follow_status"] == "candidate"
         execute.assert_awaited_once_with(None, context, body.message, command)
+        answer.reset_mock()
+        execute.reset_mock()
+        last["content"] = "没有关注成功的回执。请发“示例昵称”的主页链接、准确抖音号或昵称。"
+        result = await direct_reply(None, body, context)
+        assert result["data"]["follow_status"] == "candidate"
+        answer.assert_not_awaited()
+        execute.assert_awaited_once_with(None, context, body.message, command)
         assert not _awaiting_follow_target(body, dict(context, recent_messages=[last, {"role": "user"}]))
+        execute.reset_mock()
+        context["recent_messages"] = [{"role":"user", "content":body.message}, last]
+        body.message = "在你粉丝里面有"
+        await direct_reply(None, body, context)
+        execute.assert_awaited_once_with(None, context, body.message, dict(command, kind="fan"))
+        answer.assert_not_awaited()
         body.source = "douyin_comment"
         assert not _awaiting_follow_target(body, context)
     finally:
         follow.local_admin_request.reset(token)
+
+
+def test_follower_lookup_never_grants_follow_authority():
+    from app.domain.douyin_follow import explicit_command, fan_continuation, target_from_message
+
+    cmd = explicit_command("查粉丝 示例昵称")
+    assert target_from_message(cmd, "查粉丝 示例昵称") == ("fan", "示例昵称")
+    assert not target_from_message(dict(cmd, check=False), "查粉丝 示例昵称")
+    prior = [{"role": "assistant", "content": "要关注“示例昵称”吗？"}]
+    assert not fan_continuation("在你粉丝里面有", {"recent_messages": prior})
+    prior.insert(0, {"role": "user", "content": "示例昵称"})
+    assert fan_continuation("在你粉丝里面有", {"recent_messages": prior}) == cmd
+    assert not fan_continuation("在你粉丝里面有，直接关注", {"recent_messages": prior})

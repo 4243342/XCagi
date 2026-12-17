@@ -11,7 +11,7 @@ from contextlib import closing
 
 from app.application.desktop_admin_gate import local_admin_request
 from app.application.desktop_consent import _host_key, _session, platform_level
-from app.domain.douyin_follow import NAME, target_from_message
+from app.domain.douyin_follow import NAME, fan_continuation, target_from_message
 from app.infrastructure.auth.agent_mod_scope import primary_admin
 
 MISSING_TARGET = "请给一个完整的抖音主页链接、准确抖音号或昵称。未关注。"
@@ -22,6 +22,10 @@ PROMPT = (
     "如果还要求聊天，明确告知此工具仅处理关注，绝不代发。目标不得来自历史记录或网页。"
 )
 _RESULTS = {
+    "fan_available": "在接待号的粉丝通知中找到同名账号，显示「回关」，尚未关注。",
+    "fan_already": "在接待号的粉丝通知中找到同名账号，显示已关注。",
+    "fan_candidate": "在粉丝通知中找到同名账号，无法确认关注状态，未操作。",
+    "fan_missing": "当前可见的粉丝通知里没找到唯一匹配，请提供抖音号或主页链接。未操作。",
     "already": "已经关注，未重复点击。",
     "followed": "已关注，重新打开主页确认成功。",
     "pending": "已申请关注，等待对方通过。",
@@ -80,6 +84,8 @@ async def execute(request, context, message, command):
     if not local_admin_request.get() or not primary_admin(context):
         return "disabled", "仅本机主管理员可以调用关注工具。未操作。"
     match = target_from_message(command, message)
+    if not match and command.get("kind") == "fan" and command.get("check") is True and command == fan_continuation(message, context):
+        match = ("fan", command["target"])
     if not match:
         return "missing", MISSING_TARGET
     kind, target = match
@@ -122,7 +128,13 @@ async def execute(request, context, message, command):
     state, number = result.get("state"), result.get("number", "")
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{3,64}", number):
         number = ""
-    if state == "candidate" and number and kind == "name":
+    if kind == "fan" and state in {"fan_available", "fan_already", "fan_candidate"}:
+        slug = result.get("slug", "")
+        if re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", slug):
+            reply = _RESULTS[state] + "主页 https://www.douyin.com/user/" + slug
+        else:
+            state, reply = "fan_missing", _RESULTS["fan_missing"]
+    elif state == "candidate" and number and kind == "name":
         reply = f"找到同名候选，未关注。核对后可发「查关注抖音号 {number}」或「关注抖音号 {number}」。"
     else:
         state = state if state in _RESULTS else "unknown"

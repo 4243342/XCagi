@@ -82,6 +82,16 @@ def exchange(key, action, message="", reply=""):
                 "INSERT OR IGNORE INTO replies VALUES (?,?,?,'processing',?,'',?)",
                 (*key, message, datetime.now(UTC).isoformat()),
             ).rowcount
+        if action == "watch":
+            return db.execute(
+                "UPDATE replies SET state='watching',reply=? WHERE scope=? AND channel=? AND event=? AND state='processing'",
+                (reply, *key),
+            ).rowcount
+        if action == "finish":
+            return db.execute(
+                "UPDATE replies SET state='draft',reply=? WHERE scope=? AND channel=? AND event=? AND state='watching' AND reply=?",
+                (reply, *key, message),
+            ).rowcount
         if action in ("review", "complete"):
             return db.execute(
                 "UPDATE replies SET state=?,reply=? WHERE scope=? AND channel=? AND event=? AND state='processing'",
@@ -98,7 +108,7 @@ def exchange(key, action, message="", reply=""):
             raise ExistingReply("这条来信已有发送记录，未重复提交，请核对原会话")
         return db.execute(
             """SELECT message, reply FROM replies WHERE scope=? AND channel=? AND state='visible'
-                             ORDER BY stamp DESC LIMIT 4""",
+                             ORDER BY stamp DESC LIMIT 8""",
             key[:2],
         ).fetchall()[::-1]
 
@@ -225,10 +235,37 @@ def task_reply(result):
     if result.get("needs_user_input") or state == "waiting_user":
         return text or "任务等待补充信息，请在本机小X查看原任务。"
     if state in ("queued", "running"):
-        return "任务已排队，尚未完成。" if state == "queued" else "任务仍在执行，进度可在本机小X查看。"
+        return None
     if result.get("success") is True and state not in ("failed", "blocked", "cancelled"):
         return text
     return "任务未完成。" + (text if isinstance(text, str) and text else "请在本机小X查看原任务记录。")
+
+
+def queued_dm_reply(context, key, message, run_id):
+    """Read the same owner's persisted queue receipt. Never start or resume a run."""
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.application.agent_runtime.public_result import public_runtime_result
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+
+    binding, channel, event = key
+    with tenant_scope(int(context["tenant_id"])):
+        run = get_agent_run_repository().get(run_id)
+    session = "douyin-" + binding
+    saved = (run.metadata.get("runtime_context") or {}) if run else {}
+    if (channel != "dm" or not run or run.run_id != run_id or run.user_id != str(context["user_id"])
+            or run.message != message or saved.get("turn_id") != event or saved.get("conversation_id") != session
+            or any(str(saved.get(k)) != str(context[k]) for k in ("tenant_id", "user_id"))):
+        raise PermissionError("原任务与本人私信不匹配，未发送")
+    result, _ = queued_delivery_result(run, event)
+    if not result or result.get("execution_state") in ("queued", "running"):
+        if run.status in ("queued", "planning", "running", "retrying"):
+            return {"action": "watch", "status": "原任务排队中" if run.status == "queued" else "小X正在执行原任务"}
+        return "任务已停止，尚未取得完整回执，请在本机小X查看原任务。"
+    if (result.get("error_code") == "runtime_event_reconciliation_required"
+            and "本轮未发起业务写入" in str(result.get("error") or "")):
+        return "工具未完成，本轮未发起业务写入。模型结束回执待核对。"
+    return task_reply(runtime_chat_payload(public_runtime_result(result), conversation_id=session))
 
 
 def reconcile_inbox(context, binding):
@@ -279,6 +316,10 @@ async def owner_reply(request, context, binding, channel, event, message, histor
     with ai_feature_channel(SMART_CHAT):
         if channel == "dm":
             result = await execute_compat_chat(request, body)
+            if result.get("execution_state") in ("queued", "running") and result.get("run_id"):
+                if not exchange((binding, channel, event), "watch", reply=result["run_id"]):
+                    raise ValueError("任务登记状态变化，未重发")
+                return {"action": "watch", "status": "小X正在等待原任务结果"}
             return task_reply(result)
         # Public surfaces use the same dialogue protocol, without private memory or tools.
         messages = _messages(
@@ -349,6 +390,9 @@ async def respond(request, context, data, background=None):
         if action == "receipt" and not guest and background is not None:
             background.add_task(sync_memory, context, binding, event)
         return {"action": "recorded"}
+    polling = action == "watch" and channel == "dm"
+    if polling:
+        action = "draft"
     message = data.get("message", "").strip()
     if action != "bind" and (action != "draft" or not 0 < len(message) <= 500):
         raise ValueError("来信不适合直接回复")
@@ -363,6 +407,8 @@ async def respond(request, context, data, background=None):
                 "SELECT reply,state FROM replies WHERE scope=? AND channel=? AND event=? AND message=?",
                 (*key, message),
             ).fetchone()
+        if polling and not draft:
+            return {"action": "skip", "event": event, "review": "原任务登记不存在，未重新提交"}
         if draft and draft[1] == "visible":
             return {"action": "skip", "event": event}
         if draft and draft[1] == "review":
@@ -391,26 +437,33 @@ async def respond(request, context, data, background=None):
             "reply": draft[0],
             "prior": draft[1],
         }
-    try:
-        history = exchange(key, "history")
-    except ExistingReply:
-        return {"action": "skip", "event": event}
-    if data.get("media"):
+    watching = draft and draft[1] == "watching"
+    if not watching:
         try:
-            urls = json.loads(data["media"])
-        except (TypeError, ValueError):
-            urls = None
-        if (channel != "dm" or not isinstance(urls, list) or not 1 <= len(urls) <= 8
-                or not all(isinstance(u, str) and u.startswith(("data:image/", "data:video/")) for u in urls)):
-            return {"action": "skip", "event": event, "review": "无法识别来信画面"}
-        options["multimodal_attachments"] = [
-            {"kind": u[5:].split("/", 1)[0], "data_url": u} for u in urls
-        ]
-    # Reserve before invoking the shared agent. A second observer cannot launch the same task.
-    if not exchange(key, "admit", message):
-        return {"action": "skip", "event": event}
+            history = exchange(key, "history")
+        except ExistingReply:
+            return {"action": "skip", "event": event}
+        if data.get("media"):
+            try:
+                urls = json.loads(data["media"])
+            except (TypeError, ValueError):
+                urls = None
+            if (channel != "dm" or not isinstance(urls, list) or not 1 <= len(urls) <= 8
+                    or not all(isinstance(u, str) and u.startswith(("data:image/", "data:video/")) for u in urls)):
+                return {"action": "skip", "event": event, "review": "无法识别来信画面"}
+            options["multimodal_attachments"] = [
+                {"kind": u[5:].split("/", 1)[0], "data_url": u} for u in urls
+            ]
+        # Reserve before invoking the shared agent. A second observer cannot launch the same task.
+        if not exchange(key, "admit", message):
+            return {"action": "skip", "event": event}
     try:
-        reply = await owner_reply(request, context, key[0], channel, event, message, history, options)
+        if watching:
+            reply = await asyncio.to_thread(queued_dm_reply, context, key, message, draft[0])
+        else:
+            reply = await owner_reply(request, context, key[0], channel, event, message, history, options)
+        if isinstance(reply, dict) and reply.get("action") == "watch":
+            return reply
         if not isinstance(reply, str) or not reply.strip():
             return {"action": "skip", "event": event, "review": "请在小X原会话查看处理状态"}
         reply = " ".join(reply.splitlines()).strip()
@@ -426,7 +479,7 @@ async def respond(request, context, data, background=None):
             return {"action": "skip", "event": event, "review": "回复超出渠道长度"}
         if await request.is_disconnected() or (await asyncio.to_thread(account, context))[1] != binding:
             raise PermissionError("当前接待已终止")
-        if not exchange(key, "complete", message, reply):
+        if not exchange(key, "finish" if watching else "complete", draft[0] if watching else message, reply):
             raise ValueError("重复来信，已停止发送")
         decision = {"action": "send", "event": event, "scope": binding, "reply": reply}
         if channel == "dm":
@@ -434,4 +487,5 @@ async def respond(request, context, data, background=None):
         return decision
     finally:
         # Only a still-processing row can transition. Drafts and receipts stay immutable.
-        exchange(key, "review")
+        if not watching:
+            exchange(key, "review")

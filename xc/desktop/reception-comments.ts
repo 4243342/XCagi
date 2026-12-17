@@ -12,6 +12,28 @@ export function comments(profile: string, action: string, original: string, repl
       visible(document.body,'iframe').some(el=>/验证码|安全验证|captcha|verify/i.test(el.title+' '+el.id))
     return {state:needed?'waiting':'clear'}
   }
+  if (action==='fan') {
+    if (!label(document.body,'互动消息')) return {state:'fan_missing'}
+    const links = (root:HTMLElement) => visible(root,'a[href*="/user/"]') as HTMLAnchorElement[]
+    const matches = new Map<string,string>()
+    for (const link of links(document.body)) {
+      const slug = link.pathname.match(/^\/user\/([\w-]{16,128})\/?$/)?.[1]
+      if (link.origin!==origin || !slug || text(link)!==original) continue
+      for (let row=link.parentElement; row && row!==document.body; row=row.parentElement) {
+        const value=text(row)
+        if (links(row).some(a=>a.origin!==origin || a.pathname!==link.pathname) || /评论了|提到了|赞了/.test(value)) break
+        if (!value.includes('关注了你')) continue
+        if (value.split('关注了你').length!==2) break
+        const buttons=visible(row,'button,[role="button"]').map(text)
+        const state=buttons.includes('回关')?'fan_available':buttons.some(t=>/^(互相关注|已互关|已关注)$/.test(t))?'fan_already':''
+        if (state || !matches.has(slug)) matches.set(slug,state || 'fan_candidate')
+        if (state) break
+      }
+    }
+    if (matches.size!==1) return {state:matches.size?'ambiguous':'fan_missing'}
+    const [[slug,state]]=matches
+    return {state,slug}
+  }
   const linked = (el: HTMLElement) => {
     const target = new URL((el as HTMLAnchorElement).href)
     return target.origin === origin && target.pathname === '/user/' + profile

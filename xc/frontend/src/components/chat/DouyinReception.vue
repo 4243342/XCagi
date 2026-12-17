@@ -149,7 +149,14 @@ async function start() {
         if (event.action) {
           const started = performance.now()
           if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新开启接待')
-          const decision = await request({ ...event, profile, scope, ...(event.channel==='dm' ? approvalContext() : {}) })
+          const envelope = { ...event, profile, scope, ...(event.channel==='dm' ? approvalContext() : {}) }
+          let decision = await request(envelope)
+          while (decision.action === 'watch' && generation === id) {
+            status.value = decision.status
+            await new Promise(resolve => setTimeout(resolve, 1500))
+            if (generation !== id || identity !== resolveChatIdentity()) return
+            decision = await request({ ...envelope, action: 'watch' })
+          }
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
           readContacts(decision)

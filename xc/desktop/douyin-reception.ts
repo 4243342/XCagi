@@ -317,7 +317,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (data.action === 'douyin_follow' && listening) {
       return follow(data, scope, service, url => site(current.webContents.session, url, false),
         () => current===self && listening && !current.isDestroyed() && live(),
-        () => inspect(current, 'identify'), followed)
+        () => inspect(current, 'identify'), followed, async name => {
+          await notifications(current)
+          return inspect(current,'comment:fan',name)
+        })
     }
     if (data.action === 'observe' && listening && data.guests && !pending) {
       const targets: string[] = JSON.parse(data.guests)

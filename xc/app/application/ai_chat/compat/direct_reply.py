@@ -101,15 +101,16 @@ def _personal_recall(context: Context, query: str) -> str:
 
 def _awaiting_follow_target(body, context):
     from app.application.desktop_admin_gate import local_admin_request
-    from app.application.tools.douyin_follow import MISSING_TARGET
     from app.infrastructure.auth.agent_mod_scope import primary_admin
 
     if body.source in ("douyin_guest", "douyin_comment") or not local_admin_request.get() or not primary_admin(context):
-        return False
+        return ""
     history = context.get("_chat_history_messages") or context.get("recent_messages") or []
     last = history[-1] if isinstance(history, list) and history else None
-    return (isinstance(last, dict) and last.get("role") == "assistant"
-            and str(last.get("content") or "").strip().endswith(MISSING_TARGET))
+    if not isinstance(last, dict) or last.get("role") != "assistant":
+        return ""
+    text = str(last.get("content") or "").strip()
+    return text if "关注" in text and ("抖音号" in text or "抖音主页" in text) else ""
 
 
 def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> list[dict[str, str]]:
@@ -332,7 +333,7 @@ async def _follow_reply(request, body, context, decision, on_read):
         state, reply = await douyin_follow.execute(request, context, body.message, decision)
     except (PermissionError, ValueError):
         state, reply = "disabled", "请用本机主管理员登录并开启抖音接待。未关注。"
-    payload = _payload(reply) if state in {"already", "followed", "candidate", "available", "pending"} else _failure(
+    payload = _payload(reply) if state in {"already", "followed", "candidate", "available", "pending", "fan_available", "fan_already", "fan_candidate"} else _failure(
         reply, "douyin_follow_" + state, lane="direct")
     payload["data"].update(action="douyin_follow", follow_status=state)
     if state == "unknown":
@@ -371,10 +372,19 @@ async def direct_reply(
 
     if not visual:
         from app.application.desktop_admin_gate import local_admin_request
-        from app.domain.douyin_follow import explicit_command
+        from app.domain.douyin_follow import explicit_command, fan_continuation, quoted_target_query
         from app.infrastructure.auth.agent_mod_scope import primary_admin
 
-        if local_admin_request.get() and primary_admin(context) and (command := explicit_command(body.message)):
+        if local_admin_request.get() and primary_admin(context):
+            command = explicit_command(body.message) or quoted_target_query(
+                body.message, _awaiting_follow_target(body, context),
+                context.get("_chat_history_messages") or context.get("recent_messages"),
+            )
+            if not command and body.source == "douyin_dm":
+                command = fan_continuation(body.message, context)
+        else:
+            command = None
+        if command:
             payload = await _follow_reply(request, body, context, command, on_read)
             payload["data"]["model_called"] = False
             return await trace(payload)
