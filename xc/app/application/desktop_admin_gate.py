@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextvars import ContextVar
 from typing import Any
 
@@ -59,6 +60,61 @@ def delete_session_quiet(session_id: str | None) -> None:
 
 
 local_admin_request = ContextVar("local_admin_request", default=False)
+
+
+# Only reviewed console reads. A proxy path is a separate capability from its
+# typed controller; never expose arbitrary remote paths or other HTTP methods.
+_CONSOLE_READS = {
+    "/api/xcmax/admin/": (
+        r"modules|remote-status|token-usage|users/profiles|digest-identity|action-items(?:/stats)?",
+        r"daily-digests(?:/[0-9]+(?:/artifacts)?)?|(?:digest-vibe-prep|all-hands-report)/sessions/[\w-]+",
+        r"retort-evolution(?:/[\w-]+)?|deploy/(?:check|install-receipts|jobs/[\w-]+)",
+        r"mac-control/(?:fleet|tasks(?:/[\w-]+)?|task-requests|facts)",
+        r"customer-deliveries/(?:standard|trial)|customer-service/(?:staff|github/workspace|tickets(?:/[0-9]+(?:/github)?)?)",
+        r"market/(?:users/[0-9]+/(?:mods|private-delivery)|assignable-mods|wallets|orders|commerce/(?:orders|refunds/pending))",
+        r"market/entitlement-fast-lane/(?:plans|accounts/[\w-]+)",
+        r"autonomy/(?:health|overview|audit-log|actions/pending|maintenance(?:/[0-9]+/evidence)?|deploy-events)",
+        r"autonomy/(?:operating-metrics|github-items|cross-tier-gate|audit-cross-tier)",
+    ),
+    "/api/xcmax/market-proxy/": (
+        r"customer-service/(?:custom-deliveries|issues/[0-9]+/shared-repair-candidates)",
+        r"enterprise-solutions/(?:admin/[\w-]+|queue/[0-9]+)|scheduler/runtime",
+        r"llm/(?:status|resolve-chat-default|admin/platform-model-config)",
+        r"admin/(?:catalog|status|change-requests|yuangon-onboard/status|employees/[\w-]+/execution-metrics)",
+        r"admin/duty-graph/(?:no-key-employees|runs/[0-9]+|handoffs(?:/(?:cron|incident)/[0-9]+)?)",
+        r"admin/employee-autonomy/(?:dashboard|execution-coverage|suggestions|questions|scorecard(?:/[\w-]+)?)",
+    ),
+    "/api/xcmax/": (
+        r"ops/(?:closure-status|founder-autonomy|duty-health|jobs(?:/[\w-]+)?|duty-runs/[0-9]+|runtime-inventory)",
+        r"sync/(?:status|conflicts|stream)|local/ops/self-maintenance/status",
+    ),
+    "/api/admin/": (
+        r"audit-logs|factory/(?:employees|workspaces)|(?:codex|claude|cursor|trae)-super-employee/messages",
+        r"ai-groups(?:/candidates|/[\w-]+/messages)?",
+    ),
+    "/api/ops/": ("autonomy/work-orders",),
+}
+
+
+def console_read(request: Any) -> bool:
+    if request.method != "GET":
+        return False
+    path = request.url.path
+    if path == "/api/xcmax/admin/market/users":
+        # The users page requests all accounts. Delivery requests enterprises only.
+        return request.query_params.getlist("is_enterprise") in ([], ["true"])
+    return any(
+        path.startswith(prefix) and any(re.fullmatch(pattern, path[len(prefix):]) for pattern in patterns)
+        for prefix, patterns in _CONSOLE_READS.items()
+    )
+
+
+def verified_console_read(request: Any) -> bool:
+    return (
+        local_admin_request.get()
+        and request.method == "GET"
+        and getattr(request.state, "verified_console_path", None) == request.url.path
+    )
 
 
 def verified_local_admin(session_id: str | None) -> bool:

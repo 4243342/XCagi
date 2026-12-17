@@ -122,42 +122,41 @@ class MarketGateway:
             )
             is not None
         )
-        from app.application.desktop_admin_gate import local_admin_request, verified_local_admin
+        from app.application.desktop_admin_gate import verified_console_read, verified_local_admin
 
-        local_level = path == "/api/agent/butler/life/intelligence" and method in {"GET", "PUT"}
-        local_delivery = (
-            local_admin_request.get() and method == "GET"
-            and getattr(request.state, "local_delivery_target", None) == path.partition("?")[0]
-        )
-        local_bound = False
-        if local_level or local_delivery:
+        local_read = verified_console_read(request)
+        if local_read:
+            prefix = "/api/xcmax/market-proxy/"
+            source = request.url.path
+            if method != "GET" or (
+                source.startswith(prefix) and path.partition("?")[0] != "/api/" + source.removeprefix(prefix)
+            ):
+                return JSONResponse({"success": False, "message": "查询与授权目标不一致"}, status_code=403)
+        local_level = False
+        if path == "/api/agent/butler/life/intelligence" and method in {"GET", "PUT"}:
             from app.infrastructure.auth.dependencies import session_id_from_request
 
-            local_bound = await asyncio.to_thread(verified_local_admin, session_id_from_request(request))
-            if local_delivery and not local_bound:
-                return JSONResponse(
-                    {"success": False, "message": "交付中心需要有效的管理员本人会话，请退出代管或重新登录。"},
-                    status_code=403,
-                )
+            local_level = await asyncio.to_thread(verified_local_admin, session_id_from_request(request))
         session_bound = (
-            local_bound
+            local_level
+            or local_read
             or duty_command
             or duty_read
             or sensitive
             or dashboard_market
             or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
-        if local_bound:
+        if local_level:
             from app.fastapi_routes.xcmax_admin_auth import require_admin_account_session
 
             gate = await asyncio.to_thread(require_admin_account_session, request)
             if gate is not None:
                 return gate
-        elif session_bound:
+        elif session_bound and (not local_read or sensitive or duty_read):
             gate = require_live_market_admin_session(request)
             if gate is not None:
                 return _platform_config_response(gate) if sensitive else gate
-        elif require_admin_session:
+        elif require_admin_session and not local_read:
             # The gate reads the live local session from the database.
             gate = (
                 await asyncio.to_thread(self._gate, request)
@@ -216,7 +215,7 @@ class MarketGateway:
         monitor_read = (
             method.upper() == "GET" and path.split("?", 1)[0] == "/api/ops/self-maintenance/status"
         )
-        if not authorization and not monitor_read:
+        if not authorization and (local_read or not monitor_read):
             if sensitive:
                 return _platform_config_response(None, 401)
             return JSONResponse(
@@ -297,7 +296,7 @@ class MarketGateway:
                 },
                 status_code=status_code,
             )
-        if local_bound and local_level and method == "PUT":
+        if local_level and method == "PUT":
             from app.application.desktop_consent import revoke_on_downgrade
 
             await asyncio.to_thread(revoke_on_downgrade, request, payload, platform=True)

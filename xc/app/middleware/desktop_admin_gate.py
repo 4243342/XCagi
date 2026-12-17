@@ -1,37 +1,31 @@
-"""仅允许签名的本机管理视图访问交付中心的四项查询。"""
+"""仅允许签名的本机管理视图访问已授权的管理页查询。"""
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-_DELIVERY_READS = {
-    "/api/xcmax/admin/market/users": "/api/admin/users",
-    "/api/xcmax/admin/customer-deliveries/standard": "/api/admin/customer-deliveries/standard",
-    "/api/xcmax/admin/customer-deliveries/trial": "/api/admin/customer-deliveries/trial",
-    "/api/xcmax/market-proxy/customer-service/custom-deliveries": "/api/customer-service/custom-deliveries",
-}
-
 
 class DesktopAdminForbiddenMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         from app.application.desktop_admin_gate import (
+            console_read,
             forbidden_payload,
             is_desktop_admin_api_path,
             is_desktop_runtime,
             local_admin_request,
+            verified_local_admin,
         )
 
         if not is_desktop_runtime():
             return await call_next(request)
         proof = request.headers.get("x-xcagi-local-admin")
-        target = _DELIVERY_READS.get(request.url.path) if request.method == "GET" else None
-        if target == "/api/admin/users" and request.query_params.getlist("is_enterprise") != ["true"]:
-            target = None
-        if is_desktop_admin_api_path(request.url.path) and not (proof and target):
+        read = bool(proof) and console_read(request)
+        if is_desktop_admin_api_path(request.url.path) and not read:
             return JSONResponse(forbidden_payload(), status_code=403)
         if not proof:
             return await call_next(request)
@@ -47,9 +41,17 @@ class DesktopAdminForbiddenMiddleware(BaseHTTPMiddleware):
             or not hmac.compare_digest(hmac.digest(key, payload, "sha256").hex().encode(), proof.encode())
         ):
             return JSONResponse(forbidden_payload(), status_code=403)
-        request.state.local_delivery_target = target
         token = local_admin_request.set(True)
         try:
+            if read:
+                from app.infrastructure.auth.dependencies import session_id_from_request
+
+                if not await asyncio.to_thread(verified_local_admin, session_id_from_request(request)):
+                    return JSONResponse(
+                        {"success": False, "message": "需要有效的管理员本人会话，请退出代管或重新登录。"},
+                        status_code=403,
+                    )
+                request.state.verified_console_path = request.url.path
             return await call_next(request)
         finally:
             local_admin_request.reset(token)

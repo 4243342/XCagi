@@ -1,4 +1,4 @@
-"""仅本机隔离视图内的在线管理员可登录，平台管理 API 保持关闭。"""
+"""仅本机隔离视图内的在线管理员可登录，平台管理操作保持隔离。"""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def test_local_admin_requires_host_and_current_market_identity() -> None:
 
 
 @pytest.mark.asyncio
-async def test_signed_delivery_reads_use_only_current_market_session(monkeypatch):
+async def test_signed_console_reads_use_only_current_market_session(monkeypatch):
     import hmac
     from unittest.mock import AsyncMock
 
@@ -157,6 +157,13 @@ async def test_signed_delivery_reads_use_only_current_market_session(monkeypatch
     roster = users + "?limit=200&offset=0&is_enterprise=true"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1/api/xcmax/") as c:
         for url, upstream in (
+            (users, "/api/admin/users"),
+            ("admin/market/commerce/orders", "/api/admin/commerce/orders"),
+            ("admin/market/commerce/refunds/pending", "/api/admin/commerce/refunds/pending"),
+            ("market-proxy/admin/catalog?limit=8", "/api/admin/catalog?limit=8"),
+            ("market-proxy/scheduler/runtime", "/api/scheduler/runtime"),
+            ("market-proxy/admin/employee-autonomy/execution-coverage", "/api/admin/employee-autonomy/execution-coverage"),
+            ("ops/jobs", "/api/ops/orchestrate/jobs?limit=20"),
             (roster, "/api/admin/users?limit=200&offset=0&is_enterprise=true"),
             ("admin/customer-deliveries/standard", "/api/admin/customer-deliveries/standard?limit=500"),
             ("admin/customer-deliveries/trial", "/api/admin/customer-deliveries/trial?limit=500"),
@@ -167,10 +174,34 @@ async def test_signed_delivery_reads_use_only_current_market_session(monkeypatch
             resolve.assert_called_with("current", allow_latest=False)
             assert proxy.await_args.args == ("GET", upstream)
             assert proxy.await_args.kwargs["authorization"] == "Bearer test-bound"
-        assert (await c.get(users, headers=signed(users))).status_code == 403
+        for url in ("market-proxy/admin/users", "market-proxy/llm/admin/platform-model-config/private",
+                    "admin/impersonate", "admin/market/users/2/wallet/credit", "admin/deploy/push"):
+            assert (await c.get(url, headers=signed(url))).status_code == 403
+        assert (await c.get(users + "?is_enterprise=false", headers=signed(users))).status_code == 403
         assert (await c.get(roster + "&is_enterprise=false", headers=signed(roster))).status_code == 403
         assert (await c.post(users, headers=signed(users, "POST"))).status_code == 403
         assert (await c.get(roster, headers=signed("admin/customer-deliveries/trial"))).status_code == 403
         meta["impersonating_market_user_id"] = 42
         assert (await c.get(roster, headers=signed(roster))).status_code == 403
-        assert proxy.await_count == resolve.await_count == 4
+        meta.update(impersonating_market_user_id=None, market_is_admin=False)
+        assert (await c.get(users, headers=signed(users))).status_code == 403
+        assert proxy.await_count == resolve.await_count == 11
+
+
+def test_console_page_loads_are_scoped_to_get():
+    from starlette.requests import Request
+
+    from app.application.desktop_admin_gate import console_read
+
+    paths = """
+        admin/autonomy/maintenance admin/autonomy/health admin/autonomy/overview admin/autonomy/github-items
+        admin/autonomy/cross-tier-gate admin/autonomy/audit-cross-tier admin/remote-status admin/modules
+        admin/deploy/check admin/digest-identity admin/daily-digests admin/customer-service/tickets
+        admin/market/commerce/orders admin/market/commerce/refunds/pending local/ops/self-maintenance/status
+        ops/closure-status ops/jobs ops/founder-autonomy sync/stream market-proxy/admin/catalog
+        market-proxy/scheduler/runtime market-proxy/admin/employee-autonomy/execution-coverage
+    """
+    for path in ["/api/ops/autonomy/work-orders", *("/api/xcmax/" + p for p in paths.split())]:
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            request = Request({"type": "http", "method": method, "path": path, "headers": []})
+            assert console_read(request) is (method == "GET"), (path, method)
