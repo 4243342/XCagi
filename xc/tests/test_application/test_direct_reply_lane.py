@@ -241,5 +241,7 @@ async def test_direct_memory_uses_only_authorized_records(monkeypatch):
     await lane.direct_reply(Mock(), _body("之前回过吗"), context)
     recall.assert_called_once_with("verified-owner", "之前回过吗", limit=3)
     messages = call.await_args.args[0]
-    assert "先前已回复一条" in messages[-2]["content"]
-    assert messages[-1]["content"] == "之前回过吗" and "forged" not in str(messages)
+    assert [m["role"] for m in messages] == ["system", "user"]
+    turn = json.loads(messages[-1]["content"])
+    assert "先前已回复一条" in turn["reference"]
+    assert turn["request"] == "之前回过吗" and "forged" not in str(messages)
