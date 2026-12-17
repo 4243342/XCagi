@@ -37,8 +37,17 @@ export function comments(profile: string, action: string, original: string, repl
         if (visible(row,'a[href]').filter(a=>linked(a) && text(a)).length!==1) break
         const meta = value.slice(type.index)
         if (!/刚刚|\d+分钟前|\d+小时前|\d{1,2}:\d{2}/.test(meta) || /\d{1,2}-\d{1,2}/.test(meta)) break
-        const body = value.slice(0,type.index).trim().replace(text(author),'').trim()
-          .replace(/^(?:(?:在线|互相关注|朋友|已关注)\s+)+(?=\S)/,'').replace(/^在线(?=@)/,'').trim()
+        // Exclude the rendered author line, including changing presence and relationship badges.
+        // Keep the exact comment text even if its first word happens to be a badge label.
+        const line = author.getBoundingClientRect()
+        let body = value.slice(0,type.index).trim().replace(text(author),'').trim()
+        for (const node of visible(row,'span,div,p')) {
+          if (!body || node.contains(author) || !(author.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) continue
+          const box = node.getBoundingClientRect(), middle = (box.top + box.bottom)/2
+          if (middle < line.top || middle > line.bottom) continue
+          const badge = text(node)
+          if (badge && body.startsWith(badge) && body !== badge) body = body.slice(badge.length).trim()
+        }
         const message = body || visible(row,'img[alt]').map(e=>e.getAttribute('alt')).filter(t=>t?.startsWith('[')).join('')
         if (!message || message.length>500) break
         const thumb = visible(row,'img').filter(e=>!e.closest('a')).at(-1) as HTMLImageElement|undefined

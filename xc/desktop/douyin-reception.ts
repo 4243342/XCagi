@@ -132,7 +132,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   let self: BrowserWindow | undefined, peer: BrowserWindow | undefined, reader: BrowserWindow | undefined
   let scope = '', profile = '', service = '', owner = '', listening = false
   let pending: Data | undefined
-  let lastStatus = '', armed = false, detected = 0, generated = 0, submitted = 0
+  let lastStatus = '', commentNotice = '', armed = false, detected = 0, generated = 0, submitted = 0
   const seen = new Set<string>()
   const ready = new Set<string>()
   let catchup = false, latestDM = false
@@ -144,6 +144,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     listening = armed = false
     seen.clear()
     ready.clear()
+    commentNotice = ''
     catchup = latestDM = false
     for (const w of windows) if (w && !w.isDestroyed()) w.destroy()
   }
@@ -320,7 +321,13 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           result = await inspect(win,'comment:target',event.id,data.reply)
           if(result.state==='targeted'||result.error) break
         }
-        if(result.state!=='targeted') return {error: result.error || '未确认原评论作者和内容'}
+        if (result.state!=='targeted') {
+          // No editor was opened. Leave the draft unsent without taking down the DM listener.
+          if (!live() || current!==self || pending!==event) return {error:'接待已停止'}
+          pending = undefined
+          commentNotice = result.error || '未确认原评论作者和内容，未发送'
+          return {status:commentNotice}
+        }
         // Observe the rendered selection and draft. Neither probe writes to the editor.
         const rendered = async (action: string) => {
           const end = Date.now()+450
@@ -437,7 +444,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (dm.id) ready.add('dm')
     if (notes.list) ready.add('comment')
-    const status = [dm.status,notes.status].filter(Boolean).join(' · ')
+    const status = [dm.status,notes.status,commentNotice].filter(Boolean).join(' · ')
     if (lastStatus !== status) {
       lastStatus = status
       console.info('[小X接待]',status)
