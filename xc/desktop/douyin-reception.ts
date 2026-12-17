@@ -1,0 +1,256 @@
+import { BrowserWindow, dialog, session } from 'electron'
+import { comments } from './reception-comments'
+import { createHash } from 'node:crypto'
+
+type Data = Record<string, string>
+const origin = 'https://www.douyin.com'
+const hash = (data: string) => createHash('sha256').update(data).digest('hex')
+
+// Runs in Chromium's isolated world. Only rendered website controls are used.
+function surface(profile: string, action: string, expected: string, reply: string): Data {
+  const path = '/user/' + profile
+  const self = location.pathname === '/user/self'
+  if (location.origin !== 'https://www.douyin.com' || (!self && location.pathname !== path))
+    return { status: '请在抖音登录后打开「我的」' }
+  const visible = (e: HTMLElement) => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'
+  const all = (root: HTMLElement, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(visible)
+  const text = (e: HTMLElement) => e.innerText?.replace(/[\u200b\ufeff]/g, '').trim() || ''
+  const label = (root: HTMLElement, s: string) => all(root, 'span,button,div,a').filter(e => text(e) === s).at(-1)
+  const number = document.body.innerText.match(/抖音号\s*[：:]\s*([\w.-]+)/)?.[1]
+  if (!number) return { status: '等待登录或读取抖音号' }
+  if (action === 'identify') return { number, role: self ? 'self' : 'peer' }
+  const editors = (root: HTMLElement) => all(root, '[contenteditable="true"],textarea')
+  const submit = (editor: HTMLElement, area: HTMLElement): Data => {
+    if (!reply || text(editor) || (editor as HTMLTextAreaElement).value) return { error: '已有草稿，未覆盖' }
+    editor.focus()
+    if (document.activeElement !== editor || !document.execCommand('insertText', false, reply))
+      return { error: '输入框不支持自动输入，已暂停' }
+    if (((editor as HTMLTextAreaElement).value || text(editor)) !== reply || !area.contains(editor))
+      return { error: '草稿不一致，未提交' }
+    const send = label(area, '发送') ?? all(area, '[aria-label="发送"],[title="发送"]').at(-1)
+    if (send) { send.click(); return { state: 'sent' } }
+    return { state: 'enter' }
+  }
+  if (self) return {number}
+  const name = document.querySelector('h1')?.innerText.trim() || ''
+  const fields = editors(document.body).filter(e => e.getBoundingClientRect().width > 100 &&
+    (e.getAttribute('placeholder') === '发送消息' || e.parentElement?.innerText.includes('发送消息') ||
+      e.querySelector('[data-placeholder="发送消息"]') || e.getAttribute('contenteditable') === 'true'))
+  if (!fields.length) {
+    if (action === 'open') label(document.body, '私信')?.click()
+    return { number, status: '等待本人私信窗口' }
+  }
+  if (fields.length !== 1 || !name) return { number, status: '无法唯一确认私信输入框' }
+  const editor = fields[0], rect = editor.getBoundingClientRect()
+  let chat = editor.parentElement
+  while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
+  if (!chat || chat === document.body || chat.getBoundingClientRect().width > rect.width + 360)
+    return { number, status: '等待核对本人会话标题' }
+  const avatars = all(chat, 'img').filter(e => {
+    const b = e.getBoundingClientRect()
+    return b.bottom <= rect.top && b.width >= 24 && b.width <= 54 && Math.abs(b.width-b.height) < 2 &&
+      (Math.abs(b.left - rect.left) < 54 || Math.abs(b.right - rect.right) < 54)
+  }).sort((a,b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
+  const records: string[][] = []
+  for (const avatar of avatars.slice(0, 8)) {
+    const bounds = avatar.getBoundingClientRect()
+    const side = bounds.left < rect.left + rect.width/2 ? 'in' : 'out'
+    let row = avatar.parentElement
+    while (row && row !== chat && !text(row) && all(row,'img').length < 2) row = row.parentElement
+    if (!row || row === chat || row.getBoundingClientRect().height > 240) continue
+    const body = text(row).replace(/\s*(已读|未读)$/, '').trim() || all(row,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
+    records.push([side,body])
+  }
+  if (!records.length) return { number, status: '等待可辨识的私信记录' }
+  const direction = records[0][0]
+  const count = records.findIndex(([side])=>side==='out')
+  const incoming = records.slice(0,count<0 ? records.length : count)
+  const message = incoming.reverse().map(item=>item[1]).join('\n')
+  const latest = records[0][1]
+  const id = JSON.stringify(records.slice(0, count < 0 ? records.length : count + 1))
+  if (action === 'verify') return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
+    records.length > 1 && records[1][0] === 'in' && records[1][1] === JSON.parse(expected)[0][1]) }
+  if (action === 'send') {
+    if (id !== expected || direction !== 'in') return { error: '来信有变化，未发送' }
+    return submit(editor, editor.parentElement!)
+  }
+  return { number, id, message, direction, channel: 'dm', status: '本人私信已连接' }
+}
+
+function site(partition: Electron.Session, url: string, show: boolean) {
+  const win = new BrowserWindow({ width: 1220, height: 840, show, webPreferences: {
+    session: partition, sandbox: true, nodeIntegration: false, contextIsolation: true, backgroundThrottling: false,
+  } })
+  const page = win.webContents
+  page.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const guard = (e: Electron.Event & { url: string }) => {
+    if (new URL(e.url).origin !== origin) e.preventDefault()
+  }
+  page.on('will-navigate', guard)
+  page.on('will-redirect', e => { if (e.isMainFrame) guard(e) })
+  void win.loadURL(url).catch(() => { if (!win.isDestroyed()) win.showInactive() })
+  return win
+}
+
+export function reception(main: BrowserWindow, admin: Electron.WebContents, live: () => boolean) {
+  let self: BrowserWindow | undefined, peer: BrowserWindow | undefined
+  let scope = '', profile = '', service = '', owner = '', listening = false
+  let pending: Data | undefined
+  let lastStatus = ''
+  const seen = new Set<string>()
+  const ready = new Set<string>()
+  let catchup = false
+  const delay = (ms: number) => new Promise(resolve=>setTimeout(resolve,ms))
+  const stop = () => {
+    const windows = [self, peer]
+    self = peer = pending = undefined
+    scope = service = owner = profile = ''
+    listening = false
+    seen.clear()
+    ready.clear()
+    catchup = false
+    for (const w of windows) if (w && !w.isDestroyed()) w.destroy()
+  }
+  admin.once('destroyed', stop)
+  admin.on('did-start-navigation', e => { if (e.isMainFrame && !e.isSameDocument) stop() })
+  async function inspect(win: BrowserWindow, action: string, id = '', reply = ''): Promise<Data> {
+    if (win.isDestroyed() || ![self,peer].includes(win)) throw Error('接待已停止')
+    if (!live()) return {status:'等待本机连接恢复'}
+    const page = win.webContents
+    if (page.isLoadingMainFrame() || !page.getURL().startsWith(origin + '/')) return {status:'等待抖音登录'}
+    const comment = action.startsWith('comment:')
+    const args = [profile,action.replace('comment:',''),id,reply].map(v=>JSON.stringify(v)).join(',')
+    return page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ')'}])
+  }
+  admin.ipc.handle('xcagi:reception', async (e, data: Data): Promise<Data> => {
+    if (e.senderFrame !== admin.mainFrame) return {error:'管理窗口已关闭'}
+    if (data.action === 'stop') { stop(); return {} }
+    if (!live() && data.action!=='observe') {
+      for (let i=0; !live() && i<12; i++) await delay(500)
+    }
+    if (!live()) return data.action==='observe' ? {status:'等待本机连接恢复'} : {error:'本机连接中断，未操作'}
+    if (data.action === 'open') {
+      if (self || !/^[a-f0-9]{64}$/.test(data.scope) || !/^[\w-]{16,128}$/.test(data.profile)) return {error:'请核对绑定'}
+      const { response } = await dialog.showMessageBox(main, {
+        type:'question', buttons:['取消','仅接待新消息','同时处理未回复来信'], defaultId:0, cancelId:0,
+        message:'允许小X在独立抖音窗口自动回复本人？',
+        detail:'仅回复绑定本人。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。用当前模型生成，按账号隔离记忆。关闭窗口停止。'
+      })
+      if (![1,2].includes(response) || !live() || self) return {error:'未启用'}
+      catchup = response === 2
+      scope = data.scope
+      profile = data.profile
+      const partition = session.fromPartition('persist:douyin-' + scope)
+      partition.setPermissionRequestHandler((_w,_p,grant)=>grant(false))
+      partition.setPermissionCheckHandler(()=>false)
+      self = site(partition, origin + '/user/self', true)
+      self.once('closed', stop)
+      return {}
+    }
+    if (!self || self.isDestroyed()) return {error:'独立窗口已关闭'}
+    const current = self
+    if (data.action === 'observe' && pending) return {error:'原来信无法确认，请核对后重新开启'}
+    const me = await inspect(current, 'identify')
+    if (!me.number) return data.action==='send' ? {error:'接待号未确认'} : {status:me.status || '等待接待主页'}
+    if (me.role !== 'self') return {error:'请返回接待号主页'}
+    if (!live() || current !== self) return {status:'等待本机连接恢复'}
+    if (!peer) {
+      service = me.number
+      peer = site(current.webContents.session, origin + '/user/' + profile, false)
+      peer.once('closed', stop)
+    }
+    if (service !== me.number) return {error:'接待账号已改变'}
+    const chat = peer
+    const other = await inspect(chat, 'identify')
+    if (!other.number) return data.action==='send' ? {error:'本人主页未确认'} : {status:'等待本人主页'}
+    if (other.role !== 'peer') return {error:'本人主页不匹配'}
+    if (owner && owner !== other.number) return {error:'本人账号已改变'}
+    owner = other.number
+    if (data.action === 'listen' && data.scope === scope && !listening) {
+      listening = true
+      current.webContents.setAudioMuted(true)
+      chat.webContents.setAudioMuted(true)
+      await inspect(chat,'open')
+      return {status:'已绑定，正在建立接待基线'}
+    }
+    if (!listening) return {action:'bind',service,owner,status:'正在核对等级与账号'}
+    if (data.action === 'skip' && data.event === pending?.event) {
+      pending = undefined
+      return {status:'已跳过已登记来信'}
+    }
+    if (data.action === 'send') {
+      const event = pending
+      pending = undefined
+      if (!event || data.event !== event.event || data.scope !== scope || !data.reply || data.reply.length > 80)
+        return {error:'发送目标不匹配'}
+      const win = event.channel === 'dm' ? chat : current
+      const isComment = event.channel==='comment'
+      let result: Data
+      if (isComment) {
+        result = await inspect(win,'comment:locate',event.id)
+        if (result.state!=='opened') return {error: result.error || '找不到原评论入口'}
+        for(let n=0;n<15;n++){
+          await delay(400)
+          result = await inspect(win,'comment:target',event.id)
+          if(result.state==='targeted'||result.error) break
+        }
+        if(result.state!=='targeted') return {error: result.error || '未确认原评论作者和内容'}
+        await delay(450)
+        result=await inspect(win,'comment:submit',event.id,data.reply)
+      } else result = await inspect(win,'send',event.id,data.reply)
+      if (result.state === 'enter') {
+        // Never send a global key. Only submit the draft to its own web contents.
+        if (!live() || (win !== self && win !== peer)) return {error:'接待已停止'}
+        await delay(250)
+        if (!live() || win.isDestroyed() || (win!==self && win!==peer)) return {error:'操作已停止'}
+        const focused = await win.webContents.executeJavaScriptInIsolatedWorld(1001,[{code:
+          'location.origin === "https://www.douyin.com" && (document.activeElement?.value || document.activeElement?.innerText || "").replace(/[\\u200b\\ufeff]/g,"").trim() === '+JSON.stringify(data.reply)}])
+        if (!focused || !live() || win.isDestroyed()) return {error:'发送前输入焦点或草稿已变化'}
+        win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
+        win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
+      } else if (result.state !== 'sent') return {error:result.error || '无法确认发送目标'}
+      for (let i=0; i<8; i++) {
+        await new Promise(resolve=>setTimeout(resolve,500))
+        if ((await inspect(win,isComment?'comment:verify':'verify',event.id,data.reply)).visible === 'true') {
+          if (isComment) void current.loadURL(origin + '/user/self').catch(()=>undefined)
+          console.info('[小X接待] 原会话已读回',event.channel)
+          return {action:'receipt',service,owner,channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'}
+        }
+      }
+      return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
+    }
+    const dm = await inspect(chat,'read')
+    const notes = await inspect(current,'comment:read')
+    if (notes.x && notes.y && !current.isDestroyed()) {
+      const point={x:Number(notes.x),y:Number(notes.y)}
+      current.webContents.sendInputEvent({type:'mouseMove',...point})
+      await delay(350)
+      if (live() && !current.isDestroyed() && (await inspect(current,'comment:read')).x) {
+        current.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point})
+        current.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point})
+      }
+    }
+    if (dm.number!==owner) return {status:dm.status || '核对会话中'}
+    const events: Data[] = []
+    if (dm.id && dm.direction==='in' && dm.message) events.push(dm)
+    if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2)) events.push({...item,channel:'comment'})
+    for (const item of events) {
+      const channel = item.channel
+      const event = hash(channel + item.id)
+      if (seen.has(event)) continue
+      seen.add(event)
+      if (!ready.has(channel) && !catchup) continue
+      pending = {channel,id:item.id,event}
+      console.info('[小X接待] 已识别本人来信',channel)
+      return {action:'draft',event,service,owner,channel,message:item.message,status:'小X正在生成回复'}
+    }
+    if (dm.id) ready.add('dm')
+    if (notes.list) ready.add('comment')
+    const status = [dm.status,notes.status].filter(Boolean).join(' · ')
+    if (lastStatus !== status) {
+      lastStatus = status
+      console.info('[小X接待]',status)
+    }
+    return {status}
+  })
+}

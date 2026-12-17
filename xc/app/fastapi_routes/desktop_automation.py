@@ -50,6 +50,19 @@ def desktop_control(body: DesktopConsent, request: Request):
     return {"success": True, "challenge": challenge, "active": desktop_consent.allows(actor)}
 
 
+@router.post("/reception")
+async def reception(body: dict[str, str], request: Request):
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.application.douyin_reception import respond
+
+    if not local_admin_request.get() or not request.client or request.client.host != "127.0.0.1":
+        raise HTTPException(status_code=403, detail="仅限本机小X")
+    try:
+        return await respond(request, request_runtime_context(request), body)
+    except (PermissionError, ValueError) as exc:
+        return {"error": str(exc)}
+
+
 class RegisterProfileBody(BaseModel):
     profile: dict[str, Any]
 

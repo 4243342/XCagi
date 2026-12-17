@@ -492,6 +492,13 @@ def save_browser_account(scope: tuple[str, str, str], url: str, account: str | N
         _write(state)
 
 
+def browser_reception_scope(scope):
+    record = _read().get("browser_accounts", {}).get(evidence_hash(scope), {}).get("https://www.douyin.com")
+    if not record or not record.get("owner") or not record.get("account"):
+        raise PermissionError("请先在客来来绑定接待号和本人主页")
+    return evidence_hash([scope, record["account"], record["owner"]])
+
+
 def browser_accounts(scope: tuple[str, str, str], profile=None) -> dict:
     """Only return public origins or a page label. Never authorize a message or command."""
     try:

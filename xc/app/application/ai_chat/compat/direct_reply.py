@@ -90,7 +90,14 @@ def _personal_recall(context: Context, query: str) -> str:
         owner = authorized_personal_memory_id(context)
         if owner:
             hits = recall_scoped_memories(owner, query, limit=3)
-            return _redact_input(format_recalled_memories(hits, max_chars=1200))
+            memory = _redact_input(format_recalled_memories(hits, max_chars=1200))
+            if "抖音" in query and (context.get("_actor_authorization") or {}).get("market_authorization", {}).get("is_admin"):
+                from app.application.douyin_reception import recalled_totals
+                try:
+                    return (memory + "\n" + recalled_totals(context)).strip()
+                except (PermissionError, *RECOVERABLE_ERRORS):
+                    logger.warning("Local reception totals unavailable")
+            return memory
     except (PermissionError, *RECOVERABLE_ERRORS):
         logger.warning("Direct reply personal memory unavailable")
     return ""

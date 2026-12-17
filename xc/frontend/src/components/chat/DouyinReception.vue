@@ -1,0 +1,101 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onDeactivated, ref } from 'vue'
+import { api } from '@/api/core'
+import { showAppToast } from '@/composables/useAppToast'
+
+const host = window.xcagiAdminControl!
+const panel = ref<HTMLDialogElement>()
+const url = ref('')
+const status = ref('只接待客来来已绑定的本人。启动时可选择是否处理最近未回复的来信。')
+const active = ref(false)
+const pending = ref(false)
+let generation = 0
+let timer: ReturnType<typeof setTimeout>
+type Data = Record<string, string>
+const request = (data: Data) => api.post<Data>('/api/desktop/automation/reception', data, { retry: false })
+function stop() {
+  generation++
+  clearTimeout(timer)
+  active.value = pending.value = false
+  status.value = '已停止接待'
+  void host.reception({ action: 'stop' })
+}
+onBeforeUnmount(stop)
+onDeactivated(stop)
+async function start() {
+  const match = url.value.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)
+  if (!match) { status.value = '请粘贴本人抖音主页的完整网址'; return }
+  const profile = match[1]
+  const id = ++generation
+  pending.value = true
+  const fail = (e: unknown) => {
+    if (id !== generation) return
+    stop()
+    status.value = e instanceof Error ? e.message : '接待连接中断，请查看登录状态'
+    showAppToast(status.value, 'warning')
+  }
+  try {
+    const { scope, error } = await request({ action: 'open' })
+    if (!scope || error) throw new Error(error || '未取得接待授权')
+    if (generation !== id) return
+    const result = await host.reception({ action: 'open', scope, profile })
+    if (generation !== id) return
+    if (result.error) throw new Error(result.error)
+    active.value = true
+    pending.value = false
+    status.value = '请在独立抖音窗口登录接待号'
+    let count = 0
+    const tick = async () => {
+      if (generation !== id) return
+      try {
+        const event = await host.reception({ action: 'observe' })
+        if (generation !== id) return
+        if (event.error) throw new Error(event.error)
+        status.value = event.status
+        if (event.action) {
+          const decision = await request({ ...event, profile, scope })
+          if (generation !== id) return
+          if (decision.error) throw new Error(decision.error)
+          const receipt = await host.reception(decision)
+          if (generation !== id) return
+          if (receipt.error) throw new Error(receipt.error)
+          if (receipt.action === 'receipt') {
+            const record = await request({ ...receipt, scope, profile })
+            if (record.action !== 'recorded') throw new Error(record.error || '回执尚未写入，勿重发')
+            count++
+          }
+          if (generation !== id) return
+          status.value = receipt.status
+        }
+        if (count) status.value += ' · 已确认 ' + count + ' 条'
+        timer = setTimeout(tick, 3000)
+      } catch (e) { fail(e) }
+    }
+    void tick()
+  } catch (e) { fail(e) }
+}
+</script>
+
+<template>
+  <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '抖音接待' }}</button>
+  <dialog ref="panel" aria-label="小X抖音接待">
+    <strong>小X · 抖音自动回复</strong>
+    <p>需要 L5 或以上。仅回复本人的日常私信和评论，遇到敏感请求或无法确认发送时暂停。关闭接待窗口或离开本机对话即停止。</p>
+    <label>本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
+    <p role="status">{{ status }}</p>
+    <footer><button type="button" @click="panel?.close()">收起</button>
+    <button v-if="active || pending" type="button" @click="stop">停止接待</button>
+    <button v-else type="button" @click="start">打开抖音接待</button></footer>
+  </dialog>
+</template>
+
+<style scoped>
+button { cursor:pointer; padding:6px 10px; border-radius:12px; background:var(--xc-color-surface,#fff); color:var(--xc-color-text,#243042); border:1px solid #8884; font-size:12px; white-space:nowrap }
+.entry[aria-pressed=true] { color:#067557; background:#e3faf1 }
+dialog { margin:auto; width:min(420px,90vw); border:0; border-radius:20px; padding:24px; color:var(--xc-color-text,#243042); background:var(--xc-color-surface,#fff); box-shadow:0 12px 64px #0e223632; font-size:14px; text-align:left; white-space:normal }
+dialog::backdrop { background:#13203355 }
+p { line-height:1.6; margin:16px 0 }
+input { box-sizing:border-box; margin-top:6px; padding:10px; width:100%; border:1px solid #8885; border-radius:10px; color:inherit; background:transparent }
+footer { display:flex; justify-content:flex-end; gap:8px }
+footer button:last-child { background:#225ce1; color:white }
+</style>

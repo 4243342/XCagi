@@ -103,6 +103,7 @@
   "/api/desktop/automation/control",
   "/api/desktop/automation/profiles",
   "/api/desktop/automation/profiles/{app_id}",
+  "/api/desktop/automation/reception",
   "/api/desktop/automation/status",
   "/api/desktop/automation/workflow/run",
   "/api/desktop/crash-report",

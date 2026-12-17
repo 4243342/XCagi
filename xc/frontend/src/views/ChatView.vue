@@ -257,8 +257,9 @@
         </template>
         <template #action-list>
           <div class="composer-primary-actions" @mousedown.stop>
+            <DouyinReception v-if="localAdmin && account.isAdminAccount && account.localUserId !== null" :key="String(account.localUserId)" />
             <DesktopWorkspaceSwitch v-if="localAdmin" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
-            <EnterpriseIntelligencePicker v-else :platform="adminConsole" ref="intelligencePicker" />
+            <EnterpriseIntelligencePicker :platform="adminConsole" ref="intelligencePicker" />
             <button
               type="button"
               class="composer-control composer-icon-button voice-call-entry-btn"
@@ -379,6 +380,7 @@ import ChatSidePanel from '@/components/chat/ChatSidePanel.vue'
 import ChatInputToolbar from '@/components/chat/ChatInputToolbar.vue'
 import ChatSpeechToggle from '@/components/chat/ChatSpeechToggle.vue'
 import { useAccountProfileStore } from '@/stores/accountProfile'
+import DouyinReception from '@/components/chat/DouyinReception.vue'
 import DesktopWorkspaceSwitch from '@/components/shell/DesktopWorkspaceSwitch.vue'
 import EnterpriseIntelligencePicker from '@/components/chat/EnterpriseIntelligencePicker.vue'
 import { XSender } from 'vue-element-plus-x'

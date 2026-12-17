@@ -122,14 +122,28 @@ class MarketGateway:
             )
             is not None
         )
+        # Only the signed local admin view can address 小X's own level.
+        local_level = False
+        if path == "/api/agent/butler/life/intelligence" and method in {"GET", "PUT"}:
+            from app.application.desktop_admin_gate import verified_local_admin
+            from app.infrastructure.auth.dependencies import session_id_from_request
+
+            local_level = await asyncio.to_thread(verified_local_admin, session_id_from_request(request))
         session_bound = (
-            duty_command
+            local_level
+            or duty_command
             or duty_read
             or sensitive
             or dashboard_market
             or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
-        if session_bound:
+        if local_level:
+            from app.fastapi_routes.xcmax_admin_auth import require_admin_account_session
+
+            gate = await asyncio.to_thread(require_admin_account_session, request)
+            if gate is not None:
+                return gate
+        elif session_bound:
             gate = require_live_market_admin_session(request)
             if gate is not None:
                 return _platform_config_response(gate) if sensitive else gate

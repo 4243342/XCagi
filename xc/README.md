@@ -6,7 +6,7 @@ XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。W
 
 候选计划复用 [OR-Tools v9.15](https://github.com/google/or-tools/tree/v9.15)（`ortools==9.15.6755`，[Apache-2.0](https://github.com/google/or-tools/blob/v9.15/LICENSE)）；简单有限候选直接比较，复杂约束由 CP-SAT 求解。权责、48 项落点及验收边界见 [流程 SSOT §15](docs/architecture/PROCESS_FLOW_SSOT.md#15-wg06-候选计划评估与最优选择)。
 
-管理中心沿用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（[MIT](https://github.com/electron/electron/blob/v45.5.0/LICENSE)）的 WebContentsView，隔离官方管理页与 Mac 本机小X。右下角连点五次 XC 标志切换，管理员在线登录，本机弹窗独立确认电脑控制。
+管理中心沿用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（[MIT](https://github.com/electron/electron/blob/v45.5.0/LICENSE)）的 WebContentsView，隔离官方管理页与 Mac 本机小X。右下角连点五次 XC 标志切换，管理员在线登录，本机弹窗独立确认电脑控制。抖音接待使用同版 Electron 的隔离 BrowserWindow 和独立登录分区，按客来来绑定范围识别本人。L5 以上可在本机小X开启接待，保留管理端和抖音窗口。关闭即停。仅把在原会话看到的回复纳入下次同渠道对话，未核清的发送不自动重试。
 
 ## 快速入口
 
