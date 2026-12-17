@@ -6,6 +6,7 @@ session may discover or execute these fixed read contracts.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from datetime import UTC, datetime
 from typing import Any
@@ -95,10 +96,13 @@ async def _read(path: str, authorization: str) -> dict[str, Any]:
     # HTTPX bounds each idle socket operation. A caller may own a tighter deadline.
     check_invocation_deadline()
 
-    result = await _proxy_json(
-        "GET", path, authorization=authorization, return_error_payload=True,
-        sensitive=True, timeout=remaining_invocation_seconds(_market_http_timeout()), retries=1,
-    )
+    remaining = remaining_invocation_seconds(math.inf)
+    async with asyncio.timeout(remaining if math.isfinite(remaining) else None):
+        result = await _proxy_json(
+            "GET", path, authorization=authorization, return_error_payload=True,
+            sensitive=True, timeout=remaining_invocation_seconds(_market_http_timeout()), retries=1,
+        )
+    check_invocation_deadline()
     if not isinstance(result, dict) or result.get("__proxy_error__") or result.get("success") is False:
         status = result.get("status_code") if isinstance(result, dict) else getattr(result, "status_code", None)
         if status in (401, 403):
