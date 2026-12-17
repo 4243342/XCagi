@@ -81,3 +81,72 @@ def test_recovery_requires_unconfirmed_comment_and_original_reply(store):
     assert not reception.exchange(key, "reclaim", reply="reply")
     assert reception.exchange(key, "receipt", reply="reply")
     assert not reception.exchange(key, "reclaim", reply="reply")
+
+
+@pytest.mark.asyncio
+async def test_owner_uses_one_chat_and_reserves_before_dispatch(store, monkeypatch):
+    from app.application.ai_chat.compat import entry
+    from app.fastapi_routes import xcmax_admin
+
+    monkeypatch.setattr(
+        xcmax_admin, "_market_admin_proxy", AsyncMock(return_value={"level": 5, "identity_id": "x"})
+    )
+    monkeypatch.setattr(reception, "account", lambda ctx: (("1", "2", "3"), "bound"))
+    monkeypatch.setattr(
+        reception.wallet,
+        "browser_accounts",
+        lambda scope, p: {"role": "接待账号" if p[0] == "self" else "本人账号"},
+    )
+    event = {
+        "action": "draft",
+        "scope": "bound",
+        "service": "a",
+        "profile": "b",
+        "owner": "c",
+        "message": "账号能限制成只能聊天吗？",
+        "event": "f" * 64,
+        "channel": "dm",
+    }
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+
+    async def execute(req, body):
+        assert req is request and body.message == event["message"]
+        assert body.context["turn_id"] == event["event"]
+        assert not body.context["memory_capture_enabled"]
+        assert (await reception.respond(req, {}, event))["action"] == "skip"
+        return {"success": True, "response": "可以按角色设计，尚未做任何变更。"}
+
+    run = AsyncMock(side_effect=execute)
+    monkeypatch.setattr(entry, "execute_compat_chat", run)
+    result = await reception.respond(request, {}, event)
+    assert result["action"] == "send"
+    assert (await reception.respond(request, {}, event))["reply"] == result["reply"]
+    run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_public_channel_never_opens_private_chat(monkeypatch):
+    from contextlib import nullcontext
+
+    from app.application.agent_runtime import chat
+    from app.application.ai_chat.compat import entry
+
+    run = AsyncMock()
+    monkeypatch.setattr(entry, "execute_compat_chat", run)
+    monkeypatch.setattr(chat, "xiaox_admin", lambda context: True)
+    monkeypatch.setattr(reception, "request_model_scope", lambda request: nullcontext())
+    model = AsyncMock(
+        return_value={"choices": [{"message": {"content": '{"action":"reply","reply":"你好"}'}}]}
+    )
+    monkeypatch.setattr(reception.PersonaLlmClient, "chat_completion", model)
+    context = {
+        "tenant_id": "1",
+        "_actor_authorization": {},
+        "recent_messages": [{"content": "private_text"}],
+    }
+    assert (
+        await reception.owner_reply(None, context, "bound", "comment", "a" * 64, "你好", [])
+        == "你好"
+    )
+    assert "private_text" not in str(model.await_args)
+    run.assert_not_awaited()

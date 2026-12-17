@@ -40,7 +40,7 @@ function surface(profile: string, action: string, expected: string, reply: strin
     .reverse().find(e => e.textContent?.includes(s) && visible(e) && text(e) === s)
   const number = document.body.innerText.match(/抖音号\s*[：:]\s*([\w.-]+)/)?.[1]
   if (!number) return { status: '等待登录或读取抖音号' }
-  if (action === 'identify') return { number, role: self ? 'self' : 'peer' }
+  if (action === 'identify') return { number, role: self ? 'self' : 'peer', alias: document.querySelector('h1')?.innerText.trim() || '' }
   const editors = (root: HTMLElement) => all(root, '[contenteditable="true"],textarea')
   const submit = (editor: HTMLElement, area: HTMLElement): Data => {
     if (!reply || text(editor) || (editor as HTMLTextAreaElement).value) return { error: '已有草稿，未覆盖' }
@@ -78,6 +78,9 @@ function surface(profile: string, action: string, expected: string, reply: strin
   for (const avatar of avatars.slice(0, 8)) {
     const bounds = avatar.getBoundingClientRect()
     const side = bounds.left < frame.left + frame.width/2 ? 'in' : 'out'
+    const author = avatar.closest<HTMLAnchorElement>('a[href]')
+    if (side==='in' && author && (author.origin!==location.origin || author.pathname!==path))
+      return {number, status:'来信头像与绑定主页不一致，未接待'}
     let row = avatar.parentElement
     while (row && row !== chat && !text(row) && all(row,'img').length < 2) row = row.parentElement
     if (!row || row === chat || row.getBoundingClientRect().height > 240) continue
@@ -212,7 +215,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const { response } = await dialog.showMessageBox(main, {
         type:'question', buttons:['取消','仅接待新消息','同时处理未回复来信','只补最新私信'], defaultId:0, cancelId:0,
         message:'允许小X在独立抖音窗口自动回复本人？',
-        detail:'仅回复绑定本人。开启后接待新消息。只补最新私信会跳过更早的内容。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。用当前模型生成，按账号隔离记忆。关闭窗口停止。'
+        detail:'仅回复绑定本人。开启后接待新消息。只补最新私信会跳过更早的内容。选择同时处理将合并此人最近连续私信，并检查今天最近两条评论和提及。私信接入当前管理员的小X对话与任务，沿用现有权限和审批。已读回的互动写入个人记忆。公开评论不读取私密内容。关闭窗口停止。'
       })
       if (![1,2,3].includes(response) || !live() || self) return {error:'未启用'}
       catchup = response === 2
@@ -260,7 +263,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       await inspect(chat,'open')
       return {status:'已绑定，正在建立接待基线'}
     }
-    if (!listening) return {action:'bind',service,owner,status:'正在核对等级与账号'}
+    if (!listening) return {action:'bind',service,owner,alias:other.alias || '',status:'正在核对等级与账号'}
     if (data.action === 'skip' && data.event === pending?.event) {
       pending = undefined
       return {status:'已跳过已登记来信'}

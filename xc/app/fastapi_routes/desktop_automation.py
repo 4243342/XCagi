@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -51,14 +51,14 @@ def desktop_control(body: DesktopConsent, request: Request):
 
 
 @router.post("/reception")
-async def reception(body: dict[str, str], request: Request):
+async def reception(body: dict[str, str], request: Request, background: BackgroundTasks):
     from app.application.desktop_admin_gate import local_admin_request
     from app.application.douyin_reception import respond
 
     if not local_admin_request.get() or not request.client or request.client.host != "127.0.0.1":
         raise HTTPException(status_code=403, detail="仅限本机小X")
     try:
-        return await respond(request, request_runtime_context(request), body)
+        return await respond(request, request_runtime_context(request), body, background)
     except (PermissionError, ValueError) as exc:
         return {"error": str(exc)}
 

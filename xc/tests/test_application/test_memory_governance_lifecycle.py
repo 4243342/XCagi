@@ -459,3 +459,42 @@ def test_fallback_does_not_promote_unverified_assertion_context(memory, monkeypa
     assert result["candidates"]
     assert all(row["status"] == "pending" for row in result["candidates"])
     assert memory.query(access_context=access(), query="王敏 咖啡 杭州 简洁报告")["memories"] == []
+
+
+def test_bound_receipts_use_one_personal_authority_and_respect_deletion(
+    memory, monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    from app.application import douyin_reception as inbox
+
+    owner = namespace()
+    monkeypatch.setattr(inbox, "ComputerUseService", lambda: SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(inbox, "account", lambda ctx: ((), "bound"))
+    monkeypatch.setattr(inbox, "authorized_personal_memory_id", lambda ctx: owner)
+    for i, (scope, channel, message) in enumerate(
+        (
+            ("bound", "dm", "蓝色便签"),
+            ("bound", "comment", "猫咪"),
+            ("else", "dm", "other"),
+            ("bound", "dm", "密码 secret"),
+            ("bound", "dm", "unsent"),
+        )
+    ):
+        key = (scope, channel, str(i) * 64)
+        assert inbox.exchange(key, "draft", message, "收到")
+        if i != 4:
+            assert inbox.exchange(key, "claim", reply="收到")
+            assert inbox.exchange(key, "receipt", reply="收到")
+    authority = memory.memory_service
+    inbox.sync_memory({}, "bound", alias="测试管理员")
+    inbox.sync_memory({}, "bound", alias="测试管理员")
+    active = authority.list_memories(owner, status="active")
+    assert len(active) == 3 and "蓝色便签" in str(active) and "猫咪" in str(active)
+    assert not authority.list_memories(namespace(access("3")), status="active")
+    row = next(r for r in active if "蓝色便签" in str(r))
+    authority.delete_memory(owner, row["memory_id"])
+    inbox.sync_memory({}, "bound")
+    assert "蓝色便签" not in str(authority.list_memories(owner, status="active"))
+    with pytest.raises(PermissionError):
+        inbox.sync_memory({}, "else")

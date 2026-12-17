@@ -37,19 +37,21 @@ _RUNTIME_KIND = (
 )
 
 
-def assistant_identity(context: dict[str, Any]) -> str:
-    """Both chat paths use the authenticated surface, never a username or prompt."""
+def xiaox_admin(context: dict[str, Any]) -> bool:
+    """Derive the assistant and owner role from the same sealed, non-delegated session."""
     from app.infrastructure.auth.agent_mod_scope import actor_binding_is_sealed
     from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS
 
     actor = context.get("_actor_authorization")
-    if isinstance(actor, dict) and actor_binding_is_sealed(actor):
-        # A Mac login has an ordinary local RBAC role even for a verified administrator.
-        market = actor["market_authorization"]
-        if (market["account_kind"] in ADMIN_ACCOUNT_KINDS and market["is_admin"]
-                and market["impersonating_owner_id"] is None):
-            return "你是修茈科技管理端助手小X。"
-    return "你是 XCAGI 企业助手小C。"
+    if not isinstance(actor, dict) or not actor_binding_is_sealed(actor):
+        return False
+    market = actor["market_authorization"]
+    return (market["account_kind"] in ADMIN_ACCOUNT_KINDS and market["is_admin"] is True
+            and market["impersonating_owner_id"] is None)
+
+
+def assistant_identity(context: dict[str, Any]) -> str:
+    return "你是修茈科技管理端助手小X。" if xiaox_admin(context) else "你是 XCAGI 企业助手小C。"
 
 
 _INSTRUCTIONS = (

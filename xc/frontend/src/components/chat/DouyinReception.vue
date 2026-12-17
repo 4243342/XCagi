@@ -92,7 +92,7 @@ async function start() {
   <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '抖音接待' }}</button>
   <dialog ref="panel" aria-label="小X抖音接待">
     <strong>小X · 抖音自动回复</strong>
-    <p>需要 L5 或以上。只回答本人的日常互动和公开业务咨询，敏感请求留给人工，发送不明时暂停。关闭接待窗口或离开本机对话即停止。</p>
+    <p>需要 L5 或以上。已绑定本人的私信与管理端共用小X和个人记忆。公开评论不读取私密内容。任务沿用管理端权限和审批。关闭接待窗口或离开本机对话即停止。</p>
     <label>本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p role="status">{{ status }}</p>
     <footer><button type="button" @click="panel?.close()">收起</button>
