@@ -54,3 +54,19 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
         await reception.respond(None, {}, data)
     level.return_value["level"] = 5
     assert (await reception.respond(None, {}, data))["action"] == "listen"
+
+
+def test_recovery_requires_unconfirmed_comment_and_original_reply(store):
+    key = ("binding", "comment", "c" * 64)
+    assert reception.exchange(key, "draft", "hello", "reply")
+    assert not reception.exchange(key, "reclaim", reply="reply")
+    from contextlib import closing
+
+    with closing(reception.connect()) as db, db:
+        db.execute("UPDATE replies SET state='unconfirmed'")
+    assert not reception.exchange(key, "claim", reply="reply")
+    assert not reception.exchange(key, "reclaim", reply="different")
+    assert reception.exchange(key, "reclaim", reply="reply")
+    assert not reception.exchange(key, "reclaim", reply="reply")
+    assert reception.exchange(key, "receipt", reply="reply")
+    assert not reception.exchange(key, "reclaim", reply="reply")

@@ -57,11 +57,13 @@ class ExistingReply(ValueError):
 
 def exchange(key, action, message="", reply=""):
     with closing(connect()) as db, db:
-        if action == "claim":
+        if action in ("claim", "reclaim"):
+            if action == "reclaim" and key[1] != "comment":
+                return 0
             return db.execute(
                 """UPDATE replies SET state='reserved' WHERE scope=? AND channel=? AND event=?
-                          AND reply=? AND state='draft'""",
-                (*key, reply),
+                          AND reply=? AND state=?""",
+                (*key, reply, "unconfirmed" if action == "reclaim" else "draft"),
             ).rowcount
         if action == "receipt":
             db.execute(
@@ -131,6 +133,8 @@ async def respond(request, context, data):
     ):
         raise ValueError("缺少原始来信标识")
     if action in ("receipt", "claim"):
+        if action == "claim" and data.get("recovery") == "confirmed":
+            action = "reclaim"
         if not exchange(key, action, reply=data.get("reply")):
             raise ValueError("发送记录不匹配，已停止")
         return {"action": "recorded"}
@@ -151,11 +155,17 @@ async def respond(request, context, data):
         raise ValueError("来信不适合直接回复")
     with closing(connect()) as db:
         draft = db.execute(
-            "SELECT reply FROM replies WHERE scope=? AND channel=? AND event=? AND message=? AND state='draft'",
+            "SELECT reply,state FROM replies WHERE scope=? AND channel=? AND event=? AND message=? AND state IN ('draft','unconfirmed')",
             (*key, message),
         ).fetchone()
-    if draft:
-        return {"action": "send", "event": event, "scope": binding, "reply": draft[0]}
+    if draft and (draft[1] == "draft" or channel == "comment"):
+        return {
+            "action": "send",
+            "event": event,
+            "scope": binding,
+            "reply": draft[0],
+            "prior": draft[1],
+        }
     try:
         history = exchange(key, "history")
     except ExistingReply:

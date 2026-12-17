@@ -150,6 +150,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           const notes = await notifications(check)
           if (!notes.list) continue
           opened = (await inspect(check,'comment:reopen',id)).state==='opened'
+          if (opened) console.info('[小X接待] 已独立重开原评论')
         } else if ((await inspect(check,'comment:published',id,reply)).visible==='true') return true
       }
       return false
@@ -226,6 +227,19 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         pending = undefined
         result = {state:'enter'}
       } else if (isComment) {
+        if (data.prior==='unconfirmed') {
+          const skip = () => { pending=undefined; return {status:'保留待核对评论'} }
+          if (!catchup) return skip()
+          const answer = await dialog.showMessageBox(main, {
+            type:'question', buttons:['保留待核对','确认未收到，补回一次'], defaultId:0, cancelId:0,
+            message:'本人确认未收到这条评论回复？',
+            detail:'原评论：'+JSON.parse(event.id)[2]+'\n原回复：'+data.reply+'\n仅在本人未收到、原评论仍无该回复时补发一次。'
+          })
+          if (current!==self || pending!==event || !live()) return {error:'接待授权已变化'}
+          if (answer.response!==1) return skip()
+          event.recovery='confirmed'
+          await notifications(current)
+        }
         result = await inspect(win,'comment:locate',event.id)
         if (result.state!=='opened') return {error: result.error || '找不到原评论入口'}
         for(let n=0;n<15;n++){
@@ -253,7 +267,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (result.state === 'enter') {
         if (data.action === 'send') {
           event.reply = data.reply
-          return {action:'claim',service,owner,channel:event.channel,event:event.event,reply:data.reply}
+          return {action:'claim',service,owner,channel:event.channel,event:event.event,reply:data.reply,recovery:event.recovery || ''}
         }
         // Never send a global key. Only submit the draft to its own web contents.
         if (!live() || (win !== self && win !== peer)) return {error:'接待已停止'}
@@ -272,7 +286,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         await new Promise(resolve=>setTimeout(resolve,500))
         if ((await inspect(win,isComment?'comment:verify':'verify',event.id,data.reply)).visible === 'true') {
           if (isComment) {
-            if (!await published(current,event.id,data.reply)) return {error:'新窗口未确认评论发布，已暂停，勿重发'}
+            if (!await published(current,event.id,data.reply)) {
+              console.warn('[小X接待] 新窗口未确认评论，已暂停')
+              if (current===self) await dialog.showMessageBox(main, {type:'warning',message:'新窗口未确认评论发布，请查看抖音原页。',buttons:['保留待核对并停止']})
+              return {error:'新窗口未确认评论发布，已暂停，勿重发'}
+            }
             if (current!==self || !live()) return {error:'接待已停止'}
             void current.loadURL(origin + '/user/self').catch(()=>undefined)
           }
