@@ -63,6 +63,7 @@ def verified_inline_ingest(tmp_path, monkeypatch, trusted_actor, local_tools):
     actor = trusted_actor(role="knowledge-writer", permissions=["dataset.read", "dataset.write"])
     service = DatasetRagApplicationService(
         storage_path=tmp_path / "verified-documents.json",
+        allowed_roots=[tmp_path],
         embedder=lambda text: [1.0],
         vector_index_backend_name="none",
         rebuild_workers_enabled=False,
@@ -252,7 +253,8 @@ def test_inline_ingest_rejects_forged_success_borrowing_an_old_document(verified
 
 
 @pytest.mark.parametrize(
-    "change", [None, "old_document", "old_chunk", "new_chunk", "missing_baseline"]
+    "change", [None, "old_document", "old_chunk", "new_chunk", "missing_baseline",
+               "file_outer_whitespace", "file_chunk_whitespace"]
 )
 def test_rollback_verifies_the_original_target_and_new_document_without_replay(
     verified_inline_ingest, monkeypatch, change
@@ -265,6 +267,19 @@ def test_rollback_verifies_the_original_target_and_new_document_without_replay(
 
     actor, service, repo, initial = verified_inline_ingest
     original_id = initial.tool_calls[0].output["document"]["document_id"]
+    target_version = "1"
+    if change in {"file_outer_whitespace", "file_chunk_whitespace"}:
+        from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
+
+        path = service._storage_path.parent / "policy.txt"
+        path.write_bytes(b"  Approved file policy.\n\t")
+        seeded = service.ingest_document(
+            dataset_id="verified", source="policy.txt", file_path=str(path),
+            chunk_strategy="fixed", access_context=agent_dataset_access_context(actor.context),
+        )
+        assert seeded["success"], seeded
+        original_id = seeded["document"]["document_id"]
+        target_version = str(seeded["document"]["version"])
     orchestrator = AgentOrchestrator(repository=repo)
     run = orchestrator.start_run_from_plan(
         user_id=str(actor.user_id),
@@ -281,7 +296,7 @@ def test_rollback_verifies_the_original_target_and_new_document_without_replay(
                     params={
                         "dataset_id": "verified",
                         "source": "policy.txt",
-                        "target_version": "1",
+                        "target_version": target_version,
                     },
                 )
             ],
@@ -309,20 +324,27 @@ def test_rollback_verifies_the_original_target_and_new_document_without_replay(
         contract["contract_sha256"] = canonical_hash(
             {key: value for key, value in contract.items() if key != "contract_sha256"}
         )
-    elif change:
+    elif change and change != "file_outer_whitespace":
         raw = json.loads(service._storage_path.read_text())
         dataset = raw["datasets"]["verified"]
         if change == "old_document":
             dataset["documents"][original_id]["metadata"]["document_content_hash"] = "0" * 64
         else:
             target = original_id if change == "old_chunk" else original["document"]["document_id"]
-            next(
+            changed_chunk = next(
                 chunk for chunk in dataset["chunks"] if chunk["metadata"]["document_id"] == target
-            )["text"] = "changed"
+            )
+            if change == "file_chunk_whitespace":
+                # Preserve the trimmed text and length, but alter exact source bytes.
+                assert changed_chunk["text"].startswith("  ")
+                changed_chunk["text"] = "\t" + changed_chunk["text"][1:]
+            else:
+                changed_chunk["text"] = "changed"
         service._storage_path.write_text(json.dumps(raw))
     report = _recheck_inline(run)
-    assert report["accepted"] is (change is None)
-    if change is None:
+    accepted = change in {None, "file_outer_whitespace"}
+    assert report["accepted"] is accepted
+    if accepted:
         evidence = report["checks"][0]["evidence"]
         assert evidence["scope"] == "current_rollback_document_storage"
         assert evidence["target_document_id"] == original_id

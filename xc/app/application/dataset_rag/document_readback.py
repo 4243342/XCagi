@@ -307,8 +307,6 @@ def verify_agent_document(
             text = _document_text_locked(state, target_id)
         except ValueError:
             return _report("failed", "result_rollback_target_integrity_unavailable", source)
-        if text != text.strip():
-            return _report("failed", "result_rollback_target_integrity_unavailable", source)
         target_evidence = {
             "target_document_id": target_id,
             "target_version": baseline["version"],
@@ -351,6 +349,18 @@ def verify_agent_document(
     )
     if mismatch:
         return _report("failed", mismatch, source)
+    if rollback:
+        # Rollback preserves exact file whitespace, unlike normalized inline ingestion.
+        try:
+            restored = _DatasetState(
+                dataset_id,
+                documents={document_id: _document_from_dict(document)},
+                chunks=[_dict_to_retrieved_chunk(chunk) for chunk in chunks],
+            )
+            if _document_text_locked(restored, document_id) != text:
+                raise ValueError("restored document differs from rollback target")
+        except ValueError:
+            return _report("failed", "result_document_chunks_changed", source)
     if (
         step.params.get("version")
         and document["version"]
