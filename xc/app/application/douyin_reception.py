@@ -264,6 +264,9 @@ def queued_dm_reply(context, key, message, run_id):
         return "任务已停止，尚未取得完整回执，请在本机小X查看原任务。"
     if (result.get("error_code") == "runtime_event_reconciliation_required"
             and "本轮未发起业务写入" in str(result.get("error") or "")):
+        if any(e.event_type == "runtime.tool.stopped" and e.data.get("reason") == "tool_loop_detected"
+               for e in run.events):
+            return "小X重复调用工具仍未取得新结果，已停止。本轮没有发起业务写入。"
         return "工具未完成，本轮未发起业务写入。模型结束回执待核对。"
     return task_reply(runtime_chat_payload(public_runtime_result(result), conversation_id=session))
 
@@ -332,11 +335,16 @@ async def owner_reply(request, context, binding, channel, event, message, histor
             model_rate_limit_scope(context),
             request_model_scope(request),
         ):
-            response = await PersonaLlmClient(temperature=0.4, max_tokens=512).chat_completion(
-                messages
-            )
-        choice = _decision(response) or {}
-        return choice.get("reply") if choice.get("action") == "reply" else None
+            client = PersonaLlmClient(temperature=0.4, max_tokens=512)
+            choice = _decision(await client.chat_completion(messages))
+            if choice is None:
+                messages[0]["content"] += '上次格式无效。严格输出 JSON 对象，仅包含 action 和 reply，不要代码块。'
+                choice = _decision(await client.chat_completion(messages))
+            if choice and choice["action"] == "reply":
+                return choice["reply"]
+            logger.warning("小X接待未生成聊天回复 channel=%s reason=%s", channel,
+                           "invalid_format" if not choice else "not_chat")
+            return None
 
 
 async def manage_contacts(request, context, binding, command):
@@ -531,7 +539,9 @@ async def respond(request, context, data, background=None):
         if isinstance(reply, dict) and reply.get("action") == "watch":
             return reply
         if not isinstance(reply, str) or not reply.strip():
-            return {"action": "skip", "event": event, "review": "请在小X原会话查看处理状态"}
+            reason = "请在小X原会话查看处理状态" if channel == "dm" else "未生成有效聊天回复，未发送"
+            exchange(key, "review", reply=reason)
+            return {"action": "skip", "event": event, "review": reason}
         reply = " ".join(reply.splitlines()).strip()
         from app.application.persy_memory_app_service import _SENSITIVE_PATTERN
 

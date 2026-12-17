@@ -252,3 +252,35 @@ def test_assistant_identity_tracks_the_authenticated_surface(trusted_actor, monk
     for context, name in ((actor.context, "小C"), (admin, "小X"), ({"role": "admin"}, "小C")):
         assert name in assistant_identity(context)
         assert name in _messages(body, context, False)[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_local_primary_admin_reads_only_remote_aggregates(trusted_actor, monkeypatch):
+    from app.application import desktop_admin_gate as gate
+    from app.application.ai_chat.compat.direct_reply import _facts, _observe
+    from app.db.models.user import Session
+
+    actor, ctx = _market_admin(trusted_actor, monkeypatch, 7)
+    monkeypatch.setattr(gate, "is_desktop_runtime", lambda: True)
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:41")
+    assert not platform_read.platform_read_allowed(ctx)
+    token = gate.local_admin_request.set(True)
+    try:
+        assert platform_read.platform_read_allowed(ctx)
+        assert not platform_read.platform_read_allowed({**ctx, "tenant_id": 8})
+        assert not platform_read.platform_read_allowed({**ctx, "active_mod_id": "other"})
+        assert actor_tool_denial("market", "operations_health", ctx, {})
+        monkeypatch.setattr("app.application.market_account.resolve_valid_market_access_token",
+                            AsyncMock(return_value="fixture"))
+        read = AsyncMock(return_value={"total": 46})
+        monkeypatch.setattr(platform_read, "_read", read)
+        key = "enterprise_customers"
+        result = await _observe(key, ctx)
+        assert result == {key: 46}
+        assert "企业客户 46" in _facts({key: result})
+        assert read.await_count == 1 and read.await_args.args[0].endswith("is_enterprise=true")
+        with actor.factory.begin() as db:
+            db.get(Session, actor.session_row_id).market_is_admin = False
+        assert not platform_read.platform_read_allowed(ctx)
+    finally:
+        gate.local_admin_request.reset(token)

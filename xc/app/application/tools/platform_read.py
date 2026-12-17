@@ -21,18 +21,18 @@ _DELIVERY_KEYS = (
 _PRODUCT_FIELDS = ("id", "pkg_id", "name", "version", "artifact", "is_public", "compliance_status")
 
 
-def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None) -> bool:
+def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None, action: str = "overview") -> bool:
     from app.application.admin_control.cron_authority import company_operator
-    from app.application.desktop_admin_gate import is_desktop_runtime
+    from app.application.desktop_admin_gate import is_desktop_runtime, local_admin_request
     from app.infrastructure.auth.agent_mod_scope import (
         AgentModAuthorizationError,
         _bound_actor,
-        company_control_session,
+        company_control_session, primary_admin,
     )
     from app.infrastructure.auth.tenant_context import is_platform_admin
 
     try:
-        if is_desktop_runtime() or context.get("_mod_authorization"):
+        if context.get("_mod_authorization"):
             return False
         actor = resolved_actor if resolved_actor is not None else _bound_actor(context)
         binding = context.get("_actor_authorization")
@@ -40,6 +40,12 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
             return False
         market = binding["market_authorization"]
         tenant = binding.get("execution_tenant_id")
+        if is_desktop_runtime():
+            # Restrict local admins to remote aggregates. Never report Mac metrics as server health.
+            return (
+                action == "overview" and local_admin_request.get() and primary_admin(context)
+                and market.get("account_kind") == "admin"
+            )
         if tenant:
             # Chat persists a numeric tenant. Keep the original identity for revalidation.
             if type(local := context.get("tenant_id")) is int:

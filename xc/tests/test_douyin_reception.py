@@ -193,6 +193,11 @@ async def test_public_channel_never_opens_private_chat(monkeypatch, channel):
         == "你好"
     )
     assert "private_text" not in str(model.await_args)
+    model.side_effect = [{}, model.return_value]
+    assert await reception.owner_reply(None, context, "bound", channel, "b"*64, "你好", []) == "你好"
+    assert model.await_count == 3
+    model.side_effect = [{"choices": [{"message": {"content": '{"action":"enterprise"}'}}]}]
+    assert await reception.owner_reply(None, context, "bound", channel, "c"*64, "查客户", []) is None
     run.assert_not_awaited()
 
 
