@@ -36,6 +36,7 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
     level = AsyncMock(return_value={"level": 4, "identity_id": "x"})
     monkeypatch.setattr(xcmax_admin, "_market_admin_proxy", level)
     monkeypatch.setattr(reception, "account", lambda ctx: (("t", "u", "o"), "bound"))
+    monkeypatch.setattr(reception.wallet, "reception_profile", lambda *a, **kw: "peer")
     labels = {("self", "service"): "接待账号", ("peer", "owner"): "本人账号"}
     monkeypatch.setattr(
         reception.wallet, "browser_accounts", lambda scope, p: {"role": labels.get(p)}
@@ -60,6 +61,7 @@ async def test_reception_rejects_wrong_owner_and_low_intelligence(store, monkeyp
                 await reception.respond(None, {}, dict(data, action=action, chat_approval_mode="full"))
         assert level.await_count == 2
     level.return_value["level"] = 5
+    assert (await reception.respond(None, {}, {"action": "open"}))["profile"] == "peer"
     assert (await reception.respond(None, {}, data))["action"] == "listen"
     key = ("bound", "comment", "a" * 64)
     event = dict(data, action="draft", channel=key[1], event=key[2], message="hi")
@@ -176,3 +178,26 @@ def test_private_approval_requires_the_original_author_event_and_message(monkeyp
     assert not reception.inbox_approval(dict(data, channel="comment"), "binding", "hello")
     assert not reception.inbox_approval(dict(data, event="b"), "binding", "hello")
     assert not reception.inbox_approval(dict(data, media="changed"), "binding", "hello")
+
+
+def test_wallet_remembers_only_the_verified_public_profile(tmp_path, monkeypatch):
+    wallet = reception.wallet
+    monkeypatch.setattr(wallet, "_store_path", lambda: tmp_path / "binding.json")
+    scope, site = ("tenant", "actor", "session"), "https://www.douyin.com"
+    peer = "owner_profile_12345"
+    wallet.save_browser_account(scope, site, "service", owner_profile=peer, owner_number="owner")
+    binding = wallet.browser_reception_scope(scope)
+    assert wallet.reception_profile(scope, binding) == peer
+    state = wallet._read()
+    state["browser_accounts"][wallet.evidence_hash(scope)][site].pop("profile")
+    wallet._write(state)
+    assert not wallet.reception_profile(scope, binding)
+    with pytest.raises(PermissionError):
+        wallet.reception_profile(scope, binding, verified=(peer, "wrong"))
+    assert wallet.reception_profile(scope, binding, verified=(peer, "owner")) == peer
+    assert wallet.browser_reception_scope(scope) == binding
+    with pytest.raises(PermissionError):
+        wallet.reception_profile(("tenant", "actor", "other"), binding)
+    wallet.save_browser_account(scope, site, None)
+    with pytest.raises(PermissionError):
+        wallet.reception_profile(scope, binding)

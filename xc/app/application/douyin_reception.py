@@ -261,7 +261,8 @@ async def respond(request, context, data, background=None):
     action = data.get("action")
     if action == "open":
         await require_level()
-        return {"scope": binding, "authority": "primary" if primary_admin(context) else "admin"}
+        profile = await asyncio.to_thread(wallet.reception_profile, scope, binding)
+        return {"scope": binding, "profile": profile, "authority": "primary" if primary_admin(context) else "admin"}
     if (
         data.get("scope") != binding
         or wallet.browser_accounts(scope, ("self", data.get("service")))["role"] != "接待账号"
@@ -301,6 +302,9 @@ async def respond(request, context, data, background=None):
             return {"action": "skip", "event": event, "review": "原任务已登记，请在小X会话查看进度"}
     await require_level()
     if action == "bind":
+        await asyncio.to_thread(
+            wallet.reception_profile, scope, binding, verified=(data["profile"], data["owner"])
+        )
         if background is not None:
             background.add_task(
                 sync_memory, context, binding, alias=data.get("alias", "").strip()[:60]

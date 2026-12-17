@@ -488,6 +488,7 @@ def save_browser_account(scope: tuple[str, str, str], url: str, account: str | N
                         or not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", owner_profile)):
                     raise ValueError("invalid Douyin profile pair")
                 record["owner"] = evidence_hash([owner_profile, owner_number])
+                record["profile"] = owner_profile
             sites[origin] = record
         _write(state)
 
@@ -497,6 +498,26 @@ def browser_reception_scope(scope):
     if not record or not record.get("owner") or not record.get("account"):
         raise PermissionError("请先在客来来绑定接待号和本人主页")
     return evidence_hash([scope, record["account"], record["owner"]])
+
+
+def reception_profile(scope, binding: str, *, verified: tuple[str, str] | None = None) -> str:
+    """Restore only the public bookmark. Never use it as proof of ownership."""
+    with _locked():
+        state = _read()
+        record = state.get("browser_accounts", {}).get(evidence_hash(scope), {}).get("https://www.douyin.com")
+        if (not record or not record.get("owner") or not record.get("account")
+                or evidence_hash([scope, record["account"], record["owner"]]) != binding):
+            raise PermissionError("客来来绑定已变更，请重新开启接待")
+        if verified is not None:
+            profile, number = verified
+            if (not re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", profile)
+                    or record["owner"] != evidence_hash([profile, number])):
+                raise PermissionError("本人主页与客来来绑定不符")
+            if record.get("profile") != profile:
+                record["profile"] = profile
+                _write(state)
+        saved = record.get("profile") or ""
+        return saved if re.fullmatch(r"[a-zA-Z0-9_-]{16,128}", saved) else ""
 
 
 def browser_accounts(scope: tuple[str, str, str], profile=None) -> dict:

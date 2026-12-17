@@ -10,6 +10,8 @@ const { approvalContext, state } = useApprovalMode()
 const host = window.xcagiAdminControl!
 const panel = ref<HTMLDialogElement>()
 const url = ref('')
+const legacy = ref(false)
+const loading = ref(false)
 const status = ref('只接待客来来已绑定的本人。启动时可选择是否处理最近未回复的来信。')
 const active = ref(false)
 const pending = ref(false)
@@ -20,16 +22,36 @@ const request = (data: Data) => api.post<Data>('/api/desktop/automation/receptio
 function stop() {
   generation++
   clearTimeout(timer)
-  primary.value = active.value = pending.value = false
+  url.value = ''
+  legacy.value = loading.value = primary.value = active.value = pending.value = false
   status.value = '已停止接待'
   void host.reception({ action: 'stop' })
 }
 onBeforeUnmount(stop)
 onDeactivated(stop)
+async function openPanel() {
+  panel.value?.showModal()
+  if (active.value || pending.value || loading.value) return
+  const id = ++generation
+  const identity = resolveChatIdentity()
+  legacy.value = false
+  url.value = ''
+  loading.value = true
+  status.value = '正在读取客来来绑定…'
+  try {
+    const saved = await request({ action: 'open' })
+    if (id !== generation) return
+    if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新打开')
+    if (saved.error || !saved.scope) throw new Error(saved.error || '未取得接待授权')
+    legacy.value = !saved.profile
+    status.value = saved.profile ? '已从客来来读取接待号与本人主页。' : '旧绑定缺少主页地址，核对成功后将自动保存。'
+  } catch (e) {
+    if (id === generation) status.value = e instanceof Error ? e.message : '读取客来来失败'
+  } finally {
+    if (id === generation) loading.value = false
+  }
+}
 async function start() {
-  const match = url.value.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)
-  if (!match) { status.value = '请粘贴本人抖音主页的完整网址'; return }
-  const profile = match[1]
   const identity = resolveChatIdentity()
   const id = ++generation
   pending.value = true
@@ -40,16 +62,24 @@ async function start() {
     showAppToast(status.value, 'warning')
   }
   try {
-    const { scope, error, authority } = await request({ action: 'open' })
+    const { scope, error, authority, profile: saved } = await request({ action: 'open' })
     if (!scope || error) throw new Error(error || '未取得接待授权')
     if (generation !== id) return
+    if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新打开')
+    const profile = saved || url.value.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)?.[1]
+    if (!profile) {
+      pending.value = false
+      legacy.value = true
+      status.value = '请补充已绑定的本人抖音主页地址'
+      return
+    }
     const result = await host.reception({ action: 'open', scope, profile })
     if (generation !== id) return
     if (result.error) throw new Error(result.error)
     primary.value = authority === 'primary'
     active.value = true
     pending.value = false
-    status.value = '请在独立抖音窗口登录接待号'
+    status.value = '正在核对已保存的抖音登录状态…'
     let count = 0, reviews = 0, reason = '', elapsed = ''
     const tick = async () => {
       if (generation !== id) return
@@ -96,16 +126,16 @@ async function start() {
 </script>
 
 <template>
-  <button class="entry" type="button" :aria-pressed="active" :title="status" @click="panel?.showModal()">{{ active ? '接待中' : '自动接待' }}</button>
+  <button class="entry" type="button" :aria-pressed="active" :title="status" @click="openPanel">{{ active ? '接待中' : '自动接待' }}</button>
   <dialog ref="panel" aria-label="小X抖音接待">
     <strong>小X · 抖音自动回复</strong>
     <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
     <p>L5 起可自动接待。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止。</p>
-    <label>本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
+    <label v-if="legacy && !active">本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p role="status">{{ status }}</p>
     <footer><button type="button" @click="panel?.close()">收起</button>
     <button v-if="active || pending" type="button" @click="stop">停止接待</button>
-    <button v-else type="button" @click="start">打开抖音接待</button></footer>
+    <button v-else type="button" :disabled="loading" @click="start">打开抖音接待</button></footer>
   </dialog>
 </template>
 
