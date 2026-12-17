@@ -484,3 +484,19 @@ def test_web_editor_pins_draft_peer_focus_and_no_extra_steps(observed):
     assert controls.reply_steps(batch, initial) == batch
     assert not controls.reply_batch(batch + batch[1:])
     assert not controls.reply_batch([{"action": "type", "text": "你好\n"}])
+    api.nodes[2]["children"].insert(0, 9)
+    api.nodes[9] = {"AXRole": "AXLink", "AXURL": "https://www.douyin.com/video/123",
+                    "AXTitle": "作品 00:17 / 01:16", "children": [10]}
+    api.nodes[10] = {"AXRole": "AXStaticText", "AXValue": "00:17"}
+    playing = controls.web_editor_digest(view, None)
+    api.nodes[9]["AXTitle"], api.nodes[10]["AXValue"] = "作品 00:30 / 01:16", "00:30"
+    assert playing and controls.web_editor_digest(view, None) == playing
+    api.nodes[9].update(AXTitle="作品", children=[])
+    assert controls.web_editor_digest(view, None) == playing
+    api.nodes[9]["AXTitle"] = "其他作品"
+    assert controls.web_editor_digest(view, None) != playing
+    api.nodes[9]["AXTitle"] = "作品"
+    api.nodes[6]["AXValue"] = "peer C"
+    assert controls.web_editor_digest(view, None) != playing
+    api.nodes[6]["AXValue"], api.nodes[9]["AXURL"] = "peer B", "https://www.douyin.com/video/124"
+    assert controls.web_editor_digest(view, None) != playing

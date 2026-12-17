@@ -100,6 +100,7 @@
   "/api/control/input/latest",
   "/api/control/input/{cmd_id}/ack",
   "/api/desktop/agent-runtime/qualification",
+  "/api/desktop/automation/control",
   "/api/desktop/automation/profiles",
   "/api/desktop/automation/profiles/{app_id}",
   "/api/desktop/automation/status",

@@ -277,6 +277,14 @@ def web_editor_digest(expected, draft="", *, reason=None):
             if re.fullmatch(r"[0-9]{1,2}分钟前", text):
                 text = "分钟前"
             link = api.text(current, "AXURL") if role == "AXLink" else ""
+            # Profile video previews expose a ticking playhead in both title and descendants.
+            # Bind the exact video URL. A composer inside a preview cannot satisfy 'found'.
+            if url.startswith("https://www.douyin.com/user/") and re.fullmatch(
+                r"https://www\.douyin\.com/video/[0-9]+", link
+            ):
+                title = re.sub(r"\s*\b\d{2}:\d{2} / \d{2}:\d{2}\b", "", api.text(current, "AXTitle"))
+                digest.update(json.dumps([role, link, title]).encode())
+                continue
             digest.update(json.dumps([role, text, link, api.text(current, "AXTitle")]).encode())
             children = api.children(current, 1024)
             # The upload and send buttons following the editor change as it fills.
