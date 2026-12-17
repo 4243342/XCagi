@@ -98,20 +98,9 @@ def _check_qualification_receipt(
         return unresolved("terminal_unverified", pending)
     rejection = payload.get("rejection")
     if isinstance(rejection, dict):
-        if rejection.get("code") not in (
-            "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
-            "CODEX_UPSTREAM_CONTEXT_LIMIT",
-        ) or any(
-            rejection.get(field) != value
-            for field, value in {
-                "provider": route.provider_id,
-                "model": route.model.removeprefix(route.provider_id + "/"),
-                "response_model": route.response_model,
-                "config_revision": route.config_revision,
-                "key_source": route.key_source,
-                "billing_status": "byok" if route.key_source == "user_override" else "released",
-            }.items()
-        ):
+        from app.infrastructure.llm.retry_policy import verified_refusal
+
+        if not verified_refusal(route, rejection):
             return unresolved("proof_unverified", pending)
     else:
         from app.infrastructure.xiaox.model_gateway import response_usage

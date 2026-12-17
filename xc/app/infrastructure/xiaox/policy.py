@@ -487,6 +487,15 @@ class RuntimeSettings:
             ):
                 raise RuntimePolicyError("Fallback capacity cannot shrink the original task")
 
+    def route_snapshot(self) -> dict[str, Any]:
+        assert self.route is not None
+        snapshot = self.route.runtime_identity()
+        if self.authorized_fallbacks:
+            snapshot["fallback_routes"] = [
+                item.route.runtime_identity() for item in self.authorized_fallbacks if item.route
+            ]
+        return snapshot
+
     def authorized_route_identities(self) -> list[str]:
         identities = []
         for settings in (self, *self.authorized_fallbacks):

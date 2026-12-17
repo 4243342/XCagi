@@ -21,6 +21,25 @@ MODEL_CONTEXT_LIMIT = "CODEX_UPSTREAM_CONTEXT_LIMIT"
 MODEL_UPSTREAM_RATE_LIMITED = "CODEX_UPSTREAM_RATE_LIMITED_UNSETTLED"
 
 
+def verified_refusal(route: Any, rejection: dict, *, execution: bool = False) -> bool:
+    """Verify that an original rejection belongs to this route and funding source."""
+    codes = (MODEL_QUOTA_EXHAUSTED, MODEL_CONTEXT_LIMIT)
+    if execution:
+        codes += (MODEL_SCHEMA_REJECTED,)
+    expected = {
+        "code": rejection.get("code"),
+        "provider": route.provider_id,
+        "model": route.model.removeprefix(route.provider_id + "/"),
+        "response_model": route.response_model,
+        "config_revision": route.config_revision,
+        "key_source": route.key_source,
+        "billing_status": "byok" if route.key_source == "user_override" else "released",
+    }
+    return expected["code"] in codes and (
+        rejection == expected if execution else all(rejection.get(k) == v for k, v in expected.items())
+    )
+
+
 def retry_delay(attempt: int, retry_after: str | None = None, *, now: float | None = None) -> float:
     """Tenacity supplies bounded exponential jitter; the owner enforces its deadline.
 

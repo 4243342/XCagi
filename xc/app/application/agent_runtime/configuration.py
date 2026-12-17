@@ -854,6 +854,10 @@ def runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
         ) from exc
 
 
-def get_account_runtime_status(owner: str) -> dict[str, Any]:
-    settings, _, _, _ = _account_runtime_inputs(owner)
+def get_account_runtime_status(owner: str, *, for_task: bool = False) -> dict[str, Any]:
+    settings, _, prepared, pinned = _account_runtime_inputs(owner)
+    if for_task and not pinned:
+        from app.application.agent_runtime.model_feedback import account_task_routes
+
+        settings = account_task_routes(owner, settings, prepared, None)
     return runtime_qualification_status(settings)

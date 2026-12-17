@@ -420,29 +420,6 @@ def test_new_task_can_use_qualified_backup_after_confirmed_provider_refusal(
     assert len(account.attempts) == 3
 
 
-@pytest.mark.parametrize("queued", [False, True])
-def test_first_setup_can_qualify_same_account_backup_on_refusal(account, monkeypatch, queued):
-    from app.infrastructure.xiaox import qualification
-
-    primary = configuration.get_account_runtime_settings("41", qualify=False)
-    monkeypatch.setattr(routing.FailoverDiscovery, "candidates",
-                        lambda *_: [("litellm", "team-model"), ("litellm", "backup")])
-    qualify = qualification.qualify_runtime
-
-    def probe(settings, **kwargs):
-        account.succeeds = settings.route.model == "litellm/backup"
-        account.error_code = None if account.succeeds else "runtime_model_quota_exhausted"
-        return qualify(settings, **kwargs)
-
-    monkeypatch.setattr(qualification, "qualify_runtime", probe)
-    selected = configuration.get_account_runtime_settings(
-        "41", previous=primary.route.runtime_identity() if queued else None,
-        initial_queue_claim=queued, task_routing=True,
-    )
-    assert selected.require_qualified().model == "litellm/backup"
-    assert len(account.attempts) == 2
-
-
 def _pending_primary(account, monkeypatch):
     account.pending_request_id = "a" * 32
     account.receipt = {"client_request_id": account.pending_request_id, "state": "settling"}

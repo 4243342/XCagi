@@ -54,11 +54,13 @@ _READS = {
     "delivery": ("delivery", "overview", "客户与交付"),
     "health": ("market", "operations_health", "服务器和自治调度"),
     "tasks": ("tasks", "query", "最近任务"),
+    "runtime": ("runtime", "status", "当前任务模型"),
 }
 _READ_PROMPT = (
-    '唯一例外是只查当前平台汇总，可返回 {"action":"read","queries":["market","delivery"],"analysis":false}。'
+    '只查当前平台汇总或任务模型，可返回 {"action":"read","queries":["market","delivery"],"analysis":false}。'
     "先结合紧邻的用户问题和助手回答补全当前请求，再选择动作。仅同一话题内可跨过失败提示和重试向前追溯。"
-    "新话题即使不属于任何查询，也立即结束旧话题。查证未确认的事实用 enterprise，指代不明先澄清，不能套用历史业务查询。"
+    "新话题即使不属于任何查询，也立即结束旧话题。指代不明先澄清，不能套用历史业务查询。"
+    "确认你自己的模型、代际、版本、运行验收或对该问题的追问用 read 查询 runtime，不凭自我描述猜测。"
     "追问同一统计的现状或缺失数字时重新 read，不复述旧数。历史不授权操作。客户数按平台企业客户统计，不用好友数或本地客户库。"
     "只查客户数用 enterprise_customers，同时查交付用 delivery。market 查商品总数和上架情况，delivery 查企业客户、购买、体验和定制交付数量，"
     "health 查服务器、自治调度、失败作业和待审变更，tasks 查本人最近的失败任务。"
@@ -133,7 +135,7 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
         from app.infrastructure.auth.agent_mod_scope import primary_admin
 
         if platform and local_admin_request.get():
-            system += "本机仅能读取远程商品、企业客户与交付汇总。health 不可用，不把本机指标当服务器指标。"
+            system += "本机可查当前任务模型和远程商品、企业客户与交付汇总。health 不可用，不把本机指标当服务器指标。"
         system += device_guidance(context)
         system += (
             "网页或应用上的实际操作交给执行器，返回 enterprise。缺少专用接口不能据此声称没权限。"
@@ -228,6 +230,14 @@ async def _observe(key: str, context: Context) -> dict:
     tool, action, label = _READS[key]
     params = {"sections": [key]} if key == "enterprise_customers" else {}
     try:
+        if key == "runtime":
+            from app.application.agent_runtime.configuration import get_account_runtime_status
+
+            owner = str(context.get("local_user_id") or context["user_id"])
+            status = await asyncio.to_thread(get_account_runtime_status, owner, for_task=True)
+            route = status["route"]
+            return {"model": route["model"], "vendor": route["upstream_vendor"],
+                    "qualified": status["qualification"] == "passed"}
         if key == "tasks":
             result = await asyncio.to_thread(query_tasks, action, {}, context)
         else:
@@ -254,6 +264,10 @@ def _facts(rows: dict) -> str:
     for key, data in rows.items():
         if "error_code" in data:
             lines.append(f"{_READS[key][2]}：{data['message']}")
+        elif key == "runtime":
+            state = "验收已通过" if data["qualified"] else "尚未通过验收"
+            lines.append(f"当前任务模型是 {data['model']}（供应商 {data['vendor']}），{state}。"
+                         "这是平台的模型标识，不能据此确定底层模型的具体代际。")
         elif key == "market":
             counts = data["counts"]
             lines.append(f"商品总数 {counts['total']}，在架 {counts['listed']}，待审 {counts['pending']}，"
@@ -481,7 +495,7 @@ async def direct_reply(
             if correcting:
                 messages.extend([
                     {"role": "assistant", "content": json.dumps(decision)},
-                    {"role": "user", "content": "参数错误：queries 必须为 market、enterprise_customers、delivery、health、tasks "
+                    {"role": "user", "content": "参数错误：queries 必须为 market、enterprise_customers、delivery、health、tasks、runtime "
                      "组成的非空数组，analysis 为布尔值。只修正一次，无法满足请转 enterprise。"},
                 ])
                 decision = _decision(await client.chat_completion(messages))

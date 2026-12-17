@@ -61,7 +61,9 @@ from app.infrastructure.xiaox.policy import (
 )
 from app.infrastructure.xiaox.queued_runtime import (
     admit_runtime_request,
+    first_queue_claim,
     record_runtime_request_result,
+    switch_initial_route,
 )
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from app.node_role import passive_node_enabled
@@ -169,17 +171,6 @@ def _duplicate_result(
     )
     result.update(execution_state=run.status, deduplicated=True, resume_required=True)
     return result
-
-
-def _first_queue_claim(run, turn_id):
-    queued = run.metadata.get("_xiaox_queued_request") or {}
-    state = run.metadata.get("xiaox_runtime") or {}
-    return (
-        queued.get("state") == "queued" and queued.get("worker_turn_id") == turn_id
-        and queued.get("generation") == state.get("generation") == 0
-        and state.get("runtime_status") == "not_started" and not state.get("calls")
-        and not state.get("runtime_config") and len(run.metadata.get("runtime_requests", {})) == 1
-    )
 
 
 async def run_runtime_task_async(
@@ -448,7 +439,7 @@ async def run_runtime_task_async(
                     "runtime_changed", "原任务缺少模型路由绑定，请恢复原部署配置。"
                 )
             options = {"qualify": False} if deferred else {}
-            if parent is not None and not deferred and _first_queue_claim(parent, context["turn_id"]):
+            if parent is not None and not deferred and first_queue_claim(parent, context["turn_id"]):
                 first_claim = True
                 options["initial_queue_claim"] = True
             from app.application.agent_runtime.model_feedback import RoutingScope
@@ -516,20 +507,7 @@ async def run_runtime_task_async(
                 runtime_context=context,
                 runtime_route_identity=route.identity,
                 runtime_authorized_model_routes=authorized_routes,
-                runtime_route={
-                    **route.runtime_identity(),
-                    **(
-                        {
-                            "fallback_routes": [
-                                item.route.runtime_identity()
-                                for item in settings.authorized_fallbacks
-                                if item.route is not None
-                            ]
-                        }
-                        if settings.authorized_fallbacks
-                        else {}
-                    ),
-                },
+                runtime_route=settings.route_snapshot(),
                 runtime_gate_required=gate is not None,
                 runtime_instruction_digest=instruction_digest,
                 runtime_decomposition_policy=policy,
@@ -651,16 +629,7 @@ async def run_runtime_task_async(
                 nonlocal admitted
                 admitted = False
                 if switched:
-                    if not _first_queue_claim(run, context["turn_id"]) or run.metadata.get("runtime_route") != previous:
-                        raise XiaoxBindingError("binding_conflict", "原任务已开始，不能更换模型")
-                    validate_model_routes(run, [previous["route_identity"], *(
-                        row["route_identity"] for row in previous.get("fallback_routes", [])
-                    )])
-                    run.metadata.update(runtime_route_identity=route.identity,
-                                        runtime_route=route.runtime_identity(),
-                                        runtime_authorized_model_routes=authorized_routes)
-                    run.add_event("runtime.model.switched", "供应商额度不足，已切换备用模型。",
-                                  {"from": previous["model"], "to": route.model})
+                    switch_initial_route(run, context["turn_id"], previous, route, authorized_routes)
                 validate_model_routes(run, authorized_routes)
                 requests = run.metadata.setdefault("runtime_requests", {})
                 if request_key in requests:

@@ -13,8 +13,12 @@ from app.application.agent_orchestrator.run_lifecycle import requires_retry_reco
 from app.application.agent_orchestrator.run_models import AgentRun, RunStatus
 from app.application.agent_orchestrator.run_repository import get_agent_run_repository
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-from app.application.agent_orchestrator.task_execution_repository import get_task_execution_repository
-from app.application.agent_orchestrator.task_execution_sql_repository import SQLAlchemyTaskExecutionRepository
+from app.application.agent_orchestrator.task_execution_repository import (
+    get_task_execution_repository,
+)
+from app.application.agent_orchestrator.task_execution_sql_repository import (
+    SQLAlchemyTaskExecutionRepository,
+)
 from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
@@ -48,8 +52,7 @@ logger = logging.getLogger(__name__)
 
 
 def _receipt_read_interval(gateway_state: object) -> int:
-    # Only an overdue settlement without a durable draft is reported missing.
-    # Keep checking for a late original, without treating it as a live settlement.
+    # Poll late originals less frequently than live settlements.
     return 300 if gateway_state == "receipt_missing" else 30
 
 
@@ -67,11 +70,7 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         ModelReservationError,
         PlatformModelReceiptScope,
     )
-    from app.infrastructure.llm.retry_policy import (
-        MODEL_CONTEXT_LIMIT,
-        MODEL_QUOTA_EXHAUSTED,
-        MODEL_SCHEMA_REJECTED,
-    )
+    from app.infrastructure.llm.retry_policy import verified_refusal
     from app.infrastructure.xiaox.model_checkpoint import (
         missing_reconciled_inventory_response,
         original_model_response,
@@ -208,22 +207,7 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                     or call.get("provider_response_digest")
                 ):
                     continue
-                code = rejection.get("code")
-                if code in (
-                    MODEL_SCHEMA_REJECTED,
-                    MODEL_QUOTA_EXHAUSTED,
-                    MODEL_CONTEXT_LIMIT,
-                ) and rejection == {
-                    "code": code,
-                    "provider": expected.provider_id,
-                    "model": expected.model.removeprefix(expected.provider_id + "/"),
-                    "response_model": expected.response_model,
-                    "key_source": expected.key_source,
-                    "config_revision": expected.config_revision,
-                    "billing_status": "byok"
-                    if expected.key_source == "user_override"
-                    else "released",
-                }:
+                if verified_refusal(expected, rejection, execution=True):
                     _finish(
                         store,
                         run.run_id,
