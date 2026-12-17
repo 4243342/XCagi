@@ -238,9 +238,17 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           if (current!==self || pending!==event || !live()) return {error:'接待授权已变化'}
           if (answer.response!==1) return skip()
           event.recovery='confirmed'
-          await notifications(current)
         }
-        result = await inspect(win,'comment:locate',event.id)
+        // A native dialog removes hover. Reopen the notification list and wait for the same event.
+        result = {}
+        for (let i=0; i<15 && current===self && live(); i++) {
+          const notes = await notifications(current)
+          if (notes.list && JSON.parse(notes.list).some((item: Data)=>item.id===event.id)) {
+            result = await inspect(win,'comment:locate',event.id)
+            if (result.state==='opened' || result.error) break
+          }
+          await delay(350)
+        }
         if (result.state!=='opened') return {error: result.error || '找不到原评论入口'}
         for(let n=0;n<15;n++){
           await delay(400)
