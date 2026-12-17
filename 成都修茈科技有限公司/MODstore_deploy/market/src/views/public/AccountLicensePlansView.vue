@@ -11,7 +11,7 @@
     <div v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</div>
     <section v-if="permanentActivated" class="flow-note" role="status">
       <strong>已开通永久使用，无需重复购买软件或体验。</strong>
-      <span>回到 XCAGI 登录使用，或<router-link to="/orders">查看购买订单</router-link>。</span>
+      <span><a href="/download">下载 XCAGI 企业版</a>，使用已开通的账号登录。已安装可直接打开应用，或<router-link to="/orders">查看购买订单</router-link>。</span>
     </section>
     <section v-if="personalActivated" class="flow-note allowance-panel" aria-label="个人使用版和活动赠额">
       <strong role="status">个人使用版已开通。请回到 XCAGI 登录。</strong>
