@@ -36,7 +36,7 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
             return False
         actor = resolved_actor if resolved_actor is not None else _bound_actor(context)
         binding = context.get("_actor_authorization")
-        if not isinstance(binding, dict) or not company_control_session(binding):
+        if not isinstance(binding, dict):
             return False
         market = binding["market_authorization"]
         tenant = binding.get("execution_tenant_id")
@@ -46,6 +46,8 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
                 action == "overview" and local_admin_request.get() and primary_admin(context)
                 and market.get("account_kind") == "admin"
             )
+        if not company_control_session(binding):
+            return False
         if tenant:
             # Chat persists a numeric tenant. Keep the original identity for revalidation.
             if type(local := context.get("tenant_id")) is int:

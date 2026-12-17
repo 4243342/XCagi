@@ -255,12 +255,13 @@ def test_assistant_identity_tracks_the_authenticated_surface(trusted_actor, monk
 
 
 @pytest.mark.asyncio
-async def test_local_primary_admin_reads_only_remote_aggregates(trusted_actor, monkeypatch):
+@pytest.mark.parametrize("role", ["user", "admin"])
+async def test_local_primary_admin_reads_only_remote_aggregates(trusted_actor, monkeypatch, role):
     from app.application import desktop_admin_gate as gate
     from app.application.ai_chat.compat.direct_reply import _facts, _observe
     from app.db.models.user import Session
 
-    actor, ctx = _market_admin(trusted_actor, monkeypatch, 7)
+    actor, ctx = _market_admin(trusted_actor, monkeypatch, 7, role)
     monkeypatch.setattr(gate, "is_desktop_runtime", lambda: True)
     monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:41")
     assert not platform_read.platform_read_allowed(ctx)
@@ -270,6 +271,8 @@ async def test_local_primary_admin_reads_only_remote_aggregates(trusted_actor, m
         assert not platform_read.platform_read_allowed({**ctx, "tenant_id": 8})
         assert not platform_read.platform_read_allowed({**ctx, "active_mod_id": "other"})
         assert actor_tool_denial("market", "operations_health", ctx, {})
+        assert actor_tool_denial("delivery", "standard_query", ctx, {})
+        assert actor_tool_denial("market", "overview", ctx, {}) is None
         monkeypatch.setattr("app.application.market_account.resolve_valid_market_access_token",
                             AsyncMock(return_value="fixture"))
         read = AsyncMock(return_value={"total": 46})
