@@ -56,7 +56,14 @@ async function start() {
           const decision = await request({ ...event, profile, scope })
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
-          const receipt = await host.reception(decision)
+          let receipt = await host.reception(decision)
+          if (generation !== id) return
+          if (receipt.action === 'claim') {
+            const claim = await request({ ...receipt, scope, profile })
+            if (generation !== id) return
+            if (claim.action !== 'recorded') throw new Error(claim.error || '发送记录有变化，未提交')
+            receipt = await host.reception({ ...decision, action: 'commit' })
+          }
           if (generation !== id) return
           if (receipt.error) throw new Error(receipt.error)
           if (receipt.action === 'receipt') {

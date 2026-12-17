@@ -27,8 +27,6 @@ function surface(profile: string, action: string, expected: string, reply: strin
       return { error: '输入框不支持自动输入，已暂停' }
     if (((editor as HTMLTextAreaElement).value || text(editor)) !== reply || !area.contains(editor))
       return { error: '草稿不一致，未提交' }
-    const send = label(area, '发送') ?? all(area, '[aria-label="发送"],[title="发送"]').at(-1)
-    if (send) { send.click(); return { state: 'sent' } }
     return { state: 'enter' }
   }
   if (self) return {number}
@@ -46,15 +44,16 @@ function surface(profile: string, action: string, expected: string, reply: strin
   while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
   if (!chat || chat === document.body || chat.getBoundingClientRect().width > rect.width + 360)
     return { number, status: '等待核对本人会话标题' }
+  const frame = chat.getBoundingClientRect()
   const avatars = all(chat, 'img').filter(e => {
     const b = e.getBoundingClientRect()
     return b.bottom <= rect.top && b.width >= 24 && b.width <= 54 && Math.abs(b.width-b.height) < 2 &&
-      (Math.abs(b.left - rect.left) < 54 || Math.abs(b.right - rect.right) < 54)
+      (Math.abs(b.left - frame.left) < 54 || Math.abs(b.right - frame.right) < 54)
   }).sort((a,b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
   const records: string[][] = []
   for (const avatar of avatars.slice(0, 8)) {
     const bounds = avatar.getBoundingClientRect()
-    const side = bounds.left < rect.left + rect.width/2 ? 'in' : 'out'
+    const side = bounds.left < frame.left + frame.width/2 ? 'in' : 'out'
     let row = avatar.parentElement
     while (row && row !== chat && !text(row) && all(row,'img').length < 2) row = row.parentElement
     if (!row || row === chat || row.getBoundingClientRect().height > 240) continue
@@ -178,15 +177,18 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       pending = undefined
       return {status:'已跳过已登记来信'}
     }
-    if (data.action === 'send') {
+    if (data.action === 'send' || data.action === 'commit') {
       const event = pending
-      pending = undefined
       if (!event || data.event !== event.event || data.scope !== scope || !data.reply || data.reply.length > 80)
         return {error:'发送目标不匹配'}
       const win = event.channel === 'dm' ? chat : current
       const isComment = event.channel==='comment'
       let result: Data
-      if (isComment) {
+      if (data.action === 'commit') {
+        if (!event.reply || event.reply !== data.reply) return {error:'草稿已变化'}
+        pending = undefined
+        result = {state:'enter'}
+      } else if (isComment) {
         result = await inspect(win,'comment:locate',event.id)
         if (result.state!=='opened') return {error: result.error || '找不到原评论入口'}
         for(let n=0;n<15;n++){
@@ -199,6 +201,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         result=await inspect(win,'comment:submit',event.id,data.reply)
       } else result = await inspect(win,'send',event.id,data.reply)
       if (result.state === 'enter') {
+        if (data.action === 'send') {
+          event.reply = data.reply
+          return {action:'claim',service,owner,channel:event.channel,event:event.event,reply:data.reply}
+        }
         // Never send a global key. Only submit the draft to its own web contents.
         if (!live() || (win !== self && win !== peer)) return {error:'接待已停止'}
         await delay(250)
@@ -208,7 +214,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         if (!focused || !live() || win.isDestroyed()) return {error:'发送前输入焦点或草稿已变化'}
         win.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
         win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
-      } else if (result.state !== 'sent') return {error:result.error || '无法确认发送目标'}
+      } else return {error:result.error || '无法确认发送目标'}
       for (let i=0; i<8; i++) {
         await new Promise(resolve=>setTimeout(resolve,500))
         if ((await inspect(win,isComment?'comment:verify':'verify',event.id,data.reply)).visible === 'true') {
@@ -241,7 +247,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       seen.add(event)
       if (!ready.has(channel) && !catchup) continue
       pending = {channel,id:item.id,event}
-      console.info('[小X接待] 已识别本人来信',channel)
+      console.info('[小X接待] 已识别本人来信',channel,item.message.length,channel==='dm'?JSON.parse(item.id).map(([s,t]:string[])=>s+t.length).join(','):'')
       return {action:'draft',event,service,owner,channel,message:item.message,status:'小X正在生成回复'}
     }
     if (dm.id) ready.add('dm')

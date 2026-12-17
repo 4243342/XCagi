@@ -13,8 +13,11 @@ def store(monkeypatch, tmp_path):
 
 def test_local_reception_keeps_unconfirmed_writes_out_of_recall(store):
     key = ("binding", "dm", "a" * 64)
-    assert reception.exchange(key, "reserve", "new", "hi") == 1
-    assert reception.exchange(key, "reserve", "new", "hi") == 0
+    assert reception.exchange(key, "draft", "new", "hi") == 1
+    assert reception.exchange(key, "draft", "new", "hi") == 0
+    assert not reception.exchange(key, "receipt", reply="hi")
+    assert reception.exchange(key, "claim", reply="hi")
+    assert not reception.exchange(key, "claim", reply="hi")
     assert not reception.exchange(key, "receipt", reply="different")
     with pytest.raises(ValueError):
         reception.exchange(key, "history")
