@@ -130,18 +130,22 @@ def supervise_worker(
             "tool worker supervision interrupted: %s", type(exc).__name__
         )
     finally:
-        for connection in connections:
-            connection.close()
         clean = True
+        for connection in connections:
+            try:
+                connection.close()
+            except (OSError, ValueError):
+                clean = False
         exitcode = None
         if worker is not None and worker.pid is not None:
             try:
                 # Do not poll exitcode/is_alive before the tree is frozen and reaped:
                 # waitpid could otherwise release the PID before psutil inspects it.
-                clean = reap(worker, allow_exited_root=adopts_orphans)
+                worker_clean = reap(worker, allow_exited_root=adopts_orphans)
                 exitcode = worker.exitcode
-                if clean:
+                if worker_clean:
                     worker.close()
+                clean = clean and worker_clean
             except (OSError, ValueError):
                 clean = False
         if adopts_orphans:
