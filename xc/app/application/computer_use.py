@@ -22,7 +22,7 @@ from filelock import FileLock, Timeout
 
 from app.application import desktop_consent
 from app.desktop_automation.control_grounding import (
-    bind_text_target, bind_visual_target, normalized_text, validate_query,
+    bind_text_target, bind_visual_target, button_names, new_button, read_new_button, validate_query,
 )
 from app.desktop_automation.drivers import MacDriver
 from app.desktop_automation.profiles import ApplicationProfiles, ProfileStoreUnavailable
@@ -486,10 +486,7 @@ class ComputerUseService:
             if controls.get("source") == "ax" and controls.get("native_save_panel") is True:
                 snapshot["native_save_panel"] = True
         if "window_handle" in snapshot and not controls["truncated"]:
-            snapshot["button_names"] = [
-                _fingerprint(normalized_text(item["name"])) for item in controls["controls"]
-                if item.get("control_type") == "Button" and item.get("name")
-            ]
+            snapshot["button_names"] = button_names(controls)
             snapshot["button_ids"] = [
                 item["automation_id"]
                 for item in controls["controls"]
@@ -638,9 +635,8 @@ class ComputerUseService:
                 )
 
                 if verification and set(verification) == {"new_button"}:
-                    button = validate_query(verification["new_button"])
-                    if ("button_names" not in expected
-                            or _fingerprint(normalized_text(button)) in expected["button_names"]):
+                    button = new_button(verification, expected)
+                    if not button:
                         return _failure("desktop_baseline_unavailable", "按钮已存在或控件树不完整，未操作")
                 file_condition = output_file_condition(steps, verification)
                 mac_panel = (
@@ -748,7 +744,7 @@ class ComputerUseService:
                         cancelled,
                     )
                 elif button:
-                    result = _read_new_button(adapter, result, expected, button, len(steps), cancelled)
+                    result = read_new_button(adapter, result, expected, button, len(steps), cancelled)
                 elif transition is not None:
                     from app.application.desktop_sales_readback import finish_sales_readback
 
@@ -826,22 +822,6 @@ class ComputerUseService:
                     "computer_receipt_unknown", "动作后回执未持久化，须核对原执行", uncertain=True
                 )
             return result
-
-
-def _read_new_button(adapter, result, expected, button, count, cancelled):
-    """Prove one new native control in the original window, never a business effect."""
-    if (failure := desktop_readback_failure(result, count)) is not None:
-        return failure
-    if not cancelled():
-        observed = adapter.observe(include_controls=True, grounding_query=button)
-        match = bind_text_target(button, observed)
-        if (match and match["source"] in {"ax", "uia"} and not cancelled()
-                and all(match.get(key) == expected.get(key) for key in ("window_handle", "process_id"))):
-            return {**result, "success": True, "verified": True, "status": "verified", "verification": {
-                "scope": "new_native_button", "observed_at": time.time(), "initially_absent": True,
-                "query_sha256": match["query_sha256"], "business_verified": False,
-            }}
-    return result
 
 
 def invoke_computer_use(

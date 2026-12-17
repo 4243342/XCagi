@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import time
 import unicodedata
 from typing import Any
 
@@ -266,3 +267,57 @@ def locate(controls, image, query, mode, input_size):
 
         match = ground_visual(image, query, input_size)
     return guard_pixel_grounding(match, controls, input_size) if controls is not None else match
+
+def button_names(controls):
+    return [hashlib.sha256(normalized_text(item["name"]).encode()).hexdigest() for item in controls["controls"]
+            if item.get("control_type") == "Button" and item.get("name")
+            and normalized_text(item["name"])]
+
+
+def new_button(verification, expected):
+    button = validate_query(verification["new_button"])
+    if "button_names" in expected and hashlib.sha256(normalized_text(button).encode()).hexdigest() not in expected["button_names"]:
+        return button
+    return None
+
+
+def read_new_button(adapter, result, expected, button, count, cancelled):
+    """Prove one new native control in the original window, never a business effect."""
+    from app.domain.autonomy.computer_use_policy import desktop_readback_failure
+
+    if (failure := desktop_readback_failure(result, count)) is not None:
+        return failure
+    if not cancelled():
+        observed = adapter.observe(include_controls=True, grounding_query=button)
+        match = bind_text_target(button, observed)
+        if (match and match["source"] in {"ax", "uia"} and not cancelled()
+                and all(match.get(key) == expected.get(key) for key in ("window_handle", "process_id"))):
+            return {**result, "success": True, "verified": True, "status": "verified", "verification": {
+                "scope": "new_native_button", "observed_at": time.time(), "initially_absent": True,
+                "query_sha256": match["query_sha256"], "business_verified": False,
+            }}
+    return result
+
+
+def matches_desktop_readback(actual, output, acceptance, check_assertion):
+    from app.domain.autonomy.computer_use_policy import visual_pixels_match
+
+    proof = actual.get("verification") or {}
+    expected = acceptance.get("assertion")
+    if not isinstance(expected, dict) or not isinstance(proof, dict):
+        return False
+    if acceptance["scope"] == "recorded_visual_pixels":
+        return visual_pixels_match(expected, proof, acceptance)
+    if acceptance["scope"] == "recorded_document_origin":
+        return (actual.get("verified") is True and actual.get("executed") is True
+                and proof == output.get("verification") and check_assertion(expected, proof, acceptance["frozen_at"]))
+
+    return (
+        actual.get("executed") is True and actual.get("verified") is True and isinstance(proof, dict)
+        and proof == output.get("verification") and proof.get("scope") == "new_native_button"
+        and proof.get("initially_absent") is True and proof.get("business_verified") is False
+        and acceptance["scope"] == "new_native_button" and isinstance(expected.get("new_button"), str)
+        and proof.get("query_sha256") == query_digest(expected["new_button"])
+        and type(proof.get("observed_at")) in {int, float}
+        and acceptance["frozen_at"] <= proof["observed_at"] <= time.time() + 5
+    )

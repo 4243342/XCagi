@@ -514,7 +514,7 @@ def _check_admin_dispatch(actor, full, params, monkeypatch):
 def test_button_readback_never_crosses_windows_or_retries_input():
     from types import SimpleNamespace
 
-    from app.application.computer_use import _read_new_button
+    from app.desktop_automation.control_grounding import read_new_button
 
     button = {"name": "打开", "automation_id": "id", "control_type": "Button", "enabled": True}
     frame = {"success": True, "grounding": {"status": "candidate", "source": "ax", "candidates": [button]},
@@ -522,8 +522,8 @@ def test_button_readback_never_crosses_windows_or_retries_input():
     adapter = SimpleNamespace(observe=lambda **kwargs: frame)
     result = dict(status="needs_verification", executed=True, steps_completed=1, verified=False, success=False)
     expected = dict(window_handle=11, process_id=7)
-    assert not _read_new_button(adapter, result, expected, "打开", 1, lambda: False)["verified"]
+    assert not read_new_button(adapter, result, expected, "打开", 1, lambda: False)["verified"]
     expected["window_handle"] = 12
-    assert not _read_new_button(adapter, result, expected, "打开", 1, lambda: True)["verified"]
-    assert not _read_new_button(adapter, result, expected, "打开", 2, lambda: False)["verified"]
-    assert _read_new_button(adapter, result, expected, "打开", 1, lambda: False)["verified"]
+    assert not read_new_button(adapter, result, expected, "打开", 1, lambda: True)["verified"]
+    assert not read_new_button(adapter, result, expected, "打开", 2, lambda: False)["verified"]
+    assert read_new_button(adapter, result, expected, "打开", 1, lambda: False)["verified"]

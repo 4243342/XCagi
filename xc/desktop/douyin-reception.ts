@@ -57,8 +57,19 @@ async function surface(profile: string, action: string, expected: string, reply:
   const fields = editors(document.body).filter(e => e.getBoundingClientRect().width > 100 &&
     (e.getAttribute('placeholder') === '发送消息' || e.parentElement?.innerText.includes('发送消息') ||
       e.querySelector('[data-placeholder="发送消息"]') || e.getAttribute('contenteditable') === 'true'))
+  // This state belongs to the isolated world of the hidden, profile-specific tab.
+  // A nickname or avatar alone must never authorize an existing conversation.
+  const world = window as Window & { inbox?: {
+    path: string; number: string; opened: HTMLElement; editor?: HTMLElement; chat?: HTMLElement
+  } }
   if (!fields.length) {
-    if (action === 'open') label(document.body, '私信')?.click()
+    if (action === 'open') {
+      const button = label(document.body, '私信')
+      if (button && name) {
+        world.inbox = {path, number, opened: button}
+        button.click()
+      }
+    }
     return { number, status: '等待本人私信窗口' }
   }
   if (fields.length !== 1 || !name) return { number, status: '无法唯一确认私信输入框' }
@@ -67,6 +78,12 @@ async function surface(profile: string, action: string, expected: string, reply:
   while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
   if (!chat || chat === document.body || chat.getBoundingClientRect().width > rect.width + 360)
     return { number, status: '等待核对本人会话标题' }
+  const inbox = world.inbox
+  if (inbox && inbox.path === path && inbox.number === number && !inbox.editor && !chat.contains(inbox.opened)) {
+    inbox.editor = editor
+    inbox.chat = chat
+  }
+  const boundDialog = inbox?.path === path && inbox.number === number && inbox.editor === editor && inbox.chat === chat
   if (action === 'read' || action === 'verify') watch(chat, undefined, action === 'read' ? 3000 : 500)
   const frame = chat.getBoundingClientRect()
   const avatars = all(chat, 'img').filter(e => {
@@ -105,6 +122,10 @@ async function surface(profile: string, action: string, expected: string, reply:
     records.push(fingerprint ? [side,body,fingerprint] : [side,body])
   }
   if (!records.length) return { number, status: '等待可辨识的私信记录' }
+  // Douyin may render a plain avatar instead of an anchor. Only accept it
+  // inside the unchanged conversation opened here from the verified profile.
+  const source = linked ? 'avatar' : boundDialog ? 'profile' : 'unverified'
+  linked = linked || boundDialog
   const direction = records[0][0]
   const count = records.findIndex(([side])=>side==='out')
   const incoming = records.slice(0,count<0 ? records.length : count)
@@ -166,7 +187,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
-  return { number, id, message, direction, channel: 'dm', linked: String(linked), status: '本人私信已连接' }
+  return { number, id, message, direction, channel: 'dm', source, linked: String(linked), status: '本人私信已连接' }
 }
 
 function site(partition: Electron.Session, url: string, show: boolean) {
@@ -313,7 +334,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (!live() || current!==self) return {status:'等待本机连接恢复'}
     }
     const reading = data.action==='observe' && listening && peer
-    const [me, snapshot] = await Promise.all([inspect(current,'identify'),reading && inspect(reading,'read')])
+    const [me, snapshot] = await Promise.all([inspect(current,'identify'),reading && inspect(reading,ready.has('dm') ? 'read' : 'open')])
     if (!me.number) return data.action==='send' ? {error:'接待号未确认'} : {status:me.status || '等待接待主页'}
     if (me.role !== 'self') return {error:'请返回接待号主页'}
     if (!live() || current !== self) return {status:'等待本机连接恢复'}
@@ -547,6 +568,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       pending = {channel,id:item.id,event,guest}
       console.info('[小X接待] 已识别来信',channel,'条数',channel==='dm'?item.message.split('\n').length:1,'变化至识别ms',woke ? detected-woke : '未计时')
       const mode = channel==='dm' && data.chat_approval_mode || 'manual'
+      if (channel!=='comment') console.info('[小X接待] 会话依据', item.source, '审批', mode)
       const proof = channel!=='comment' && item.linked==='true' ? createHmac('sha256', desktopWorkspaceToken)
         .update(['xcagi-inbox-v2',scope,channel,guest,mode,event,hash(media),item.message.trim()].join(':')).digest('hex') : ''
       return {action:'draft',event,service,owner,channel,guest,proof,media,message:item.message,status:'小X正在生成回复'}

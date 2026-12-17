@@ -350,7 +350,8 @@ async def respond(request, context, data, background=None):
         raise ValueError("来信不适合直接回复")
     options = inbox_approval(data, binding, message) if channel in ("dm", "guest") else {}
     if action == "draft" and options is None:
-        return {"action": "skip", "event": event, "review": "未能核实私信发送者或审批模式已变化，未执行"}
+        reason = "本机签名与本轮消息或审批模式不一致" if data.get("proof") else "无法核实本人主页与当前私信窗口"
+        return {"action": "skip", "event": event, "review": reason + "，未执行"}
     draft = None
     if action == "draft":
         with closing(connect()) as db:

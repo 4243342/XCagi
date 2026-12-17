@@ -147,10 +147,7 @@ def capture_surface_acceptance(run: Any, step: Any, context: dict) -> dict:
                 from app.application.desktop_sales_readback import sales_transition
 
                 if isinstance(verification, dict) and set(verification) == {"new_button"}:
-                    from app.desktop_automation.control_grounding import query_digest
-
                     scope = "new_native_button"
-                    verification = {"query_sha256": query_digest(verification["new_button"])}
                 elif sales_transition(verification) is not None:
                     scope = "live_sales_order_state"
                 elif output_file_condition(step.params.get("steps", []), verification) is not None:
@@ -603,25 +600,10 @@ def _computer(run: Any, step: Any, call: Any, output: dict, context: dict, contr
             business_effect_verified=False,
             contract_sha256=contract["contract_sha256"],
         )
-    if acceptance["scope"] == "new_native_button" and isinstance(expected, dict):
-        matched = (
-            actual.get("executed") is True and actual.get("verified") is True
-            and observed == output.get("verification") and observed.get("scope") == "new_native_button"
-            and observed.get("initially_absent") is True and observed.get("business_verified") is False
-            and observed.get("query_sha256") == expected["query_sha256"]
-            and type(observed.get("observed_at")) in {int, float}
-            and acceptance["frozen_at"] <= observed["observed_at"] <= time.time() + 5
-        )
-    elif acceptance["scope"] == "recorded_visual_pixels" and isinstance(expected, dict):
-        from app.domain.autonomy.computer_use_policy import visual_pixels_match
+    if acceptance["scope"] in {"new_native_button", "recorded_visual_pixels", "recorded_document_origin"}:
+        from app.desktop_automation.control_grounding import matches_desktop_readback
 
-        matched = visual_pixels_match(expected, observed, acceptance)
-    elif acceptance["scope"] == "recorded_document_origin":
-        matched = (
-            actual.get("verified") is True and actual.get("executed") is True
-            and observed == output.get("verification")
-            and _assertion_matches(expected, observed, acceptance["frozen_at"])
-        )
+        matched = matches_desktop_readback(actual, output, acceptance, _assertion_matches)
     elif acceptance["scope"] == "live_sales_order_state" and isinstance(expected, dict):
         from app.application.desktop_sales_readback import matches_live_state, sales_transition
 
