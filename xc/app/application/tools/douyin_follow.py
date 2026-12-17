@@ -78,6 +78,39 @@ async def receive(context, binding, data):
             _waiters.pop(key)
 
 
+async def _dispatch(key, waiter, task, payload):
+    future = asyncio.get_running_loop().create_future()
+    _calls[key] = task, future
+    try:
+        waiter.set_result({"action": NAME, "payload": payload, "signature": _sign(payload)})
+        return await asyncio.wait_for(future, 45)
+    finally:
+        _calls.pop(key, None)
+
+
+async def resolve_contacts(context, binding, names):
+    """Signed, one-shot name lookup. A read cannot click a follow or send button."""
+    key = _identity(context, binding)
+    waiter = _waiters.get(key)
+    if key in _calls or not waiter or waiter.done():
+        return None
+    task = secrets.token_hex(16)
+    payload = json.dumps(dict(tool=NAME, id=task, scope=binding, kind="contacts", check=True,
+                              target=json.dumps(names, ensure_ascii=False), issued=int(time.time()*1000)))
+    try:
+        result = await _dispatch(key, waiter, task, payload)
+        if result.get("state") != "contacts":
+            return None
+        matches = json.loads(result["slug"])
+    except (TimeoutError, KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(matches, list) or len(matches) != len(names) or not all(
+        isinstance(m, str) and (not m or re.fullmatch(r"[\w-]{16,128}", m, re.ASCII)) for m in matches
+    ):
+        return None
+    return matches
+
+
 async def execute(request, context, message, command):
     from app.application.douyin_reception import account, connect
 
@@ -116,15 +149,10 @@ async def execute(request, context, message, command):
             return "unknown", _RESULTS["unknown"]
         db.execute("INSERT INTO follows VALUES (?,?,?,'unknown',?)",
                    (binding, turn, "" if check else target, _RESULTS["unknown"]))
-    future = asyncio.get_running_loop().create_future()
-    _calls[key] = task, future
     try:
-        waiter.set_result({"action": NAME, "payload": payload, "signature": _sign(payload)})
-        result = await asyncio.wait_for(future, 45)
+        result = await _dispatch(key, waiter, task, payload)
     except TimeoutError:
         return "unknown", _RESULTS["unknown"]
-    finally:
-        _calls.pop(key, None)
     state, number = result.get("state"), result.get("number", "")
     if not re.fullmatch(r"[a-zA-Z0-9_.-]{3,64}", number):
         number = ""

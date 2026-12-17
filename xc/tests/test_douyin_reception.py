@@ -251,7 +251,7 @@ def test_reception_releases_failed_task_without_replaying(store):
 
 
 @pytest.mark.asyncio
-async def test_chat_contacts_scoped_to_pair_and_current_approval(tmp_path, monkeypatch):
+async def test_chat_contacts_scoped_to_pair_and_current_approval(store, tmp_path, monkeypatch):
     wallet = reception.wallet
     monkeypatch.setattr(wallet, "_store_path", lambda: tmp_path / "binding.json")
     scope, site = ("t", "u", "o"), "https://www.douyin.com"
@@ -269,6 +269,30 @@ async def test_chat_contacts_scoped_to_pair_and_current_approval(tmp_path, monke
     assert wallet.chat_contacts(scope, binding) == [friend]
     with pytest.raises(ValueError):
         wallet.chat_contacts(scope, binding, "add", [peer])
+    from app.domain.douyin_follow import chat_contacts_command
+
+    ids = ["contact_example_01", "contact_example_02"]
+    resolve = AsyncMock(return_value=ids)
+    monkeypatch.setattr("app.application.tools.douyin_follow.resolve_contacts", resolve)
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    actor = dict(primary=True)
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    event = dict(action="draft", channel="dm", event="a"*64, scope=binding, owner="owner",
+                 service="service", profile=peer, message="添加聊天好友 示例甲、示例乙")
+    assert (await reception.respond(request, actor, event))["action"] == "skip"
+    event["proof"] = proof(binding, event["event"], event["message"], "manual")
+    result = await reception.respond(request, actor, event)
+    assert result["action"] == "send" and "新增 2 位" in result["reply"]
+    assert wallet.chat_contacts(scope, binding) == [friend, *ids]
+    assert (await reception.respond(request, actor, event))["reply"] == result["reply"]
+    resolve.assert_awaited_once_with(actor, binding, ["示例甲", "示例乙"])
+    resolve.return_value = ["contact_example_03", ""]
+    reply = await reception.manage_contacts(request, actor, binding, ("add", ["丙", "丁"]))
+    assert "未修改" in reply and wallet.chat_contacts(scope, binding) == [friend, *ids]
+    assert chat_contacts_command("把示例甲加到聊天好友") == ("add", ["示例甲"])
+    assert chat_contacts_command("授权给他示例甲回消息啊") == ("add", ["示例甲"])
+    for message in ("不要添加聊天好友 示例甲", "看一下能不能加一个关注里面的示例甲", "我的意思是让你可以回复他添加到聊天里面"):
+        assert chat_contacts_command(message) == ("hint", [])
     wallet.save_browser_account(scope, site, "changed", owner_profile=peer, owner_number="owner")
     with pytest.raises(PermissionError):
         wallet.chat_contacts(scope, binding)

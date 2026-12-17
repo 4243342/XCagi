@@ -12,7 +12,15 @@ const panel = ref<HTMLDialogElement>()
 const url = ref('')
 const guest = ref('')
 const guests = ref<string[]>([])
+const guestInfo = ref<Record<string,{name:string;key:string}>>({})
 const binding = ref('')
+async function resumeFriend(slug:string) {
+  const event = guestInfo.value[slug]?.key
+  if (!event || !active.value || !guests.value.includes(slug)) return
+  const id = generation
+  const res = await host.reception({action:'guest_latest',scope:binding.value,guest:slug,event})
+  if (generation===id) contactStatus.value = res.error || res.status
+}
 const contactStatus = ref('')
 const relation = ref('')
 const profileFromUrl = (text: string) => text.trim().match(/^https:\/\/www\.douyin\.com\/user\/([\w-]{16,128})\/?(?:[?#].*)?$/)?.[1]
@@ -21,16 +29,18 @@ function readContacts(saved: Data) {
 }
 async function changeContact(remove?: string) {
   const profile = remove || profileFromUrl(guest.value)
-  if (!profile) { contactStatus.value = '请粘贴完整抖音主页链接'; return }
+  if (!profile && !active.value) { contactStatus.value = '按昵称添加需先开启抖音接待'; return }
   const id = generation
   loading.value = true
   try {
-    const saved = await request({ action:'contacts', operation:remove ? 'remove' : 'add', scope:binding.value, profile })
+    const saved = await request({ action:'contacts', scope:binding.value, ...(profile
+      ? {operation:remove ? 'remove' : 'add', profile}
+      : {operation:'add_names', names:guest.value.trim()}) })
     if (id !== generation) return
     if (saved.error || saved.scope !== binding.value) throw new Error(saved.error || '接待身份已改变')
     readContacts(saved)
     guest.value = ''
-    contactStatus.value = remove ? '已移除' : '已保存，仅接待新私信'
+    contactStatus.value = saved.detail || (remove ? '已移除' : '已保存，仅接待新私信')
   } catch (e) {
     if (id === generation) contactStatus.value = e instanceof Error ? e.message : '未能更新好友'
   } finally {
@@ -53,6 +63,7 @@ function stop() {
   clearTimeout(timer)
   url.value = binding.value = contactStatus.value = guest.value = ''
   guests.value = []
+  guestInfo.value = {}
   relation.value = ''
   legacy.value = loading.value = primary.value = active.value = pending.value = false
   status.value = '已停止接待'
@@ -145,6 +156,7 @@ async function start() {
         const event = await host.reception({ action: 'observe', guests:JSON.stringify(guests.value), ...approvalContext() })
         if (generation !== id) return
         if (event.error) throw new Error(event.error)
+        if (event.guestInfo) guestInfo.value = JSON.parse(event.guestInfo)
         status.value = event.status
         if (event.action) {
           const started = performance.now()
@@ -205,10 +217,12 @@ async function start() {
     <p v-if="primary && active">{{ relation ? relation + '。' : '' }}发送「关注抖音号 账号」或「关注 主页链接」可直接关注。昵称仅查候选，不会发私信。</p>
     <details v-if="primary && !legacy && binding">
       <summary>仅聊天好友 · {{ guests.length }}</summary>
-      <p>只接待新私信，不执行任务，不使用你的个人记忆。保存主页不会自动关注或主动发信。</p>
-      <div v-for="slug in guests" :key="slug" class="friend"><span>{{ slug }}</span>
+      <p>本人私信可发「添加聊天好友 昵称1、昵称2」。仅接待新私信，不执行任务，不使用你的个人记忆。补回只处理选中好友最后一段未回复来信。</p>
+      <div v-for="slug in guests" :key="slug" class="friend">
+        <span :title="slug">{{ guestInfo[slug]?.name || slug }} · {{ slug.slice(-6) }}</span>
+        <button v-if="active && guestInfo[slug]?.key" type="button" :aria-label="'补回最新来信 '+guestInfo[slug].name" @click="resumeFriend(slug)">补回最新来信</button>
         <button type="button" :disabled="loading" @click="changeContact(slug)">移除</button></div>
-      <div class="friend"><input v-model="guest" aria-label="好友抖音主页" placeholder="https://www.douyin.com/user/…" />
+      <div class="friend"><input v-model="guest" aria-label="好友昵称或抖音主页" placeholder="关注列表昵称、多个昵称或主页链接" />
         <button type="button" :disabled="loading || !guest.trim()" @click="changeContact()">添加</button></div>
       <span role="status">{{ contactStatus }}</span>
     </details>

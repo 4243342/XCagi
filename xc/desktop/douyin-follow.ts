@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { desktopWorkspaceToken } from './backend-env'
 
 type Data = Record<string, string>
-type Command = { issued:number; id:string; scope:string; tool:string; kind:'profile'|'number'|'name'|'fan'; target:string; check:boolean }
+type Command = { issued:number; id:string; scope:string; tool:string; kind:'profile'|'number'|'name'|'fan'|'contacts'; target:string; check:boolean }
 const origin = 'https://www.douyin.com'
 const sign = (s:string, result=false) => createHmac('sha256',desktopWorkspaceToken)
   .update((result ? 'xcagi-follow-result-v1:' : 'xcagi-follow-v1:')+s).digest('hex')
@@ -92,6 +92,46 @@ export function inspectFollow(kind:string, target:string, submit:boolean, expect
   return {state:'loading',detail}
 }
 
+// Serialized only into a separate read-only copy of the connected account's own profile.
+export function following(names:string[], service:string, opened:boolean):Data {
+  if (location.origin!=='https://www.douyin.com' || location.pathname!=='/user/self') return {state:'changed'}
+  const text=(e:HTMLElement)=>e.innerText?.replace(/[\u200b\ufeff]/g,'').trim() || ''
+  const visible=(e:HTMLElement)=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden'
+  const number=text(document.body).match(/抖音号\s*[：:]\s*([\w.-]+)/)?.[1]
+  if (!number) return {state:'loading'}
+  if (number!==service) return {state:'changed'}
+  const search=Array.from(document.querySelectorAll<HTMLInputElement>('input[placeholder*="搜索用户名字"]')).find(visible)
+  if (!search) {
+    if (!opened) {
+      const label=Array.from(document.querySelectorAll<HTMLElement>('span,div')).reverse()
+        .find(e=>visible(e) && /^关注\s*\d+$/.test(text(e)) && !e.closest('a,button,[role=button]'))
+      if (label) { label.click(); return {state:'opened'} }
+    }
+    return {state:'loading'}
+  }
+  if (search.value) return {state:'changed'}
+  for (let root=search.parentElement;root && root!==document.body;root=root.parentElement) {
+    const tab=root.querySelector<HTMLElement>('[role=tab][aria-selected=true]')
+    if (!tab) continue
+    const count=text(tab).match(/^关注\s*[（(](\d+)[)）]$/)?.[1]
+    if (!count || root.querySelector('h1')) return {state:'changed'}
+    const users=new Map<string,Set<string>>()
+    for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href*="/user/"]')) {
+      const id=a.pathname.match(/^\/user\/([\w-]{16,128})\/?$/)?.[1]
+      if (!id || a.origin!==location.origin || !visible(a) || !text(a)) continue
+      if (!users.has(id)) users.set(id,new Set())
+      users.get(id)!.add(text(a))
+    }
+    if (users.size!==Number(count)) continue
+    const ids=names.map(name=>{
+      const hits=[...users].filter(([,labels])=>labels.has(name))
+      return hits.length===1?hits[0][0]:''
+    })
+    return {state:'contacts',slug:JSON.stringify(ids)}
+  }
+  return {state:'loading'}
+}
+
 export async function follow(data:Data, scope:string, service:string, open:(url:string)=>BrowserWindow,
   live:()=>boolean, account:()=>Promise<Data>, used:Set<string>, fan:(name:string)=>Promise<Data>):Promise<Data> {
   const raw=data.payload || '', actual=Buffer.from(data.signature || ''), expected=Buffer.from(sign(raw))
@@ -99,7 +139,7 @@ export async function follow(data:Data, scope:string, service:string, open:(url:
   const cmd:Command=JSON.parse(raw)
   if (cmd.scope!==scope || cmd.tool!=='douyin_follow' || !/^[a-f0-9]{32}$/.test(cmd.id)
       || !Number.isSafeInteger(cmd.issued) || Date.now()-cmd.issued>30000 || cmd.issued>Date.now()+1000
-      || !['profile','name','number','fan'].includes(cmd.kind) || used.has(cmd.id)) return {error:'重复或过期的关注请求'}
+      || !['profile','name','number','fan','contacts'].includes(cmd.kind) || used.has(cmd.id)) return {error:'重复或过期的关注请求'}
   used.add(cmd.id)
   const finish = (state:string,number='',slug='') => {
     const result=JSON.stringify({id:cmd.id,state,number,slug})
@@ -114,6 +154,34 @@ export async function follow(data:Data, scope:string, service:string, open:(url:
       return finish(found.state || 'fan_missing','',found.slug)
     } catch {
       return finish('unavailable')
+    }
+  }
+  if (cmd.kind==='contacts') {
+    if (cmd.check!==true) return finish('changed')
+    const roster=open(origin+'/user/self')
+    roster.webContents.setAudioMuted(true)
+    let opened=false
+    try {
+      const names=JSON.parse(cmd.target)
+      for (let i=0; i<40 && live() && !roster.isDestroyed(); i++) {
+        if (!roster.webContents.isLoadingMainFrame() && roster.webContents.getURL().startsWith(origin+'/user/self')) {
+          const args=[names,service,opened].map(v=>JSON.stringify(v)).join(',')
+          const result:Data=await roster.webContents.executeJavaScriptInIsolatedWorld(1001,[{code:'('+following.toString()+')('+args+')'}])
+          if (result.state==='opened') opened=true
+          else if (result.state!=='loading') {
+            const me=await account()
+            if (!live() || me.number!==service || me.role!=='self') return finish('changed')
+            console.info('[小X接待] 关注列表匹配',result.state)
+            return finish(result.state,'',result.slug)
+          }
+        }
+        await new Promise(resolve=>setTimeout(resolve,150))
+      }
+      return finish('incomplete')
+    } catch {
+      return finish('unavailable')
+    } finally {
+      if (!roster.isDestroyed()) roster.destroy()
     }
   }
   const url = (slug:string) => origin+'/user/'+slug

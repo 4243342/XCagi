@@ -339,6 +339,50 @@ async def owner_reply(request, context, binding, channel, event, message, histor
         return choice.get("reply") if choice.get("action") == "reply" else None
 
 
+async def manage_contacts(request, context, binding, command):
+    """Same owner-pair list as the panel. Never grant tools, memory or proactive messaging."""
+    from app.application.desktop_consent import platform_level
+    from app.application.tools.douyin_follow import resolve_contacts
+
+    if not primary_admin(context):
+        return "仅主管理员可管理聊天好友。"
+    op, targets = command
+    if op == "hint":
+        return "要允许小X回复好友的新私信，请发「添加聊天好友 昵称」，多人用顿号隔开。不会关注或主动发信。"
+    scope, current = await asyncio.to_thread(account, context)
+    if current != binding:
+        raise PermissionError("接待号已改变，未操作")
+    contacts = await asyncio.to_thread(wallet.chat_contacts, scope, binding)
+    if op == "list":
+        return f"已授权 {len(contacts)} 位仅聊天好友。仅回复新私信，不执行任务。"
+    if op != "add" or not targets:
+        return "请指定要添加的聊天好友。"
+    names = [t for t in targets if not t.startswith("https://")]
+    ids = [t.rstrip("/").split("/")[-1] for t in targets if t.startswith("https://")]
+    if names:
+        matches = await resolve_contacts(context, binding, names)
+        if matches is None:
+            return "未读到完整关注列表，未修改。可发「添加聊天好友 完整抖音主页链接」。"
+        missing = [name for name, match in zip(names, matches) if not match]
+        if missing:
+            return "以下昵称未找到或有重名，本次未修改。请改用主页链接。" + "、".join(missing)
+        ids.extend(matches)
+    if (await request.is_disconnected() or await platform_level(request) < 5
+            or (await asyncio.to_thread(account, context))[1] != binding):
+        raise PermissionError("接待状态变化，未操作")
+    before = set(contacts)
+    try:
+        await asyncio.to_thread(wallet.chat_contacts, scope, binding, "add", ids)
+    except ValueError:
+        return "好友不能是本人账号，请核对主页。本次未添加。"
+    saved = set(await asyncio.to_thread(wallet.chat_contacts, scope, binding))
+    if not set(ids) <= saved:
+        return "名单有变化，未确认全部保存，请查看自动接待。"
+    added = len(set(ids) - before)
+    label = "、".join(names) if names and len(names) == len(ids) else f"{len(set(ids))} 个账号"
+    return f"{label} 已在仅聊天好友名单中。新增 {added} 位，共 {len(saved)} 位，仅回复新私信。"
+
+
 async def respond(request, context, data, background=None):
     from app.application.desktop_consent import platform_level
 
@@ -353,6 +397,13 @@ async def respond(request, context, data, background=None):
         if action == "contacts":
             if not primary_admin(context) or data.get("scope") != binding:
                 raise PermissionError("请用原主管理员账号管理好友")
+            if data.get("operation") == "add_names":
+                from app.domain.douyin_follow import chat_contacts_command
+
+                cmd = chat_contacts_command("添加聊天好友 " + data.get("names", ""))
+                detail = await manage_contacts(request, context, binding, cmd or ("hint", []))
+                return {"scope": binding, "detail": detail,
+                        "guests": json.dumps(await asyncio.to_thread(wallet.chat_contacts, scope, binding))}
             await asyncio.to_thread(wallet.chat_contacts, scope, binding, data.get("operation"), [data.get("profile", "")])
         profile = await asyncio.to_thread(wallet.reception_profile, scope, binding)
         return {"scope": binding, "profile": profile, "authority": "primary" if primary_admin(context) else "admin",
@@ -461,7 +512,13 @@ async def respond(request, context, data, background=None):
         if watching:
             reply = await asyncio.to_thread(queued_dm_reply, context, key, message, draft[0])
         else:
-            reply = await owner_reply(request, context, key[0], channel, event, message, history, options)
+            from app.domain.douyin_follow import chat_contacts_command
+
+            command = chat_contacts_command(message) if channel == "dm" and not data.get("media") else None
+            if command:
+                reply = await manage_contacts(request, context, binding, command)
+            else:
+                reply = await owner_reply(request, context, key[0], channel, event, message, history, options)
         if isinstance(reply, dict) and reply.get("action") == "watch":
             return reply
         if not isinstance(reply, str) or not reply.strip():

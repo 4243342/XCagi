@@ -98,7 +98,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     inbox.chat = chat
   }
   const boundDialog = inbox?.path === path && inbox.number === number && inbox.editor === editor && inbox.chat === chat
-  if (action === 'read' || action === 'verify') watch(chat, undefined, action === 'read' ? 3000 : 500)
+  if (action === 'open' || action === 'read' || action === 'verify') watch(chat, undefined, action === 'read' ? 3000 : 500)
   const frame = chat.getBoundingClientRect()
   const avatars = all(chat, 'img').filter(e => {
     const b = e.getBoundingClientRect()
@@ -135,7 +135,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     positions.push(row.getBoundingClientRect())
     records.push(fingerprint ? [side,body,fingerprint] : [side,body])
   }
-  if (!records.length) return { number, status: '等待可辨识的私信记录' }
+  if (!records.length) return { number, alias:name, empty:String(!!boundDialog), status:'等待首条私信' }
   // Douyin may render a plain avatar instead of an anchor. Only accept it
   // inside the unchanged conversation opened here from the verified profile.
   const source = linked ? 'avatar' : boundDialog ? 'profile' : 'unverified'
@@ -202,7 +202,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     return submit(editor, editor.parentElement!)
   }
   const draft = text(editor) || (editor as HTMLTextAreaElement).value
-  return { number, id, message, direction, clean:String(!draft && boundDialog), channel: 'dm', source, linked: String(linked), status: '本人私信已连接' }
+  return { number, alias:name, id, message, direction, clean:String(!draft && boundDialog), channel: 'dm', source, linked: String(linked), status: '本人私信已连接' }
 }
 
 function site(partition: Electron.Session, url: string, show: boolean) {
@@ -226,6 +226,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   let pending: Data | undefined
   let lastStatus = '', commentNotice = '', armed = false, detected = 0, generated = 0, submitted = 0
   const guests = new Map<string, BrowserWindow>()
+  const guestInfo = new Map<string,{name:string;key:string}>()
+  const refreshGuests = new Set<string>()
+  let resumeGuest = ''
   const followed = new Set<string>()
   const seen = new Set<string>()
   const ready = new Set<string>()
@@ -234,6 +237,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   const stop = () => {
     const windows = [self, peer, reader, ...guests.values()]
     guests.clear()
+    guestInfo.clear()
+    refreshGuests.clear()
+    resumeGuest = ''
     self = peer = reader = pending = undefined
     scope = service = owner = profile = ''
     listening = armed = false
@@ -337,9 +343,19 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           return inspect(current,'comment:fan',name)
         })
     }
+    if (data.action==='guest_latest') {
+      const info = guestInfo.get(data.guest)
+      if (!listening || data.scope!==scope || !info?.key || info.key!==data.event || pending || resumeGuest)
+        return {error:'会话已变化或正在回复，请检查最新来信'}
+      resumeGuest = info.key
+      return {status:'已选择这位好友的最新来信，正在核对'}
+    }
     if (data.action === 'observe' && listening && data.guests && !pending) {
       const targets: string[] = JSON.parse(data.guests)
       for (const [slug, win] of guests) if (!targets.includes(slug) || win.isDestroyed()) {
+        if (guestInfo.get(slug)?.key===resumeGuest) resumeGuest=''
+        guestInfo.delete(slug)
+        refreshGuests.delete(slug)
         guests.delete(slug)
         ready.delete(slug)
         if (!win.isDestroyed()) win.destroy()
@@ -354,7 +370,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     let woke = 0
     if (data.action === 'observe' && armed && peer) {
       armed = false
-      woke = await Promise.race([wake(current), wake(peer)])
+      const waiting = [...guests].filter(([slug])=>guestInfo.has(slug) && !refreshGuests.has(slug))
+      woke = await Promise.race([wake(current), wake(peer), ...waiting.map(([,win])=>wake(win))])
       if (!live() && current===self) await recover()
       if (!live() || current!==self) return {status:'等待本机连接恢复'}
     }
@@ -544,17 +561,17 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }
     const dm = snapshot || await inspect(chat,'read')
+    let changedInbox=false, refreshOwner=false
     if (dm.id && dm.number===owner && me.unread) {
       const increased = unread>=0 && Number(me.unread)>unread
       if (unread<0 || increased || reopening) console.info('[小X接待] 私信同步', reopening?'已重连':increased?'未读增加':'已建立',dm.direction)
+      changedInbox=increased
       unread = Number(me.unread)
       if (increased && !reopening && dm.clean==='true' && seen.has(hash('dm'+dm.id))) {
         // The badge is only a wakeup. Re-read the original bound profile, preserving seen IDs.
-        reopening = true
-        await chat.loadURL(origin+'/user/'+profile)
-        return {status:'正在同步本人会话'}
+        refreshOwner = true
       }
-      reopening = false
+      if (dm.id) reopening = false
     }
     const notes = await notifications(current)
     if (current!==self || !live()) return {status:'等待本机连接恢复'}
@@ -591,12 +608,40 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     collect(dm)
     if (dm.direction==='out' && dm.id) seen.add(hash('dm'+dm.id))
     let connected = 0
-    for (const [slug, win] of guests) {
-      const item = await inspect(win, ready.has(slug) ? 'read' : 'open')
-      if (item.id && item.number && item.number!==owner && item.number!==service) {
-        connected++
-        collect(item, slug)
+    const snapshots = await Promise.all([...guests].map(async ([slug,win])=>({
+      slug,win,item:await inspect(win, ready.has(slug) && !refreshGuests.has(slug) ? 'read' : 'open')
+    })))
+    if (current!==self || !live()) return {status:'接待已停止'}
+    for (const {slug,win,item} of snapshots) {
+      if (guests.get(slug)!==win || !item.number || item.number===owner || item.number===service) {
+        guestInfo.delete(slug)
+        continue
       }
+      if (!item.id && item.empty!=='true') { guestInfo.delete(slug); continue }
+      const key = item.id ? hash('guest'+slug+item.id) : ''
+      const before = guestInfo.get(slug)
+      const incoming = item.direction==='in' && item.linked==='true'
+      const resuming = !!resumeGuest && (before?.key===resumeGuest || key===resumeGuest)
+      if (resuming) {
+        if (resumeGuest===key && incoming) {
+          seen.delete(key)
+          const rows:string[][]=JSON.parse(item.id)
+          if (/^\[[^\]]+\]$/.test(item.message) && rows[1]?.[0]==='in')
+            item.message=rows[1][1]+'\n'+item.message
+        }
+        resumeGuest=''
+      }
+      const refreshed = refreshGuests.delete(slug)
+      if (changedInbox && !refreshed && !resuming && before && item.clean==='true' && seen.has(key)) {
+        refreshGuests.add(slug)
+        void win.loadURL(origin+'/user/'+slug).catch(()=>refreshGuests.delete(slug))
+        continue
+      }
+      if (!ready.has(slug) && before && changedInbox && incoming) ready.add(slug)
+      if (item.direction==='out') seen.add(key)
+      guestInfo.set(slug,{name:item.alias,key:incoming?key:''})
+      connected++
+      collect(item,slug)
     }
     if (notes.list) for(const item of JSON.parse(notes.list).slice(0,2)) events.push({...item,channel:'comment'})
     for (const item of events) {
@@ -623,6 +668,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         .update(['xcagi-inbox-v2',scope,channel,guest,mode,event,hash(media),item.message.trim()].join(':')).digest('hex') : ''
       return {action:'draft',event,service,owner,channel,guest,proof,media,message:item.message,status:'小X正在生成回复'}
     }
+    if (refreshOwner) {
+      reopening = true
+      await chat.loadURL(origin+'/user/'+profile)
+      return {status:'正在同步本人会话'}
+    }
     if (notes.list) ready.add('comment')
     const status = [dm.status,notes.status,commentNotice,guests.size ? '仅聊天好友 '+connected+'/'+guests.size : ''].filter(Boolean).join(' · ')
     if (lastStatus !== status) {
@@ -630,6 +680,6 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       console.info('[小X接待]',status)
     }
     armed = Boolean(dm.id && notes.list)
-    return {status, watch:armed ? 'ready' : ''}
+    return {status, guestInfo:JSON.stringify(Object.fromEntries(guestInfo)), watch:armed ? 'ready' : ''}
   })
 }

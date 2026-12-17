@@ -132,8 +132,8 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
         system += device_guidance(context)
         system += (
             "网页或应用上的实际操作交给执行器，返回 enterprise。缺少专用接口不能据此声称没权限。"
-            "不要把历史任务失败当成本次的权限状态。仅聊天好友由主管理员在本机L5自动接待中按抖音主页管理。"
-            "加入名单、关注和主动发信是不同操作，不能互相替代。"
+            "不要把历史任务失败当成本次的权限状态。仅聊天好友由主管理员在本机L5自动接待中管理。本人私信可发「添加聊天好友 昵称1、昵称2」。"
+            "加入名单、关注和主动发信是不同操作。要允许聊天时，指导使用上述指令，不调用关注或通用工具，无回执不得声称已执行。"
         )
         if local_admin_request.get() and primary_admin(context):
             from app.application.tools.douyin_follow import PROMPT
