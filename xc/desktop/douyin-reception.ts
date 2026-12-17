@@ -23,7 +23,7 @@ export function arm(root: HTMLElement, profile?: string, fallback = 3000) {
     })
     const timer = setTimeout(finish, fallback)
     world.cancel = finish
-    observer.observe(root, {childList:true, subtree:true, characterData:true})
+    observer.observe(root, {childList:true, subtree:true, characterData:true, attributeFilter:['href']})
   })
 }
 
@@ -153,7 +153,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const point={x:Number(notes.x),y:Number(notes.y)}
       current.webContents.sendInputEvent({type:'mouseMove',...point})
       await delay(350)
-      if (live() && !current.isDestroyed() && (await inspect(current,'comment:read')).x) {
+      if (!live() || current.isDestroyed()) return notes
+      const hovered = await inspect(current,'comment:read')
+      if (hovered.list) return hovered
+      if (hovered.x && live() && !current.isDestroyed()) {
         current.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...point})
         current.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...point})
       }
@@ -191,9 +194,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   admin.ipc.handle('xcagi:reception', async (e, data: Data): Promise<Data> => {
     if (e.senderFrame !== admin.mainFrame) return {error:'管理窗口已关闭'}
     if (data.action === 'stop') { stop(); return {} }
-    if (!live() && data.action!=='observe') {
-      await recover()
-    }
+    if (!live()) await recover()
+    if (e.senderFrame !== admin.mainFrame) return {error:'管理窗口已关闭'}
     if (!live()) return data.action==='observe' ? {status:'等待本机连接恢复'} : {error:'本机连接中断，未操作'}
     if (data.action === 'open') {
       if (self || !/^[a-f0-9]{64}$/.test(data.scope) || !/^[\w-]{16,128}$/.test(data.profile)) return {error:'请核对绑定'}
@@ -220,6 +222,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (data.action === 'observe' && armed && peer) {
       armed = false
       woke = await Promise.race([wake(current), wake(peer)])
+      if (!live() && current===self) await recover()
       if (!live() || current!==self) return {status:'等待本机连接恢复'}
     }
     const reading = data.action==='observe' && listening && peer
@@ -298,22 +301,33 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           await delay(350)
         }
         if (result.state!=='opened') return {error: result.error || '找不到原评论入口'}
-        for(let n=0;n<15;n++){
-          await delay(400)
+        for(let n=0;n<=15;n++){
+          if (n) await delay(400)
           result = await inspect(win,'comment:target',event.id,data.reply)
           if(result.state==='targeted'||result.error) break
         }
         if(result.state!=='targeted') return {error: result.error || '未确认原评论作者和内容'}
-        await delay(450)
-        result=await inspect(win,'comment:submit',event.id,data.reply)
+        // Observe the rendered selection and draft. Neither probe writes to the editor.
+        const rendered = async (action: string) => {
+          const end = Date.now()+450
+          await Promise.race([delay(450), win.webContents.executeJavaScriptInIsolatedWorld(1001, [{
+            code:'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))'
+          }])])
+          let probe = await inspect(win,action,event.id,data.reply)
+          if (!['insert','enter','ready'].includes(probe.state) && Date.now()<end) {
+            await delay(end-Date.now())
+            probe = await inspect(win,action,event.id,data.reply)
+          }
+          return probe
+        }
+        result=await rendered('comment:submit')
         if (result.state==='insert' && live() && current===self) {
           // Use Chromium's editing pipeline so the controlled editor retains the text after rendering.
           await win.webContents.insertText(data.reply)
           result = {state:'enter'}
         }
         if (result.state==='enter') {
-          await delay(450)
-          const prepared=await inspect(win,'comment:confirm',event.id,data.reply)
+          const prepared=await rendered('comment:confirm')
           if (prepared.state!=='ready') {
             console.info('[小X接待] 评论未提交',prepared.state,prepared.status,prepared.error)
             return {error:prepared.error || prepared.status || '评论尚未就绪'}
@@ -378,6 +392,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     const dm = snapshot || await inspect(chat,'read')
     const notes = await notifications(current)
+    if (current!==self || !live()) return {status:'等待本机连接恢复'}
     if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
     if (dm.id && dm.direction==='in' && dm.message) events.push(dm)
