@@ -75,6 +75,29 @@ describe('useChatMessages', () => {
     messages = useChatMessages(ref('session-1'))
   })
 
+  it('keeps a dispatched turn through stale history without retaining unsent turns or resending', async () => {
+    const api = (await import('@/api/chat')).default
+    messages.addMessage('old optimistic draft', 'user', { turnId: 'not-sent' })
+    messages.addMessage('dispatched original', 'user', { turnId: 'sent' })
+    const original = messages.retainConversationMessages()
+    original.markDispatchAttempt('sent')
+    original.release()
+
+    const stalePage = { success: true, id: 'session-1', revision: 0,
+      messages: [{ id: 1, role: 'assistant', content: 'earlier server reply' }] }
+    vi.mocked(api.getConversation).mockResolvedValueOnce(stalePage as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    expect(messages.messages.value.filter(row => row.role === 'user').map(row => row.turnId)).toEqual(['sent'])
+
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      ...stalePage, revision: 1,
+      messages: [...stalePage.messages, { id: 2, role: 'user', content: 'server original', ui_payload: { turnId: 'sent' } }],
+    } as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    expect(messages.messages.value.filter(row => row.role === 'user').map(row => row.content)).toEqual(['server original'])
+    expect(api.saveMessage).not.toHaveBeenCalled()
+  })
+
   it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {
     const api = (await import('@/api/chat')).default
     messages.loadMessages([{ role: 'ai', content: 'current', time: '', persistence: { id: 'server:80', status: 'saved' } }],
