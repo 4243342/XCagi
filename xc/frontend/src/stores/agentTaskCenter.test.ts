@@ -1417,14 +1417,17 @@ describe('shared office stream consistency', () => {
       Stream.current.emit([task])
       const reads = apiMock.listTasks.mock.calls.length
       const runtimeReads = apiMock.getTaskRuntime.mock.calls.length
+      const detailHeartbeat = store.compactDetailHeartbeat
       apiMock.getTaskRuntime.mockResolvedValue({ success: true, data: { running: false, max_workers: 4, active_count: 0 } })
       await vi.advanceTimersByTimeAsync(30_000)
       expect(apiMock.listTasks).toHaveBeenCalledTimes(reads)
       expect(apiMock.getTaskRuntime).toHaveBeenCalledTimes(runtimeReads + 2)
+      expect(store.compactDetailHeartbeat).toBe(detailHeartbeat + 2)
       expect(store.runtime).toEqual({ running: false, max_workers: 4, active_count: 0 })
       store.drawerOpen = true
       await vi.advanceTimersByTimeAsync(15_000)
       expect(apiMock.listTasks).toHaveBeenCalledTimes(reads + 1)
+      expect(store.compactDetailHeartbeat).toBe(detailHeartbeat + 2)
     } finally {
       store.stop()
       vi.useRealTimers()

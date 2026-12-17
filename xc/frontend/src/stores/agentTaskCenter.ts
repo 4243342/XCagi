@@ -132,6 +132,7 @@ function mergeTaskSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary 
 
 export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const tasks = ref<AgentTaskSummary[]>([])
+  const compactDetailHeartbeat = ref(0)
   const selectedTask = ref<AgentTaskSummary | null>(null)
   const selectedTaskId = ref('')
   const drawerOpen = ref(false)
@@ -747,6 +748,8 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
         // The stream already updates badge counts. Only the open drawer needs full receipts.
         if (connected.value && !stale.value && !drawerOpen.value) {
+          // Wake the existing selected-detail watcher without another list request.
+          compactDetailHeartbeat.value++
           void refreshRuntime()
           return
         }
@@ -799,6 +802,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
 
   return {
     tasks,
+    compactDetailHeartbeat,
     selectedTask,
     selectedTaskId,
     drawerOpen,
