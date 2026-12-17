@@ -172,7 +172,7 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
         if (rows.isEmpty) throw StateError('没有识别到数据，请检查表头和内容');
         if (!await _confirmImport(file.name, rows: rows)) return;
         result = await _session
-            .request('api/excel/data/import/products', method: 'POST', body: {
+            .request('api/mod/xcagi-erp-domain-bridge/products/import-sheet', method: 'POST', body: {
           'file_name': file.name,
           'data': rows,
           'field_mapping': {
@@ -191,7 +191,7 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
       }
       if (mounted && _session.active) {
         _notice(_products
-            ? '导入 ${result['imported'] ?? 0} 条，跳过 ${result['skipped'] ?? 0} 条'
+            ? '导入 ${result['imported'] ?? 0} 条，跳过 ${result['skipped'] ?? 0} 条，失败 ${result['failed'] ?? 0} 条'
             : '导入完成');
         await _load();
       }

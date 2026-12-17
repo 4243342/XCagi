@@ -5,6 +5,7 @@
 """
 
 import logging
+import math
 from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import datetime
@@ -23,6 +24,73 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 _ATTENDANCE_TAG = "__from_attendance_detail__"
 _IMPORT_ERRORS = (*RECOVERABLE_ERRORS, IntegrityError, DataError)
+
+
+_PRODUCT_COLUMNS = {
+    "产品编码": "product_code",
+    "产品型号": "product_code",
+    "型号": "product_code",
+    "model_number": "product_code",
+    "产品名称": "product_name",
+    "名称": "product_name",
+    "name": "product_name",
+    "规格": "specification",
+    "单价": "unit_price",
+    "价格": "unit_price",
+    "price": "unit_price",
+    "单位": "unit",
+    "备注": "remark",
+    "description": "remark",
+}
+_PRODUCT_FIELDS = frozenset(_PRODUCT_COLUMNS.values())
+
+
+def normalize_product_import_rows(
+    rows: list[dict[str, Any]], field_mapping: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Flatten headers once for both spreadsheet input paths, without discarding price conflicts."""
+    mapping = {}
+    for source, target in (field_mapping or {}).items():
+        if not isinstance(source, str) or not isinstance(target, str):
+            raise ValueError("产品表头映射必须使用文本")
+        source, target = source.strip(), target.strip()
+        if not source or not target:
+            raise ValueError("产品表头映射不能为空")
+        old_field = _PRODUCT_COLUMNS.get(source, source)
+        field = _PRODUCT_COLUMNS.get(target, target)
+        if (old_field in _PRODUCT_FIELDS and field != old_field) or (
+            source != target and field not in _PRODUCT_FIELDS
+        ) or (source in mapping and mapping[source] != field):
+            raise ValueError("产品表头映射冲突")
+        mapping[source] = field
+
+    result = []
+    for index, row in enumerate(rows, start=2):
+        if not isinstance(row, dict):
+            raise ValueError(f"第 {index} 行缺少产品字段")
+        normalized: dict[str, Any] = {}
+        for header, raw in row.items():
+            source = str(header).strip()
+            field = mapping.get(source) or _PRODUCT_COLUMNS.get(source, source)
+            if field not in _PRODUCT_FIELDS:
+                continue
+            if isinstance(raw, (dict, list, bool)):
+                raise ValueError(f"第 {index} 行的产品字段必须使用数值或文本")
+            value = raw.strip() if isinstance(raw, str) else raw
+            if value is None or value == "":
+                continue
+            if field in normalized:
+                previous = normalized[field]
+                if str(previous) != str(value):
+                    try:
+                        equivalent_price = field == "unit_price" and float(previous) == float(value)
+                    except (TypeError, ValueError, OverflowError):
+                        equivalent_price = False
+                    if not equivalent_price:
+                        raise ValueError(f"第 {index} 行的产品字段有冲突（{field}）")
+            normalized[field] = str(value) if field != "unit_price" else value
+        result.append(normalized)
+    return result
 
 
 class ProductImportService(NeuroEventPublisherMixin):
@@ -80,7 +148,9 @@ class ProductImportService(NeuroEventPublisherMixin):
             if "unit_price" in row and row["unit_price"] is not None:
                 try:
                     price = float(row["unit_price"])
-                    if price < 0:
+                    if not math.isfinite(price):
+                        errors.append("单价格式不正确")
+                    elif price < 0:
                         errors.append("单价不能为负数")
                 except (ValueError, TypeError):
                     errors.append("单价格式不正确")
@@ -119,7 +189,7 @@ class ProductImportService(NeuroEventPublisherMixin):
                 is_duplicate = False
 
                 # 检查型号/编码是否重复（Excel 列名多为 product_code，库字段为 model_number）
-                code = (row.get("product_code") or row.get("model_number") or "").strip()
+                code = str(row.get("product_code") or row.get("model_number") or "").strip()
                 if code:
                     existing = db.query(Product).filter(Product.model_number == code).first()
                     if existing:
@@ -279,26 +349,8 @@ class ProductImportService(NeuroEventPublisherMixin):
                 frame = pd.read_csv(file_path, dtype=object)
             else:
                 frame = pd.read_excel(file_path, dtype=object)
-            aliases = {
-                "产品编码": "product_code",
-                "产品型号": "product_code",
-                "型号": "product_code",
-                "产品名称": "product_name",
-                "名称": "product_name",
-                "规格": "specification",
-                "单价": "unit_price",
-                "价格": "unit_price",
-                "单位": "unit",
-                "备注": "remark",
-            }
-            frame = frame.rename(
-                columns={
-                    column: aliases.get(str(column).strip(), str(column).strip())
-                    for column in frame.columns
-                }
-            )
             frame = frame.where(frame.notna(), None)
-            rows = [dict(row) for row in frame.to_dict(orient="records")]
+            rows = normalize_product_import_rows([dict(row) for row in frame.to_dict(orient="records")])
             for row in rows:
                 row.setdefault("unit", unit_name or "个")
             result = self.import_data(rows)

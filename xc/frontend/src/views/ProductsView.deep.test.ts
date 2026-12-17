@@ -145,7 +145,7 @@ describe('ProductsView deep', () => {
     expect(form).toBeInstanceOf(FormData)
     expect((form as FormData).get('excel_file')).toBe(file)
     expect((form as FormData).has('parse_mode')).toBe(false)
-    expect(api.post).toHaveBeenNthCalledWith(2, '/api/excel/data/import/products', {
+    expect(api.post).toHaveBeenNthCalledWith(2, '/api/mod/xcagi-erp-domain-bridge/products/import-sheet', {
       file_name: 'products.xlsx',
       data: rows,
       field_mapping: { name: 'name' },
