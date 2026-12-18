@@ -10,7 +10,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from typing import Any, cast
 
-from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_, select
+from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_, select, text
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -215,6 +215,12 @@ def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str, quer
     if dialect == "postgresql":
         return AgentRunRecord.run_id.in_(select(scoped.c.run_id).where(matches))
     return matches
+
+
+def _use_total_cost_cursor_plan(db: Session) -> None:
+    """Use the total-cost plan for filtered, server-cursor run scans."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SET LOCAL cursor_tuple_fraction = 1.0"))
 
 
 def _explicit_task_id(run: AgentRun) -> str:
@@ -1520,6 +1526,7 @@ class SQLAlchemyAgentRunRepository:
             result: list[AgentRun] = []
             if limit <= 0:
                 return result
+            _use_total_cost_cursor_plan(db)
             # Older rows store tenant only in their JSON payload. Filter before
             # applying the public limit, without loading all rows at once.
             for record in query.yield_per(100):

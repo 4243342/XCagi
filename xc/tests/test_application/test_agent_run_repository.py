@@ -173,6 +173,46 @@ def test_runtime_scope_keeps_legacy_scalar_and_alias_semantics(
         engine.dispose()
 
 
+def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock
+
+    from sqlalchemy import text
+
+    from app.application.agent_orchestrator import run_sql_repository
+    from app.application.agent_orchestrator.run_models import RunContextScope
+
+    repo = SQLAlchemyAgentRunRepository(session_factory=MagicMock())
+    monkeypatch.setattr(repo, "_ensure_schema", lambda: None)
+    monkeypatch.setattr(
+        run_sql_repository,
+        "_runtime_scope_candidates",
+        lambda *args, **kwargs: text("1 = 1"),
+    )
+
+    db = MagicMock()
+    db.get_bind.return_value.dialect.name = "postgresql"
+    db.query.return_value.filter.return_value.order_by.return_value.yield_per.return_value = iter(
+        ()
+    )
+
+    @contextmanager
+    def session_scope(*, read_only=False):
+        assert read_only is True
+        yield db
+
+    monkeypatch.setattr(repo, "_session_scope", session_scope)
+
+    repo.list_recent(
+        user_id="owner",
+        runtime_scope=RunContextScope("1", "", "session", 0),
+        limit=1,
+    )
+
+    executed_sql = " ".join(str(call.args[0]) for call in db.execute.call_args_list)
+    assert "SET LOCAL cursor_tuple_fraction = 1.0" in executed_sql
+
+
 @pytest.mark.parametrize("backend", ["memory", "sql"])
 def test_status_filter_precedes_matches_and_limit(tmp_path, backend):
     from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
