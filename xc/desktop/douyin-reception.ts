@@ -806,8 +806,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       ready.add(channel)
       detected = Date.now()
       let media = ''
-      if (channel === 'dm' && item.mediaCount) {
-        const read = await inspect(chat,'media',item.id,item.mediaCount)
+      if ((channel === 'dm' || channel === 'guest') && item.mediaCount) {
+        const source = channel === 'guest' ? guests.get(guest) : chat
+        if (!source) return {status:'来信画面来源未确认'}
+        const read = await inspect(source,'media',item.id,item.mediaCount)
         if (current !== self || !live() || !read.media) return {status:read.error || '未取得来信画面'}
         media = read.media
       }

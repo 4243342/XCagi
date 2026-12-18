@@ -445,6 +445,96 @@ async def test_public_channel_never_opens_private_chat(monkeypatch, channel):
     run.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_guest_visual_attachment_reaches_vision_model(monkeypatch):
+    import base64
+    import io
+    from contextlib import nullcontext
+
+    from PIL import Image
+
+    from app.application.agent_runtime import chat
+
+    monkeypatch.setattr(chat, "xiaox_admin", lambda context: True)
+    monkeypatch.setattr(reception, "request_model_scope", lambda request: nullcontext())
+    model = AsyncMock(
+        return_value={"choices": [{"message": {"content": '{"action":"reply","reply":"蓝色方块"}'}}]}
+    )
+    monkeypatch.setattr(reception.PersonaLlmClient, "chat_completion", model)
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "blue").save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    reply = await reception.owner_reply(
+        None,
+        {"tenant_id": "1", "_actor_authorization": {}, "recent_messages": [{"content": "private"}]},
+        "bound",
+        "guest",
+        "a" * 64,
+        "[图片]",
+        [],
+        {"multimodal_attachments": [{"kind": "image", "data_url": data_url}]},
+    )
+    assert reply == "蓝色方块"
+    sent = model.await_args.args[0]
+    assert "真实画面" in sent[0]["content"]
+    assert "private" not in str(sent)
+    assert isinstance(sent[-1]["content"], list)
+    assert any(
+        isinstance(part, dict) and part.get("type") == "image_url"
+        for part in sent[-1]["content"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_guest_private_image_is_forwarded_to_owner_reply(store, monkeypatch):
+    import json
+
+    from app.fastapi_routes import xcmax_admin
+
+    monkeypatch.setattr(
+        xcmax_admin, "_market_admin_proxy", AsyncMock(return_value={"level": 5, "identity_id": "x"})
+    )
+    monkeypatch.setattr(reception, "account", lambda ctx: (("1", "2", "3"), "bound"))
+    monkeypatch.setattr(
+        reception.wallet,
+        "browser_accounts",
+        lambda scope, p: {"role": "接待账号" if p[0] == "self" else "本人账号"},
+    )
+    monkeypatch.setattr(reception.wallet, "chat_contacts", lambda *a: ["guest_slug"])
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    data_url = "data:image/png;base64,AA=="
+    media = json.dumps([data_url])
+    event = {
+        "action": "draft",
+        "scope": "bound",
+        "service": "a",
+        "profile": "b",
+        "owner": "c",
+        "guest": "guest_slug",
+        "message": "[图片]",
+        "event": "9" * 64,
+        "channel": "guest",
+        "media": media,
+    }
+    digest = hashlib.sha256(media.encode()).hexdigest()
+    payload = f"xcagi-inbox-v2:bound:guest:guest_slug:manual:{event['event']}:{digest}:{event['message']}"
+    event["proof"] = hmac.digest(b"fixture", payload.encode(), "sha256").hex()
+    captured = {}
+
+    async def owner_reply(request, context, binding, channel, event_id, message, history, approval):
+        captured.update(channel=channel, approval=approval)
+        return "图里是蓝色方块。"
+
+    monkeypatch.setattr(reception, "owner_reply", owner_reply)
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    result = await reception.respond(request, {}, event)
+    assert result["action"] == "send" and result["reply"] == "图里是蓝色方块。"
+    assert captured["channel"] == "guest"
+    assert captured["approval"]["multimodal_attachments"] == [
+        {"kind": "image", "data_url": data_url}
+    ]
+
+
 def proof(scope, event, message, mode):
     digest = hashlib.sha256(b"").hexdigest()
     body = f"xcagi-inbox-v2:{scope}:dm::{mode}:{event}:{digest}:{message}"
