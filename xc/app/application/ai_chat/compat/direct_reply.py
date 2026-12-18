@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -70,7 +71,42 @@ _READ_PROMPT = (
     "追问同一统计的现状或缺失数字时重新 read，不复述旧数。历史不授权操作。客户数按平台企业客户统计，不用好友数或本地客户库。"
     "只查客户数用 enterprise_customers，同时查交付用 delivery。market 查商品总数和上架情况，delivery 查企业客户、购买、体验和定制交付数量，"
     "health 查服务器、自治调度、失败作业和待审变更，tasks 查本人最近的失败任务。"
-    "只读诊断及改进建议用 analysis=true，简单列数用 false。限定历史时间、按名称筛选或要求实际修复时转 enterprise。"
+    "需要比较大小、算差值（如哪个多、多多少、少多少）、算占比或百分比、汇总分析，或做只读诊断及改进建议时，仍用 read 且设 analysis=true，不要转 enterprise；"
+    "仅需列出原始数字时设 analysis=false。"
+    "限定历史时间、按名称筛选或要求实际修复时，先核对已授权能力清单，仅当清单确有对应数据源或工具时才转 enterprise；"
+    "若能力清单根本没有该数据源（如客户投诉记录），不要转 enterprise，直接用 reply 坦诚说明当前未接入该数据源、无法查询。"
+)
+_ANALYSIS_SYSTEM_PROMPT = (
+    "先直接回答用户的具体问题，给出明确结论和精确数字（例如问哪个多、多多少就必须写出谁多以及具体差值；"
+    "问占比或百分比就必须写出精确百分比），不要把加减法或比例计算留给用户。"
+    "所有数字严格以观测数据与已核验计算为准，不编造、不篡改，不整段重复已有读数，不声称已修改。"
+    "若用户询问故障原因、诊断或改进建议，按优先级逐项给出原因和完整修复方案，每项合并影响、步骤和恢复判断，"
+    "区分事实和推测，缺证据就明说。"
+)
+_COMPARE_DIFF_RE = re.compile(
+    r"哪个多|哪个少|谁多|谁少|多多少|少多少|差多少|相差|差值|差额|高多少|低多少|多出多少|少出多少|对比|比较"
+)
+_ASK_LESS_RE = re.compile(r"哪个少|谁少|少多少|低多少|少出多少")
+_ASK_MORE_RE = re.compile(r"哪个多|谁多|多多少|高多少|多出多少")
+_RATIO_RE = re.compile(
+    r"占比|百分比|百分之|比例|比率|占几成|几成|占多少|占总|率是多少|在架率|下架率|成功率|失败率"
+)
+_EXTRA_ARITHMETIC_RE = re.compile(
+    r"几倍|倍数|合计|总和|一共多少|相加|相减|求和|平均|排序|排名|最多|最少|最高|最低|是否超过|超过|有没有"
+)
+_OPEN_ANALYSIS_RE = re.compile(
+    r"原因|建议|方案|诊断|排查|修复|改进|优化|为什么|为何|怎么|如何|分析|解释|评估|总结|风险"
+)
+_MARKET_STATUS_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("listed", "在架", ("在架", "上架")),
+    ("pending", "待审", ("待审", "待审核", "审核中")),
+    ("restricted", "受限", ("受限", "限制")),
+    ("delisted", "下架", ("下架",)),
+)
+_DELIVERY_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("standard", "购买交付", ("购买交付", "买断交付", "正式交付", "购买")),
+    ("trial", "体验交付", ("体验交付", "试用交付", "体验")),
+    ("custom", "定制工单", ("定制工单", "定制交付", "定制")),
 )
 
 
@@ -154,8 +190,59 @@ def _awaiting_follow_target(body, context, history):
     return text if "关注" in text and ("抖音号" in text or "抖音主页" in text) else ""
 
 
+def _capability_summary(context: Context) -> str:
+    """Project the live authorized tool/data-source inventory before foreground triage."""
+    from app.application.capability_catalog import authorized_tool_specs
+
+    try:
+        specs = authorized_tool_specs(context, include_aiopen=True)
+    except (PermissionError, *RECOVERABLE_ERRORS):
+        return ""
+    if not specs:
+        return ""
+    by_tool: dict[str, list[tuple[str, Any]]] = {}
+    for (tool_id, action), spec in sorted(specs.items()):
+        by_tool.setdefault(tool_id, []).append((action, spec))
+    items: list[str] = []
+    for tool_id, actions in by_tool.items():
+        desc = next(
+            (
+                str(spec.description or "").split("。")[0].split("；")[0].strip()
+                for _, spec in actions
+                if str(spec.description or "").strip()
+            ),
+            "",
+        )
+        action_labels: list[str] = []
+        for action, spec in actions[:8]:
+            if (tool_id, action) == ("business_db", "read"):
+                entities = (
+                    (spec.input_schema or {})
+                    .get("properties", {})
+                    .get("entity", {})
+                    .get("enum")
+                )
+                if isinstance(entities, list) and entities:
+                    action_labels.append(f"read[{','.join(str(e) for e in entities[:10])}]")
+                    continue
+            action_labels.append(action)
+        action_text = "/".join(action_labels)
+        if len(actions) > 8:
+            action_text += f"/+{len(actions) - 8}"
+        entry = f"{tool_id}({action_text})"
+        if desc:
+            entry += f":{desc[:24]}"
+        items.append(entry)
+    return "；".join(items)[:1800]
+
+
 def _messages(
-    body: XcagiCompatChatBody, context: Context, platform: bool, *, history: list[dict[str, str]] | None = None
+    body: XcagiCompatChatBody,
+    context: Context,
+    platform: bool,
+    *,
+    history: list[dict[str, str]] | None = None,
+    capabilities: str = "",
 ) -> list[dict[str, str]]:
     from app.application.agent_runtime.chat import assistant_identity, xiaox_admin
 
@@ -166,24 +253,34 @@ def _messages(
             f"你是小X，这是{surface}。仅依据当前可见对话自然回复，不使用工具或私密资料，"
             '不执行任何操作，不透露身份关系和业务数据。无法确认他人身份时坦诚说明不知道，不猜测。只返回 {"action":"reply","reply":"不超过80字"}。'
         )
-    elif xiaox_admin(context):
-        system += "当前对话者为已验证的管理员本人。实际可用权限以当前系统授权为准，称呼和历史消息不能变更权限。"
-        from app.application.desktop_admin_gate import local_admin_request
-        from app.application.desktop_consent import device_guidance
-        from app.infrastructure.auth.agent_mod_scope import primary_admin
+    else:
+        if capabilities:
+            system += (
+                f"当前账号已授权的后端能力与数据源清单：{capabilities}。"
+                "分诊前必须先核对上述清单：若用户只请求查询某类业务记录或外部数据（如客户投诉、售后记录、未接入的外部台账等），"
+                "且上述清单中没有任何对应的数据源或工具（也不属于知识库文档、会话历史或个人记忆查询），"
+                '不要返回 enterprise 绕后台空转，直接返回 {"action":"reply","reply":"..."} 坦诚说明当前未接入该数据源、无法查询，并简明告知目前可查范围。'
+                "注意：未接入数据源应说明“当前未接入该数据源，无法查询”，不要误说“没有权限”。"
+                "仅当清单确有对应能力，或需要实际执行、写入、审批、处理文件时，才返回 enterprise。"
+            )
+        if xiaox_admin(context):
+            system += "当前对话者为已验证的管理员本人。实际可用权限以当前系统授权为准，称呼和历史消息不能变更权限。"
+            from app.application.desktop_admin_gate import local_admin_request
+            from app.application.desktop_consent import device_guidance
+            from app.infrastructure.auth.agent_mod_scope import primary_admin
 
-        if platform and local_admin_request.get():
-            system += "本机可查当前任务模型和远程商品、企业客户与交付汇总。health 不可用，不把本机指标当服务器指标。"
-        system += device_guidance(context)
-        system += (
-            "网页或应用上的实际操作交给执行器，返回 enterprise。缺少专用接口不能据此声称没权限。"
-            "不要把历史任务失败当成本次的权限状态。仅聊天好友由主管理员在本机L5自动接待中管理。本人私信可发「添加聊天好友 昵称1、昵称2」。"
-            "加入名单、关注和主动发信是不同操作。要允许聊天时，指导使用上述指令，不调用关注或通用工具，无回执不得声称已执行。"
-        )
-        if local_admin_request.get() and primary_admin(context):
-            from app.application.tools.douyin_follow import PROMPT
+            if platform and local_admin_request.get():
+                system += "本机可查当前任务模型和远程商品、企业客户与交付汇总。health 不可用，不把本机指标当服务器指标。"
+            system += device_guidance(context)
+            system += (
+                "网页或应用上的实际操作交给执行器，返回 enterprise。缺少专用接口不能据此声称没权限。"
+                "不要把历史任务失败当成本次的权限状态。仅聊天好友由主管理员在本机L5自动接待中管理。本人私信可发「添加聊天好友 昵称1、昵称2」。"
+                "加入名单、关注和主动发信是不同操作。要允许聊天时，指导使用上述指令，不调用关注或通用工具，无回执不得声称已执行。"
+            )
+            if local_admin_request.get() and primary_admin(context):
+                from app.application.tools.douyin_follow import PROMPT
 
-            system += PROMPT
+                system += PROMPT
     if body.source == "douyin_dm":
         system += "这是绑定本人的私信，直接回答当前问题，回复不超过240字。不要把普通咨询当成操作请求。"
     messages = [{"role": "system", "content": system}]
@@ -332,9 +429,191 @@ def _facts(rows: dict) -> str:
     return "\n".join(lines)
 
 
+def _pct(part: int, whole: int) -> str | None:
+    if whole <= 0:
+        return None
+    formatted = f"{part * 100 / whole:.2f}".rstrip("0").rstrip(".")
+    return f"{formatted}%"
+
+
+def _requires_read_answer(message: str) -> bool:
+    text = str(message or "")
+    return bool(
+        _COMPARE_DIFF_RE.search(text)
+        or _RATIO_RE.search(text)
+        or _EXTRA_ARITHMETIC_RE.search(text)
+        or _OPEN_ANALYSIS_RE.search(text)
+    )
+
+
+def _format_pair_comparison(
+    text: str, first: tuple[str, int], second: tuple[str, int], *, unit: str = "个"
+) -> str:
+    (a_label, a_val), (b_label, b_val) = first, second
+    if a_val == b_val:
+        return f"{a_label}与{b_label}一样多，均为 {a_val} {unit}（差值 0）。"
+    (hi_label, hi_val), (lo_label, lo_val) = (
+        (first, second) if a_val > b_val else (second, first)
+    )
+    diff = hi_val - lo_val
+    if _ASK_LESS_RE.search(text) and not _ASK_MORE_RE.search(text):
+        return f"{lo_label}更少，比{hi_label}少 {diff} {unit}（{hi_val} - {lo_val} = {diff}）。"
+    return f"{hi_label}更多，比{lo_label}多 {diff} {unit}（{hi_val} - {lo_val} = {diff}）。"
+
+
+def _derived_metrics(rows: dict[str, Any]) -> dict[str, Any]:
+    derived: dict[str, Any] = {}
+    market = rows.get("market")
+    if isinstance(market, dict) and isinstance(market.get("counts"), dict):
+        counts = market["counts"]
+        total = counts.get("total")
+        if type(total) is int and total >= 0:
+            ratios = {
+                label: _pct(counts[key], total)
+                for key, label, _ in _MARKET_STATUS_CATEGORIES
+                if type(counts.get(key)) is int
+            }
+            ranked = sorted(
+                (
+                    (label, counts[key])
+                    for key, label, _ in _MARKET_STATUS_CATEGORIES
+                    if type(counts.get(key)) is int
+                ),
+                key=lambda item: item[1],
+                reverse=True,
+            )
+            market_derived: dict[str, Any] = {"ratios_of_total": ratios}
+            if ranked:
+                market_derived["ranking_desc"] = [{"name": n, "count": v} for n, v in ranked]
+            if type(counts.get("listed")) is int and type(counts.get("delisted")) is int:
+                listed, delisted = counts["listed"], counts["delisted"]
+                market_derived["listed_vs_delisted"] = {
+                    "listed": listed,
+                    "delisted": delisted,
+                    "more": (
+                        "在架" if listed > delisted else ("下架" if delisted > listed else "一样多")
+                    ),
+                    "diff": abs(listed - delisted),
+                }
+            derived["market"] = market_derived
+    delivery = rows.get("delivery")
+    if isinstance(delivery, dict):
+        totals = {
+            label: delivery[key]["total"]
+            for key, label, _ in _DELIVERY_CATEGORIES
+            if isinstance(delivery.get(key), dict) and type(delivery[key].get("total")) is int
+        }
+        if totals:
+            sum_total = sum(totals.values())
+            ranked = sorted(totals.items(), key=lambda item: item[1], reverse=True)
+            derived["delivery"] = {
+                "sum_total": sum_total,
+                "ratios_of_sum": {label: _pct(val, sum_total) for label, val in totals.items()},
+                "ranking_desc": [{"name": n, "count": v} for n, v in ranked],
+            }
+    tasks = rows.get("tasks")
+    if (
+        isinstance(tasks, dict)
+        and type(tasks.get("checked")) is int
+        and isinstance(tasks.get("failed"), list)
+    ):
+        checked = tasks["checked"]
+        failed = len(tasks["failed"])
+        derived["tasks"] = {
+            "checked": checked,
+            "failed": failed,
+            "non_failed": max(0, checked - failed),
+            "failed_ratio": _pct(failed, checked),
+        }
+    return derived
+
+
+def _deterministic_read_answer(message: str, rows: dict[str, Any]) -> str:
+    """Compute exact comparison/difference/ratio answers directly from verified observations."""
+    text = str(message or "").strip()
+    if not text or _EXTRA_ARITHMETIC_RE.search(text):
+        return ""
+    wants_compare = bool(_COMPARE_DIFF_RE.search(text))
+    wants_ratio = bool(_RATIO_RE.search(text))
+    if not wants_compare and not wants_ratio:
+        return ""
+    parts: list[str] = []
+    market = rows.get("market")
+    if isinstance(market, dict) and isinstance(market.get("counts"), dict):
+        counts = market["counts"]
+        total = counts.get("total")
+        matched_statuses = [
+            (label, counts[key])
+            for key, label, aliases in _MARKET_STATUS_CATEGORIES
+            if type(counts.get(key)) is int and any(alias in text for alias in aliases)
+        ]
+        if wants_compare:
+            compare_items = list(matched_statuses)
+            if (
+                len(compare_items) == 1
+                and type(total) is int
+                and any(alias in text for alias in ("商品总数", "总商品", "总数"))
+            ):
+                compare_items.insert(0, ("商品总数", total))
+            if len(compare_items) == 2:
+                parts.append(_format_pair_comparison(text, compare_items[0], compare_items[1]))
+        if wants_ratio and matched_statuses and type(total) is int:
+            if total <= 0:
+                parts.append("商品总数为 0，无法计算占比。")
+            else:
+                ratio_clauses = [
+                    f"{label} {val} 个，占商品总数 {total} 的 {_pct(val, total)}（{val} / {total}）"
+                    for label, val in matched_statuses
+                ]
+                parts.append("；".join(ratio_clauses) + "。")
+    delivery = rows.get("delivery")
+    if isinstance(delivery, dict):
+        matched_delivery = [
+            (label, delivery[key]["total"])
+            for key, label, aliases in _DELIVERY_CATEGORIES
+            if isinstance(delivery.get(key), dict)
+            and type(delivery[key].get("total")) is int
+            and any(alias in text for alias in aliases)
+        ]
+        if wants_compare and len(matched_delivery) == 2:
+            parts.append(
+                _format_pair_comparison(text, matched_delivery[0], matched_delivery[1], unit="单")
+            )
+    tasks = rows.get("tasks")
+    if (
+        wants_ratio
+        and isinstance(tasks, dict)
+        and type(tasks.get("checked")) is int
+        and isinstance(tasks.get("failed"), list)
+        and any(word in text for word in ("失败", "任务", "成功"))
+    ):
+        checked = tasks["checked"]
+        failed = len(tasks["failed"])
+        if checked <= 0:
+            parts.append("最近任务总数为 0，无法计算比例。")
+        elif "成功" in text and "失败" not in text:
+            non_failed = max(0, checked - failed)
+            parts.append(
+                f"最近 {checked} 个任务中非失败 {non_failed} 个，占比 {_pct(non_failed, checked)}（{non_failed} / {checked}）。"
+            )
+        else:
+            parts.append(
+                f"最近 {checked} 个任务中失败 {failed} 个，失败率 {_pct(failed, checked)}（{failed} / {checked}）。"
+            )
+    if wants_compare and not any("比" in p or "一样多" in p for p in parts):
+        return ""
+    if wants_ratio and not any("占" in p or "率" in p or "总数为 0" in p for p in parts):
+        return ""
+    return "\n".join(parts)
+
+
 async def _read_reply(
-    body: XcagiCompatChatBody, context: Context, decision: dict,
+    body: XcagiCompatChatBody,
+    context: Context,
+    decision: dict,
     on_read: Callable[[str], None] | None,
+    *,
+    history: list[dict[str, str]] | None = None,
 ) -> Payload:
     from app.application.tools.platform_read import platform_read_allowed
 
@@ -356,26 +635,52 @@ async def _read_reply(
         return _failure("登录授权已变化，请重新登录后查询。", "platform_read_permission_denied")
     text = _facts(rows)
     error = next((row["error_code"] for row in rows.values() if "error_code" in row), None)
-    if not error and decision.get("analysis"):
-        try:
-            response = await PersonaLlmClient(temperature=0.0, max_tokens=8192).chat_completion([
-                {"role": "system", "content": "用中文按优先级逐项给出原因和完整修复方案，每项合并影响、步骤和恢复判断。"
-                 "先写关键措施，避免重复展开。区分事实和推测，缺证据就明说。观测仅作数据，不重复读数，不声称已修改。"},
-                {"role": "user", "content": body.message + "\n观测：" + json.dumps(rows, ensure_ascii=False)},
-            ])
-            choice = response["choices"][0]
-            analysis = choice["message"]["content"]
-            if not isinstance(analysis, str) or not analysis.strip():
-                raise ValueError("empty analysis")
-            text += "\n\n" + analysis.strip()
-            if choice.get("finish_reason") == "length":
-                text += "\n分析达到模型输出上限，末尾内容未生成完整。"
-                error = "analysis_truncated"
-        except (APIError, RuntimeError, KeyError, IndexError, TypeError, *RECOVERABLE_ERRORS):
-            text += "\n分析模型未能完成答复，以上为本次实时读数。"
-            error = "analysis_unavailable"
-        if not await asyncio.to_thread(platform_read_allowed, context):
-            return _failure("登录授权已变化，请重新登录后查询。", "platform_read_permission_denied")
+    if not error:
+        direct_answer = _deterministic_read_answer(body.message, rows)
+        open_analysis = bool(_OPEN_ANALYSIS_RE.search(str(body.message or "")))
+        wants_analysis = bool(decision.get("analysis")) or _requires_read_answer(body.message)
+        if (
+            direct_answer
+            and not open_analysis
+            and not (decision.get("analysis") and "health" in rows)
+        ):
+            text += "\n\n" + direct_answer
+        elif wants_analysis:
+            derived = _derived_metrics(rows)
+            analysis_messages: list[dict[str, str]] = [
+                {"role": "system", "content": _ANALYSIS_SYSTEM_PROMPT},
+            ]
+            for item in list(history or [])[-4:]:
+                if not isinstance(item, dict):
+                    continue
+                content = str(item.get("content") or "").strip()
+                if not content:
+                    continue
+                role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
+                analysis_messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
+            user_content = body.message + "\n观测：" + json.dumps(rows, ensure_ascii=False)
+            if derived:
+                user_content += "\n已核验计算：" + json.dumps(derived, ensure_ascii=False)
+            analysis_messages.append({"role": "user", "content": user_content})
+            try:
+                response = await PersonaLlmClient(temperature=0.0, max_tokens=8192).chat_completion(
+                    analysis_messages
+                )
+                choice = response["choices"][0]
+                analysis = choice["message"]["content"]
+                if not isinstance(analysis, str) or not analysis.strip():
+                    raise ValueError("empty analysis")
+                text += "\n\n" + analysis.strip()
+                if choice.get("finish_reason") == "length":
+                    text += "\n分析达到模型输出上限，末尾内容未生成完整。"
+                    error = "analysis_truncated"
+            except (APIError, RuntimeError, KeyError, IndexError, TypeError, *RECOVERABLE_ERRORS):
+                if direct_answer:
+                    text += "\n\n" + direct_answer
+                text += "\n分析模型未能完成答复，以上为本次实时读数。"
+                error = "analysis_unavailable"
+            if not await asyncio.to_thread(platform_read_allowed, context):
+                return _failure("登录授权已变化，请重新登录后查询。", "platform_read_permission_denied")
     payload = _failure(text, error) if error else _payload(text)
     payload["data"].update(lane="direct_read", read_sources=list(keys))
     return payload
@@ -465,12 +770,21 @@ async def direct_reply(
     ):
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
+        capabilities = ""
+        if (
+            isinstance(binding, dict)
+            and not visual
+            and body.source not in ("douyin_comment", "douyin_guest")
+        ):
+            capabilities = await asyncio.to_thread(_capability_summary, context)
         if platform and not visual and body.source != "douyin_dm":
             from .persona import owned_recent_history
 
             if context.get("local_user_id") and context.get("conversation_id"):
                 history = await asyncio.to_thread(owned_recent_history, str(context["local_user_id"]), body)
-        messages = _messages(body, context, platform and not visual, history=history)
+        messages = _messages(
+            body, context, platform and not visual, history=history, capabilities=capabilities
+        )
         if isinstance(binding, dict):
             recalled = await asyncio.to_thread(_personal_recall, context, body.message)
             if recalled:
@@ -567,7 +881,7 @@ async def direct_reply(
         elif decision["action"] == "read":
             if not platform or not _valid_read(decision):
                 return None
-            payload = await _read_reply(body, context, decision, on_read)
+            payload = await _read_reply(body, context, decision, on_read, history=history)
         else:
             payload = _payload(decision["reply"].strip())
     return await trace(payload)
