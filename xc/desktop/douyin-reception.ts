@@ -293,44 +293,51 @@ async function surface(profile: string, action: string, expected: string, reply:
   if (action === 'focus' || action === 'mediaDraft' || action === 'pasteImage') {
     if (id !== expected || !linked || (action !== 'mediaDraft' && direction !== 'in'))
       return {state:'changed', error:'来信有变化，未发送'}
-    const imageDraft = () => {
+    const mediaDraft = () => {
       const inline = !!editor.querySelector('img,video') || /background-image:\s*url/i.test(editor.innerHTML || '')
       const top = editor.getBoundingClientRect().top
-      return inline || all(chat,'img').some(img => {
-        if (img.closest('[data-message-server-id],[class*="ChatHeader"],[class*="messageMessageBox"]')) return false
-        const box = img.getBoundingClientRect()
+      return inline || all(chat,'img,video').some(media => {
+        if (media.closest('[data-message-server-id],[class*="ChatHeader"],[class*="messageMessageBox"]')) return false
+        const box = media.getBoundingClientRect()
         return box.width >= 24 && box.height >= 24 && box.bottom <= top + 16 && box.bottom >= top - 260
       })
     }
-    if (action === 'mediaDraft') return imageDraft() ? {state:'ready'} : {state:'changed', error:'图片未进入输入框'}
+    if (action === 'mediaDraft') return mediaDraft() ? {state:'ready'} : {state:'changed', error:'图片或视频未进入输入框'}
     if (text(editor) || (editor as HTMLTextAreaElement).value?.trim())
       return {error:'输入框已有草稿，未覆盖'}
     editor.focus()
     editor.click()
     if (document.activeElement !== editor) return {error:'无法聚焦输入框'}
     if (action === 'focus') return {state:'focused'}
-    if (!reply.startsWith('data:image/')) return {error:'图片格式不支持'}
+    const video = reply.startsWith('data:video/')
+    if (!video && !reply.startsWith('data:image/')) return {error:'媒体格式不支持'}
     try {
       const blob = await (await fetch(reply)).blob()
-      if (!blob.size || blob.size > 8 * 1024 * 1024) return {error:'图片过大或为空'}
-      const file = new File([blob], 'xiaox.' + (blob.type.split('/')[1] || 'png'), {type: blob.type || 'image/png'})
+      const kind = blob.type.startsWith('video/') ? 'video' : 'image'
+      if (!blob.size || blob.size > (kind === 'video' ? 12 : 8) * 1024 * 1024)
+        return {error:'图片或视频过大或为空'}
+      const ext = kind === 'video' ? (blob.type === 'video/quicktime' ? 'mov' : blob.type.split('/')[1] || 'mp4') : 'png'
+      const file = new File([blob], 'xiaox.' + ext, {type: blob.type || (video ? 'video/mp4' : 'image/png')})
       const transfer = new DataTransfer()
       transfer.items.add(file)
       editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}))
-      await new Promise(done => setTimeout(done, 800))
-      if (!imageDraft()) {
-        const input = Array.from(document.querySelectorAll<HTMLInputElement>('input[type=file]'))
-          .find(el => !el.accept || /image/i.test(el.accept))
+      await new Promise(done => setTimeout(done, 1000))
+      if (!mediaDraft()) {
+        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[type=file]'))
+        const input = inputs.find(el => {
+          const accept = (el.accept || '').toLowerCase()
+          return !accept || accept.includes('*') || accept.includes(kind)
+        })
         if (input) {
           input.files = transfer.files
           input.dispatchEvent(new Event('change', {bubbles: true}))
-          await new Promise(done => setTimeout(done, 800))
+          await new Promise(done => setTimeout(done, kind === 'video' ? 1800 : 800))
         }
       }
     } catch {
-      return {error:'图片粘贴失败'}
+      return {error:'图片或视频粘贴失败'}
     }
-    return imageDraft() ? {state:'ready'} : {state:'changed', error:'图片未进入输入框'}
+    return mediaDraft() ? {state:'ready'} : {state:'changed', error:'图片或视频未进入输入框'}
   }
   if (action === 'send' || action === 'confirm' || action === 'append') {
     if (action === 'append') {
@@ -591,10 +598,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const win = event.guest ? guests.get(event.guest) : event.channel === 'dm' ? chat : current
       if (!win || win.isDestroyed()) return {error:'接待会话已关闭'}
       const isComment = event.channel==='comment'
-      const media = typeof data.media === 'string' && data.media.startsWith('data:image/') && data.media.length <= MEDIA_MAX_CHARS
+      const media = typeof data.media === 'string' && data.media.length <= MEDIA_MAX_CHARS
+        && (data.media.startsWith('data:image/') || data.media.startsWith('data:video/'))
         ? data.media : ''
       if (media) {
-        if (isComment) return {error:'评论不支持图片发送'}
+        if (isComment) return {error:'评论不支持图片或视频发送'}
         if (data.action === 'send') event.media = media
       }
       const receipt = () => {

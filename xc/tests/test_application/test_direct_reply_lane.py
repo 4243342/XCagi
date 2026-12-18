@@ -145,6 +145,35 @@ async def test_local_admin_saves_and_sends_sticker(monkeypatch, tmp_path):
     call.assert_not_awaited()
 
 
+async def test_local_admin_saves_and_sends_video(monkeypatch, tmp_path):
+    import base64
+
+    from app.application import media_companion
+
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
+    data_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
+    saved = await lane.direct_reply(
+        Mock(),
+        _body("存视频"),
+        _context(
+            _local_admin_request=True,
+            local_user_id="1",
+            tenant_id=1,
+            multimodal_attachments=[{"kind": "video", "data_url": data_url}],
+        ),
+    )
+    assert saved is not None and "已存为视频" in saved["response"]
+    sent = await lane.direct_reply(
+        Mock(),
+        _body("发视频"),
+        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
+    )
+    assert sent is not None and "![视频](data:video/mp4;base64," in sent["response"]
+    call.assert_not_awaited()
+
+
 def test_generated_image_url_is_materialized_for_sending(monkeypatch):
     from app.application import media_companion
     from app.application.tools.workflow_tools import dispatch

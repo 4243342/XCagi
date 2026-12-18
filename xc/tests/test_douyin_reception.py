@@ -529,6 +529,25 @@ async def test_guest_generate_and_sticker_send_return_media(monkeypatch, tmp_pat
     assert sent == "[图片]"
     assert send_approval["_outbox_media"].startswith("data:image/png;base64,")
 
+    video_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
+    saved_video = await reception.owner_reply(
+        None,
+        context,
+        "bound",
+        "guest",
+        "b" * 64,
+        "存视频",
+        [],
+        {"multimodal_attachments": [{"kind": "video", "data_url": video_url}]},
+    )
+    assert "已存为视频" in saved_video
+    video_approval = {}
+    sent_video = await reception.owner_reply(
+        None, context, "bound", "guest", "c" * 64, "发视频", [], video_approval
+    )
+    assert sent_video == "[视频]"
+    assert video_approval["_outbox_media"].startswith("data:video/mp4;base64,")
+
 
 @pytest.mark.asyncio
 async def test_guest_private_image_is_forwarded_to_owner_reply(store, monkeypatch):

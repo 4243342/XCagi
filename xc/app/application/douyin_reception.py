@@ -438,7 +438,14 @@ async def owner_reply(request, context, binding, channel, event, message, histor
             for item in attachments or []
             if isinstance(item, dict) and item.get("kind") == "image"
         ]
-        intent = media_companion.detect_media_intent(message, has_image=bool(image_urls))
+        video_urls = [
+            str(item.get("data_url") or "")
+            for item in attachments or []
+            if isinstance(item, dict) and item.get("kind") == "video"
+        ]
+        intent = media_companion.detect_media_intent(
+            message, has_image=bool(image_urls), has_video=bool(video_urls)
+        )
         if intent:
             if intent == "save_sticker":
                 saved = await asyncio.to_thread(
@@ -448,6 +455,14 @@ async def owner_reply(request, context, binding, channel, event, message, histor
                     f"已存为表情包（{len(saved)} 张）。以后说「发表情包」我就发给你。"
                     if saved else "把要存的表情包图片一起发给我，再说「存表情包」。"
                 )
+            if intent == "save_video":
+                saved = await asyncio.to_thread(
+                    media_companion.save_videos_from_message, video_urls, message
+                )
+                return (
+                    f"已存为视频（{len(saved)} 个）。以后说「发视频」我就发给你。"
+                    if saved else "把要存的视频一起发给我（MP4/WebM/MOV，12MB 内），再说「存视频」。"
+                )
             if intent == "send_sticker":
                 sticker = await asyncio.to_thread(media_companion.latest_sticker, "")
                 if sticker:
@@ -455,6 +470,16 @@ async def owner_reply(request, context, binding, channel, event, message, histor
                         approval["_outbox_media"] = sticker
                     return "[图片]"
                 return "我还没有存表情包，先发我一张图说「存表情包」吧。"
+            if intent == "send_video":
+                video = await asyncio.to_thread(media_companion.latest_video)
+                video = video or (video_urls[0] if video_urls else "")
+                if video.startswith("data:video/"):
+                    if isinstance(approval, dict):
+                        approval["_outbox_media"] = video
+                    return "[视频]"
+                return "我还没有存视频，先发我一个视频说「存视频」吧。"
+            if intent == "generate_video":
+                return "视频生成暂未接通，当前可以先发视频给我说「存视频」，再说「发视频」直接发送。"
             urls, error = await asyncio.to_thread(
                 media_companion.generate_images, context, message
             )
@@ -930,7 +955,11 @@ async def respond(request, context, data, background=None):
             raise ValueError("重复来信，已停止发送")
         decision = {"action": "send", "event": event, "scope": binding, "reply": reply}
         outbox_media = options.get("_outbox_media") if isinstance(options, dict) else ""
-        if isinstance(outbox_media, str) and outbox_media.startswith("data:image/"):
+        if (
+            isinstance(outbox_media, str)
+            and len(outbox_media) <= 24 * 1024 * 1024
+            and outbox_media.startswith(("data:image/", "data:video/"))
+        ):
             decision["media"] = outbox_media
         if task_run:
             if not await asyncio.to_thread(followup_create, binding, event, task_run, message):

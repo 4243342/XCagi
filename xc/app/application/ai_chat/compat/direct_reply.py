@@ -675,6 +675,9 @@ async def direct_reply(
         has_image=isinstance(attachments, list) and any(
             isinstance(item, dict) and item.get("kind") == "image" for item in attachments
         ),
+        has_video=isinstance(attachments, list) and any(
+            isinstance(item, dict) and item.get("kind") == "video" for item in attachments
+        ),
     )
     eligible = direct_reply_eligible(body, context)
     if visual and context.get("retry_of"):
@@ -726,9 +729,33 @@ async def direct_reply(
                     f"已存为表情包（{len(saved)} 张）。以后说「发表情包」我就发给你。"
                     if saved else "请把要存的表情包图片一起上传，再说「存表情包」。"
                 )
+            elif media_intent == "save_video":
+                urls = [
+                    str(item.get("data_url") or "")
+                    for item in attachments or []
+                    if isinstance(item, dict) and item.get("kind") == "video"
+                ]
+                saved = await asyncio.to_thread(
+                    media_companion.save_videos_from_message, urls, body.message
+                )
+                answer = (
+                    f"已存为视频（{len(saved)} 个）。以后说「发视频」我就发出去。"
+                    if saved else "请把要存的视频一起上传（MP4/WebM/MOV，12MB 内），再说「存视频」。"
+                )
             elif media_intent == "send_sticker":
                 sticker = await asyncio.to_thread(media_companion.latest_sticker, "")
                 answer = f"![表情包]({sticker})" if sticker else "我还没有存表情包，先上传一张图说「存表情包」吧。"
+            elif media_intent == "send_video":
+                video = await asyncio.to_thread(media_companion.latest_video)
+                if not video:
+                    video = next((
+                        str(item.get("data_url") or "")
+                        for item in attachments or []
+                        if isinstance(item, dict) and item.get("kind") == "video"
+                    ), "")
+                answer = f"![视频]({video})" if video else "我还没有存视频，先上传一个视频说「存视频」吧。"
+            elif media_intent == "generate_video":
+                answer = "视频生成暂未接通，当前可以先上传视频说「存视频」，再说「发视频」直接发送。"
             else:
                 urls, error = await asyncio.to_thread(
                     media_companion.generate_images, context, body.message

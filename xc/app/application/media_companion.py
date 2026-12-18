@@ -14,15 +14,24 @@ from typing import Any
 from app.utils.path_io.path_utils import get_app_data_dir
 
 _IMAGE_DATA = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$", re.S)
+_VIDEO_DATA = re.compile(r"^data:video/(mp4|webm|quicktime);base64,(.+)$", re.S)
 _IMAGE_SAVE = re.compile(r"(?:存|保存|收藏|收下|留着).{0,10}(?:表情包?|表情|图片?|图|照片)")
+_VIDEO_SAVE = re.compile(r"(?:存|保存|收藏|收下|留着).{0,10}(?:视频|短片|影片)")
 _IMAGE_GENERATE = re.compile(
     r"(?:帮我|请|麻烦)?(?:生成|画|绘制|制作|做(?:一|1)?[张幅个份]?|来(?:一|1)?[张幅个]|整(?:一|1)?[张幅个])"
     r"[^。！？?!]{0,60}(?:图片|图|插画|头像|海报|表情包|表情)"
     r"|(?:帮我|请|麻烦)?(?:画|绘制)(?:一|个|张|幅|副|只|位)?[^。！？?!]{1,30}$"
 )
+_VIDEO_GENERATE = re.compile(
+    r"(?:帮我|请|麻烦)?(?:生成|制作|做(?:一|1)?(?:个|段|条)?)"
+    r"[^。！？?!]{0,60}(?:视频|短片|影片)"
+)
 _IMAGE_SEND = re.compile(r"(?:发|来|丢|整|给|要).{0,6}(?:表情包?|表情|图片?|图|照片)")
+_VIDEO_SEND = re.compile(r"(?:发|来|丢|整|给|要|播放|放).{0,8}(?:视频|短片|影片)")
 _MAX_STICKER_BYTES = 8 * 1024 * 1024
 _MAX_STICKERS = 200
+_MAX_VIDEO_BYTES = 12 * 1024 * 1024
+_MAX_VIDEOS = 50
 _LOCK = threading.Lock()
 
 
@@ -51,16 +60,24 @@ def _save_index(entries: list[dict[str, Any]]) -> None:
     temp.replace(path)
 
 
-def detect_media_intent(message: str, *, has_image: bool = False) -> str | None:
+def detect_media_intent(
+    message: str, *, has_image: bool = False, has_video: bool = False
+) -> str | None:
     text = str(message or "").strip()
     if not text:
         return None
     if _IMAGE_SAVE.search(text):
         return "save_sticker"
+    if _VIDEO_SAVE.search(text):
+        return "save_video"
     if _IMAGE_GENERATE.search(text):
         return "generate_image"
+    if _VIDEO_GENERATE.search(text):
+        return "generate_video"
     if _IMAGE_SEND.search(text):
         return "send_sticker"
+    if _VIDEO_SEND.search(text):
+        return "send_video"
     return None
 
 
@@ -142,6 +159,103 @@ def latest_sticker(query: str = "") -> str | None:
 def save_stickers_from_message(data_urls: list[str], message: str) -> list[dict[str, Any]]:
     note = re.sub(r"^(?:帮我|请)?(?:存|保存|收藏|收下|留着)(?:一下)?(?:为|成|当)?(?:表情包?|表情)?", "", str(message or "")).strip()
     return save_sticker_images(data_urls, note)
+
+
+def _video_dir() -> Path:
+    path = Path(get_app_data_dir()) / "videos"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _video_index_path() -> Path:
+    return _video_dir() / "index.json"
+
+
+def _load_video_index() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(_video_index_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_video_index(entries: list[dict[str, Any]]) -> None:
+    path = _video_index_path()
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(entries[-_MAX_VIDEOS:], ensure_ascii=False, indent=1), encoding="utf-8")
+    temp.replace(path)
+
+
+def _decode_video(data_url: str) -> tuple[bytes, str] | None:
+    if not isinstance(data_url, str):
+        return None
+    match = _VIDEO_DATA.match(data_url.strip())
+    if not match:
+        return None
+    try:
+        raw = base64.b64decode(match.group(2), validate=True)
+    except (ValueError, TypeError):
+        return None
+    if not raw or len(raw) > _MAX_VIDEO_BYTES:
+        return None
+    return raw, match.group(1).lower()
+
+
+def save_videos(data_urls: list[str], note: str = "") -> list[dict[str, Any]]:
+    saved: list[dict[str, Any]] = []
+    with _LOCK:
+        entries = _load_video_index()
+        directory = _video_dir()
+        for url in data_urls[:4]:
+            decoded = _decode_video(url)
+            if not decoded:
+                continue
+            raw, mime = decoded
+            digest = hashlib.sha256(raw).hexdigest()
+            ext = "mov" if mime == "quicktime" else mime
+            filename = f"{digest[:20]}.{ext}"
+            path = directory / filename
+            if not path.exists():
+                path.write_bytes(raw)
+            entry = next((item for item in entries if item.get("id") == digest[:20]), None)
+            if entry is None:
+                entry = {
+                    "id": digest[:20],
+                    "file": filename,
+                    "mime": mime,
+                    "note": note[:120],
+                    "created_at": datetime.now(UTC).isoformat(),
+                }
+                entries.append(entry)
+            elif note and note[:120] not in str(entry.get("note") or ""):
+                entry["note"] = f"{entry.get('note', '')} {note}"[:120]
+            saved.append(entry)
+        entries = entries[-_MAX_VIDEOS:]
+        _save_video_index(entries)
+        keep = {str(item.get("file")) for item in entries}
+        for old in directory.iterdir():
+            if old.is_file() and old.name != "index.json" and old.suffix != ".tmp" and old.name not in keep:
+                old.unlink(missing_ok=True)
+    return saved
+
+
+def latest_video() -> str | None:
+    with _LOCK:
+        for entry in reversed(_load_video_index()):
+            path = _video_dir() / str(entry.get("file") or "")
+            if not path.is_file():
+                continue
+            raw = path.read_bytes()
+            if not raw or len(raw) > _MAX_VIDEO_BYTES:
+                continue
+            mime = str(entry.get("mime") or "mp4")
+            return f"data:video/{mime};base64,{base64.b64encode(raw).decode()}"
+    return None
+
+
+def save_videos_from_message(data_urls: list[str], message: str) -> list[dict[str, Any]]:
+    note = re.sub(r"^(?:帮我|请)?(?:存|保存|收藏|收下|留着)(?:一下)?(?:为|成|当)?(?:视频|短片|影片)?", "", str(message or "")).strip()
+    return save_videos(data_urls, note)
 
 
 def _fetch_image_data_url(url: str) -> str | None:

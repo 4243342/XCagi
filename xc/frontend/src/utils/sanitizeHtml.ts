@@ -99,12 +99,19 @@ export function normalizeServerContentToHtml(raw: unknown): string {
 /** AI 气泡：Markdown → HTML 后再消毒；允许代码块复制按钮与图片等 Markdown 产物 */
 const CHAT_MARKDOWN_CONFIG: Config = {
   ...CHAT_BUBBLE_CONFIG,
-  ALLOWED_TAGS: [...(CHAT_BUBBLE_CONFIG.ALLOWED_TAGS as string[]), 'img', 'button'],
+  ALLOWED_TAGS: [...(CHAT_BUBBLE_CONFIG.ALLOWED_TAGS as string[]), 'img', 'video', 'button'],
+  ADD_DATA_URI_TAGS: ['video'],
   ALLOWED_ATTR: [
     ...(CHAT_BUBBLE_CONFIG.ALLOWED_ATTR as string[]),
     'src',
     'alt',
     'type',
+    'controls',
+    'playsinline',
+    'preload',
+    'poster',
+    'loop',
+    'muted',
     'data-copy',
     'data-lang',
     'data-source',
@@ -114,13 +121,15 @@ const CHAT_MARKDOWN_CONFIG: Config = {
   ],
 }
 
-function chatMarkdownImageAttrHook(node: Element, event: UponSanitizeAttributeHookEvent) {
-  if (node.tagName !== 'IMG' || event.attrName !== 'src') return
+function chatMarkdownMediaAttrHook(node: Element, event: UponSanitizeAttributeHookEvent) {
+  if ((node.tagName !== 'IMG' && node.tagName !== 'VIDEO') || event.attrName !== 'src') return
   const value = event.attrValue.trim()
-  // DOMPurify's data-URI image exception bypasses ALLOWED_URI_REGEXP.
-  if (/^data:/i.test(value) && !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(value)) {
-    event.keepAttr = false
-  }
+  // DOMPurify's data-URI media exception bypasses ALLOWED_URI_REGEXP.
+  if (!/^data:/i.test(value)) return
+  const allowed = node.tagName === 'IMG'
+    ? /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/i
+    : /^data:video\/(mp4|webm|quicktime);base64,[A-Za-z0-9+/]+={0,2}$/i
+  if (!allowed.test(value)) event.keepAttr = false
 }
 
 const SALES_CONTRACT_SANITIZE_CONFIG: Config = {
@@ -154,11 +163,11 @@ export function sanitizeChatBubbleMarkdown(raw: string | undefined | null): stri
   const stripped = stripInternalMarkers(String(raw ?? ''))
   if (!stripped) return ''
   const html = renderMarkdown(stripped)
-  DOMPurify.addHook('uponSanitizeAttribute', chatMarkdownImageAttrHook)
+  DOMPurify.addHook('uponSanitizeAttribute', chatMarkdownMediaAttrHook)
   try {
     return DOMPurify.sanitize(html, CHAT_MARKDOWN_CONFIG)
   } finally {
-    DOMPurify.removeHook('uponSanitizeAttribute', chatMarkdownImageAttrHook)
+    DOMPurify.removeHook('uponSanitizeAttribute', chatMarkdownMediaAttrHook)
   }
 }
 
