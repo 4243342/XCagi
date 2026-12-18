@@ -1,4 +1,5 @@
 ## Unreleased
+- 优化 Agent 报错可读性与只读步骤自动恢复：在 `public_step_errors.py` 与 `runtime_error_surface.py` 中为 27+ 宿主错误码补充明确、安全、可操作的中文提示与下一步指引，并将 `blocked`/`timed_out` 步骤纳入 `public_run_error`；在 `run_repair.py` 中允许安全的只读幂等低风险工具在 `tool_rate_limited`/`tool_concurrency_limited`/`tool_admission_timeout` 下自动退避重试并读取 `retry_after`；在前端 `runtimeRunChatEvents.ts` 中透出 `step.repair_applied`/`step.retry_scheduled` 恢复进度与白名单模型/核验/工具失败原因（不泄露原始异常或私密文本）。
 - 小X平台只读保留原调用总时限，防止慢响应超时后被误记为成功；无原预算的请求保持原网络超时策略（#3021）。
 - 管理端定时任务在原派工、工具入参或原接单证据无法生成严格 JSON 摘要时沿现有授权拒绝处理，保留原账本和身份约束（#1663）。
 - 固定版式送货单明细超过模板容量时明确提示拆分，不再输出合计覆盖明细的错误文件。

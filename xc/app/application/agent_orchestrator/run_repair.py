@@ -256,6 +256,22 @@ class RunRepair:
         from app.infrastructure.llm.retry_policy import retry_delay
 
         spec = self.dependencies.action_spec(step.tool_id, step.action)
+        error_code = str(step.output.get("error_code") or "")
+        pre_dispatch_retryable = error_code in {
+            "tool_rate_limited",
+            "tool_concurrency_limited",
+            "tool_admission_timeout",
+        } and step.output.get("execution_status") == "not_started"
+        transient_retryable = (
+            step.output.get("failure_category") == "transient"
+            and error_code
+            in {
+                "tool_unavailable",
+                "tool_rate_limited",
+                "tool_concurrency_limited",
+                "tool_admission_timeout",
+            }
+        )
         if (
             spec is None
             or run.status not in {"running", "retrying"}
@@ -263,9 +279,8 @@ class RunRepair:
             or not spec.read_only
             or not spec.idempotent
             or spec.risk != "low"
-            or step.output.get("failure_category") != "transient"
             or step.output.get("retryable") is not True
-            or step.output.get("error_code") != "tool_unavailable"
+            or not (transient_retryable or pre_dispatch_retryable)
             or step.attempt_count >= DEFAULT_MAX_ATTEMPTS
             or self._limit_from_tool_spec(step, DEFAULT_MAX_ATTEMPTS - 1) <= 0
         ):
@@ -287,7 +302,12 @@ class RunRepair:
                     deadline = min(deadline, float(value))
         except (TypeError, ValueError, KeyError, OverflowError):
             return None
-        delay = retry_delay(step.attempt_count, str(step.output.get("retry_after_seconds") or ""))
+        retry_after_raw = (
+            step.output.get("retry_after_seconds")
+            if step.output.get("retry_after_seconds") is not None
+            else step.output.get("retry_after")
+        )
+        delay = retry_delay(step.attempt_count, str(retry_after_raw or ""))
         if delay > 5.0:
             # A long provider cooldown belongs to the existing queue/dependency
             # owner, never a shortened Retry-After or a blocked tool worker.
