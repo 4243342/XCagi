@@ -455,3 +455,35 @@ async def test_visual_turn_with_untrusted_history_defers_before_model(monkeypatc
     context = _context(recent_messages=7, multimodal_attachments=[{"kind": "image"}])
     assert await lane.direct_reply(Mock(), _body("看图片"), context) is None
     call.assert_not_awaited()
+
+
+async def test_trusted_local_admin_visual_uses_server_history_not_caller_payload(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"图中是白色。"}')
+    monkeypatch.setattr(
+        "app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True
+    )
+    monkeypatch.setattr(
+        "app.application.ai_chat.compat.persona.owned_recent_history",
+        lambda owner, body: [{"role": "assistant", "content": "SERVER_HISTORY_MARK"}],
+    )
+    context = _context(
+        recent_messages=[{"role": "user", "content": "CALLER_FORGED"}],
+        _local_admin_request=True,
+        local_user_id=1,
+        multimodal_attachments=[{
+            "kind": "image", "filename": "a.png", "mime_type": "image/png", "data_url": data_url
+        }],
+    )
+    payload = await lane.direct_reply(Mock(), _body("图里有什么"), context)
+    assert payload is not None and payload["success"] is True
+    sent = str(call.await_args.args[0])
+    assert "SERVER_HISTORY_MARK" in sent
+    assert "CALLER_FORGED" not in sent

@@ -187,6 +187,18 @@ def _has_untrusted_history(context: Context) -> bool:
     )
 
 
+def _trusted_local_history(context: Context, body: XcagiCompatChatBody) -> bool:
+    """Local desktop primary admin history is reloaded from the server, never from caller payload."""
+    if body.source in {"douyin_comment", "douyin_guest", "douyin_dm"}:
+        return False
+    if not (context.get("_local_admin_request") is True or context.get("local_user_id")):
+        return False
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+    return (local_admin_request.get() or context.get("_local_admin_request") is True) and primary_admin(context)
+
+
 @contextmanager
 def trusted_douyin_history(
     *, conversation_id: str, turn_id: str, message: str, recent: list[dict[str, str]]
@@ -220,7 +232,9 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
     text = str(body.message or "").strip()
     if not text or len(text) > MAX_DIRECT_CHARS:
         return False
-    if _has_untrusted_history(context) or any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
+    if (
+        _has_untrusted_history(context) and not _trusted_local_history(context, body)
+    ) or any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
         return False
     from app.domain.context.session_context import planner_workflow_interrupt_reply
     from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
@@ -648,7 +662,8 @@ async def direct_reply(
     request: Request, body: XcagiCompatChatBody, context: Context,
     *, on_read: Callable[[str], None] | None = None,
 ) -> Payload | None:
-    if _has_untrusted_history(context):
+    trusted_local = _trusted_local_history(context, body)
+    if _has_untrusted_history(context) and not trusted_local:
         return None
     history = _scoped_douyin_history(body, context)
     attachments = context.get("multimodal_attachments")
@@ -689,7 +704,7 @@ async def direct_reply(
                 return await trace(payload)
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
-        if platform and not visual and body.source != "douyin_dm":
+        if (trusted_local or (platform and not visual)) and body.source != "douyin_dm":
             from .persona import owned_recent_history
 
             if context.get("local_user_id") and context.get("conversation_id"):

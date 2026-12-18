@@ -719,6 +719,111 @@ class ModstorePlatformAdapter:
             pieces, provider, model, ending, max_tokens, "".join(reasoning)
         )
 
+    def _vision_fallback_routes(
+        self, connection: Connection, primary: PreparedChatRoute
+    ) -> list[PreparedChatRoute]:
+        """平台视觉主路线在上游失败时，按同一账户目录选择其他可见的视觉路线。"""
+        if not primary.native_vision:
+            return []
+        catalog_payload = self._catalog_gateway(connection).read_sync() or {}
+        data = (
+            catalog_payload.get("data")
+            if isinstance(catalog_payload.get("data"), dict)
+            else catalog_payload
+        )
+        providers = data.get("providers") if isinstance(data, dict) else None
+        if not isinstance(providers, list):
+            return []
+        candidates: list[tuple[str, str]] = []
+        seen_candidates = {primary.route}
+        for block in providers:
+            if not isinstance(block, dict):
+                continue
+            provider = str(block.get("provider") or "").strip().lower()
+            if not provider:
+                continue
+            for row in block.get("models_detailed") or []:
+                if not isinstance(row, dict):
+                    continue
+                model = str(row.get("id") or "").strip()
+                if not model or (provider, model) in seen_candidates:
+                    continue
+                capability = row.get("capability") if isinstance(row.get("capability"), dict) else {}
+                category = str(row.get("category") or "").strip().lower()
+                effective = str(capability.get("effective_category") or "").strip().lower()
+                if (
+                    category != "vlm"
+                    and effective != "vlm"
+                    and _catalog_model_vision_support(catalog_payload, provider, model) is not True
+                ):
+                    continue
+                seen_candidates.add((provider, model))
+                candidates.append((provider, model))
+        fallbacks: list[PreparedChatRoute] = []
+        seen_routes = {primary.route}
+        for provider, model in candidates:
+            if len(fallbacks) >= 2:
+                break
+            try:
+                snapshot = routing.resolve_account_route(
+                    connection,
+                    _httpx_sync_client,
+                    route=(provider, model),
+                    operation="vision",
+                )
+                if snapshot.get("key_source") != primary.snapshot.get("key_source"):
+                    continue
+                route = (str(snapshot.get("provider") or "").lower(), str(snapshot.get("model") or ""))
+                if not all(route) or route in seen_routes:
+                    continue
+                alternative = PreparedChatRoute(connection, route, snapshot, True)
+                alternative.assert_valid(connection)
+            except (ValueError, httpx.HTTPError, *RECOVERABLE_ERRORS):
+                continue
+            seen_routes.add(route)
+            fallbacks.append(alternative)
+        return fallbacks
+
+    @staticmethod
+    def _stream_data_has_visible_answer(data: str) -> bool:
+        """Only meta/usage frames may be followed by a safe retry before any answer text."""
+        try:
+            payload = json.loads(data)
+        except (ValueError, TypeError):
+            return True
+        if not isinstance(payload, dict):
+            return False
+        if payload and set(payload) <= {"route_metadata", "replayed", "usage", "finish_reason"}:
+            return False
+        return _stream_payload_has_content(payload)
+
+    @staticmethod
+    def _is_vision_upstream_route_failure(exc: Exception) -> bool:
+        """平台把上游供应商故障也包装成 403；只有这种明确故障才切换视觉备用路线。"""
+        if not isinstance(exc, _transport.MarketModelError) or exc.status_code != 403:
+            return False
+        metadata = getattr(exc, "route_metadata", {}) or {}
+        if (
+            isinstance(metadata, dict)
+            and metadata.get("route_state") == "failed"
+            and metadata.get("provider")
+            and metadata.get("model")
+        ):
+            # 流式接口以 HTTP 200 发送 error 事件，只保留公开路由身份。
+            return True
+        response = getattr(exc, "response", None)
+        if response is None:
+            return False
+        try:
+            data = response.json()
+        except (ValueError, TypeError):
+            return False
+        detail = data.get("detail") if isinstance(data, dict) else None
+        if not isinstance(detail, dict) or detail.get("route_state") != "failed":
+            return False
+        message = f"{detail.get('message') or ''} {detail.get('error') or ''}"
+        return "模型供应商请求失败" in message
+
     async def stream_chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -739,16 +844,40 @@ class ModstorePlatformAdapter:
         )
         if guarded:
             prepared.assert_valid(self._connection())
-        source = streaming.stream_async(
-            prepared.connection,
-            prepared.route,
-            self._chat_input(prepared, messages, temperature, max_tokens, kwargs),
-            self._stream_ports(prepared.connection),
-        )
-        with self._route_observation():
-            async with aclosing(source) as chunks:
-                async for chunk in chunks:
-                    yield self._observe_stream_payload(chunk)
+        attempts = [prepared]
+        discovered = False
+        while attempts:
+            current = attempts.pop(0)
+            emitted = False
+            source = streaming.stream_async(
+                current.connection,
+                current.route,
+                self._chat_input(current, messages, temperature, max_tokens, kwargs),
+                self._stream_ports(current.connection),
+            )
+            try:
+                with self._route_observation():
+                    async with aclosing(source) as chunks:
+                        async for chunk in chunks:
+                            observed = self._observe_stream_payload(chunk)
+                            emitted = emitted or self._stream_data_has_visible_answer(observed)
+                            yield observed
+                return
+            except _transport.MarketModelError as exc:
+                if emitted or not self._is_vision_upstream_route_failure(exc):
+                    raise
+                if not discovered:
+                    discovered = True
+                    attempts.extend(
+                        await asyncio.to_thread(self._vision_fallback_routes, current.connection, current)
+                    )
+                if not attempts:
+                    raise
+                logger.warning(
+                    "[Modstore] 视觉路线供应商失败，切换备用视觉模型 %s/%s -> %s/%s",
+                    *current.route,
+                    *attempts[0].route,
+                )
 
     def chat_completion_sync(
         self,
@@ -784,14 +913,37 @@ class ModstorePlatformAdapter:
         prepared = self._prepare_chat_route(
             messages, provider, model, prepared=kwargs.pop("_prepared_chat_route", None)
         )
-        with self._route_observation():
-            for data in streaming.stream_sync(
-                prepared.connection,
-                prepared.route,
-                self._chat_input(prepared, messages, temperature, max_tokens, kwargs),
-                self._stream_ports(prepared.connection),
-            ):
-                yield self._observe_stream_payload(data)
+        attempts = [prepared]
+        discovered = False
+        while attempts:
+            current = attempts.pop(0)
+            emitted = False
+            source = streaming.stream_sync(
+                current.connection,
+                current.route,
+                self._chat_input(current, messages, temperature, max_tokens, kwargs),
+                self._stream_ports(current.connection),
+            )
+            try:
+                with self._route_observation():
+                    for data in source:
+                        observed = self._observe_stream_payload(data)
+                        emitted = emitted or self._stream_data_has_visible_answer(observed)
+                        yield observed
+                return
+            except _transport.MarketModelError as exc:
+                if emitted or not self._is_vision_upstream_route_failure(exc):
+                    raise
+                if not discovered:
+                    discovered = True
+                    attempts.extend(self._vision_fallback_routes(current.connection, current))
+                if not attempts:
+                    raise
+                logger.warning(
+                    "[Modstore] 视觉路线供应商失败，切换备用视觉模型 %s/%s -> %s/%s",
+                    *current.route,
+                    *attempts[0].route,
+                )
 
     async def generate_image(self, body: dict[str, Any]) -> dict[str, Any]:
         from fastapi import HTTPException

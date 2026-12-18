@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, session } from 'electron'
+import { BrowserWindow, dialog, net, session } from 'electron'
 import { comments } from './reception-comments'
 import { follow, inspectFollow } from './douyin-follow'
 import { createHash, createHmac } from 'node:crypto'
@@ -7,6 +7,87 @@ import { desktopWorkspaceToken } from './backend-env'
 type Data = Record<string, string>
 const origin = 'https://www.douyin.com'
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
+const MEDIA_HOST = /\.(douyinpic|douyinvod|douyin|bytecdn)\.com$/
+const MEDIA_MAX_BYTES = 12 * 1024 * 1024
+const MEDIA_MAX_CHARS = 24 * 1024 * 1024
+
+function sniffMediaMime(kind: 'image' | 'video', mime: string, bytes: Buffer): string {
+  if (kind === 'image') {
+    if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime)) return mime
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
+    if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png'
+    if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP') return 'image/webp'
+    if (bytes.subarray(0, 3).toString() === 'GIF') return 'image/gif'
+    throw Error('image type')
+  }
+  if (['video/mp4', 'video/webm', 'video/quicktime'].includes(mime)) return mime
+  if (bytes.length >= 12 && bytes.subarray(4, 8).toString() === 'ftyp') {
+    return bytes.subarray(8, 12).toString().startsWith('qt') ? 'video/quicktime' : 'video/mp4'
+  }
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm'
+  throw Error('video type')
+}
+
+function fetchMediaBytes(ses: Electron.Session, raw: string): Promise<{ mime: string; bytes: Buffer }> {
+  return new Promise((resolve, reject) => {
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      reject(Error('url'))
+      return
+    }
+    if (url.protocol !== 'https:' || (url.origin !== origin && !MEDIA_HOST.test(url.hostname))) {
+      reject(Error('host'))
+      return
+    }
+    const req = net.request({
+      url: url.toString(), method: 'GET', session: ses, credentials: 'include', redirect: 'follow',
+      headers: { Referer: origin + '/', Accept: 'image/avif,image/webp,image/*,video/*,*/*;q=0.8' },
+    })
+    const chunks: Buffer[] = []
+    let total = 0
+    let settled = false
+    const fail = (error: Error) => {
+      if (settled) return
+      settled = true
+      req.abort()
+      reject(error)
+    }
+    req.on('response', response => {
+      if (response.statusCode !== 200) {
+        fail(Error('status'))
+        return
+      }
+      const mime = String(response.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+      response.on('data', (chunk: Buffer) => {
+        total += chunk.length
+        if (total > MEDIA_MAX_BYTES) {
+          fail(Error('size'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      response.on('end', () => {
+        if (settled) return
+        settled = true
+        resolve({ mime, bytes: Buffer.concat(chunks) })
+      })
+      response.on('error', () => fail(Error('response')))
+    })
+    req.on('error', () => fail(Error('request')))
+    req.on('abort', () => fail(Error('aborted')))
+    req.end()
+  })
+}
+
+function inlineMediaData(kind: 'image' | 'video', raw: string): string {
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
+  if (!match) throw Error('inline')
+  const bytes = Buffer.from(match[2], 'base64')
+  if (bytes.length > MEDIA_MAX_BYTES) throw Error('size')
+  return `data:${sniffMediaMime(kind, match[1].toLowerCase(), bytes)};base64,${match[2]}`
+}
 
 // Arm in the same isolated-world task as the read, so arrivals between IPC calls are retained.
 // A mutation is only a wakeup. Identity, content and send permission always come from a fresh read.
@@ -171,41 +252,36 @@ async function surface(profile: string, action: string, expected: string, reply:
   const id = JSON.stringify(records.slice(0, count < 0 ? records.length : count + 1))
   if (action === 'media') {
     if (id !== expected || direction !== 'in' || !linked) return {error:'来信画面来源未确认'}
-    const urls: string[] = []
+    const refs: Array<{kind:'image'|'video', url?:string, inline?:string}> = []
     try {
       for (const [i, asset] of media) {
         if (i >= Number(reply)) continue
         if (!asset.isConnected || !visible(asset)) throw Error()
-        if (asset instanceof HTMLImageElement) {
-          await asset.decode()
-          const canvas = document.createElement('canvas')
-          const scale = Math.min(1, 1600 / Math.max(asset.naturalWidth, asset.naturalHeight))
-          canvas.width = Math.round(asset.naturalWidth * scale)
-          canvas.height = Math.round(asset.naturalHeight * scale)
-          canvas.getContext('2d')!.drawImage(asset, 0, 0, canvas.width, canvas.height)
-          urls.unshift(canvas.toDataURL('image/jpeg', 0.9))
-        } else {
-          const src = new URL(asset.currentSrc)
-          if (src.origin !== location.origin && !(src.protocol === 'https:' &&
-            /\.(douyinvod|douyin|bytecdn)\.com$/.test(src.hostname))) throw Error()
-          const r = await fetch(src, {credentials:'omit', redirect:'error', signal:AbortSignal.timeout(15000)})
-          const size = Number(r.headers.get('content-length'))
-          if (!r.ok || !size || size > 12*1024*1024 || !/^video\/(mp4|webm|quicktime)$/.test(r.headers.get('content-type') || '')) {
-            await r.body?.cancel()
-            throw Error()
-          }
-          const blob = await r.blob()
-          if (blob.size !== size) throw Error()
-          urls.unshift(await new Promise<string>((resolve,reject) => {
+        const kind = asset instanceof HTMLVideoElement ? 'video' : 'image'
+        const raw = asset instanceof HTMLImageElement ? (asset.currentSrc || asset.src) : asset.currentSrc
+        if (!raw) throw Error()
+        if (raw.startsWith('https:')) {
+          const src = new URL(raw)
+          if (src.origin !== location.origin && !/\.(douyinpic|douyinvod|douyin|bytecdn)\.com$/.test(src.hostname)) throw Error()
+          if (asset instanceof HTMLImageElement) await asset.decode()
+          refs.unshift({kind, url:src.toString()})
+        } else if (raw.startsWith('data:')) {
+          refs.unshift({kind, inline:raw})
+        } else if (raw.startsWith('blob:')) {
+          if (asset instanceof HTMLImageElement) await asset.decode()
+          const response = await fetch(raw, {signal:AbortSignal.timeout(15000)})
+          const blob = await response.blob()
+          if (!response.ok || blob.size > 12*1024*1024) throw Error()
+          const inline = await new Promise<string>((resolve,reject) => {
             const file = new FileReader()
             file.onload = () => resolve(String(file.result))
             file.onerror = reject
             file.readAsDataURL(blob)
-          }))
-        }
-        if (urls.reduce((n,s) => n + s.length, 0) > 24*1024*1024) throw Error()
+          })
+          refs.unshift({kind, inline})
+        } else throw Error()
       }
-      if (urls.length) return {media:JSON.stringify(urls)}
+      if (refs.length) return {mediaRefs:JSON.stringify(refs)}
     } catch { return {error:'抖音画面不可读取或过大，请在小X对话上传原文件'} }
     return {error:'来信画面已变化'}
   }
@@ -284,7 +360,26 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     const comment = action.startsWith('comment:')
     const args = [guest || profile,action.replace('comment:',''),id,reply].map(v=>JSON.stringify(v)).join(',')
     try {
-      return await page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ',' + arm.toString() + ')'}])
+      const result = await page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ',' + arm.toString() + ')'}])
+      if (action !== 'media' || !result || typeof result.mediaRefs !== 'string') return result
+      try {
+        const refs = JSON.parse(result.mediaRefs) as Array<{kind?: string, url?: string, inline?: string}>
+        if (!Array.isArray(refs) || !refs.length) return {error:'来信画面已变化'}
+        const urls: string[] = []
+        let total = 0
+        for (const ref of refs) {
+          const kind = ref.kind === 'video' ? 'video' : 'image'
+          if (typeof ref.inline === 'string') {
+            urls.push(inlineMediaData(kind, ref.inline))
+          } else if (typeof ref.url === 'string') {
+            const { mime, bytes } = await fetchMediaBytes(win.webContents.session, ref.url)
+            urls.push(`data:${sniffMediaMime(kind, mime, bytes)};base64,${bytes.toString('base64')}`)
+          } else throw Error('ref')
+          total += urls[urls.length - 1].length
+          if (total > MEDIA_MAX_CHARS) throw Error('total')
+        }
+        return {media:JSON.stringify(urls)}
+      } catch { return {error:'抖音画面不可读取或过大，请在小X对话上传原文件'} }
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error)
       if (win.isDestroyed() || page.isDestroyed() || /render frame was disposed|err_aborted|destroyed|navigat/i.test(message)) {
