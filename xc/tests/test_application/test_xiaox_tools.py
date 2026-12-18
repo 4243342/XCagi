@@ -975,6 +975,7 @@ def test_goal_instructions_refuse_unavailable_file_and_credential_operations():
     assert "不要重复调用同一工具或同一参数" in instructions
     assert "企业客户数量/企业客户档案总数查 delivery.overview" in instructions
     assert "不能替代平台企业客户统计" in instructions
+    assert "考试、测评、练习或假设场景" in instructions
 
 
 def test_direct_router_prompt_enforces_explicit_output_format():

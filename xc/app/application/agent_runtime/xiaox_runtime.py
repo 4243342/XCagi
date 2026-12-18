@@ -1861,6 +1861,50 @@ async def run_xiaox_agent(
                             )
                             continue
                         if direct:
+                            from app.domain.conversation.services.chat_tool_intent import (
+                                requires_host_tool_evidence,
+                            )
+
+                            needs_evidence = not rows and requires_host_tool_evidence(task)
+                            if needs_evidence and not binding.metadata.get(
+                                "tool_evidence_retry_used"
+                            ):
+                                def mark_tool_evidence_retry(
+                                    run: AgentRun, metadata: dict[str, Any]
+                                ) -> None:
+                                    metadata["tool_evidence_retry_used"] = True
+
+                                mutate(mark_tool_evidence_retry)
+                                texts.clear()
+                                goal_feedback = json.dumps(
+                                    {
+                                        "status": "needs_work",
+                                        "error_code": "tool_evidence_missing",
+                                        "feedback": (
+                                            "原任务要求查询或操作平台业务数据，但本轮没有调用任何平台工具，"
+                                            "也没有宿主执行回执。不得凭记忆、假设或历史经验直接给出数字、"
+                                            "声称已取得数据或宣称已完成。请先使用 execute_read 调用当前已发布的"
+                                            "只读契约（查询平台经营统计时按权威口径：企业客户档案总数查 "
+                                            "delivery.overview，sections 传 [\"enterprise_customers\"]；"
+                                            "市场商品总数等查 market.overview），或按需调用 execute_action/"
+                                            "request_input；拿到真实回执后再作答。若当前没有对应能力，如实说明"
+                                            "未能查询或执行，不得编造结果。"
+                                        ),
+                                    },
+                                    ensure_ascii=False,
+                                )
+                                continue
+                            if needs_evidence:
+                                result.update(
+                                    error_code="tool_evidence_missing",
+                                    error=(
+                                        "任务要求查询或操作平台业务数据，但未调用任何平台工具，"
+                                        "未取得执行回执，结果未发布。"
+                                    ),
+                                    output=(
+                                        "未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。"
+                                    ),
+                                )
                             break
                         plan_delivery = None
                         if structured_plan:

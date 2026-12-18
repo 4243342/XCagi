@@ -602,6 +602,24 @@ def classify_runtime_result(
     result.update(
         ok=False, business_completed=False, verified_operations=False, reply_completed=False
     )
+    if result.get("error_code") == "tool_evidence_missing":
+        message = "未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。"
+        result.update(
+            runtime_status=runtime_status,
+            runtime_completed=runtime_status == "completed",
+            exit_status="failed",
+            execution_state="failed",
+            error=str(
+                result.get("error")
+                or "任务要求查询或操作平台业务数据，但未调用任何平台工具，未取得执行回执，结果未发布。"
+            ),
+            output=message,
+            goal_response="",
+            session_messages=[
+                item for item in result.get("session_messages", []) if item.get("role") == "user"
+            ],
+        )
+        return "failed"
     result["business_receipts"] = copy.deepcopy(rows)
     result["tool_calls"] = [
         {
