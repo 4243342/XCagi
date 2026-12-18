@@ -700,3 +700,27 @@ def test_receipt_basis_task_withholds_fabricated_answer_after_one_nudge(setup_ru
     assert result["exit_status"] == "failed" and store.run.status == "failed"
     assert "企业客户总数：0" not in result["output"]
     assert "未能调用平台工具" in result["output"]
+
+
+class _UnavailableTransport(Transport):
+    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
+        if not self.inputs:
+            self.events = completed("昨天上了 3 个新品，分别是甲、乙、丙。")
+        else:
+            self.events = completed("当前查不到昨天上新的新品数据，现有接口只提供商品总数汇总。")
+        async for item in super().stream_turn(
+            text, goal_feedback=goal_feedback, output_schema=output_schema
+        ):
+            yield item
+
+
+def test_receipt_basis_task_accepts_honest_unavailable_reply_after_nudge(setup_runtime):
+    _, config = setup_runtime
+    store = _receipt_basis_store("查询昨天上架的商品有哪些")
+    transport = _UnavailableTransport(store)
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    assert len(transport.inputs) == 2
+    assert result["ok"] is True and result["exit_status"] == "reply_completed"
+    assert "查不到" in result["output"]
+    assert "分别是" not in result["output"]
+    assert result.get("error_code") != "tool_evidence_missing"

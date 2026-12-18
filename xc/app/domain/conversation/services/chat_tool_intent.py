@@ -245,6 +245,56 @@ def _near(value: str, verb: str, target: str, *, left: int, right: int) -> bool:
     )
 
 
+_UNAVAILABLE_MARKERS = (
+    "查不到",
+    "查询不到",
+    "未能查到",
+    "没有查到",
+    "未查到",
+    "无法查询",
+    "无法获取",
+    "无法读取",
+    "没有这项数据",
+    "没有该数据",
+    "没有相关数据",
+    "没有对应的查询",
+    "没有对应接口",
+    "没有可用接口",
+    "当前没有",
+    "平台没有提供",
+    "不提供这项数据",
+    "不提供该数据",
+    "缺少这项数据",
+    "cannot find",
+    "can't find",
+    "unable to",
+    "no data",
+    "not available",
+    "no such data",
+)
+_CLAIMED_DATA_MARKERS = (
+    "分别是",
+    "如下",
+    "共有",
+    "总计",
+    "上架了",
+    "新品包括",
+    "名单如下",
+    "分别是：",
+)
+
+
+def is_honest_unavailable_reply(text: str) -> bool:
+    """Recognize a plain admission that the requested data is unavailable."""
+    value = str(text or "").strip()
+    if not value or len(value) > 1200:
+        return False
+    lowered = value.casefold()
+    return any(marker in lowered for marker in _UNAVAILABLE_MARKERS) and not any(
+        marker in value for marker in _CLAIMED_DATA_MARKERS
+    )
+
+
 def requires_host_tool_evidence(message: str) -> bool:
     """Explicit live platform lookups and operations need a real host receipt, not memory."""
     value = str(message or "").strip()

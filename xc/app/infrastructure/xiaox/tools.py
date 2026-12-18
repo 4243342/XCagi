@@ -1332,6 +1332,24 @@ class XiaoxToolBridge:
                         f"{json.dumps(change['after'][1], ensure_ascii=False, default=str)}"
                         for change in changes
                     )
+        if safe_read:
+            fingerprint = canonical_digest(
+                {"tool_id": spec.tool_id, "action": spec.action, "params": params}
+            )
+            generation = binding.metadata.get("generation")
+            for existing_id, existing in reversed(binding.metadata.get("calls", {}).items()):
+                if existing.get("generation") != generation or existing.get("read_only") is not True:
+                    break
+                if existing.get("fingerprint") != fingerprint:
+                    continue
+                receipt = existing.get("receipt") or {}
+                if existing.get("state") == "completed" and receipt.get("success") is True:
+                    return {
+                        **self._evidence(binding, existing_id),
+                        "message": "相同查询本轮已完成，直接使用原结果，不要重复查询。",
+                        "duplicate_suppressed": True,
+                    }
+                break
         call, created = self.store.claim_call(
             binding.run_id,
             call_id,

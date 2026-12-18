@@ -363,6 +363,35 @@ def test_changed_write_cannot_reuse_an_approved_request_identity(bridge_setup):
     assert child.steps[0].params == args["params"]
 
 
+def test_duplicate_read_reuses_completed_receipt_instead_of_rerunning(bridge_setup, monkeypatch):
+    from app.application.facades.tools_facade import execute_registered_workflow_tool
+
+    setup = bridge_setup
+    run = AgentRun(user_id=setup.run.user_id, message="查询客户", status="running")
+    run.metadata["runtime_context"] = setup.actor.context
+    _bind_goal(run, kind="read")
+    setup.store.repository.save(run)
+    grant = setup.store.create(run.run_id)
+    dispatched = []
+
+    def dispatch(tool, action, params):
+        dispatched.append((tool, action, params))
+        return execute_registered_workflow_tool(tool, action, params)
+
+    monkeypatch.setattr(
+        "app.application.facades.tools_facade.execute_registered_workflow_tool", dispatch
+    )
+    args = {"tool_id": "customers", "action": "query", "params": {"keyword": "first"}}
+    first = _invoke(setup.bridge, grant.mcp_token, "execute_action", args)
+    assert first["verified"] is True
+    second = _invoke(
+        setup.bridge, grant.mcp_token, "execute_action", {**args, "call_id": "fresh-model-id"}
+    )
+    assert second["duplicate_suppressed"] is True
+    assert second["call_id"] == first["call_id"]
+    assert len(dispatched) == 1
+
+
 def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monkeypatch):
     from app.application.facades.tools_facade import execute_registered_workflow_tool
 

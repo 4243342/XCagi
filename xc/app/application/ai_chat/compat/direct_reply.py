@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import ROUND_HALF_UP, Decimal, DivisionByZero, InvalidOperation
 from typing import Any
 
 from fastapi import Request
@@ -60,6 +63,8 @@ _ROUTER_PROMPT = (
     "不确定已配置能力时说明边界，不把咨询当变更。"
     "需要知识库、文档、个人记忆或业务数据作为依据，而当前上下文没有依据时返回 enterprise，不要凭印象编造；"
     "历史、记忆、身份等没有已核实依据，或需要其他外部证据时返回 enterprise。"
+    "纯算术、百分比、单位换算、日期计算或常识等不依赖实时业务数据的提问，直接 action=reply 当场算清给出结果，"
+    "不转 enterprise，也不要因为句子里有数字就当成业务查询。"
     "reply 要像正常聊天一样简洁自然，不输出 Markdown 标题、列表、内部字段或执行状态术语；"
     "不得声称已执行业务、已查数据或已发送消息，也不得猜测未知事实。"
     "用户明确要求输出格式（如严格 JSON、只报指定数字或字段、不要多余文字或代码块）时，reply 必须逐字遵守："
@@ -83,6 +88,96 @@ _READ_PROMPT = (
     "health 查服务器、自治调度、失败作业和待审变更，tasks 查本人最近的失败任务。"
     "只读诊断及改进建议用 analysis=true，简单列数用 false。限定历史时间、按名称筛选或要求实际修复时转 enterprise。"
 )
+
+
+_MATH_CONTEXT = re.compile(
+    r"(商品|客户|订单|交付|库存|销售|任务|文件|文档|表格|平台|数据|统计|查询|查一下|查下|"
+    r"这个|那个|这些|那些|上面|下面|刚才|之前|它|它们|其中)"
+)
+_MATH_RATIO_ZH = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(?:占|是|为)\s*(\d+(?:\.\d+)?)\s*的?\s*(?:百分之(?:多少|几)|百分比|百分数)$"
+)
+_MATH_DIFF_ZH = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*比\s*(\d+(?:\.\d+)?)\s*(多|少|大|小)\s*(?:百分之(?:多少|几)|百分比)$"
+)
+_MATH_PERCENT_OF = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*的\s*(?:百分之\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*%)\s*(?:是多少|是|等于多少|等于|有多少|多少)?$"
+)
+_MATH_EN = re.compile(
+    r"^what\s+percent\s+of\s+(\d+(?:\.\d+)?)\s+is\s+(\d+(?:\.\d+)?)$", re.IGNORECASE
+)
+_MATH_PREFIX = re.compile(r"^(?:请?(?:帮我)?|麻烦)?(?:计算|算一下|算一算|算算|算)\s*")
+_MATH_SUFFIX = re.compile(r"\s*(?:等于多少|等于几|是多少|等于|=)?$")
+
+
+def _format_decimal(value: Decimal, places: str = "0.01") -> str:
+    try:
+        text = format(value.quantize(Decimal(places), rounding=ROUND_HALF_UP), "f")
+    except InvalidOperation:
+        text = format(value.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _safe_arithmetic(expression: str) -> Decimal | None:
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant,
+               ast.Add, ast.Sub, ast.Mult, ast.Div, ast.USub, ast.UAdd)
+    try:
+        tree = ast.parse(expression, mode="eval")
+        if any(not isinstance(node, allowed) for node in ast.walk(tree)):
+            return None
+        return eval(compile(tree, "<math>", "eval"), {"__builtins__": {}}, {})
+    except (SyntaxError, ValueError, TypeError, ArithmeticError, DivisionByZero, InvalidOperation):
+        return None
+
+
+def _simple_math_reply(message: str) -> str | None:
+    """Answer self-contained arithmetic/percentage questions without a model or runtime."""
+    raw = unicodedata.normalize("NFKC", str(message or "")).strip()
+    if not raw or len(raw) > 120 or _MATH_CONTEXT.search(raw):
+        return None
+    text = raw.rstrip("?？。.!！").strip()
+    if match := _MATH_RATIO_ZH.fullmatch(text):
+        a, b = Decimal(match[1]), Decimal(match[2])
+        if not b:
+            return None
+        pct = _format_decimal(a / b * 100)
+        return f"{_format_decimal(a)} 占 {_format_decimal(b)} 约 {pct}%。"
+    if match := _MATH_DIFF_ZH.fullmatch(text):
+        a, b, direction = Decimal(match[1]), Decimal(match[2]), match[3]
+        if not b:
+            return None
+        sign = -1 if direction in {"少", "小"} else 1
+        pct = _format_decimal((a - b) / b * 100 * sign)
+        return f"{_format_decimal(a)} 比 {_format_decimal(b)} {direction}约 {pct}%。"
+    if match := _MATH_PERCENT_OF.fullmatch(text):
+        a = Decimal(match[1])
+        pct = Decimal(match[2] or match[3])
+        return f"{_format_decimal(a)} 的 {_format_decimal(pct)}% 是 {_format_decimal(a * pct / 100)}。"
+    if match := _MATH_EN.fullmatch(text):
+        total, part = Decimal(match[1]), Decimal(match[2])
+        if not total:
+            return None
+        return f"{_format_decimal(part)} is about {_format_decimal(part / total * 100)}% of {_format_decimal(total)}."
+    if not _MATH_PREFIX.match(raw) and not re.search(r"(?:等于多少|等于几|是多少|计算|算一下)$", text):
+        return None
+    expression = _MATH_PREFIX.sub("", text)
+    expression = _MATH_SUFFIX.sub("", expression).strip().replace("×", "*").replace("÷", "/")
+    if not re.fullmatch(r"[0-9+\-*/().\s]+", expression) or not re.search(r"\d", expression):
+        return None
+    if not re.search(r"[+\-*/]", expression):
+        return None
+    value = _safe_arithmetic(expression)
+    if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return None
+    try:
+        number = value if isinstance(value, Decimal) else Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return f"{expression.strip()} = {_format_decimal(number, '0.0000000001')}。"
 
 
 def _has_untrusted_history(context: Context) -> bool:
@@ -380,34 +475,41 @@ async def _observe(key: str, context: Context) -> dict:
 
     tool, action, label = _READS[key]
     params = {"sections": [key]} if key == "enterprise_customers" else {}
-    try:
-        if key == "runtime":
-            from app.application.agent_runtime.configuration import get_account_runtime_status
+    failure: dict = {}
+    for attempt in range(2):
+        failure = {}
+        try:
+            if key == "runtime":
+                from app.application.agent_runtime.configuration import get_account_runtime_status
 
-            owner = str(context.get("local_user_id") or context["user_id"])
-            status = await asyncio.to_thread(get_account_runtime_status, owner, for_task=True)
-            route = status["route"]
-            return {"model": route["model"], "vendor": route["upstream_vendor"],
-                    "qualified": status["qualification"] == "passed"}
-        if key == "tasks":
-            result = await asyncio.to_thread(query_tasks, action, {}, context)
-        else:
-            result = await execute_platform_read(tool, action, params, context)
-    except (TimeoutError, TimeoutException):
-        return {"error_code": "platform_read_timeout", "message": "接口长时间未响应，请稍后重试。"}
-    except (RuntimeError, *RECOVERABLE_ERRORS) as exc:
-        logger.warning("foreground read failed tool=%s.%s error=%s", tool, action, type(exc).__name__)
-        return {"error_code": type(exc).__name__, "message": f"{label}接口读取失败，请稍后重试。"}
-    if not valid_observation(tool, action, params, result):
-        return {"error_code": result.get("error_code") or "invalid_observation",
-                "message": result.get("message") or f"{label}未返回完整数据，请稍后重试。"}
-    data = result["data"]
-    if key == "tasks":
-        return {"checked": len(data), "failed": [
-            {"task_id": row["task_id"], "error": (row.get("execution") or {}).get("last_error_code")}
-            for row in data if row["status"] == "failed" or (row.get("execution") or {}).get("state") == "failed"
-        ]}
-    return data
+                owner = str(context.get("local_user_id") or context["user_id"])
+                status = await asyncio.to_thread(get_account_runtime_status, owner, for_task=True)
+                route = status["route"]
+                return {"model": route["model"], "vendor": route["upstream_vendor"],
+                        "qualified": status["qualification"] == "passed"}
+            if key == "tasks":
+                result = await asyncio.to_thread(query_tasks, action, {}, context)
+            else:
+                result = await execute_platform_read(tool, action, params, context)
+            if not valid_observation(tool, action, params, result):
+                failure = {"error_code": result.get("error_code") or "invalid_observation",
+                           "message": result.get("message") or f"{label}未返回完整数据，请稍后重试。"}
+            else:
+                data = result["data"]
+                if key == "tasks":
+                    return {"checked": len(data), "failed": [
+                        {"task_id": row["task_id"], "error": (row.get("execution") or {}).get("last_error_code")}
+                        for row in data if row["status"] == "failed" or (row.get("execution") or {}).get("state") == "failed"
+                    ]}
+                return data
+        except (TimeoutError, TimeoutException):
+            failure = {"error_code": "platform_read_timeout", "message": "接口长时间未响应，请稍后重试。"}
+        except (RuntimeError, *RECOVERABLE_ERRORS) as exc:
+            logger.warning("foreground read failed tool=%s.%s error=%s", tool, action, type(exc).__name__)
+            failure = {"error_code": type(exc).__name__, "message": f"{label}接口读取失败，请稍后重试。"}
+        if attempt == 0:
+            logger.info("foreground read retrying once tool=%s.%s", tool, action)
+    return failure
 
 
 def _format_requested(message: str) -> bool:
@@ -580,6 +682,11 @@ async def direct_reply(
         tenant_scope(int(tenant_id) if tenant_id is not None else None),
         model_rate_limit_scope(context),
     ):
+        if not visual and body.source not in {"douyin_comment", "douyin_guest", "douyin_dm"}:
+            if answer := _simple_math_reply(body.message):
+                payload = _payload(answer)
+                payload["data"]["model_called"] = False
+                return await trace(payload)
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
         if platform and not visual and body.source != "douyin_dm":
@@ -633,8 +740,17 @@ async def direct_reply(
                 return _failure("未能解码图片或视频，请检查文件或转为 JPG、MP4 后重试。", "vision_decode", lane="vision")
             if on_read:
                 on_read("正在分析画面")
+        async def complete() -> Any:
+            for attempt in range(2):
+                try:
+                    return await client.chat_completion(messages)
+                except (TimeoutError, TimeoutException, APIError, RuntimeError, *RECOVERABLE_ERRORS):
+                    if attempt:
+                        raise
+                    logger.info("direct model call retrying once after transient failure")
+
         try:
-            decision = _decision(await client.chat_completion(messages))
+            decision = _decision(await complete())
             if visual:
                 if not decision or decision["action"] not in ("reply", "enterprise"):
                     return _failure("视觉模型没有返回有效分析。", "vision_empty", lane="vision")
@@ -655,10 +771,14 @@ async def direct_reply(
                     {"role": "user", "content": "参数错误：queries 必须为 market、enterprise_customers、delivery、health、tasks、runtime "
                      "组成的非空数组，analysis 为布尔值。只修正一次，无法满足请转 enterprise。"},
                 ])
-                decision = _decision(await client.chat_completion(messages))
+                decision = _decision(await complete())
         except (TimeoutError, TimeoutException):
-            # Resubmitting the same model call via the worker could charge it twice.
-            return _failure("模型连接长时间未响应，本轮未启动业务操作。", "model_request_timeout", lane="direct")
+            # A transient direct-model call is retried once above without starting business work.
+            return _failure(
+                "模型连接重试一次后仍未响应，本轮未执行任何操作，请稍后再试。",
+                "model_request_timeout",
+                lane="direct",
+            )
         except (APIError, RuntimeError, *RECOVERABLE_ERRORS) as exc:
             logger.warning("direct decision unavailable: %s", type(exc).__name__)
             if visual:

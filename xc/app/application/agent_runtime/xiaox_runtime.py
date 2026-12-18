@@ -1862,6 +1862,7 @@ async def run_xiaox_agent(
                             continue
                         if direct:
                             from app.domain.conversation.services.chat_tool_intent import (
+                                is_honest_unavailable_reply,
                                 requires_host_tool_evidence,
                             )
 
@@ -1894,7 +1895,7 @@ async def run_xiaox_agent(
                                     ensure_ascii=False,
                                 )
                                 continue
-                            if needs_evidence:
+                            if needs_evidence and not is_honest_unavailable_reply(output):
                                 result.update(
                                     error_code="tool_evidence_missing",
                                     error=(

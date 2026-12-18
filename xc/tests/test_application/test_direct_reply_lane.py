@@ -72,6 +72,112 @@ def _patch_answer(monkeypatch, content):
     return call
 
 
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("58 占 198 的百分之多少", "29.29%"),
+        ("198 的 30% 是多少", "59.4"),
+        ("计算 1+2*3", "1+2*3 = 7"),
+        ("58 比 198 少百分之多少", "少约 70.71%"),
+    ],
+)
+async def test_simple_math_answers_without_model_or_runtime(monkeypatch, message, expected):
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    payload = await lane.direct_reply(Mock(), _body(message), _context())
+    assert payload is not None and payload["success"] is True
+    assert expected in payload["response"]
+    assert payload["data"]["model_called"] is False
+    call.assert_not_awaited()
+
+
+def test_router_prompt_keeps_pure_math_out_of_the_runtime():
+    assert "纯算术" in lane._ROUTER_PROMPT
+    assert "不转 enterprise" in lane._ROUTER_PROMPT
+
+
+async def test_direct_model_retries_once_on_transient_timeout(monkeypatch):
+    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+    _patch_answer(monkeypatch, "")
+    call = AsyncMock(
+        side_effect=[
+            TimeoutError("slow"),
+            {"choices": [{"message": {"content": '{"action":"reply","reply":"已经恢复。"}'}}]},
+        ]
+    )
+    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    payload = await lane.direct_reply(Mock(), _body("你好"), _context())
+    assert payload["success"] is True and payload["response"] == "已经恢复。"
+    assert call.await_count == 2
+
+
+async def test_direct_model_timeout_reports_after_one_retry(monkeypatch):
+    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+    _patch_answer(monkeypatch, "")
+    call = AsyncMock(side_effect=TimeoutError("slow"))
+    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    payload = await lane.direct_reply(Mock(), _body("你好"), _context())
+    assert payload["success"] is False
+    assert payload["error_code"] == "model_request_timeout"
+    assert "重试一次" in payload["response"]
+    assert call.await_count == 2
+
+
+async def test_direct_read_keeps_available_facts_when_another_read_fails(monkeypatch):
+    from app.application.ai_chat.compat import direct_reply as lane
+
+    async def observe(key, context):
+        if key == "market":
+            return {"counts": {"total": 3, "pending": 1, "listed": 2, "restricted": 0, "delisted": 0},
+                    "source": "market_admin_catalog"}
+        return {"error_code": "platform_read_timeout", "message": "交付接口长时间未响应，请稍后重试。"}
+
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed",
+                        lambda context: True)
+    monkeypatch.setattr(lane, "_observe", observe)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.chat_trace.attach_chat_trace_run",
+        lambda payload, **kwargs: {**payload, "run_id": "direct-run"},
+    )
+    payload = await lane._read_reply(
+        _body("查一下交付情况"),
+        _context(),
+        {"action": "read", "queries": ["market", "delivery"]},
+        None,
+    )
+    assert payload["success"] is False
+    assert "商品总数 3" in payload["response"]
+    assert "交付接口长时间未响应" in payload["response"]
+
+
+async def test_direct_read_retries_once_on_transient_failure(monkeypatch):
+    from app.application.tools.platform_read import valid_observation
+
+    calls = []
+
+    async def read(tool, action, params, context):
+        calls.append(tool)
+        if len(calls) == 1:
+            raise TimeoutError("slow")
+        result = {
+            "success": True,
+            "data": {
+                "counts": {"total": 3, "pending": 1, "listed": 2, "restricted": 0, "delisted": 0},
+                "source": "market_admin_catalog",
+            },
+        }
+        assert valid_observation(tool, action, params, result)
+        return result
+
+    monkeypatch.setattr(
+        "app.application.tools.platform_read.execute_platform_read", read
+    )
+    result = await lane._observe("market", {"user_id": "7", "local_user_id": 7})
+    assert result["counts"]["total"] == 3
+    assert calls == ["market", "market"]
+
+
 async def test_numbered_order_defers_to_enterprise_and_raw_reads_never_reach_model(monkeypatch):
     call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
     assert await lane.direct_reply(Mock(), _body("发货单 12345 查一下"), _context()) is None
