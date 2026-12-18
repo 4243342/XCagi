@@ -150,10 +150,10 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
     _setBusy(true);
     try {
       final file = await openFile(acceptedTypeGroups: [
-        XTypeGroup(
+        const XTypeGroup(
             label: 'Excel',
-            extensions: const ['xlsx'],
-            uniformTypeIdentifiers: const ['org.openxmlformats.spreadsheetml.sheet'])
+            extensions: ['xlsx'],
+            uniformTypeIdentifiers: ['org.openxmlformats.spreadsheetml.sheet'])
       ]);
       if (file == null || !mounted || !_session.active) return;
       if (await file.length() > 16 * 1024 * 1024) {
