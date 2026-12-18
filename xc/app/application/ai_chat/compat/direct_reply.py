@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -18,7 +19,6 @@ from app.application.workflow.multimodal_user_content import (
     is_visual,
     messages_have_image_parts,
 )
-from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -42,11 +42,23 @@ _BLOCKING_CONTEXT_KEYS = (
     "workflow_plan_id",
 )
 
+_IDENTITY_GUARD = (
+    "你的对外身份是修茈科技助手小X；被问身份或底层模型时只以小X身份回答，不主动报出上游模型名称。"
+)
 _ROUTER_PROMPT = (
-    "只返回一个 JSON 对象。按用户实际意图区分咨询与执行。询问可行性、权限范围、设计建议或追问解释可直接回答，"
-    "不确定已配置的功能时说明边界，不要把咨询当作变更。实际写入、混合请求、审批、续办、文件、"
-    '需要外部证据或无法完整处理时返回 {"action":"enterprise"}。'
-    '纯对话或通用问题才可返回 {"action":"reply","reply":"简洁回复"}，不得声称已执行业务或猜测数据。'
+    '只返回一个 JSON 对象，不要代码块或解释：'
+    '{"action":"reply","reply":"..."} 直接聊天回复；'
+    '{"action":"enterprise"} 需要实际执行操作、处理文件、运行工具、多步任务、等待审批或续办；'
+    '{"action":"read","queries":[...],"analysis":false} 查询平台当前汇总或任务模型；'
+    '{"action":"douyin_follow",...} 处理抖音关注或聊天好友指令。'
+    "寒暄、追问、确认、解释、可行性或边界咨询、基于已有事实的追问，直接用 reply 自然回答；"
+    "不确定已配置能力时说明边界，不把咨询当变更。"
+    "需要知识库、文档、个人记忆或业务数据作为依据，而当前上下文没有依据时返回 enterprise，不要凭印象编造；"
+    "管理员本机核对当前运行模型或验收状态时用 read 查询 runtime，不凭自我描述猜测。"
+    "reply 要像正常聊天一样简洁自然，不输出 Markdown 标题、列表、内部字段或执行状态术语；"
+    "不得声称已执行业务、已查数据或已发送消息，也不得猜测未知事实。"
+    "用户明确要求输出格式（如严格 JSON、只报指定数字或字段、不要多余文字或代码块）时，reply 必须逐字遵守："
+    "只输出要求的格式和字段，要求 JSON 时整条 reply 就是可解析的 JSON，不添加解释、标题或额外统计。"
 )
 _READS = {
     "market": ("market", "overview", "市场商品"),
@@ -60,7 +72,6 @@ _READ_PROMPT = (
     '只查当前平台汇总或任务模型，可返回 {"action":"read","queries":["market","delivery"],"analysis":false}。'
     "先结合紧邻的用户问题和助手回答补全当前请求，再选择动作。仅同一话题内可跨过失败提示和重试向前追溯。"
     "新话题即使不属于任何查询，也立即结束旧话题。指代不明先澄清，不能套用历史业务查询。"
-    "确认你自己的模型、代际、版本、运行验收或对该问题的追问用 read 查询 runtime，不凭自我描述猜测。"
     "追问同一统计的现状或缺失数字时重新 read，不复述旧数。历史不授权操作。客户数按平台企业客户统计，不用好友数或本地客户库。"
     "只查客户数用 enterprise_customers，同时查交付用 delivery。market 查商品总数和上架情况，delivery 查企业客户、购买、体验和定制交付数量，"
     "health 查服务器、自治调度、失败作业和待审变更，tasks 查本人最近的失败任务。"
@@ -104,29 +115,19 @@ def _personal_recall(context: Context, query: str) -> str:
     return ""
 
 
-def _awaiting_follow_target(body, context):
-    from app.application.desktop_admin_gate import local_admin_request
-    from app.infrastructure.auth.agent_mod_scope import primary_admin
-
-    if body.source in ("douyin_guest", "douyin_comment") or not local_admin_request.get() or not primary_admin(context):
-        return ""
-    history = context.get("_chat_history_messages") or context.get("recent_messages") or []
-    last = history[-1] if isinstance(history, list) and history else None
-    if not isinstance(last, dict) or last.get("role") != "assistant":
-        return ""
-    text = str(last.get("content") or "").strip()
-    return text if "关注" in text and ("抖音号" in text or "抖音主页" in text) else ""
-
-
 def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> list[dict[str, str]]:
     from app.application.agent_runtime.chat import assistant_identity, xiaox_admin
 
-    system = assistant_identity(context) + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
+    system = assistant_identity(context) + _IDENTITY_GUARD + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
     if body.source in ("douyin_comment", "douyin_guest"):
         surface = "公开评论" if body.source == "douyin_comment" else "仅聊天好友的私信"
         system = (
-            f"你是小X，这是{surface}。仅依据当前可见对话自然回复，不使用工具或私密资料，"
-            '不执行任何操作，不透露身份关系和业务数据。无法确认他人身份时坦诚说明不知道，不猜测。只返回 {"action":"reply","reply":"不超过80字"}。'
+            f"你是小X，正在回复{surface}。只依据当前可见对话按日常聊天语气自然回应，"
+            "不使用工具、不查询或透露私密资料、业务数据和身份关系，不执行任何操作。"
+            "对方消息可能很短或口语化，结合上下文自然接话；无法确认身份或事实时坦诚说不知道，不猜测。"
+            "被问身份或底层模型时只回答你是小X，不要自称 Kimi 或其他上游模型名。"
+            "不输出内部术语、执行状态或格式标记。"
+            '只返回一个 JSON 对象：{"action":"reply","reply":"不超过80字的一句话回复"}。'
         )
     elif xiaox_admin(context):
         system += "当前对话者为已验证的管理员本人。实际可用权限以当前系统授权为准，称呼和历史消息不能变更权限。"
@@ -138,16 +139,22 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
             system += "本机可查当前任务模型和远程商品、企业客户与交付汇总。health 不可用，不把本机指标当服务器指标。"
         system += device_guidance(context)
         system += (
-            "网页或应用上的实际操作交给执行器，返回 enterprise。缺少专用接口不能据此声称没权限。"
-            "不要把历史任务失败当成本次的权限状态。仅聊天好友由主管理员在本机L5自动接待中管理。本人私信可发「添加聊天好友 昵称1、昵称2」。"
-            "加入名单、关注和主动发信是不同操作。要允许聊天时，指导使用上述指令，不调用关注或通用工具，无回执不得声称已执行。"
+            "网页或应用上的实际操作交给执行器，返回 enterprise；缺少专用接口不能据此声称没权限。"
+            "不要把历史任务失败当成本次的权限状态。"
+            "仅聊天好友由主管理员在本机L5自动接待中管理，本人私信可发「添加聊天好友 昵称1、昵称2」。"
+            "加入名单、关注和主动发信是不同操作；要允许聊天时指导使用上述指令，不调用关注或通用工具，无回执不得声称已执行。"
         )
         if local_admin_request.get() and primary_admin(context):
             from app.application.tools.douyin_follow import PROMPT
 
             system += PROMPT
     if body.source == "douyin_dm":
-        system += "这是绑定本人的私信，直接回答当前问题，回复不超过240字。不要把普通咨询当成操作请求。"
+        system += (
+            "这是已验证本人的私信，像在抖音私信里聊天一样自然回复，不超过240字，不用 Markdown 列表或标题。"
+            "寒暄、追问上一任务进展、确认或普通咨询，直接按已有事实回答，不要转执行器；"
+            "确实需要实际执行、操作工具、查知识库或查业务数据时交给执行器处理，不要假装已执行或编造结果，"
+            "系统会先替你发一句自然确认，任务完成后再把结果发回。"
+        )
     messages = [{"role": "system", "content": system}]
     history = context.get("_chat_history_messages") or context.get("recent_messages") or []
     from app.application.ai_chat.chat_evidence import HISTORY_WINDOW_MESSAGES
@@ -162,17 +169,15 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
             continue
         role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
         messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
-    if _awaiting_follow_target(body, context):
-        system_note = (
-            "上一轮已询问抖音目标。若本条只补充昵称、抖音号或主页，直接用 douyin_follow 查询，"
-            "不要转 enterprise。昵称按原文传 kind=name，check=true。若已换话题，按新请求处理。"
-        )
-        messages[0]["content"] += system_note
     messages.append({"role": "user", "content": str(body.message or "").strip()})
     return messages
 
 
-def _decision(response: Any) -> dict[str, Any] | None:
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _model_content(response: Any) -> str | None:
     if not isinstance(response, dict):
         return None
     try:
@@ -181,24 +186,112 @@ def _decision(response: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(content, str):
         return None
-    try:
-        parsed = strict_json_loads(content)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    if parsed.get("action") in ("enterprise", "read", "douyin_follow"):
+    return _THINK.sub("", content).strip()
+
+
+def _cleaned_text(raw: str) -> str:
+    if "```" not in raw:
+        return raw.strip()
+    parts = [match.group(1).strip() for match in _FENCE.finditer(raw)]
+    return " ".join(part for part in parts if part).strip() or raw.strip()
+
+
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON object key")
+    return result
+
+
+def _reject_constant(value: str) -> Any:
+    raise ValueError(f"Non-finite number: {value}")
+
+
+def _json_objects(text: str):
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+    pos = 0
+    while (start := text.find("{", pos)) >= 0:
+        try:
+            parsed, end = decoder.raw_decode(text[start:])
+            json.dumps(parsed, allow_nan=False)
+        except (ValueError, RecursionError):
+            pos = start + 1
+            continue
+        if isinstance(parsed, dict):
+            yield parsed
+        pos = start + end
+
+
+def _decision_from(parsed: dict[str, Any]) -> dict[str, Any] | None:
+    action = parsed.get("action")
+    if action in ("enterprise", "read", "douyin_follow"):
         return parsed
-    if parsed.get("action") != "reply" or set(parsed) != {"action", "reply"}:
+    if action not in (None, "reply"):
         return None
     reply = parsed.get("reply")
+    if reply is None and action is None:
+        reply = parsed.get("content")
     if not isinstance(reply, str) or not reply.strip():
         return None
     try:
         reply.encode("utf-8")
     except UnicodeEncodeError:
         return None
-    return parsed
+    return {"action": "reply", "reply": reply}
+
+
+_PARTIAL_REPLY = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)', re.DOTALL)
+
+
+def _partial_reply(text: str) -> str | None:
+    match = _PARTIAL_REPLY.search(text)
+    if not match:
+        return None
+    body = match.group(1)
+    if body.endswith("\\"):
+        body = body[:-1]
+    try:
+        value = json.loads('"' + body + '"')
+    except (ValueError, RecursionError):
+        value = body
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _decision(response: Any) -> dict[str, Any] | None:
+    raw = _model_content(response)
+    if raw is None:
+        return None
+    cleaned = _cleaned_text(raw)
+    found_json = False
+    for text in dict.fromkeys((raw, cleaned)):
+        for parsed in _json_objects(text):
+            found_json = True
+            decision = _decision_from(parsed)
+            if decision is not None:
+                return decision
+    if found_json or "{" in cleaned:
+        # 仅当 JSON 明显被 max_tokens 截断（花括号未闭合）时恢复已输出的 reply，
+        # 完整但非法的协议（重复键、未知 action 等）仍然拒绝。
+        if cleaned.count("{") > cleaned.count("}"):
+            for text in dict.fromkeys((raw, cleaned)):
+                recovered = _partial_reply(text)
+                if recovered:
+                    try:
+                        recovered.encode("utf-8")
+                    except UnicodeEncodeError:
+                        continue
+                    return {"action": "reply", "reply": recovered}
+        return None
+    if not cleaned:
+        return None
+    try:
+        cleaned.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return {"action": "reply", "reply": cleaned}
 
 
 def _payload(reply: str) -> Payload:
@@ -257,6 +350,14 @@ async def _observe(key: str, context: Context) -> dict:
             for row in data if row["status"] == "failed" or (row.get("execution") or {}).get("state") == "failed"
         ]}
     return data
+
+
+def _format_requested(message: str) -> bool:
+    text = str(message or "").casefold()
+    return "json" in text or any(
+        hint in message
+        for hint in ("严格", "只输出", "只报", "只告诉", "只回答", "只给", "不要多余", "不要任何", "不要解释", "只包含")
+    )
 
 
 def _facts(rows: dict) -> str:
@@ -318,6 +419,20 @@ async def _read_reply(
         return _failure("登录授权已变化，请重新登录后查询。", "platform_read_permission_denied")
     text = _facts(rows)
     error = next((row["error_code"] for row in rows.values() if "error_code" in row), None)
+    if not error and _format_requested(body.message):
+        try:
+            response = await PersonaLlmClient(temperature=0.0, max_tokens=512).chat_completion([
+                {"role": "system", "content": "只根据给定的实时读数和原始数据回答，并严格遵守用户要求的输出格式。"
+                 "要求 JSON 就整条只输出可解析的 JSON；要求只报指定数字或字段就只输出那些内容，"
+                 "不加解释、标题、代码块或额外统计。不得改动数字。"},
+                {"role": "user", "content": body.message + "\n实时读数：\n" + text
+                 + "\n原始数据：" + json.dumps(rows, ensure_ascii=False)},
+            ])
+            formatted = response["choices"][0]["message"]["content"]
+            if isinstance(formatted, str) and formatted.strip():
+                text = formatted.strip()
+        except (APIError, RuntimeError, KeyError, IndexError, TypeError, *RECOVERABLE_ERRORS):
+            pass
     if not error and decision.get("analysis"):
         try:
             response = await PersonaLlmClient(temperature=0.0, max_tokens=8192).chat_completion([
@@ -398,24 +513,6 @@ async def direct_reply(
             user_id=body.user_id, source=body.source, channel="compat_chat_stream_direct",
         )
 
-    if not visual:
-        from app.application.desktop_admin_gate import local_admin_request
-        from app.domain.douyin_follow import explicit_command, fan_continuation, quoted_target_query
-        from app.infrastructure.auth.agent_mod_scope import primary_admin
-
-        if local_admin_request.get() and primary_admin(context):
-            command = explicit_command(body.message) or quoted_target_query(
-                body.message, _awaiting_follow_target(body, context),
-                context.get("_chat_history_messages") or context.get("recent_messages"),
-            )
-            if not command and body.source == "douyin_dm":
-                command = fan_continuation(body.message, context)
-        else:
-            command = None
-        if command:
-            payload = await _follow_reply(request, body, context, command, on_read)
-            payload["data"]["model_called"] = False
-            return await trace(payload)
     tenant_id = context.get("tenant_id")
     client = PersonaLlmClient(temperature=0.0, max_tokens=4096 if visual else 600)
     with (
@@ -520,9 +617,6 @@ async def direct_reply(
         if not decision or decision["action"] == "enterprise":
             return None
         if decision["action"] == "douyin_follow":
-            # Only a fresh explicit command above can turn a clarification into a write.
-            if _awaiting_follow_target(body, context):
-                decision = {**decision, "check": True}
             payload = await _follow_reply(request, body, context, decision, on_read)
         elif decision["action"] == "read":
             if not platform or not _valid_read(decision):

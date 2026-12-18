@@ -9,7 +9,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from app.application.agent_runtime.chat import xiaox_admin
 from app.application.agent_task_context import authorized_personal_memory_id
@@ -25,6 +25,70 @@ from app.infrastructure.tenant_scope import tenant_scope
 from app.security.secrets_redactor import redact_text
 
 logger = logging.getLogger(__name__)
+
+# 抖音私信自动接待等待小X原任务回复的最长时间；覆盖模型网关首跳 90 秒超时 + 回退回复时间。
+WATCH_TIMEOUT_SECONDS = 180.0
+# 已先回复确认的私信任务，后台完成后再把结果发回原会话的最长等待时间。
+FOLLOWUP_TIMEOUT_SECONDS = 1800.0
+# 当前进程内正在处理的来信；不在其中的 processing 记录只可能是上次进程中断留下的孤儿。
+_inflight = set()
+
+
+def watch_expired(stamp):
+    try:
+        waited = (datetime.now(UTC) - datetime.fromisoformat(str(stamp))).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return waited >= WATCH_TIMEOUT_SECONDS
+
+
+def followup_expired(stamp):
+    try:
+        waited = (datetime.now(UTC) - datetime.fromisoformat(str(stamp))).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return waited >= FOLLOWUP_TIMEOUT_SECONDS
+
+
+def followup_create(binding, event, run_id, message):
+    with closing(connect()) as db, db:
+        db.execute(
+            "INSERT OR IGNORE INTO followups VALUES (?,?,?,?,'','waiting',?)",
+            (binding, event, run_id, message, datetime.now(UTC).isoformat()),
+        )
+        return db.execute(
+            "SELECT 1 FROM followups WHERE scope=? AND event=? AND state IN ('waiting','ready')",
+            (binding, event),
+        ).fetchone() is not None
+
+
+def pending_followups(binding):
+    cutoff = (datetime.now(UTC) - timedelta(seconds=FOLLOWUP_TIMEOUT_SECONDS)).isoformat()
+    with closing(connect()) as db:
+        return [
+            row[0]
+            for row in db.execute(
+                "SELECT event FROM followups WHERE scope=? AND state IN ('waiting','ready') "
+                "AND stamp >= ? ORDER BY stamp",
+                (binding, cutoff),
+            )
+        ]
+
+
+def release_stale_drafts(binding, seconds=120):
+    cutoff = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
+    followup_cutoff = (datetime.now(UTC) - timedelta(seconds=FOLLOWUP_TIMEOUT_SECONDS)).isoformat()
+    with closing(connect()) as db, db:
+        db.execute(
+            "UPDATE replies SET state='review', reply='草稿尚未确认发送，请在本机小X核对原会话' "
+            "WHERE scope=? AND channel='dm' AND state='draft' AND stamp < ?",
+            (binding, cutoff),
+        )
+        db.execute(
+            "UPDATE followups SET state='expired', reply='任务已超时，请在本机小X查看进度' "
+            "WHERE scope=? AND state IN ('waiting','ready') AND stamp < ?",
+            (binding, followup_cutoff),
+        )
 
 
 def account(context):
@@ -49,6 +113,12 @@ def connect():
     db = sqlite3.connect(root / "reception.sqlite3")
     db.execute("""CREATE TABLE IF NOT EXISTS replies (
         scope TEXT, channel TEXT, event TEXT, state TEXT, message TEXT, reply TEXT, stamp TEXT,
+        PRIMARY KEY(scope, channel, event))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS followups (
+        scope TEXT, event TEXT, run_id TEXT, message TEXT, reply TEXT, state TEXT, stamp TEXT,
+        PRIMARY KEY(scope, event))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS reply_full (
+        scope TEXT, channel TEXT, event TEXT, reply TEXT, stamp TEXT,
         PRIMARY KEY(scope, channel, event))""")
     return db
 
@@ -91,6 +161,11 @@ def exchange(key, action, message="", reply=""):
             return db.execute(
                 "UPDATE replies SET state='draft',reply=? WHERE scope=? AND channel=? AND event=? AND state='watching' AND reply=?",
                 (reply, *key, message),
+            ).rowcount
+        if action == "expire":
+            return db.execute(
+                "UPDATE replies SET state='review',reply=? WHERE scope=? AND channel=? AND event=? AND state='watching' AND reply=?",
+                (message, *key, reply),
             ).rowcount
         if action in ("review", "complete"):
             return db.execute(
@@ -261,14 +336,26 @@ def queued_dm_reply(context, key, message, run_id):
     if not result or result.get("execution_state") in ("queued", "running"):
         if run.status in ("queued", "planning", "running", "retrying"):
             return {"action": "watch", "status": "原任务排队中" if run.status == "queued" else "小X正在执行原任务"}
-        return "任务已停止，尚未取得完整回执，请在本机小X查看原任务。"
+        if run.status == "waiting_user":
+            return {"action": "skip", "review": "任务在等待审批或补充确认，请在本机小X处理后再继续。"}
+        return {"action": "skip", "review": "任务已停止，尚未取得完整回执，请在本机小X查看原任务"}
     if (result.get("error_code") == "runtime_event_reconciliation_required"
             and "本轮未发起业务写入" in str(result.get("error") or "")):
         if any(e.event_type == "runtime.tool.stopped" and e.data.get("reason") == "tool_loop_detected"
                for e in run.events):
-            return "小X重复调用工具仍未取得新结果，已停止。本轮没有发起业务写入。"
-        return "工具未完成，本轮未发起业务写入。模型结束回执待核对。"
-    return task_reply(runtime_chat_payload(public_runtime_result(result), conversation_id=session))
+            reason = "小X重复调用工具仍未取得新结果，已停止。本轮没有发起业务写入。"
+        else:
+            reason = "工具未完成，本轮未发起业务写入。模型结束回执待核对。"
+        return {"action": "skip", "review": reason}
+    state = result.get("execution_state")
+    projected = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
+    if (projected.get("requires_reconciliation") or projected.get("requires_confirmation")
+            or projected.get("pending_approval") or projected.get("needs_user_input")
+            or state == "waiting_user" or projected.get("success") is not True
+            or state in ("failed", "blocked", "cancelled", "unknown")):
+        reason = task_reply(projected)
+        return {"action": "skip", "review": reason or "任务未完成，未自动发送"}
+    return task_reply(projected)
 
 
 def reconcile_inbox(context, binding):
@@ -277,23 +364,47 @@ def reconcile_inbox(context, binding):
     from app.db.session import get_db
 
     with closing(connect()) as db:
-        pending = dict(db.execute(
-            "SELECT event, message FROM replies WHERE scope=? AND channel='dm' AND state='processing'",
-            (binding,),
-        ))
+        pending = {
+            event: (message, state, reply, stamp)
+            for event, message, state, reply, stamp in db.execute(
+                "SELECT event, message, state, reply, stamp FROM replies "
+                "WHERE scope=? AND channel='dm' AND state IN ('processing','watching')",
+                (binding,),
+            )
+        }
+    if not pending:
+        return
+    for event, (_, state, reply, stamp) in list(pending.items()):
+        if state == "processing" and (binding, "dm", event) not in _inflight:
+            with closing(connect()) as db, db:
+                db.execute(
+                    "DELETE FROM replies WHERE scope=? AND channel='dm' AND event=? AND state='processing'",
+                    (binding, event),
+                )
+            pending.pop(event)
+            continue
+        if state == "watching" and watch_expired(stamp):
+            exchange((binding, "dm", event), "expire", "小X回复超时，请在小X查看原任务，未自动发送", reply)
+            pending.pop(event)
     if not pending:
         return
     with tenant_scope(int(context["tenant_id"])), get_db() as db:
-        rows = db.query(Run.status, Run.payload_json).filter(
-            Run.user_id == str(context["user_id"]), Run.message.in_(set(pending.values())),
+        rows = db.query(Run.status, Run.payload_json, Run.run_id).filter(
+            Run.user_id == str(context["user_id"]),
+            Run.message.in_({message for message, *_ in pending.values()}),
             Run.status.in_(("failed", "completed", "blocked", "cancelled")),
         )
-        for status, payload in rows:
+        for status, payload, run_id in rows:
             ctx = (json.loads(payload).get("metadata") or {}).get("runtime_context") or {}
             turn = ctx.get("turn_id")
             if (turn in pending and ctx.get("conversation_id") == "douyin-" + binding
                     and all(str(ctx.get(k)) == str(context[k]) for k in ("tenant_id", "user_id"))):
-                exchange((binding, "dm", turn), "review", reply=status)
+                _, state, reply, _ = pending[turn]
+                if state == "watching":
+                    if reply == run_id:
+                        exchange((binding, "dm", turn), "expire", "原任务已结束，请在小X查看记录", reply)
+                else:
+                    exchange((binding, "dm", turn), "review", reply=status)
 
 
 async def owner_reply(request, context, binding, channel, event, message, history, approval=None):
@@ -320,9 +431,7 @@ async def owner_reply(request, context, binding, channel, event, message, histor
         if channel == "dm":
             result = await execute_compat_chat(request, body)
             if result.get("execution_state") in ("queued", "running") and result.get("run_id"):
-                if not exchange((binding, channel, event), "watch", reply=result["run_id"]):
-                    raise ValueError("任务登记状态变化，未重发")
-                return {"action": "watch", "status": "小X正在等待原任务结果"}
+                return {"action": "watch", "run_id": result["run_id"], "status": "小X正在执行原任务"}
             return task_reply(result)
         # Public surfaces use the same dialogue protocol, without private memory or tools.
         messages = _messages(
@@ -335,16 +444,171 @@ async def owner_reply(request, context, binding, channel, event, message, histor
             model_rate_limit_scope(context),
             request_model_scope(request),
         ):
-            client = PersonaLlmClient(temperature=0.4, max_tokens=512)
-            choice = _decision(await client.chat_completion(messages))
-            if choice is None:
-                messages[0]["content"] += '上次格式无效。严格输出 JSON 对象，仅包含 action 和 reply，不要代码块。'
+            client = PersonaLlmClient(temperature=0.4, max_tokens=800)
+            try:
                 choice = _decision(await client.chat_completion(messages))
+                if choice is None:
+                    messages[0]["content"] += '上次格式无效。直接输出 JSON 对象，仅包含 action 和 reply，不要代码块。'
+                    choice = _decision(await client.chat_completion(messages))
+            except Exception as exc:  # noqa: BLE001 - 模型通道异常不应中断整个接待监听
+                logger.warning("小X接待模型调用失败 channel=%s error=%s", channel, type(exc).__name__)
+                return None
             if choice and choice["action"] == "reply":
                 return choice["reply"]
             logger.warning("小X接待未生成聊天回复 channel=%s reason=%s", channel,
                            "invalid_format" if not choice else "not_chat")
             return None
+
+
+def _quick_model_candidates():
+    """优先快速模型；当前账号不可用时回退到账号默认模型。"""
+    from app.infrastructure.llm.client import resolve_chat_model
+
+    preferred = (os.environ.get("XCAGI_ACK_MODEL") or "").strip() or "xiaomi/mimo-v2.6-flash"
+    try:
+        fallback = resolve_chat_model()
+    except Exception:  # noqa: BLE001 - 默认模型不可解析时仍尝试快速模型
+        fallback = None
+    return list(dict.fromkeys(model for model in (preferred, fallback) if model))
+
+
+async def _quick_completion(request, context, messages, *, temperature, max_tokens):
+    from contextlib import nullcontext
+
+    tenant_id = context.get("tenant_id")
+    scope = tenant_scope(int(tenant_id)) if tenant_id is not None else nullcontext()
+    last_error = None
+    with scope, model_rate_limit_scope(context), request_model_scope(request):
+        for model in _quick_model_candidates():
+            try:
+                return await PersonaLlmClient(
+                    temperature=temperature, max_tokens=max_tokens, model=model
+                ).chat_completion(messages)
+            except Exception as exc:  # noqa: BLE001 - 尝试下一个可用模型
+                last_error = exc
+                logger.warning("小X接待快捷模型不可用 model=%s error=%s", model, type(exc).__name__)
+    raise last_error or RuntimeError("no quick model available")
+
+
+async def ack_reply(request, context, message):
+    """Quick chat acknowledgement while the real task keeps running in the background."""
+    from app.application.ai_chat.compat.direct_reply import _decision
+
+    prompt = (
+        "你是小X，正在抖音私信里回复对方。对方刚发来一条需要实际执行、会花一些时间的请求。"
+        "请结合请求内容，先用一句自然、口语化的中文回应，表示已经收到并开始处理，完成后会把结果发给他。"
+        "不超过40字；不要承诺具体时间，不要声称已经完成，不要列步骤，不要输出引号、JSON 或格式标记。只输出这句话。"
+    )
+    try:
+        response = await _quick_completion(
+            request,
+            context,
+            [{"role": "system", "content": prompt}, {"role": "user", "content": str(message)[:400]}],
+            temperature=0.3,
+            max_tokens=160,
+        )
+        decision = _decision(response)
+        if decision and decision.get("action") == "reply":
+            text = " ".join(str(decision.get("reply") or "").split()).strip()
+            if text:
+                return text[:60]
+    except Exception as exc:  # noqa: BLE001 - 确认语失败不应中断任务执行
+        logger.warning("小X接待确认回复生成失败 error=%s", type(exc).__name__)
+    return "收到，我先处理一下，完成后回复你。"
+
+
+async def explain_task_result(request, context, task_message, detail):
+    """Turn a failed/pending task receipt into a concrete user-facing reason via the quick model."""
+    from app.application.ai_chat.compat.direct_reply import _decision
+
+    prompt = (
+        "你是小X。对方之前发来一条任务请求，后台执行没有完成或需要确认。"
+        "请根据任务内容和系统给出的真实状态，用一句自然、明确的中文告诉对方具体原因和下一步；"
+        "不要编造已完成，不要承诺时间，不超过120字，只输出这句话。"
+    )
+    try:
+        response = await _quick_completion(
+            request,
+            context,
+            [
+                {"role": "system", "content": prompt},
+                {
+                    "role": "user",
+                    "content": f"任务：{str(task_message)[:300]}\n状态：{str(detail)[:400]}",
+                },
+            ],
+            temperature=0.2,
+            max_tokens=220,
+        )
+        decision = _decision(response)
+        if decision and decision.get("action") == "reply":
+            text = " ".join(str(decision.get("reply") or "").splitlines()).strip()
+            if text:
+                return text[:240]
+    except Exception as exc:  # noqa: BLE001 - 原因解释失败时保留真实回执文案
+        logger.warning("小X接待失败原因生成失败 error=%s", type(exc).__name__)
+    return detail
+
+
+async def followup_action(request, context, binding, data):
+    from app.application.desktop_consent import platform_level
+
+    action = data.get("action")
+    followup = str(data.get("followup") or "")
+    if await platform_level(request) < 5:
+        raise PermissionError("自动接待需要 L5 或以上")
+    if not re.fullmatch("[a-f0-9]{64}", followup):
+        raise ValueError("缺少原任务回执标识")
+    if action == "followup_receipt":
+        with closing(connect()) as db, db:
+            db.execute(
+                "UPDATE followups SET state='visible' WHERE scope=? AND event=? AND state='ready'",
+                (binding, followup),
+            )
+        return {"action": "recorded"}
+    with closing(connect()) as db:
+        row = db.execute(
+            "SELECT run_id, message, reply, state, stamp FROM followups WHERE scope=? AND event=?",
+            (binding, followup),
+        ).fetchone()
+    if not row:
+        return {"action": "idle"}
+    run_id, message, reply, state, stamp = row
+    if state == "visible":
+        return {"action": "idle"}
+    if state == "ready":
+        return {"action": "followup", "followup": followup, "reply": reply}
+    if followup_expired(stamp):
+        with closing(connect()) as db, db:
+            db.execute(
+                "UPDATE followups SET state='expired', reply=? WHERE scope=? AND event=? AND state='waiting'",
+                ("任务已超时，请在本机小X查看进度", binding, followup),
+            )
+        return {"action": "idle", "status": "任务回执已过期"}
+    try:
+        result = await asyncio.to_thread(
+            queued_dm_reply, context, (binding, "dm", followup), message, run_id
+        )
+    except (PermissionError, ValueError) as exc:
+        result = {"action": "skip", "review": str(exc)}
+    if isinstance(result, dict) and result.get("action") == "watch":
+        return {"action": "busy", "status": result.get("status") or "小X正在执行原任务"}
+    text = result.get("review") if isinstance(result, dict) else result
+    text = " ".join(str(text or "").splitlines()).strip() or "任务未完成，请在本机小X查看原任务。"
+    if isinstance(result, dict):
+        text = await explain_task_result(request, context, message, text)
+    from app.application.persy_memory_app_service import _SENSITIVE_PATTERN
+
+    if redact_text(text) != text or _SENSITIVE_PATTERN.search(text):
+        text = "任务已结束，完整结果请在本机小X查看原任务。"
+    if len(text) > 240:
+        text = text[:213] + "…（完整内容请在本机小X查看）"
+    with closing(connect()) as db, db:
+        db.execute(
+            "UPDATE followups SET state='ready', reply=? WHERE scope=? AND event=? AND state='waiting'",
+            (text, binding, followup),
+        )
+    return {"action": "followup", "followup": followup, "reply": text}
 
 
 async def manage_contacts(request, context, binding, command):
@@ -436,6 +700,8 @@ async def respond(request, context, data, background=None):
         from app.application.tools.douyin_follow import receive
 
         return await receive(context, binding, data)
+    if action in ("followup_wait", "followup_receipt"):
+        return await followup_action(request, context, binding, data)
     channel, event = data.get("channel"), data.get("event", "")
     guest = data.get("guest", "")
     if channel == "guest":
@@ -472,7 +738,7 @@ async def respond(request, context, data, background=None):
     if action == "draft":
         with closing(connect()) as db:
             draft = db.execute(
-                "SELECT reply,state FROM replies WHERE scope=? AND channel=? AND event=? AND message=?",
+                "SELECT reply,state,stamp FROM replies WHERE scope=? AND channel=? AND event=? AND message=?",
                 (*key, message),
             ).fetchone()
         if polling and not draft:
@@ -480,20 +746,37 @@ async def respond(request, context, data, background=None):
         if draft and draft[1] == "visible":
             return {"action": "skip", "event": event}
         if draft and draft[1] == "review":
-            return {"action": "skip", "event": event, "review": "原任务已结束，未重发，请在小X查看记录"}
+            if str(draft[0]).startswith("小X回复超时"):
+                with closing(connect()) as db, db:
+                    db.execute(
+                        "DELETE FROM replies WHERE scope=? AND channel=? AND event=? AND message=? AND state='review'",
+                        (*key, message),
+                    )
+                draft = None
+            else:
+                return {"action": "skip", "event": event, "review": "原任务已结束，未重发，请在小X查看记录"}
         if draft and draft[1] == "processing":
-            return {"action": "skip", "event": event, "review": "原任务已登记，请在小X会话查看进度"}
+            if key in _inflight:
+                return {"action": "skip", "event": event, "review": "原任务已登记，请在小X会话查看进度"}
+            with closing(connect()) as db, db:
+                db.execute(
+                    "DELETE FROM replies WHERE scope=? AND channel=? AND event=? AND state='processing'",
+                    key,
+                )
+            draft = None
     await require_level()
     if action == "bind":
         await asyncio.to_thread(
             wallet.reception_profile, scope, binding, verified=(data["profile"], data["owner"])
         )
+        await asyncio.to_thread(release_stale_drafts, binding)
         if background is not None:
             background.add_task(
                 sync_memory, context, binding, alias=data.get("alias", "").strip()[:60]
             )
             background.add_task(reconcile_inbox, context, binding)
         return {"action": "listen", "scope": binding,
+                "followups": json.dumps(await asyncio.to_thread(pending_followups, binding)),
                 "guests": json.dumps(await asyncio.to_thread(wallet.chat_contacts, scope, binding))}
     if draft and (
         draft[1] == "draft" or (channel == "comment" and draft[1] in ("reserved", "unconfirmed"))
@@ -525,7 +808,9 @@ async def respond(request, context, data, background=None):
         # Reserve before invoking the shared agent. A second observer cannot launch the same task.
         if not exchange(key, "admit", message):
             return {"action": "skip", "event": event}
+        _inflight.add(key)
     try:
+        task_run = ""
         if watching:
             reply = await asyncio.to_thread(queued_dm_reply, context, key, message, draft[0])
         else:
@@ -537,7 +822,22 @@ async def respond(request, context, data, background=None):
             else:
                 reply = await owner_reply(request, context, key[0], channel, event, message, history, options)
         if isinstance(reply, dict) and reply.get("action") == "watch":
-            return reply
+            if watching:
+                if watch_expired(draft[2]):
+                    reason = "小X回复超时，请在本机小X查看原任务，未自动发送"
+                    if exchange(key, "expire", reason, draft[0]):
+                        return {"action": "skip", "event": event, "review": reason}
+                    return {"action": "skip", "event": event}
+                return reply
+            task_run = str(reply.get("run_id") or "") if channel == "dm" else ""
+            if not task_run:
+                return reply
+            reply = await ack_reply(request, context, message)
+        if isinstance(reply, dict) and reply.get("action") == "skip":
+            reason = reply.get("review") or "请在小X原会话查看处理状态"
+            if watching:
+                exchange(key, "expire", reason, draft[0])
+            return {"action": "skip", "event": event, "review": reason}
         if not isinstance(reply, str) or not reply.strip():
             reason = "请在小X原会话查看处理状态" if channel == "dm" else "未生成有效聊天回复，未发送"
             exchange(key, "review", reply=reason)
@@ -549,19 +849,30 @@ async def respond(request, context, data, background=None):
             if channel != "dm":
                 return {"action": "skip", "event": event, "review": "回复含受保护内容"}
             reply = "回复含受保护内容，请在本机小X查看原任务。"
+        if (channel == "dm" and len(reply) > 240) or (channel != "dm" and len(reply) > 80):
+            with closing(connect()) as db, db:
+                db.execute(
+                    "INSERT OR REPLACE INTO reply_full VALUES (?,?,?,?,?)",
+                    (*key, reply, datetime.now(UTC).isoformat()),
+                )
         if len(reply) > 240 and channel == "dm":
             reply = reply[:213] + "…（完整内容请在本机小X查看）"
         if channel != "dm" and len(reply) > 80:
-            return {"action": "skip", "event": event, "review": "回复超出渠道长度"}
+            reply = reply[:60] + "…（内容过长，请在桌面端小X查看完整版）"
         if await request.is_disconnected() or (await asyncio.to_thread(account, context))[1] != binding:
             raise PermissionError("当前接待已终止")
         if not exchange(key, "finish" if watching else "complete", draft[0] if watching else message, reply):
             raise ValueError("重复来信，已停止发送")
         decision = {"action": "send", "event": event, "scope": binding, "reply": reply}
+        if task_run:
+            if not await asyncio.to_thread(followup_create, binding, event, task_run, message):
+                raise ValueError("任务登记状态变化，未重发")
+            decision["followup"] = event
         if channel == "dm":
             decision["guests"] = json.dumps(await asyncio.to_thread(wallet.chat_contacts, scope, binding))
         return decision
     finally:
+        _inflight.discard(key)
         # Only a still-processing row can transition. Drafts and receipts stay immutable.
         if not watching:
             exchange(key, "review")

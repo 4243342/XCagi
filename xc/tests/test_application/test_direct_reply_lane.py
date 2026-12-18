@@ -95,7 +95,6 @@ async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
     "content",
     [
         '{"action":"enterprise"}',
-        "不是 JSON",
         '{"action":"reply","reply":"   "}',
         "{}",
     ],
@@ -114,17 +113,15 @@ async def test_direct_reply_defers_without_a_reply_decision(monkeypatch, content
         '{"action":"reply","reply":42}',
         '{"action":"reply","reply":["yes"]}',
         '{"action":"reply","reply":{"a":1}}',
-        'prefix {"action":"reply","reply":"yes"}',
-        '{"action":"reply","reply":"yes"} suffix',
-        '{"action":"reply","reply":"yes","extra":1}',
         '{"action":"reply","reply":NaN}',
         '{"action":"reply","reply":1e999}',
         '{"action":"reply","reply":"\\ud800"}',
+        '{"action":"unknown","reply":"yes"}',
         None,
         {"action": "reply", "reply": "yes"},
     ],
 )
-async def test_direct_reply_rejects_ambiguous_protocol(monkeypatch, content):
+async def test_direct_reply_rejects_broken_protocol(monkeypatch, content):
     _patch_answer(monkeypatch, content)
     assert await lane.direct_reply(Mock(), _body(), _context()) is None
 
@@ -134,6 +131,15 @@ async def test_direct_reply_rejects_ambiguous_protocol(monkeypatch, content):
     [
         ('{"action":"reply","reply":"你好 🌱"}', "你好 🌱"),
         (' \n{"action":"reply","reply":"yes"}\t', "yes"),
+        ('{"action":"reply","reply":"yes","extra":1}', "yes"),
+        ('prefix {"action":"reply","reply":"yes"} suffix', "yes"),
+        ('{"action":"reply","reply":"yes"} suffix', "yes"),
+        ('```json\n{"action":"reply","reply":"yes"}\n```', "yes"),
+        ('<think>先想想</think>```\n{"action":"reply","reply":"yes"}\n```', "yes"),
+        ('{"reply":"yes"}', "yes"),
+        ('{"content":"yes"}', "yes"),
+        ("不是 JSON，直接回答", "不是 JSON，直接回答"),
+        ("```\n纯文本答案\n```", "纯文本答案"),
     ],
 )
 async def test_direct_reply_accepts_exact_protocol(monkeypatch, content, expected):

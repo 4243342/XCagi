@@ -842,11 +842,36 @@ def resume_ready_xiaox_runs(
                     "created_at": utc_now_iso(),
                     "source": "verified_child_receipts",
                 }
+                updates = []
+                for row in rows:
+                    receipt = row.get("receipt") or {}
+                    status = str(receipt.get("status") or row.get("state") or "").strip()
+                    message = str(receipt.get("message") or "").strip()
+                    if not status and not message:
+                        continue
+                    action = " / ".join(
+                        part
+                        for part in (str(row.get("tool_id") or ""), str(row.get("action") or ""))
+                        if part
+                    )
+                    line = f"- {action or '子任务'}：{status or '返回'}"
+                    if message:
+                        line += f"（{message}）"
+                    updates.append(line)
+                task = parent.message
+                if updates:
+                    task += (
+                        "\n\n【子任务最新回执】\n"
+                        + "\n".join(updates)
+                        + "\n请依据以上真实回执继续完成原目标；"
+                        "如果被权限或环境阻塞，请直接说明结果、原因和用户可执行的下一步，"
+                        "不要重复已处理的审批或同一失败调用。"
+                    )
                 stage_queued_request(
                     parent,
                     key,
                     {
-                        "task": parent.message,
+                        "task": task,
                         "input_data": copy.deepcopy(parent.metadata.get("_xiaox_input_data")),
                         "history": copy.deepcopy(parent.metadata.get("_xiaox_history")),
                         "answer_to_waiting_input": False,

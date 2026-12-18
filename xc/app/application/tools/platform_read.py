@@ -42,8 +42,9 @@ def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None
         tenant = binding.get("execution_tenant_id")
         if is_desktop_runtime():
             # Restrict local admins to remote aggregates. Never report Mac metrics as server health.
+            local_admin = local_admin_request.get() or context.get("_local_admin_request") is True
             return (
-                action == "overview" and local_admin_request.get() and primary_admin(context)
+                action == "overview" and local_admin and primary_admin(context)
                 and market.get("account_kind") == "admin"
             )
         if not company_control_session(binding):

@@ -136,6 +136,33 @@ def initialize_verification_budget(
     return dict(budget)
 
 
+def parent_model_step_headroom(metadata: dict[str, Any]) -> int:
+    """Keep enough parent budget for the model to read a child receipt and reply.
+
+    An exclusive tool child may hold the parent's remaining budget while it waits
+    for approval. Without headroom the parent's next model call is rejected with
+    402 and the turn dies before it can report or continue the task.
+    """
+    from app.domain.task_lifecycle.budget import parse_cost_units
+
+    budget = metadata.get("verification_budget")
+    per_call = (
+        parse_cost_units(budget.get("per_call_cost_units"))
+        if isinstance(budget, dict)
+        else None
+    )
+    if not per_call:
+        interactive = metadata.get(INTERACTIVE_BUDGET_KEY)
+        total = (
+            parse_cost_units(interactive.get("cost_units"))
+            if isinstance(interactive, dict)
+            else None
+        )
+        if total:
+            per_call = total // INTERACTIVE_CONTEXT_COST_MULTIPLIER
+    return 2 * per_call if per_call else 0
+
+
 def verification_reserve(metadata: dict[str, Any]) -> tuple[int, int]:
     """Protect minimum review slots within the frozen lifetime request ceiling."""
     from app.domain.task_lifecycle.budget import parse_cost_units

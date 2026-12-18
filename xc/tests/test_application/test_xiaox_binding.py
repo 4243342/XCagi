@@ -395,6 +395,64 @@ def test_real_model_admission_and_child_claim_share_one_budget(
     assert store.get(run.run_id).run.metadata["reserved_cost_units"] == amount
 
 
+def test_waiting_approval_child_leaves_parent_model_headroom(
+    trusted_actor, monkeypatch, tmp_path
+):
+    from app.infrastructure.xiaox.model_gateway import _claim
+    from app.infrastructure.xiaox.policy import ModelRoute
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "model-usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+    route = ModelRoute(
+        base_url="http://127.0.0.1:9901/v1",
+        model="fixture-local",
+        provider_id="local",
+        upstream_vendor="fixture",
+        context_window=1000,
+        max_output_tokens=100,
+    )
+    store, run, grant = make_binding(
+        trusted_actor(), runtime_config=route.runtime_identity()
+    )
+    store.update(
+        run.run_id,
+        lambda parent, metadata: parent.metadata.update(
+            ai_cost_budget_units=60,
+            runtime_interactive_budget={
+                "tool_calls": 12,
+                "model_calls": 12,
+                "active_seconds": 120,
+                "cost_units": 60,
+            },
+        ),
+    )
+    child, created = store.claim_call(
+        run.run_id,
+        "observe",
+        tool_id="desktop_automation",
+        action="computer_observe",
+        params={},
+        read_only=True,
+        generation=grant.binding.metadata["generation"],
+        cost_units=1,
+    )
+    assert created and child["budget_units"] == 40
+    store.record_call(
+        run.run_id,
+        "observe",
+        child_run_id="fixture-child",
+        receipt={
+            "task_id": child["child_task_id"],
+            "run_id": "fixture-child",
+            "status": "waiting_user",
+            "pending_approval": True,
+            "ai_cost_units_total": 1,
+        },
+    )
+    _, amount = _claim(store, grant.model_token, route, "after-approval-wait")
+    assert amount == 1
+
+
 def test_unscoped_admin_does_not_inherit_other_tenant_context(trusted_actor):
     from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_scope
 
@@ -896,3 +954,95 @@ def test_historical_time_and_calls_remain_quarantined_across_sql_saves(
         with binding_error("runtime_migration_required"):
             operation()
         assert store.repository.get(run.run_id).to_dict() == before.to_dict()
+
+
+@pytest.mark.parametrize("peer_state", ["failed", "cancelled", "rejected"])
+def test_contract_checked_read_stays_continuation_ready_after_peer_failure(peer_state):
+    from app.domain.task_lifecycle.agent_runtime_results import read_failure_message
+    from app.infrastructure.xiaox.receipt_projection import _continuation_ready
+
+    verification = {
+        "protocol": "xcagi.result-verification.v1",
+        "status": "not_required",
+        "accepted": True,
+        "code": "read_only_output_contract_checked",
+        "checks": [
+            {
+                "check_id": "output_schema",
+                "status": "passed",
+                "source": "host_tool_contract",
+                "evidence": {"schema_sha256": "a" * 64},
+            }
+        ],
+    }
+    read_row = {
+        "call_id": "status",
+        "tool_id": "desktop_automation",
+        "action": "computer_status",
+        "state": "completed",
+        "read_only": True,
+        "receipt": {"status": "completed", "success": True, "verified": False, "verification": verification},
+    }
+    failed_row = {
+        "call_id": "observe",
+        "tool_id": "desktop_automation",
+        "action": "computer_observe",
+        "state": peer_state,
+        "read_only": True,
+        "receipt": {"status": peer_state, "success": False, "message": "需要屏幕录制权限"},
+    }
+    prior = [
+        {**row, "state": "running", "receipt": {**row["receipt"], "status": "running"}}
+        for row in (read_row, failed_row)
+    ]
+    run = AgentRun(user_id="u", message="看看现在本机前台是什么窗口", status="running", intent="xiaox.runtime")
+    run.final_output["xiaox_result"] = {"exit_status": "running", "business_receipts": prior}
+    assert _continuation_ready(run, [read_row, failed_row]) is True
+    if peer_state == "cancelled":
+        assert read_failure_message([read_row, failed_row]) == "操作已取消，未执行。"
+
+
+def test_contract_checked_read_counts_as_complete_except_desktop_observation():
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_read_complete
+
+    verification = {
+        "protocol": "xcagi.result-verification.v1",
+        "status": "not_required",
+        "accepted": True,
+        "code": "read_only_output_contract_checked",
+        "checks": [
+            {
+                "check_id": "output_schema",
+                "status": "passed",
+                "source": "host_tool_contract",
+                "evidence": {"schema_sha256": "a" * 64},
+            }
+        ],
+    }
+
+    def row(tool_id, action, *, read_only=True):
+        params = {"limit": 1}
+        return {
+            "call_id": "c1",
+            "tool_id": tool_id,
+            "action": action,
+            "params": params,
+            "read_only": read_only,
+            "state": "completed",
+            "fingerprint": canonical_digest({"tool_id": tool_id, "action": action, "params": params}),
+            "child_run_id": "r1",
+            "child_task_id": "t1",
+            "receipt": {
+                "status": "completed",
+                "success": True,
+                "verified": False,
+                "run_id": "r1",
+                "task_id": "t1",
+                "verification": verification,
+            },
+        }
+
+    assert receipt_read_complete(row("enterprise_cognition", "catalog"))
+    assert not receipt_read_complete(row("desktop_automation", "computer_status"))
+    assert not receipt_read_complete(row("customers", "create", read_only=False))

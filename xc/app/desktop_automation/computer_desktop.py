@@ -84,7 +84,7 @@ def _number(value: Any, low: float, high: float, *, integer: bool = True) -> flo
 def _failed(
     code: str, message: str, *, status: str = "failed", completed: int = 0, uncertain: bool = False
 ) -> dict:
-    return {
+    payload = {
         "success": False,
         "status": status,
         "code": code,
@@ -94,6 +94,13 @@ def _failed(
         "steps_completed": completed,
         "verified": False,
     }
+    if completed == 0 and not uncertain:
+        payload["execution"] = {
+            "outcome": "not_executed",
+            "committed": False,
+            "effect": "none",
+        }
+    return payload
 
 
 def _capture_allowed() -> None:
@@ -109,7 +116,10 @@ def _capture_allowed() -> None:
     except (OSError, AttributeError):
         allowed = False
     if not allowed:
-        raise _DesktopError("screen_permission_required", "需要为桌面后端授予屏幕录制权限")
+        raise _DesktopError(
+            "screen_permission_required",
+            "需要屏幕录制权限：请到「系统设置 → 隐私与安全性 → 屏幕录制与系统录音」勾选 XCAGI Preview，然后重启本机小X。",
+        )
 
 
 def _uses_clipboard(step: dict, expected: dict) -> bool:

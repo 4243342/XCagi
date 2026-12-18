@@ -1245,6 +1245,15 @@ class XiaoxToolBridge:
         except AgentRuntimeContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"
+        if (
+            not safe_read
+            and spec.tool_id == "desktop_automation"
+            and spec.action in {"computer_status", "computer_observe"}
+            and spec.risk == "low"
+            and str(binding.context.get("chat_approval_mode") or "").strip() in {"auto", "full"}
+        ):
+            # 自动审批模式下低风险本机观察直接按只读轻任务派发，不再拆人工审批子任务。
+            safe_read = True
         review, approval_preview = {}, ""
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):

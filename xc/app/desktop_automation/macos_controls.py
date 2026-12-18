@@ -96,9 +96,14 @@ def _bounds(api, node, size):
         return None
     x, y = pos
     w, h = extent
-    if w <= 0 or h <= 0 or not (0 <= x < x + w <= size[0] and 0 <= y < y + h <= size[1]):
+    if w <= 0 or h <= 0:
         return None
-    return [math.floor(x), math.floor(y), math.ceil(x + w), math.ceil(y + h)]
+    # 允许部分超出屏幕的窗口（例如右侧贴边或部分在副屏），按可见区域裁剪。
+    left, top = max(0.0, x), max(0.0, y)
+    right, bottom = min(float(size[0]), x + w), min(float(size[1]), y + h)
+    if right <= left or bottom <= top:
+        return None
+    return [math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom)]
 
 
 def _identity(api, node):

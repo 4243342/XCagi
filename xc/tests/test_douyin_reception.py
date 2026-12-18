@@ -151,20 +151,258 @@ async def test_owner_uses_one_chat_and_reserves_before_dispatch(store, monkeypat
     run.side_effect = None
     run.return_value = {"execution_state": "queued", "run_id": "run_fixture"}
     assert (await reception.respond(request, {}, poll))["action"] == "skip"
-    assert (await reception.respond(request, {}, event))["action"] == "watch"
-    results = iter([{"action": "watch", "status": "执行中"}, "已取得原任务结果"])
-    def read_original(ctx, key, message, run_id):
-        assert key == ("bound", "dm", event["event"]) and run_id == "run_fixture"
-        return next(results)
-    monkeypatch.setattr(reception, "queued_dm_reply", read_original)
-    assert (await reception.respond(request, {}, poll))["action"] == "watch"
-    result = await reception.respond(request, {}, poll)
-    assert result["action"] == "send" and result["reply"] == "已取得原任务结果"
+    monkeypatch.setattr(reception, "ack_reply", AsyncMock(return_value="收到，正在处理"))
+    result = await reception.respond(request, {}, event)
+    assert result["action"] == "send" and result["reply"] == "收到，正在处理"
+    assert result["followup"] == event["event"]
     key = ("bound", "dm", event["event"])
     assert reception.exchange(key, "claim", reply=result["reply"])
     assert reception.exchange(key, "receipt", reply=result["reply"])
-    assert (await reception.respond(request, {}, poll))["action"] == "skip"
+    results = iter([{"action": "watch", "status": "执行中"}, "已取得原任务结果"])
+    def read_original(ctx, k, message, run_id):
+        assert k == ("bound", "dm", event["event"]) and run_id == "run_fixture"
+        return next(results)
+    monkeypatch.setattr(reception, "queued_dm_reply", read_original)
+    binding = {"scope": "bound", "service": "a", "profile": "b", "owner": "c"}
+    wait = dict(binding, action="followup_wait", followup=event["event"])
+    assert (await reception.respond(request, {}, wait)) == {"action": "busy", "status": "执行中"}
+    ready = await reception.respond(request, {}, wait)
+    assert ready == {"action": "followup", "followup": event["event"], "reply": "已取得原任务结果"}
+    assert (await reception.respond(request, {}, dict(wait, action="followup_receipt"))) == {"action": "recorded"}
+    assert (await reception.respond(request, {}, wait))["action"] == "idle"
     run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_orphan_processing_row_is_retried_after_restart(store, monkeypatch):
+    from app.application.ai_chat.compat import entry
+    from app.fastapi_routes import xcmax_admin
+
+    monkeypatch.setattr(
+        xcmax_admin, "_market_admin_proxy", AsyncMock(return_value={"level": 5, "identity_id": "x"})
+    )
+    monkeypatch.setattr(reception, "account", lambda ctx: (("1", "2", "3"), "bound"))
+    monkeypatch.setattr(
+        reception.wallet,
+        "browser_accounts",
+        lambda scope, p: {"role": "接待账号" if p[0] == "self" else "本人账号"},
+    )
+    monkeypatch.setattr(reception.wallet, "chat_contacts", lambda *a: [])
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    key = ("bound", "dm", "d" * 64)
+    assert reception.exchange(key, "admit", "好没有") == 1
+    event = {
+        "action": "draft", "scope": "bound", "service": "a", "profile": "b", "owner": "c",
+        "message": "好没有", "event": key[2], "channel": "dm",
+    }
+    event["proof"] = proof("bound", event["event"], event["message"], "manual")
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    run = AsyncMock(return_value={"success": True, "response": "在呢。"})
+    monkeypatch.setattr(entry, "execute_compat_chat", run)
+    result = await reception.respond(request, {}, event)
+    assert result["action"] == "send" and result["reply"] == "在呢。"
+    run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_watching_reply_times_out_to_review_without_blocking(store, monkeypatch):
+    from contextlib import closing
+    from app.application.ai_chat.compat import entry
+    from app.fastapi_routes import xcmax_admin
+
+    monkeypatch.setattr(
+        xcmax_admin, "_market_admin_proxy", AsyncMock(return_value={"level": 5, "identity_id": "x"})
+    )
+    monkeypatch.setattr(reception, "account", lambda ctx: (("1", "2", "3"), "bound"))
+    monkeypatch.setattr(
+        reception.wallet,
+        "browser_accounts",
+        lambda scope, p: {"role": "接待账号" if p[0] == "self" else "本人账号"},
+    )
+    monkeypatch.setattr(reception.wallet, "chat_contacts", lambda *a: [])
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    event = {
+        "action": "draft", "scope": "bound", "service": "a", "profile": "b", "owner": "c",
+        "message": "在不", "event": "9" * 64, "channel": "dm",
+        "proof": proof("bound", "9" * 64, "在不", "manual"),
+    }
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    dispatch = AsyncMock(return_value={"execution_state": "queued", "run_id": "run_fixture"})
+    monkeypatch.setattr(entry, "execute_compat_chat", dispatch)
+    key = ("bound", "dm", event["event"])
+    assert reception.exchange(key, "admit", "在不")
+    assert reception.exchange(key, "watch", reply="run_fixture")
+    poll = dict(event, action="watch")
+    monkeypatch.setattr(
+        reception, "queued_dm_reply", lambda *a: {"action": "watch", "status": "小X正在执行原任务"}
+    )
+    assert (await reception.respond(request, {}, poll))["action"] == "watch"
+    with closing(reception.connect()) as db, db:
+        db.execute("UPDATE replies SET stamp='2000-01-01T00:00:00+00:00'")
+    result = await reception.respond(request, {}, poll)
+    assert result["action"] == "skip" and "超时" in result["review"]
+    with closing(reception.connect()) as db:
+        assert db.execute(
+            "SELECT state, reply FROM replies WHERE scope=? AND channel=? AND event=?", key
+        ).fetchone() == ("review", result["review"])
+    # 卡住的来信转为待人工处理后，后续来信仍可正常接待回复。
+    dispatch.return_value = {"success": True, "execution_state": "completed", "response": "在的"}
+    followup = dict(
+        event, event="8" * 64, message="在吗", proof=proof("bound", "8" * 64, "在吗", "manual")
+    )
+    sent = await reception.respond(request, {}, followup)
+    assert sent["action"] == "send" and sent["reply"] == "在的"
+
+
+@pytest.mark.asyncio
+async def test_unsettled_reply_is_reviewed_instead_of_sent(store, monkeypatch):
+    from contextlib import closing
+    from app.application.ai_chat.compat import entry
+    from app.fastapi_routes import xcmax_admin
+
+    monkeypatch.setattr(
+        xcmax_admin, "_market_admin_proxy", AsyncMock(return_value={"level": 5, "identity_id": "x"})
+    )
+    monkeypatch.setattr(reception, "account", lambda ctx: (("1", "2", "3"), "bound"))
+    monkeypatch.setattr(
+        reception.wallet,
+        "browser_accounts",
+        lambda scope, p: {"role": "接待账号" if p[0] == "self" else "本人账号"},
+    )
+    monkeypatch.setattr(reception.wallet, "chat_contacts", lambda *a: [])
+    monkeypatch.setattr("app.application.desktop_consent._host_key", lambda: b"fixture")
+    event = {
+        "action": "draft", "scope": "bound", "service": "a", "profile": "b", "owner": "c",
+        "message": "在不", "event": "5" * 64, "channel": "dm",
+        "proof": proof("bound", "5" * 64, "在不", "manual"),
+    }
+    request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        entry, "execute_compat_chat",
+        AsyncMock(return_value={"execution_state": "queued", "run_id": "run_fixture"}),
+    )
+    monkeypatch.setattr(reception, "ack_reply", AsyncMock(return_value="收到，正在处理"))
+    result = await reception.respond(request, {}, event)
+    assert result["action"] == "send" and result["reply"] == "收到，正在处理"
+    assert result["followup"] == event["event"]
+    key = ("bound", "dm", event["event"])
+    assert reception.exchange(key, "claim", reply=result["reply"])
+    assert reception.exchange(key, "receipt", reply=result["reply"])
+    monkeypatch.setattr(
+        reception, "queued_dm_reply",
+        lambda *a: {"action": "skip", "review": "执行或模型计量结果尚未确定，请核对原任务回执"},
+    )
+    wait = {"scope": "bound", "service": "a", "profile": "b", "owner": "c",
+            "action": "followup_wait", "followup": event["event"]}
+    followup = await reception.respond(request, {}, wait)
+    assert followup["action"] == "followup" and "尚未确定" in followup["reply"]
+    with closing(reception.connect()) as db:
+        assert db.execute(
+            "SELECT state, reply FROM followups WHERE scope=? AND event=?",
+            ("bound", event["event"]),
+        ).fetchone()[:2] == ("ready", followup["reply"])
+
+
+def test_queued_dm_reply_accepts_projected_runtime_success(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import app.application.agent_orchestrator.run_repository as repo
+    import app.application.ai_chat.queued_chat_delivery as delivery
+    import app.application.agent_runtime.public_result as public_result
+    import app.application.agent_runtime.chat as runtime_chat
+
+    key = ("bound", "dm", "e" * 64)
+    run = SimpleNamespace(
+        run_id="run_x", user_id="1", message="好没有", status="completed", events=[],
+        metadata={"runtime_context": {"turn_id": key[2], "conversation_id": "douyin-bound",
+                                      "tenant_id": "1", "user_id": "1"}},
+    )
+    monkeypatch.setattr(repo, "get_agent_run_repository",
+                        lambda: SimpleNamespace(get=lambda rid: run if rid == "run_x" else None))
+    raw = {"ok": True, "success": None, "execution_state": "completed", "output": "在呢",
+           "business_completed": False, "verified_operations": False, "runtime_completed": True}
+    monkeypatch.setattr(delivery, "queued_delivery_result", lambda r, e: (raw, False))
+    monkeypatch.setattr(public_result, "public_runtime_result", lambda v: v)
+    monkeypatch.setattr(runtime_chat, "runtime_chat_payload",
+                        lambda v, conversation_id="": {**v, "success": bool(v.get("ok")), "response": v.get("output", "")})
+    monkeypatch.setattr(reception, "tenant_scope", lambda tid: nullcontext())
+    assert reception.queued_dm_reply({"tenant_id": 1, "user_id": 1}, key, "好没有", "run_x") == "在呢"
+    pending = dict(raw, requires_confirmation=True)
+    monkeypatch.setattr(delivery, "queued_delivery_result", lambda r, e: (pending, False))
+    skipped = reception.queued_dm_reply({"tenant_id": 1, "user_id": 1}, key, "好没有", "run_x")
+    assert skipped["action"] == "skip" and "审批" in skipped["review"]
+    run.status = "waiting_user"
+    monkeypatch.setattr(delivery, "queued_delivery_result", lambda r, e: (None, False))
+    waiting = reception.queued_dm_reply({"tenant_id": 1, "user_id": 1}, key, "好没有", "run_x")
+    assert waiting["action"] == "skip" and "审批" in waiting["review"]
+
+
+def test_stale_draft_is_released_and_pending_followups_are_listed(store):
+    from contextlib import closing
+
+    key = ("bound", "dm", "1" * 64)
+    assert reception.exchange(key, "draft", "hi", "ack")
+    with closing(reception.connect()) as db, db:
+        db.execute("UPDATE replies SET stamp='2000-01-01T00:00:00+00:00'")
+    assert reception.followup_create("bound", "2" * 64, "run_x", "任务")
+    assert reception.followup_create("bound", "3" * 64, "run_y", "旧任务")
+    with closing(reception.connect()) as db, db:
+        db.execute(
+            "UPDATE followups SET stamp='2000-01-01T00:00:00+00:00' WHERE scope=? AND event=?",
+            ("bound", "3" * 64),
+        )
+    reception.release_stale_drafts("bound")
+    assert reception.pending_followups("bound") == ["2" * 64]
+    with closing(reception.connect()) as db:
+        assert db.execute(
+            "SELECT state FROM replies WHERE scope=? AND channel=? AND event=?", key
+        ).fetchone()[0] == "review"
+        assert db.execute(
+            "SELECT state FROM followups WHERE scope=? AND event=?", ("bound", "3" * 64)
+        ).fetchone()[0] == "expired"
+
+
+def test_follow_number_accepts_ai_extracted_target_in_any_wording(store):
+    from app.domain.douyin_follow import target_from_message
+    message = "添加这个285553527这个是他抖音号"
+    routed = {"action": "douyin_follow", "kind": "number", "target": "285553527", "check": False}
+    assert target_from_message(routed, message) == ("number", "285553527")
+    assert target_from_message(routed, "他的抖音号是285553527") == ("number", "285553527")
+    assert target_from_message(routed, "关注 285553527") == ("number", "285553527")
+    assert not target_from_message(routed, "添加这个123456这个是他抖音号")
+    assert not target_from_message(routed, "关注 1285537")
+    profile = {"action": "douyin_follow", "kind": "profile",
+               "target": "https://www.douyin.com/user/this_is_a_profile?from=dm", "check": False}
+    assert target_from_message(profile, "关注 https://www.douyin.com/user/this_is_a_profile?from=dm") == (
+        "profile", "this_is_a_profile")
+
+
+def test_expire_only_releases_matching_watching_run(store):
+    from contextlib import closing
+    key = ("bound", "dm", "7" * 64)
+    assert reception.exchange(key, "admit", "hi")
+    assert reception.exchange(key, "watch", reply="run_one")
+    assert not reception.exchange(key, "expire", "超时", "run_other")
+    assert reception.exchange(key, "expire", "超时", "run_one")
+    with closing(reception.connect()) as db:
+        assert db.execute(
+            "SELECT state, reply FROM replies WHERE scope=? AND channel=? AND event=?", key
+        ).fetchone() == ("review", "超时")
+
+
+def test_reconcile_inbox_releases_stale_watching_rows(store):
+    from contextlib import closing
+    key = ("bound", "dm", "6" * 64)
+    assert reception.exchange(key, "admit", "hi")
+    assert reception.exchange(key, "watch", reply="run_stale")
+    with closing(reception.connect()) as db, db:
+        db.execute("UPDATE replies SET stamp='2000-01-01T00:00:00+00:00'")
+    reception.reconcile_inbox({"tenant_id": "1", "user_id": "2"}, "bound")
+    with closing(reception.connect()) as db:
+        row = db.execute(
+            "SELECT state, reply FROM replies WHERE scope=? AND channel=? AND event=?", key
+        ).fetchone()
+    assert row[0] == "review" and "超时" in row[1]
 
 
 @pytest.mark.asyncio
@@ -196,6 +434,12 @@ async def test_public_channel_never_opens_private_chat(monkeypatch, channel):
     model.side_effect = [{}, model.return_value]
     assert await reception.owner_reply(None, context, "bound", channel, "b"*64, "你好", []) == "你好"
     assert model.await_count == 3
+    model.side_effect = [{"choices": [{"message": {"content": '```json\n{"action":"reply","reply":"好的"}\n```'}}]}]
+    assert await reception.owner_reply(None, context, "bound", channel, "d"*64, "你好", []) == "好的"
+    model.side_effect = [{"choices": [{"message": {"content": "我是小X。"}}]}]
+    assert await reception.owner_reply(None, context, "bound", channel, "e"*64, "你是谁做的", []) == "我是小X。"
+    model.side_effect = [RuntimeError("gateway down")]
+    assert await reception.owner_reply(None, context, "bound", channel, "f"*64, "在吗", []) is None
     model.side_effect = [{"choices": [{"message": {"content": '{"action":"enterprise"}'}}]}]
     assert await reception.owner_reply(None, context, "bound", channel, "c"*64, "查客户", []) is None
     run.assert_not_awaited()
@@ -315,7 +559,7 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
     import json
 
     from app.application.tools import douyin_follow as follow
-    from app.domain.douyin_follow import explicit_command, target_from_message
+    from app.domain.douyin_follow import target_from_message
     from tests.test_application.test_direct_reply_lane import _body, _patch_answer
     from app.application.ai_chat.compat.direct_reply import direct_reply
 
@@ -333,8 +577,8 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
     token = follow.local_admin_request.set(True)
     try:
         assert not target_from_message(command, "请关注另外一个人")
-        assert not target_from_message(command, message + " " + target)
-        assert not target_from_message(dict(command, target="wrong", kind="number"), "昵称 wrong")
+        assert target_from_message(command, message + " " + target) == ("profile", "this_is_a_profile")
+        assert not target_from_message(dict(command, target="wrong123", kind="number"), "昵称 other")
         assert (await follow.execute(None, {}, message, command))[0] == "disabled"
         assert (await follow.execute(None, dict(ctx, chat_approval_mode="manual"), message, command))[0] == "manual"
         async def dispatch(context):
@@ -356,10 +600,7 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
         reply = await dispatch(ctx)
         assert reply["data"]["follow_status"] == "followed" and "重新打开主页" in reply["response"]
         assert not follow._calls
-        model.assert_not_awaited()
-        assert not reply["data"]["model_called"]
-        assert not explicit_command("不要" + message)
-        assert explicit_command("查关注抖音号 abc123")["check"]
+        model.assert_awaited()
         assert (await follow.execute(None, ctx, message, command))[0] == "offline"
         waiting = asyncio.create_task(follow.receive(ctx, "bound", {"action": "follow_wait"}))
         await asyncio.sleep(0)
@@ -374,19 +615,17 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
 
 
 @pytest.mark.asyncio
-async def test_follow_clarification_is_read_only_and_scoped_to_last_reply(monkeypatch):
+async def test_follow_clarification_goes_through_ai_decision(monkeypatch):
     import json
 
-    from app.application.ai_chat.compat.direct_reply import _awaiting_follow_target, direct_reply
+    from app.application.ai_chat.compat.direct_reply import direct_reply
     from app.application.tools import douyin_follow as follow
-    from app.domain.douyin_follow import explicit_command
     from tests.test_application.test_direct_reply_lane import _body, _patch_answer
 
     body = _body("示例昵称")
     body.source = "douyin_dm"
-    command = explicit_command("查关注昵称 示例昵称")
-    assert command == dict(action="douyin_follow", kind="name", target=body.message, check=True)
-    answer = _patch_answer(monkeypatch, json.dumps(dict(command, check=False)))
+    command = {"action": "douyin_follow", "kind": "name", "target": body.message, "check": True}
+    answer = _patch_answer(monkeypatch, json.dumps(command))
     monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
     execute = AsyncMock(return_value=("candidate", "仅查询"))
     monkeypatch.setattr(follow, "execute", execute)
@@ -395,41 +634,19 @@ async def test_follow_clarification_is_read_only_and_scoped_to_last_reply(monkey
     token = follow.local_admin_request.set(True)
     try:
         result = await direct_reply(None, body, context)
-        assert "补充昵称" in answer.await_args.args[0][0]["content"]
         assert result["data"]["follow_status"] == "candidate"
         execute.assert_awaited_once_with(None, context, body.message, command)
-        answer.reset_mock()
-        execute.reset_mock()
-        last["content"] = "没有关注成功的回执。请发“示例昵称”的主页链接、准确抖音号或昵称。"
-        result = await direct_reply(None, body, context)
-        assert result["data"]["follow_status"] == "candidate"
-        answer.assert_not_awaited()
-        execute.assert_awaited_once_with(None, context, body.message, command)
-        assert not _awaiting_follow_target(body, dict(context, recent_messages=[last, {"role": "user"}]))
-        execute.reset_mock()
-        context["recent_messages"] = [{"role":"user", "content":body.message}, last]
-        body.message = "在你粉丝里面有"
-        await direct_reply(None, body, context)
-        execute.assert_awaited_once_with(None, context, body.message, dict(command, kind="fan"))
-        answer.assert_not_awaited()
-        body.source = "douyin_comment"
-        assert not _awaiting_follow_target(body, context)
+        answer.assert_awaited()
     finally:
         follow.local_admin_request.reset(token)
 
 
-def test_follower_lookup_never_grants_follow_authority():
-    from app.domain.douyin_follow import explicit_command, fan_continuation, target_from_message
+def test_follower_lookup_target_stays_in_current_message():
+    from app.domain.douyin_follow import target_from_message
 
-    cmd = explicit_command("查粉丝 示例昵称")
-    assert explicit_command("查粉丝示例昵称") == cmd
+    cmd = {"action": "douyin_follow", "kind": "fan", "target": "示例昵称", "check": True}
     assert target_from_message(cmd, "查粉丝 示例昵称") == ("fan", "示例昵称")
-    assert not target_from_message(dict(cmd, check=False), "查粉丝 示例昵称")
-    prior = [{"role": "assistant", "content": "要关注“示例昵称”吗？"}]
-    assert not fan_continuation("在你粉丝里面有", {"recent_messages": prior})
-    prior.insert(0, {"role": "user", "content": "示例昵称"})
-    assert fan_continuation("在你粉丝里面有", {"recent_messages": prior}) == cmd
-    assert not fan_continuation("在你粉丝里面有，直接关注", {"recent_messages": prior})
+    assert not target_from_message(cmd, "查粉丝 另一个人")
 
 
 @pytest.mark.asyncio
@@ -465,3 +682,33 @@ async def test_owner_followup_uses_delivered_topic_after_failed_turns(store, mon
     assert reply == "企业客户 47 位。"
     assert read.await_count == 1 and read.await_args.args[:3] == (
         "delivery", "overview", {"sections": ["enterprise_customers"]})
+
+
+@pytest.mark.asyncio
+async def test_quick_completion_falls_back_when_preferred_model_unavailable(monkeypatch):
+    from contextlib import nullcontext
+
+    import app.infrastructure.llm.client as llm_client
+
+    models = []
+
+    class FakeClient:
+        def __init__(self, *, temperature, max_tokens, model):
+            self.model = model
+            models.append(model)
+
+        async def chat_completion(self, messages):
+            if self.model != "fallback/model":
+                raise RuntimeError("model unavailable")
+            return {"choices": [{"message": {"content": "好的，我来处理。"}}]}
+
+    monkeypatch.setenv("XCAGI_ACK_MODEL", "preferred/model")
+    monkeypatch.setattr(llm_client, "resolve_chat_model", lambda: "fallback/model")
+    monkeypatch.setattr(reception, "PersonaLlmClient", FakeClient)
+    monkeypatch.setattr(reception, "request_model_scope", lambda request: nullcontext())
+    monkeypatch.setattr(reception, "model_rate_limit_scope", lambda context: nullcontext())
+    monkeypatch.setattr(reception, "tenant_scope", lambda tenant: nullcontext())
+
+    reply = await reception.ack_reply(None, {}, "帮我看一下本机文件")
+    assert reply == "好的，我来处理。"
+    assert models == ["preferred/model", "fallback/model"]

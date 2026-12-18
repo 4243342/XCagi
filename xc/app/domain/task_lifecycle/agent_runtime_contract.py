@@ -687,9 +687,9 @@ def goal_report_coverage(
             result["errors"] = ["目标、补答、执行回执或回复已改变，需要重新核验"]
             return result
         if contract["scope"].get("completion_basis") == "receipts":
-            from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
+            from app.domain.task_lifecycle.agent_runtime_results import receipt_read_complete
 
-            verified = sum(receipt_verified(row, peers=rows) for row in rows)
+            verified = sum(receipt_read_complete(row, peers=rows) for row in rows)
             business = bool(rows) or contract["scope"]["completion_mode"] == "business"
             return {
                 "basis": "receipts",

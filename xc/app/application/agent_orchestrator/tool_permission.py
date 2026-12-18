@@ -460,7 +460,7 @@ def actor_tool_denial(
         if tool_id in {"market", "delivery"} and action == "overview" and spec.read_only:
             from app.application.desktop_admin_gate import local_admin_request
 
-            if local_admin_request.get() and primary_admin(ctx):
+            if (local_admin_request.get() or ctx.get("_local_admin_request") is True) and primary_admin(ctx):
                 return None
         if getattr(actor, "role", "") == "admin" or (
             tool_id != "desktop_automation" and ctx.get("chat_approval_mode") == "full" and primary_admin(ctx)

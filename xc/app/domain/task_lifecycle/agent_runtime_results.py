@@ -197,6 +197,34 @@ def receipt_verified(row: dict[str, Any], *, peers=()) -> bool:
     )
 
 
+def receipt_read_complete(row: dict[str, Any], *, peers=()) -> bool:
+    """Read-only receipts: independent verification or an accepted host contract check."""
+    if receipt_verified(row, peers=peers):
+        return True
+    if row.get("tool_id") == "desktop_automation" or row.get("read_only") is not True:
+        return False
+    receipt = row.get("receipt")
+    if not isinstance(receipt, dict):
+        return False
+    try:
+        fingerprint = canonical_digest({key: row.get(key) for key in ("tool_id", "action", "params")})
+    except (TypeError, ValueError):
+        return False
+    return (
+        row.get("state") == "completed"
+        and bool(row.get("child_run_id"))
+        and bool(row.get("child_task_id"))
+        and row.get("fingerprint") == fingerprint
+        and receipt.get("run_id") == row["child_run_id"]
+        and receipt.get("task_id") == row["child_task_id"]
+        and receipt_state(row) == "completed"
+        and receipt.get("success") is True
+        and receipt.get("verified") is not True
+        and verification_supports_business_completion(receipt.get("verification"))
+        and not execution_result_error(receipt)
+    )
+
+
 def released_runtime_artifacts(result: dict[str, Any]) -> list[dict[str, Any]]:
     """Project only downloadable files proven by the original child readback."""
     if result.get("ok") is not True or result.get("execution_state") != "completed":
@@ -471,6 +499,20 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
         ):
             prefix = "已取得的统计：" + "，".join(values) + "。" if values else ""
             return prefix + "有一项查询未启动。" + dispatch_reasons[kind]
+    for row in reversed(rows):
+        receipt = row.get("receipt") or {}
+        message = str(receipt.get("message") or "").strip()
+        if (
+            row.get("read_only") is True
+            and row.get("state") in _READ_FAILURE_STATES
+            and row.get("state") == receipt.get("status")
+            and message
+            and message != READ_FAILURE_MESSAGE
+        ):
+            prefix = "已取得的统计：" + "，".join(values) + "。" if values else ""
+            if row.get("state") in {"cancelled", "rejected"}:
+                message = "操作已取消，未执行。"
+            return prefix + message
     return (
         "已取得的统计：" + "，".join(values) + "。其余数据未能读取，请重新查询缺失项。"
         if values
@@ -485,6 +527,8 @@ _READ_FAILURE_STATES = (
     "unknown",
     "not_started",
     "not_executed",
+    "cancelled",
+    "rejected",
 )
 
 

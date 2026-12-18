@@ -178,6 +178,16 @@ def looks_like_business_db_write(message: str, lower: str | None = None) -> bool
     )
     if db_marker:
         return True
+    local_file_target = bool(
+        re.search(
+            r"(?:^|[\s'\"`])/(?:tmp|var|Users|home|opt)/|\b[\w.-]+\.(?:txt|json|md|csv|log|ya?ml)\b",
+            value,
+            re.IGNORECASE,
+        )
+    )
+    if local_file_target:
+        # 写入本地文件不是业务库变更，不能按未执行的订单/入库动作拦截。
+        return False
 
     # Explicitly named creates use CRUD; underspecified onboarding remains on its legacy route.
     if _is_named_customer_create(value) and not any(

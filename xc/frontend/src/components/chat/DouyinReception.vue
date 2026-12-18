@@ -105,11 +105,19 @@ async function followTools(id: number, binding: Data, identity: string) {
       const call = await api.post<Data>('/api/desktop/automation/reception', { ...binding, action:'follow_wait' },
         { retry:false, signal:stream.signal, timeoutMs:30000, quiet:true })
       if (!current()) return
-      if (call.action === 'idle') continue
+      if (call.action === 'idle') {
+        if (contactStatus.value === '等待关注工具连接') contactStatus.value = ''
+        continue
+      }
+      if (call.action === 'busy') {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        continue
+      }
       if (call.action !== 'douyin_follow') throw new Error(call.error || '等待关注工具连接')
       const result = await host.reception({ ...call, ...approvalContext() })
       if (result.action !== 'follow_result') throw new Error(result.error || '未取得关注回执')
       if (identity === resolveChatIdentity()) await request({ ...binding, ...result })
+      if (contactStatus.value === '等待关注工具连接') contactStatus.value = ''
     } catch (error) {
       if (!current()) return
       contactStatus.value = error instanceof Error ? error.message : '关注工具暂时不可用'
@@ -117,6 +125,39 @@ async function followTools(id: number, binding: Data, identity: string) {
     }
   }
 }
+async function followupTools(id: number, binding: Data, identity: string, followup: string) {
+  let failures = 0
+  while (generation === id && identity === resolveChatIdentity()) {
+    try {
+      const call = await api.post<Data>('/api/desktop/automation/reception',
+        { ...binding, action:'followup_wait', followup }, { retry:false, timeoutMs:30000, quiet:true })
+      if (generation !== id) return
+      if (call.error) throw new Error(call.error)
+      if (call.action === 'idle') return
+      if (call.action !== 'followup') {
+        contactStatus.value = call.status || ''
+        await new Promise(resolve => setTimeout(resolve, 2500))
+        continue
+      }
+      failures = 0
+      const result = await host.reception({ action:'followup', scope: binding.scope, profile: binding.profile, followup, reply: call.reply })
+      if (generation !== id) return
+      if (result.error || result.action !== 'receipt') {
+        await new Promise(resolve => setTimeout(resolve, 3000))
+        continue
+      }
+      const record = await request({ ...binding, ...result, action:'followup_receipt', followup })
+      if (generation !== id) return
+      if (record.action === 'recorded') return
+      throw new Error(record.error || '任务回执尚未写入')
+    } catch (error) {
+      if (generation !== id) return
+      if (++failures > 40) return
+      await new Promise(resolve => setTimeout(resolve, 3000))
+    }
+  }
+}
+
 async function start() {
   const identity = resolveChatIdentity()
   const id = ++generation
@@ -163,7 +204,12 @@ async function start() {
           if (identity !== resolveChatIdentity()) throw new Error('登录身份已改变，请重新开启接待')
           const envelope = { ...event, profile, scope, ...(event.channel==='dm' ? approvalContext() : {}) }
           let decision = await request(envelope)
+          const watchDeadline = performance.now() + 240000
           while (decision.action === 'watch' && generation === id) {
+            if (performance.now() > watchDeadline) {
+              decision = { action: 'skip', event, review: '小X回复超时，请在本机小X查看原任务' }
+              break
+            }
             status.value = decision.status
             await new Promise(resolve => setTimeout(resolve, 1500))
             if (generation !== id || identity !== resolveChatIdentity()) return
@@ -171,6 +217,7 @@ async function start() {
           }
           if (generation !== id) return
           if (decision.error) throw new Error(decision.error)
+          const followup = decision.followup || ''
           readContacts(decision)
           if (decision.review) { reviews++; reason = decision.review }
           let receipt = await host.reception(decision)
@@ -178,6 +225,12 @@ async function start() {
           if (decision.action === 'listen' && !receipt.error && primary.value) {
             relation.value = ({already:'已关注本人账号',pending:'本人关注申请待通过',available:'未关注本人账号'} as Data)[receipt.relation] || ''
             void followTools(id, { scope, profile, service:event.service, owner:event.owner }, identity)
+          }
+          if (decision.action === 'listen' && !receipt.error) {
+            try {
+              for (const pendingId of JSON.parse(decision.followups || '[]') as string[])
+                void followupTools(id, { scope, profile, service:event.service, owner:event.owner }, identity, pendingId)
+            } catch { /* 未完成回执列表异常时忽略，不影响正常接待 */ }
           }
           if (receipt.action === 'claim') {
             const claim = await request({ ...receipt, scope, profile })
@@ -194,6 +247,7 @@ async function start() {
             elapsed = ' · 最近一条从识别到记录 ' + ((performance.now() - started) / 1000).toFixed(1) + ' 秒'
           }
           if (generation !== id) return
+          if (followup) void followupTools(id, { scope, profile, service: event.service, owner: event.owner }, identity, followup)
           status.value = receipt.status
         }
         if (count) status.value += ' · 已确认 ' + count + ' 条' + elapsed

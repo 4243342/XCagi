@@ -509,6 +509,8 @@ def _account_runtime_inputs(
     previous: dict[str, Any] | None = None,
     *,
     selected_candidate: tuple[str, str] | None = None,
+    _allow_forced: bool = True,
+    allow_unqualified_forced: bool = False,
 ) -> tuple[RuntimeSettings, str, PreparedChatRoute, bool]:
     """Read account settings and whether the enterprise pinned this exact route."""
     connection = _account_connection(owner)
@@ -529,6 +531,17 @@ def _account_runtime_inputs(
     elif preference:
         selected = preference[0], preference[1]
     prepared = _prepared_route(connection, selected)
+    forced_applied = False
+    forced_model = (os.environ.get("XCAGI_RUNTIME_MODEL") or "").strip()
+    if _allow_forced and forced_model and not previous and "/" in forced_model:
+        provider, _, model = forced_model.partition("/")
+        if provider.strip() and model.strip():
+            try:
+                prepared = _prepared_route(connection, (provider.strip().lower(), model.strip()))
+                forced_applied = True
+            except RuntimeSetupError:
+                # 首选快速模型未获平台运行时路由时，保留账号已签发的默认路由。
+                pass
     route = _model_route(prepared)
     if preference and route.key_source != preference[2]:
         raise RuntimeSetupError(
@@ -575,6 +588,13 @@ def _account_runtime_inputs(
         qualification_file=evidence_root / "qualification.json",
         turn_timeout_seconds=_turn_timeout_seconds(),
     )
+    if forced_applied and not _allow_forced:
+        pass
+    elif forced_applied and not settings.qualification_file.is_file() and not allow_unqualified_forced:
+        # 强制模型必须已有 Responses 流式协议的验收凭证，否则回退到账号默认路由。
+        return _account_runtime_inputs(
+            owner, previous, selected_candidate=selected_candidate, _allow_forced=False
+        )
     return settings, scope, prepared, preference is not None
 
 
@@ -588,9 +608,12 @@ def get_account_runtime_settings(
     routing_request: RoutingRequest | None = None,
     routing_scope: RoutingScope | None = None,
     initial_queue_claim: bool = False,
+    qualification_only: bool = False,
 ) -> RuntimeSettings:
     """Called only after the gateway verifies the actor and any existing task owner."""
-    settings, scope, prepared, pinned = _account_runtime_inputs(owner, previous)
+    settings, scope, prepared, pinned = _account_runtime_inputs(
+        owner, previous, allow_unqualified_forced=qualification_only
+    )
     if task_routing and not pinned:
         from app.application.agent_runtime.model_feedback import account_task_routes
 
@@ -854,8 +877,12 @@ def runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
         ) from exc
 
 
-def get_account_runtime_status(owner: str, *, for_task: bool = False) -> dict[str, Any]:
-    settings, _, prepared, pinned = _account_runtime_inputs(owner)
+def get_account_runtime_status(
+    owner: str, *, for_task: bool = False, include_unqualified_forced: bool = False
+) -> dict[str, Any]:
+    settings, _, prepared, pinned = _account_runtime_inputs(
+        owner, allow_unqualified_forced=include_unqualified_forced
+    )
     if for_task and not pinned:
         from app.application.agent_runtime.model_feedback import account_task_routes
 
