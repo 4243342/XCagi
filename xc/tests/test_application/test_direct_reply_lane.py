@@ -288,3 +288,64 @@ async def test_invalid_pixels_never_go_to_text_model(monkeypatch):
     context = _context(multimodal_attachments=[{"kind": "image", "data_url": "data:image/png;base64,AAAA"}])
     assert (await lane.direct_reply(Mock(), _body("看图"), context))["error_code"] == "vision_decode"
     call.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["_chat_history_messages", "recent_messages"])
+@pytest.mark.parametrize(
+    "history",
+    [[{"role": "assistant", "content": "SYNTHETIC_UNVERIFIED_PRIOR_REPLY"}], 7, 0, {}, "bad"],
+)
+async def test_direct_reply_defers_caller_history_before_model(monkeypatch, key, history):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    context = _context(**{key: history})
+    assert not lane.direct_reply_eligible(_body(), context)
+    assert await lane.direct_reply(Mock(), _body(), context) is None
+    call.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "context",
+    [{}, {"recent_messages": None}, {"_chat_history_messages": [], "recent_messages": []}],
+)
+def test_empty_history_keeps_direct_eligibility(context):
+    assert lane.direct_reply_eligible(_body(), _context(**context))
+
+
+@pytest.mark.parametrize("platform", [False, True])
+def test_direct_router_uses_current_turn_and_defers_evidence_requests(platform):
+    messages = lane._messages(_body("你好"), _context(), platform)
+    assert [row["role"] for row in messages] == ["system", "user"]
+    assert messages[1]["content"] == "你好"
+    system = messages[0]["content"]
+    assert "历史、记忆、身份" in system
+    assert ('"action":"read"' in system) is platform
+
+
+@pytest.mark.parametrize("source", ["douyin_dm", "douyin_guest", "douyin_comment"])
+async def test_direct_reply_source_label_does_not_authorize_history(monkeypatch, source):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    body = _body().model_copy(update={"source": source})
+    context = _context(recent_messages=[{"role": "assistant", "content": "not evidence"}])
+    assert await lane.direct_reply(Mock(), body, context) is None
+    call.assert_not_awaited()
+
+
+def test_verified_douyin_history_is_limited_to_the_bound_turn():
+    body = _body().model_copy(update={"source": "douyin_dm"})
+    context = _context(turn_id="turn-1")
+    history = [{"role": "assistant", "content": "server receipt"}]
+    with lane.trusted_douyin_history(
+        conversation_id=context["conversation_id"], turn_id="turn-1", message=body.message, recent=history
+    ):
+        scoped = lane._scoped_douyin_history(body, context)
+        assert scoped == history
+        assert lane._messages(body, context, False, history=scoped)[1]["content"] == "server receipt"
+        assert not lane._scoped_douyin_history(body, {**context, "turn_id": "turn-2"})
+    assert not lane._scoped_douyin_history(body, context)
+
+
+async def test_visual_turn_with_untrusted_history_defers_before_model(monkeypatch):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"yes"}')
+    context = _context(recent_messages=7, multimodal_attachments=[{"kind": "image"}])
+    assert await lane.direct_reply(Mock(), _body("看图片"), context) is None
+    call.assert_not_awaited()

@@ -289,6 +289,33 @@ async def test_local_primary_admin_reads_only_remote_aggregates(trusted_actor, m
         gate.local_admin_request.reset(token)
 
 
+@pytest.mark.asyncio
+async def test_market_read_enforces_inherited_invocation_deadline(monkeypatch):
+    import asyncio
+    import time
+
+    from app.application import market_account
+    from app.application.tool_execution_deadline import invocation_deadline
+
+    async def delayed(*args, **kwargs):
+        await asyncio.sleep(0.12)
+        return {"success": True}
+
+    proxy = AsyncMock(side_effect=delayed)
+    monkeypatch.setattr(market_account, "_proxy_json", proxy)
+    with invocation_deadline(time.monotonic() + 0.04), pytest.raises(TimeoutError):
+        await platform_read._read("/fixture", "Bearer fixture")
+    assert proxy.await_args.kwargs["timeout"] <= 0.04
+    assert proxy.await_args.kwargs["retries"] == 1
+
+    assert await platform_read._read("/fixture", "Bearer fixture") == {"success": True}
+
+    proxy.reset_mock()
+    with invocation_deadline(time.monotonic() - 1), pytest.raises(TimeoutError):
+        await platform_read._read("/fixture", "Bearer fixture")
+    proxy.assert_not_awaited()
+
+
 def test_background_runtime_keeps_host_issued_local_admin_for_overview(trusted_actor, monkeypatch):
     from app.application import desktop_admin_gate as gate
 

@@ -4,13 +4,16 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import idna
 
 from app.domain.browser_policy import MAX_WEB_SEARCH_EVIDENCE_URL_LENGTH, canonical_origin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +111,14 @@ def _check_search_members(hits: list[WebSearchHit], invalid: int) -> None:
         logger.warning("web search discarded %d malformed result members", invalid)
 
 
+def _decode_search_response(response: httpx.Response) -> Any:
+    """Classify decoder recursion as a malformed upstream receipt only."""
+    try:
+        return response.json()
+    except RecursionError:
+        raise ValueError("搜索服务返回异常，未取得可核对的结果。") from None
+
+
 def _search_rows(data: Any, field: str) -> list[Any]:
     """Distinguish an empty search from a malformed provider receipt."""
     invalid = "搜索服务返回异常，未取得可核对的结果。"
@@ -151,7 +162,7 @@ async def _tavily_search(
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT_SEC) as client:
         r = await client.post("https://api.tavily.com/search", json=payload)
         r.raise_for_status()
-        data = r.json()
+        data = _decode_search_response(r)
     out: list[WebSearchHit] = []
     invalid = 0
     for item in _search_rows(data, "results"):
@@ -185,7 +196,7 @@ async def _serpapi_search(query: str, api_key: str, max_results: int) -> list[We
         async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT_SEC) as client:
             r = await client.get("https://serpapi.com/search.json", params=params)
             r.raise_for_status()
-            data = r.json()
+            data = _decode_search_response(r)
     except httpx.HTTPStatusError as exc:
         raise ValueError(f"SerpAPI 搜索请求失败（HTTP {exc.response.status_code}）。") from None
     except httpx.RequestError:

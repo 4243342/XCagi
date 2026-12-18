@@ -618,7 +618,7 @@ async def test_follow_uses_authenticated_browser_once_and_keeps_identity_in_curr
 async def test_follow_clarification_goes_through_ai_decision(monkeypatch):
     import json
 
-    from app.application.ai_chat.compat.direct_reply import direct_reply
+    from app.application.ai_chat.compat.direct_reply import direct_reply, trusted_douyin_history
     from app.application.tools import douyin_follow as follow
     from tests.test_application.test_direct_reply_lane import _body, _patch_answer
 
@@ -630,10 +630,13 @@ async def test_follow_clarification_goes_through_ai_decision(monkeypatch):
     execute = AsyncMock(return_value=("candidate", "仅查询"))
     monkeypatch.setattr(follow, "execute", execute)
     last = {"role": "assistant", "content": "任务未完成。" + follow.MISSING_TARGET}
-    context = dict(recent_messages=[last], chat_approval_mode="full")
+    context = dict(conversation_id="douyin-bound", turn_id="turn-1", chat_approval_mode="full")
     token = follow.local_admin_request.set(True)
     try:
-        result = await direct_reply(None, body, context)
+        with trusted_douyin_history(
+            conversation_id="douyin-bound", turn_id="turn-1", message=body.message, recent=[last],
+        ):
+            result = await direct_reply(None, body, context)
         assert result["data"]["follow_status"] == "candidate"
         execute.assert_awaited_once_with(None, context, body.message, command)
         answer.assert_awaited()

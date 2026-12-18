@@ -2603,45 +2603,58 @@ class TestStatusForStateBoundary:
 
 
 class TestDocumentTextLockedBoundary:
-    """_document_text_locked 的文本重建。"""
+    """正文重建要求完整原版本清单及分块证据。"""
 
-    def test_no_chunks_returns_empty(self, tmp_path):
+    def test_no_chunks_rejects_unproved_version(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        from app.application.dataset_rag_app_service import _DatasetState
+
+        with pytest.raises(ValueError, match="document version text integrity unavailable"):
+            svc._document_text_locked(_DatasetState("ds1"), "doc1")
+
+    def test_chunks_without_manifest_reject(self, tmp_path):
         svc = _make_svc(tmp_path)
         from app.application.dataset_rag_app_service import _DatasetState
 
         state = _DatasetState("ds1")
-        result = svc._document_text_locked(state, "doc1")
-        assert result == ""
-
-    def test_with_chunks(self, tmp_path):
-        svc = _make_svc(tmp_path)
-        from app.application.dataset_rag_app_service import _DatasetState
-
-        state = _DatasetState("ds1")
-        state.chunks = [
-            _make_chunk(text="first", metadata={"document_id": "doc1"}),
-            _make_chunk(text="second", metadata={"document_id": "doc1"}),
-            _make_chunk(text="other", metadata={"document_id": "doc2"}),
-        ]
-        result = svc._document_text_locked(state, "doc1")
-        assert "first" in result
-        assert "second" in result
-        assert "other" not in result
+        state.chunks = [_make_chunk(text="first", metadata={"document_id": "doc1"})]
+        with pytest.raises(ValueError, match="document version text integrity unavailable"):
+            svc._document_text_locked(state, "doc1")
 
     def test_chunks_sorted_by_char_start(self, tmp_path):
+        import hashlib
+
         svc = _make_svc(tmp_path)
         from app.application.dataset_rag_app_service import _DatasetState
 
         state = _DatasetState("ds1")
+        original = "firstsecond"
+        digest = hashlib.sha256(original.encode("utf-8")).hexdigest()
+        state.documents["doc1"] = DatasetDocument(
+            document_id="doc1",
+            source="src",
+            parser="inline",
+            text_length=len(original),
+            chunk_count=2,
+            metadata={"document_content_hash": digest},
+        )
+        metadata = {
+            "document_id": "doc1",
+            "dataset_id": "ds1",
+            "source": "src",
+            "tenant_id": "default",
+            "document_version": 1,
+            "document_content_hash": digest,
+        }
+        first = _make_chunk(text="first", metadata=dict(metadata))
+        second = _make_chunk(text="second", metadata=dict(metadata))
+        second.char_start, second.char_end = 5, len(original)
         state.chunks = [
-            _make_chunk(text="second", metadata={"document_id": "doc1"}),
-            _make_chunk(text="first", metadata={"document_id": "doc1"}),
+            second,
+            _make_chunk(text="other", metadata={"document_id": "doc2"}),
+            first,
         ]
-        state.chunks[0].char_start = 10
-        state.chunks[1].char_start = 0
-        result = svc._document_text_locked(state, "doc1")
-        lines = result.split("\n")
-        assert lines[0] == "first"
+        assert svc._document_text_locked(state, "doc1") == original
 
 
 # ─────────────── _renumber_chunks 边界 ───────────────────────────

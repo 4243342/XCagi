@@ -544,3 +544,67 @@ async def test_invalid_unicode_provider_url_query_is_not_evidence(provider_text_
     with pytest.raises(ValueError, match="未取得可核对的结果"):
         await call("q", "fixture", 5)
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,scoped", [("tavily", False), ("tavily", True), ("serpapi", False)])
+@pytest.mark.parametrize("decoder_failure", [False, True])
+async def test_provider_json_recursion_is_classified_at_decode_boundary(
+    monkeypatch, provider, scoped, decoder_failure
+):
+    import httpx
+
+    from app.infrastructure.web_search import service
+
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", provider)
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.setenv("SERPAPI_API_KEY", "fixture")
+    monkeypatch.delenv("WEB_SEARCH_MAX_RESULTS", raising=False)
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    field = "results" if provider == "tavily" else "organic_results"
+    key = "url" if provider == "tavily" else "link"
+    real_client = httpx.AsyncClient
+
+    def handler(request):
+        return httpx.Response(200, json={field: [{key: "https://example.org/ok"}]})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    if decoder_failure:
+        # Decoder depth limits vary by Python version. Inject the specific
+        # failure at the HTTP JSON boundary, without changing the global limit.
+        def fail_decode(self):
+            raise RecursionError("synthetic upstream decoder failure")
+
+        monkeypatch.setattr(httpx.Response, "json", fail_decode)
+
+    options = {"include_domains": ["example.org"]} if scoped else {}
+    result = await kitten_web_search("query", **options)
+    assert result["provider"] == provider
+    if decoder_failure:
+        assert not result["success"] and result["hits"] == []
+        assert result["message"] == "搜索服务返回异常，未取得可核对的结果。"
+    else:
+        assert result["success"]
+        assert [hit["url"] for hit in result["hits"]] == ["https://example.org/ok"]
+    if scoped:
+        assert result["scope"]["status"] == ("unavailable" if decoder_failure else "matched")
+
+
+@pytest.mark.asyncio
+async def test_search_non_decoder_recursion_still_propagates(monkeypatch):
+    from app.infrastructure.web_search import service
+
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.delenv("WEB_SEARCH_MAX_RESULTS", raising=False)
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    monkeypatch.setattr(
+        service, "_tavily_search", AsyncMock(side_effect=RecursionError("programming failure"))
+    )
+    with pytest.raises(RecursionError, match="programming failure"):
+        await kitten_web_search("query")
+

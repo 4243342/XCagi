@@ -1001,3 +1001,63 @@ def test_queue_positions_skip_history_scan_without_queued_receipts():
     state = _DatasetState(dataset_id="positions", rebuild_jobs=NoScan())
     job = DatasetRebuildJob(job_id="done", dataset_id="positions", status="completed")
     assert _rebuild_job_queue_positions_locked(state, [job]) == {}
+
+@pytest.mark.parametrize("overlap", [0, 10])
+def test_version_rollback_preserves_original_digest(make_dataset_service, overlap) -> None:
+    svc = make_dataset_service(embedder=_xcauto_embedding)
+    args = {"dataset_id": "version-integrity", "tenant_id": "tenant-a", "source": "policy.md"}
+    original = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" * 4
+    old = svc.ingest_document(
+        **args, text=original, chunk_strategy="fixed", chunk_size=50, chunk_overlap=overlap
+    )
+    assert old["success"]
+    assert svc.ingest_document(
+        **args, text="replacement", chunk_strategy="fixed"
+    )["success"]
+    result = svc.rollback_document_version(**args, target_version=1)
+    assert result["success"]
+    assert result["document"]["text_length"] == len(original)
+    assert (
+        result["document"]["metadata"]["document_content_hash"]
+        == old["document"]["metadata"]["document_content_hash"]
+    )
+    reloaded = make_dataset_service(embedder=_xcauto_embedding)
+    comparison = reloaded.diff_versions(**args, from_version=1, to_version="latest")
+    assert comparison["success"]
+    assert comparison["changed"] is False
+
+
+def test_rollback_preserves_file_outer_whitespace(tmp_path, make_dataset_service) -> None:
+    path = tmp_path / "policy-whitespace.txt"
+    original = "  original policy\n\t"
+    path.write_bytes(original.encode("utf-8"))
+    svc = make_dataset_service(allowed_roots=[tmp_path], embedder=_xcauto_embedding)
+    args = {"dataset_id": "rollback-file", "tenant_id": "tenant-a", "source": path.name}
+    first = svc.ingest_document(**args, file_path=str(path), chunk_strategy="fixed")
+    assert first["success"]
+    assert first["document"]["text_length"] == len(original)
+    assert svc.ingest_document(**args, text="replacement")["success"]
+    result = svc.rollback_document_version(**args, target_version=1)
+    assert result["success"]
+    assert result["document"]["metadata"]["document_content_hash"] == (
+        first["document"]["metadata"]["document_content_hash"]
+    )
+    reloaded = make_dataset_service(allowed_roots=[tmp_path], embedder=_xcauto_embedding)
+    assert reloaded.diff_versions(**args, from_version=1, to_version="latest")["changed"] is False
+
+
+def test_rollback_refuses_to_publish_unreconstructable_fixed_windows(make_dataset_service) -> None:
+    svc = make_dataset_service(embedder=lambda _: [1.0, 0.0])
+    args = {"dataset_id": "rollback-gap", "tenant_id": "tenant-a", "source": "policy.md"}
+    original = "A." + "\n" * 1300 + "B."
+    first = svc.ingest_document(**args, text=original, chunk_strategy="semantic")
+    assert first["success"]
+    assert first["document"]["chunk_count"] == 1
+    assert svc.ingest_document(**args, text="replacement")["success"]
+    result = svc.rollback_document_version(**args, target_version=1)
+    assert result["success"] is False
+    assert result["error_code"] == "dataset_version_text_integrity_unavailable"
+    reloaded = make_dataset_service(embedder=lambda _: [1.0, 0.0])
+    comparison = reloaded.diff_versions(**args, from_version=2, to_version="latest")
+    assert comparison["success"]
+    assert comparison["changed"] is False

@@ -138,11 +138,29 @@ def ensure_host_worker() -> None:
                 _default_storage_path,
             )
 
-            service = DatasetRagApplicationService(
-                storage_path=_default_storage_path(path),
-                rebuild_workers_enabled=False,
-                rebuild_queue_only=True,
-            )
+            while not stop.is_set():
+                try:
+                    service = DatasetRagApplicationService(
+                        storage_path=_default_storage_path(path),
+                        rebuild_workers_enabled=False,
+                        rebuild_queue_only=True,
+                    )
+                except sqlite3.OperationalError as exc:
+                    if getattr(exc, "sqlite_errorcode", 0) & 0xFF not in (
+                        sqlite3.SQLITE_BUSY,
+                        sqlite3.SQLITE_LOCKED,
+                    ):
+                        raise
+                    logger.warning(
+                        "dataset rebuild host initialization is blocked by SQLite; retrying"
+                    )
+                    stop.wait(0.1)
+                else:
+                    break
+            else:
+                return
+            if stop.is_set():
+                return
             holder.append(service)
             service._rebuild_workers_enabled = True
             while not stop.is_set():

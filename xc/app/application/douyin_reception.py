@@ -408,7 +408,9 @@ def reconcile_inbox(context, binding):
 
 
 async def owner_reply(request, context, binding, channel, event, message, history, approval=None):
-    from app.application.ai_chat.compat.direct_reply import _decision, _messages
+    from app.application.ai_chat.compat.direct_reply import (
+        _decision, _messages, trusted_douyin_history,
+    )
     from app.application.ai_chat.compat.entry import execute_compat_chat
 
     recent = [
@@ -423,21 +425,24 @@ async def owner_reply(request, context, binding, channel, event, message, histor
             **((approval or {}) if channel == "dm" else {}),
             "conversation_id": "douyin-" + binding,
             "turn_id": event,
-            "recent_messages": recent,
             "memory_capture_enabled": False,
         },
     )
     with ai_feature_channel(SMART_CHAT):
         if channel == "dm":
-            result = await execute_compat_chat(request, body)
+            with trusted_douyin_history(
+                conversation_id="douyin-" + binding, turn_id=event, message=body.message, recent=recent,
+            ):
+                result = await execute_compat_chat(request, body)
             if result.get("execution_state") in ("queued", "running") and result.get("run_id"):
                 return {"action": "watch", "run_id": result["run_id"], "status": "小X正在执行原任务"}
             return task_reply(result)
         # Public surfaces use the same dialogue protocol, without private memory or tools.
         messages = _messages(
             body,
-            {"_actor_authorization": context["_actor_authorization"], "recent_messages": recent},
+            {"_actor_authorization": context["_actor_authorization"]},
             False,
+            history=recent,
         )
         with (
             tenant_scope(int(context["tenant_id"])),

@@ -101,8 +101,8 @@ class SemanticChunker:
         for i in range(len(breakpoints) - 1):
             a = breakpoints[i]
             b = breakpoints[i + 1]
-            seg = text[a:b].strip()
-            if not seg:
+            seg = text[a:b]
+            if not seg.strip():
                 continue
             chunks.append(
                 Chunk(

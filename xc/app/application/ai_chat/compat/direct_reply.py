@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from fastapi import Request
@@ -28,6 +30,10 @@ logger = logging.getLogger(__name__)
 
 MAX_DIRECT_CHARS = 512
 _HISTORY_CHARS = 500
+_HISTORY_KEYS = ("_chat_history_messages", "recent_messages")
+_DOUYIN_HISTORY: ContextVar[tuple[str, str, str, tuple[tuple[str, str], ...]] | None] = (
+    ContextVar("direct_douyin_history", default=None)
+)
 _BLOCKING_CONTEXT_KEYS = (
     "agent_runtime_run_id",
     "attachment_upload_ids",
@@ -49,12 +55,11 @@ _ROUTER_PROMPT = (
     '只返回一个 JSON 对象，不要代码块或解释：'
     '{"action":"reply","reply":"..."} 直接聊天回复；'
     '{"action":"enterprise"} 需要实际执行操作、处理文件、运行工具、多步任务、等待审批或续办；'
-    '{"action":"read","queries":[...],"analysis":false} 查询平台当前汇总或任务模型；'
     '{"action":"douyin_follow",...} 处理抖音关注或聊天好友指令。'
     "寒暄、追问、确认、解释、可行性或边界咨询、基于已有事实的追问，直接用 reply 自然回答；"
     "不确定已配置能力时说明边界，不把咨询当变更。"
     "需要知识库、文档、个人记忆或业务数据作为依据，而当前上下文没有依据时返回 enterprise，不要凭印象编造；"
-    "管理员本机核对当前运行模型或验收状态时用 read 查询 runtime，不凭自我描述猜测。"
+    "历史、记忆、身份等没有已核实依据，或需要其他外部证据时返回 enterprise。"
     "reply 要像正常聊天一样简洁自然，不输出 Markdown 标题、列表、内部字段或执行状态术语；"
     "不得声称已执行业务、已查数据或已发送消息，也不得猜测未知事实。"
     "用户明确要求输出格式（如严格 JSON、只报指定数字或字段、不要多余文字或代码块）时，reply 必须逐字遵守："
@@ -72,11 +77,43 @@ _READ_PROMPT = (
     '只查当前平台汇总或任务模型，可返回 {"action":"read","queries":["market","delivery"],"analysis":false}。'
     "先结合紧邻的用户问题和助手回答补全当前请求，再选择动作。仅同一话题内可跨过失败提示和重试向前追溯。"
     "新话题即使不属于任何查询，也立即结束旧话题。指代不明先澄清，不能套用历史业务查询。"
+    "确认你自己的模型、代际、版本、运行验收或对该问题的追问用 read 查询 runtime，不凭自我描述猜测。"
     "追问同一统计的现状或缺失数字时重新 read，不复述旧数。历史不授权操作。客户数按平台企业客户统计，不用好友数或本地客户库。"
     "只查客户数用 enterprise_customers，同时查交付用 delivery。market 查商品总数和上架情况，delivery 查企业客户、购买、体验和定制交付数量，"
     "health 查服务器、自治调度、失败作业和待审变更，tasks 查本人最近的失败任务。"
     "只读诊断及改进建议用 analysis=true，简单列数用 false。限定历史时间、按名称筛选或要求实际修复时转 enterprise。"
 )
+
+
+def _has_untrusted_history(context: Context) -> bool:
+    return any(
+        history is not None and (not isinstance(history, list) or bool(history))
+        for history in (context.get(key) for key in _HISTORY_KEYS)
+    )
+
+
+@contextmanager
+def trusted_douyin_history(
+    *, conversation_id: str, turn_id: str, message: str, recent: list[dict[str, str]]
+) -> Iterator[None]:
+    """Scope already-verified, server-loaded owner history to this exact turn."""
+    rows = tuple((item["role"], item["content"]) for item in recent)
+    token = _DOUYIN_HISTORY.set((conversation_id, turn_id, message, rows))
+    try:
+        yield
+    finally:
+        _DOUYIN_HISTORY.reset(token)
+
+
+def _scoped_douyin_history(body: XcagiCompatChatBody, context: Context) -> list[dict[str, str]]:
+    bound = _DOUYIN_HISTORY.get()
+    if (
+        body.source != "douyin_dm"
+        or bound is None
+        or bound[:3] != (context.get("conversation_id"), context.get("turn_id"), body.message)
+    ):
+        return []
+    return [{"role": role, "content": content} for role, content in bound[3]]
 
 
 def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
@@ -88,7 +125,7 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
     text = str(body.message or "").strip()
     if not text or len(text) > MAX_DIRECT_CHARS:
         return False
-    if any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
+    if _has_untrusted_history(context) or any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
         return False
     from app.domain.context.session_context import planner_workflow_interrupt_reply
     from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
@@ -115,7 +152,22 @@ def _personal_recall(context: Context, query: str) -> str:
     return ""
 
 
-def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> list[dict[str, str]]:
+def _awaiting_follow_target(body, context, history):
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+    if body.source in ("douyin_guest", "douyin_comment") or not local_admin_request.get() or not primary_admin(context):
+        return ""
+    last = history[-1] if isinstance(history, list) and history else None
+    if not isinstance(last, dict) or last.get("role") != "assistant":
+        return ""
+    text = str(last.get("content") or "").strip()
+    return text if "关注" in text and ("抖音号" in text or "抖音主页" in text) else ""
+
+
+def _messages(
+    body: XcagiCompatChatBody, context: Context, platform: bool, *, history: list[dict[str, str]] | None = None
+) -> list[dict[str, str]]:
     from app.application.agent_runtime.chat import assistant_identity, xiaox_admin
 
     system = assistant_identity(context) + _IDENTITY_GUARD + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
@@ -156,7 +208,7 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
             "系统会先替你发一句自然确认，任务完成后再把结果发回。"
         )
     messages = [{"role": "system", "content": system}]
-    history = context.get("_chat_history_messages") or context.get("recent_messages") or []
+    history = history or []
     from app.application.ai_chat.chat_evidence import HISTORY_WINDOW_MESSAGES
 
     # A signed DM already carries the last eight delivered pairs for this exact peer.
@@ -169,6 +221,12 @@ def _messages(body: XcagiCompatChatBody, context: Context, platform: bool) -> li
             continue
         role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
         messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
+    if _awaiting_follow_target(body, context, history):
+        system_note = (
+            "上一轮已询问抖音目标。若本条只补充昵称、抖音号或主页，直接用 douyin_follow 查询，"
+            "不要转 enterprise。昵称按原文传 kind=name，check=true。若已换话题，按新请求处理。"
+        )
+        messages[0]["content"] += system_note
     messages.append({"role": "user", "content": str(body.message or "").strip()})
     return messages
 
@@ -488,6 +546,9 @@ async def direct_reply(
     request: Request, body: XcagiCompatChatBody, context: Context,
     *, on_read: Callable[[str], None] | None = None,
 ) -> Payload | None:
+    if _has_untrusted_history(context):
+        return None
+    history = _scoped_douyin_history(body, context)
     attachments = context.get("multimodal_attachments")
     visual = isinstance(attachments, list) and any(map(is_visual, attachments))
     eligible = direct_reply_eligible(body, context)
@@ -521,13 +582,12 @@ async def direct_reply(
     ):
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
-        if platform and not visual and body.source != "douyin_dm" and not context.get("recent_messages"):
+        if platform and not visual and body.source != "douyin_dm":
             from .persona import owned_recent_history
 
             if context.get("local_user_id") and context.get("conversation_id"):
                 history = await asyncio.to_thread(owned_recent_history, str(context["local_user_id"]), body)
-                context = {**context, "recent_messages": history}
-        messages = _messages(body, context, platform and not visual)
+        messages = _messages(body, context, platform and not visual, history=history)
         if isinstance(binding, dict):
             recalled = await asyncio.to_thread(_personal_recall, context, body.message)
             if recalled:
@@ -627,4 +687,4 @@ async def direct_reply(
     return await trace(payload)
 
 
-__all__ = ["MAX_DIRECT_CHARS", "direct_reply", "direct_reply_eligible"]
+__all__ = ["MAX_DIRECT_CHARS", "direct_reply", "direct_reply_eligible", "trusted_douyin_history"]

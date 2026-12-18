@@ -551,6 +551,65 @@ def test_rebuild_admission_waits_for_storage_within_the_tool_deadline(tmp_path):
         blocker.result()
 
 
+def test_host_rebuild_retries_initial_sqlite_busy(tmp_path, monkeypatch):
+    import sqlite3
+    import threading
+    import time
+    from contextlib import closing
+
+    from app.domain.app_pure.dataset_rag_queue import ensure_host_worker, stop_host_workers
+
+    storage = tmp_path / "retry-cold-host.json"
+    monkeypatch.setenv("DATASET_RAG_STORE_PATH", str(storage))
+    seed = DatasetRagApplicationService(storage_path=storage, rebuild_workers_enabled=False)
+    access = DatasetAccessContext(
+        actor_id="owner",
+        tenant_id="tenant",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
+    )
+    seeded = seed.ingest_document(
+        dataset_id="retry-cold-host",
+        source="cold.md",
+        text="Durable original rebuild.",
+        chunk_strategy="fixed",
+        access_context=access,
+    )
+    assert seeded["success"], seeded
+    failed = threading.Event()
+
+    def observe_initialization(*args, **kwargs):
+        try:
+            return DatasetRagApplicationService(*args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+                failed.set()
+            raise
+
+    monkeypatch.setattr(dataset_rag_module, "DatasetRagApplicationService", observe_initialization)
+    try:
+        with closing(sqlite3.connect(str(storage) + ".lock.sqlite3")) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            ensure_host_worker()
+            assert failed.wait(5)
+            blocker.rollback()
+        reply = seed.start_rebuild_index(
+            dataset_id="retry-cold-host", background=True, access_context=access
+        )
+        assert reply["success"], reply
+        job = reply["job"]
+        job_id = job["job_id"]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            job = seed.get_rebuild_job("retry-cold-host", job_id, access_context=access)["job"]
+            if job["status"] == "completed":
+                break
+            time.sleep(0.02)
+        assert job["status"] == "completed"
+        assert job["attempt_count"] == 1
+    finally:
+        assert stop_host_workers()
+
+
 def _abandoned_rebuild_host(storage, ready):
     import threading
 

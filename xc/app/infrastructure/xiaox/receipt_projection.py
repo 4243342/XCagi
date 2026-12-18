@@ -23,17 +23,13 @@ from app.application.agent_orchestrator.trace_payloads import runtime_model_obse
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import (
-    ACTIVE_STATES,
-    WAITING_STATES,
     base_runtime_result,
     classification_metadata,
     classify_runtime_result,
     model_unsettled,
-    receipt_settled_failure,
     receipt_state,
     receipt_verified,
     runtime_failure_diagnostics,
-    verified_receipt_artifacts,
 )
 from app.domain.task_lifecycle.verification_schedule import valid_recovery_time
 from app.infrastructure.llm.response_completion import strict_json_loads
@@ -45,7 +41,11 @@ from app.infrastructure.xiaox.binding import (
     _identity,
     prepare_xiaox_resume,
 )
-from app.infrastructure.xiaox.receipt_projection_admission import projection_allowed
+from app.infrastructure.xiaox.receipt_projection_admission import (
+    _continuation_ready,
+    projection_allowed,
+    verified_draft_review_ready,
+)
 from app.infrastructure.xiaox.receipts import project_child_calls
 
 logger = logging.getLogger(__name__)
@@ -260,45 +260,6 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
     return store.get(run.run_id).run
 
 
-def _settled_continuation_evidence(row: dict[str, Any]) -> bool:
-    """A finished contract-checked read is settled evidence, not a verified write."""
-    if receipt_verified(row) or receipt_settled_failure(row):
-        return True
-    from app.domain.task_lifecycle.results import (
-        execution_result_outcome_unknown,
-        verification_supports_business_completion,
-    )
-
-    receipt = row.get("receipt") or {}
-    if row.get("read_only") is not True or receipt.get("reconciliation_required") is True:
-        return False
-    if execution_result_outcome_unknown(receipt, include_execution=True):
-        return False
-    state = receipt_state(row)
-    if state in {"cancelled", "rejected"}:
-        return receipt.get("success") is False
-    return (
-        state == "completed"
-        and receipt.get("success") is True
-        and verification_supports_business_completion(receipt.get("verification"))
-    )
-
-
-def _continuation_ready(run: AgentRun, rows: list[dict[str, Any]]) -> bool:
-    """Resume once on new settled child evidence; never replay the child itself."""
-    if not rows or not all(_settled_continuation_evidence(row) for row in rows):
-        return False
-    previous = run.final_output.get("xiaox_result") or {}
-    if previous.get("exit_status") == "continuation_pending":
-        return True
-    prior = {str(row.get("call_id")): row for row in previous.get("business_receipts") or []}
-    return any(
-        receipt_state(prior[str(row["call_id"])]) in WAITING_STATES | ACTIVE_STATES
-        for row in rows
-        if str(row.get("call_id")) in prior
-    )
-
-
 def project_receipt_state(
     run: AgentRun,
     rows: list[dict[str, Any]],
@@ -340,19 +301,7 @@ def project_receipt_state(
         str(run.metadata.get("runtime_completion_mode") or "auto"),
         str(metadata.get("runtime_status") or "interrupted"),
     )
-    # The native turn ends at approval. Only its verified draft can now await review.
-    source_key = run.metadata.get("runtime_current_request_key")
-    request = (run.metadata.get("runtime_requests") or {}).get(source_key) or {}
-    original = request.get("result") or {}
-    if (
-        status == "failed" and metadata.get("runtime_status") == "failed"
-        and source_key and request.get("state") == "returned" and original.get("pending_approval") is True
-        and original.get("execution_state") == "waiting_user" and original.get("run_id") == run.run_id
-        and all(receipt_verified(row) for row in rows) and not result.get("reconciliation_required")
-        and verified_receipt_artifacts(
-            [row for row in rows if (row.get("draft_scope") or {}).get("request_key") == source_key], drafts=True
-        )
-    ):
+    if verified_draft_review_ready(run, rows, result, status):
         status = "waiting_user"
         result.update(
             execution_state=status, exit_status=status, needs_user_input=True, pending_approval=False,

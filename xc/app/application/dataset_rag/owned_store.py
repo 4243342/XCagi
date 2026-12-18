@@ -130,7 +130,7 @@ class OwnedKnowledge:
                 or len(state["effects"]) > 4096
             ):
                 raise ValueError("invalid head")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             raise StoreIdentityError("owned JSON authority malformed") from None
         return state, encoded
 

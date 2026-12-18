@@ -768,10 +768,10 @@ def resume_ready_xiaox_runs(
     from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
     from app.infrastructure.xiaox.lifecycle import canonical_digest
     from app.infrastructure.xiaox.queued_runtime import enqueue_resume, stage_queued_request
-    from app.infrastructure.xiaox.receipt_projection import (
+    from app.infrastructure.xiaox.receipt_projection import refresh_xiaox_receipts
+    from app.infrastructure.xiaox.receipt_projection_admission import (
         _continuation_ready,
         projection_allowed,
-        refresh_xiaox_receipts,
     )
     from app.infrastructure.xiaox.receipts import resume_error
     from app.utils.operational_errors import RECOVERABLE_ERRORS

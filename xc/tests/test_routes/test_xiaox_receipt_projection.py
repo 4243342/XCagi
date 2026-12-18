@@ -680,3 +680,59 @@ def test_admission_failure_preserves_public_shape_and_fresh_lists(run_id, code):
         result[key].append({"test": True})
     assert _failure(code, "拒绝执行", run_id=run_id) == expected
     assert base_runtime_result(run_id)["runtime_completed"] is False
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None, "status", "runtime_status", "request_key", "request_state",
+        "approval", "execution_state", "run_id", "unverified", "reconciliation",
+        "foreign_draft", "no_artifact",
+    ],
+)
+def test_verified_draft_review_requires_original_request_and_all_receipts(monkeypatch, fault):
+    from types import SimpleNamespace
+
+    from app.infrastructure.xiaox import receipt_projection_admission as admission
+
+    original = {"pending_approval": True, "execution_state": "waiting_user", "run_id": "parent"}
+    request = {"state": "returned", "result": original}
+    metadata = {
+        "xiaox_runtime": {"runtime_status": "failed"},
+        "runtime_current_request_key": "request",
+        "runtime_requests": {"request": request},
+    }
+    run = SimpleNamespace(run_id="parent", metadata=metadata)
+    rows = [{"verified": True, "draft_scope": {"request_key": "request"}, "artifact": True}]
+    result = {"reconciliation_required": False}
+    status = "failed"
+    if fault == "status":
+        status = "blocked"
+    elif fault == "runtime_status":
+        metadata["xiaox_runtime"]["runtime_status"] = "completed"
+    elif fault == "request_key":
+        metadata["runtime_current_request_key"] = None
+    elif fault == "request_state":
+        request["state"] = "queued"
+    elif fault == "approval":
+        original["pending_approval"] = False
+    elif fault == "execution_state":
+        original["execution_state"] = "completed"
+    elif fault == "run_id":
+        original["run_id"] = "foreign"
+    elif fault == "unverified":
+        rows[0]["verified"] = False
+    elif fault == "reconciliation":
+        result["reconciliation_required"] = True
+    elif fault == "foreign_draft":
+        rows[0]["draft_scope"]["request_key"] = "foreign"
+    elif fault == "no_artifact":
+        rows[0]["artifact"] = False
+
+    def artifacts(selected, *, drafts=False):
+        assert drafts is True
+        return [row for row in selected if row["artifact"]]
+
+    monkeypatch.setattr(admission, "receipt_verified", lambda row: row["verified"] is True)
+    monkeypatch.setattr(admission, "verified_receipt_artifacts", artifacts)
+    assert admission.verified_draft_review_ready(run, rows, result, status) is (fault is None)

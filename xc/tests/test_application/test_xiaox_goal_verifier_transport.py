@@ -199,6 +199,50 @@ def test_invalid_format_stops_after_two_calls_without_declaring_success(verifier
     assert verifier.classify(report)[0] == "blocked"
 
 
+@pytest.mark.parametrize("depth", [1500, 10000])
+@pytest.mark.parametrize("shape", [("[", "]"), ('{"x":', "}")])
+@pytest.mark.parametrize("wrapper", ["{}", "```json\n{}\n```"])
+@pytest.mark.parametrize("repair_succeeds", [False, True])
+def test_deep_json_uses_original_bounded_format_retry(
+    verifier, depth, shape, wrapper, repair_succeeds
+):
+    opening, closing = shape
+    raw = wrapper.format('{"goals":[' + opening * depth + "0" + closing * depth + "]}")
+    invalid = response({}, text=raw)
+    complete = review(goal(), goal("再查询second", goal_id="second"))
+    verifier.replies = [invalid, response(complete) if repair_succeeds else invalid]
+    original_rows = copy.deepcopy(verifier.rows)
+
+    report = verifier.verify()
+
+    assert report["accepted"] is repair_succeeds
+    assert len(verifier.requests) == 2
+    assert report["attempts"][0]["state"] == "invalid_format"
+    assert verifier.run.metadata["xiaox_runtime"]["goal_format_retry_used"] is True
+    assert verifier.rows == original_rows
+    assert all(json.loads(req.content)["tools"] == [] for req in verifier.requests)
+    if not repair_succeeds:
+        assert report["status"] == "unavailable"
+        assert report["error_code"] == "goal_verification_format_invalid"
+        assert report["attempts"][1]["state"] == "invalid_format"
+
+
+def test_deep_json_cannot_retry_without_original_reservation(verifier):
+    raw = '{"goals":[' + "[" * 10000 + "0" + "]" * 10000 + "]}"
+    verifier.replies = [response({}, text=raw), response(review(goal()))]
+    original_rows = copy.deepcopy(verifier.rows)
+
+    report = verify_runtime_goal(
+        XiaoxBinding(verifier.run), verifier.config, rows=verifier.rows, output=verifier.output
+    )
+
+    assert not report["accepted"] and len(verifier.requests) == 1
+    assert report["error_code"] == "goal_verification_format_invalid"
+    assert report["attempts"][0]["state"] == "invalid_format"
+    assert len(verifier.replies) == 1
+    assert verifier.rows == original_rows
+
+
 def test_transport_unknown_does_not_trigger_automatic_model_retry(verifier):
     verifier.replies = [httpx.ReadTimeout("fixture timeout")]
     report = verifier.verify()

@@ -125,6 +125,49 @@ def test_refresh_creates_new_version_when_content_changed(tmp_path) -> None:
     assert any("十五天" in str(chunk.get("text") or "") for chunk in hits["chunks"])
 
 
+@pytest.mark.parametrize("overlap, starts", [(0, [0, 120, 240]), (20, [0, 100, 200])])
+def test_refresh_keeps_chunk_configuration_across_reopens(tmp_path, overlap, starts) -> None:
+    service = _service(tmp_path)
+    config = {"chunk_strategy": "fixed", "chunk_size": 120, "chunk_overlap": overlap}
+    seeded = service.ingest_document(
+        dataset_id="kb",
+        source="refresh-config.md",
+        text="原" * 300,
+        tenant_id="t1",
+        metadata={
+            "source_kind": "url",
+            "source_ref": "https://docs.example.com/refresh-config",
+            **config,
+        },
+        access_context=_ctx(),
+        **config,
+    )
+    assert seeded["success"] is True
+    document_id = seeded["document"]["document_id"]
+    for version, text in enumerate(("甲" * 300, "乙" * 300), start=2):
+        with patch(
+            "app.infrastructure.document_parsing.web_fetch.fetch_url_text",
+            return_value=_page(text),
+        ):
+            result = service.refresh_document(
+                "kb", document_id, tenant_id="t1", access_context=_ctx()
+            )
+        assert result["success"] is True
+        assert result["changed"] is True
+        assert result["document"]["version"] == version
+        service = _service(tmp_path)
+        state = service._repository.datasets["kb"]
+        document = state.documents[document_id]
+        assert {key: document.metadata[key] for key in config} == config
+        assert document.tenant_id == "t1"
+        assert document.metadata["source_ref"] == "https://docs.example.com/refresh-config"
+        assert sorted(
+            chunk.char_start
+            for chunk in state.chunks
+            if chunk.metadata.get("document_id") == document_id
+        ) == starts
+
+
 def test_refresh_rejects_sources_without_coordinates(tmp_path) -> None:
     service = _service(tmp_path)
     ingested = service.ingest_document(
@@ -350,7 +393,8 @@ def test_refresh_reuses_connector_for_notion_sources(tmp_path) -> None:
     assert result["document"]["version"] == 2
 
 
-def test_refresh_route_dispatches_and_ingest_records_source_coordinates() -> None:
+@pytest.mark.parametrize("explicit", [False, True])
+def test_refresh_route_dispatches_and_ingest_records_source_coordinates(explicit) -> None:
     from fastapi.responses import JSONResponse
 
     from app.fastapi_routes.knowledge.document_routes import DocumentRoutes
@@ -367,21 +411,28 @@ def test_refresh_route_dispatches_and_ingest_records_source_coordinates() -> Non
     app.include_router(routes.deletion)
     client = TestClient(app, raise_server_exceptions=False)
 
+    payload = {"url": "https://docs.example.com/refund", "tenant_id": "t1"}
+    if explicit:
+        payload.update(
+            chunk_strategy="fixed",
+            chunk_size=120,
+            chunk_overlap=0,
+            metadata={"chunk_strategy": "semantic", "chunk_size": 500, "chunk_overlap": 50},
+        )
     with patch(
         "app.infrastructure.document_parsing.web_fetch.fetch_url_text",
         return_value=_page(_ORIGINAL),
     ):
-        ingested = client.post(
-            "/datasets/kb/documents",
-            json={"url": "https://docs.example.com/refund", "tenant_id": "t1"},
-        )
+        ingested = client.post("/datasets/kb/documents", json=payload)
     refreshed = client.post("/datasets/kb/documents/doc_1/refresh")
 
     assert ingested.status_code == 200
     ingest_params = calls[0]["params"]
     assert ingest_params["metadata"]["source_kind"] == "url"
     assert ingest_params["metadata"]["source_ref"] == "https://docs.example.com/refund"
-    assert ingest_params["metadata"]["chunk_strategy"] == "semantic"
+    assert ingest_params["metadata"]["chunk_strategy"] == ("fixed" if explicit else "semantic")
+    assert ingest_params["metadata"]["chunk_size"] == (120 if explicit else 500)
+    assert ingest_params["metadata"]["chunk_overlap"] == (0 if explicit else 50)
     assert refreshed.status_code == 200
     assert calls[1]["action"] == "refresh_document"
     assert calls[1]["params"] == {"dataset_id": "kb", "document_id": "doc_1"}

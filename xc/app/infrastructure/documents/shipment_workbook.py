@@ -261,6 +261,12 @@ class ShipmentDocumentGenerator:
             template_path = self._find_template(template_file)
 
             if template_path:
+                # Rows 15 and 16 hold totals in the fixed template.
+                if len(products) > 11:
+                    raise ValueError(
+                        f"当前送货单模板最多容纳 11 条明细，收到 {len(products)} 条；"
+                        "请拆分明细后重新导出。"
+                    )
                 logger.info(f"找到模板文件: {template_path}")
                 try:
                     workbook = openpyxl.load_workbook(template_path)
