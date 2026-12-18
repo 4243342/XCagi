@@ -429,6 +429,41 @@ async def owner_reply(request, context, binding, channel, event, message, histor
             "memory_capture_enabled": False,
         },
     )
+    if channel in ("dm", "guest"):
+        from app.application import media_companion
+
+        attachments = (approval or {}).get("multimodal_attachments")
+        image_urls = [
+            str(item.get("data_url") or "")
+            for item in attachments or []
+            if isinstance(item, dict) and item.get("kind") == "image"
+        ]
+        intent = media_companion.detect_media_intent(message, has_image=bool(image_urls))
+        if intent:
+            if intent == "save_sticker":
+                saved = await asyncio.to_thread(
+                    media_companion.save_stickers_from_message, image_urls, message
+                )
+                return (
+                    f"已存为表情包（{len(saved)} 张）。以后说「发表情包」我就发给你。"
+                    if saved else "把要存的表情包图片一起发给我，再说「存表情包」。"
+                )
+            if intent == "send_sticker":
+                sticker = await asyncio.to_thread(media_companion.latest_sticker, "")
+                if sticker:
+                    if isinstance(approval, dict):
+                        approval["_outbox_media"] = sticker
+                    return "[图片]"
+                return "我还没有存表情包，先发我一张图说「存表情包」吧。"
+            urls, error = await asyncio.to_thread(
+                media_companion.generate_images, context, message
+            )
+            if urls and urls[0].startswith("data:image/"):
+                if isinstance(approval, dict):
+                    approval["_outbox_media"] = urls[0]
+                return "[图片]"
+            logger.warning("小X接待生图失败 channel=%s error=%s", channel, error or "图片无法读取")
+            return "图片暂时没生成出来，稍后再试试。" if not urls else "图片已生成，但原图读取失败，暂时不能发送。"
     with ai_feature_channel(SMART_CHAT):
         if channel == "dm":
             with trusted_douyin_history(
@@ -894,6 +929,9 @@ async def respond(request, context, data, background=None):
         if not exchange(key, "finish" if watching else "complete", draft[0] if watching else message, reply):
             raise ValueError("重复来信，已停止发送")
         decision = {"action": "send", "event": event, "scope": binding, "reply": reply}
+        outbox_media = options.get("_outbox_media") if isinstance(options, dict) else ""
+        if isinstance(outbox_media, str) and outbox_media.startswith("data:image/"):
+            decision["media"] = outbox_media
         if task_run:
             if not await asyncio.to_thread(followup_create, binding, event, task_run, message):
                 raise ValueError("任务登记状态变化，未重发")

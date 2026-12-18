@@ -90,6 +90,79 @@ async def test_simple_math_answers_without_model_or_runtime(monkeypatch, message
     call.assert_not_awaited()
 
 
+async def test_local_admin_generate_image_returns_markdown_image(monkeypatch):
+    from app.application import media_companion
+
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    monkeypatch.setattr(
+        media_companion,
+        "generate_images",
+        lambda context, prompt: (["data:image/png;base64,AAAA"], None),
+    )
+    payload = await lane.direct_reply(
+        Mock(),
+        _body("生成一张蓝色方块图片"),
+        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
+    )
+    assert payload is not None and payload["success"] is True
+    assert "![生成图片](data:image/png;base64,AAAA)" in payload["response"]
+    assert payload["data"]["model_called"] is False
+    call.assert_not_awaited()
+
+
+async def test_local_admin_saves_and_sends_sticker(monkeypatch, tmp_path):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app.application import media_companion
+
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "red").save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    saved = await lane.direct_reply(
+        Mock(),
+        _body("存表情包"),
+        _context(
+            _local_admin_request=True,
+            local_user_id="1",
+            tenant_id=1,
+            multimodal_attachments=[{"kind": "image", "data_url": data_url}],
+        ),
+    )
+    assert saved is not None and "已存为表情包" in saved["response"]
+    sent = await lane.direct_reply(
+        Mock(),
+        _body("发表情包"),
+        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
+    )
+    assert sent is not None and "![表情包](data:image/png;base64," in sent["response"]
+    call.assert_not_awaited()
+
+
+def test_generated_image_url_is_materialized_for_sending(monkeypatch):
+    from app.application import media_companion
+    from app.application.tools.workflow_tools import dispatch
+
+    monkeypatch.setattr(
+        dispatch,
+        "execute_registered_workflow_tool",
+        lambda name, action, params: {"success": True, "images": ["https://cdn.example/a.png"]},
+    )
+    monkeypatch.setattr(
+        media_companion,
+        "_fetch_image_data_url",
+        lambda url: "data:image/png;base64,AAAA",
+    )
+    urls, error = media_companion.generate_images({"idempotency_key": "turn-1"}, "蓝色方块")
+    assert error is None and urls == ["data:image/png;base64,AAAA"]
+
+
 def test_router_prompt_keeps_pure_math_out_of_the_runtime():
     assert "纯算术" in lane._ROUTER_PROMPT
     assert "不转 enterprise" in lane._ROUTER_PROMPT

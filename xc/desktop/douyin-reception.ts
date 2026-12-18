@@ -290,6 +290,48 @@ async function surface(profile: string, action: string, expected: string, reply:
     return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
       records.length > 1 && records[1][0] === previous[0] && records[1][1] === previous[1]) }
   }
+  if (action === 'focus' || action === 'mediaDraft' || action === 'pasteImage') {
+    if (id !== expected || !linked || (action !== 'mediaDraft' && direction !== 'in'))
+      return {state:'changed', error:'来信有变化，未发送'}
+    const imageDraft = () => {
+      const inline = !!editor.querySelector('img,video') || /background-image:\s*url/i.test(editor.innerHTML || '')
+      const top = editor.getBoundingClientRect().top
+      return inline || all(chat,'img').some(img => {
+        if (img.closest('[data-message-server-id],[class*="ChatHeader"],[class*="messageMessageBox"]')) return false
+        const box = img.getBoundingClientRect()
+        return box.width >= 24 && box.height >= 24 && box.bottom <= top + 16 && box.bottom >= top - 260
+      })
+    }
+    if (action === 'mediaDraft') return imageDraft() ? {state:'ready'} : {state:'changed', error:'图片未进入输入框'}
+    if (text(editor) || (editor as HTMLTextAreaElement).value?.trim())
+      return {error:'输入框已有草稿，未覆盖'}
+    editor.focus()
+    editor.click()
+    if (document.activeElement !== editor) return {error:'无法聚焦输入框'}
+    if (action === 'focus') return {state:'focused'}
+    if (!reply.startsWith('data:image/')) return {error:'图片格式不支持'}
+    try {
+      const blob = await (await fetch(reply)).blob()
+      if (!blob.size || blob.size > 8 * 1024 * 1024) return {error:'图片过大或为空'}
+      const file = new File([blob], 'xiaox.' + (blob.type.split('/')[1] || 'png'), {type: blob.type || 'image/png'})
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}))
+      await new Promise(done => setTimeout(done, 800))
+      if (!imageDraft()) {
+        const input = Array.from(document.querySelectorAll<HTMLInputElement>('input[type=file]'))
+          .find(el => !el.accept || /image/i.test(el.accept))
+        if (input) {
+          input.files = transfer.files
+          input.dispatchEvent(new Event('change', {bubbles: true}))
+          await new Promise(done => setTimeout(done, 800))
+        }
+      }
+    } catch {
+      return {error:'图片粘贴失败'}
+    }
+    return imageDraft() ? {state:'ready'} : {state:'changed', error:'图片未进入输入框'}
+  }
   if (action === 'send' || action === 'confirm' || action === 'append') {
     if (action === 'append') {
       if (id !== expected || direction !== 'out' || !linked) return { state: 'changed', error: '来信有变化，未发送' }
@@ -549,6 +591,12 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const win = event.guest ? guests.get(event.guest) : event.channel === 'dm' ? chat : current
       if (!win || win.isDestroyed()) return {error:'接待会话已关闭'}
       const isComment = event.channel==='comment'
+      const media = typeof data.media === 'string' && data.media.startsWith('data:image/') && data.media.length <= MEDIA_MAX_CHARS
+        ? data.media : ''
+      if (media) {
+        if (isComment) return {error:'评论不支持图片发送'}
+        if (data.action === 'send') event.media = media
+      }
       const receipt = () => {
         if (data.action==='commit') console.info('[小X接待] 已读回',event.channel,'读回ms',Date.now()-submitted,'识别至读回ms',Date.now()-detected)
         return {action:'receipt',service,owner,guest:event.guest || '',channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'}
@@ -561,8 +609,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         return receipt()
       }
       let result: Data
+      let outboundMedia = ''
       if (data.action === 'commit') {
         if (!event.reply || event.reply !== data.reply) return {error:'草稿已变化'}
+        outboundMedia = event.media || ''
         pending = undefined
         result = {state:'enter'}
       } else if (isComment) {
@@ -627,6 +677,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
             return {error:prepared.error || prepared.status || '评论尚未就绪'}
           }
         }
+      } else if (event.media) {
+        const prepared = await inspect(win,'pasteImage',event.id,event.media)
+        if (prepared.state !== 'ready') return {error: prepared.error || '图片未进入输入框'}
+        result = {state:'enter'}
       } else {
         result = await inspect(win,'send',event.id,data.reply)
         if (result.state==='changed') {
@@ -643,7 +697,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         }
         // Never send a global key. Only submit the draft to its own web contents.
         if (!live() || win.isDestroyed() || (win!==self && win!==peer && win!==guests.get(event.guest))) return {error:'操作已停止'}
-        const check = await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
+        const check = outboundMedia
+          ? await inspect(win,'mediaDraft',event.id)
+          : await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
         if (check.state!=='ready' || !live() || win.isDestroyed()) {
           console.info('[小X接待] 发送前已停止',event.channel,check.state,check.status,check.error)
           return {error:check.error || check.status || '发送前输入焦点或草稿已变化'}

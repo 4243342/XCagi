@@ -668,12 +668,20 @@ async def direct_reply(
     history = _scoped_douyin_history(body, context)
     attachments = context.get("multimodal_attachments")
     visual = isinstance(attachments, list) and any(map(is_visual, attachments))
+    from app.application.media_companion import detect_media_intent
+
+    media_intent = detect_media_intent(
+        body.message,
+        has_image=isinstance(attachments, list) and any(
+            isinstance(item, dict) and item.get("kind") == "image" for item in attachments
+        ),
+    )
     eligible = direct_reply_eligible(body, context)
     if visual and context.get("retry_of"):
         eligible = direct_reply_eligible(body, {
             k: v for k, v in context.items() if k not in ("retry_of", "idempotency_key")
         })
-    if not visual and not eligible:
+    if not visual and not eligible and not (trusted_local and media_intent):
         return None
     from app.application.agent_orchestrator.chat_trace import attach_chat_trace_run
     from app.application.tools.platform_read import platform_read_allowed
@@ -702,6 +710,36 @@ async def direct_reply(
                 payload = _payload(answer)
                 payload["data"]["model_called"] = False
                 return await trace(payload)
+        if trusted_local and media_intent:
+            from app.application import media_companion
+
+            if media_intent == "save_sticker":
+                urls = [
+                    str(item.get("data_url") or "")
+                    for item in attachments or []
+                    if isinstance(item, dict) and item.get("kind") == "image"
+                ]
+                saved = await asyncio.to_thread(
+                    media_companion.save_stickers_from_message, urls, body.message
+                )
+                answer = (
+                    f"已存为表情包（{len(saved)} 张）。以后说「发表情包」我就发给你。"
+                    if saved else "请把要存的表情包图片一起上传，再说「存表情包」。"
+                )
+            elif media_intent == "send_sticker":
+                sticker = await asyncio.to_thread(media_companion.latest_sticker, "")
+                answer = f"![表情包]({sticker})" if sticker else "我还没有存表情包，先上传一张图说「存表情包」吧。"
+            else:
+                urls, error = await asyncio.to_thread(
+                    media_companion.generate_images, context, body.message
+                )
+                answer = (
+                    "\n".join(f"![生成图片]({url})" for url in urls[:2])
+                    if urls else f"图片暂时没生成出来（{error or '请稍后再试'}）。"
+                )
+            payload = _payload(answer)
+            payload["data"]["model_called"] = False
+            return await trace(payload)
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
         if (trusted_local or (platform and not visual)) and body.source != "douyin_dm":

@@ -486,6 +486,51 @@ async def test_guest_visual_attachment_reaches_vision_model(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_guest_generate_and_sticker_send_return_media(monkeypatch, tmp_path):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app.application import media_companion
+
+    monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        media_companion,
+        "generate_images",
+        lambda context, prompt: (["data:image/png;base64,QUFBQQ=="], None),
+    )
+    context = {"tenant_id": "1", "_actor_authorization": {}}
+    approval = {}
+    reply = await reception.owner_reply(
+        None, context, "bound", "guest", "e" * 64, "生成一张蓝色方块图片", [], approval
+    )
+    assert reply == "[图片]"
+    assert approval["_outbox_media"] == "data:image/png;base64,QUFBQQ=="
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "green").save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    saved = await reception.owner_reply(
+        None,
+        context,
+        "bound",
+        "guest",
+        "f" * 64,
+        "存表情包",
+        [],
+        {"multimodal_attachments": [{"kind": "image", "data_url": data_url}]},
+    )
+    assert "已存为表情包" in saved
+    send_approval = {}
+    sent = await reception.owner_reply(
+        None, context, "bound", "guest", "a" * 64, "发表情包", [], send_approval
+    )
+    assert sent == "[图片]"
+    assert send_approval["_outbox_media"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.asyncio
 async def test_guest_private_image_is_forwarded_to_owner_reply(store, monkeypatch):
     import json
 
@@ -523,12 +568,14 @@ async def test_guest_private_image_is_forwarded_to_owner_reply(store, monkeypatc
 
     async def owner_reply(request, context, binding, channel, event_id, message, history, approval):
         captured.update(channel=channel, approval=approval)
-        return "图里是蓝色方块。"
+        approval["_outbox_media"] = "data:image/png;base64,QUFBQQ=="
+        return "[图片]"
 
     monkeypatch.setattr(reception, "owner_reply", owner_reply)
     request = SimpleNamespace(is_disconnected=AsyncMock(return_value=False))
     result = await reception.respond(request, {}, event)
-    assert result["action"] == "send" and result["reply"] == "图里是蓝色方块。"
+    assert result["action"] == "send" and result["reply"] == "[图片]"
+    assert result["media"] == "data:image/png;base64,QUFBQQ=="
     assert captured["channel"] == "guest"
     assert captured["approval"]["multimodal_attachments"] == [
         {"kind": "image", "data_url": data_url}
