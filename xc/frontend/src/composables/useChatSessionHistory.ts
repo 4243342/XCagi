@@ -11,6 +11,7 @@ import {
 import type { ShipmentTask } from './useShipmentTask'
 import { chatMessageExtrasFromServerRow, type ChatMessage } from './useChatMessages'
 import { isServerHistoryCopy, samePersistedMessage } from './useChatMessagePersistence'
+import { isLocalAssistantPlaceholder, isSettledAssistantReply } from '@/utils/chatRuntimeContinuation'
 import { asRecord, asArray, asString } from '@/utils/typeGuards'
 import { formatChatMessageTime } from '@/utils/chatTaskLabels'
 import { readAiSessionIdFromStorage, resolveChatStorageScope, writeAiSessionIdToStorage } from '@/utils/chatStorageKeys'
@@ -255,7 +256,9 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
         })) {
           const index = localMessages.findIndex((local, i) => !matched.has(i)
             && (ownedHistory && local.role === 'user' && message.role === 'user' && local.turnId && local.turnId === message.turnId
-              || samePersistedMessage(local, message, historyPersistence.toPlainText)))
+              || samePersistedMessage(local, message, historyPersistence.toPlainText)
+              || (isLocalAssistantPlaceholder(local) && isSettledAssistantReply(message)
+                && local.turnId === message.turnId)))
           if (index < 0) merged.push(message)
           else {
             matched.add(index)

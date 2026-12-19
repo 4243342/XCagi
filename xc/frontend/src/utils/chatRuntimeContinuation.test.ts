@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isRuntimeQueued, isRuntimeWaiting, pendingRuntimeRunId, restoreRuntimeContinuation, runtimeContinuationFromPayload } from './chatRuntimeContinuation'
+import { isLocalAssistantPlaceholder, isRuntimeQueued, isRuntimeWaiting, isSettledAssistantReply, pendingRuntimeRunId, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from './chatRuntimeContinuation'
 import type { ChatPlannerPayload } from '@/types/chat'
 import type { UiChatMessage } from '@/types/chat-ui'
 
@@ -56,6 +56,21 @@ describe.each(['codex', 'xiaox'])('runtime label %s', (runtime) => {
     expect(continuation?.runId).toBe('run_codex_original')
     expect(pendingRuntimeRunId([{ role: 'ai', content: 'queued', time: '', runtimeContinuation: continuation }] as UiChatMessage[], 's1')).toBeUndefined()
   })
+})
+
+it('hides a local running placeholder once the same turn has a settled server reply', () => {
+  const placeholder = {
+    role: 'ai', content: '原任务仍在执行，正在读取进度。', time: '', turnId: 't1',
+    workflowAction: 'running', persistence: { id: 'local:2', status: 'local' },
+  } as UiChatMessage
+  const reply = {
+    role: 'ai', content: '最终结果', time: '', turnId: 't1', serverMessageId: 2,
+    workflowAction: 'runtime_reply', persistence: { id: 'server:2', status: 'saved' },
+  } as UiChatMessage
+  expect(isLocalAssistantPlaceholder(placeholder)).toBe(true)
+  expect(isSettledAssistantReply(reply)).toBe(true)
+  expect(withoutSettledQueueReplies([placeholder])).toEqual([placeholder])
+  expect(withoutSettledQueueReplies([placeholder, reply])).toEqual([reply])
 })
 
 it('does not interpret an unrelated runtime as a fixed-runtime continuation', () => {

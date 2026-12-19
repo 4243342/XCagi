@@ -506,6 +506,39 @@ describe('useChatOrchestration stream', () => {
     } finally { api.stopReply(); vi.useRealTimers() }
   })
 
+  it('finishes a queued turn from its durable persisted reply when turn_receipt is missing', async () => {
+    vi.useFakeTimers()
+    readPlannerSseResponse.mockImplementationOnce(async (_response, onEvent) => {
+      onEvent({ type: 'done', result: { success: false, response: '等待后台执行', runtime: 'xiaox',
+        run_id: 'queued-original', execution_state: 'queued' } })
+    })
+    const api = useChatOrchestration({ sessionId: ref('durable-fallback') })
+    api.messages.value = [{ role: 'ai', content: '', time: '', streamingShell: true }]
+    getConversation.mockImplementation((_sid, params) => Promise.resolve({ success: true, durable: true,
+      messages: [
+        { id: 1, role: 'user', content: '整理订单' },
+        { id: 2, role: 'assistant', content: '已写入会话的最终回复', metadata: JSON.stringify({
+          summary: { turn_id: params.turn_id, run_id: 'queued-original', status: 'completed', success: true },
+          business_harness: { queued_reply: true, recall_bound: true, turn_id: params.turn_id, run_id: 'queued-original' },
+          ui: { workflowAction: 'runtime_reply' },
+        }) },
+      ],
+    }))
+    applyPlainTextToMessageIndex.mockImplementation((index, text, extras) => {
+      Object.assign(api.messages.value[index], { content: text }, extras)
+    })
+    try {
+      await api.sendMessage('整理订单')
+      await vi.advanceTimersByTimeAsync(15_000)
+      await api.refreshTasks()
+      await nextTick()
+      expect(applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, '已写入会话的最终回复',
+        expect.objectContaining({ workflowAction: 'completed', serverMessageId: 2 }))
+      expect(api.messages.value[0].workflowAction).toBe('completed')
+      expect(api.messages.value[0].content).toBe('已写入会话的最终回复')
+    } finally { api.stopReply(); vi.useRealTimers() }
+  })
+
   it('does not publish a queued reply that returns after the account switches', async () => {
     getConversation.mockImplementationOnce(async (_sid, params) => {
       productReadAccountEpoch.value++
