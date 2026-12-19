@@ -10,7 +10,7 @@
           <input
             ref="importExcelInput"
             type="file"
-            accept=".xlsx,.xls"
+            accept=".xlsx"
             style="display:none"
             @change="handleImport"
           >
@@ -414,7 +414,10 @@ const handleImport = async (e) => {
     if (useAttendanceDetailImport.value) {
       formData.append('parse_mode', 'attendance_detail');
     }
-    const extractRes = await api.post('/api/excel/data/extract/upload', formData, {
+    const extractPath = useAttendanceDetailImport.value
+      ? '/api/excel/data/extract/upload'
+      : '/api/excel/data/extract/upload?strict_headers=true';
+    const extractRes = await api.post(extractPath, formData, {
       headers: { 'Content-Type': 'multipart/form-data' }
     });
 
@@ -433,7 +436,10 @@ const handleImport = async (e) => {
     }
 
     // 2. 调用产品导入API
-    const importRes = await api.post('/api/excel/data/import/products', {
+    const importPath = useAttendanceDetailImport.value
+      ? '/api/excel/data/import/products'
+      : '/api/mod/xcagi-erp-domain-bridge/products/import-sheet';
+    const importRes = await api.post(importPath, {
       file_name: file.name,
       data: rows,
       field_mapping: extractRes.headers?.reduce((map, h) => {
@@ -452,7 +458,7 @@ const handleImport = async (e) => {
     if (importRes.success) {
       const imported = importRes.imported || 0;
       const skipped = importRes.skipped || 0;
-      let msg = `导入成功！共导入 ${imported} 条产品`;
+      let msg = imported > 0 ? `导入成功！共导入 ${imported} 条产品` : '未新增产品';
       if (skipped > 0) {
         msg += `，跳过 ${skipped} 条重复产品`;
       }
@@ -460,6 +466,7 @@ const handleImport = async (e) => {
       await loadProducts();
     } else {
       await appAlert('导入失败: ' + (importRes.message || '未知错误'));
+      if (importRes.imported > 0) await loadProducts();
     }
   } catch (err) {
     console.error('导入失败:', err);
