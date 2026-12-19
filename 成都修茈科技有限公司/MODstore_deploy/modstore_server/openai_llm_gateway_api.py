@@ -353,10 +353,28 @@ async def _openai_sse_from_platform(
                     continue
                 if choice.get("finish_reason"):
                     finish_reason = str(choice["finish_reason"])[:32]
+                delta = dict(choice.get("delta") or {})
+                raw_tool_calls = delta.get("tool_calls")
+                if isinstance(raw_tool_calls, list):
+                    normalized_calls: List[Dict[str, Any]] = []
+                    for call_idx, call in enumerate(raw_tool_calls):
+                        if not isinstance(call, dict):
+                            continue
+                        item = dict(call)
+                        item.setdefault("index", call_idx)
+                        item.setdefault("type", "function")
+                        fn = item.get("function")
+                        if isinstance(fn, dict):
+                            fn_copy = dict(fn)
+                            fn_copy.setdefault("name", "")
+                            fn_copy.setdefault("arguments", "")
+                            item["function"] = fn_copy
+                        normalized_calls.append(item)
+                    delta["tool_calls"] = normalized_calls
                 clean_choices.append(
                     {
                         "index": int(choice.get("index") or 0),
-                        "delta": choice.get("delta") or {},
+                        "delta": delta,
                         "finish_reason": None,
                     }
                 )

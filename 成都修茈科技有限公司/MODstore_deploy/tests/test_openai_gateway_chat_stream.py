@@ -116,6 +116,80 @@ async def test_openai_chat_completions_streams_reasoning_content_and_tools(monke
 
 
 @pytest.mark.asyncio
+async def test_openai_chat_completions_stream_normalizes_multiple_tool_calls(monkeypatch):
+    from modstore_server import openai_llm_gateway_api as gateway
+
+    async def tool_frames():
+        yield _sse("meta", {"provider": "litellm", "model": "xcmax-kimi-code"})
+        yield _sse(
+            "toolcall",
+            {
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "id": "call_a",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": '{"path":"a"}'},
+                                },
+                                {
+                                    "id": "call_b",
+                                    "function": {
+                                        "name": "run_command",
+                                        "arguments": '{"command":"pwd"}',
+                                    },
+                                },
+                            ]
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ]
+            },
+        )
+        yield _sse(
+            "done",
+            {
+                "provider": "litellm",
+                "model": "xcmax-kimi-code",
+                "content": "",
+                "finish_reason": "tool_calls",
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    monkeypatch.setattr(
+        gateway,
+        "stream_billed_llm_chat",
+        AsyncMock(return_value=SimpleNamespace(body_iterator=tool_frames())),
+    )
+    body = gateway.OAIChatCompletionRequest(
+        model="litellm/xcmax-kimi-code",
+        messages=[{"role": "user", "content": "hi"}],
+        stream=True,
+        tools=[{"type": "function", "function": {"name": "read_file"}}],
+    )
+    response = await gateway.openai_chat_completions(
+        Request({"type": "http", "headers": []}), body, SimpleNamespace(), SimpleNamespace(id=7)
+    )
+    chunks = [item async for item in response.body_iterator]
+    events = _parse_sse(chunks)
+    tool_chunk = next(
+        event
+        for event in events
+        if (event.get("choices") or [{}])[0].get("delta", {}).get("tool_calls")
+    )
+    calls = tool_chunk["choices"][0]["delta"]["tool_calls"]
+    assert [call["index"] for call in calls] == [0, 1]
+    assert [call["id"] for call in calls] == ["call_a", "call_b"]
+    assert calls[1]["type"] == "function"
+    assert calls[1]["function"] == {"name": "run_command", "arguments": '{"command":"pwd"}'}
+    finish = next(e for e in events if e.get("choices") and e["choices"][0].get("finish_reason"))
+    assert finish["choices"][0]["finish_reason"] == "tool_calls"
+
+
+@pytest.mark.asyncio
 async def test_openai_chat_completions_stream_replays_completed_receipt(monkeypatch):
     from modstore_server import llm_billing_recovery
     from modstore_server import openai_llm_gateway_api as gateway
