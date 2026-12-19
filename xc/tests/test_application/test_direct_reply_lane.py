@@ -343,3 +343,173 @@ async def test_visual_turn_with_untrusted_history_defers_before_model(monkeypatc
     context = _context(recent_messages=7, multimodal_attachments=[{"kind": "image"}])
     assert await lane.direct_reply(Mock(), _body("看图片"), context) is None
     call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_reply_computes_exact_difference_even_when_router_sets_analysis_false(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_observe",
+        AsyncMock(
+            return_value={
+                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
+                "source": "market_admin_catalog",
+            }
+        ),
+    )
+    llm_call = _patch_answer(monkeypatch, "should not be called")
+    payload = await lane._read_reply(
+        _body("在架和下架哪个多、多多少？"),
+        _context(),
+        {"action": "read", "queries": ["market"], "analysis": False},
+        None,
+    )
+    assert payload["success"] is True
+    assert "商品总数 198，在架 140，待审 0，受限 0，下架 58。" in payload["response"]
+    assert "在架更多，比下架多 82 个（140 - 58 = 82）。" in payload["response"]
+    llm_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_reply_computes_exact_ratio_without_entering_enterprise(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_observe",
+        AsyncMock(
+            return_value={
+                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
+                "source": "market_admin_catalog",
+            }
+        ),
+    )
+    llm_call = _patch_answer(monkeypatch, "should not be called")
+    payload = await lane._read_reply(
+        _body("下架商品占总数的百分之几？"),
+        _context(),
+        {"action": "read", "queries": ["market"], "analysis": True},
+        None,
+    )
+    assert payload["success"] is True
+    assert "下架 58 个，占商品总数 198 的 29.29%（58 / 198）。" in payload["response"]
+    llm_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_reply_passes_history_and_derived_metrics_for_ellipsis_followup(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_observe",
+        AsyncMock(
+            return_value={
+                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
+                "source": "market_admin_catalog",
+            }
+        ),
+    )
+    llm_call = _patch_answer(monkeypatch, "在架更多，比下架多 82 个。")
+    payload = await lane._read_reply(
+        _body("哪个多、多多少？"),
+        _context(),
+        {"action": "read", "queries": ["market"], "analysis": False},
+        None,
+        history=[
+            {"role": "user", "content": "查一下在架和下架商品数量"},
+            {"role": "assistant", "content": "商品总数 198，在架 140，下架 58。"},
+        ],
+    )
+    assert payload["success"] is True
+    assert "在架更多，比下架多 82 个。" in payload["response"]
+    llm_call.assert_awaited_once()
+    sent_messages = llm_call.await_args.args[0]
+    assert sent_messages[1]["content"] == "查一下在架和下架商品数量"
+    assert '"diff": 82' in sent_messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_direct_reply_injects_live_capability_summary_for_missing_source_triage(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_capability_summary",
+        lambda ctx: "market(overview/catalog_query):市场商品目录；delivery(overview):企业客户与交付",
+    )
+    call = _patch_answer(
+        monkeypatch,
+        '{"action":"reply","reply":"当前未接入客户投诉数据源，无法查询上周谁投诉过。"}',
+    )
+    payload = await lane.direct_reply(
+        Mock(),
+        _body("上周谁投诉过？"),
+        _context(_actor_authorization={"account_kind": "admin"}),
+    )
+    assert payload is not None
+    assert payload["success"] is True
+    assert "未接入客户投诉数据源" in payload["response"]
+    system_prompt = call.await_args.args[0][0]["content"]
+    assert "当前账号已授权的后端能力与数据源清单：market(overview/catalog_query)" in system_prompt
+    assert "不要返回 enterprise 绕后台空转" in system_prompt
+
+
+def test_public_douyin_surface_never_receives_capability_inventory():
+    body = _body("上周谁投诉过？").model_copy(update={"source": "douyin_comment"})
+    messages = lane._messages(
+        body, _context(), False, capabilities="market(overview):市场商品"
+    )
+    assert "后端能力与数据源清单" not in messages[0]["content"]
+    assert "market(overview)" not in messages[0]["content"]
+
+
+def test_capability_summary_projects_authorized_tools_and_business_db_entities(monkeypatch):
+    fake_specs = {
+        ("market", "overview"): SimpleNamespace(description="市场商品汇总。平台只读", input_schema={}),
+        ("business_db", "read"): SimpleNamespace(
+            description="受控业务数据库读取",
+            input_schema={"properties": {"entity": {"enum": ["customers", "products"]}}},
+        ),
+    }
+    monkeypatch.setattr(
+        "app.application.capability_catalog.authorized_tool_specs",
+        lambda context, include_aiopen=True: fake_specs,
+    )
+    summary = lane._capability_summary(_context())
+    assert "market(overview):市场商品汇总" in summary
+    assert "business_db(read[customers,products]):受控业务数据库读取" in summary
+
+
+@pytest.mark.parametrize(
+    ("message", "rows", "expected"),
+    [
+        (
+            "在架和下架哪个少、少多少？",
+            {"market": {"counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58}}},
+            "下架更少，比在架少 82 个（140 - 58 = 82）。",
+        ),
+        (
+            "在架和下架哪个多？",
+            {"market": {"counts": {"total": 100, "listed": 50, "pending": 0, "restricted": 0, "delisted": 50}}},
+            "在架与下架一样多，均为 50 个（差值 0）。",
+        ),
+        (
+            "购买交付和体验交付哪个多、多多少？",
+            {"delivery": {"enterprise_customers": 10, "standard": {"total": 12}, "trial": {"total": 30}, "custom": {"total": 4}}},
+            "体验交付更多，比购买交付多 18 单（30 - 12 = 18）。",
+        ),
+        (
+            "最近任务失败率是多少？",
+            {"tasks": {"checked": 20, "failed": [{"task_id": "t1", "error": "x"}, {"task_id": "t2", "error": "y"}, {"task_id": "t3", "error": "z"}]}},
+            "最近 20 个任务中失败 3 个，失败率 15%（3 / 20）。",
+        ),
+        (
+            "下架占比是多少？",
+            {"market": {"counts": {"total": 0, "listed": 0, "pending": 0, "restricted": 0, "delisted": 0}}},
+            "商品总数为 0，无法计算占比。",
+        ),
+    ],
+)
+def test_deterministic_read_answer_covers_comparison_and_ratio_edge_cases(message, rows, expected):
+    assert lane._deterministic_read_answer(message, rows) == expected
+
+

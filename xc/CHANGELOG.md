@@ -1,4 +1,5 @@
 ## Unreleased
+- 前台分诊与直读回复对齐：在 `direct_reply.py` 分诊前投影当前账号实时已授权能力与数据源清单（`_capability_summary`），无对应数据源的只读查询（如客户投诉）当场坦诚回复无法查询而不绕后台空转；同时将比较大小、差值与占比计算纳入前台直读路径，在 `_read_reply` 中用精确计算与问题对齐补全最终结论（例如直接答出「在架更多，比下架多 82 个」与精确占比），并向追问分析透传近期历史与已核验派生指标。
 - 修复历史会话读取在特定数据库执行计划下等待数十秒、页面退回欢迎语的问题；当前对话内的子任务审批会直接显示审批入口，历史终态任务头部优先显示权威完成或失败状态。
 - 优化 Agent 报错可读性与只读步骤自动恢复：在 `public_step_errors.py` 与 `runtime_error_surface.py` 中为 27+ 宿主错误码补充明确、安全、可操作的中文提示与下一步指引，并将 `blocked`/`timed_out` 步骤纳入 `public_run_error`；在 `run_repair.py` 中允许安全的只读幂等低风险工具在 `tool_rate_limited`/`tool_concurrency_limited`/`tool_admission_timeout` 下自动退避重试并读取 `retry_after`；在前端 `runtimeRunChatEvents.ts` 中透出 `step.repair_applied`/`step.retry_scheduled` 恢复进度与白名单模型/核验/工具失败原因（不泄露原始异常或私密文本）。
 - 小X已发出的请求在历史同步暂未确认时保留原会话记录，不自动重发，不把未确认结果显示为完成。
