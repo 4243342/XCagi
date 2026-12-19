@@ -314,3 +314,20 @@ async def test_market_read_enforces_inherited_invocation_deadline(monkeypatch):
     with invocation_deadline(time.monotonic() - 1), pytest.raises(TimeoutError):
         await platform_read._read("/fixture", "Bearer fixture")
     proxy.assert_not_awaited()
+
+
+def test_background_runtime_keeps_host_issued_local_admin_for_overview(trusted_actor, monkeypatch):
+    from app.application import desktop_admin_gate as gate
+
+    actor, ctx = _market_admin(trusted_actor, monkeypatch, 7)
+    monkeypatch.setattr(gate, "is_desktop_runtime", lambda: True)
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:41")
+    background = {**ctx, "_local_admin_request": True}
+    # Only reads projected from the local admin request stay allowed after the
+    # request contextvar is gone; writes and forged markers do not.
+    assert platform_read.platform_read_allowed(background)
+    assert actor_tool_denial("delivery", "overview", background, {}) is None
+    assert actor_tool_denial("delivery", "standard_query", background, {})
+    assert not platform_read.platform_read_allowed({**ctx, "_local_admin_request": "true"})
+    assert not platform_read.platform_read_allowed({**ctx, "_local_admin_request": False})
+    assert not platform_read.platform_read_allowed(ctx)

@@ -571,7 +571,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         'runtime.xiaox.turn.started', 'runtime.xiaox.turn.completed',
         'runtime.xiaox.item.started', 'runtime.xiaox.item.completed', 'runtime.model.started',
         'runtime.model.completed', 'runtime.model.failed', 'runtime.model.failure',
-        'runtime.model.receipt_pending', 'runtime.model.reconciled',
+        'runtime.model.delta', 'runtime.model.receipt_pending', 'runtime.model.reconciled',
         'runtime.model.admission_deferred', 'runtime.model.admission_denied',
         'runtime.goal.verification.started', 'runtime.goal.verified', 'runtime.xiaox.finished',
         'run.state_changed', 'artifact.attached']) stream.addEventListener(name, handle)
@@ -675,6 +675,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     applyPlainTextToMessageIndex(index, text, { ...(savedMessage ? chatMessageExtrasFromServerRow(savedMessage) : {}),
       workflowAction: action, ...(execution ? { execution } : {}), ...(card ? { approvalCard: card } : {}),
       ...(runtimeContinuation ? { runtimeContinuation } : {}), ...(files.length ? { outputArtifacts: files } : {}) })
+    if (message.approvalCard && !message.approvalCard.status) message.approvalCard.status = 'pending'
     if (!runtimeContinuation && !chatMessageExtrasFromServerRow(savedMessage).runtimeContinuation) delete message.runtimeContinuation
     delete message.toolProgressLabel
     delete message.waitingHint
@@ -685,6 +686,34 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       : ['failed', 'rejected'].includes(action) ? 'error'
         : ['cancelled', 'interrupted'].includes(action) ? 'stopped'
           : ['waiting_user', 'waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(action) ? 'waiting' : 'review')
+    if (!card && (action === 'waiting_approval' || action === 'waiting_user')) {
+      const target = message
+      void (async () => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            if (attempt) await new Promise(resolve => setTimeout(resolve, 600))
+            const snapshot = asRecord(await chatApi.getConversation(observation.sessionId, { turn_id: observation.turn.turnId }))
+            const rows = asArray(snapshot.messages).map(asRecord)
+            const saved = [...rows].reverse().find(row => {
+              if (row.role !== 'assistant' && row.role !== 'ai') return false
+              const extras = chatMessageExtrasFromServerRow(row)
+              return extras.turnId === observation.turn.turnId && !!extras.approvalCard
+            })
+            if (!saved) continue
+            const extras = chatMessageExtrasFromServerRow(saved)
+            const idx = messages.value.indexOf(target)
+            if (idx < 0 || !extras.approvalCard) return
+            applyPlainTextToMessageIndex(idx, asString(saved.content), {
+              ...extras, approvalCard: { ...extras.approvalCard, status: 'pending' }, workflowAction: action,
+            })
+            flushMessagesCache()
+            return
+          } catch {
+            // 下轮再试，历史快照未就绪时保留当前等待文案
+          }
+        }
+      })()
+    }
     stopTurnObservation()
     flushMessagesCache()
   }
@@ -767,10 +796,33 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data,
         observation.turn.turnId, { runId: observation.turn.runId, sessionId: observation.sessionId },
       )
+      const terminalStatuses = ['completed', 'failed', 'blocked', 'cancelled', 'rejected', 'interrupted', 'unknown']
+      const bindingStatus = asString(binding.status)
+      const savedStatus = terminalStatuses.includes(bindingStatus) ? bindingStatus : asString(receipt.status)
+      const bindingBound = binding.turn_id !== undefined || binding.run_id !== undefined
+      // Durable history may already hold the verified final reply while the
+      // turn_receipt projection is missing. droppedRoundFromHistory only returns
+      // savedMessage after matching this exact turn/run identity in metadata.
+      const unboundHistoryReceipt = !bindingBound && data.turn_receipt == null && data.active_turn == null
       if (receipt.receiptConflict && data.success === true && data.durable === true
         && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
         finishObservedTurn(observation, 'unknown', '原对话的回执不一致，请核对原任务，勿重复提交。')
         return
+      }
+      if (data.success === true && data.durable === true) {
+        const approvalRow = asArray(data.messages).map(asRecord).reverse().find(message => {
+          if (message.role !== 'assistant' && message.role !== 'ai') return false
+          if (typeof message.id !== 'number' || !asString(message.content).trim()) return false
+          const extras = chatMessageExtrasFromServerRow(message)
+          if (extras.turnId !== observation.turn.turnId || !extras.approvalCard) return false
+          return !['confirmed', 'cancelled'].includes(asString(extras.approvalCard.status))
+        })
+        if (approvalRow) {
+          // 任务进入等待确认时立即用已落库的助手消息结束本轮观测，
+          // 让审批卡片直接出现在当前对话里，不需要刷新或切换会话。
+          finishObservedTurn(observation, 'waiting_approval', asString(approvalRow.content), undefined, approvalRow)
+          return
+        }
       }
       if (receipt.activeTurn) {
         if (interimRead && !observation.terminalDue && data.success === true && data.durable === true
@@ -797,11 +849,13 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         }
         if (receipt.activeTurn.status === 'blocked') observeActiveTurn(receipt.activeTurn, { revision: observation.revision, resume: false })
       } else if (data.success === true && data.durable === true && receipt.savedMessage
-        && ['completed', 'failed', 'blocked', 'cancelled', 'rejected', 'interrupted', 'unknown'].includes(asString(binding.status))
+        && terminalStatuses.includes(savedStatus)
+        && (bindingBound
+          ? binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId
+          : unboundHistoryReceipt)
         && !['queued', 'running'].includes(asString(chatMessageExtrasFromServerRow(receipt.savedMessage).workflowAction))
-        && asString(receipt.savedMessage.content).trim()
-        && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
-        const action = ['cancelled', 'rejected'].includes(asString(binding.status)) ? asString(binding.status) : receipt.workflowAction
+        && asString(receipt.savedMessage.content).trim()) {
+        const action = ['cancelled', 'rejected'].includes(savedStatus) ? savedStatus : receipt.workflowAction
         finishObservedTurn(observation, action, asString(receipt.savedMessage.content), undefined, receipt.savedMessage)
         return
       } else if (data.success === true && data.durable === true && data.id === observation.sessionId
@@ -1388,6 +1442,27 @@ export function useChatOrchestration(options: UseChatViewOptions) {
           await addAndSaveMessage(action === 'confirm' ? '已收到确认回执，任务已提交执行，请在任务中查看实际结果。' : '已收到取消回执，任务已取消。', 'ai',
             nextTrace ? { ...continuation, agentRunTrace: nextTrace } : continuation, scope.sessionId)
           if (isCurrent()) await syncAgentRunFromPayload({ run_id: runId }, control, isCurrent).catch(() => undefined)
+          if (action === 'confirm' && isCurrent()) {
+            // 审批通过后子任务会继续执行并把最终回执写入会话；刷新会话直到新回执出现，
+            // 让用户不必手动刷新或切换会话才能看到实际结果或失败原因。
+            let seen = messages.value.length
+            void (async () => {
+              for (let attempt = 0; attempt < 45; attempt++) {
+                await new Promise(resolve => setTimeout(resolve, attempt ? 2000 : 1500))
+                if (String(sessionId.value || '').trim() !== scope.sessionId) return
+                try {
+                  const snapshot = asRecord(await chatApi.getConversation(scope.sessionId))
+                  const count = asArray(snapshot.messages).length
+                  if (count > seen) {
+                    seen = count
+                    await loadSessionFromHistory(scope.sessionId)
+                  }
+                } catch {
+                  // 单次轮询失败后继续，会话切换时下一轮会退出
+                }
+              }
+            })()
+          }
           runHandled = true
         } catch (error) {
           if (dismissed) return

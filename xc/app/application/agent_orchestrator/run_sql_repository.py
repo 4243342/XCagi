@@ -10,7 +10,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from typing import Any, cast
 
-from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_, select
+from sqlalchemy import JSON, String, Table, and_, case, func, literal, or_, select, text
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -19,6 +19,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator import run_terminal_metrics
+from app.infrastructure.persistence.agent_run_scope_projection import (
+    postgres_recent_task_refs,
+    postgres_run_scopes,
+)
 from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
@@ -215,6 +219,12 @@ def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str, quer
     if dialect == "postgresql":
         return AgentRunRecord.run_id.in_(select(scoped.c.run_id).where(matches))
     return matches
+
+
+def _use_total_cost_cursor_plan(db: Session) -> None:
+    """Use the total-cost plan for filtered, server-cursor run scans."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SET LOCAL cursor_tuple_fraction = 1.0"))
 
 
 def _explicit_task_id(run: AgentRun) -> str:
@@ -1260,6 +1270,9 @@ class SQLAlchemyAgentRunRepository:
         from app.application.agent_runtime.verification_budget import fence_time_observations
         from app.db.models.agent import AgentRunRecord
 
+        # 同一事务里会连续做两次 CAS（先落等待态，再落续跑请求）；先把前一次
+        # 写入刷到数据库，避免 payload_json 过滤条件读到旧快照而误判冲突。
+        db.flush()
         if run.run_id != previous.run_id or not fence_time_observations(db, run):
             return False
         if run.metadata.get("subtask_contract") != previous.metadata.get("subtask_contract"):
@@ -1520,6 +1533,7 @@ class SQLAlchemyAgentRunRepository:
             result: list[AgentRun] = []
             if limit <= 0:
                 return result
+            _use_total_cost_cursor_plan(db)
             # Older rows store tenant only in their JSON payload. Filter before
             # applying the public limit, without loading all rows at once.
             for record in query.yield_per(100):
@@ -1633,13 +1647,11 @@ class SQLAlchemyAgentRunRepository:
                     if task_id and (task_ids is None or task_id in task_ids):
                         scopes.setdefault(task_id, []).append(scope)
                 return scopes
-            # Keep the original mapper for PostgreSQL, but reject definite task
-            # mismatches before transferring and hydrating unrelated history.
-            records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
-            if task_ids is not None and db.get_bind().dialect.name == "postgresql":
-                records = records.filter(
-                    _postgres_task_candidates(AgentRunRecord.payload_json, task_ids)
+            if db.get_bind().dialect.name == "postgresql":
+                return postgres_run_scopes(
+                    db, user_id=user_id, task_ids=task_ids, hydrate=self._record_to_run
                 )
+            records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
             for record in records.yield_per(100):
                 run = self._record_to_run(record)
                 if run is None or not (task_id := _explicit_task_id(run)):
@@ -1698,6 +1710,10 @@ class SQLAlchemyAgentRunRepository:
                     if matched >= limit:
                         break
                 return refs
+            if db.get_bind().dialect.name == "postgresql":
+                return postgres_recent_task_refs(
+                    db, user_id=user_id, tenant_id=tenant_id, limit=limit, hydrate=self._record_to_run
+                )
         return [
             (run.run_id, task_id, tenant_id_of_run(run))
             for run in self.list_recent(user_id=user_id, tenant_id=tenant_id, limit=limit)

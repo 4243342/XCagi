@@ -322,6 +322,64 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
     return view
 
 
+def _persisted_turn_receipt(
+    page: dict[str, Any], context: dict[str, Any], turn_id: str
+) -> dict[str, Any] | None:
+    """Recover a terminal receipt from the owner's already persisted reply row."""
+    from app.application.ai_chat.dialogue_memory import conversation_key
+
+    scope_key = conversation_key(context)
+    if not turn_id or not scope_key:
+        return None
+    for raw in reversed(page.get("messages") or []):
+        if raw.get("role") != "assistant":
+            continue
+        metadata = read_chat_metadata(raw.get("metadata"))
+        if metadata is None:
+            continue
+        summary = metadata.get("summary") if isinstance(metadata.get("summary"), dict) else {}
+        harness = (
+            metadata.get("business_harness")
+            if isinstance(metadata.get("business_harness"), dict)
+            else {}
+        )
+        if harness.get("conversation_key") != scope_key:
+            continue
+        turns = [summary.get("turn_id"), harness.get("turn_id")]
+        if turn_id not in turns or any(value and value != turn_id for value in turns):
+            continue
+        runs = [summary.get("run_id"), harness.get("run_id")]
+        if runs[0] and runs[1] and runs[0] != runs[1]:
+            continue
+        ui = metadata.get("ui") if isinstance(metadata.get("ui"), dict) else {}
+        if str(ui.get("workflowAction") or "").strip().lower() in {"queued", "running"}:
+            continue
+        state = str(summary.get("status") or "").strip().lower()
+        if state in {"completed", "succeeded"}:
+            status = "failed" if summary.get("success") is False else "completed"
+        elif state in {"failed", "cancelled", "rejected", "interrupted", "unknown"}:
+            status = state
+        else:
+            continue
+        message_id = raw.get("id")
+        content = str(raw.get("content") or "")
+        if type(message_id) is not int or (status == "completed" and not content.strip()):
+            continue
+        run_id = str(runs[0] or runs[1] or "")
+        return {
+            "turn_id": turn_id,
+            "run_id": run_id,
+            "status": status,
+            "receipt_kind": "run" if run_id else "turn",
+            "durable": True,
+            "message_id": message_id,
+            "message": content,
+            "requires_reconciliation": status == "unknown",
+            **({"retryable": False} if status in {"cancelled", "unknown"} else {}),
+        }
+    return None
+
+
 class TaskConversationStore:
     """Persist task chat turns without allowing cross-user session access."""
 
@@ -599,8 +657,10 @@ class TaskConversationStore:
                         },
                     )
                     break
-            else:
+            if selected_turn is None:
                 selected_turn = _stored_turn_view(context, turn_id)
+            if selected_turn is None:
+                selected_turn = _persisted_turn_receipt(page, context, turn_id)
         if selected_turn is None and type(revision) is int:
             from app.application.elt.batch_continuation import active_batch_turn
 

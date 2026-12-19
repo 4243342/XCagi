@@ -460,7 +460,7 @@ describe('agent task center store', () => {
       apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { oldList = resolve }))
       apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { oldDetail = resolve }))
       const pending = Promise.all([store.refresh(), store.openTask(task.task_id)])
-      await vi.advanceTimersByTimeAsync(12_000)
+      await vi.advanceTimersByTimeAsync(30_000)
       await pending
       expect(store.loading).toBe(false)
       expect(store.stale).toBe(true)

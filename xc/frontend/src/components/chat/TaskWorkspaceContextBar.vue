@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { AgentStateDimensions } from '@/api/agentRuns'
+import { computed } from 'vue'
+import type { AgentStateDimensions, AgentTaskSummary } from '@/api/agentRuns'
 import { taskStateLabels, taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 
 const props = withDefaults(
@@ -15,6 +16,7 @@ const props = withDefaults(
     runCount?: number
     capabilities?: Record<string, boolean>
     stateDimensions?: AgentStateDimensions
+    stateSource?: AgentTaskSummary | null
     actionPending?: string
   }>(),
   {
@@ -27,6 +29,7 @@ const props = withDefaults(
     runCount: 1,
     capabilities: () => ({}),
     stateDimensions: () => ({}),
+    stateSource: null,
     actionPending: '',
   },
 )
@@ -34,6 +37,10 @@ const props = withDefaults(
 const emit = defineEmits<{
   control: [action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry']
 }>()
+
+const dimensionFacts = computed(() => taskStateLabels(
+  props.stateSource || { ...props.stateDimensions, status: props.status },
+))
 
 function can(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): boolean {
   if (action in props.capabilities) return Boolean(props.capabilities[action])
@@ -56,7 +63,7 @@ function can(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): boole
         <small>第 {{ attempt }} 次尝试 · {{ runCount }} 次运行</small>
       </div>
       <div class="chat-workspace-context__signals" aria-label="任务各环节状态">
-        <em v-for="phase in taskStateLabels(stateDimensions)" :key="phase.key" :data-dimension="phase.key">
+        <em v-for="phase in dimensionFacts" :key="phase.key" :data-dimension="phase.key">
           {{ phase.title }}：{{ phase.value }}
         </em>
       </div>

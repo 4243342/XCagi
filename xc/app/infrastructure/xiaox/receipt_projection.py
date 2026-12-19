@@ -81,6 +81,10 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
         _validate_model_output,
         response_usage,
     )
+    from app.infrastructure.xiaox.model_tool_contract import (
+        ModelGatewayContractError,
+        _ModelOutputItemError,
+    )
     from app.infrastructure.xiaox.qualification import _market_receipt, _QualificationError
     from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -235,7 +239,24 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                 "x-xcmax-upstream-fallbacks"
             ) != ["0"]:
                 continue
-            _validate_model_output(terminal)
+            try:
+                _validate_model_output(terminal)
+            except (_ModelOutputItemError, ModelGatewayContractError):
+                usage = response_usage(terminal)
+                if usage is not None:
+                    _market_receipt(terminal, expected, key)
+                    _finish(
+                        store,
+                        run.run_id,
+                        key,
+                        usage=usage,
+                        usage_key=call.get("usage_key") or f"xiaox:{run.run_id}:{key}",
+                        state="failed",
+                        market_route=expected,
+                        platform_receipt=terminal.get("xcagi"),
+                        expected_request=copy.deepcopy(call),
+                    )
+                continue
             _market_receipt(terminal, expected, key)
             usage = response_usage(terminal)
             if usage is not None:
@@ -255,8 +276,13 @@ def reconcile_model_receipts(store: XiaoxBindingStore, run: AgentRun) -> AgentRu
                     else None,
                     inventory_response=terminal if call.get("inventory_job_id") else None,
                 )
-        except receipt_errors:
-            logger.warning("原模型请求回执尚未核对；保留未知状态，不重发", exc_info=False)
+        except receipt_errors as exc:
+            logger.warning(
+                "原模型请求回执尚未核对；保留未知状态，不重发 error_type=%s error=%s",
+                type(exc).__name__,
+                str(exc)[:200],
+                exc_info=False,
+            )
     return store.get(run.run_id).run
 
 

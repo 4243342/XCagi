@@ -3,7 +3,7 @@ import { APPROVAL_GRANT_REJECTED_MESSAGE, approveRunWithFreshGrant } from '@/api
 import { showAppToast } from './useAppToast'
 import type { AgentStateDimensions, AgentTaskSummary } from '@/api/agentRuns'
 import type { TaskItem } from './useChatPersistence'
-import { taskNeedsApproval, taskProgressDetail, taskProgressPercent, taskStateDimensions, taskStatusLabel, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
+import { taskNeedsApproval, taskProgressDetail, taskProgressPercent, taskStateDimensions, taskStatusLabel, taskStatusOf, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
 
 export interface RoutedTaskWorkspaceProps {
   workspaceTaskId?: string
@@ -22,6 +22,43 @@ interface RoutedTaskWorkspaceOptions {
 
 export function resolveWorkspaceSessionId(props: RoutedTaskWorkspaceProps): string {
   return String(props.workspaceConversationId || props.workspaceTaskId || '').trim()
+}
+
+/** Pick the actionable approval node for the conversation currently open. */
+export function selectConversationApprovalTask(
+  tasks: readonly AgentTaskSummary[] | undefined,
+  conversationId: string,
+  rootTaskId = '',
+): AgentTaskSummary | null {
+  const sessionId = String(conversationId || '').trim()
+  if (!sessionId) return null
+  const rootId = String(rootTaskId || '').trim()
+  const candidates = (tasks || []).filter(task =>
+    task?.conversation_id === sessionId && taskNeedsApproval(task),
+  )
+  if (!candidates.length) return null
+
+  const rank = (task: AgentTaskSummary): number => {
+    let value = Date.parse(String(task.updated_at || task.created_at || '')) || 0
+    if (rootId) {
+      if (task.root_run_id === rootId && task.task_id !== rootId) value += 10 ** 15
+      else if (task.task_id === rootId || task.root_run_id === rootId) value += 10 ** 14
+    }
+    if (task.task_id !== task.root_run_id) value += 10 ** 12
+    if (task.active_run_id && task.active_run_id !== task.task_id) value += 10 ** 10
+    if (task.attention_state === 'approval_required' || task.approval_required === true) value += 10 ** 8
+    return value
+  }
+
+  return candidates.reduce((best, task) => rank(task) > rank(best) ? task : best)
+}
+
+function headerProgressDetail(summary: AgentTaskSummary | null | undefined): string {
+  const progress = summary?.progress
+  if (!progress) return ''
+  return progress.basis === 'files' || (progress.basis === 'status' && progress.status === 'blocked')
+    ? taskProgressDetail(summary)
+    : ''
 }
 
 export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
@@ -52,9 +89,7 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
     const payload = localTask?.payload || {}
     const rawStatus = String(summary?.status || payload.rawRunStatus || localTask?.status || '')
     const summaryProgress = summary ? taskProgressPercent(summary) : undefined
-    const progress = summary?.progress
-    const detail = progress?.basis === 'files' || (progress?.basis === 'status' && progress.status === 'blocked')
-      ? taskProgressDetail(summary) : ''
+    const detail = headerProgressDetail(summary)
     const stage = summary?.progress?.stage || localTask?.stage || taskStatusLabel(rawStatus)
     return {
       title: String(summary?.title || localTask?.title || workspaceTaskId.value),
@@ -68,8 +103,43 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
       attempt: Number(summary?.attempt || payload.attempt || 1),
       runCount: Number(summary?.run_count || payload.runCount || 1),
       capabilities: (summary?.capabilities || payload.capabilities || {}) as Record<string, boolean>,
+      ...(summary ? { stateSource: summary } : {}),
     }
   })
+  const conversationApprovalTask = computed(() => selectConversationApprovalTask(
+    options.taskSummaries?.value,
+    options.currentSessionId.value,
+    workspaceTaskId.value,
+  ))
+  const contextControlTaskId = computed(() =>
+    conversationApprovalTask.value?.task_id || workspaceTaskId.value,
+  )
+  const contextHeader = computed(() => {
+    const approval = conversationApprovalTask.value
+    if (!approval) return workspaceHeader.value
+    const root = options.taskSummaries?.value.find(task =>
+      task.task_id === approval.root_run_id || task.task_id === workspaceTaskId.value,
+    ) || null
+    const rawStatus = taskStatusOf(approval)
+    const stage = approval.progress?.stage || taskStatusLabel(rawStatus)
+    const detail = headerProgressDetail(approval)
+    return {
+      ...workspaceHeader.value,
+      title: String(root?.title || approval.title || workspaceHeader.value.title),
+      status: rawStatus,
+      stage: stage === '等待依赖解除' ? '任务已阻塞，请核对原因' : String(stage),
+      ...(detail ? { detail } : {}),
+      progress: approval.progress?.indeterminate ? undefined : taskProgressPercent(approval),
+      unreadCount: taskUnreadCount(approval),
+      approvalRequired: true,
+      stateDimensions: taskStateDimensions(approval),
+      attempt: Number(approval.attempt || 1),
+      runCount: Number(approval.run_count || 1),
+      capabilities: approval.capabilities || {},
+      stateSource: approval,
+    }
+  })
+  const showContextBar = computed(() => workspaceMode.value || Boolean(conversationApprovalTask.value))
 
   watch(
     () => resolveWorkspaceSessionId(options.props),
@@ -83,6 +153,10 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
   return {
     activeWorkspaceTask,
     activeWorkspaceSummary,
+    contextControlTaskId,
+    contextHeader,
+    conversationApprovalTask,
+    showContextBar,
     visibleActiveTaskId,
     visibleFilteredTaskList,
     visibleTaskList,

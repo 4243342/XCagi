@@ -719,6 +719,111 @@ class ModstorePlatformAdapter:
             pieces, provider, model, ending, max_tokens, "".join(reasoning)
         )
 
+    def _vision_fallback_routes(
+        self, connection: Connection, primary: PreparedChatRoute
+    ) -> list[PreparedChatRoute]:
+        """平台视觉主路线在上游失败时，按同一账户目录选择其他可见的视觉路线。"""
+        if not primary.native_vision:
+            return []
+        catalog_payload = self._catalog_gateway(connection).read_sync() or {}
+        data = (
+            catalog_payload.get("data")
+            if isinstance(catalog_payload.get("data"), dict)
+            else catalog_payload
+        )
+        providers = data.get("providers") if isinstance(data, dict) else None
+        if not isinstance(providers, list):
+            return []
+        candidates: list[tuple[str, str]] = []
+        seen_candidates = {primary.route}
+        for block in providers:
+            if not isinstance(block, dict):
+                continue
+            provider = str(block.get("provider") or "").strip().lower()
+            if not provider:
+                continue
+            for row in block.get("models_detailed") or []:
+                if not isinstance(row, dict):
+                    continue
+                model = str(row.get("id") or "").strip()
+                if not model or (provider, model) in seen_candidates:
+                    continue
+                capability = row.get("capability") if isinstance(row.get("capability"), dict) else {}
+                category = str(row.get("category") or "").strip().lower()
+                effective = str(capability.get("effective_category") or "").strip().lower()
+                if (
+                    category != "vlm"
+                    and effective != "vlm"
+                    and _catalog_model_vision_support(catalog_payload, provider, model) is not True
+                ):
+                    continue
+                seen_candidates.add((provider, model))
+                candidates.append((provider, model))
+        fallbacks: list[PreparedChatRoute] = []
+        seen_routes = {primary.route}
+        for provider, model in candidates:
+            if len(fallbacks) >= 2:
+                break
+            try:
+                snapshot = routing.resolve_account_route(
+                    connection,
+                    _httpx_sync_client,
+                    route=(provider, model),
+                    operation="vision",
+                )
+                if snapshot.get("key_source") != primary.snapshot.get("key_source"):
+                    continue
+                route = (str(snapshot.get("provider") or "").lower(), str(snapshot.get("model") or ""))
+                if not all(route) or route in seen_routes:
+                    continue
+                alternative = PreparedChatRoute(connection, route, snapshot, True)
+                alternative.assert_valid(connection)
+            except (ValueError, httpx.HTTPError, *RECOVERABLE_ERRORS):
+                continue
+            seen_routes.add(route)
+            fallbacks.append(alternative)
+        return fallbacks
+
+    @staticmethod
+    def _stream_data_has_visible_answer(data: str) -> bool:
+        """Only meta/usage frames may be followed by a safe retry before any answer text."""
+        try:
+            payload = json.loads(data)
+        except (ValueError, TypeError):
+            return True
+        if not isinstance(payload, dict):
+            return False
+        if payload and set(payload) <= {"route_metadata", "replayed", "usage", "finish_reason"}:
+            return False
+        return _stream_payload_has_content(payload)
+
+    @staticmethod
+    def _is_vision_upstream_route_failure(exc: Exception) -> bool:
+        """平台把上游供应商故障也包装成 403；只有这种明确故障才切换视觉备用路线。"""
+        if not isinstance(exc, _transport.MarketModelError) or exc.status_code != 403:
+            return False
+        metadata = getattr(exc, "route_metadata", {}) or {}
+        if (
+            isinstance(metadata, dict)
+            and metadata.get("route_state") == "failed"
+            and metadata.get("provider")
+            and metadata.get("model")
+        ):
+            # 流式接口以 HTTP 200 发送 error 事件，只保留公开路由身份。
+            return True
+        response = getattr(exc, "response", None)
+        if response is None:
+            return False
+        try:
+            data = response.json()
+        except (ValueError, TypeError):
+            return False
+        detail = data.get("detail") if isinstance(data, dict) else None
+        if not isinstance(detail, dict) or detail.get("route_state") != "failed":
+            return False
+        message = f"{detail.get('message') or ''} {detail.get('error') or ''}"
+        return "模型供应商请求失败" in message
+
     async def stream_chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -728,27 +833,12 @@ class ModstorePlatformAdapter:
         model: str | None = None,
         **kwargs,
     ):
-        guarded = "_prepared_chat_route" in kwargs
-        prepared = await asyncio.to_thread(
-            self._prepare_chat_route,
-            messages,
-            provider,
-            model,
-            prepared=kwargs.pop("_prepared_chat_route", None),
-            connection=self._connection(),
-        )
-        if guarded:
-            prepared.assert_valid(self._connection())
-        source = streaming.stream_async(
-            prepared.connection,
-            prepared.route,
-            self._chat_input(prepared, messages, temperature, max_tokens, kwargs),
-            self._stream_ports(prepared.connection),
-        )
-        with self._route_observation():
-            async with aclosing(source) as chunks:
-                async for chunk in chunks:
-                    yield self._observe_stream_payload(chunk)
+        from app.application.market_llm.adapter_helpers import stream_chat_completion_async
+
+        async for observed in stream_chat_completion_async(
+            self, messages, temperature, max_tokens, provider, model, kwargs
+        ):
+            yield observed
 
     def chat_completion_sync(
         self,
@@ -781,54 +871,14 @@ class ModstorePlatformAdapter:
         model: str | None = None,
         **kwargs,
     ) -> Iterator[str]:
-        prepared = self._prepare_chat_route(
-            messages, provider, model, prepared=kwargs.pop("_prepared_chat_route", None)
-        )
-        with self._route_observation():
-            for data in streaming.stream_sync(
-                prepared.connection,
-                prepared.route,
-                self._chat_input(prepared, messages, temperature, max_tokens, kwargs),
-                self._stream_ports(prepared.connection),
-            ):
-                yield self._observe_stream_payload(data)
+        from app.application.market_llm.adapter_helpers import stream_chat_completion_sync as _stream_sync
+
+        yield from _stream_sync(self, messages, temperature, max_tokens, provider, model, kwargs)
 
     async def generate_image(self, body: dict[str, Any]) -> dict[str, Any]:
-        from fastapi import HTTPException
+        from app.application.market_llm.adapter_helpers import generate_market_image
 
-        connection = self._connection()
-        authentication.validate_demo_destination(connection)
-        client = await self._get_client()
-        try:
-            response = await client.post(
-                f"{connection.platform_url}/api/llm/image",
-                headers=connection.headers(),
-                json=body,
-                timeout=httpx.Timeout(180.0, connect=15.0),
-            )
-            data = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise HTTPException(409, "生图结果待核对，请保留原请求键") from exc
-        if response.status_code >= 400:
-            detail = data.get("detail") if isinstance(data, dict) else None
-            if response.status_code == 409 and isinstance(detail, dict):
-                raise HTTPException(
-                    409,
-                    {
-                        "message": str(detail.get("message") or "生图结果待核对"),
-                        "request_id": str(detail.get("request_id") or ""),
-                    },
-                )
-            raise HTTPException(
-                response.status_code,
-                str(_transport.MarketModelError({"status": response.status_code})),
-            )
-        if not isinstance(data, dict) or data.get("ok") is not True:
-            status = data.get("status") if isinstance(data, dict) else None
-            if type(status) is int and status in {400, 401, 402, 403, 404, 413, 422, 429}:
-                raise HTTPException(status, "生图请求被拒绝")
-            raise HTTPException(502, "生图平台未返回可确认的结果")
-        return data
+        return await generate_market_image(self, body)
 
     async def get_available_providers(self) -> List[Dict[str, Any]]:
         return await account_queries.available_providers(
@@ -914,34 +964,21 @@ class ModstorePlatformAdapter:
 
 
 def create_modstore_adapter_from_env() -> Optional[ModstorePlatformAdapter]:
-    platform_url = os.environ.get("MODSTORE_PLATFORM_URL", "").strip()
+    from app.application.market_llm.adapter_helpers import create_modstore_adapter_from_env as _create
 
-    if not platform_url:
-        logger.debug("未检测到 MODSTORE_PLATFORM_URL，跳过平台模式")
-        return None
-
-    return ModstorePlatformAdapter()
+    return _create(ModstorePlatformAdapter)
 
 
 def create_modstore_openai_client_from_request(request: Any) -> ModstoreOpenAICompatibleClient:
-    # A single HTTP turn may enter the planner, classifier and nested tools.
-    # Share only within that request; the next request resolves fresh configuration.
-    scope = getattr(request, "scope", None)
-    cached = scope.get("xcagi.modstore_client") if isinstance(scope, dict) else None
-    if isinstance(cached, ModstoreOpenAICompatibleClient):
-        return cached
-    client = ModstoreOpenAICompatibleClient(ModstorePlatformAdapter.from_request(request=request))
-    if isinstance(scope, dict):
-        scope["xcagi.modstore_client"] = client
-    return client
+    from app.application.market_llm.adapter_helpers import create_modstore_openai_client_from_request as _create
+
+    return _create(request, ModstorePlatformAdapter)
 
 
 def request_route_metadata(request: Any) -> dict[str, Any]:
-    scope = getattr(request, "scope", None)
-    client = scope.get("xcagi.modstore_client") if isinstance(scope, dict) else None
-    if isinstance(client, ModstoreOpenAICompatibleClient):
-        return dict(client.adapter.last_route_metadata)
-    return {}
+    from app.application.market_llm.adapter_helpers import request_route_metadata as _meta
+
+    return _meta(request)
 
 
 ModstoreProxyAdapter = ModstorePlatformAdapter

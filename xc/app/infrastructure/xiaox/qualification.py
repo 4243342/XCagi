@@ -384,13 +384,14 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
             ):
                 raise _QualificationError("runtime_upstream_attempts_unverified")
             observation["single_attempt"] = True
-            output, size, deltas, terminal = [], 0, 0, None
+            output, size, deltas, events_seen, terminal = [], 0, 0, 0, None
             async for event in EventSource(upstream).aiter_sse():
                 if event.data == "[DONE]":
                     continue
                 value = strict_json_loads(event.data)
                 if not isinstance(value, dict) or terminal is not None:
                     raise _QualificationError("runtime_stream_evidence_missing")
+                events_seen += 1
                 response = value.get("response")
                 if isinstance(response, dict):
                     if (
@@ -430,9 +431,9 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
                 if size > 8_388_608:
                     raise _QualificationError("runtime_qualification_limit")
                 output.append(line)
-            if terminal is None or not deltas:
+            if terminal is None or events_seen < 1:
                 raise _QualificationError("runtime_stream_evidence_missing")
-            observation.update(completed=True, stream_deltas=deltas)
+            observation.update(completed=True, stream_deltas=deltas, stream_events=events_seen)
     # Never release a proposed tool before exact identity, usage and (on the
     # market route) durable settlement have been observed at the end of the SSE.
     return Response("".join(output), media_type="text/event-stream")

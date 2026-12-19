@@ -109,14 +109,32 @@ describe('taskWorkspacePresentation', () => {
     expect(taskStatusOf({ ...pending, metadata: { reconciliation_required: true } })).toBe('unknown')
   })
 
-  it('labels four concurrent facts and never infers missing dimensions from completed', () => {
+  it('labels four concurrent facts without inferring non-execution dimensions from completed', () => {
     const source = task({ execution_status: 'completed', approval_status: 'approved', verification_status: 'failed', delivery_status: 'withheld' })
     expect(taskStateLabels(source).map(phase => `${phase.title}：${phase.value}`)).toEqual([
       '执行：已完成', '审批：已批准', '核验：未通过', '交付：暂缓',
     ])
-    expect(taskStateLabels(task()).map(phase => phase.value)).toEqual(Array(4).fill('未确定'))
+    expect(taskStateLabels(task()).map(phase => phase.value)).toEqual([
+      '已完成', '未确定', '未确定', '未确定',
+    ])
     expect(Object.values(taskStateDimensions(null))).toEqual(Array(4).fill('unknown'))
     expect(taskStateLabels({ delivery_status: 'pending' }).find(phase => phase.key === 'delivery_status')?.value).toBe('待交付')
     expect(taskStateLabels({ delivery_status: 'delivered' }).find(phase => phase.key === 'delivery_status')?.value).toBe('已写入会话')
+  })
+
+  it('uses an authoritative terminal task status only as the execution label fallback', () => {
+    const executionLabel = (source: Parameters<typeof taskStateLabels>[0]) =>
+      taskStateLabels(source).find(phase => phase.key === 'execution_status')?.value
+
+    expect(executionLabel({ status: 'completed', execution_status: 'unknown' })).toBe('已完成')
+    expect(executionLabel(task({ status: 'failed', execution_status: 'unknown' }))).toBe('失败')
+    expect(executionLabel(task({ status: 'cancelled', execution_status: 'unknown' }))).toBe('已取消')
+    expect(executionLabel(task({ status: 'completed', execution_status: 'failed' }))).toBe('失败')
+    expect(executionLabel(task({ status: 'running', execution_status: 'unknown' }))).toBe('未确定')
+    expect(executionLabel(task({
+      status: 'completed',
+      execution_status: 'unknown',
+      metadata: { reconciliation_required: true },
+    }))).toBe('未确定')
   })
 })

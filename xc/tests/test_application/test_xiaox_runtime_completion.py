@@ -627,3 +627,100 @@ def test_unchanged_resume_does_not_add_a_feedback_obligation():
     run = AgentRun(user_id="71", message="整理销售数据", status="queued")
     runtime._apply_user_feedback(run, {}, run.message, None)
     assert not goal_answers(run)
+
+
+def _receipt_basis_store(message):
+    store = Store(goal_kind="reply")
+    store.run.message = message
+    store.run.metadata.update(runtime_completion_basis="receipts", runtime_completion_mode="auto")
+    contract = build_goal_contract(store.run)
+    store.run.metadata.update(
+        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
+    )
+    store.declare_goals(kind="reply")
+    return store
+
+
+class _EvidenceTransport(Transport):
+    def __init__(self, store, *, provide_receipt):
+        super().__init__(store)
+        self.provide_receipt = provide_receipt
+
+    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
+        if not self.inputs:
+            self.events = completed("企业客户总数：0。文件已写入并读回确认。")
+        else:
+            if self.provide_receipt:
+                self.store.rows = [receipt()]
+            self.events = completed("企业客户总数：42。文件部分未执行，未创建文件。")
+        async for item in super().stream_turn(
+            text, goal_feedback=goal_feedback, output_schema=output_schema
+        ):
+            yield item
+
+
+def _invoke_receipt_basis(config, store, transport):
+    return runtime.run_xiaox_agent(
+        run_id=store.run.run_id,
+        task=store.run.message,
+        system_prompt="可信员工说明",
+        config=config,
+        binding_store=store,
+        transport_factory=transport.factory,
+        completion_mode="auto",
+        runtime_config={
+            "provider_id": "qualified-provider",
+            "route_identity": "route-v1",
+            "completion_basis": "receipts",
+        },
+    )
+
+
+def test_receipt_basis_task_nudges_once_for_missing_tool_evidence(setup_runtime):
+    _, config = setup_runtime
+    store = _receipt_basis_store("帮我查一下企业客户档案总数")
+    transport = _EvidenceTransport(store, provide_receipt=True)
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    assert len(transport.inputs) == 2
+    assert "tool_evidence_missing" in transport.inputs[1]
+    assert "没有调用任何平台工具" in transport.inputs[1]
+    assert result["ok"] is True and result["business_completed"] is True
+    assert result["output"] == "企业客户总数：42。文件部分未执行，未创建文件。"
+    assert [call["tool"] for call in result["tool_calls"]] == ["sales.query"]
+    assert store.run.metadata["xiaox_runtime"]["tool_evidence_retry_used"] is True
+
+
+def test_receipt_basis_task_withholds_fabricated_answer_after_one_nudge(setup_runtime):
+    _, config = setup_runtime
+    store = _receipt_basis_store("帮我查一下企业客户档案总数")
+    transport = _EvidenceTransport(store, provide_receipt=False)
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    assert len(transport.inputs) == 2
+    assert result["ok"] is False and result["error_code"] == "tool_evidence_missing"
+    assert result["exit_status"] == "failed" and store.run.status == "failed"
+    assert "企业客户总数：0" not in result["output"]
+    assert "未能调用平台工具" in result["output"]
+
+
+class _UnavailableTransport(Transport):
+    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
+        if not self.inputs:
+            self.events = completed("昨天上了 3 个新品，分别是甲、乙、丙。")
+        else:
+            self.events = completed("当前查不到昨天上新的新品数据，现有接口只提供商品总数汇总。")
+        async for item in super().stream_turn(
+            text, goal_feedback=goal_feedback, output_schema=output_schema
+        ):
+            yield item
+
+
+def test_receipt_basis_task_accepts_honest_unavailable_reply_after_nudge(setup_runtime):
+    _, config = setup_runtime
+    store = _receipt_basis_store("查询昨天上架的商品有哪些")
+    transport = _UnavailableTransport(store)
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    assert len(transport.inputs) == 2
+    assert result["ok"] is True and result["exit_status"] == "reply_completed"
+    assert "查不到" in result["output"]
+    assert "分别是" not in result["output"]
+    assert result.get("error_code") != "tool_evidence_missing"

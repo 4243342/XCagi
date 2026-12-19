@@ -15,12 +15,15 @@ type TaskControlAction = 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'
 
 // Include URL resolution and session refresh in the budget. A stalled adapter
 // must release the UI even if it ignores the underlying fetch cancellation.
+const LIST_READ_TIMEOUT_MS = 30_000
+
 async function readTaskState<T>(
   label: string,
   read: (signal: AbortSignal) => Promise<T>,
   controller: AbortController,
+  timeoutMs = 12_000,
 ): Promise<T> {
-  return readWithDeadline(read, 12_000, `${label}读取超时，请重试`, controller)
+  return readWithDeadline(read, timeoutMs, `${label}读取超时，请重试`, controller)
 }
 
 function errorMessage(error: unknown): string {
@@ -274,7 +277,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     listController = controller
     const request = (async () => {
       try {
-        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200, compact: true }, signal), controller)
+        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200, compact: true }, signal), controller, LIST_READ_TIMEOUT_MS)
         if (requestedScopeVersion !== scopeVersion) return
         if (taskResponse.success === false || !Array.isArray(taskResponse.data)) {
           throw new Error('任务状态读取失败，保留上次记录，请刷新核对')

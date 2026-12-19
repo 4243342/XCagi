@@ -1,10 +1,10 @@
 <template>
   <div class="chat-view page-view active" id="view-chat" :style="chatPaneStyle">
     <TaskWorkspaceContextBar
-      v-if="workspaceMode"
-      v-bind="workspaceHeader"
+      v-if="showContextBar"
+      v-bind="contextHeader"
       :action-pending="taskCenterStore.actionPending"
-      @control="controlWorkspaceTask"
+      @control="controlContextTask"
     />
     <div class="chat-header-actions">
       <ChatQuickActions :buttons="visibleQuickButtons" @quick="sendQuick" />
@@ -591,8 +591,16 @@ onMounted(() => window.addEventListener('xcagi:retry-last-failed-turn', retryLas
 onBeforeUnmount(unregisterVoiceChatBridge)
 onBeforeUnmount(() => window.removeEventListener('xcagi:retry-last-failed-turn', retryLastFailedTurn))
 
-const { workspaceTaskId, workspaceMode, visibleTaskList, visibleFilteredTaskList, visibleActiveTaskId, workspaceHeader } =
-  useRoutedTaskWorkspace({
+const {
+  workspaceTaskId,
+  workspaceMode,
+  visibleTaskList,
+  visibleFilteredTaskList,
+  visibleActiveTaskId,
+  contextHeader,
+  showContextBar,
+  contextControlTaskId,
+} = useRoutedTaskWorkspace({
     props,
     currentSessionId,
     taskList,
@@ -661,9 +669,18 @@ onBeforeUnmount(() => {
 onDeactivated(() => { workspaceChatActive = false })
 onActivated(() => { workspaceChatActive = true })
 
-async function controlWorkspaceTask(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): Promise<void> {
-  await taskCenterStore.controlTask(workspaceTaskId.value, action)
-  if (taskCenterStore.error) showAppToast(taskCenterStore.error, 'error', { duration: 8000 })
+async function controlContextTask(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): Promise<void> {
+  const taskId = contextControlTaskId.value
+  if (!taskId) return
+  const sessionId = currentSessionId.value
+  await taskCenterStore.controlTask(taskId, action)
+  if (taskCenterStore.error) {
+    showAppToast(taskCenterStore.error, 'error', { duration: 8000 })
+    return
+  }
+  if (action === 'approve') {
+    await syncSessionMessages({ isCurrent: () => currentSessionId.value === sessionId })
+  }
 }
 
 const { approveTaskWithFeedback, approveRunFromChat } = useTaskApprovalFeedback({

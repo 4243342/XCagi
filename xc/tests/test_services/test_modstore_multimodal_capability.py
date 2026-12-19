@@ -93,6 +93,129 @@ def test_desktop_sends_native_image_only_after_account_vision_route(monkeypatch,
     assert data["allow_failover"] is False
 
 
+def test_vision_route_falls_back_when_platform_reports_upstream_failure(monkeypatch):
+    from app.domain.shared_services.conversation import modstore_adapter as adapter_module
+
+    adapter = adapter_module.ModstorePlatformAdapter(
+        platform_url="https://vision-fallback.test", auth_token="vision-account"
+    )
+    adapter._use_account_default = True
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    messages = [{"role": "user", "content": [image]}]
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.method == "GET" and request.url.path == "/api/llm/resolve-chat-default":
+            if request.url.params.get("model") == "xcmax-vision":
+                return httpx.Response(
+                    200,
+                    json={
+                        "provider": "litellm",
+                        "model": "xcmax-vision",
+                        "route_token": "vision-token",
+                        "key_source": "platform",
+                        "operation": "vision",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "provider": "litellm",
+                    "model": "xcmax-doubao-code",
+                    "route_token": "broken-token",
+                    "key_source": "platform",
+                    "operation": "vision",
+                },
+            )
+        if request.method == "GET" and request.url.path == "/api/llm/catalog":
+            return httpx.Response(
+                200,
+                json={
+                    "providers": [
+                        {
+                            "provider": "litellm",
+                            "models_detailed": [
+                                {"id": "xcmax-doubao-code", "category": "vlm"},
+                                {"id": "xcmax-vision", "category": "vlm"},
+                            ],
+                        }
+                    ]
+                },
+            )
+        if request.method == "POST" and request.url.path == "/api/llm/chat/stream":
+            payload = json.loads(request.content)
+            if payload["model"] == "xcmax-doubao-code":
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    text=(
+                        'event: meta\ndata: {"ok":true,"provider":"litellm","model":"xcmax-doubao-code","route_state":"selected"}\n\n'
+                        'event: error\ndata: {"ok":false,"message":"模型供应商请求失败，请检查密钥、模型、额度或服务状态",'
+                        '"error":"模型供应商请求失败，请检查密钥、模型、额度或服务状态","provider":"litellm",'
+                        '"model":"xcmax-doubao-code","route_state":"failed","status":403}\n\n'
+                    ),
+                )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text='data: {"content":"备用视觉回答"}\n\ndata: [DONE]\n\n',
+            )
+        raise AssertionError(f"unexpected request {request.method} {request.url}")
+
+    monkeypatch.setattr(
+        adapter_module,
+        "_httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    result = adapter.chat_completion_sync(messages)
+    assert result["choices"][0]["message"]["content"] == "备用视觉回答"
+    posts = [request for request in requests if request.method == "POST"]
+    assert [json.loads(request.content)["model"] for request in posts] == [
+        "xcmax-doubao-code",
+        "xcmax-vision",
+    ]
+    assert json.loads(posts[1].content)["route_token"] == "vision-token"
+    assert json.loads(posts[1].content)["allow_failover"] is False
+
+
+def test_vision_permission_denial_does_not_change_route(monkeypatch):
+    from app.domain.shared_services.conversation import modstore_adapter as adapter_module
+
+    adapter = adapter_module.ModstorePlatformAdapter(
+        platform_url="https://vision-denied.test", auth_token="vision-account"
+    )
+    adapter._use_account_default = True
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    messages = [{"role": "user", "content": [image]}]
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "provider": "litellm",
+                    "model": "xcmax-doubao-code",
+                    "route_token": "denied-token",
+                    "key_source": "platform",
+                    "operation": "vision",
+                },
+            )
+        return httpx.Response(403, json={"detail": {"code": "MODEL_ACCESS_DENIED"}})
+
+    monkeypatch.setattr(
+        adapter_module,
+        "_httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    with pytest.raises(ValueError):
+        adapter.chat_completion_sync(messages)
+    posts = [request for request in requests if request.method == "POST"]
+    assert len(posts) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [402, 429])
 async def test_confirmed_image_rejection_keeps_its_definitive_status(monkeypatch, status):

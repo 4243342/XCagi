@@ -1,7 +1,7 @@
 import type { AgentStateDimensions, AgentTaskSummary } from '@/api/agentRuns'
 import { taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 
-type StateSource = AgentStateDimensions & { metadata?: Record<string, unknown> }
+type StateSource = AgentStateDimensions & Partial<AgentTaskSummary> & { metadata?: Record<string, unknown> }
 
 function dimension(task: StateSource, key: keyof AgentStateDimensions): string {
   const saved = task.metadata?.state_dimensions
@@ -17,6 +17,14 @@ export function taskStateDimensions(source: StateSource | null | undefined): Req
     verification_status: source && dimension(source, 'verification_status') || 'unknown',
     delivery_status: source && dimension(source, 'delivery_status') || 'unknown',
   }
+}
+
+function executionLabelStatus(source: StateSource | null | undefined, savedStatus: string): string {
+  if (savedStatus !== 'unknown' || !source || taskHasUncertainReceipt(source as AgentTaskSummary)) return savedStatus
+  const lifecycleStatus = String(source.status || '').trim()
+  if (lifecycleStatus === 'succeeded') return 'completed'
+  if (lifecycleStatus === 'timed_out' || lifecycleStatus === 'rejected') return lifecycleStatus === 'timed_out' ? 'failed' : 'cancelled'
+  return ['completed', 'failed', 'cancelled'].includes(lifecycleStatus) ? lifecycleStatus : savedStatus
 }
 
 const dimensionLabels: Record<keyof AgentStateDimensions, { title: string, values: Record<string, string> }> = {
@@ -38,15 +46,18 @@ const dimensionLabels: Record<keyof AgentStateDimensions, { title: string, value
   },
 }
 
-/** Display every independent fact without deriving actions or inferring success. */
+/** Display independent facts, using terminal lifecycle status only as a legacy execution-label fallback. */
 export function taskStateLabels(source: StateSource | null | undefined) {
   const states = taskStateDimensions(source)
-  return (Object.keys(dimensionLabels) as (keyof AgentStateDimensions)[]).map(key => ({
-    key,
-    title: dimensionLabels[key].title,
-    status: states[key],
-    value: dimensionLabels[key].values[states[key]] || '未确定',
-  }))
+  return (Object.keys(dimensionLabels) as (keyof AgentStateDimensions)[]).map(key => {
+    const status = key === 'execution_status' ? executionLabelStatus(source, states[key]) : states[key]
+    return {
+      key,
+      title: dimensionLabels[key].title,
+      status,
+      value: dimensionLabels[key].values[status] || '未确定',
+    }
+  })
 }
 
 export function taskStatusOf(task: AgentTaskSummary | null | undefined): string {

@@ -133,4 +133,28 @@ describe('stage summaries from the durable run ledger', () => {
     const other = row('evt-3', 'turn-2', '另一轮')
     expect(runtimeRunThinkingSteps([first, first, other, second], 'turn-1')).toBe('阶段一\n阶段二')
   })
+
+  it('surfaces active step repair/retry progress and whitelisted failure reasons without leaking raw text', () => {
+    expect(runtimeRunChatEvents(event('step.repair_applied'))).toEqual([
+      { type: 'thinking', delta: '检测到步骤异常，正在应用受控修复…' },
+    ])
+    expect(runtimeRunChatEvents(event('step.retry_scheduled'))).toEqual([
+      { type: 'thinking', delta: '正在自动重试失败的步骤…' },
+    ])
+    expect(runtimeRunChatEvents(event('runtime.model.failure', { failure_kind: 'xiaox_rate_limit' }))).toEqual([
+      { type: 'thinking', delta: '模型服务触发限流，正在核对原请求状态…' },
+    ])
+    expect(runtimeRunChatEvents(event('tool.failed', {
+      error_code: 'tool_rate_limited',
+      error: 'SECRET provider detail',
+    }))).toMatchObject([
+      { type: 'tool_call', phase: 'progress', label: '工具调用失败（调用过于频繁，正在等待或稍后可重试），等待任务处理…' },
+    ])
+    expect(runtimeRunChatEvents(event('tool.failed', {
+      error_code: 'unknown_private_code',
+      error: 'SECRET provider detail',
+    }))).toMatchObject([
+      { type: 'tool_call', phase: 'progress', label: '工具调用失败，等待任务处理…' },
+    ])
+  })
 })
