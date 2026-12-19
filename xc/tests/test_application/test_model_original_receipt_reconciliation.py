@@ -246,6 +246,63 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
     assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 
+def test_invalid_reconciled_model_output_fails_once_without_retry_loop(
+    market_gateway, monkeypatch, caplog
+):
+    from app.application.market_llm.protocols import Connection
+    from app.infrastructure.xiaox.receipt_projection import reconcile_model_receipts
+
+    client, store, calls, response, _, control = market_gateway
+    control["status"] = 503
+    assert post(client, model="enterprise/local-agent").status_code == 502
+    key, original = next(iter(store.binding.metadata["model_requests"].items()))
+    store.run.status = "blocked"
+    bad = copy.deepcopy(response)
+    bad["output"] = [
+        {
+            "type": "function_call",
+            "name": "shell",
+            "arguments": "{}",
+            "call_id": "call_bad",
+        }
+    ]
+    terminal = {**bad, "xcagi": _original_billing_receipt(key, response["usage"])}
+    reads = []
+    real_client = httpx.Client
+
+    def read(request):
+        reads.append(request)
+        assert request.method == "GET" and request.url.path.endswith("/" + key)
+        return httpx.Response(
+            200,
+            json={
+                "state": "completed",
+                "client_request_id": key,
+                "response": terminal,
+                "headers": {
+                    "X-XCMax-Upstream-Attempts": "1",
+                    "X-XCMax-Upstream-Fallbacks": "0",
+                },
+            },
+        )
+
+    monkeypatch.setattr(
+        "app.application.agent_runtime.configuration._account_connection",
+        lambda owner: Connection("http://127.0.0.1:9876", "original-account-session", None, 5),
+    )
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(read), **kw)
+    )
+    reconcile_model_receipts(store, store.run)
+    assert original["state"] == "failed"
+    assert not store.binding.metadata["model_reconciliation_required"]
+    assert len(reads) == 1
+    assert not any("原模型请求回执尚未核对" in r.message for r in caplog.records)
+    reconcile_model_receipts(store, store.run)
+    assert len(reads) == 1 and len(calls) == 1
+    assert len(ledger.list_model_usage_entries(run_id=store.run.run_id)) == 1
+
+
 @pytest.mark.parametrize("next_state", ["receipt_missing", "settling"])
 def test_missing_draft_slows_only_original_reads_and_still_settles_once(
     market_gateway, monkeypatch, next_state

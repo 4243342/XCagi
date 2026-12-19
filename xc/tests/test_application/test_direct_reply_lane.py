@@ -304,6 +304,12 @@ async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
     [
         '{"action":"enterprise"}',
         '{"action":"reply","reply":"   "}',
+        '{"action":"reply","reply":"..."}',
+        '{"action":"reply","reply":"…"}',
+        '{"action":"reply","reply":"。。。 "}',
+        '{"action":"reply","reply":"不超过80字的一句话回复"}',
+        '{"action":"reply","reply":"这里填写真实回复正文"}',
+        "...",
         "{}",
     ],
 )
