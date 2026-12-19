@@ -98,6 +98,32 @@ describe('useChatMessages', () => {
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
+  it('replaces a local running placeholder with the settled server reply for the same turn', async () => {
+    const api = (await import('@/api/chat')).default
+    messages.loadMessages([
+      { role: 'user', content: '查一下市场数据', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
+      { role: 'ai', content: '原任务仍在执行，正在读取进度。', time: '', turnId: 'turn-1',
+        workflowAction: 'running', persistence: { id: 'local:2', status: 'local' } },
+    ], { revision: 0 })
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      success: true, id: 'session-1', revision: 1,
+      messages: [
+        { id: 1, role: 'user', content: '查一下市场数据', ui_payload: { turnId: 'turn-1' } },
+        { id: 2, role: 'assistant', content: '已查到 198 / 140 / 58', metadata: JSON.stringify({
+          summary: { turn_id: 'turn-1', run_id: 'run-1', status: 'completed', success: true },
+          business_harness: { queued_reply: true, recall_bound: true, turn_id: 'turn-1', run_id: 'run-1' },
+          ui: { workflowAction: 'runtime_reply' },
+        }) },
+      ],
+    } as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    const replies = messages.messages.value.filter(row => row.role === 'ai')
+    expect(replies).toHaveLength(1)
+    expect(replies[0].content).toBe('已查到 198 / 140 / 58')
+    expect(replies[0].serverMessageId).toBe(2)
+    expect(replies[0].workflowAction).not.toBe('running')
+  })
+
   it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {
     const api = (await import('@/api/chat')).default
     messages.loadMessages([{ role: 'ai', content: 'current', time: '', persistence: { id: 'server:80', status: 'saved' } }],

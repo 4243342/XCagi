@@ -1895,38 +1895,22 @@ async def run_xiaox_agent(
             # asyncio.timeout owns this cancellation and converted it on exit.
             # Only genuine caller cancellation propagates from finalize().
             cancelled = None
-        result.update(
-            error_code=getattr(
-                exc,
-                "code",
-                "xiaox_timeout" if isinstance(exc, TimeoutError) else "xiaox_runtime_failed",
-            ),
-            error=str(exc)
-            if isinstance(exc, XiaoxBindingError) and exc.code.startswith("react_")
-            else "Xiaox 运行未完成，原任务和执行回执已保留",
+        from app.application.agent_runtime.xiaox_runtime_errors import (
+            translate_runtime_boundary_error,
         )
-        if isinstance(exc, XiaoxTransportError):
-            transport_outcome_unknown = exc.outcome_unknown
-        if isinstance(exc, XiaoxBindingError) and exc.code == "runtime_event_conflict":
-            # Preserve the precise rejected native invariant, without accepting the event.
-            result["native_event_error"] = str(exc)
-            logger.warning("Xiaox native event rejected: %s", exc)
-        if isinstance(exc, ImportError):
-            logger.error("Xiaox component import failed: %s", exc.name or type(exc).__name__)
-            result.update(
-                error_code="runtime_component_unavailable",
-                error="运行组件加载失败，请核对当前桌面服务版本",
-            )
-        runtime_status = "interrupted" if isinstance(exc, TimeoutError) else "failed"
-        if isinstance(exc, XiaoxBindingError) and exc.code in {"cancelled", "paused"}:
-            runtime_status = exc.code
+
+        translated = translate_runtime_boundary_error(exc, logger=logger)
+        result.update(translated.result_updates())
+        if translated.transport_outcome_unknown:
+            transport_outcome_unknown = True
+        runtime_status = translated.runtime_status
         if grant is None:
             if fatal_error is not None:
                 raise fatal_error
             return {
                 **result,
                 "exit_status": getattr(exc, "code", "failed"),
-                "reconciliation_required": getattr(exc, "code", "") == "reconciliation_required",
+                "reconciliation_required": translated.reconciliation_required,
             }
         await stop(runtime_status)
     finally:

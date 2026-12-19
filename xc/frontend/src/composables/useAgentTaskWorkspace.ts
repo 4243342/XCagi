@@ -210,11 +210,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
           } catch (error) {
             const status = Number((error as { status?: number } | null)?.status)
             if (signal.aborted || !isCurrent() || [401, 403, 429].includes(status)) throw error
-            const response = await agentRunsApi.listRuns({ limit: 200 }, signal)
+            const response = await agentRunsApi.listRuns({ limit: 200, compact: true }, signal)
             if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
             return { runs: response.data }
           }
-        }, 12_000, '任务列表读取超时', controller)
+        }, 30_000, '任务列表读取超时', controller)
         if (!isCurrent() || controller.signal.aborted) return
         if (result.tasks) {
           applyServerTasks(result.tasks, readId)

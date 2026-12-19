@@ -305,6 +305,7 @@ def _task_envelope(
     cron_page: list[Any] | None = None,
     snapshot_only: bool = False,
     compact: bool = False,
+    lite: bool = False,
 ) -> dict[str, Any]:
     if include_runs:
         runs = (
@@ -360,7 +361,9 @@ def _task_envelope(
         for run in runs
     ]
     payload["active_run"] = (
-        public_run_dict(active, read_run=orchestrator.get_run, principal=viewer, compact=compact)
+        public_run_dict(
+            active, read_run=orchestrator.get_run, principal=viewer, compact=compact, lite=lite
+        )
         if active is not None
         else None
     )
@@ -631,8 +634,9 @@ def list_agent_tasks(
                     controls=controls,
                     viewer=principal,
                     compact=compact,
+                    lite=compact and index >= 2,
                 )
-                for task in tasks
+                for index, task in enumerate(tasks)
             ]
         return success(rows, count=len(rows))
 

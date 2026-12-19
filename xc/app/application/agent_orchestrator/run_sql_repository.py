@@ -19,6 +19,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator import run_terminal_metrics
+from app.infrastructure.persistence.agent_run_scope_projection import (
+    postgres_recent_task_refs,
+    postgres_run_scopes,
+)
 from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
@@ -1643,13 +1647,11 @@ class SQLAlchemyAgentRunRepository:
                     if task_id and (task_ids is None or task_id in task_ids):
                         scopes.setdefault(task_id, []).append(scope)
                 return scopes
-            # Keep the original mapper for PostgreSQL, but reject definite task
-            # mismatches before transferring and hydrating unrelated history.
-            records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
-            if task_ids is not None and db.get_bind().dialect.name == "postgresql":
-                records = records.filter(
-                    _postgres_task_candidates(AgentRunRecord.payload_json, task_ids)
+            if db.get_bind().dialect.name == "postgresql":
+                return postgres_run_scopes(
+                    db, user_id=user_id, task_ids=task_ids, hydrate=self._record_to_run
                 )
+            records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
             for record in records.yield_per(100):
                 run = self._record_to_run(record)
                 if run is None or not (task_id := _explicit_task_id(run)):
@@ -1708,6 +1710,10 @@ class SQLAlchemyAgentRunRepository:
                     if matched >= limit:
                         break
                 return refs
+            if db.get_bind().dialect.name == "postgresql":
+                return postgres_recent_task_refs(
+                    db, user_id=user_id, tenant_id=tenant_id, limit=limit, hydrate=self._record_to_run
+                )
         return [
             (run.run_id, task_id, tenant_id_of_run(run))
             for run in self.list_recent(user_id=user_id, tenant_id=tenant_id, limit=limit)
