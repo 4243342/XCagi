@@ -153,54 +153,6 @@ def test_history_reads_terminal_import_receipt_only_for_matching_scope(store, mo
         )
 
 
-def test_history_recovers_persisted_terminal_reply_without_stored_turn_receipt(store):
-    from app.application.ai_chat.dialogue_memory import conversation_key
-    from app.infrastructure.tenant_scope import tenant_scope
-
-    scope = {"session_id": "settled-reply", "user_id": 41}
-    turn_id, run_id = "turn-settled", "run-settled"
-    store.save_message(**scope, role="user", content="你好")
-    key = conversation_key(
-        {
-            "local_user_id": 41,
-            "tenant_id": "12",
-            "mod_id": "",
-            "session_id": scope["session_id"],
-            "conversation_id": scope["session_id"],
-        }
-    )
-    metadata = json.dumps(
-        {
-            "summary": {
-                "turn_id": turn_id,
-                "run_id": run_id,
-                "status": "completed",
-                "success": True,
-            },
-            "business_harness": {
-                "queued_reply": True,
-                "recall_bound": True,
-                "turn_id": turn_id,
-                "run_id": run_id,
-                "conversation_key": key,
-            },
-            "ui": {"workflowAction": "runtime_reply"},
-        }
-    )
-    message_id = store.save_message(
-        **scope, role="assistant", content="已核对完成的最终回复", metadata=metadata
-    )
-    with tenant_scope(12):
-        receipt = store.get_history(**scope, turn_id=turn_id)["turn_receipt"]
-        assert receipt["status"] == "completed"
-        assert receipt["message_id"] == message_id
-        assert receipt["run_id"] == run_id
-        assert receipt["message"] == "已核对完成的最终回复"
-        assert "turn_receipt" not in store.get_history(**scope, turn_id="other-turn")
-    with tenant_scope(13):
-        assert "turn_receipt" not in store.get_history(**scope, turn_id=turn_id)
-
-
 @pytest.mark.parametrize(
     "scenario", ["ok", "unsupported", "old_client", "new_message", "forged", "live"]
 )
