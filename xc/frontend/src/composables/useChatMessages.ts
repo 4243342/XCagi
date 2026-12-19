@@ -19,7 +19,7 @@ import { captureAuthSession } from '@/utils/authSessionCache'
 import { readAgentArtifactDownloads, readDraftArtifactDownloads, readIntermediateArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readChatFileSources } from '@/utils/chatFileSources'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
-import { restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
+import { isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
 import { readChatExecution } from '@/components/chat/chatFailureRecovery'
 import { normalizeServerContentToHtml } from '@/utils/sanitizeHtml'
 
@@ -837,8 +837,15 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         || message.runtimeContinuation?.status === 'queued').map(message => message.turnId).filter(Boolean))
       // 原地复用本地消息对象：对象身份稳定，列表 key 才不会在同步后整列变化。
       const matched = new Set<number>()
+      const settledServerTurns = new Set(sanitized
+        .filter(server => isSettledAssistantReply(server))
+        .map(server => server.turnId))
       const mergedServer = sanitized.map((server) => {
-        const index = localList.findIndex((local, i) => !matched.has(i) && samePersistedMessage(local, server, toPlainText))
+        const index = localList.findIndex((local, i) => !matched.has(i) && (
+          samePersistedMessage(local, server, toPlainText)
+          || (isLocalAssistantPlaceholder(local) && isSettledAssistantReply(server)
+            && local.turnId === server.turnId)
+        ))
         if (index < 0) return server
         matched.add(index)
         clearChatFileDownloads(localList[index])
@@ -852,6 +859,8 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         // 服务端已有同一轮次：本地这条只是同一问题的副本（附件证据会改写服务端正文，
         // 按文本匹配不到）。保留它会在每次同步时追加到末尾并再次落库，形成重复提问。
         if (local.role === 'user' && local.turnId && serverTurnIds.has(local.turnId)) return false
+        // 同一轮次的正式回复已经落库，本地进度占位不能继续留在气泡列表里。
+        if (isLocalAssistantPlaceholder(local) && local.turnId && settledServerTurns.has(local.turnId)) return false
         // Keep unknown transport outcomes: an older page cannot prove a dispatched turn never ran.
         // Unsent optimistic rows may still be discarded; readback must never resend either case.
         if (local.role === 'user' && local.turnId && !busy() && !local.persistence?.request

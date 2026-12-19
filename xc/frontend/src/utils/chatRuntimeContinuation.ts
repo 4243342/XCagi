@@ -53,9 +53,26 @@ export function isRuntimeQueued(payload: ChatPlannerPayload): boolean {
     && runtimeExecutionState(payload) === 'queued'
 }
 
+function pendingReply(message: UiChatMessage): boolean {
+  const status = message.runtimeContinuation?.status
+  return message.workflowAction === 'queued' || message.workflowAction === 'running'
+    || status === 'queued' || status === 'running'
+}
+
+/** A persisted assistant reply that has finished rendering its original turn. */
+export function isSettledAssistantReply(message: UiChatMessage): boolean {
+  return message.role === 'ai' && !!message.turnId && message.serverMessageId != null
+    && !message.streamingShell && !pendingReply(message)
+}
+
+/** An optimistic local progress bubble that has not been bound to a server row yet. */
+export function isLocalAssistantPlaceholder(message: UiChatMessage): boolean {
+  if (message.role !== 'ai' || !message.turnId || message.serverMessageId != null) return false
+  return !String(message.persistence?.id || '').startsWith('server:')
+}
+
 export function withoutSettledQueueReplies(messages: UiChatMessage[], hiddenIds?: Set<number>): UiChatMessage[] {
-  const queued = (message: UiChatMessage) =>
-    message.workflowAction === 'queued' || message.runtimeContinuation?.status === 'queued'
+  const queued = pendingReply
   const settledTurns = new Set(messages.filter(message => message.role === 'ai' && message.turnId
     && !message.streamingShell && !queued(message)).map(message => message.turnId))
   const legacyQueue = messages.filter(message => message.role === 'ai' && queued(message) && !settledTurns.has(message.turnId))

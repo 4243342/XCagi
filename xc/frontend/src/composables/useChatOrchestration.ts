@@ -796,6 +796,14 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data,
         observation.turn.turnId, { runId: observation.turn.runId, sessionId: observation.sessionId },
       )
+      const terminalStatuses = ['completed', 'failed', 'blocked', 'cancelled', 'rejected', 'interrupted', 'unknown']
+      const bindingStatus = asString(binding.status)
+      const savedStatus = terminalStatuses.includes(bindingStatus) ? bindingStatus : asString(receipt.status)
+      const bindingBound = binding.turn_id !== undefined || binding.run_id !== undefined
+      // Durable history may already hold the verified final reply while the
+      // turn_receipt projection is missing. droppedRoundFromHistory only returns
+      // savedMessage after matching this exact turn/run identity in metadata.
+      const unboundHistoryReceipt = !bindingBound && data.turn_receipt == null && data.active_turn == null
       if (receipt.receiptConflict && data.success === true && data.durable === true
         && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
         finishObservedTurn(observation, 'unknown', '原对话的回执不一致，请核对原任务，勿重复提交。')
@@ -841,11 +849,13 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         }
         if (receipt.activeTurn.status === 'blocked') observeActiveTurn(receipt.activeTurn, { revision: observation.revision, resume: false })
       } else if (data.success === true && data.durable === true && receipt.savedMessage
-        && ['completed', 'failed', 'blocked', 'cancelled', 'rejected', 'interrupted', 'unknown'].includes(asString(binding.status))
+        && terminalStatuses.includes(savedStatus)
+        && (bindingBound
+          ? binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId
+          : unboundHistoryReceipt)
         && !['queued', 'running'].includes(asString(chatMessageExtrasFromServerRow(receipt.savedMessage).workflowAction))
-        && asString(receipt.savedMessage.content).trim()
-        && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId) {
-        const action = ['cancelled', 'rejected'].includes(asString(binding.status)) ? asString(binding.status) : receipt.workflowAction
+        && asString(receipt.savedMessage.content).trim()) {
+        const action = ['cancelled', 'rejected'].includes(savedStatus) ? savedStatus : receipt.workflowAction
         finishObservedTurn(observation, action, asString(receipt.savedMessage.content), undefined, receipt.savedMessage)
         return
       } else if (data.success === true && data.durable === true && data.id === observation.sessionId
