@@ -204,20 +204,21 @@ def _terminal_candidate(
                 return {"success": True, "created": False}
             return {"success": True, "created": False, "candidate": record}
 
-        catalogue = build_tool_specs_v2() if tool_calls else {}
-        actions = [
-            f"{tool_id}.{action}"
-            for tool_id, action in dict.fromkeys(tool_calls)
-            if (tool_id, action) in catalogue
-            and (tool_id, action) not in _EPHEMERAL_MEMORY_TOOL_CALLS
-        ]
-        if not actions:
+        requested = list(dict.fromkeys(tool_calls))
+        if requested and all(call in _EPHEMERAL_MEMORY_TOOL_CALLS for call in requested):
             return {
                 "success": True,
                 "created": False,
                 "skipped": True,
                 "reason": "observation_only_run",
             }
+        catalogue = build_tool_specs_v2() if tool_calls else {}
+        actions = [
+            f"{tool_id}.{action}"
+            for tool_id, action in requested
+            if (tool_id, action) in catalogue
+            and (tool_id, action) not in _EPHEMERAL_MEMORY_TOOL_CALLS
+        ]
         status = metadata.get("status")
         verification = metadata.get("verification_status")
         evidence_sha256 = str(metadata.get("evidence_sha256") or "")
