@@ -30,8 +30,8 @@ class RouterConfigInput(BaseModel):
     allowed_fails: int = Field(ge=0, le=20)
     max_parallel: int = Field(ge=0, le=1000)
     mid_stream_fallback: bool
-    request_timeout_seconds: float = Field(ge=1, le=600)
-    stream_timeout_seconds: float = Field(ge=1, le=1800)
+    request_timeout_seconds: float = Field(ge=1, le=7200)
+    stream_timeout_seconds: float = Field(ge=1, le=7200)
     platform_fallbacks: list[str] = Field(default_factory=list, max_length=20)
 
 

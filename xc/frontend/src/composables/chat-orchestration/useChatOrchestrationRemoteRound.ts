@@ -817,6 +817,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           }
         }
         plannerEventHandler = handlePlannerEventRef
+        if (!controller.signal.aborted && isOwnerCurrent()) requestScope.onDispatchAttempt?.()
         const submitted = aiChatRound.send(submittedBody, controller.signal)
         const roundResult = await (officeToolRun ? waitForOfficeReceipt(submitted).catch(error => {
           if (!(error instanceof OfficeReceiptTimeout)) throw error

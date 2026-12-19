@@ -1219,6 +1219,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     let observingQueue = false
     const requestScope = {
       onQueueObserved: () => { observingQueue = true },
+      onDispatchAttempt: () => { if (localScope.isOwnerCurrent()) origin?.markDispatchAttempt?.(turnId) },
       identity: resolveChatIdentity(String(modsStore.activeModId || '')),
       signal: generation.signal,
       isCurrent: generation.isCurrent,

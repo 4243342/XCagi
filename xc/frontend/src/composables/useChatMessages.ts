@@ -721,6 +721,11 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
   }
 
   // Keep the original store alive while the view is displaying another session.
+  // Retain transport-ambiguous handoffs across presentation-only history merges.
+  // Key by the original owner/mod/session storage identity, never by text or active UI.
+  const submittedTurns = new Set<string>()
+  const submittedTurnKey = (key: string, turnId: string) => JSON.stringify([key, turnId])
+
   function retainConversationMessages(sid = sessionId.value) {
     const modId = String(activeModId.value || '')
     const key = buildChatMessagesKey(sid, modId)
@@ -729,6 +734,14 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
     const persist = () => persistMessagesCache(store.messages.value, key, metaKey, sid)
     return {
       messages: store.messages,
+      markDispatchAttempt(turnId: string) {
+        if (!store.messages.value.some(message => message.role === 'user' && message.turnId === turnId)) return
+        submittedTurns.add(submittedTurnKey(key, turnId))
+        if (submittedTurns.size > 100) {
+          const oldest = submittedTurns.values().next().value
+          if (oldest) submittedTurns.delete(oldest)
+        }
+      },
       pushStreamingAiShell: () => pushStreamingAiShell(store.messages.value, persist),
       applyPlainTextToMessageIndex: (index: number, plain: string, extras?: ChatMessageExtras) =>
         applyPlainTextToMessageIndex(index, plain, extras, store.messages.value, () => {
@@ -817,6 +830,9 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
       }
       const lastLocal = localList[localList.length - 1]
       const serverTurnIds = new Set(sanitized.map(message => message.turnId).filter(Boolean))
+      for (const turnId of serverTurnIds) {
+        if (turnId) submittedTurns.delete(submittedTurnKey(storageKey.value, turnId))
+      }
       const localQueuedTurns = new Set(localList.filter(message => message.workflowAction === 'queued'
         || message.runtimeContinuation?.status === 'queued').map(message => message.turnId).filter(Boolean))
       // 原地复用本地消息对象：对象身份稳定，列表 key 才不会在同步后整列变化。
@@ -836,10 +852,11 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         // 服务端已有同一轮次：本地这条只是同一问题的副本（附件证据会改写服务端正文，
         // 按文本匹配不到）。保留它会在每次同步时追加到末尾并再次落库，形成重复提问。
         if (local.role === 'user' && local.turnId && serverTurnIds.has(local.turnId)) return false
-        // 没有进行中的轮次、且本轮 turnId 不在服务端：这是从未真正发出的孤儿提问
-        // （例如视图已被替换导致请求没发出去），保留它只会在每次同步时被追加到末尾。
+        // Keep unknown transport outcomes: an older page cannot prove a dispatched turn never ran.
+        // Unsent optimistic rows may still be discarded; readback must never resend either case.
         if (local.role === 'user' && local.turnId && !busy() && !local.persistence?.request
-          && !localQueuedTurns.has(local.turnId) && !serverTurnIds.has(local.turnId)) return false
+          && !localQueuedTurns.has(local.turnId) && !serverTurnIds.has(local.turnId)
+          && !submittedTurns.has(submittedTurnKey(storageKey.value, local.turnId))) return false
         // 已被后续对话取代的本地失败回执没有保存价值：它永远匹配不到服务端，
         // 每次同步都会被追加到末尾，把真正的最新回复挤到上面，看起来像“AI 没回”。
         if (isSupersededTransportFailure(local)) {

@@ -141,6 +141,7 @@ async def stream_openai_compatible(
     tools: Optional[List[Dict[str, Any]]] = None,
     tool_choice: Any = None,
     on_reasoning: Callable[[str], None] | None = None,
+    emit_reasoning: bool = False,
     response_format: Optional[Dict[str, str]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     """Stream OpenAI-compatible chat completions as normalized events.
@@ -232,14 +233,14 @@ async def stream_openai_compatible(
                 }
             choice0 = (data.get("choices") or [{}])[0] or {}
             delta = choice0.get("delta") or {}
-            if on_reasoning:
-                trace = (
-                    delta.get("reasoning_content")
-                    or delta.get("reasoning")
-                    or delta.get("thinking")
-                )
-                if isinstance(trace, str) and trace:
+            trace = (
+                delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
+            )
+            if isinstance(trace, str) and trace:
+                if on_reasoning:
                     on_reasoning(trace)
+                if emit_reasoning:
+                    yield {"type": "reasoning", "delta": trace}
             content = delta.get("content")
             if on_reasoning is not None and content is not None and not isinstance(content, str):
                 raise ValueError("咨询模型返回了无法识别的正文格式")
