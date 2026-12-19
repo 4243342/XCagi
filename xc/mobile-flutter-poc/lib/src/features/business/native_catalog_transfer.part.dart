@@ -150,13 +150,10 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
     _setBusy(true);
     try {
       final file = await openFile(acceptedTypeGroups: [
-        XTypeGroup(
+        const XTypeGroup(
             label: 'Excel',
-            extensions: _products ? ['xlsx', 'xls'] : ['xlsx'],
-            uniformTypeIdentifiers: const [
-              'org.openxmlformats.spreadsheetml.sheet',
-              'com.microsoft.excel.xls'
-            ])
+            extensions: ['xlsx'],
+            uniformTypeIdentifiers: ['org.openxmlformats.spreadsheetml.sheet'])
       ]);
       if (file == null || !mounted || !_session.active) return;
       if (await file.length() > 16 * 1024 * 1024) {
@@ -166,13 +163,13 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
       Map<String, Object?> result;
       if (_products) {
         final extracted = await _session.upload(
-            'api/excel/data/extract/upload', bytes, file.name,
+            'api/excel/data/extract/upload?strict_headers=true', bytes, file.name,
             field: 'excel_file');
         final rows = _maps(extracted['rows']);
         if (rows.isEmpty) throw StateError('没有识别到数据，请检查表头和内容');
         if (!await _confirmImport(file.name, rows: rows)) return;
         result = await _session
-            .request('api/excel/data/import/products', method: 'POST', body: {
+            .request('api/mod/xcagi-erp-domain-bridge/products/import-sheet', method: 'POST', body: {
           'file_name': file.name,
           'data': rows,
           'field_mapping': {
@@ -191,7 +188,7 @@ extension _CatalogTransfer on _NativeCatalogScreenState {
       }
       if (mounted && _session.active) {
         _notice(_products
-            ? '导入 ${result['imported'] ?? 0} 条，跳过 ${result['skipped'] ?? 0} 条'
+            ? '导入 ${result['imported'] ?? 0} 条，跳过 ${result['skipped'] ?? 0} 条，失败 ${result['failed'] ?? 0} 条'
             : '导入完成');
         await _load();
       }

@@ -106,6 +106,12 @@ def register_fastapi_routes(app, mod_id: str) -> None:
     def mod_products_batch(request: Request, body: dict | None = Body(default=None)):
         return _invoke("products", "batch", request=request, body=body or {})
 
+    @router.post("/products/import-sheet")
+    def mod_products_import_sheet(request: Request, body: dict = Body()):
+        from app.mod_sdk.erp_products_facade import products_import_sheet
+
+        return products_import_sheet(request, body)
+
     # ── 客户（G2：domain_handlers）──────────────────────────────────
     from app.mod_sdk.erp_customers_facade import customers_export
 

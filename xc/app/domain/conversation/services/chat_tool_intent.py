@@ -302,11 +302,12 @@ def requires_host_tool_evidence(message: str) -> bool:
         return False
     if is_negated_action_request(value):
         return False
+    normalized = re.sub(r"\s+", " ", value)
     if re.search(
-        r"(?:不要|不用|不需要|不必|别|勿|do\s+not|don't|dont|no\s+need\s+to)\s*"
-        r"(?:再|先|帮我|给我|直接)?\s*"
-        r"(?:查询?|查一下|统计|核对|列出|读取|获取|看看|look\s*up|lookup|query|fetch|retrieve|check|count)",
-        value,
+        r"(?:不要|不用|不需要|不必|别|勿|do not|don't|dont|no need to)\s?"
+        r"(?:(?:再|先|帮我|给我|直接)\s?)?"
+        r"(?:查询?|查一下|统计|核对|列出|读取|获取|看看|look ?up|query|fetch|retrieve|check|count)",
+        normalized,
         re.IGNORECASE,
     ):
         return False
