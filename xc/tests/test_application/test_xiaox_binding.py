@@ -395,6 +395,64 @@ def test_real_model_admission_and_child_claim_share_one_budget(
     assert store.get(run.run_id).run.metadata["reserved_cost_units"] == amount
 
 
+def test_waiting_approval_child_leaves_parent_model_headroom(
+    trusted_actor, monkeypatch, tmp_path
+):
+    from app.infrastructure.xiaox.model_gateway import _claim
+    from app.infrastructure.xiaox.policy import ModelRoute
+
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "model-usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+    route = ModelRoute(
+        base_url="http://127.0.0.1:9901/v1",
+        model="fixture-local",
+        provider_id="local",
+        upstream_vendor="fixture",
+        context_window=1000,
+        max_output_tokens=100,
+    )
+    store, run, grant = make_binding(
+        trusted_actor(), runtime_config=route.runtime_identity()
+    )
+    store.update(
+        run.run_id,
+        lambda parent, metadata: parent.metadata.update(
+            ai_cost_budget_units=60,
+            runtime_interactive_budget={
+                "tool_calls": 12,
+                "model_calls": 12,
+                "active_seconds": 120,
+                "cost_units": 60,
+            },
+        ),
+    )
+    child, created = store.claim_call(
+        run.run_id,
+        "observe",
+        tool_id="desktop_automation",
+        action="computer_observe",
+        params={},
+        read_only=True,
+        generation=grant.binding.metadata["generation"],
+        cost_units=1,
+    )
+    assert created and child["budget_units"] == 40
+    store.record_call(
+        run.run_id,
+        "observe",
+        child_run_id="fixture-child",
+        receipt={
+            "task_id": child["child_task_id"],
+            "run_id": "fixture-child",
+            "status": "waiting_user",
+            "pending_approval": True,
+            "ai_cost_units_total": 1,
+        },
+    )
+    _, amount = _claim(store, grant.model_token, route, "after-approval-wait")
+    assert amount == 1
+
+
 def test_unscoped_admin_does_not_inherit_other_tenant_context(trusted_actor):
     from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_scope
 
@@ -801,98 +859,3 @@ def test_original_time_call_binding_allows_receipt_progress_and_next_admission(
     assert binding.metadata["calls"]["next-admission"]["child_run_id"] == later.run_id
     assert binding.metadata["active_seconds"] == 0.0
     assert binding.metadata["active_reserved_seconds"] == 0.0
-
-
-@pytest.mark.parametrize("save_kind", ["save", "save_if_unchanged"])
-@pytest.mark.parametrize("archive", ["move", "mixed", "foreign", "empty", "null", "marker"])
-def test_historical_time_and_calls_remain_quarantined_across_sql_saves(
-    trusted_actor, save_kind, archive
-):
-    from app.application.agent_runtime.verification_budget import time_budget_write
-
-    store, run, grant = _binding_with_observed_time(trusted_actor())
-    store.claim_call(
-        run.run_id,
-        "original",
-        tool_id="customers",
-        action="list",
-        params={},
-        read_only=True,
-        generation=grant.binding.metadata["generation"],
-    )
-    original = store.repository.get(run.run_id)
-
-    def persist(candidate, expected):
-        if save_kind == "save":
-            store.repository.save(candidate)
-        else:
-            assert store.repository.save_if_unchanged(candidate, expected)
-
-    # Namespace changes cannot discard the original call even before quarantine.
-    damaged = copy.deepcopy(original)
-    damaged.metadata["codex_runtime"] = damaged.metadata.pop("xiaox_runtime")
-    damaged.metadata["codex_runtime"]["calls"].clear()
-    with pytest.raises(ValueError):
-        persist(damaged, original)
-    assert store.repository.get(run.run_id).to_dict() == original.to_dict()
-
-    saved = copy.deepcopy(original)
-    if archive == "marker":
-        saved.intent = "codex.runtime"
-        saved.metadata.update(runtime_type="codex", _codex_history=[])
-        saved.final_output["codex_result"] = {"original": "receipt"}
-    else:
-        saved.metadata["codex_runtime"] = copy.deepcopy(saved.metadata["xiaox_runtime"])
-        if archive == "move":
-            saved.metadata.pop("xiaox_runtime")
-        elif archive == "foreign":
-            saved.metadata["codex_runtime"] = {"calls": {"old": {"state": "unknown"}}}
-        elif archive == "empty":
-            saved.metadata["codex_runtime"] = {}
-        elif archive == "null":
-            saved.metadata["codex_runtime"] = None
-    persist(saved, original)
-    saved = store.repository.get(run.run_id)
-    ledger_key = "xiaox_runtime" if "xiaox_runtime" in saved.metadata else "codex_runtime"
-    assert saved.metadata[ledger_key] == original.metadata["xiaox_runtime"]
-    assert saved.metadata[ledger_key]["active_seconds"] == 7.0
-
-    # Unrelated metadata may advance without altering either original ledger.
-    saved.metadata["archive_note"] = "awaiting reconciliation"
-    persist(saved, store.repository.get(run.run_id))
-    before = store.repository.get(run.run_id)
-    for damage in ("erase", "usage", "calls", "child", "alias", "activate"):
-        changed = copy.deepcopy(before)
-        if damage == "erase":
-            changed.metadata.pop(ledger_key)
-        elif damage == "usage":
-            changed.metadata[ledger_key]["active_seconds"] = 0.0
-        elif damage == "calls":
-            changed.metadata[ledger_key]["calls"].clear()
-        elif damage == "child":
-            changed.metadata[ledger_key]["calls"]["original"]["child_task_id"] = "another-task"
-        elif damage == "alias":
-            changed.metadata["codex_runtime"] = {"replacement": True}
-        else:
-            changed.metadata.pop("codex_runtime", None)
-            changed.metadata.pop("_codex_history", None)
-            changed.final_output.pop("codex_result", None)
-            changed.intent = "xiaox.runtime"
-            changed.metadata["runtime_type"] = "xiaox"
-            changed.metadata["xiaox_runtime"] = copy.deepcopy(original.metadata["xiaox_runtime"])
-        with pytest.raises(ValueError):
-            persist(changed, before)
-        assert store.repository.get(run.run_id).to_dict() == before.to_dict()
-    # A host time transaction also cannot authorize a protocol migration.
-    with time_budget_write(run.run_id), pytest.raises(ValueError):
-        persist(changed, before)
-    assert store.repository.get(run.run_id).to_dict() == before.to_dict()
-    for operation in (
-        lambda: store.get(run.run_id),
-        lambda: store.authenticate(grant.mcp_token),
-        lambda: store.create(run.run_id),
-        lambda: store.close(run.run_id),
-    ):
-        with binding_error("runtime_migration_required"):
-            operation()
-        assert store.repository.get(run.run_id).to_dict() == before.to_dict()

@@ -115,10 +115,23 @@ describe('TaskWorkspaceContextBar', () => {
     expect(wrapper.text()).not.toContain('审批并执行')
   })
 
-  it('keeps legacy dimensions unknown and does not authorize actions from badges', async () => {
+  it('does not use lifecycle fallback while the receipt is pending reconciliation', () => {
+    const wrapper = mount(TaskWorkspaceContextBar, { props: {
+      title: '待核对结果',
+      status: 'completed',
+      stateSource: {
+        status: 'completed',
+        execution_status: 'unknown',
+        metadata: { reconciliation_required: true },
+      },
+    } } as any)
+    expect(wrapper.get('[data-dimension="execution_status"]').text()).toBe('执行：未确定')
+  })
+
+  it('falls back to terminal lifecycle execution status while keeping other legacy dimensions unknown', async () => {
     const wrapper = mount(TaskWorkspaceContextBar, { props: { title: '历史结果', status: 'completed' } })
     expect(wrapper.findAll('[data-dimension]').map(item => item.text())).toEqual([
-      '执行：未确定', '审批：未确定', '核验：未确定', '交付：未确定',
+      '执行：已完成', '审批：未确定', '核验：未确定', '交付：未确定',
     ])
     await wrapper.setProps({ status: 'waiting_user', stateDimensions: { approval_status: 'pending' } })
     expect(wrapper.get('[data-dimension="approval_status"]').text()).toBe('审批：待审批')

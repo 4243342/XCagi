@@ -79,6 +79,9 @@ function inlineFormat(raw: string, ph: PlaceholderTable): string {
   s = escapeHtml(s)
 
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_m, alt, url, title) => {
+    if (/^(?:data:video\/(?:mp4|webm|quicktime);base64,[A-Za-z0-9+/]+={0,2}|https?:\/\/[^\s<>"']+\.(?:mp4|webm|mov)(?:\?[^\s<>"']*)?)$/i.test(url)) {
+      return `<video class="md-video" src="${url}" controls playsinline preload="metadata"></video>`
+    }
     const u = safeUrl(url)
     if (!u) return alt
     const t = title ? ` title="${title}"` : ''

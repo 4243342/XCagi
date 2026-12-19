@@ -336,7 +336,8 @@ def project_task_tool_definitions(
                     tool.description += " " + WORD_DRAFT_HINT
                 if any((spec.tool_id, spec.action) == ("desktop_automation", "computer_observe") for spec in selected):
                     tool.description += (
-                        " 网页/应用任务可直接观察界面，无需先检索专用接口。"
+                        " 仅当任务确实需要查看桌面应用或网页界面（如当前窗口、界面操作）时才观察界面，"
+                        "不要用于文件读写、数据查询、账号密码或系统隐私权限设置；没有对应能力时如实说明。"
                         'tool_id="desktop_automation",action="computer_observe",params={"include_controls":true}。'
                         "操作仅在授权内按当前界面进行，操作后重新观察。"
                     )

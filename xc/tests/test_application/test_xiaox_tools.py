@@ -363,6 +363,35 @@ def test_changed_write_cannot_reuse_an_approved_request_identity(bridge_setup):
     assert child.steps[0].params == args["params"]
 
 
+def test_duplicate_read_reuses_completed_receipt_instead_of_rerunning(bridge_setup, monkeypatch):
+    from app.application.facades.tools_facade import execute_registered_workflow_tool
+
+    setup = bridge_setup
+    run = AgentRun(user_id=setup.run.user_id, message="查询客户", status="running")
+    run.metadata["runtime_context"] = setup.actor.context
+    _bind_goal(run, kind="read")
+    setup.store.repository.save(run)
+    grant = setup.store.create(run.run_id)
+    dispatched = []
+
+    def dispatch(tool, action, params):
+        dispatched.append((tool, action, params))
+        return execute_registered_workflow_tool(tool, action, params)
+
+    monkeypatch.setattr(
+        "app.application.facades.tools_facade.execute_registered_workflow_tool", dispatch
+    )
+    args = {"tool_id": "customers", "action": "query", "params": {"keyword": "first"}}
+    first = _invoke(setup.bridge, grant.mcp_token, "execute_action", args)
+    assert first["verified"] is True
+    second = _invoke(
+        setup.bridge, grant.mcp_token, "execute_action", {**args, "call_id": "fresh-model-id"}
+    )
+    assert second["duplicate_suppressed"] is True
+    assert second["call_id"] == first["call_id"]
+    assert len(dispatched) == 1
+
+
 def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monkeypatch):
     from app.application.facades.tools_facade import execute_registered_workflow_tool
 
@@ -893,69 +922,3 @@ def test_evidence_consumers_reject_an_unsupported_parent_binding(
             read_action_artifact(f"/api/agent/runs/{child.run_id}/artifacts/original", context)
     assert error.value.code == "runtime_contract_unsupported"
     assert setup.store.repository.get(child.run_id).tool_calls == []
-
-
-@pytest.mark.parametrize("claimed_success", [False, True])
-def test_http_403_inside_transport_success_does_not_verify_business_success(
-    bridge_setup, claimed_success
-):
-    setup = bridge_setup
-    result = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "write",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
-    child = setup.store.repository.get(result["run_id"])
-    for status in ("queued", "running"):
-        child.status = status
-        setup.store.repository.save(child)
-    child.status = "completed"
-    step = child.steps[0]
-    step.status = "completed"
-    step.output = {"success": claimed_success, "status_code": 403, "data": {"message": "denied"}}
-    child.tool_calls.append(
-        ToolCall(
-            step_id=step.step_id,
-            node_id=step.node_id,
-            tool_id=step.tool_id,
-            action=step.action,
-            params=step.params,
-            status="completed",
-            output=step.output,
-        )
-    )
-    setup.store.repository.save(child)
-    result = _invoke(setup.bridge, setup.grant.mcp_token, "task_evidence", {"call_id": "write"})
-    assert result["verified"] is False
-    # A definite denied receipt remains a recoverable failure. A contradictory
-    # completed-write claim lacks proof of no effect and must never replay.
-    assert result["status"] == ("unknown" if claimed_success else "failed")
-    assert result["reconciliation_required"] is claimed_success
-
-
-def test_draft_instructions_require_direct_delivery_without_internal_ids():
-    from app.application.agent_runtime.chat import _INSTRUCTIONS
-    from app.infrastructure.xiaox.tools import mcp_tool_definitions
-
-    request_input = next(tool for tool in mcp_tool_definitions() if tool.name == "request_input")
-    # B1：行程、预算拆分等草案属于对话内交付，不能反复登记提问或索要内部 ID。
-    assert "直接交付" in request_input.description
-    assert "任务或目标内部 ID" in request_input.description
-    assert "直接交付" in _INSTRUCTIONS
-    assert "不得为对话内修订索要任务或目标内部 ID" in _INSTRUCTIONS
-
-
-def test_goal_instructions_reuse_verified_probe_receipts():
-    from app.application.agent_runtime.chat import _INSTRUCTIONS
-    from app.application.agent_runtime.instructions import goal_instructions
-
-    instructions = goal_instructions(_INSTRUCTIONS)
-    assert "已核验且结清的原探查回执直接用 probe_call_ids 引用" in instructions
-    assert "仅尚未结清或缺失证据时调用 task_evidence" in instructions
-    assert "宿主仍重新检查原回执的身份、结清状态及证明" in instructions

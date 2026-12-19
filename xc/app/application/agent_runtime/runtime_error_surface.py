@@ -199,6 +199,10 @@ def gateway_failure_message(
         reason = "数据库连接池等待超时"
     elif kind == "permission":
         reason = "访问被拒绝"
+    elif kind == "business":
+        reason = "请求数据或参数校验未通过"
+    elif kind == "permanent":
+        reason = "服务返回不可恢复错误"
     if reconciling:
         guidance = "本次执行结果尚需核对，请勿重复提交业务操作。"
     elif not_started:
@@ -368,7 +372,26 @@ _EXECUTION_FAILURE_MESSAGES = {
     "runtime_budget_exhausted": "本轮执行预算已用尽，任务尚未完成。",
     "tool_loop_detected": "检测到工具重复调用，已停止继续执行，任务尚未完成。",
     "react_no_progress_exhausted": "原任务没有新的已核验进展，已停止重复恢复。",
+    "model_stream_interrupted": "上游模型响应流意外中断，本轮未确认任务完成。如涉及写入，请先核对原任务回执，勿重复提交。",
+    "runtime_busy": "当前账号已有任务正在执行，请等待原任务完成后再试。",
     "tool_timeout": "工具执行超时，本轮未确认任务完成。",
+    "tool_timeout_unknown": "工具执行超时，结果尚未确认。如涉及数据写入，请先核对原任务或业务记录，勿重复提交。",
+    "tool_unavailable": "目标工具服务暂时不可用，本轮未确认任务完成，请稍后重试或检查对应服务状态。",
+    "tool_rate_limited": "工具调用过于频繁，本次操作尚未开始，请稍候片刻后重试。",
+    "tool_concurrency_limited": "工具并发任务已达上限，本次操作尚未开始，请稍候片刻后重试。",
+    "tool_admission_timeout": "工具排队等待超时，本次操作尚未开始，请稍后重试。",
+    "tool_circuit_open": "该工具暂时处于熔断保护状态，本次操作尚未开始，请稍后再试。",
+    "tool_permission_denied": "当前账号缺少执行该工具的权限，请联系管理员核对授权。",
+    "tool_worker_exited": "工具执行进程意外退出，本轮未确认任务完成，请先核对原任务状态后再决定是否重试。",
+    "tool_deadline_expired": "本次工具调用已超出时间预算，未继续执行。请缩小单次任务范围或稍后重试。",
+    "tool_cancelled": "工具执行已被取消，未继续后续步骤。",
+    "execution_mode_plan_blocked": "当前会话处于方案（只读）模式，尚未执行写入操作。如需继续执行，请明确发出「开始执行」指令。",
+    "schema_validation_failed": "工具调用参数不符合接口格式要求，请补充或修正输入信息后重试。",
+    "preview_required": "该操作需要先完成预览确认后再执行，请先执行预览步骤。",
+    "budget_exceeded": "本轮任务已达到执行预算上限，已停止继续执行。请查看原任务进度与已完成的步骤。",
+    "approval_rejected": "审批未通过，原任务未继续执行。",
+    "approval_timeout": "审批等待已超时，原任务未继续执行。",
+    "clarification_timeout": "等待补充信息已超时，原任务已停止，请重新发起或在原任务继续。",
     **_REVIEW_FAILURE_MESSAGES,
     "goal_verification_required": "原任务目标尚未全部通过核验，不能确认任务完成。",
     "empty_reply": "模型没有返回可交付的正文，本轮回复未完成。",
@@ -382,6 +405,8 @@ _GENERIC_EXECUTION_TEXT = frozenset(
         "本轮未返回可交付的回复",
         "Agent run 失败",
         "Agent 执行失败，详细信息已记录",
+        "业务任务执行失败，详细信息已记录",
+        "业务任务已被安全校验阻止，未确认执行完成",
         "agent_run_internal_error",
     }
 )
@@ -392,7 +417,7 @@ def actionable_execution_failure(result: dict[str, Any], *, state: str, text: st
     text = redact_chat_database_errors(text)
     if (
         result.get("ok") is not False
-        or state not in {"failed", "blocked"}
+        or state not in {"failed", "blocked", "timed_out"}
         or result.get("business_completed") is True
         or result.get("verified_operations") is True
         or result.get("pending_approval")

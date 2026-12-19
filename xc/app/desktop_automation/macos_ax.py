@@ -186,6 +186,7 @@ class AXSession:
         if not visible_owners:
             raise AXReadError("no_visible_application_window")
         system = self.own(self.ax.AXUIElementCreateSystemWide())
+        app = None
         try:
             app = self.attr(system, "AXFocusedApplication")
         except AXReadError as exc:
@@ -194,24 +195,75 @@ class AXSession:
             system = self.own(self.ax.AXUIElementCreateSystemWide())
             app = None
         app_pid = self.checked_pid(app) if app else None
-        window = self.attr(app, "AXFocusedWindow") if app else None
+        window = None
+        if app:
+            try:
+                window = self.attr(app, "AXFocusedWindow")
+            except AXReadError:
+                window = None
         # Some applications expose a focused UI element without setting the
         # application-level focused window. Its owning window is independently
         # bound to the element's native PID; never substitute the main window.
         if not window:
-            element = self.attr(system, "AXFocusedUIElement")
-            if not element:
-                raise AXReadError("no_focused_window_or_element")
-            pid = self.checked_pid(element)
-            if app_pid is not None and pid != app_pid:
-                raise AXReadError("focused_element_pid_changed")
-            window = (
-                element
-                if self.text(element, "AXRole") == "AXWindow"
-                else self.attr(element, "AXWindow")
-            )
+            try:
+                element = self.attr(system, "AXFocusedUIElement")
+            except AXReadError:
+                element = None
+            if element:
+                pid = self.checked_pid(element)
+                if app_pid is not None and pid != app_pid:
+                    raise AXReadError("focused_element_pid_changed")
+                window = (
+                    element
+                    if self.text(element, "AXRole") == "AXWindow"
+                    else self.attr(element, "AXWindow")
+                )
+            else:
+                pid = app_pid
         else:
             pid = app_pid
+        if not window or pid not in visible_owners:
+            # 系统级 AXFocusedApplication 在部分宿主（如非 AppKit 工具进程或
+            # 微信这类自绘窗口）可能读取失败；回退到 NSWorkspace 前台应用，
+            # 只从它的原生 AX 窗口里取，不跨应用猜测。
+            try:
+                from AppKit import NSWorkspace
+
+                front = NSWorkspace.sharedWorkspace().frontmostApplication()
+                front_pid = int(front.processIdentifier()) if front is not None else None
+            except Exception:
+                front_pid = None
+            if front_pid in visible_owners:
+                app = self.own(self.ax.AXUIElementCreateApplication(front_pid))
+                pid = front_pid
+                window = None
+                for name in ("AXFocusedWindow", "AXMainWindow"):
+                    try:
+                        candidate = self.attr(app, name)
+                    except AXReadError:
+                        candidate = None
+                    if (
+                        candidate
+                        and self.checked_pid(candidate) == pid
+                        and self.text(candidate, "AXRole") == "AXWindow"
+                    ):
+                        window = candidate
+                        break
+                if not window:
+                    try:
+                        raw = self.attr(app, "AXWindows")
+                    except AXReadError:
+                        raw = None
+                    if raw and self.cf.CFGetTypeID(raw) == self.cf.CFArrayGetTypeID():
+                        for index in range(self.cf.CFArrayGetCount(raw)):
+                            candidate = self.cf.CFArrayGetValueAtIndex(raw, index)
+                            if (
+                                candidate
+                                and self.checked_pid(candidate) == pid
+                                and self.text(candidate, "AXRole") == "AXWindow"
+                            ):
+                                window = candidate
+                                break
         if pid not in visible_owners:
             raise AXReadError("focused_application_not_onscreen")
         if not window:

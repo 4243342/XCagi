@@ -39,6 +39,7 @@ def without_runtime_identity(raw: dict[str, Any]) -> dict[str, Any]:
         "_mod_authorization",
         "_actor_authorization",
         "_credential_authorization",
+        "_local_admin_request",
         "_tool_approval_scope",
         "_employee_event_binding",
         "_inventory_review_duty",
@@ -100,6 +101,7 @@ def merge_runtime_context(run: AgentRun, updates: dict[str, Any] | None) -> dict
         "_mod_authorization",
         "_actor_authorization",
         "_credential_authorization",
+        "_local_admin_request",
         "_tool_approval_scope",
         "_employee_event_binding",
         "_inventory_review_duty",
@@ -150,6 +152,12 @@ def authenticated_runtime_context(raw: dict[str, Any], principal: AgentPrincipal
         context["workspace_path"] = context["workspace_root"]
         context["workspace_isolation"] = "host_workspace"
     context.update(user_id=principal.user_id, actor_id=principal.user_id)
+    from app.application.desktop_admin_gate import local_admin_request
+
+    if local_admin_request.get():
+        # Host-issued provenance for the local desktop admin console; required by
+        # background runtime tasks that no longer run in the request contextvar.
+        context["_local_admin_request"] = True
     if principal.tenant_id:
         context["tenant_id"] = principal.tenant_id
     if principal.mod_authorization:

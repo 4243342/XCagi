@@ -22,6 +22,14 @@ function isForbidden(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { status?: unknown }).status === 403)
 }
 
+function approvalError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  if (/computer_execute|computer_observe|本机控制|tool_permission_denied|desktop_automation|桌面权限/i.test(message)) {
+    return new Error('本机控制未授权，桌面操作被拒绝。请先在本机小X打开「本机控制」并确认授权，再点「审批并执行」。')
+  }
+  return error instanceof Error ? error : new Error(message || '审批执行失败，请稍后重试。')
+}
+
 /**
  * 每次都现取凭证再继续；仅在提交返回 403 时重新获取一次凭证，核对原审批后重试。
  * 仍被拒绝则抛出可直接展示的错误，绝不静默失败。调用方失效时返回 null 且不继续。
@@ -73,7 +81,11 @@ async function requestApproval(runId: string, options: ApproveOptions, signal: A
         ...(options.runtimeContext ? { runtime_context: options.runtimeContext } : {}),
       })
     } catch (error) {
-      if (!isForbidden(error)) throw error
+      const message = error instanceof Error ? error.message : ''
+      if (/computer_execute|computer_observe|本机控制|tool_permission_denied|desktop_automation|桌面权限/i.test(message)) {
+        throw approvalError(error)
+      }
+      if (!isForbidden(error)) throw approvalError(error)
       if (target) throw new Error(APPROVAL_GRANT_REJECTED_MESSAGE)
       return attempt(decision)
     }

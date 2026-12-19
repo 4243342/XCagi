@@ -72,6 +72,214 @@ def _patch_answer(monkeypatch, content):
     return call
 
 
+@pytest.mark.parametrize(
+    "message, expected",
+    [
+        ("58 占 198 的百分之多少", "29.29%"),
+        ("198 的 30% 是多少", "59.4"),
+        ("计算 1+2*3", "1+2*3 = 7"),
+        ("58 比 198 少百分之多少", "少约 70.71%"),
+    ],
+)
+async def test_simple_math_answers_without_model_or_runtime(monkeypatch, message, expected):
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    payload = await lane.direct_reply(Mock(), _body(message), _context())
+    assert payload is not None and payload["success"] is True
+    assert expected in payload["response"]
+    assert payload["data"]["model_called"] is False
+    call.assert_not_awaited()
+
+
+async def test_local_admin_generate_image_returns_markdown_image(monkeypatch):
+    from app.application import media_companion
+
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    monkeypatch.setattr(
+        media_companion,
+        "generate_images",
+        lambda context, prompt: (["data:image/png;base64,AAAA"], None),
+    )
+    payload = await lane.direct_reply(
+        Mock(),
+        _body("生成一张蓝色方块图片"),
+        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
+    )
+    assert payload is not None and payload["success"] is True
+    assert "![生成图片](data:image/png;base64,AAAA)" in payload["response"]
+    assert payload["data"]["model_called"] is False
+    call.assert_not_awaited()
+
+
+async def test_local_admin_saves_and_sends_sticker(monkeypatch, tmp_path):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app.application import media_companion
+
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "red").save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    saved = await lane.direct_reply(
+        Mock(),
+        _body("存表情包"),
+        _context(
+            _local_admin_request=True,
+            local_user_id="1",
+            tenant_id=1,
+            multimodal_attachments=[{"kind": "image", "data_url": data_url}],
+        ),
+    )
+    assert saved is not None and "已存为表情包" in saved["response"]
+    sent = await lane.direct_reply(
+        Mock(),
+        _body("发表情包"),
+        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
+    )
+    assert sent is not None and "![表情包](data:image/png;base64," in sent["response"]
+    call.assert_not_awaited()
+
+
+async def test_local_admin_saves_and_sends_video(monkeypatch, tmp_path):
+    import base64
+
+    from app.application import media_companion
+
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
+    data_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
+    saved = await lane.direct_reply(
+        Mock(),
+        _body("存视频"),
+        _context(
+            _local_admin_request=True,
+            local_user_id="1",
+            tenant_id=1,
+            multimodal_attachments=[{"kind": "video", "data_url": data_url}],
+        ),
+    )
+    assert saved is not None and "已存为视频" in saved["response"]
+    sent = await lane.direct_reply(
+        Mock(),
+        _body("发视频"),
+        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
+    )
+    assert sent is not None and "![视频](data:video/mp4;base64," in sent["response"]
+    call.assert_not_awaited()
+
+
+def test_generated_image_url_is_materialized_for_sending(monkeypatch):
+    from app.application import media_companion
+    from app.application.tools.workflow_tools import dispatch
+
+    monkeypatch.setattr(
+        dispatch,
+        "execute_registered_workflow_tool",
+        lambda name, action, params: {"success": True, "images": ["https://cdn.example/a.png"]},
+    )
+    monkeypatch.setattr(
+        media_companion,
+        "_fetch_image_data_url",
+        lambda url: "data:image/png;base64,AAAA",
+    )
+    urls, error = media_companion.generate_images({"idempotency_key": "turn-1"}, "蓝色方块")
+    assert error is None and urls == ["data:image/png;base64,AAAA"]
+
+
+def test_router_prompt_keeps_pure_math_out_of_the_runtime():
+    assert "纯算术" in lane._ROUTER_PROMPT
+    assert "不转 enterprise" in lane._ROUTER_PROMPT
+
+
+async def test_direct_model_retries_once_on_transient_timeout(monkeypatch):
+    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+    _patch_answer(monkeypatch, "")
+    call = AsyncMock(
+        side_effect=[
+            TimeoutError("slow"),
+            {"choices": [{"message": {"content": '{"action":"reply","reply":"已经恢复。"}'}}]},
+        ]
+    )
+    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    payload = await lane.direct_reply(Mock(), _body("你好"), _context())
+    assert payload["success"] is True and payload["response"] == "已经恢复。"
+    assert call.await_count == 2
+
+
+async def test_direct_model_timeout_reports_after_one_retry(monkeypatch):
+    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+    _patch_answer(monkeypatch, "")
+    call = AsyncMock(side_effect=TimeoutError("slow"))
+    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    payload = await lane.direct_reply(Mock(), _body("你好"), _context())
+    assert payload["success"] is False
+    assert payload["error_code"] == "model_request_timeout"
+    assert "重试一次" in payload["response"]
+    assert call.await_count == 2
+
+
+async def test_direct_read_keeps_available_facts_when_another_read_fails(monkeypatch):
+    from app.application.ai_chat.compat import direct_reply as lane
+
+    async def observe(key, context):
+        if key == "market":
+            return {"counts": {"total": 3, "pending": 1, "listed": 2, "restricted": 0, "delisted": 0},
+                    "source": "market_admin_catalog"}
+        return {"error_code": "platform_read_timeout", "message": "交付接口长时间未响应，请稍后重试。"}
+
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed",
+                        lambda context: True)
+    monkeypatch.setattr(lane, "_observe", observe)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.chat_trace.attach_chat_trace_run",
+        lambda payload, **kwargs: {**payload, "run_id": "direct-run"},
+    )
+    payload = await lane._read_reply(
+        _body("查一下交付情况"),
+        _context(),
+        {"action": "read", "queries": ["market", "delivery"]},
+        None,
+    )
+    assert payload["success"] is False
+    assert "商品总数 3" in payload["response"]
+    assert "交付接口长时间未响应" in payload["response"]
+
+
+async def test_direct_read_retries_once_on_transient_failure(monkeypatch):
+    from app.application.tools.platform_read import valid_observation
+
+    calls = []
+
+    async def read(tool, action, params, context):
+        calls.append(tool)
+        if len(calls) == 1:
+            raise TimeoutError("slow")
+        result = {
+            "success": True,
+            "data": {
+                "counts": {"total": 3, "pending": 1, "listed": 2, "restricted": 0, "delisted": 0},
+                "source": "market_admin_catalog",
+            },
+        }
+        assert valid_observation(tool, action, params, result)
+        return result
+
+    monkeypatch.setattr(
+        "app.application.tools.platform_read.execute_platform_read", read
+    )
+    result = await lane._observe("market", {"user_id": "7", "local_user_id": 7})
+    assert result["counts"]["total"] == 3
+    assert calls == ["market", "market"]
+
+
 async def test_numbered_order_defers_to_enterprise_and_raw_reads_never_reach_model(monkeypatch):
     call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
     assert await lane.direct_reply(Mock(), _body("发货单 12345 查一下"), _context()) is None
@@ -95,7 +303,6 @@ async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
     "content",
     [
         '{"action":"enterprise"}',
-        "不是 JSON",
         '{"action":"reply","reply":"   "}',
         "{}",
     ],
@@ -114,17 +321,15 @@ async def test_direct_reply_defers_without_a_reply_decision(monkeypatch, content
         '{"action":"reply","reply":42}',
         '{"action":"reply","reply":["yes"]}',
         '{"action":"reply","reply":{"a":1}}',
-        'prefix {"action":"reply","reply":"yes"}',
-        '{"action":"reply","reply":"yes"} suffix',
-        '{"action":"reply","reply":"yes","extra":1}',
         '{"action":"reply","reply":NaN}',
         '{"action":"reply","reply":1e999}',
         '{"action":"reply","reply":"\\ud800"}',
+        '{"action":"unknown","reply":"yes"}',
         None,
         {"action": "reply", "reply": "yes"},
     ],
 )
-async def test_direct_reply_rejects_ambiguous_protocol(monkeypatch, content):
+async def test_direct_reply_rejects_broken_protocol(monkeypatch, content):
     _patch_answer(monkeypatch, content)
     assert await lane.direct_reply(Mock(), _body(), _context()) is None
 
@@ -134,6 +339,15 @@ async def test_direct_reply_rejects_ambiguous_protocol(monkeypatch, content):
     [
         ('{"action":"reply","reply":"你好 🌱"}', "你好 🌱"),
         (' \n{"action":"reply","reply":"yes"}\t', "yes"),
+        ('{"action":"reply","reply":"yes","extra":1}', "yes"),
+        ('prefix {"action":"reply","reply":"yes"} suffix', "yes"),
+        ('{"action":"reply","reply":"yes"} suffix', "yes"),
+        ('```json\n{"action":"reply","reply":"yes"}\n```', "yes"),
+        ('<think>先想想</think>```\n{"action":"reply","reply":"yes"}\n```', "yes"),
+        ('{"reply":"yes"}', "yes"),
+        ('{"content":"yes"}', "yes"),
+        ("不是 JSON，直接回答", "不是 JSON，直接回答"),
+        ("```\n纯文本答案\n```", "纯文本答案"),
     ],
 )
 async def test_direct_reply_accepts_exact_protocol(monkeypatch, content, expected):
@@ -343,3 +557,205 @@ async def test_visual_turn_with_untrusted_history_defers_before_model(monkeypatc
     context = _context(recent_messages=7, multimodal_attachments=[{"kind": "image"}])
     assert await lane.direct_reply(Mock(), _body("看图片"), context) is None
     call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_reply_computes_exact_difference_even_when_router_sets_analysis_false(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_observe",
+        AsyncMock(
+            return_value={
+                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
+                "source": "market_admin_catalog",
+            }
+        ),
+    )
+    llm_call = _patch_answer(monkeypatch, "should not be called")
+    payload = await lane._read_reply(
+        _body("在架和下架哪个多、多多少？"),
+        _context(),
+        {"action": "read", "queries": ["market"], "analysis": False},
+        None,
+    )
+    assert payload["success"] is True
+    assert "商品总数 198，在架 140，待审 0，受限 0，下架 58。" in payload["response"]
+    assert "在架更多，比下架多 82 个（140 - 58 = 82）。" in payload["response"]
+    llm_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_reply_computes_exact_ratio_without_entering_enterprise(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_observe",
+        AsyncMock(
+            return_value={
+                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
+                "source": "market_admin_catalog",
+            }
+        ),
+    )
+    llm_call = _patch_answer(monkeypatch, "should not be called")
+    payload = await lane._read_reply(
+        _body("下架商品占总数的百分之几？"),
+        _context(),
+        {"action": "read", "queries": ["market"], "analysis": True},
+        None,
+    )
+    assert payload["success"] is True
+    assert "下架 58 个，占商品总数 198 的 29.29%（58 / 198）。" in payload["response"]
+    llm_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_reply_passes_history_and_derived_metrics_for_ellipsis_followup(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_observe",
+        AsyncMock(
+            return_value={
+                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
+                "source": "market_admin_catalog",
+            }
+        ),
+    )
+    llm_call = _patch_answer(monkeypatch, "在架更多，比下架多 82 个。")
+    payload = await lane._read_reply(
+        _body("哪个多、多多少？"),
+        _context(),
+        {"action": "read", "queries": ["market"], "analysis": False},
+        None,
+        history=[
+            {"role": "user", "content": "查一下在架和下架商品数量"},
+            {"role": "assistant", "content": "商品总数 198，在架 140，下架 58。"},
+        ],
+    )
+    assert payload["success"] is True
+    assert "在架更多，比下架多 82 个。" in payload["response"]
+    llm_call.assert_awaited_once()
+    sent_messages = llm_call.await_args.args[0]
+    assert sent_messages[1]["content"] == "查一下在架和下架商品数量"
+    assert '"diff": 82' in sent_messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_direct_reply_injects_live_capability_summary_for_missing_source_triage(monkeypatch):
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(
+        lane,
+        "_capability_summary",
+        lambda ctx: "market(overview/catalog_query):市场商品目录；delivery(overview):企业客户与交付",
+    )
+    call = _patch_answer(
+        monkeypatch,
+        '{"action":"reply","reply":"当前未接入客户投诉数据源，无法查询上周谁投诉过。"}',
+    )
+    payload = await lane.direct_reply(
+        Mock(),
+        _body("上周谁投诉过？"),
+        _context(_actor_authorization={"account_kind": "admin"}),
+    )
+    assert payload is not None
+    assert payload["success"] is True
+    assert "未接入客户投诉数据源" in payload["response"]
+    system_prompt = call.await_args.args[0][0]["content"]
+    assert "当前账号已授权的后端能力与数据源清单：market(overview/catalog_query)" in system_prompt
+    assert "不要返回 enterprise 绕后台空转" in system_prompt
+
+
+def test_public_douyin_surface_never_receives_capability_inventory():
+    body = _body("上周谁投诉过？").model_copy(update={"source": "douyin_comment"})
+    messages = lane._messages(
+        body, _context(), False, capabilities="market(overview):市场商品"
+    )
+    assert "后端能力与数据源清单" not in messages[0]["content"]
+    assert "market(overview)" not in messages[0]["content"]
+
+
+def test_capability_summary_projects_authorized_tools_and_business_db_entities(monkeypatch):
+    fake_specs = {
+        ("market", "overview"): SimpleNamespace(description="市场商品汇总。平台只读", input_schema={}),
+        ("business_db", "read"): SimpleNamespace(
+            description="受控业务数据库读取",
+            input_schema={"properties": {"entity": {"enum": ["customers", "products"]}}},
+        ),
+    }
+    monkeypatch.setattr(
+        "app.application.capability_catalog.authorized_tool_specs",
+        lambda context, include_aiopen=True: fake_specs,
+    )
+    summary = lane._capability_summary(_context())
+    assert "market(overview):市场商品汇总" in summary
+    assert "business_db(read[customers,products]):受控业务数据库读取" in summary
+
+
+@pytest.mark.parametrize(
+    ("message", "rows", "expected"),
+    [
+        (
+            "在架和下架哪个少、少多少？",
+            {"market": {"counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58}}},
+            "下架更少，比在架少 82 个（140 - 58 = 82）。",
+        ),
+        (
+            "在架和下架哪个多？",
+            {"market": {"counts": {"total": 100, "listed": 50, "pending": 0, "restricted": 0, "delisted": 50}}},
+            "在架与下架一样多，均为 50 个（差值 0）。",
+        ),
+        (
+            "购买交付和体验交付哪个多、多多少？",
+            {"delivery": {"enterprise_customers": 10, "standard": {"total": 12}, "trial": {"total": 30}, "custom": {"total": 4}}},
+            "体验交付更多，比购买交付多 18 单（30 - 12 = 18）。",
+        ),
+        (
+            "最近任务失败率是多少？",
+            {"tasks": {"checked": 20, "failed": [{"task_id": "t1", "error": "x"}, {"task_id": "t2", "error": "y"}, {"task_id": "t3", "error": "z"}]}},
+            "最近 20 个任务中失败 3 个，失败率 15%（3 / 20）。",
+        ),
+        (
+            "下架占比是多少？",
+            {"market": {"counts": {"total": 0, "listed": 0, "pending": 0, "restricted": 0, "delisted": 0}}},
+            "商品总数为 0，无法计算占比。",
+        ),
+    ],
+)
+def test_deterministic_read_answer_covers_comparison_and_ratio_edge_cases(message, rows, expected):
+    assert lane._deterministic_read_answer(message, rows) == expected
+
+
+
+async def test_trusted_local_admin_visual_uses_server_history_not_caller_payload(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (32, 32), "white").save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"图中是白色。"}')
+    monkeypatch.setattr(
+        "app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True
+    )
+    monkeypatch.setattr(
+        "app.application.ai_chat.compat.persona.owned_recent_history",
+        lambda owner, body: [{"role": "assistant", "content": "SERVER_HISTORY_MARK"}],
+    )
+    context = _context(
+        recent_messages=[{"role": "user", "content": "CALLER_FORGED"}],
+        _local_admin_request=True,
+        local_user_id=1,
+        multimodal_attachments=[{
+            "kind": "image", "filename": "a.png", "mime_type": "image/png", "data_url": data_url
+        }],
+    )
+    payload = await lane.direct_reply(Mock(), _body("图里有什么"), context)
+    assert payload is not None and payload["success"] is True
+    sent = str(call.await_args.args[0])
+    assert "SERVER_HISTORY_MARK" in sent
+    assert "CALLER_FORGED" not in sent
+

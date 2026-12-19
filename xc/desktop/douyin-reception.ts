@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, session } from 'electron'
+import { BrowserWindow, dialog, net, session } from 'electron'
 import { comments } from './reception-comments'
 import { follow, inspectFollow } from './douyin-follow'
 import { createHash, createHmac } from 'node:crypto'
@@ -7,6 +7,87 @@ import { desktopWorkspaceToken } from './backend-env'
 type Data = Record<string, string>
 const origin = 'https://www.douyin.com'
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
+const MEDIA_HOST = /\.(douyinpic|douyinvod|douyin|bytecdn)\.com$/
+const MEDIA_MAX_BYTES = 12 * 1024 * 1024
+const MEDIA_MAX_CHARS = 24 * 1024 * 1024
+
+function sniffMediaMime(kind: 'image' | 'video', mime: string, bytes: Buffer): string {
+  if (kind === 'image') {
+    if (['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime)) return mime
+    if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
+    if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png'
+    if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP') return 'image/webp'
+    if (bytes.subarray(0, 3).toString() === 'GIF') return 'image/gif'
+    throw Error('image type')
+  }
+  if (['video/mp4', 'video/webm', 'video/quicktime'].includes(mime)) return mime
+  if (bytes.length >= 12 && bytes.subarray(4, 8).toString() === 'ftyp') {
+    return bytes.subarray(8, 12).toString().startsWith('qt') ? 'video/quicktime' : 'video/mp4'
+  }
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm'
+  throw Error('video type')
+}
+
+function fetchMediaBytes(ses: Electron.Session, raw: string): Promise<{ mime: string; bytes: Buffer }> {
+  return new Promise((resolve, reject) => {
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      reject(Error('url'))
+      return
+    }
+    if (url.protocol !== 'https:' || (url.origin !== origin && !MEDIA_HOST.test(url.hostname))) {
+      reject(Error('host'))
+      return
+    }
+    const req = net.request({
+      url: url.toString(), method: 'GET', session: ses, credentials: 'include', redirect: 'follow',
+      headers: { Referer: origin + '/', Accept: 'image/avif,image/webp,image/*,video/*,*/*;q=0.8' },
+    })
+    const chunks: Buffer[] = []
+    let total = 0
+    let settled = false
+    const fail = (error: Error) => {
+      if (settled) return
+      settled = true
+      req.abort()
+      reject(error)
+    }
+    req.on('response', response => {
+      if (response.statusCode !== 200) {
+        fail(Error('status'))
+        return
+      }
+      const mime = String(response.headers['content-type'] || '').split(';')[0].trim().toLowerCase()
+      response.on('data', (chunk: Buffer) => {
+        total += chunk.length
+        if (total > MEDIA_MAX_BYTES) {
+          fail(Error('size'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      response.on('end', () => {
+        if (settled) return
+        settled = true
+        resolve({ mime, bytes: Buffer.concat(chunks) })
+      })
+      response.on('error', () => fail(Error('response')))
+    })
+    req.on('error', () => fail(Error('request')))
+    req.on('abort', () => fail(Error('aborted')))
+    req.end()
+  })
+}
+
+function inlineMediaData(kind: 'image' | 'video', raw: string): string {
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
+  if (!match) throw Error('inline')
+  const bytes = Buffer.from(match[2], 'base64')
+  if (bytes.length > MEDIA_MAX_BYTES) throw Error('size')
+  return `data:${sniffMediaMime(kind, match[1].toLowerCase(), bytes)};base64,${match[2]}`
+}
 
 // Arm in the same isolated-world task as the read, so arrivals between IPC calls are retained.
 // A mutation is only a wakeup. Identity, content and send permission always come from a fresh read.
@@ -88,39 +169,53 @@ async function surface(profile: string, action: string, expected: string, reply:
   }
   if (fields.length !== 1 || !name) return { number, status: '无法唯一确认私信输入框' }
   const editor = fields[0], rect = editor.getBoundingClientRect()
-  let chat = editor.parentElement
-  while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
-  if (!chat || chat === document.body || chat.getBoundingClientRect().width > rect.width + 360)
+  const header = Array.from(document.querySelectorAll<HTMLElement>('[class*="ChatHeadertitle"]'))
+    .find(e => visible(e) && text(e))
+  // 昵称在主页 h1 与聊天标题栏可能差一个装饰 emoji/状态后缀，按字母数字汉字归一化比对。
+  const normalizeTitle = (value: string) => value.replace(/[^\p{L}\p{N}_-]+/gu, '').toLowerCase()
+  if (header && normalizeTitle(text(header)) !== normalizeTitle(name))
+    return { number, status: '等待核对本人会话标题' }
+  let chat = editor.closest<HTMLElement>('[class*="componentsRightPanelnotHeaderArea"],[class*="componentsRightPanelwrapper"]')
+  if (!chat) {
+    chat = editor.parentElement
+    while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
+  }
+  if (!chat || chat === document.body || (!header && !label(chat, name)) || chat.getBoundingClientRect().width > rect.width + 360)
     return { number, status: '等待核对本人会话标题' }
   const inbox = world.inbox
-  if (inbox && inbox.path === path && inbox.number === number && !inbox.editor && !chat.contains(inbox.opened)) {
+  if (inbox && inbox.path === path && inbox.number === number && !chat.contains(inbox.opened)) {
     inbox.editor = editor
     inbox.chat = chat
   }
   const boundDialog = inbox?.path === path && inbox.number === number && inbox.editor === editor && inbox.chat === chat
   if (action === 'open' || action === 'read' || action === 'verify') watch(chat, undefined, action === 'read' ? 3000 : 500)
   const frame = chat.getBoundingClientRect()
-  const avatars = all(chat, 'img').filter(e => {
+  const avatarAt = (e: HTMLImageElement) => {
     const b = e.getBoundingClientRect()
     return b.bottom <= rect.top && b.width >= 24 && b.width <= 54 && Math.abs(b.width-b.height) < 2 &&
       (Math.abs(b.left - frame.left) < 54 || Math.abs(b.right - frame.right) < 54)
-  }).sort((a,b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
+  }
+  // Consecutive messages from one sender share a single rendered avatar (or none at all),
+  // so locate every rendered message node instead of scanning only avatar images.
+  const boxes = all(chat, '[data-message-server-id]')
+    .filter(e => e.getBoundingClientRect().height > 0)
+    .sort((a,b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)
   let linked = true
   const records: string[][] = []
   const positions: DOMRect[] = []
   const media = new Map<number, HTMLImageElement | HTMLVideoElement>()
-  for (const avatar of avatars.slice(0, 8)) {
-    const bounds = avatar.getBoundingClientRect()
-    const side = bounds.left < frame.left + frame.width/2 ? 'in' : 'out'
-    const author = avatar.closest<HTMLAnchorElement>('a[href]')
+  for (const box of boxes.slice(0, 20)) {
+    const bounds = box.getBoundingClientRect()
+    const bubble = box.querySelector<HTMLElement>('[class*="messageMessageBoxcontentBox"]') || box
+    const side = box.querySelector('[class*="isFromMe"]') ? 'out'
+      : bubble.getBoundingClientRect().left > frame.left + frame.width/2 ? 'out' : 'in'
+    const avatar = all(box, 'img').find(e => avatarAt(e as HTMLImageElement)) as HTMLImageElement | undefined
+    const author = avatar?.closest<HTMLAnchorElement>('a[href]')
     if (side==='in' && author && (author.origin!==location.origin || author.pathname!==path))
       return {number, status:'来信头像与绑定主页不一致，未接待'}
-    let row = avatar.parentElement
-    while (row && row !== chat && !text(row) && all(row,'img,video').length < 2) row = row.parentElement
-    if (!row || row === chat || row.getBoundingClientRect().height > frame.height) continue
-    const asset = side === 'in' && all(row,'video,img').find(el => {
-      const box = el.getBoundingClientRect()
-      return el !== avatar && Math.max(box.width, box.height) >= 80 && !el.closest('a[href*="/user/"]')
+    const asset = side === 'in' && all(box,'video,img').find(el => {
+      const b = el.getBoundingClientRect()
+      return el !== avatar && Math.max(b.width, b.height) >= 80 && !el.closest('a[href*="/user/"]')
     })
     let tag = '', fingerprint = ''
     if (asset instanceof HTMLImageElement || asset instanceof HTMLVideoElement) {
@@ -130,9 +225,10 @@ async function surface(profile: string, action: string, expected: string, reply:
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source))
       fingerprint = Array.from(new Uint8Array(digest)).join('.')
     }
-    const body = tag || text(row).replace(/\s*(已读|未读)$/, '').trim() || all(row,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
+    const bodyEl = box.querySelector<HTMLElement>('[class*="messageMessageBoxmessageBody"]') || box
+    const body = tag || text(bodyEl).replace(/\s*(已读|未读)$/, '').trim() || all(box,'img').find(e => e !== avatar)?.getAttribute('alt') || '[表情]'
     if (side==='in' && !author && !records.some(([direction])=>direction==='out')) linked = false
-    positions.push(row.getBoundingClientRect())
+    positions.push(bounds)
     records.push(fingerprint ? [side,body,fingerprint] : [side,body])
   }
   if (!records.length) return { number, alias:name, empty:String(!!boundDialog), status:'等待首条私信' }
@@ -156,48 +252,100 @@ async function surface(profile: string, action: string, expected: string, reply:
   const id = JSON.stringify(records.slice(0, count < 0 ? records.length : count + 1))
   if (action === 'media') {
     if (id !== expected || direction !== 'in' || !linked) return {error:'来信画面来源未确认'}
-    const urls: string[] = []
+    const refs: Array<{kind:'image'|'video', url?:string, inline?:string}> = []
     try {
       for (const [i, asset] of media) {
         if (i >= Number(reply)) continue
         if (!asset.isConnected || !visible(asset)) throw Error()
-        if (asset instanceof HTMLImageElement) {
-          await asset.decode()
-          const canvas = document.createElement('canvas')
-          const scale = Math.min(1, 1600 / Math.max(asset.naturalWidth, asset.naturalHeight))
-          canvas.width = Math.round(asset.naturalWidth * scale)
-          canvas.height = Math.round(asset.naturalHeight * scale)
-          canvas.getContext('2d')!.drawImage(asset, 0, 0, canvas.width, canvas.height)
-          urls.unshift(canvas.toDataURL('image/jpeg', 0.9))
-        } else {
-          const src = new URL(asset.currentSrc)
-          if (src.origin !== location.origin && !(src.protocol === 'https:' &&
-            /\.(douyinvod|douyin|bytecdn)\.com$/.test(src.hostname))) throw Error()
-          const r = await fetch(src, {credentials:'omit', redirect:'error', signal:AbortSignal.timeout(15000)})
-          const size = Number(r.headers.get('content-length'))
-          if (!r.ok || !size || size > 12*1024*1024 || !/^video\/(mp4|webm|quicktime)$/.test(r.headers.get('content-type') || '')) {
-            await r.body?.cancel()
-            throw Error()
-          }
-          const blob = await r.blob()
-          if (blob.size !== size) throw Error()
-          urls.unshift(await new Promise<string>((resolve,reject) => {
+        const kind = asset instanceof HTMLVideoElement ? 'video' : 'image'
+        const raw = asset instanceof HTMLImageElement ? (asset.currentSrc || asset.src) : asset.currentSrc
+        if (!raw) throw Error()
+        if (raw.startsWith('https:')) {
+          const src = new URL(raw)
+          if (src.origin !== location.origin && !/\.(douyinpic|douyinvod|douyin|bytecdn)\.com$/.test(src.hostname)) throw Error()
+          if (asset instanceof HTMLImageElement) await asset.decode()
+          refs.unshift({kind, url:src.toString()})
+        } else if (raw.startsWith('data:')) {
+          refs.unshift({kind, inline:raw})
+        } else if (raw.startsWith('blob:')) {
+          if (asset instanceof HTMLImageElement) await asset.decode()
+          const response = await fetch(raw, {signal:AbortSignal.timeout(15000)})
+          const blob = await response.blob()
+          if (!response.ok || blob.size > 12*1024*1024) throw Error()
+          const inline = await new Promise<string>((resolve,reject) => {
             const file = new FileReader()
             file.onload = () => resolve(String(file.result))
             file.onerror = reject
             file.readAsDataURL(blob)
-          }))
-        }
-        if (urls.reduce((n,s) => n + s.length, 0) > 24*1024*1024) throw Error()
+          })
+          refs.unshift({kind, inline})
+        } else throw Error()
       }
-      if (urls.length) return {media:JSON.stringify(urls)}
+      if (refs.length) return {mediaRefs:JSON.stringify(refs)}
     } catch { return {error:'抖音画面不可读取或过大，请在小X对话上传原文件'} }
     return {error:'来信画面已变化'}
   }
-  if (action === 'verify') return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
-    records.length > 1 && records[1][0] === 'in' && records[1][1] === JSON.parse(expected)[0][1]) }
-  if (action === 'send' || action === 'confirm') {
-    if (id !== expected || direction !== 'in' || !linked) return { state: 'changed', error: '来信有变化，未发送' }
+  if (action === 'verify') {
+    const previous = JSON.parse(expected)[0] || []
+    return { visible: String(direction === 'out' && latest === reply && !/发送失败|重新发送/.test(text(chat)) &&
+      records.length > 1 && records[1][0] === previous[0] && records[1][1] === previous[1]) }
+  }
+  if (action === 'focus' || action === 'mediaDraft' || action === 'pasteImage') {
+    if (id !== expected || !linked || (action !== 'mediaDraft' && direction !== 'in'))
+      return {state:'changed', error:'来信有变化，未发送'}
+    const mediaDraft = () => {
+      const inline = !!editor.querySelector('img,video') || /background-image:\s*url/i.test(editor.innerHTML || '')
+      const top = editor.getBoundingClientRect().top
+      return inline || all(chat,'img,video').some(media => {
+        if (media.closest('[data-message-server-id],[class*="ChatHeader"],[class*="messageMessageBox"]')) return false
+        const box = media.getBoundingClientRect()
+        return box.width >= 24 && box.height >= 24 && box.bottom <= top + 16 && box.bottom >= top - 260
+      })
+    }
+    if (action === 'mediaDraft') return mediaDraft() ? {state:'ready'} : {state:'changed', error:'图片或视频未进入输入框'}
+    if (text(editor) || (editor as HTMLTextAreaElement).value?.trim())
+      return {error:'输入框已有草稿，未覆盖'}
+    editor.focus()
+    editor.click()
+    if (document.activeElement !== editor) return {error:'无法聚焦输入框'}
+    if (action === 'focus') return {state:'focused'}
+    const video = reply.startsWith('data:video/')
+    if (!video && !reply.startsWith('data:image/')) return {error:'媒体格式不支持'}
+    try {
+      const blob = await (await fetch(reply)).blob()
+      const kind = blob.type.startsWith('video/') ? 'video' : 'image'
+      if (!blob.size || blob.size > (kind === 'video' ? 12 : 8) * 1024 * 1024)
+        return {error:'图片或视频过大或为空'}
+      const ext = kind === 'video' ? (blob.type === 'video/quicktime' ? 'mov' : blob.type.split('/')[1] || 'mp4') : 'png'
+      const file = new File([blob], 'xiaox.' + ext, {type: blob.type || (video ? 'video/mp4' : 'image/png')})
+      const transfer = new DataTransfer()
+      transfer.items.add(file)
+      editor.dispatchEvent(new ClipboardEvent('paste', {clipboardData: transfer, bubbles: true, cancelable: true}))
+      await new Promise(done => setTimeout(done, 1000))
+      if (!mediaDraft()) {
+        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[type=file]'))
+        const input = inputs.find(el => {
+          const accept = (el.accept || '').toLowerCase()
+          return !accept || accept.includes('*') || accept.includes(kind)
+        })
+        if (input) {
+          input.files = transfer.files
+          input.dispatchEvent(new Event('change', {bubbles: true}))
+          await new Promise(done => setTimeout(done, kind === 'video' ? 1800 : 800))
+        }
+      }
+    } catch {
+      return {error:'图片或视频粘贴失败'}
+    }
+    return mediaDraft() ? {state:'ready'} : {state:'changed', error:'图片或视频未进入输入框'}
+  }
+  if (action === 'send' || action === 'confirm' || action === 'append') {
+    if (action === 'append') {
+      if (id !== expected || direction !== 'out' || !linked) return { state: 'changed', error: '来信有变化，未发送' }
+    } else if (action === 'confirm') {
+      // 任务回执追加在已发确认语之后，最后一条方向就是 out；确认只看会话指纹和草稿。
+      if (id !== expected || !linked) return { state: 'changed', error: '来信有变化，未发送' }
+    } else if (id !== expected || direction !== 'in' || !linked) return { state: 'changed', error: '来信有变化，未发送' }
     if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
@@ -260,10 +408,37 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (page.isLoadingMainFrame() || !page.getURL().startsWith(origin + '/')) return {status:'等待抖音登录'}
     const comment = action.startsWith('comment:')
     const args = [guest || profile,action.replace('comment:',''),id,reply].map(v=>JSON.stringify(v)).join(',')
-    return page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ',' + arm.toString() + ')'}])
+    try {
+      const result = await page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ',' + arm.toString() + ')'}])
+      if (action !== 'media' || !result || typeof result.mediaRefs !== 'string') return result
+      try {
+        const refs = JSON.parse(result.mediaRefs) as Array<{kind?: string, url?: string, inline?: string}>
+        if (!Array.isArray(refs) || !refs.length) return {error:'来信画面已变化'}
+        const urls: string[] = []
+        let total = 0
+        for (const ref of refs) {
+          const kind = ref.kind === 'video' ? 'video' : 'image'
+          if (typeof ref.inline === 'string') {
+            urls.push(inlineMediaData(kind, ref.inline))
+          } else if (typeof ref.url === 'string') {
+            const { mime, bytes } = await fetchMediaBytes(win.webContents.session, ref.url)
+            urls.push(`data:${sniffMediaMime(kind, mime, bytes)};base64,${bytes.toString('base64')}`)
+          } else throw Error('ref')
+          total += urls[urls.length - 1].length
+          if (total > MEDIA_MAX_CHARS) throw Error('total')
+        }
+        return {media:JSON.stringify(urls)}
+      } catch { return {error:'抖音画面不可读取或过大，请在小X对话上传原文件'} }
+    } catch (error) {
+      const message = String(error instanceof Error ? error.message : error)
+      if (win.isDestroyed() || page.isDestroyed() || /render frame was disposed|err_aborted|destroyed|navigat/i.test(message)) {
+        return {status:'等待页面响应'}
+      }
+      throw error
+    }
   }
   const wake = (w: BrowserWindow): Promise<number> =>
-    w.webContents.executeJavaScriptInIsolatedWorld(1001, [{code:'window.wake || 0'}])
+    w.webContents.executeJavaScriptInIsolatedWorld(1001, [{code:'window.wake || 0'}]).catch(()=>0)
   async function notifications(current: BrowserWindow) {
     const notes = await inspect(current,'comment:read')
     if (notes.x && notes.y && !current.isDestroyed()) {
@@ -375,7 +550,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       if (!live() && current===self) await recover()
       if (!live() || current!==self) return {status:'等待本机连接恢复'}
     }
-    const reading = data.action==='observe' && listening && peer
+    const reading = (data.action==='observe' || data.action==='followup') && listening && peer
     const [me, snapshot] = await Promise.all([inspect(current,'identify'),reading && inspect(reading,ready.has('dm') && !reopening ? 'read' : 'open')])
     if (!me.number) return data.action==='send' ? {error:'接待号未确认'} : {status:me.status || '等待接待主页'}
     if (me.role !== 'self') return {error:'请返回接待号主页'}
@@ -423,6 +598,13 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const win = event.guest ? guests.get(event.guest) : event.channel === 'dm' ? chat : current
       if (!win || win.isDestroyed()) return {error:'接待会话已关闭'}
       const isComment = event.channel==='comment'
+      const media = typeof data.media === 'string' && data.media.length <= MEDIA_MAX_CHARS
+        && (data.media.startsWith('data:image/') || data.media.startsWith('data:video/'))
+        ? data.media : ''
+      if (media) {
+        if (isComment) return {error:'评论不支持图片或视频发送'}
+        if (data.action === 'send') event.media = media
+      }
       const receipt = () => {
         if (data.action==='commit') console.info('[小X接待] 已读回',event.channel,'读回ms',Date.now()-submitted,'识别至读回ms',Date.now()-detected)
         return {action:'receipt',service,owner,guest:event.guest || '',channel:event.channel,event:event.event,reply:data.reply,status:'已在原会话读回'}
@@ -435,8 +617,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         return receipt()
       }
       let result: Data
+      let outboundMedia = ''
       if (data.action === 'commit') {
         if (!event.reply || event.reply !== data.reply) return {error:'草稿已变化'}
+        outboundMedia = event.media || ''
         pending = undefined
         result = {state:'enter'}
       } else if (isComment) {
@@ -480,7 +664,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
           const end = Date.now()+450
           await Promise.race([delay(450), win.webContents.executeJavaScriptInIsolatedWorld(1001, [{
             code:'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))'
-          }])])
+          }]).catch(()=>false)])
           let probe = await inspect(win,action,event.id,data.reply)
           if (!['insert','enter','ready'].includes(probe.state) && Date.now()<end) {
             await delay(end-Date.now())
@@ -501,6 +685,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
             return {error:prepared.error || prepared.status || '评论尚未就绪'}
           }
         }
+      } else if (event.media) {
+        const prepared = await inspect(win,'pasteImage',event.id,event.media)
+        if (prepared.state !== 'ready') return {error: prepared.error || '图片未进入输入框'}
+        result = {state:'enter'}
       } else {
         result = await inspect(win,'send',event.id,data.reply)
         if (result.state==='changed') {
@@ -517,7 +705,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         }
         // Never send a global key. Only submit the draft to its own web contents.
         if (!live() || win.isDestroyed() || (win!==self && win!==peer && win!==guests.get(event.guest))) return {error:'操作已停止'}
-        const check = await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
+        const check = outboundMedia
+          ? await inspect(win,'mediaDraft',event.id)
+          : await inspect(win,isComment?'comment:confirm':'confirm',event.id,data.reply)
         if (check.state!=='ready' || !live() || win.isDestroyed()) {
           console.info('[小X接待] 发送前已停止',event.channel,check.state,check.status,check.error)
           return {error:check.error || check.status || '发送前输入焦点或草稿已变化'}
@@ -561,6 +751,31 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }
     const dm = snapshot || await inspect(chat,'read')
+    if (data.action === 'followup') {
+      if (data.scope !== scope || !listening) return {error:'接待授权已变化'}
+      if (pending) return {status:'正在处理当前来信'}
+      if (dm.number !== owner) return {status:'正在核对本人会话'}
+      if (!data.reply || Array.from(String(data.reply)).length > 240) return {error:'回复内容不匹配'}
+      if (!dm.id || dm.direction !== 'out' || dm.clean !== 'true') return {status:'等待当前会话就绪'}
+      const sent = await inspect(chat, 'append', dm.id, data.reply)
+      if (sent.state !== 'enter') return {error: sent.error || sent.status || '无法确认发送目标'}
+      await delay(150)
+      const check = await inspect(chat, 'confirm', dm.id, data.reply)
+      if (check.state !== 'ready' || current !== self || !live()) return {status:'发送前输入焦点或草稿已变化'}
+      generated = Date.now()
+      submitted = Date.now()
+      console.info('[小X接待] 提交任务回执 dm')
+      chat.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
+      chat.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
+      do {
+        const proof = await inspect(chat, 'verify', dm.id, data.reply)
+        if (proof.visible === 'true')
+          return {action:'receipt', service, owner, guest:'', channel:'dm', event:data.followup || '', reply:data.reply, status:'已在原会话读回'}
+        if (proof.visible === 'false') await wake(chat)
+        else await delay(500)
+      } while (Date.now()-submitted < 4000 && current===self)
+      return {error:'发送状态未确认，请在抖音核对，勿重发'}
+    }
     let changedInbox=false, refreshOwner=false
     if (dm.id && dm.number===owner && me.unread) {
       const increased = unread>=0 && Number(me.unread)>unread
@@ -655,8 +870,10 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       ready.add(channel)
       detected = Date.now()
       let media = ''
-      if (channel === 'dm' && item.mediaCount) {
-        const read = await inspect(chat,'media',item.id,item.mediaCount)
+      if ((channel === 'dm' || channel === 'guest') && item.mediaCount) {
+        const source = channel === 'guest' ? guests.get(guest) : chat
+        if (!source) return {status:'来信画面来源未确认'}
+        const read = await inspect(source,'media',item.id,item.mediaCount)
         if (current !== self || !live() || !read.media) return {status:read.error || '未取得来信画面'}
         media = read.media
       }
@@ -670,7 +887,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (refreshOwner) {
       reopening = true
-      await chat.loadURL(origin+'/user/'+profile)
+      try {
+        await chat.loadURL(origin+'/user/'+profile)
+      } catch {
+        // 页面自身重定向或并发刷新会中止本次加载，交给下一轮核对，不中断接待。
+      }
       return {status:'正在同步本人会话'}
     }
     if (notes.list) ready.add('comment')
