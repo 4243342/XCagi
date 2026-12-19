@@ -228,9 +228,7 @@ async def _platform_sse_frames(iterator: Any) -> AsyncIterator[Dict[str, Any]]:
     buffer = ""
     async for item in iterator:
         text = (
-            item.decode("utf-8", errors="replace")
-            if isinstance(item, bytes)
-            else str(item or "")
+            item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item or "")
         )
         buffer += text
         while "\n\n" in buffer:
@@ -716,9 +714,7 @@ async def openai_chat_completions(
 
     if body.stream:
         if out is not None:
-            return _oai_streaming_response(
-                _openai_replay_stream(out, body.model, include_usage)
-            )
+            return _oai_streaming_response(_openai_replay_stream(out, body.model, include_usage))
         platform_response = await stream_billed_llm_chat(
             request,
             db,

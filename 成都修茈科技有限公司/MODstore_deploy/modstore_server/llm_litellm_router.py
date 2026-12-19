@@ -874,9 +874,7 @@ async def _stream_impl(
                         else {}
                     ),
                 }
-            for event in _stream_delta_events(
-                chunk, pending_calls, on_reasoning, emit_reasoning
-            ):
+            for event in _stream_delta_events(chunk, pending_calls, on_reasoning, emit_reasoning):
                 yield event
     except asyncio.CancelledError:
         outcome = "cancelled"

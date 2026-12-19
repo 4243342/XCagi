@@ -234,9 +234,7 @@ async def stream_openai_compatible(
             choice0 = (data.get("choices") or [{}])[0] or {}
             delta = choice0.get("delta") or {}
             trace = (
-                delta.get("reasoning_content")
-                or delta.get("reasoning")
-                or delta.get("thinking")
+                delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
             )
             if isinstance(trace, str) and trace:
                 if on_reasoning:

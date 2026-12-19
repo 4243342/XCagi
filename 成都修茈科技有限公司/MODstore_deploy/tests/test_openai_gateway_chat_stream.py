@@ -104,8 +104,7 @@ async def test_openai_chat_completions_streams_reasoning_content_and_tools(monke
         for c in events
     )
     content = "".join(
-        (c.get("choices") or [{}])[0].get("delta", {}).get("content", "")
-        for c in events
+        (c.get("choices") or [{}])[0].get("delta", {}).get("content", "") for c in events
     )
     assert content == "Hello world"
     finish = next(c for c in events if c.get("choices") and c["choices"][0].get("finish_reason"))
@@ -152,9 +151,10 @@ async def test_openai_chat_completions_stream_replays_completed_receipt(monkeypa
     )
     chunks = [item async for item in response.body_iterator]
     events = _parse_sse(chunks)
-    assert "".join(
-        (c.get("choices") or [{}])[0].get("delta", {}).get("content", "") for c in events
-    ) == "cached"
+    assert (
+        "".join((c.get("choices") or [{}])[0].get("delta", {}).get("content", "") for c in events)
+        == "cached"
+    )
     assert events[-1]["choices"][0]["finish_reason"] == "stop"
     assert chunks[-1] == "data: [DONE]\n\n"
 
@@ -217,9 +217,7 @@ async def test_sync_chat_attempt_timeout_not_capped_at_90_seconds(monkeypatch):
         base_url="http://127.0.0.1:14000/v1",
     )
     monkeypatch.setattr(llm_billed_chat, "_chat_total_deadline_s", lambda: 1200.0)
-    monkeypatch.setattr(
-        llm_billed_chat, "resolve_chat_route_snapshot", Mock(return_value=route)
-    )
+    monkeypatch.setattr(llm_billed_chat, "resolve_chat_route_snapshot", Mock(return_value=route))
     captured: dict = {}
 
     async def once(*args, **kwargs):
