@@ -207,7 +207,7 @@ async function start() {
           const watchDeadline = performance.now() + 240000
           while (decision.action === 'watch' && generation === id) {
             if (performance.now() > watchDeadline) {
-              decision = { action: 'skip', event, review: '小X回复超时，请在本机小X查看原任务' }
+              decision = { action: 'skip', event: event.event, review: '小X回复超时，请在本机小X查看原任务' }
               break
             }
             status.value = decision.status

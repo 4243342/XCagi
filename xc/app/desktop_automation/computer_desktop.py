@@ -94,7 +94,7 @@ def _failed(
         "steps_completed": completed,
         "verified": False,
     }
-    if completed == 0 and not uncertain:
+    if completed == 0 and not uncertain and status == "failed":
         payload["execution"] = {
             "outcome": "not_executed",
             "committed": False,
