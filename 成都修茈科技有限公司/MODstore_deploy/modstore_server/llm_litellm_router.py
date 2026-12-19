@@ -691,6 +691,7 @@ def _stream_delta_events(
     chunk: Any,
     pending_calls: Dict[int, Dict[str, Any]],
     on_reasoning: Callable[[str], None] | None = None,
+    emit_reasoning: bool = False,
 ) -> List[Dict[str, Any]]:
     events: List[Dict[str, Any]] = []
     choices = getattr(chunk, "choices", None) or []
@@ -698,14 +699,17 @@ def _stream_delta_events(
         return events
     choice0 = choices[0]
     delta = getattr(choice0, "delta", None)
-    if on_reasoning and delta is not None:
+    if delta is not None:
         trace = (
             getattr(delta, "reasoning_content", None)
             or getattr(delta, "reasoning", None)
             or getattr(delta, "thinking", None)
         )
         if isinstance(trace, str) and trace:
-            on_reasoning(trace)
+            if on_reasoning:
+                on_reasoning(trace)
+            if emit_reasoning:
+                events.append({"type": "reasoning", "delta": trace})
     content = getattr(delta, "content", None) if delta is not None else None
     if on_reasoning is not None and content is not None and not isinstance(content, str):
         raise ValueError("咨询模型返回了无法识别的正文格式")
@@ -778,6 +782,7 @@ async def _stream_impl(
     tool_choice: Any,
     fallbacks: Optional[List[Dict[str, Any]]],
     on_reasoning: Callable[[str], None] | None = None,
+    emit_reasoning: bool = False,
     response_format: Optional[Dict[str, str]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     from modstore_server.strategic_portfolio_usage import (
@@ -869,7 +874,9 @@ async def _stream_impl(
                         else {}
                     ),
                 }
-            for event in _stream_delta_events(chunk, pending_calls, on_reasoning):
+            for event in _stream_delta_events(
+                chunk, pending_calls, on_reasoning, emit_reasoning
+            ):
                 yield event
     except asyncio.CancelledError:
         outcome = "cancelled"
@@ -902,6 +909,7 @@ def stream_events(
     tool_choice: Any = None,
     fallbacks: Optional[List[Dict[str, Any]]] = None,
     on_reasoning: Callable[[str], None] | None = None,
+    emit_reasoning: bool = False,
     response_format: Optional[Dict[str, str]] = None,
 ) -> Optional[AsyncIterator[Dict[str, Any]]]:
     """返回 LiteLLM 流事件迭代器；不支持时返回 ``None`` 由调用方降级。"""
@@ -929,6 +937,7 @@ def stream_events(
         tool_choice=tool_choice,
         fallbacks=fallbacks,
         on_reasoning=on_reasoning,
+        emit_reasoning=emit_reasoning,
         response_format=response_format,
     )
 

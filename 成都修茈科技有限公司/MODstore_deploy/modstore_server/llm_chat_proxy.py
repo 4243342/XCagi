@@ -69,14 +69,14 @@ def _timeout_seconds(name: str, default: float) -> float:
 
 _LLM_TIMEOUT = httpx.Timeout(
     connect=15.0,
-    read=_timeout_seconds("MODSTORE_LLM_READ_TIMEOUT", 60.0),
+    read=_timeout_seconds("MODSTORE_LLM_READ_TIMEOUT", 600.0),
     write=60.0,
     pool=30.0,
 )
 _STREAM_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connections=200)
 _STREAM_TIMEOUT = httpx.Timeout(
     connect=15.0,
-    read=_timeout_seconds("MODSTORE_LLM_STREAM_READ_TIMEOUT", 180.0),
+    read=_timeout_seconds("MODSTORE_LLM_STREAM_READ_TIMEOUT", 600.0),
     write=60.0,
     pool=30.0,
 )
@@ -537,6 +537,7 @@ async def chat_dispatch_stream(
     tool_choice: Any = None,
     fallbacks: Optional[List[Dict[str, Any]]] = None,
     on_reasoning: Callable[[str], None] | None = None,
+    emit_reasoning: bool = False,
     response_format: Optional[Dict[str, str]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     require_manual_life_capability()
@@ -578,6 +579,9 @@ async def chat_dispatch_stream(
     if not token_plan:
         from modstore_server.llm_litellm_router import stream_events as router_stream_events
 
+        routed_kwargs: Dict[str, Any] = {}
+        if emit_reasoning:
+            routed_kwargs["emit_reasoning"] = True
         routed_events = router_stream_events(
             provider,
             api_key=api_key,
@@ -590,6 +594,7 @@ async def chat_dispatch_stream(
             fallbacks=fallbacks,
             on_reasoning=on_reasoning,
             response_format=response_format,
+            **routed_kwargs,
         )
         if routed_events is not None:
             async with aclosing(_with_processing_status(routed_events)) as events:
@@ -613,6 +618,9 @@ async def chat_dispatch_stream(
         return
     if provider in OAI_COMPAT_OPENAI_STYLE_PROVIDERS:
         b = _normalize_openai_base(provider, base_url, api_key)
+        openai_kwargs: Dict[str, Any] = {}
+        if emit_reasoning:
+            openai_kwargs["emit_reasoning"] = True
         async with aclosing(
             _with_processing_status(
                 stream_openai_compatible(
@@ -626,6 +634,7 @@ async def chat_dispatch_stream(
                     tool_choice=tool_choice,
                     on_reasoning=on_reasoning,
                     response_format=response_format,
+                    **openai_kwargs,
                 )
             )
         ) as events:
