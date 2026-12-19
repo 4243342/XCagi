@@ -24,7 +24,7 @@ def contract_root() -> Path:
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
     # #3186 adds OpenAI chat completions streaming, reasoning deltas and long-task timeouts.
-    "modstore_server": "c465e825f1ea91cc6fc0079c6121972b0a9fab80",
+    "modstore_server": "27c1a009f5eccd14c864934515b49a9f4c52e902",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
