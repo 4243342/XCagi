@@ -64,7 +64,7 @@ _IDENTITY_GUARD = (
 )
 _ROUTER_PROMPT = (
     '只返回一个 JSON 对象，不要代码块或解释：'
-    '{"action":"reply","reply":"..."} 直接聊天回复；'
+    '{"action":"reply","reply":"根据对方消息自然回答"} 直接聊天回复；'
     '{"action":"enterprise"} 需要实际执行操作、处理文件、运行工具、多步任务、等待审批或续办；'
     '{"action":"douyin_follow",...} 处理抖音关注或聊天好友指令。'
     "寒暄、追问、确认、解释、可行性或边界咨询、基于已有事实的追问，直接用 reply 自然回答；"
@@ -74,6 +74,7 @@ _ROUTER_PROMPT = (
     "纯算术、百分比、单位换算、日期计算或常识等不依赖实时业务数据的提问，直接 action=reply 当场算清给出结果，"
     "不转 enterprise，也不要因为句子里有数字就当成业务查询。"
     "reply 要像正常聊天一样简洁自然，不输出 Markdown 标题、列表、内部字段或执行状态术语；"
+    "reply 字段必须填写真实回复正文，不能照抄示例、只输出省略号或占位文本；"
     "不得声称已执行业务、已查数据或已发送消息，也不得猜测未知事实。"
     "用户明确要求输出格式（如严格 JSON、只报指定数字或字段、不要多余文字或代码块）时，reply 必须逐字遵守："
     "只输出要求的格式和字段，要求 JSON 时整条 reply 就是可解析的 JSON，不添加解释、标题或额外统计。"
@@ -306,6 +307,7 @@ def _messages(
             "被问身份或底层模型时只回答你是小X，不要自称 Kimi 或其他上游模型名。"
             "不输出内部术语、执行状态或格式标记。"
             '只返回一个 JSON 对象：{"action":"reply","reply":"不超过80字的一句话回复"}。'
+            "reply 字段必须填写真实回复正文，不能照抄示例、只输出省略号或占位文本。"
         )
     else:
         if capabilities:
@@ -313,7 +315,7 @@ def _messages(
                 f"当前账号已授权的后端能力与数据源清单：{capabilities}。"
                 "分诊前必须先核对上述清单：若用户只请求查询某类业务记录或外部数据（如客户投诉、售后记录、未接入的外部台账等），"
                 "且上述清单中没有任何对应的数据源或工具（也不属于知识库文档、会话历史或个人记忆查询），"
-                '不要返回 enterprise 绕后台空转，直接返回 {"action":"reply","reply":"..."} 坦诚说明当前未接入该数据源、无法查询，并简明告知目前可查范围。'
+                '不要返回 enterprise 绕后台空转，直接返回 {"action":"reply","reply":"当前未接入该数据源，无法查询。"} 坦诚说明当前未接入该数据源、无法查询，并简明告知目前可查范围。'
                 "注意：未接入数据源应说明“当前未接入该数据源，无法查询”，不要误说“没有权限”。"
                 "仅当清单确有对应能力，或需要实际执行、写入、审批、处理文件时，才返回 enterprise。"
             )
@@ -415,6 +417,23 @@ def _json_objects(text: str):
         pos = start + end
 
 
+_PLACEHOLDER_REPLIES = frozenset(
+    {
+        "...",
+        "…",
+        "不超过80字的一句话回复",
+        "这里填写真实回复正文",
+        "<填写自然回复正文>",
+    }
+)
+_PLACEHOLDER_ONLY = re.compile(r"^[.。…·\s]+$")
+
+
+def _placeholder_reply(reply: str) -> bool:
+    text = reply.strip()
+    return not text or text in _PLACEHOLDER_REPLIES or bool(_PLACEHOLDER_ONLY.fullmatch(text))
+
+
 def _decision_from(parsed: dict[str, Any]) -> dict[str, Any] | None:
     action = parsed.get("action")
     if action in ("enterprise", "read", "douyin_follow"):
@@ -424,7 +443,7 @@ def _decision_from(parsed: dict[str, Any]) -> dict[str, Any] | None:
     reply = parsed.get("reply")
     if reply is None and action is None:
         reply = parsed.get("content")
-    if not isinstance(reply, str) or not reply.strip():
+    if not isinstance(reply, str) or _placeholder_reply(reply):
         return None
     try:
         reply.encode("utf-8")
@@ -450,7 +469,7 @@ def _partial_reply(text: str) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()
-    return value or None
+    return value if not _placeholder_reply(value) else None
 
 
 def _decision(response: Any) -> dict[str, Any] | None:
@@ -478,7 +497,7 @@ def _decision(response: Any) -> dict[str, Any] | None:
                         continue
                     return {"action": "reply", "reply": recovered}
         return None
-    if not cleaned:
+    if not cleaned or _placeholder_reply(cleaned):
         return None
     try:
         cleaned.encode("utf-8")
