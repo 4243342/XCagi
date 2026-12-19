@@ -170,6 +170,48 @@ def products_batch(request: Request, body: dict[str, Any]) -> JSONResponse:
     return _run_product_capability(request, "batch_create", {"products": mapped})
 
 
+def products_import_sheet(request: Request, body: dict[str, Any]) -> JSONResponse:
+    """Import explicit-user product rows via the owned tenant product store."""
+    from app.application.facades.excel_facade import get_product_import_service
+    from app.domain.shared_services.product_import_service import normalize_product_import_rows
+    from app.infrastructure.auth.dependencies import require_permission
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+
+    user = require_permission("product.edit")(request)
+    if getattr(request.state, "tutorial_active", False):
+        raise HTTPException(status_code=403, detail="教学空间不能导入正式产品资料")
+    tenant_id = user.tenant_id
+    if type(tenant_id) is not int or tenant_id <= 0:
+        raise HTTPException(status_code=403, detail="导入产品需要企业账号")
+    gate = _write_gate(request)
+    if gate:
+        return JSONResponse(gate, status_code=403)
+    rows = body.get("data")
+    mapping = body.get("field_mapping")
+    if not isinstance(rows, list) or not rows or len(rows) > 2000:
+        raise HTTPException(status_code=422, detail="请选择包含 1 至 2000 行产品的文件")
+    if mapping is not None and not isinstance(mapping, dict):
+        raise HTTPException(status_code=422, detail="产品表头映射格式不正确")
+    try:
+        data = normalize_product_import_rows(rows, mapping)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    with owned_tenant_scope(tenant_id):
+        result = get_product_import_service().import_data(data)
+    imported, skipped, failed = (result[key] for key in ("imported", "skipped", "failed"))
+    if result.get("error"):
+        return JSONResponse(
+            {"success": False, "message": "导入未确认，请先核对产品列表，不要重复提交"},
+            status_code=500,
+        )
+    return JSONResponse({
+        "success": failed == 0,
+        "message": (f"导入 {imported} 条，跳过 {skipped} 条，失败 {failed} 条" if failed else ""),
+        "imported": imported, "skipped": skipped, "failed": failed,
+    })
+
+
 __all__ = [
     "is_erp_products_via_service_enabled",
     "products_add",
@@ -177,6 +219,7 @@ __all__ = [
     "products_batch_delete",
     "products_delete",
     "products_get",
+    "products_import_sheet",
     "products_list",
     "products_product_names",
     "products_update",

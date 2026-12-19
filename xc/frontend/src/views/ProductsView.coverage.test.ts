@@ -893,10 +893,10 @@ describe('ProductsView.coverage', () => {
       await state.handleImport(event)
       await flushPromises()
       const firstCall = mockApiPost.mock.calls[0]
-      expect(firstCall[0]).toBe('/api/excel/data/extract/upload')
+      expect(firstCall[0]).toBe('/api/excel/data/extract/upload?strict_headers=true')
       expect(firstCall[2].headers).toEqual({ 'Content-Type': 'multipart/form-data' })
       const secondCall = mockApiPost.mock.calls[1]
-      expect(secondCall[0]).toBe('/api/excel/data/import/products')
+      expect(secondCall[0]).toBe('/api/mod/xcagi-erp-domain-bridge/products/import-sheet')
       expect(firstCall[1].has('parse_mode')).toBe(false)
       expect(secondCall[1].options.replace_attendance_detail_tagged).toBeUndefined()
       expect(wrapper.text()).not.toContain('导入人员')
