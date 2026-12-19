@@ -226,6 +226,7 @@ def public_run_dict(
     read_run: Callable[[str], Any] | None = None,
     principal: AgentPrincipal | None = None,
     compact: bool = False,
+    lite: bool = False,
 ) -> dict[str, Any]:
     from app.application.agent_orchestrator.run_model_support import read_result_history
     from app.application.agent_orchestrator.run_state_dimensions import run_requires_input
@@ -237,7 +238,11 @@ def public_run_dict(
 
     # to_dict shares metadata with the stored run: redact only the recursive copy.
     raw = run.to_dict()
-    if compact:
+    if lite:
+        from app.application.agent_runtime.public_result import lite_run_payload
+
+        raw = lite_run_payload(raw)
+    elif compact:
         # Task polling needs the complete receipt, steps and chat events. Keep
         # large model request journals and planning diagnostics on detail reads.
         # Derive status and capacity from the unmodified authoritative run below.
@@ -264,7 +269,26 @@ def public_run_dict(
     readable = read_result_history(run) is not None
     if not readable:
         data.update(final_output={}, artifacts=[], requires_reconciliation=True, retryable=False)
-    elif run.status == "completed" and run.metadata.get("cross_module_dispatch") == "approved":
+    if lite:
+        data["attention_state"] = attention_for_status(
+            run.status,
+            approval_status=data.get("approval_status", ""),
+            input_required=False,
+        )
+        data["outcome_uncertain"] = run_outcome_uncertain(run)
+        data["call_receipts"] = []
+        from app.application.agent_orchestrator.tool_permission import redact
+
+        data = redact(data)
+        metadata = data.get("metadata") or {}
+        if metadata.get("runtime_type") == "xiaox" or (
+            metadata.get("runtime_context") or {}
+        ).get("source") == "xiaox_runtime":
+            from app.application.agent_runtime.gateway import public_runtime_result
+
+            data = public_runtime_result(data)
+        return data
+    if readable and run.status == "completed" and run.metadata.get("cross_module_dispatch") == "approved":
         from app.application.agent_orchestrator.cross_module_execution import settled_import_status
 
         phase = settled_import_status(run)

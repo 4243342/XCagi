@@ -297,6 +297,7 @@ def create_agent_run(
 @router.get("/api/agent/runs", response_model=None)
 def list_agent_runs(
     limit: int = Query(default=50, ge=1, le=200),
+    compact: bool = Query(default=False),
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any] | JSONResponse:
     try:
@@ -320,8 +321,10 @@ def list_agent_runs(
                             run, execution_for_run(run, executions.get(run.run_id))
                         ),
                         read_run=repository.get,
+                        compact=compact,
+                        lite=compact and index >= 2,
                     )
-                    for run in runs
+                    for index, run in enumerate(runs)
                 ],
                 count=len(runs),
             )

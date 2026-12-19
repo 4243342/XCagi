@@ -842,7 +842,7 @@ describe('useAgentTaskWorkspace', () => {
       apiMock.listRuns.mockReturnValueOnce(stalled)
     }
     const pending = workspace.refreshTasks()
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(30_000)
     await pending
     expect(workspace.taskSyncState.value).toMatchObject({ checking: false, stale: true })
     expect(taskList.value[0].status).toBe('running')

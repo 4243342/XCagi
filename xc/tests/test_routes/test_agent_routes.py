@@ -206,6 +206,51 @@ def test_compact_task_list_preserves_receipts_and_leaves_detail_intact(monkeypat
     assert detail["active_run"]["outcome_uncertain"] is True
 
 
+def test_compact_task_list_trims_historical_rows_after_first_two():
+    repo = get_agent_run_repository()
+    run_ids = set()
+    for index in range(3):
+        run = repo.save(
+            AgentRun(
+                user_id="u1",
+                message=f"历史任务 {index}",
+                status="unknown",
+                metadata={
+                    "task_context": {"task_id": f"lite-history-{index}", "attempt": 1},
+                    "runtime_context": {"api_key": "sk-secret-value"},
+                    "diagnostic_blob": "x" * 4096,
+                },
+                final_output={"outcome_unknown": True},
+            )
+        )
+        run.steps = [AgentStep(node_id=f"node-{index}", tool_id="t", action="a", status="completed")]
+        repo.save(run)
+        run_ids.add(run.run_id)
+    response = _client().get("/api/agent/tasks?compact=true&limit=50")
+    assert response.status_code == 200
+    ours = [
+        row
+        for row in response.json()["data"]
+        if row.get("active_run_id") in run_ids and row.get("active_run")
+    ]
+    lite = [row for row in ours if row["active_run"]["steps"] == []]
+    full = [row for row in ours if row["active_run"]["steps"] != []]
+    assert lite and full
+    lite_run = lite[0]["active_run"]
+    assert lite_run["final_output"] == {}
+    assert lite_run["call_receipts"] == []
+    assert "diagnostic_blob" not in lite_run["metadata"]
+    assert lite_run["metadata"]["runtime_context"]["api_key"] == "***"
+    runs = _client().get("/api/agent/runs?compact=true&limit=50")
+    assert runs.status_code == 200
+    lite_runs = [
+        item
+        for item in runs.json()["data"]
+        if item["run_id"] in run_ids and item["final_output"] == {}
+    ]
+    assert lite_runs and lite_runs[0]["call_receipts"] == []
+
+
 def test_empty_tenant_does_not_deduplicate_another_tenants_task():
     body = {
         "task_id": "same-id",
