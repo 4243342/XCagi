@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, effectScope, nextTick, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTaskSummary } from '@/api/agentRuns'
-import { resolveWorkspaceSessionId, useRoutedTaskWorkspace, useTaskApprovalFeedback } from './useRoutedTaskWorkspace'
+import { resolveWorkspaceSessionId, selectConversationApprovalTask, useRoutedTaskWorkspace, useTaskApprovalFeedback } from './useRoutedTaskWorkspace'
 
 const apiMock = vi.hoisted(() => ({ markTaskRead: vi.fn(), getRun: vi.fn(), continueRun: vi.fn() }))
 const toast = vi.hoisted(() => vi.fn())
@@ -378,5 +378,106 @@ describe('task approval feedback', () => {
       approval_grant: 'fresh', runtime_context: { source: 'chat_run_trace_approval' },
     })
     expect(syncSessionMessages).toHaveBeenCalledOnce()
+  })
+})
+
+function makeTaskSummary(overrides: Partial<AgentTaskSummary>): AgentTaskSummary {
+  return {
+    task_id: 'task-default',
+    user_id: 'owner',
+    title: '默认任务',
+    source: 'agent',
+    task_type: 'agent',
+    status: 'waiting_user',
+    attention_state: 'approval_required',
+    approval_required: true,
+    attempt: 1,
+    run_count: 1,
+    ...overrides,
+  }
+}
+
+describe('selectConversationApprovalTask', () => {
+  const root = makeTaskSummary({
+    task_id: 'run-root',
+    root_run_id: 'run-root',
+    active_run_id: 'run-root',
+    conversation_id: 'chat-1',
+    title: '生成经营分析报告',
+  })
+  const child = makeTaskSummary({
+    task_id: 'codex-approval',
+    root_run_id: 'run-root',
+    active_run_id: 'run-child-approval',
+    conversation_id: 'chat-1',
+    title: 'generate_office_document.execute',
+  })
+  const otherConversation = makeTaskSummary({
+    task_id: 'run-other',
+    active_run_id: 'run-other',
+    conversation_id: 'chat-2',
+  })
+
+  it('selects the actionable child run for the current conversation and root', () => {
+    const selected = selectConversationApprovalTask(
+      [root, child, otherConversation],
+      'chat-1',
+      'run-root',
+    )
+
+    expect(selected?.task_id).toBe('codex-approval')
+    expect(selected?.active_run_id).toBe('run-child-approval')
+  })
+
+  it('does not leak approval tasks from another conversation', () => {
+    expect(selectConversationApprovalTask([root, child, otherConversation], 'chat-missing', 'run-root')).toBeNull()
+  })
+
+  it('returns a root approval when no child approval exists', () => {
+    const completed = makeTaskSummary({
+      task_id: 'codex-done',
+      status: 'completed',
+      attention_state: 'result_unread',
+      approval_required: false,
+      conversation_id: 'chat-1',
+    })
+
+    expect(selectConversationApprovalTask([root, completed], 'chat-1', 'run-root')?.task_id).toBe('run-root')
+  })
+
+  it('returns null when the current conversation has no approval task', () => {
+    const completed = makeTaskSummary({
+      task_id: 'codex-done',
+      status: 'completed',
+      attention_state: 'result_unread',
+      approval_required: false,
+      conversation_id: 'chat-1',
+    })
+
+    expect(selectConversationApprovalTask([completed], 'chat-1', '')).toBeNull()
+  })
+
+  it('exposes the child approval in the chat header even without a taskId route', () => {
+    const currentSessionId = ref('chat-1')
+    const scope = effectScope()
+    const workspace = scope.run(() => useRoutedTaskWorkspace({
+      props: {},
+      currentSessionId,
+      taskList: ref([]),
+      filteredTaskList: ref([]),
+      activeTaskId: ref(''),
+      taskSummaries: ref([root, child, otherConversation]),
+      loadSession: vi.fn(),
+    }))!
+
+    expect(workspace.workspaceMode.value).toBe(false)
+    expect(workspace.showContextBar.value).toBe(true)
+    expect(workspace.conversationApprovalTask.value?.task_id).toBe('codex-approval')
+    expect(workspace.contextHeader.value).toMatchObject({
+      title: '生成经营分析报告',
+      status: 'waiting_approval',
+      approvalRequired: true,
+      progress: 0,
+    })
   })
 })

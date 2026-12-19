@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复历史会话读取在特定数据库执行计划下等待数十秒、页面退回欢迎语的问题；当前对话内的子任务审批会直接显示审批入口，历史终态任务头部优先显示权威完成或失败状态。
 - 优化 Agent 报错可读性与只读步骤自动恢复：在 `public_step_errors.py` 与 `runtime_error_surface.py` 中为 27+ 宿主错误码补充明确、安全、可操作的中文提示与下一步指引，并将 `blocked`/`timed_out` 步骤纳入 `public_run_error`；在 `run_repair.py` 中允许安全的只读幂等低风险工具在 `tool_rate_limited`/`tool_concurrency_limited`/`tool_admission_timeout` 下自动退避重试并读取 `retry_after`；在前端 `runtimeRunChatEvents.ts` 中透出 `step.repair_applied`/`step.retry_scheduled` 恢复进度与白名单模型/核验/工具失败原因（不泄露原始异常或私密文本）。
 - 小X已发出的请求在历史同步暂未确认时保留原会话记录，不自动重发，不把未确认结果显示为完成。
 - 普通企业账号可从商品页导入 Excel，统一中英文表头并按原单价写入；不调整旧接口权限，冲突列给出明确提示。

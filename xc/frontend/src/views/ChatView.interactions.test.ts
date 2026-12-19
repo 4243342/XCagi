@@ -644,6 +644,45 @@ describe('ChatView interactions', () => {
     expect(taskCenterStoreMock.controlTask).toHaveBeenCalledWith('task-42', 'pause')
   })
 
+  it('普通对话页透出当前会话的子任务审批，批准后刷新历史', async () => {
+    taskCenterStoreMock.tasks.value = [
+      {
+        task_id: 'root-1',
+        title: '生成 Word 经营报告',
+        status: 'waiting_user',
+        attention_state: 'approval_required',
+        approval_required: true,
+        active_run_id: 'run-root',
+        root_run_id: 'root-1',
+        conversation_id: 'conv-child',
+        attempt: 1,
+        run_count: 1,
+      },
+      {
+        task_id: 'child-approval',
+        title: 'generate_office_document.execute',
+        status: 'waiting_user',
+        attention_state: 'approval_required',
+        approval_required: true,
+        active_run_id: 'run-child',
+        root_run_id: 'root-1',
+        conversation_id: 'conv-child',
+        attempt: 1,
+        run_count: 1,
+      },
+    ]
+
+    const wrapper = await mountChatView({ workspaceConversationId: 'conv-child' })
+    mockChatViewApi.syncSessionMessages.mockClear()
+
+    expect(wrapper.get('.workspace-title').text()).toBe('生成 Word 经营报告')
+    await wrapper.get('.stub-control-approve').trigger('click')
+    await flushPromises()
+
+    expect(taskCenterStoreMock.controlTask).toHaveBeenCalledWith('child-approval', 'approve')
+    expect(mockChatViewApi.syncSessionMessages).toHaveBeenCalledOnce()
+  })
+
   it('任务中心报错时弹出错误提示', async () => {
     taskCenterStoreMock.tasks.value = [{ task_id: 'task-42', title: '发货任务', status: 'running' }]
     const wrapper = await mountChatView({ workspaceTaskId: 'task-42' })
