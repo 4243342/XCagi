@@ -17,8 +17,9 @@ Billing / wallet preauthorize-settle mirrors ``POST /api/llm/chat``.
 - ``OPENAI_BASE_URL=https://<market-host>/v1``
 - ``OPENAI_API_KEY=<login JWT or configured llm:use PAT>``
 
-Chat streaming uses ``POST /api/llm/chat/stream``. ``POST /v1/responses`` supports
-native SDK streaming with a bound runtime route and an idempotent billing receipt.
+``POST /v1/chat/completions`` supports ``stream=true`` (OpenAI SSE chunks,
+including reasoning deltas when the upstream emits them). ``POST /v1/responses``
+supports native SDK streaming with a bound runtime route and an idempotent billing receipt.
 
 ``GET /v1/models`` 返回完整目录（含 llm/vlm/image/video/…），不只是计价表里的 LLM；
 每条带 ``category`` / ``pricing`` / ``runtime_selectable``，便于桌面端选型与计费对齐。
@@ -31,18 +32,22 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import _get_current_user
 from modstore_server.auth_service import PAT_PREFIX, resolve_pat_identity
 from modstore_server.infrastructure.db import get_db
-from modstore_server.llm_api import resolve_default_llm_route, run_billed_llm_chat
+from modstore_server.llm_api import (
+    resolve_default_llm_route,
+    run_billed_llm_chat,
+    stream_billed_llm_chat,
+)
 from modstore_server.llm_billing import merge_catalog_pricing
 from modstore_server.llm_key_resolver import (
     KNOWN_PROVIDERS,
@@ -141,15 +146,303 @@ _CATEGORY_ENDPOINT: dict[str, str] = {
 
 class OAIChatMessage(BaseModel):
     role: str
-    content: str | List[Dict[str, Any]]
+    content: Optional[str | List[Dict[str, Any]]] = None
+    name: Optional[str] = None
+    tool_call_id: Optional[str] = None
+    tool_calls: Optional[List[Dict[str, Any]]] = None
 
 
 class OAIChatCompletionRequest(BaseModel):
     model: str = Field(..., min_length=1, max_length=256)
     messages: List[OAIChatMessage] = Field(..., min_length=1)
-    max_tokens: Optional[int] = Field(None, ge=1, le=32000)
+    max_tokens: Optional[int] = Field(None, ge=1, le=262144)
+    max_completion_tokens: Optional[int] = Field(None, ge=1, le=262144)
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     stream: bool = False
+    stream_options: Optional[Dict[str, Any]] = None
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Any = None
+
+
+def _oai_stream_chunk(
+    chunk_id: str,
+    created: int,
+    model: str,
+    choices: List[Dict[str, Any]],
+    *,
+    usage: Optional[Dict[str, int]] = None,
+    xcagi: Optional[Dict[str, Any]] = None,
+) -> str:
+    payload: Dict[str, Any] = {
+        "id": chunk_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": choices,
+    }
+    if usage is not None:
+        payload["usage"] = usage
+    if xcagi is not None:
+        payload["xcagi"] = xcagi
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def _oai_usage(usage: Any) -> Dict[str, int]:
+    if not isinstance(usage, dict):
+        usage = {}
+    return {
+        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+    }
+
+
+def _oai_xcagi(data: Dict[str, Any]) -> Dict[str, Any]:
+    provider = str(data.get("provider") or "")
+    model = str(data.get("model") or "")
+    resolved = f"{provider}/{model}" if provider and model else None
+    return {
+        "provider": provider,
+        "model": model,
+        "resolved_model": resolved,
+        "request_id": str(data.get("request_id") or ""),
+        "billed": bool(data.get("billed")),
+        "charge_amount_cny": data.get("charge_amount") or 0,
+        "pricing": data.get("pricing"),
+        "usage_details": data.get("usage_details", {}),
+        "key_source": data.get("key_source"),
+        "hold_no": data.get("hold_no"),
+        "category": "llm",
+    }
+
+
+def _oai_streaming_response(stream: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        stream,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _platform_sse_frames(iterator: Any) -> AsyncIterator[Dict[str, Any]]:
+    buffer = ""
+    async for item in iterator:
+        text = (
+            item.decode("utf-8", errors="replace") if isinstance(item, bytes) else str(item or "")
+        )
+        buffer += text
+        while "\n\n" in buffer:
+            frame, buffer = buffer.split("\n\n", 1)
+            event_name = "message"
+            data_lines: List[str] = []
+            for line in frame.splitlines():
+                if line.startswith(":"):
+                    continue
+                if line.startswith("event:"):
+                    event_name = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+            if not data_lines:
+                continue
+            try:
+                data = json.loads("\n".join(data_lines))
+            except ValueError:
+                continue
+            if isinstance(data, dict):
+                yield {"event": event_name, "data": data}
+
+
+async def _openai_replay_stream(
+    out: Dict[str, Any], fallback_model: str, include_usage: bool
+) -> AsyncIterator[str]:
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
+    provider = str(out.get("provider") or "")
+    model = str(out.get("model") or "")
+    resp_model = f"{provider}/{model}" if provider and model else fallback_model
+    content = str(out.get("content") or "")
+    finish_reason = out.get("finish_reason") or "stop"
+    yield _oai_stream_chunk(
+        chunk_id,
+        created,
+        resp_model,
+        [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+    )
+    if content:
+        yield _oai_stream_chunk(
+            chunk_id,
+            created,
+            resp_model,
+            [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+        )
+    yield _oai_stream_chunk(
+        chunk_id,
+        created,
+        resp_model,
+        [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+        xcagi=_oai_xcagi(out),
+    )
+    if include_usage:
+        yield _oai_stream_chunk(
+            chunk_id, created, resp_model, [], usage=_oai_usage(out.get("usage"))
+        )
+    yield "data: [DONE]\n\n"
+
+
+async def _openai_sse_from_platform(
+    iterator: Any, fallback_model: str, include_usage: bool
+) -> AsyncIterator[str]:
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
+    resp_model = fallback_model
+    finish_reason = ""
+    emitted_content = False
+    sent_done = False
+    yield _oai_stream_chunk(
+        chunk_id,
+        created,
+        resp_model,
+        [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+    )
+    async for frame in _platform_sse_frames(iterator):
+        event_name = frame["event"]
+        data = frame["data"]
+        if event_name == "meta":
+            provider = str(data.get("provider") or "")
+            model = str(data.get("model") or "")
+            if provider and model:
+                resp_model = f"{provider}/{model}"
+            continue
+        if event_name == "status":
+            yield ": processing\n\n"
+            continue
+        if event_name == "reasoning":
+            trace = str(data.get("delta") or "")
+            if trace:
+                yield _oai_stream_chunk(
+                    chunk_id,
+                    created,
+                    resp_model,
+                    [
+                        {
+                            "index": 0,
+                            "delta": {"reasoning_content": trace},
+                            "finish_reason": None,
+                        }
+                    ],
+                )
+            continue
+        if event_name == "delta":
+            delta = str(data.get("delta") or "")
+            if delta:
+                emitted_content = True
+                yield _oai_stream_chunk(
+                    chunk_id,
+                    created,
+                    resp_model,
+                    [{"index": 0, "delta": {"content": delta}, "finish_reason": None}],
+                )
+            continue
+        if event_name == "toolcall":
+            choices = data.get("choices") or []
+            if not isinstance(choices, list) or not choices:
+                continue
+            clean_choices: List[Dict[str, Any]] = []
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice["finish_reason"])[:32]
+                delta_payload = dict(choice.get("delta") or {})
+                raw_tool_calls = delta_payload.get("tool_calls")
+                if isinstance(raw_tool_calls, list):
+                    normalized_calls: List[Dict[str, Any]] = []
+                    for call_idx, call in enumerate(raw_tool_calls):
+                        if not isinstance(call, dict):
+                            continue
+                        item = dict(call)
+                        item.setdefault("index", call_idx)
+                        item.setdefault("type", "function")
+                        fn = item.get("function")
+                        if isinstance(fn, dict):
+                            fn_copy = dict(fn)
+                            fn_copy.setdefault("name", "")
+                            fn_copy.setdefault("arguments", "")
+                            item["function"] = fn_copy
+                        normalized_calls.append(item)
+                    delta_payload["tool_calls"] = normalized_calls
+                clean_choices.append(
+                    {
+                        "index": int(choice.get("index") or 0),
+                        "delta": delta_payload,
+                        "finish_reason": None,
+                    }
+                )
+            if clean_choices:
+                emitted_content = True
+                yield _oai_stream_chunk(chunk_id, created, resp_model, clean_choices)
+            continue
+        if event_name == "finish":
+            finish_reason = str(data.get("finish_reason") or finish_reason or "")[:32]
+            continue
+        if event_name == "error":
+            message = data.get("error") or data.get("message") or "模型上游调用失败"
+            payload: Dict[str, Any] = {
+                "error": {
+                    "message": str(message),
+                    "type": "model_error",
+                    "code": str(data.get("code") or "model_error"),
+                    "param": None,
+                }
+            }
+            for key in (
+                "status",
+                "provider",
+                "model",
+                "request_id",
+                "hold_no",
+                "outcome_unknown",
+                "non_retryable",
+            ):
+                if key in data:
+                    payload[key] = data[key]
+            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            sent_done = True
+            return
+        if event_name == "done":
+            content = str(data.get("content") or "")
+            if content and not emitted_content:
+                emitted_content = True
+                yield _oai_stream_chunk(
+                    chunk_id,
+                    created,
+                    resp_model,
+                    [{"index": 0, "delta": {"content": content}, "finish_reason": None}],
+                )
+            final_reason = str(data.get("finish_reason") or finish_reason or "stop")[:32]
+            yield _oai_stream_chunk(
+                chunk_id,
+                created,
+                resp_model,
+                [{"index": 0, "delta": {}, "finish_reason": final_reason}],
+                xcagi=_oai_xcagi(data),
+            )
+            if include_usage:
+                yield _oai_stream_chunk(
+                    chunk_id, created, resp_model, [], usage=_oai_usage(data.get("usage"))
+                )
+            yield "data: [DONE]\n\n"
+            sent_done = True
+            return
+    if not sent_done:
+        yield _oai_stream_chunk(
+            chunk_id,
+            created,
+            resp_model,
+            [{"index": 0, "delta": {}, "finish_reason": finish_reason or "stop"}],
+        )
+        yield "data: [DONE]\n\n"
 
 
 def _parse_requested_model(model_raw: str) -> tuple[str, str]:
@@ -399,17 +692,16 @@ async def openai_chat_completions(
     db: Session = Depends(get_db),
     user: User = Depends(_get_llm_gateway_user),
 ):
-    if body.stream:
-        raise HTTPException(
-            501,
-            "stream=true 暂未在本网关实现；请使用 stream=false 或调用 POST /api/llm/chat/stream",
-        )
     from modstore_server.multimodal_llm import messages_have_multimodal_images
 
-    msgs = [{"role": m.role, "content": m.content} for m in body.messages]
+    msgs = [m.model_dump(exclude_none=True) for m in body.messages]
     operation = "vision" if messages_have_multimodal_images(msgs) else "chat"
     from modstore_server.llm_billing_recovery import existing_chat_receipt
 
+    max_tokens = (
+        body.max_completion_tokens if body.max_completion_tokens is not None else body.max_tokens
+    )
+    include_usage = bool((body.stream_options or {}).get("include_usage"))
     user_id = int(user.id)
     request_key = request.headers.get("Idempotency-Key")
     original_request = {"operation": "openai_gateway_chat", "request": body.model_dump()}
@@ -438,6 +730,31 @@ async def openai_chat_completions(
 
             route_snapshot = bind_resolved_chat_route(db, user_id, resolved)
 
+    if body.stream:
+        if out is not None:
+            return _oai_streaming_response(_openai_replay_stream(out, body.model, include_usage))
+        platform_response = await stream_billed_llm_chat(
+            request,
+            db,
+            user,
+            provider=prov,
+            model=mid,
+            messages=msgs,
+            max_tokens=max_tokens,
+            conversation_id=None,
+            allow_failover=True,
+            tools=body.tools,
+            tool_choice=body.tool_choice,
+            route_snapshot=route_snapshot,
+            client_request_id=request_key,
+            client_request_payload=original_request,
+        )
+        fallback_model = f"{prov}/{mid}" if prov and mid else body.model
+        return _oai_streaming_response(
+            _openai_sse_from_platform(
+                platform_response.body_iterator, fallback_model, include_usage
+            )
+        )
     if out is None:
         out = await run_billed_llm_chat(
             request,
@@ -446,7 +763,7 @@ async def openai_chat_completions(
             provider=prov,
             model=mid,
             messages=msgs,
-            max_tokens=body.max_tokens,
+            max_tokens=max_tokens,
             conversation_id=None,
             route_snapshot=route_snapshot,
             client_request_id=request_key,

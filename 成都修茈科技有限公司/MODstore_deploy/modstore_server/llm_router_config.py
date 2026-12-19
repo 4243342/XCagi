@@ -28,8 +28,8 @@ DEFAULT_STATE: dict[str, Any] = {
     "allowed_fails": 2,
     "max_parallel": 0,
     "mid_stream_fallback": False,
-    "request_timeout_seconds": 60.0,
-    "stream_timeout_seconds": 180.0,
+    "request_timeout_seconds": 1800.0,
+    "stream_timeout_seconds": 1800.0,
     "platform_fallbacks": [],
 }
 
@@ -143,10 +143,10 @@ def _validated(payload: dict[str, Any]) -> dict[str, Any]:
         raise RouterConfigError("cooldown_seconds 必须在 0-3600 之间")
     if not 0 <= int(state["max_parallel"]) <= 1000:
         raise RouterConfigError("max_parallel 必须在 0-1000 之间")
-    if not 1 <= float(state["request_timeout_seconds"]) <= 600:
-        raise RouterConfigError("request_timeout_seconds 必须在 1-600 之间")
-    if not 1 <= float(state["stream_timeout_seconds"]) <= 1800:
-        raise RouterConfigError("stream_timeout_seconds 必须在 1-1800 之间")
+    if not 1 <= float(state["request_timeout_seconds"]) <= 7200:
+        raise RouterConfigError("request_timeout_seconds 必须在 1-7200 之间")
+    if not 1 <= float(state["stream_timeout_seconds"]) <= 7200:
+        raise RouterConfigError("stream_timeout_seconds 必须在 1-7200 之间")
     for item in state["platform_fallbacks"]:
         if "/" not in item:
             raise RouterConfigError("platform_fallbacks 需使用 provider/model 格式")

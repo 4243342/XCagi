@@ -71,11 +71,17 @@ _CHAT_ERRORS = (HTTPException,) + RECOVERABLE_ERRORS
 
 
 def _chat_total_deadline_s() -> float:
+    """Overall request budget for long-running coding/reasoning turns.
+
+    Streaming requests can legitimately take many minutes; use a generous
+    safety ceiling instead of the old 90s default so complex reasoning is not
+    cut off mid-response. Idle/provider timeouts still stop a stalled upstream.
+    """
     try:
-        value = float(os.environ.get("MODSTORE_LLM_CHAT_TOTAL_DEADLINE_S", "90"))
+        value = float(os.environ.get("MODSTORE_LLM_CHAT_TOTAL_DEADLINE_S", "1800"))
     except ValueError:
-        value = 90.0
-    return max(15.0, min(value, 600.0))
+        value = 1800.0
+    return max(15.0, min(value, 7200.0))
 
 
 def _sse(event: str, data: Dict[str, Any]) -> str:
@@ -291,7 +297,7 @@ async def _run_sync_attempts(
                 response_format=response_format,
                 conversation_id=conversation_id,
                 route_snapshot=snapshots[prov, mdl],
-                upstream_timeout_s=max(5.0, min(remaining, 90.0)),
+                upstream_timeout_s=max(5.0, remaining),
                 billing_row=billing_row,
                 attempt_index=idx,
             )
@@ -596,6 +602,7 @@ async def stream_billed_llm_chat(
                     max_tokens=max_tokens,
                     tools=tools,
                     tool_choice=tool_choice,
+                    emit_reasoning=True,
                 ):
                     if ev.get("type") == "error":
                         if ev.get("code") == "model_stream_limit_exceeded":
@@ -691,6 +698,12 @@ async def stream_billed_llm_chat(
                         if choices:
                             emitted_delta = True
                             yield _sse("toolcall", {"choices": choices})
+                        continue
+                    if ev.get("type") == "reasoning":
+                        reasoning = str(ev.get("delta") or "")
+                        if reasoning:
+                            emitted_delta = True
+                            yield _sse("reasoning", {"delta": reasoning})
                         continue
                     if ev.get("type") == "delta":
                         delta = str(ev.get("delta") or "")
