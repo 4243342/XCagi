@@ -21,6 +21,7 @@ export type ChatRequestScope = {
   turnId?: string
   taskId?: string
   onQueueObserved?: () => void
+  onDispatchAttempt?: () => void
 }
 export type ChatTurnOrigin = Required<Pick<ChatRequestScope, 'sessionId' | 'turnId' | 'isCurrent'>>
 
@@ -219,6 +220,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   ): Promise<ChatPlannerPayload> {
     const { body, completeArtifacts } = buildPlannerChatRequestPayload(message, plannerOpts, scope)
     const reqOpts = { signal: fetchOptions.signal }
+    if (!reqOpts.signal?.aborted && scope?.isCurrent?.() !== false) scope?.onDispatchAttempt?.()
     const payload = (await chatApi.sendChat(body as unknown as ChatRequest, reqOpts)) as unknown as ChatPlannerPayload
     completeArtifacts()
     return payload
@@ -264,6 +266,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       source: 'normal' as const,
       mode: 'basic' as const,
     }
+    if (!reqOpts.signal?.aborted && scope?.isCurrent?.() !== false) scope?.onDispatchAttempt?.()
     const payload = (await chatApi.sendChatBatch(batchBody as ChatRequest & { messages: string[] }, reqOpts)) as unknown as ChatPlannerPayload
     artifactBatch.complete()
     return payload
