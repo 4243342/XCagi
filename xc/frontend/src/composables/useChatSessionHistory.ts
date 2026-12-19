@@ -9,7 +9,7 @@ import {
   type TaskFilter,
 } from './useChatPersistence'
 import type { ShipmentTask } from './useShipmentTask'
-import { chatMessageExtrasFromServerRow, type ChatMessage } from './useChatMessages'
+import { chatMessageExtrasFromServerRow, isInternalAgentRunRow, type ChatMessage } from './useChatMessages'
 import { isServerHistoryCopy, samePersistedMessage } from './useChatMessagePersistence'
 import { isLocalAssistantPlaceholder, isSettledAssistantReply } from '@/utils/chatRuntimeContinuation'
 import { asRecord, asArray, asString } from '@/utils/typeGuards'
@@ -229,6 +229,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
       const dataRow = asRecord(data)
       if (dataRow.id !== undefined && dataRow.id !== sid) throw new Error('历史会话编号不匹配，请重试')
       const serverMessages = asArray(dataRow.messages ?? asRecord(dataRow.data).messages)
+        .filter(msg => !isInternalAgentRunRow(msg))
       const ownedHistory = isDurableChatScope(resolveChatStorageScope())
       const localMessages = normalizeLocalMessages(readLocalMessagesBySession(sid)).filter(message => {
         if (data.success && ownedHistory && isServerHistoryCopy(message)) return false
@@ -262,7 +263,10 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
           if (index < 0) merged.push(message)
           else {
             matched.add(index)
-            merged[index] = { ...merged[index], ...message }
+            const previous = merged[index]
+            merged[index] = isSettledAssistantReply(message) && previous.role === 'ai'
+              ? { ...message, ...(previous.uiKey ? { uiKey: previous.uiKey } : {}) }
+              : { ...previous, ...message }
           }
         }
         loadMessages(merged, dataRow)

@@ -19,7 +19,7 @@ import { captureAuthSession } from '@/utils/authSessionCache'
 import { readAgentArtifactDownloads, readDraftArtifactDownloads, readIntermediateArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readChatFileSources } from '@/utils/chatFileSources'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
-import { isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
+import { clearTransientProgress, isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
 import { readChatExecution } from '@/components/chat/chatFailureRecovery'
 import { normalizeServerContentToHtml } from '@/utils/sanitizeHtml'
 
@@ -100,6 +100,12 @@ function metadataRecord(raw: unknown): Record<string, unknown> {
   }
 }
 
+/** Internal child-run receipts are persisted for audit, not as user-visible chat turns. */
+export function isInternalAgentRunRow(raw: unknown): boolean {
+  const metadata = metadataRecord(asRecord(raw).metadata)
+  return asString(metadata.kind).trim() === 'agent_run'
+}
+
 /** Restore only the structured UI fields that the chat renderer understands. */
 export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras {
   const row = asRecord(raw)
@@ -146,8 +152,11 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
   const serverStatus = asString(summary.status)
   const observationStatus = ['unknown', 'outcome_unknown'].includes(serverStatus) ? 'unknown'
     : ['running', 'queued', 'waiting_approval', 'paused'].includes(serverStatus) ? serverStatus : ''
-  if (row.role !== 'user' && (observationStatus || summary.success === false)) {
-    extras.workflowAction = observationStatus || 'failed'
+  const summaryCompleted = ['completed', 'succeeded', 'success'].includes(serverStatus) && summary.success !== false
+  if (row.role !== 'user') {
+    if (observationStatus) extras.workflowAction = observationStatus
+    else if (summary.success === false) extras.workflowAction = 'failed'
+    else if (summaryCompleted) extras.workflowAction = 'completed'
   }
   const savedId = asString(metadata.client_message_id || row.client_message_id).trim()
   const serverMessageId = row.id ?? ui.serverMessageId
@@ -181,7 +190,7 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
   const downloadUrl = asString(ui.downloadUrl).trim()
   const shipmentDownloadUrl = asString(ui.shipmentDownloadUrl).trim()
   if (thinkingSteps) extras.thinkingSteps = thinkingSteps
-  if (workflowAction && !observationStatus) extras.workflowAction = workflowAction
+  if (workflowAction && !observationStatus && !extras.workflowAction) extras.workflowAction = workflowAction
   const recoveryTaskId = asString(ui.recoveryTaskId).trim()
   if (recoveryTaskId) extras.recoveryTaskId = recoveryTaskId
   if (contextSummary) extras.contextSummary = contextSummary
@@ -290,7 +299,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
     historyRevision = revision
   }
   function fromServerRows(rows: unknown[], durable: unknown = false): ChatMessage[] {
-    return rows.map(raw => {
+    return rows.filter(raw => !isInternalAgentRunRow(raw)).map(raw => {
       const row = asRecord(raw)
       const role = row.role === 'user' || row.role === 'task' ? row.role : 'ai'
       return { role, content: normalizeServerContentToHtml(role === 'ai' ? stripModelToolProtocol(row.content) : row.content),
@@ -849,6 +858,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         if (index < 0) return server
         matched.add(index)
         clearChatFileDownloads(localList[index])
+        if (isSettledAssistantReply(server)) clearTransientProgress(localList[index])
         return Object.assign(localList[index], server, { uiKey: chatMessageKey(localList[index]) })
       })
       const unsaved = localList.filter((local, index) => {

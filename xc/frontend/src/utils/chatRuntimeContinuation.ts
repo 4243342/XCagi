@@ -71,6 +71,22 @@ export function isLocalAssistantPlaceholder(message: UiChatMessage): boolean {
   return !String(message.persistence?.id || '').startsWith('server:')
 }
 
+/** Drop live progress fields before a settled server reply replaces a local placeholder. */
+export function clearTransientProgress(message: UiChatMessage): void {
+  delete message.streamingShell
+  delete message.streamStatus
+  delete message.streamStartedAt
+  delete message.waitingHint
+  delete message.toolProgressLabel
+  delete message.executionProgress
+  delete message.agentRunTrace
+  delete message.liveSteps
+  delete message.trace
+  delete message.todoSteps
+  delete message.nodeResults
+  delete message.thinkingSteps
+}
+
 export function withoutSettledQueueReplies(messages: UiChatMessage[], hiddenIds?: Set<number>): UiChatMessage[] {
   const queued = pendingReply
   const settledTurns = new Set(messages.filter(message => message.role === 'ai' && message.turnId

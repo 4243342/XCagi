@@ -14,7 +14,7 @@ import logging
 
 import pytest
 
-from app.application.agent_runtime.metric_answer import (
+from app.domain.task_lifecycle.metric_answer import (
     CapabilityManifest,
     compute_metric_answer,
 )

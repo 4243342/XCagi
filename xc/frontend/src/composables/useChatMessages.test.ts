@@ -103,7 +103,9 @@ describe('useChatMessages', () => {
     messages.loadMessages([
       { role: 'user', content: '查一下市场数据', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
       { role: 'ai', content: '原任务仍在执行，正在读取进度。', time: '', turnId: 'turn-1',
-        workflowAction: 'running', persistence: { id: 'local:2', status: 'local' } },
+        workflowAction: 'running', streamingShell: true, toolProgressLabel: '正在使用工具读取业务数据…',
+        waitingHint: '模型正在分析任务…', thinkingSteps: '旧的过程记录',
+        persistence: { id: 'local:2', status: 'local' } },
     ], { revision: 0 })
     vi.mocked(api.getConversation).mockResolvedValueOnce({
       success: true, id: 'session-1', revision: 1,
@@ -114,6 +116,10 @@ describe('useChatMessages', () => {
           business_harness: { queued_reply: true, recall_bound: true, turn_id: 'turn-1', run_id: 'run-1' },
           ui: { workflowAction: 'runtime_reply' },
         }) },
+        { id: 3, role: 'user', content: '执行已登记能力 market.overview',
+          metadata: JSON.stringify({ kind: 'agent_run', turn_id: 'turn-1', status: 'completed' }) },
+        { id: 4, role: 'assistant', content: 'completed',
+          metadata: JSON.stringify({ kind: 'agent_run', turn_id: 'turn-1', status: 'completed' }) },
       ],
     } as never)
     expect(await messages.syncFromServer()).toBe(true)
@@ -121,7 +127,11 @@ describe('useChatMessages', () => {
     expect(replies).toHaveLength(1)
     expect(replies[0].content).toBe('已查到 198 / 140 / 58')
     expect(replies[0].serverMessageId).toBe(2)
-    expect(replies[0].workflowAction).not.toBe('running')
+    expect(replies[0].workflowAction).toBe('completed')
+    expect(replies[0].streamingShell).toBeUndefined()
+    expect(replies[0].toolProgressLabel).toBeUndefined()
+    expect(replies[0].waitingHint).toBeUndefined()
+    expect(replies[0].thinkingSteps).toBeUndefined()
   })
 
   it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {
