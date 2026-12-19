@@ -141,11 +141,11 @@ describe('ProductsView deep', () => {
 
     expect(api.post).toHaveBeenCalledTimes(2)
     const [extractUrl, form] = vi.mocked(api.post).mock.calls[0]
-    expect(extractUrl).toBe('/api/excel/data/extract/upload')
+    expect(extractUrl).toBe('/api/excel/data/extract/upload?strict_headers=true')
     expect(form).toBeInstanceOf(FormData)
     expect((form as FormData).get('excel_file')).toBe(file)
     expect((form as FormData).has('parse_mode')).toBe(false)
-    expect(api.post).toHaveBeenNthCalledWith(2, '/api/excel/data/import/products', {
+    expect(api.post).toHaveBeenNthCalledWith(2, '/api/mod/xcagi-erp-domain-bridge/products/import-sheet', {
       file_name: 'products.xlsx',
       data: rows,
       field_mapping: { name: 'name' },
