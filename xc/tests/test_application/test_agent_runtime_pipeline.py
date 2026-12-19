@@ -310,6 +310,40 @@ class TestRememberRunOutcome:
         assert "private" not in repr(proposal)
         assert proposal.kwargs["source"] == "workflow_observation"
 
+    def test_ephemeral_observation_actions_are_not_remembered(
+        self, monkeypatch, trusted_actor
+    ):
+        from app.application.agent_runtime.pipeline import record_run_outcome
+
+        actor = trusted_actor()
+        context = {**actor.context, "conversation_id": "history"}
+        history, authority = MagicMock(), MagicMock()
+        monkeypatch.setattr(
+            "app.domain.shared_services.conversation_service.ConversationService",
+            lambda: history,
+        )
+        monkeypatch.setattr(
+            "app.domain.shared_services.user_memory_service.get_user_memory_service",
+            lambda: authority,
+        )
+        receipt = record_run_outcome(
+            user_id=str(actor.user_id),
+            context=context,
+            task="查看本机状态",
+            summary="状态正常",
+            success=True,
+            session_id="history",
+            metadata={"run_id": "observation-run", "feedback_id": "observation-feedback"},
+            tool_calls=(
+                ("desktop_automation", "computer_status"),
+                ("desktop_automation", "computer_observe"),
+            ),
+        )
+        authority.propose_memory_candidate.assert_not_called()
+        assert receipt["memory_status"] == "skipped"
+        assert receipt["reason"] == "observation_only_run"
+        assert receipt["conversation_status"] == "written"
+
     @pytest.mark.parametrize(
         "review,expected",
         [("reject", "rejected"), ("delete", "withdrawn"), ("correct", "withdrawn")],

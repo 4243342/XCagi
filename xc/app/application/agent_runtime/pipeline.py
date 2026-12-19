@@ -24,6 +24,12 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 _SHORT_TERM_MAX_CHARS = 4000
+_EPHEMERAL_MEMORY_TOOL_CALLS = frozenset(
+    {
+        ("desktop_automation", "computer_status"),
+        ("desktop_automation", "computer_observe"),
+    }
+)
 
 
 def agent_runtime_hooks_enabled() -> bool:
@@ -198,11 +204,20 @@ def _terminal_candidate(
                 return {"success": True, "created": False}
             return {"success": True, "created": False, "candidate": record}
 
+        requested = list(dict.fromkeys(tool_calls))
+        if requested and all(call in _EPHEMERAL_MEMORY_TOOL_CALLS for call in requested):
+            return {
+                "success": True,
+                "created": False,
+                "skipped": True,
+                "reason": "observation_only_run",
+            }
         catalogue = build_tool_specs_v2() if tool_calls else {}
         actions = [
             f"{tool_id}.{action}"
-            for tool_id, action in dict.fromkeys(tool_calls)
+            for tool_id, action in requested
             if (tool_id, action) in catalogue
+            and (tool_id, action) not in _EPHEMERAL_MEMORY_TOOL_CALLS
         ]
         status = metadata.get("status")
         verification = metadata.get("verification_status")
@@ -375,6 +390,8 @@ def record_run_outcome(
                 "memory_status": "unavailable",
                 "reason": result.get("error_code") or "memory_write_unconfirmed",
             }
+        if result.get("skipped"):
+            return {**receipt, "reason": result.get("reason") or "terminal_memory_skipped"}
         record = result.get("candidate") or {}
         if not record and result.get("created") is False:
             return {**receipt, "memory_status": "withdrawn"}
