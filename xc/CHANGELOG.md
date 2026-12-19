@@ -1,4 +1,5 @@
 ## Unreleased
+- 升级 Agent 核心架构：新增统一 `ActionableError` 领域契约（`actionable_errors.py`）并在 `xiaox_runtime_errors.py` 中抽离 `xiaox_runtime.py` 边界错误翻译，透出 `error_stage`/`next_action`/`retryable`/`actionable_error` 且不泄露原始堆栈或密钥；新增版本化 `prompt_registry.py` 提示词单一真源、纯函数 `metric_answer.py`（能力清单拒答与精确差值/占比计算）及 36 用例黄金行为评测集 `test_agent_architecture_eval.py`。
 - 小X已发出的请求在历史同步暂未确认时保留原会话记录，不自动重发，不把未确认结果显示为完成。
 - 普通企业账号可从商品页导入 Excel，统一中英文表头并按原单价写入；不调整旧接口权限，冲突列给出明确提示。
 - 小X平台只读保留原调用总时限，防止慢响应超时后被误记为成功；无原预算的请求保持原网络超时策略（#3021）。
