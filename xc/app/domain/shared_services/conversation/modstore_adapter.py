@@ -833,7 +833,7 @@ class ModstorePlatformAdapter:
         model: str | None = None,
         **kwargs,
     ):
-        from .modstore_adapter_helpers import stream_chat_completion_async
+        from app.application.market_llm.adapter_helpers import stream_chat_completion_async
 
         async for observed in stream_chat_completion_async(
             self, messages, temperature, max_tokens, provider, model, kwargs
@@ -871,12 +871,12 @@ class ModstorePlatformAdapter:
         model: str | None = None,
         **kwargs,
     ) -> Iterator[str]:
-        from .modstore_adapter_helpers import stream_chat_completion_sync as _stream_sync
+        from app.application.market_llm.adapter_helpers import stream_chat_completion_sync as _stream_sync
 
         yield from _stream_sync(self, messages, temperature, max_tokens, provider, model, kwargs)
 
     async def generate_image(self, body: dict[str, Any]) -> dict[str, Any]:
-        from .modstore_adapter_helpers import generate_market_image
+        from app.application.market_llm.adapter_helpers import generate_market_image
 
         return await generate_market_image(self, body)
 
@@ -964,19 +964,19 @@ class ModstorePlatformAdapter:
 
 
 def create_modstore_adapter_from_env() -> Optional[ModstorePlatformAdapter]:
-    from .modstore_adapter_helpers import create_modstore_adapter_from_env as _create
+    from app.application.market_llm.adapter_helpers import create_modstore_adapter_from_env as _create
 
     return _create(ModstorePlatformAdapter)
 
 
 def create_modstore_openai_client_from_request(request: Any) -> ModstoreOpenAICompatibleClient:
-    from .modstore_adapter_helpers import create_modstore_openai_client_from_request as _create
+    from app.application.market_llm.adapter_helpers import create_modstore_openai_client_from_request as _create
 
     return _create(request, ModstorePlatformAdapter)
 
 
 def request_route_metadata(request: Any) -> dict[str, Any]:
-    from .modstore_adapter_helpers import request_route_metadata as _meta
+    from app.application.market_llm.adapter_helpers import request_route_metadata as _meta
 
     return _meta(request)
 
