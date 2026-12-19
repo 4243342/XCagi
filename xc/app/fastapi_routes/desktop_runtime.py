@@ -90,7 +90,12 @@ async def account_runtime_qualification_status(request: Request, user=Depends(ge
             status = await asyncio.to_thread(runtime_qualification_status, runtime_settings())
         else:
             with request_model_scope(request):
-                status = await asyncio.to_thread(get_account_runtime_status, str(user.id), for_task=True)
+                status = await asyncio.to_thread(
+                    get_account_runtime_status,
+                    str(user.id),
+                    for_task=True,
+                    include_unqualified_forced=True,
+                )
         return JSONResponse(
             {**status, "managed_by": managed_by}, headers={"Cache-Control": "no-store"}
         )
@@ -130,7 +135,11 @@ async def qualify_account_runtime(
         else:
             with request_model_scope(request):
                 settings = await asyncio.to_thread(
-                    get_account_runtime_settings, str(user.id), retry=body.retry, task_routing=True
+                    get_account_runtime_settings,
+                    str(user.id),
+                    retry=body.retry,
+                    task_routing=True,
+                    qualification_only=True,
                 )
         return {
             "success": True,

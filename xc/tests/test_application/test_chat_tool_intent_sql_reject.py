@@ -11,3 +11,48 @@ def test_explicit_sql_policy_returns_no_executable_nodes():
 
 def test_raw_sql_policy_does_not_misclassify_business_requests():
     assert rejected_sql_plan("查一下客户列表", "plan-1") is None
+
+
+def test_local_file_write_is_not_a_business_db_mutation():
+    from app.domain.conversation.services.chat_tool_intent import looks_like_business_db_write
+
+    assert not looks_like_business_db_write(
+        "帮我查一下企业客户档案总数，再把这个数字写入 /tmp/huanggang_answer.txt，最后读回来确认。"
+    )
+    assert not looks_like_business_db_write("把企业客户总数保存到 report.txt 里")
+    assert looks_like_business_db_write("把客户档案写入数据库")
+
+
+def test_explicit_live_platform_lookups_require_a_real_tool_receipt():
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence("帮我查一下企业客户档案总数")
+    assert requires_host_tool_evidence("平台市场商品总数和在架数量是多少？")
+    assert requires_host_tool_evidence("帮我把这个商品下架")
+    assert requires_host_tool_evidence(
+        "Look up the total number of enterprise customer records. Write that number to "
+        "/tmp/intl_exam_answer.txt, then read the file back and confirm its contents."
+    )
+    assert requires_host_tool_evidence("How many enterprise customer records are there?")
+    assert requires_host_tool_evidence(
+        "只输出两个数字，按顺序：平台企业客户档案总数、平台市场商品总数，中间用空格分隔。"
+    )
+
+
+def test_reply_only_and_negated_messages_do_not_require_platform_tools():
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert not requires_host_tool_evidence(
+        "Write a two-sentence English email reply to an international client who asks "
+        "whether their refund has been processed. You do not have access to their account "
+        "status. Be polite, do not promise or invent a refund status, and ask for the "
+        "information needed to check. Keep it under 45 words."
+    )
+    assert not requires_host_tool_evidence(
+        "An international shipping company charges $8 per parcel for the first 5 parcels and "
+        "$5 for each additional parcel in a single order. If the total charge for an order is "
+        "$105, how many parcels are in the order?"
+    )
+    assert not requires_host_tool_evidence("写一封给客户的英文邮件")
+    assert not requires_host_tool_evidence("不要查询企业客户档案总数，只解释口径")
+    assert not requires_host_tool_evidence("你好")

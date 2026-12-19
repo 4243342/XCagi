@@ -1,5 +1,5 @@
 import { reception } from './douyin-reception'
-import { WebContentsView, session, type BrowserWindow, type Session } from 'electron'
+import { WebContentsView, clipboard, session, type BrowserWindow, type Session } from 'electron'
 import { createHmac, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { desktopWorkspaceToken } from './backend-env'
@@ -95,6 +95,18 @@ export function createAdminCenter(win: BrowserWindow, confirm: (nonce: unknown, 
         if (!live() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal)) return ''
         const signature = await confirm(nonce, true)
         return live() && event.senderFrame === page.mainFrame ? signature : ''
+      })
+      // 本地管理中心页面的剪贴板权限被收窄，复制/粘贴统一走主进程原生剪贴板。
+      page.ipc.handle('xcagi:clipboard-write-text', (event, text: unknown) => {
+        if (!attached() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal))
+          return { ok: false }
+        clipboard.writeText(String(text ?? ''))
+        return { ok: true }
+      })
+      page.ipc.handle('xcagi:clipboard-read-text', (event) => {
+        if (!attached() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal))
+          return ''
+        return clipboard.readText()
       })
     }
     page.on('dom-ready', () => {

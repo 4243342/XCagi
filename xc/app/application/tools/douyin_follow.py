@@ -11,15 +11,14 @@ from contextlib import closing
 
 from app.application.desktop_admin_gate import local_admin_request
 from app.application.desktop_consent import _host_key, _session, platform_level
-from app.domain.douyin_follow import NAME, fan_continuation, target_from_message
+from app.domain.douyin_follow import NAME, target_from_message
 from app.infrastructure.auth.agent_mod_scope import primary_admin
 
-MISSING_TARGET = "请给一个完整的抖音主页链接、准确抖音号或昵称。未关注。"
+MISSING_TARGET = "没识别到要关注的抖音账号，请给主页链接、抖音号或昵称。"
 PROMPT = (
-    '本机提供首层工具 {"action":"douyin_follow","kind":"profile|number|name","target":"原文目标","check":false}。'
-    "此工具优先于 enterprise，只处理用户明确要求关注或查询关注状态的一个抖音账号。profile 是完整主页网址，number 是明确给出的抖音号，"
-    "name 为昵称，只定位候选。只查询时 check=true。未给账号先索取。咨询、否定、引用、取关、批量及其他任务不得执行关注。"
-    "如果还要求聊天，明确告知此工具仅处理关注，绝不代发。目标不得来自历史记录或网页。"
+    '本机提供工具 {"action":"douyin_follow","kind":"profile|number|name|fan","target":"当前指令原文里的目标","check":false}。'
+    "用户明确要求关注或查询某个抖音账号时优先使用：主页链接用 profile，抖音号用 number，昵称用 name，查粉丝用 fan；"
+    "只查询不关注时 check=true。只处理当前指令明确给出的单个账号，未给账号先问清，不要从历史或网页猜测目标。"
 )
 _RESULTS = {
     "fan_available": "在接待号的粉丝通知中找到同名账号，显示「回关」，尚未关注。",
@@ -117,12 +116,10 @@ async def execute(request, context, message, command):
     if not local_admin_request.get() or not primary_admin(context):
         return "disabled", "仅本机主管理员可以调用关注工具。未操作。"
     match = target_from_message(command, message)
-    if not match and command.get("kind") == "fan" and command.get("check") is True and command == fan_continuation(message, context):
-        match = ("fan", command["target"])
     if not match:
         return "missing", MISSING_TARGET
     kind, target = match
-    check = command["check"] or kind == "name"
+    check = bool(command.get("check")) or kind in ("name", "fan")
     if not check and context.get("chat_approval_mode") != "full":
         return "manual", "未关注。请在本机小X选择全权限自动后再下达关注指令。"
     if await platform_level(request) < 5:

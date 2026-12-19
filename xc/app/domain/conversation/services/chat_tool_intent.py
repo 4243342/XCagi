@@ -178,6 +178,16 @@ def looks_like_business_db_write(message: str, lower: str | None = None) -> bool
     )
     if db_marker:
         return True
+    local_file_target = bool(
+        re.search(
+            r"(?:^|[\s'\"`])/(?:tmp|var|Users|home|opt)/|\b[\w.-]+\.(?:txt|json|md|csv|log|ya?ml)\b",
+            value,
+            re.IGNORECASE,
+        )
+    )
+    if local_file_target:
+        # 写入本地文件不是业务库变更，不能按未执行的订单/入库动作拦截。
+        return False
 
     # Explicitly named creates use CRUD; underspecified onboarding remains on its legacy route.
     if _is_named_customer_create(value) and not any(
@@ -200,4 +210,107 @@ def references_recent_business_record(text: str) -> bool:
     ) and any(
         token in (text or "")
         for token in ("客户", "产品", "原材料", "物料", "记录", "那条", "这条")
+    )
+
+
+_LIVE_DATA_ZH = (
+    r"查|查询|查一下|帮我查|统计|核对|看看|看一下|列出|获取|读取|有多少|多少|总数|数量|"
+    r"新增|新建|创建|添加|修改|更新|删除|移除|下架|上架|发布|发送|导入|导出|写入|执行|处理|提交|取消"
+)
+_LIVE_TARGET_ZH = (
+    r"企业客户|客户档案|客户总数|购买单位|平台.{0,8}(?:数据|统计)|市场商品|商品总数|商品数量|"
+    r"在架|待审|受限|下架|订单|交付|库存|产品档案|产品记录|客户记录|业务数据|经营数据|客户|商品|产品"
+)
+_LIVE_DATA_EN = (
+    r"\b(?:look\s*up|lookup|query|fetch|retrieve|check|count|statistics?|stats?|show|list|report|"
+    r"how\s+many|total\s+(?:number|count|of)|create|add|update|modify|delete|remove|publish|send|"
+    r"import|export|execute|run|submit|cancel)\b"
+)
+_LIVE_TARGET_EN = (
+    r"\b(?:enterprise[\s-]+customers?|customer[\s-]+(?:records?|total|count|list)|"
+    r"platform[\s-]+(?:data|statistics?|stats|overview)|"
+    r"market[\s-]+(?:overview|products?|items?|statistics?|data)|"
+    r"product[\s-]+(?:records?|catalog|list)|inventory|on[\s-]+shelf|"
+    r"sales[\s-]+orders?|purchase[\s-]+orders?|pending[\s-]+(?:orders?|approvals?|reviews?))\b"
+)
+
+
+def _near(value: str, verb: str, target: str, *, left: int, right: int) -> bool:
+    pattern = r"(?:{verb})[^。.!?\n]{{0,{left}}}(?:{target})"
+    if re.search(pattern.format(verb=verb, left=left, target=target), value, re.IGNORECASE):
+        return True
+    pattern = r"(?:{target})[^。.!?\n]{{0,{right}}}(?:{verb})"
+    return bool(
+        re.search(pattern.format(target=target, right=right, verb=verb), value, re.IGNORECASE)
+    )
+
+
+_UNAVAILABLE_MARKERS = (
+    "查不到",
+    "查询不到",
+    "未能查到",
+    "没有查到",
+    "未查到",
+    "无法查询",
+    "无法获取",
+    "无法读取",
+    "没有这项数据",
+    "没有该数据",
+    "没有相关数据",
+    "没有对应的查询",
+    "没有对应接口",
+    "没有可用接口",
+    "当前没有",
+    "平台没有提供",
+    "不提供这项数据",
+    "不提供该数据",
+    "缺少这项数据",
+    "cannot find",
+    "can't find",
+    "unable to",
+    "no data",
+    "not available",
+    "no such data",
+)
+_CLAIMED_DATA_MARKERS = (
+    "分别是",
+    "如下",
+    "共有",
+    "总计",
+    "上架了",
+    "新品包括",
+    "名单如下",
+    "分别是：",
+)
+
+
+def is_honest_unavailable_reply(text: str) -> bool:
+    """Recognize a plain admission that the requested data is unavailable."""
+    value = str(text or "").strip()
+    if not value or len(value) > 1200:
+        return False
+    lowered = value.casefold()
+    return any(marker in lowered for marker in _UNAVAILABLE_MARKERS) and not any(
+        marker in value for marker in _CLAIMED_DATA_MARKERS
+    )
+
+
+def requires_host_tool_evidence(message: str) -> bool:
+    """Explicit live platform lookups and operations need a real host receipt, not memory."""
+    value = str(message or "").strip()
+    if not value or len(value) > _MAX_CHAT_INTENT_CHARS:
+        return False
+    if is_negated_action_request(value):
+        return False
+    normalized = re.sub(r"\s+", " ", value)
+    if re.search(
+        r"(?:不要|不用|不需要|不必|别|勿|do not|don't|dont|no need to)\s?"
+        r"(?:(?:再|先|帮我|给我|直接)\s?)?"
+        r"(?:查询?|查一下|统计|核对|列出|读取|获取|看看|look ?up|query|fetch|retrieve|check|count)",
+        normalized,
+        re.IGNORECASE,
+    ):
+        return False
+    return _near(value, _LIVE_DATA_ZH, _LIVE_TARGET_ZH, left=80, right=40) or _near(
+        value, _LIVE_DATA_EN, _LIVE_TARGET_EN, left=100, right=60
     )

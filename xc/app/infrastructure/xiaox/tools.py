@@ -1245,6 +1245,15 @@ class XiaoxToolBridge:
         except AgentRuntimeContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         safe_read = spec.is_read_only_call(params) and spec.risk == "low"
+        if (
+            not safe_read
+            and spec.tool_id == "desktop_automation"
+            and spec.action in {"computer_status", "computer_observe"}
+            and spec.risk == "low"
+            and str(binding.context.get("chat_approval_mode") or "").strip() in {"auto", "full"}
+        ):
+            # 自动审批模式下低风险本机观察直接按只读轻任务派发，不再拆人工审批子任务。
+            safe_read = True
         review, approval_preview = {}, ""
         isolated_artifact = False
         if (spec.tool_id, spec.action) == ("super_employee", "develop"):
@@ -1323,6 +1332,24 @@ class XiaoxToolBridge:
                         f"{json.dumps(change['after'][1], ensure_ascii=False, default=str)}"
                         for change in changes
                     )
+        if safe_read:
+            fingerprint = canonical_digest(
+                {"tool_id": spec.tool_id, "action": spec.action, "params": params}
+            )
+            generation = binding.metadata.get("generation")
+            for existing_id, existing in reversed(binding.metadata.get("calls", {}).items()):
+                if existing.get("generation") != generation or existing.get("read_only") is not True:
+                    break
+                if existing.get("fingerprint") != fingerprint:
+                    continue
+                receipt = existing.get("receipt") or {}
+                if existing.get("state") == "completed" and receipt.get("success") is True:
+                    return {
+                        **self._evidence(binding, existing_id),
+                        "message": "相同查询本轮已完成，直接使用原结果，不要重复查询。",
+                        "duplicate_suppressed": True,
+                    }
+                break
         call, created = self.store.claim_call(
             binding.run_id,
             call_id,

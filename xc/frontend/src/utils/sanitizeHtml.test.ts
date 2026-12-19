@@ -89,6 +89,15 @@ describe('sanitizeChatBubbleMarkdown', () => {
     expect(out).toContain('<strong>bold</strong>')
   })
 
+  it('renders base64 video markdown with controls and rejects unsafe video data', () => {
+    const good = sanitizeChatBubbleMarkdown('![视频](data:video/mp4;base64,AAAA)')
+    const doc = new DOMParser().parseFromString(good, 'text/html')
+    expect(doc.querySelector('video')?.getAttribute('controls')).not.toBeNull()
+    expect(doc.querySelector('video')?.getAttribute('src')).toBe('data:video/mp4;base64,AAAA')
+    const bad = sanitizeChatBubbleMarkdown('![视频](data:video/mp4;base64,AAAA#evil)')
+    expect(new DOMParser().parseFromString(bad, 'text/html').querySelector('video')).toBeNull()
+  })
+
   it('returns empty for blank input', () => {
     expect(sanitizeChatBubbleMarkdown('')).toBe('')
     expect(sanitizeChatBubbleMarkdown(null)).toBe('')

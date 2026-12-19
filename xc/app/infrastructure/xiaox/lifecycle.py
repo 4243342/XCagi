@@ -1050,7 +1050,10 @@ def claim_call_in_store(
             recorded_budget_units,
             unaccounted_child_budget,
         )
-        from app.application.agent_runtime.verification_budget import verification_reserve
+        from app.application.agent_runtime.verification_budget import (
+            parent_model_step_headroom,
+            verification_reserve,
+        )
         from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
         _, verification_cost = verification_reserve(metadata)
@@ -1117,6 +1120,14 @@ def claim_call_in_store(
             if capacity is not None and cost_units > capacity:
                 raise XiaoxBindingError("budget_exceeded", "原任务剩余预算不足")
             capacity = cost_units
+        elif capacity is not None:
+            # 独占子任务等待审批期间仍占用预算上限；给父任务留出模型续跑余量，
+            # 否则父模型读完子任务回执的下一步会被 402 拒绝，整轮直接失败。
+            headroom = min(
+                parent_model_step_headroom(run.metadata),
+                max(0, capacity - cost_units),
+            )
+            capacity -= headroom
         reservation = cost_units if capacity is None else capacity
         run.metadata["reserved_cost_units"] = reserved + reservation
         from app.infrastructure.xiaox.lifecycle import call_origin

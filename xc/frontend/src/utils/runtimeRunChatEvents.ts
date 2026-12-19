@@ -15,8 +15,8 @@ const progressByEvent = new Map([
   ['runtime.model.admission_deferred', '模型暂时无法准入，小C正在等待重试…'],
   ['runtime.model.admission_denied', '模型准入重试未获放行，尚未发送模型请求。'],
   ['runtime.model.reconciled', '已核对原模型请求的终态和用量，本次核对未重发请求。'],
-  ['runtime.model.failed', '原模型请求已记录为失败。'],
-  ['runtime.model.failure', '模型请求未完成，正在核对原请求状态…'],
+  ['runtime.model.failed', '原模型请求已记录为失败，任务无法继续，本轮没有自动重发。'],
+  ['runtime.model.failure', '模型请求未完成：上游结果尚未确认，系统为避免重复扣费暂不重发，原任务已转入待核对。'],
   ['runtime.goal.verification.started', '正在独立核对任务目标与操作回执…'],
   ['step.repair_applied', '检测到步骤异常，正在应用受控修复…'],
   ['step.retry_scheduled', '正在自动重试失败的步骤…'],
@@ -70,9 +70,19 @@ export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): Pla
   const eventTurn = asRecord(data.harness).turn_id
   if (turnId !== undefined && eventTurn && eventTurn !== turnId) return []
   const type = asString(event.event_type)
+  if (type === 'runtime.model.delta') {
+    const output: PlannerSseEvent[] = []
+    const reasoning = asString(data.reasoning).trim()
+    const reply = asString(data.reply).trim()
+    if (reasoning) output.push({ type: 'thinking', delta: `思考：${reasoning}` })
+    if (reply) output.push({ type: 'thinking', delta: `生成：${reply}` })
+    return output
+  }
   if (type === 'runtime.model.failure') {
     const specific = modelFailureByKind.get(asString(data.failure_kind))
     if (specific) return [{ type: 'thinking', delta: specific }]
+    if (data.failure_kind === 'model_stream_interrupted')
+      return [{ type: 'thinking', delta: '上游模型连接中断，原请求的结果待核对。' }]
   }
   const progress = progressByEvent.get(type)
   if (progress) return [{ type: 'thinking', delta: progress }]
@@ -106,9 +116,11 @@ export function runtimeRunChatEvents(event: AgentRunEvent, turnId?: string): Pla
     tool_id: asString(data.tool_id || data.tool), action: asString(data.action || data.name),
     label: started
       ? '正在调用授权工具…'
-      : failed
-        ? (failReason ? `工具调用失败（${failReason}），等待任务处理…` : '工具调用失败，等待任务处理…')
-        : '工具调用结束，等待后续响应…',
+      : nativeTool
+        ? '工具调用已返回，等待后续处理…'
+        : failed
+          ? (failReason ? `工具调用失败（${failReason}），等待任务处理…` : '工具调用失败，等待任务处理…')
+          : '工具调用结束，等待后续响应…',
   }]
 }
 

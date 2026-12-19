@@ -1266,6 +1266,9 @@ class SQLAlchemyAgentRunRepository:
         from app.application.agent_runtime.verification_budget import fence_time_observations
         from app.db.models.agent import AgentRunRecord
 
+        # 同一事务里会连续做两次 CAS（先落等待态，再落续跑请求）；先把前一次
+        # 写入刷到数据库，避免 payload_json 过滤条件读到旧快照而误判冲突。
+        db.flush()
         if run.run_id != previous.run_id or not fence_time_observations(db, run):
             return False
         if run.metadata.get("subtask_contract") != previous.metadata.get("subtask_contract"):

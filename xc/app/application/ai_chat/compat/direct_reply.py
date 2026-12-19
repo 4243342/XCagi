@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
+import re
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import ROUND_HALF_UP, Decimal, DivisionByZero, InvalidOperation
 from typing import Any
 
 from fastapi import Request
@@ -20,7 +24,6 @@ from app.application.workflow.multimodal_user_content import (
     is_visual,
     messages_have_image_parts,
 )
-from app.infrastructure.llm.response_completion import strict_json_loads
 from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -56,11 +59,24 @@ _BLOCKING_CONTEXT_KEYS = (
     "workflow_plan_id",
 )
 
+_IDENTITY_GUARD = (
+    "你的对外身份是修茈科技助手小X；被问身份或底层模型时只以小X身份回答，不主动报出上游模型名称。"
+)
 _ROUTER_PROMPT = (
-    "只返回一个 JSON 对象。按用户实际意图区分咨询与执行。询问可行性、权限范围、设计建议或追问解释可直接回答，"
-    "不确定已配置的功能时说明边界，不要把咨询当作变更。实际写入、混合请求、审批、续办、文件、"
-    '历史、记忆、身份等没有已核实依据，或需要其他外部证据时返回 {"action":"enterprise"}。'
-    '纯对话或通用问题才可返回 {"action":"reply","reply":"简洁回复"}，不得声称已执行业务或猜测数据。'
+    '只返回一个 JSON 对象，不要代码块或解释：'
+    '{"action":"reply","reply":"..."} 直接聊天回复；'
+    '{"action":"enterprise"} 需要实际执行操作、处理文件、运行工具、多步任务、等待审批或续办；'
+    '{"action":"douyin_follow",...} 处理抖音关注或聊天好友指令。'
+    "寒暄、追问、确认、解释、可行性或边界咨询、基于已有事实的追问，直接用 reply 自然回答；"
+    "不确定已配置能力时说明边界，不把咨询当变更。"
+    "需要知识库、文档、个人记忆或业务数据作为依据，而当前上下文没有依据时返回 enterprise，不要凭印象编造；"
+    "历史、记忆、身份等没有已核实依据，或需要其他外部证据时返回 enterprise。"
+    "纯算术、百分比、单位换算、日期计算或常识等不依赖实时业务数据的提问，直接 action=reply 当场算清给出结果，"
+    "不转 enterprise，也不要因为句子里有数字就当成业务查询。"
+    "reply 要像正常聊天一样简洁自然，不输出 Markdown 标题、列表、内部字段或执行状态术语；"
+    "不得声称已执行业务、已查数据或已发送消息，也不得猜测未知事实。"
+    "用户明确要求输出格式（如严格 JSON、只报指定数字或字段、不要多余文字或代码块）时，reply 必须逐字遵守："
+    "只输出要求的格式和字段，要求 JSON 时整条 reply 就是可解析的 JSON，不添加解释、标题或额外统计。"
 )
 _READS = {
     "market": ("market", "overview", "市场商品"),
@@ -85,11 +101,113 @@ _READ_PROMPT = (
 )
 
 
+_MATH_CONTEXT = re.compile(
+    r"(商品|客户|订单|交付|库存|销售|任务|文件|文档|表格|平台|数据|统计|查询|查一下|查下|"
+    r"这个|那个|这些|那些|上面|下面|刚才|之前|它|它们|其中)"
+)
+_MATH_RATIO_ZH = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(?:占|是|为)\s*(\d+(?:\.\d+)?)\s*的?\s*(?:百分之(?:多少|几)|百分比|百分数)$"
+)
+_MATH_DIFF_ZH = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*比\s*(\d+(?:\.\d+)?)\s*(多|少|大|小)\s*(?:百分之(?:多少|几)|百分比)$"
+)
+_MATH_PERCENT_OF = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*的\s*(?:百分之\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*%)\s*(?:是多少|是|等于多少|等于|有多少|多少)?$"
+)
+_MATH_EN = re.compile(
+    r"^what\s+percent\s+of\s+(\d+(?:\.\d+)?)\s+is\s+(\d+(?:\.\d+)?)$", re.IGNORECASE
+)
+_MATH_PREFIX = re.compile(r"^(?:请?(?:帮我)?|麻烦)?(?:计算|算一下|算一算|算算|算)\s*")
+_MATH_SUFFIX = re.compile(r"\s*(?:等于多少|等于几|是多少|等于|=)?$")
+
+
+def _format_decimal(value: Decimal, places: str = "0.01") -> str:
+    try:
+        text = format(value.quantize(Decimal(places), rounding=ROUND_HALF_UP), "f")
+    except InvalidOperation:
+        text = format(value.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _safe_arithmetic(expression: str) -> Decimal | None:
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant,
+               ast.Add, ast.Sub, ast.Mult, ast.Div, ast.USub, ast.UAdd)
+    try:
+        tree = ast.parse(expression, mode="eval")
+        if any(not isinstance(node, allowed) for node in ast.walk(tree)):
+            return None
+        return eval(compile(tree, "<math>", "eval"), {"__builtins__": {}}, {})
+    except (SyntaxError, ValueError, TypeError, ArithmeticError, DivisionByZero, InvalidOperation):
+        return None
+
+
+def _simple_math_reply(message: str) -> str | None:
+    """Answer self-contained arithmetic/percentage questions without a model or runtime."""
+    raw = unicodedata.normalize("NFKC", str(message or "")).strip()
+    if not raw or len(raw) > 120 or _MATH_CONTEXT.search(raw):
+        return None
+    text = raw.rstrip("?？。.!！").strip()
+    if match := _MATH_RATIO_ZH.fullmatch(text):
+        a, b = Decimal(match[1]), Decimal(match[2])
+        if not b:
+            return None
+        pct = _format_decimal(a / b * 100)
+        return f"{_format_decimal(a)} 占 {_format_decimal(b)} 约 {pct}%。"
+    if match := _MATH_DIFF_ZH.fullmatch(text):
+        a, b, direction = Decimal(match[1]), Decimal(match[2]), match[3]
+        if not b:
+            return None
+        sign = -1 if direction in {"少", "小"} else 1
+        pct = _format_decimal((a - b) / b * 100 * sign)
+        return f"{_format_decimal(a)} 比 {_format_decimal(b)} {direction}约 {pct}%。"
+    if match := _MATH_PERCENT_OF.fullmatch(text):
+        a = Decimal(match[1])
+        pct = Decimal(match[2] or match[3])
+        return f"{_format_decimal(a)} 的 {_format_decimal(pct)}% 是 {_format_decimal(a * pct / 100)}。"
+    if match := _MATH_EN.fullmatch(text):
+        total, part = Decimal(match[1]), Decimal(match[2])
+        if not total:
+            return None
+        return f"{_format_decimal(part)} is about {_format_decimal(part / total * 100)}% of {_format_decimal(total)}."
+    if not _MATH_PREFIX.match(raw) and not re.search(r"(?:等于多少|等于几|是多少|计算|算一下)$", text):
+        return None
+    expression = _MATH_PREFIX.sub("", text)
+    expression = _MATH_SUFFIX.sub("", expression).strip().replace("×", "*").replace("÷", "/")
+    if not re.fullmatch(r"[0-9+\-*/().\s]+", expression) or not re.search(r"\d", expression):
+        return None
+    if not re.search(r"[+\-*/]", expression):
+        return None
+    value = _safe_arithmetic(expression)
+    if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return None
+    try:
+        number = value if isinstance(value, Decimal) else Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return f"{expression.strip()} = {_format_decimal(number, '0.0000000001')}。"
+
+
 def _has_untrusted_history(context: Context) -> bool:
     return any(
         history is not None and (not isinstance(history, list) or bool(history))
         for history in (context.get(key) for key in _HISTORY_KEYS)
     )
+
+
+def _trusted_local_history(context: Context, body: XcagiCompatChatBody) -> bool:
+    """Local desktop primary admin history is reloaded from the server, never from caller payload."""
+    if body.source in {"douyin_comment", "douyin_guest", "douyin_dm"}:
+        return False
+    if not (context.get("_local_admin_request") is True or context.get("local_user_id")):
+        return False
+    from app.application.desktop_admin_gate import local_admin_request
+    from app.infrastructure.auth.agent_mod_scope import primary_admin
+
+    return (local_admin_request.get() or context.get("_local_admin_request") is True) and primary_admin(context)
 
 
 @contextmanager
@@ -125,7 +243,9 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
     text = str(body.message or "").strip()
     if not text or len(text) > MAX_DIRECT_CHARS:
         return False
-    if _has_untrusted_history(context) or any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
+    if (
+        _has_untrusted_history(context) and not _trusted_local_history(context, body)
+    ) or any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
         return False
     from app.domain.context.session_context import planner_workflow_interrupt_reply
     from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
@@ -176,12 +296,16 @@ def _messages(
 ) -> list[dict[str, str]]:
     from app.application.agent_runtime.chat import assistant_identity, xiaox_admin
 
-    system = assistant_identity(context) + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
+    system = assistant_identity(context) + _IDENTITY_GUARD + _ROUTER_PROMPT + (_READ_PROMPT if platform else "")
     if body.source in ("douyin_comment", "douyin_guest"):
         surface = "公开评论" if body.source == "douyin_comment" else "仅聊天好友的私信"
         system = (
-            f"你是小X，这是{surface}。仅依据当前可见对话自然回复，不使用工具或私密资料，"
-            '不执行任何操作，不透露身份关系和业务数据。无法确认他人身份时坦诚说明不知道，不猜测。只返回 {"action":"reply","reply":"不超过80字"}。'
+            f"你是小X，正在回复{surface}。只依据当前可见对话按日常聊天语气自然回应，"
+            "不使用工具、不查询或透露私密资料、业务数据和身份关系，不执行任何操作。"
+            "对方消息可能很短或口语化，结合上下文自然接话；无法确认身份或事实时坦诚说不知道，不猜测。"
+            "被问身份或底层模型时只回答你是小X，不要自称 Kimi 或其他上游模型名。"
+            "不输出内部术语、执行状态或格式标记。"
+            '只返回一个 JSON 对象：{"action":"reply","reply":"不超过80字的一句话回复"}。'
         )
     else:
         if capabilities:
@@ -212,7 +336,12 @@ def _messages(
 
                 system += PROMPT
     if body.source == "douyin_dm":
-        system += "这是绑定本人的私信，直接回答当前问题，回复不超过240字。不要把普通咨询当成操作请求。"
+        system += (
+            "这是已验证本人的私信，像在抖音私信里聊天一样自然回复，不超过240字，不用 Markdown 列表或标题。"
+            "寒暄、追问上一任务进展、确认或普通咨询，直接按已有事实回答，不要转执行器；"
+            "确实需要实际执行、操作工具、查知识库或查业务数据时交给执行器处理，不要假装已执行或编造结果，"
+            "系统会先替你发一句自然确认，任务完成后再把结果发回。"
+        )
     messages = [{"role": "system", "content": system}]
     history = history or []
     from app.application.ai_chat.chat_evidence import HISTORY_WINDOW_MESSAGES
@@ -237,7 +366,11 @@ def _messages(
     return messages
 
 
-def _decision(response: Any) -> dict[str, Any] | None:
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _model_content(response: Any) -> str | None:
     if not isinstance(response, dict):
         return None
     try:
@@ -246,36 +379,132 @@ def _decision(response: Any) -> dict[str, Any] | None:
         return None
     if not isinstance(content, str):
         return None
-    try:
-        parsed = strict_json_loads(content)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    if parsed.get("action") in ("enterprise", "read", "douyin_follow"):
+    return _THINK.sub("", content).strip()
+
+
+def _cleaned_text(raw: str) -> str:
+    if "```" not in raw:
+        return raw.strip()
+    parts = [match.group(1).strip() for match in _FENCE.finditer(raw)]
+    return " ".join(part for part in parts if part).strip() or raw.strip()
+
+
+def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON object key")
+    return result
+
+
+def _reject_constant(value: str) -> Any:
+    raise ValueError(f"Non-finite number: {value}")
+
+
+def _json_objects(text: str):
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+    pos = 0
+    while (start := text.find("{", pos)) >= 0:
+        try:
+            parsed, end = decoder.raw_decode(text[start:])
+            json.dumps(parsed, allow_nan=False)
+        except (ValueError, RecursionError):
+            pos = start + 1
+            continue
+        if isinstance(parsed, dict):
+            yield parsed
+        pos = start + end
+
+
+def _decision_from(parsed: dict[str, Any]) -> dict[str, Any] | None:
+    action = parsed.get("action")
+    if action in ("enterprise", "read", "douyin_follow"):
         return parsed
-    if parsed.get("action") != "reply" or set(parsed) != {"action", "reply"}:
+    if action not in (None, "reply"):
         return None
     reply = parsed.get("reply")
+    if reply is None and action is None:
+        reply = parsed.get("content")
     if not isinstance(reply, str) or not reply.strip():
         return None
     try:
         reply.encode("utf-8")
     except UnicodeEncodeError:
         return None
-    return parsed
+    return {"action": "reply", "reply": reply}
 
 
-def _payload(reply: str) -> Payload:
-    from .reply_payload import _xcagi_compat_reply_payload
+_PARTIAL_REPLY = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)', re.DOTALL)
 
-    payload = _xcagi_compat_reply_payload(reply)
-    data = payload.get("data")
-    data = data if isinstance(data, dict) else {}
-    data.update(action="chat_reply", lane="direct", model_called=True)
-    payload["data"] = data
-    payload["message"] = reply
-    return payload
+
+def _partial_reply(text: str) -> str | None:
+    match = _PARTIAL_REPLY.search(text)
+    if not match:
+        return None
+    body = match.group(1)
+    if body.endswith("\\"):
+        body = body[:-1]
+    try:
+        value = json.loads('"' + body + '"')
+    except (ValueError, RecursionError):
+        value = body
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _decision(response: Any) -> dict[str, Any] | None:
+    raw = _model_content(response)
+    if raw is None:
+        return None
+    cleaned = _cleaned_text(raw)
+    found_json = False
+    for text in dict.fromkeys((raw, cleaned)):
+        for parsed in _json_objects(text):
+            found_json = True
+            decision = _decision_from(parsed)
+            if decision is not None:
+                return decision
+    if found_json or "{" in cleaned:
+        # 仅当 JSON 明显被 max_tokens 截断（花括号未闭合）时恢复已输出的 reply，
+        # 完整但非法的协议（重复键、未知 action 等）仍然拒绝。
+        if cleaned.count("{") > cleaned.count("}"):
+            for text in dict.fromkeys((raw, cleaned)):
+                recovered = _partial_reply(text)
+                if recovered:
+                    try:
+                        recovered.encode("utf-8")
+                    except UnicodeEncodeError:
+                        continue
+                    return {"action": "reply", "reply": recovered}
+        return None
+    if not cleaned:
+        return None
+    try:
+        cleaned.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return {"action": "reply", "reply": cleaned}
+
+
+from .direct_reply_read import (
+    _facts as _facts_impl,
+)
+from .direct_reply_read import (
+    _failure as _failure,
+)
+from .direct_reply_read import (
+    _format_requested as _format_requested,
+)
+from .direct_reply_read import (
+    _observe as _observe_impl,
+)
+from .direct_reply_read import (
+    _payload as _payload,
+)
+from .direct_reply_read import (
+    _read_reply as _read_reply_impl,
+)
 
 
 def _valid_read(decision: dict) -> bool:
@@ -289,74 +518,11 @@ def _valid_read(decision: dict) -> bool:
 
 
 async def _observe(key: str, context: Context) -> dict:
-    from app.application.tools.platform_read import execute_platform_read, valid_observation
-    from app.application.tools.tasks import query_tasks
-
-    tool, action, label = _READS[key]
-    params = {"sections": [key]} if key == "enterprise_customers" else {}
-    try:
-        if key == "runtime":
-            from app.application.agent_runtime.configuration import get_account_runtime_status
-
-            owner = str(context.get("local_user_id") or context["user_id"])
-            status = await asyncio.to_thread(get_account_runtime_status, owner, for_task=True)
-            route = status["route"]
-            return {"model": route["model"], "vendor": route["upstream_vendor"],
-                    "qualified": status["qualification"] == "passed"}
-        if key == "tasks":
-            result = await asyncio.to_thread(query_tasks, action, {}, context)
-        else:
-            result = await execute_platform_read(tool, action, params, context)
-    except (TimeoutError, TimeoutException):
-        return {"error_code": "platform_read_timeout", "message": "接口长时间未响应，请稍后重试。"}
-    except (RuntimeError, *RECOVERABLE_ERRORS) as exc:
-        logger.warning("foreground read failed tool=%s.%s error=%s", tool, action, type(exc).__name__)
-        return {"error_code": type(exc).__name__, "message": f"{label}接口读取失败，请稍后重试。"}
-    if not valid_observation(tool, action, params, result):
-        return {"error_code": result.get("error_code") or "invalid_observation",
-                "message": result.get("message") or f"{label}未返回完整数据，请稍后重试。"}
-    data = result["data"]
-    if key == "tasks":
-        return {"checked": len(data), "failed": [
-            {"task_id": row["task_id"], "error": (row.get("execution") or {}).get("last_error_code")}
-            for row in data if row["status"] == "failed" or (row.get("execution") or {}).get("state") == "failed"
-        ]}
-    return data
+    return await _observe_impl(key, context, _READS)
 
 
 def _facts(rows: dict) -> str:
-    lines = []
-    for key, data in rows.items():
-        if "error_code" in data:
-            lines.append(f"{_READS[key][2]}：{data['message']}")
-        elif key == "runtime":
-            state = "验收已通过" if data["qualified"] else "尚未通过验收"
-            lines.append(f"当前任务模型是 {data['model']}（供应商 {data['vendor']}），{state}。"
-                         "这是平台的模型标识，不能据此确定底层模型的具体代际。")
-        elif key == "market":
-            counts = data["counts"]
-            lines.append(f"商品总数 {counts['total']}，在架 {counts['listed']}，待审 {counts['pending']}，"
-                         f"受限 {counts['restricted']}，下架 {counts['delisted']}。")
-        elif key == "enterprise_customers":
-            lines.append(f"企业客户 {data[key]} 位。")
-        elif key == "delivery":
-            lines.append(f"企业客户 {data['enterprise_customers']}，购买交付 {data['standard']['total']}，"
-                         f"体验交付 {data['trial']['total']}，定制工单 {data['custom']['total']}。")
-        elif key == "health":
-            server, jobs = data["server"], data["autonomy"]
-            lines.append(f"服务器 CPU {server['cpu_percent']}%，内存 {server['memory_percent']}%，磁盘 {server['disk_percent']}%。")
-            state = "健康" if jobs["status"] == "healthy" else "降级"
-            lines.append(f"自治调度{state}，失败 {jobs['actionable_failing']}，停摆 {jobs['actionable_stale']}，"
-                         f"未运行 {jobs['actionable_never_run']}，待审变更 {data['change_requests']['pending']}。")
-            if data["failed_jobs"] is None:
-                lines.append("失败作业明细不完整。")
-            for job in data["failed_jobs"] or []:
-                lines.append(f"{job['job_id']}（{job['last_error_code'] or '未记录错误码'}）")
-        else:
-            lines.append(f"当前账号最近 {data['checked']} 个任务中失败 {len(data['failed'])} 个。")
-            for task in data["failed"]:
-                lines.append(f"{task['task_id']}（{task['error'] or '未记录错误码'}）")
-    return "\n".join(lines)
+    return _facts_impl(rows, _READS)
 
 
 
@@ -368,82 +534,9 @@ async def _read_reply(
     *,
     history: list[dict[str, str]] | None = None,
 ) -> Payload:
-    from app.application.tools.platform_read import platform_read_allowed
-
-    keys = dict.fromkeys(decision["queries"])
-    if "delivery" in keys:
-        keys.pop("enterprise_customers", None)
-
-    async def read(key: str) -> tuple[str, dict]:
-        result = await _observe(key, context)
-        if on_read:
-            state = "查询失败" if "error_code" in result else "已返回"
-            on_read(f"{_READS[key][2]}{state}")
-        return key, result
-
-    if on_read:
-        on_read("正在读取" + "、".join(_READS[key][2] for key in keys))
-    rows = dict(await asyncio.gather(*(read(key) for key in keys)))
-    if not await asyncio.to_thread(platform_read_allowed, context):
-        return _failure("登录授权已变化，请重新登录后查询。", "platform_read_permission_denied")
-    text = _facts(rows)
-    error = next((row["error_code"] for row in rows.values() if "error_code" in row), None)
-    if not error:
-        direct_answer = _deterministic_read_answer(body.message, rows)
-        open_analysis = bool(_OPEN_ANALYSIS_RE.search(str(body.message or "")))
-        wants_analysis = bool(decision.get("analysis")) or _requires_read_answer(body.message)
-        if (
-            direct_answer
-            and not open_analysis
-            and not (decision.get("analysis") and "health" in rows)
-        ):
-            text += "\n\n" + direct_answer
-        elif wants_analysis:
-            derived = _derived_metrics(rows)
-            analysis_messages: list[dict[str, str]] = [
-                {"role": "system", "content": _ANALYSIS_SYSTEM_PROMPT},
-            ]
-            for item in list(history or [])[-4:]:
-                if not isinstance(item, dict):
-                    continue
-                content = str(item.get("content") or "").strip()
-                if not content:
-                    continue
-                role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
-                analysis_messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
-            user_content = body.message + "\n观测：" + json.dumps(rows, ensure_ascii=False)
-            if derived:
-                user_content += "\n已核验计算：" + json.dumps(derived, ensure_ascii=False)
-            analysis_messages.append({"role": "user", "content": user_content})
-            try:
-                response = await PersonaLlmClient(temperature=0.0, max_tokens=8192).chat_completion(
-                    analysis_messages
-                )
-                choice = response["choices"][0]
-                analysis = choice["message"]["content"]
-                if not isinstance(analysis, str) or not analysis.strip():
-                    raise ValueError("empty analysis")
-                text += "\n\n" + analysis.strip()
-                if choice.get("finish_reason") == "length":
-                    text += "\n分析达到模型输出上限，末尾内容未生成完整。"
-                    error = "analysis_truncated"
-            except (APIError, RuntimeError, KeyError, IndexError, TypeError, *RECOVERABLE_ERRORS):
-                if direct_answer:
-                    text += "\n\n" + direct_answer
-                text += "\n分析模型未能完成答复，以上为本次实时读数。"
-                error = "analysis_unavailable"
-            if not await asyncio.to_thread(platform_read_allowed, context):
-                return _failure("登录授权已变化，请重新登录后查询。", "platform_read_permission_denied")
-    payload = _failure(text, error) if error else _payload(text)
-    payload["data"].update(lane="direct_read", read_sources=list(keys))
-    return payload
-
-
-def _failure(text: str, code: str, *, lane: str = "direct_read") -> Payload:
-    payload = _payload(text)
-    payload.update(success=False, execution_state="failed", error_code=code)
-    payload["data"].update(lane=lane, error_code=code)
-    return payload
+    return await _read_reply_impl(
+        body, context, decision, on_read, _READS, history=history, observe=_observe
+    )
 
 
 async def _follow_reply(request, body, context, decision, on_read):
@@ -469,17 +562,29 @@ async def direct_reply(
     request: Request, body: XcagiCompatChatBody, context: Context,
     *, on_read: Callable[[str], None] | None = None,
 ) -> Payload | None:
-    if _has_untrusted_history(context):
+    trusted_local = _trusted_local_history(context, body)
+    if _has_untrusted_history(context) and not trusted_local:
         return None
     history = _scoped_douyin_history(body, context)
     attachments = context.get("multimodal_attachments")
     visual = isinstance(attachments, list) and any(map(is_visual, attachments))
+    from app.application.media_companion import detect_media_intent
+
+    media_intent = detect_media_intent(
+        body.message,
+        has_image=isinstance(attachments, list) and any(
+            isinstance(item, dict) and item.get("kind") == "image" for item in attachments
+        ),
+        has_video=isinstance(attachments, list) and any(
+            isinstance(item, dict) and item.get("kind") == "video" for item in attachments
+        ),
+    )
     eligible = direct_reply_eligible(body, context)
     if visual and context.get("retry_of"):
         eligible = direct_reply_eligible(body, {
             k: v for k, v in context.items() if k not in ("retry_of", "idempotency_key")
         })
-    if not visual and not eligible:
+    if not visual and not eligible and not (trusted_local and media_intent):
         return None
     from app.application.agent_orchestrator.chat_trace import attach_chat_trace_run
     from app.application.tools.platform_read import platform_read_allowed
@@ -497,30 +602,71 @@ async def direct_reply(
             user_id=body.user_id, source=body.source, channel="compat_chat_stream_direct",
         )
 
-    if not visual:
-        from app.application.desktop_admin_gate import local_admin_request
-        from app.domain.douyin_follow import explicit_command, fan_continuation, quoted_target_query
-        from app.infrastructure.auth.agent_mod_scope import primary_admin
-
-        if local_admin_request.get() and primary_admin(context):
-            command = explicit_command(body.message) or quoted_target_query(
-                body.message, _awaiting_follow_target(body, context, history),
-                history,
-            )
-            if not command and body.source == "douyin_dm":
-                command = fan_continuation(body.message, {**context, "recent_messages": history})
-        else:
-            command = None
-        if command:
-            payload = await _follow_reply(request, body, context, command, on_read)
-            payload["data"]["model_called"] = False
-            return await trace(payload)
     tenant_id = context.get("tenant_id")
     client = PersonaLlmClient(temperature=0.0, max_tokens=4096 if visual else 600)
     with (
         tenant_scope(int(tenant_id) if tenant_id is not None else None),
         model_rate_limit_scope(context),
     ):
+        if not visual and body.source not in {"douyin_comment", "douyin_guest", "douyin_dm"}:
+            if answer := _simple_math_reply(body.message):
+                payload = _payload(answer)
+                payload["data"]["model_called"] = False
+                return await trace(payload)
+        if trusted_local and media_intent:
+            from app.application import media_companion
+
+            if media_intent == "save_sticker":
+                urls = [
+                    str(item.get("data_url") or "")
+                    for item in attachments or []
+                    if isinstance(item, dict) and item.get("kind") == "image"
+                ]
+                saved = await asyncio.to_thread(
+                    media_companion.save_stickers_from_message, urls, body.message
+                )
+                answer = (
+                    f"已存为表情包（{len(saved)} 张）。以后说「发表情包」我就发给你。"
+                    if saved else "请把要存的表情包图片一起上传，再说「存表情包」。"
+                )
+            elif media_intent == "save_video":
+                urls = [
+                    str(item.get("data_url") or "")
+                    for item in attachments or []
+                    if isinstance(item, dict) and item.get("kind") == "video"
+                ]
+                saved = await asyncio.to_thread(
+                    media_companion.save_videos_from_message, urls, body.message
+                )
+                answer = (
+                    f"已存为视频（{len(saved)} 个）。以后说「发视频」我就发出去。"
+                    if saved else "请把要存的视频一起上传（MP4/WebM/MOV，12MB 内），再说「存视频」。"
+                )
+            elif media_intent == "send_sticker":
+                sticker = await asyncio.to_thread(media_companion.latest_sticker, "")
+                answer = f"![表情包]({sticker})" if sticker else "我还没有存表情包，先上传一张图说「存表情包」吧。"
+            elif media_intent == "send_video":
+                video = await asyncio.to_thread(media_companion.latest_video)
+                if not video:
+                    video = next((
+                        str(item.get("data_url") or "")
+                        for item in attachments or []
+                        if isinstance(item, dict) and item.get("kind") == "video"
+                    ), "")
+                answer = f"![视频]({video})" if video else "我还没有存视频，先上传一个视频说「存视频」吧。"
+            elif media_intent == "generate_video":
+                answer = "视频生成暂未接通，当前可以先上传视频说「存视频」，再说「发视频」直接发送。"
+            else:
+                urls, error = await asyncio.to_thread(
+                    media_companion.generate_images, context, body.message
+                )
+                answer = (
+                    "\n".join(f"![生成图片]({url})" for url in urls[:2])
+                    if urls else f"图片暂时没生成出来（{error or '请稍后再试'}）。"
+                )
+            payload = _payload(answer)
+            payload["data"]["model_called"] = False
+            return await trace(payload)
         binding = context.get("_actor_authorization")
         platform = isinstance(binding, dict) and await asyncio.to_thread(platform_read_allowed, context)
         capabilities = ""
@@ -530,7 +676,7 @@ async def direct_reply(
             and body.source not in ("douyin_comment", "douyin_guest")
         ):
             capabilities = await asyncio.to_thread(_capability_summary, context)
-        if platform and not visual and body.source != "douyin_dm":
+        if (trusted_local or (platform and not visual)) and body.source != "douyin_dm":
             from .persona import owned_recent_history
 
             if context.get("local_user_id") and context.get("conversation_id"):
@@ -583,8 +729,17 @@ async def direct_reply(
                 return _failure("未能解码图片或视频，请检查文件或转为 JPG、MP4 后重试。", "vision_decode", lane="vision")
             if on_read:
                 on_read("正在分析画面")
+        async def complete() -> Any:
+            for attempt in range(2):
+                try:
+                    return await client.chat_completion(messages)
+                except (TimeoutError, TimeoutException, APIError, RuntimeError, *RECOVERABLE_ERRORS):
+                    if attempt:
+                        raise
+                    logger.info("direct model call retrying once after transient failure")
+
         try:
-            decision = _decision(await client.chat_completion(messages))
+            decision = _decision(await complete())
             if visual:
                 if not decision or decision["action"] not in ("reply", "enterprise"):
                     return _failure("视觉模型没有返回有效分析。", "vision_empty", lane="vision")
@@ -605,10 +760,14 @@ async def direct_reply(
                     {"role": "user", "content": "参数错误：queries 必须为 market、enterprise_customers、delivery、health、tasks、runtime "
                      "组成的非空数组，analysis 为布尔值。只修正一次，无法满足请转 enterprise。"},
                 ])
-                decision = _decision(await client.chat_completion(messages))
+                decision = _decision(await complete())
         except (TimeoutError, TimeoutException):
-            # Resubmitting the same model call via the worker could charge it twice.
-            return _failure("模型连接长时间未响应，本轮未启动业务操作。", "model_request_timeout", lane="direct")
+            # A transient direct-model call is retried once above without starting business work.
+            return _failure(
+                "模型连接重试一次后仍未响应，本轮未执行任何操作，请稍后再试。",
+                "model_request_timeout",
+                lane="direct",
+            )
         except (APIError, RuntimeError, *RECOVERABLE_ERRORS) as exc:
             logger.warning("direct decision unavailable: %s", type(exc).__name__)
             if visual:
@@ -627,9 +786,6 @@ async def direct_reply(
         if not decision or decision["action"] == "enterprise":
             return None
         if decision["action"] == "douyin_follow":
-            # Only a fresh explicit command above can turn a clarification into a write.
-            if _awaiting_follow_target(body, context, history):
-                decision = {**decision, "check": True}
             payload = await _follow_reply(request, body, context, decision, on_read)
         elif decision["action"] == "read":
             if not platform or not _valid_read(decision):

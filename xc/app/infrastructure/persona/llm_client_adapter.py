@@ -12,9 +12,10 @@ logger = logging.getLogger(__name__)
 class PersonaLlmClient:
     """同步 OpenAI 兼容客户端 → 异步 ``chat_completion`` 适配器。"""
 
-    def __init__(self, temperature: float = 0.0, max_tokens: int = 300):
+    def __init__(self, temperature: float = 0.0, max_tokens: int = 300, model: str | None = None):
         self._temperature = temperature
         self._max_tokens = max_tokens
+        self._model = model
 
     async def chat_completion(self, messages: list[dict]) -> dict[str, Any]:
         return await asyncio.to_thread(self._call_sync, messages)
@@ -32,7 +33,7 @@ class PersonaLlmClient:
         client = get_openai_compatible_client()
         # Let the authenticated account resolve its signed vision route before selecting a text model.
         native = getattr(client, "is_modstore_openai_compatible", False) is True
-        model = None if native and messages_have_image_parts(messages) else resolve_chat_model()
+        model = self._model or (None if native and messages_have_image_parts(messages) else resolve_chat_model())
         create = client.chat.completions.create
         from app.infrastructure.chat_stream_lifetime import current_lifetime
         from app.infrastructure.llm.model_admission import admit_model_call, model_call_slot

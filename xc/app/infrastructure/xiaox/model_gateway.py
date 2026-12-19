@@ -226,6 +226,16 @@ def _prepare_body(body: Any, route: ModelRoute) -> dict[str, Any]:
         opaque = opaque_fields.get(kind) if isinstance(kind, str) else None
         return {key: text_input(item) for key, item in value.items() if key != opaque}
 
+    if route.upstream_vendor.strip().casefold() == "xiaomi":
+        # 小米 MiMo 的 Responses 接口不接受 Codex 的加密推理/压缩占位条目；
+        # 压缩重启后保留这些空壳会导致续跑请求只返回空完成事件。
+        items = prepared.get("input")
+        if isinstance(items, list):
+            prepared["input"] = [
+                item for item in items
+                if not (isinstance(item, dict) and item.get("type") in {"reasoning", "compaction"})
+            ]
+
     # Bound known text using the existing conservative estimate and route limits.
     # Native opaque state/media are not text tokens; retain their original bytes
     # for the SDK/provider rather than defeating compaction with ciphertext size.
@@ -1693,6 +1703,35 @@ async def forward_responses(request: Request):
             sequenced: bool | None = None
             last_sequence: int | None = None
             last_digest = ""
+            delta_buffer = {"reasoning": "", "reply": ""}
+            delta_last = 0.0
+
+            async def flush_deltas() -> None:
+                nonlocal delta_last
+                delta_payload = {key: text for key, text in delta_buffer.items() if text}
+                if not delta_payload:
+                    return
+                for key in delta_buffer:
+                    delta_buffer[key] = ""
+                delta_last = time.monotonic()
+
+                def record(run: Any, metadata: dict[str, Any]) -> None:
+                    run.add_event(
+                        "runtime.model.delta",
+                        data={"request_id": request_id, **delta_payload},
+                    )
+
+                try:
+                    await anyio.to_thread.run_sync(
+                        lambda: store.update(
+                            binding.run_id,
+                            record,
+                            generation=binding.metadata.get("generation"),
+                        )
+                    )
+                except BOUNDARY_ERRORS:
+                    pass
+
             try:
                 # The parent owns the execution lease. A live stream uses its existing
                 # event idle clock after the first accepted event, without a new request.
@@ -1729,20 +1768,30 @@ async def forward_responses(request: Request):
                             sequenced = "sequence_number" in payload
                         if sequenced or "sequence_number" in payload:
                             sequence = payload.get("sequence_number")
-                            digest = canonical_digest(payload)
-                            if not sequenced or type(sequence) is not int or sequence < 0:
-                                raise ModelGatewayContractError(
-                                    "model_event_sequence_invalid",
-                                    "Model event sequence is missing or invalid",
-                                )
-                            if sequence == last_sequence and digest == last_digest:
-                                continue
-                            if last_sequence is not None and sequence != last_sequence + 1:
-                                raise ModelGatewayContractError(
-                                    "model_event_sequence_conflict",
-                                    "Model event is conflicting, missing or out of order",
-                                )
-                            last_sequence, last_digest = sequence, digest
+                            if route.upstream_vendor == "xiaomi":
+                                # MiMo 的 Responses 流在工具调用或收尾事件上可能省略或重置
+                                # sequence_number；网关按已转发顺序补齐，保证下游连续。
+                                expected = 0 if last_sequence is None else last_sequence + 1
+                                if type(sequence) is not int or sequence != expected:
+                                    sequence = expected
+                                    payload["sequence_number"] = sequence
+                                sequenced = True
+                                last_sequence, last_digest = sequence, canonical_digest(payload)
+                            else:
+                                digest = canonical_digest(payload)
+                                if not sequenced or type(sequence) is not int or sequence < 0:
+                                    raise ModelGatewayContractError(
+                                        "model_event_sequence_invalid",
+                                        "Model event sequence is missing or invalid",
+                                    )
+                                if sequence == last_sequence and digest == last_digest:
+                                    continue
+                                if last_sequence is not None and sequence != last_sequence + 1:
+                                    raise ModelGatewayContractError(
+                                        "model_event_sequence_conflict",
+                                        "Model event is conflicting, missing or out of order",
+                                    )
+                                last_sequence, last_digest = sequence, digest
                         stream_phase = "event_identity"
                         kind = payload.get("type", event.event)
                         if "response" in payload:
@@ -1760,7 +1809,29 @@ async def forward_responses(request: Request):
                                 hold_tools = True
                         if str(kind).startswith("response.function_call_arguments."):
                             hold_tools = True
+                        delta_channel = ""
+                        if (
+                            str(kind).endswith(".delta")
+                            and not str(kind).startswith("response.function_call_arguments.")
+                        ):
+                            delta_channel = (
+                                "reasoning"
+                                if "reasoning" in str(kind) or "summary" in str(kind)
+                                else "reply"
+                            )
+                        if delta_channel:
+                            piece = payload.get("delta")
+                            if isinstance(piece, str) and piece:
+                                delta_buffer[delta_channel] = (
+                                    delta_buffer[delta_channel] + piece
+                                )[-4000:]
+                                if (
+                                    len(delta_buffer["reasoning"]) + len(delta_buffer["reply"]) >= 120
+                                    or time.monotonic() - delta_last >= 0.8
+                                ):
+                                    await flush_deltas()
                         if kind in {f"response.{status}" for status in _TERMINAL_STATES}:
+                            await flush_deltas()
                             stream_phase = "terminal_output"
                             response = payload.get("response") or {}
                             _validate_model_output(response)
