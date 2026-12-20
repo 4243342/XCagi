@@ -19,54 +19,56 @@ export function facePainter(art) {
   }
   // Cubics follow the near and far eyelids from temple to tear duct.
   const eyes = [
-    {mask:'M520 378 Q548 373 565 365 L583 364 571 376 591 365 Q618 370 635 399 L616 407 Q571 412 550 400Z',
-     open:[531,386,558,374,602,369,635,400], lower:[554,405,595,412],
-     shut:[532,389,558,404,597,410,633,400], iris:[578,390,24,15], scale:1},
-    {mask:'M704 433 Q719 419 730 410 Q751 405 769 425 L777 440 772 448 760 458 Q745 459 708 440Z',
-     open:[776,444,761,423,744,408,711,436], lower:[755,466,728,442],
-     shut:[773,444,754,453,730,448,712,438], iris:[729,432,18,13], scale:-.76}
+    {mask:'M525 382 Q550 374 566 366 L584 364 574 375 590 365 Q618 370 635 399 L614 409 Q570 414 542 398Z',
+     open:[533,387,558,375,602,371,634,400], lower:[556,407,591,409],
+     shut:[532,389,561,402,598,409,633,400], iris:[578,390,23.4,18], scale:1},
+    {mask:'M705 433 Q721 416 733 411 Q750 410 764 419 L780 429 783 433 777 445 769 456 Q758 467 709 441Z',
+     open:[776,444,762,423,742,414,711,438], lower:[756,465,726,442],
+     shut:[776,444,756,453,731,447,711,438], iris:[729,433,18.5,16], scale:-.76}
   ].map(e=>{
-    const tile=document.createElement('canvas')
-    tile.width=328;tile.height=155
+    const tile=canvas.cloneNode();tile.height=155
     const t=tile.getContext('2d'), path=new Path2D(e.mask), y=e.iris[1]
     t.translate(-492,-326)
     const skin=t.createLinearGradient(0,y-24,0,y+24)
-    skin.addColorStop(0,'#f5cfdc')
-    skin.addColorStop(.65,'#fde1e7')
-    skin.addColorStop(1,'#fbd9e1')
+    skin.addColorStop(0,'#f5cfdc');skin.addColorStop(.65,'#fde1e7');skin.addColorStop(1,'#fbd9e1')
     t.fillStyle=t.strokeStyle=skin
     t.filter='blur(2px)';t.lineWidth=4;t.stroke(path);t.fill(path)
     t.filter='none';t.fill(path)
-    return {...e,tile}
+    const white=t.createLinearGradient(0,y-14,0,y+17)
+    white.addColorStop(0,'#9b7394');white.addColorStop(.63,'#e5d2e6');white.addColorStop(1,'#f9e9ef')
+    return {...e,tile,white}
   })
   function eye(right, amount, joy, dx, dy, spark) {
     const e=eyes[+right], [x,y,rx,ry]=e.iris, s=e.scale
-    const k=Math.min(1,amount), a=Math.abs(s)
+    const k=Math.min(1,amount), a=Math.abs(s), opacity=Math.min(1,k*6)
     const [ax,ay,bx,by,cx,cy,ex,ey]=e.open.map((v,i)=>{
       const raise=i===3||i===5?joy*8*a*k:0
       return v+(e.shut[i]-raise-v)*k
     })
     const [lx,ly,mx,my]=e.lower.map((v,i)=>v+([bx,by,cx,cy][i]-v)*k*k)
     c.save()
-    c.globalAlpha=Math.min(1,k*5)
+    c.globalAlpha=opacity
     c.drawImage(e.tile,492,326)
     c.globalAlpha=1
     if(k<.99){
       c.save()
-      c.beginPath();c.moveTo(ax,ay);c.bezierCurveTo(bx,by,cx,cy,ex,ey)
+      // Clip the moving iris to the aperture, never to its original position.
+      const inset=3.4*a*(1-k)**2
+      c.beginPath();c.moveTo(ax,ay);c.bezierCurveTo(bx,by+inset,cx,cy+inset,ex,ey)
       c.bezierCurveTo(mx,my,lx,ly,ax,ay);c.clip()
-      c.drawImage(art,500,350,310,130,500,350,310,130)
-      c.beginPath();c.ellipse(x,y,rx,ry,right?.4:.1,0,Math.PI*2);c.clip()
-      c.drawImage(art,x-40,y-28,80,56,x-40+dx*.87*a,y-28+dy*a,80,56)
-      glow(x+dx*.64-5,y-5+dy*.6,3.1+spark,3.4+spark,'#fffaffee')
-      glow(x+dx*.53+8,y+7+dy*.7,2.2,1.6,'#d2f8ffec')
+      c.fillStyle=e.white;c.fillRect(x-68,y-24,136,52)
+      c.translate(dx*.83*a,dy*.69*a)
+      c.beginPath();c.ellipse(x,y,rx,ry,right?.43:.12,0,Math.PI*2);c.clip()
+      c.drawImage(art,x-27,y-21,54,42,x-27,y-21,54,42)
+      glow(x-5,y-5,2.7+spark*.68,2.9+spark*.68,'#fffaffcb')
+      glow(x+7,y+6,1.8,1.3,'#d2f8ffbf')
       c.restore()
       c.beginPath();c.moveTo(ex,ey);c.bezierCurveTo(mx,my,lx,ly,ax,ay)
       c.strokeStyle='rgba(154,77,98,'+(.46*4*k*(1-k))+')';c.lineWidth=a;c.stroke()
     }
     if(k>0){
-      c.globalAlpha=Math.min(1,k*4)
-      const weight=(8.3-3.9*k)*a
+      c.globalAlpha=opacity
+      const weight=(8.3-3.55*k)*a
       const shade=c.createLinearGradient(ax,ay,ex,ey)
       shade.addColorStop(0,'#754159');shade.addColorStop(.36,'#583149');shade.addColorStop(.82,'#8d5264');shade.addColorStop(1,'#bc798350')
       c.fillStyle=shade
@@ -78,30 +80,30 @@ export function facePainter(art) {
       c.quadraticCurveTo(ax-5*s,ay,ax-9*s,ay-4*a);c.fill()
       c.shadowBlur=0;c.shadowOffsetY=0
       for(let i=0;i<3;i++){
-        const u=.045+i*.066, v=1-u
+        const u=.029+i*.068, v=1-u
         const at=(b,d,f,h)=>v*v*v*b+3*v*v*u*d+3*v*u*u*f+u*u*u*h
         const px=at(ax,bx,cx,ex),py=at(ay,by,cy,ey)
         c.beginPath();c.moveTo(px,py)
-        c.quadraticCurveTo(px-4*s,py-a,px-(11-i)*s,py-(8-i)*a)
+        c.quadraticCurveTo(px-4*s,py-a,px-(11-i)*s,py-(9-i-3*k)*a)
         c.quadraticCurveTo(px-3*s,py-3*a,px+4*s,py);c.fill()
       }
     }
     c.restore()
   }
   function mouth(open, round, joy, act) {
-    const v=Math.min(1,open), u=round*v, lift=joy*7.4
+    const v=Math.min(1,open), u=round*v, lift=joy*5.5
     if(v+joy+act.ponder+act.focus<.009)return
     c.save()
-    c.translate(649+1.6*v,526+1.8*v)
+    c.translate(649+1.3*v,525.8+1.6*v)
     c.rotate(.21)
     c.globalAlpha=Math.min(1,(open+joy+act.ponder+act.focus)*9)
     glow(0,-1,55,15,'#ffe4ea')
-    const w=32+joy*6+v*3-u*19-(1-v)*(11*act.wide+9*act.ponder+5*act.curious), upper=1-6*v-4*u, lower=upper+1+25*v+4*u
+    const w=31+joy*5+v*2-u*18-(1-v)*(11*act.wide+9*act.ponder+5*act.curious), upper=1-5*v-4*u, lower=upper+1+23*v+5*u
     const edge=-lift-1+u*4+act.focus*2.6
     glow(0,lower*.88+2,22,5,'#f599ac44')
     glow(4,lower*.88+3,5,.93,'#fff6f3db')
     const lip=c.createLinearGradient(0,upper,0,lower)
-    lip.addColorStop(0,'#62223f');lip.addColorStop(.52,'#a33e60');lip.addColorStop(1,'#ed8697')
+    lip.addColorStop(0,'#803653');lip.addColorStop(.52,'#ab4c6a');lip.addColorStop(1,'#eb8a98')
     c.beginPath()
     c.moveTo(-w,edge)
     c.bezierCurveTo(-w*.56,upper+1,w*.54,upper-1,w,edge-.38)
@@ -111,10 +113,10 @@ export function facePainter(art) {
     c.clip()
     c.fillStyle='#ff95a0'
     c.beginPath();c.ellipse(0,lower*.94,w*.71,v*9,0,0,Math.PI*2);c.fill()
-    c.globalAlpha=Math.max(0,Math.min(1,(v-.05)*7,2.4-2.6*round))
+    c.globalAlpha=Math.max(0,Math.min(.89,(v-.14)*4.2,2.1-2.4*round))
     c.fillStyle='#fff6f3'
     c.beginPath();c.moveTo(-w,-16);c.lineTo(w,-16);c.lineTo(w*.82,edge)
-    c.quadraticCurveTo(0,upper+6+v*3,-w*.78,edge);c.fill()
+    c.quadraticCurveTo(0,upper+4.7+v*3,-w*.78,edge);c.fill()
     c.restore()
   }
   function paint({ blink, wink, joy, open, round, gaze, glance, chin, act }) {
@@ -126,11 +128,11 @@ export function facePainter(art) {
       c.globalAlpha = 1
     }
     const dy=2.2*chin-2.05*glance+act.aimY*4
-    const lid=Math.max(blink,act.giggle,.255*act.blush,.12*act.focus,.118*joy)
+    const lid=Math.max(blink,act.giggle,.15*act.blush,.085*act.focus)
     eye(false, Math.max(lid,wink), Math.max(joy,wink), gaze, dy, act.spark)
     eye(true, lid, joy, gaze, dy+.35, act.spark)
-    const breath=(1-chin)*(.52*act.wide+.083*act.curious+.18*Math.max(0,joy-.3))
-    mouth(Math.max(open,breath,.28*act.giggle),Math.min(1,round+.73*act.wide),joy*(1-.86*act.wide),act)
+    const breath=(1-chin)*(.32*act.wide+.045*act.curious)
+    mouth(Math.max(open,breath,.28*act.giggle),Math.min(1,round+.48*act.wide),joy*(1-.86*act.wide),act)
   }
   return { canvas, paint }
 }

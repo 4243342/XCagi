@@ -66,9 +66,10 @@ export async function scene(){
     const pose=d.sample(t,key,age)
     const shot=studio.sample(air?.time??t,voice?.cue??key,voice?.elapsed??age)
     const {show,focus,turn}=shot
-    const guide=turn*(1-pose.chin)*(1-pose.lift)*(.57+.43*cos(2.35*(t-7.45)))
-    const act=perform(t,pose,guide>.001&&voice?.look==null?
-      {...voice,look:guide*(wide?1.6:.62),horizon:guide*(wide?-.16:-1.5)}:voice)
+    const point=shot.invite, glance=point+.73*focus*(1-point)
+    const guide=turn*(1-pose.chin)*(1-pose.lift)*(.11+.89*glance)
+    const act=perform(t,pose,guide>.045&&voice?.look==null?
+      {...voice,look:guide*(wide?1.35:.62),horizon:guide*(wide?-.12:-1.2)}:voice)
     if(host.dataset.emotion!==act.name)host.dataset.emotion=act.name
     const scale=1.052+.009*sin(.32*t)+.056*(1-show)+.068*focus, bw=max(w,h*bay.width/bay.height)*scale,bh=bw*bay.height/bay.width
     back.drawImage(bay,(w-bw)*(wide?.51-.18*show:.52-.064*show)+9*sin(.29*t),(h-bh)*.44,bw,bh)
@@ -85,7 +86,7 @@ export async function scene(){
       back.globalAlpha=sin(PI*u/1.75)**2;back.strokeStyle=tail;back.lineWidth=2
       back.beginPath();back.moveTo(x,y);back.lineTo(x+216,y-105);back.stroke();back.globalAlpha=1
     }
-    draw(t,pose,open,round,act,1.007+.013*(1-cos(.51*t))+.028*pose.focus+.018*act.blush+.013*act.focus,air,shot,w,h,back.canvas)
+    draw(t,pose,open,round,act,1.007+.013*(1-cos(.51*t))+.018*pose.focus+.009*act.blush+.008*act.focus,air,shot,w,h,back.canvas)
     ink.clearRect(0,0,w,h);ink.fillStyle=fade;ink.fillRect(0,0,w,h)
     for(let i=0;i<18;i++){
       const x=(i*313.87+23*sin(t*.68+i))%w

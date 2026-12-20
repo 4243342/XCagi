@@ -154,10 +154,12 @@ it.each([24000,48000])('tracks a pitch rise and settles after a pause at %i Hz',
 it('eases out a closed smile and delays a wink until after the bow', async () => {
   const { director } = await import('./resources/little-c/motion.mjs')
   const { performer } = await import('./resources/little-c/acting.mjs')
-  const motion = director(), act = performer()
+  const motion = director(), act = performer(), greeting = performer()
   const rest = motion.sample(0, 'idle', 0)
   for(let i=0;i<53;i++) act(i/60,rest,{mood:'joy'})
   expect(act(53/60,rest,{mood:'focus'}).giggle).toBeGreaterThan(.85)
+  for(let i=0;i<53;i++)greeting(i/60,rest,{text:'你好'})
+  expect(greeting(.87,rest,{text:'你好'}).giggle).toBeLessThan(.3)
   motion.request('bow')
   motion.request('wink')
   let seen = false
@@ -186,6 +188,8 @@ it('choreographs presentation, camera retargeting and return without jumping', a
   expect(cues.sample(13.2,'nod',1.6)).toMatchObject({ show: 1, focus: 0 })
   cues.select('auto')
   cues.sample(17,'smile',1)
+  expect(cues.sample(18.75,'smile',2.75).show).toBe(0)
+  expect(cues.sample(19,'bow',0).show).toBe(0)
   expect(cues.sample(21,'bow',2)).toMatchObject({ show: 0, invite: 0 })
   cues.stop()
   cues.sample(21.1,'idle',0)

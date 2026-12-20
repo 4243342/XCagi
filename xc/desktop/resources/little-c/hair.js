@@ -67,7 +67,7 @@ export function splitHair(source){
     let position=0,speed=0,tip=0,drift=0
     return {name,map,x,y,w,h,dir,update(t,dt,turn,bend,wind=1){
       const breeze=(.88+.21*Math.sin(.83*t))*.44*Math.sin(2.37*t+i*.58)+.22*Math.sin(3.94*t-i*.31)+.47*Math.sin(1.11*t)
-      const target=wind*breeze-turn+side*bend*.38
+      const target=wind*breeze*(filament?.74:.54)-turn+side*bend*.28
       // Integrate mid-length and tip separately so the wave travels away from the root.
       for(let left=dt;left>0;left-=1/120){
         const step=Math.min(left,1/120)
@@ -77,8 +77,8 @@ export function splitHair(source){
         tip+=drift*step
       }
       this.weights[0]=reach*Math.tanh(tip)
-      this.weights[1]=reach*.22*wind*Math.sin(t*2.63+i)*(.7+bend)
-      this.weights[2]=reach*(.47*Math.tanh(position-tip)+wind*(filament?.27:.105)*Math.sin(3.4*t+i))
+      this.weights[1]=reach*.12*wind*Math.sin(t*2.63+i)*(.7+bend)
+      this.weights[2]=reach*(.47*Math.tanh(position-tip)+wind*(filament?.18:.081)*Math.sin(3.4*t+i))
     }}
   })
   return {base:base.canvas,locks}
