@@ -20,7 +20,7 @@ export function linesFor(text){
 const approach=(v,target,dt,k)=>target+(v-target)*Math.exp(-dt*k)
 export function performer(){
   let last,previous,emphasis=0,aimX=0,aimY=0,pressure=0,head=0,previousText='',inferred
-  let weights={},entered={},grin=1
+  let weights={},entered={},grin=1,attack=-Infinity
   /** @param {{mood?:string,text?:string,pitch?:number,force?:number,look?:number,horizon?:number}} [voice] */
   return (t,pose,voice={})=>{
     const {mood='auto',text='',pitch=0,force=0,look,horizon}=voice
@@ -28,7 +28,7 @@ export function performer(){
     const reset=last===undefined||t<last||t-last>.35
     if(reset){
       aimX=aimY=head=pressure=emphasis=0
-      entered={};weights={}
+      entered={};weights={};attack=-Infinity
     }
     if(text&&pitch>.62&&force>.83)emphasis=t+.37
     const neutral=text&&t<emphasis?'surprise':'calm'
@@ -36,9 +36,10 @@ export function performer(){
     const dt=reset?1:Math.min(.09,t-last)
     if(previous!==name||reset){
       entered[name]=t;previous=name
-      if(name==='joy')grin=mood==='auto'?.26:1
+      if(name==='joy')grin=mood==='auto'?0:1
     }
     last=t
+    if(text&&force>.54&&pressure<.24&&t-attack>.9)attack=t
     pressure=approach(pressure,force,dt,force>pressure?10:4.2)
     // Outgoing expressions keep their own clock while their weight fades.
     const elapsed=id=>t-(entered[id]??-Infinity)
@@ -59,6 +60,10 @@ export function performer(){
     aimX=approach(aimX,Math.tanh(side)*react,dt,22)
     aimY=approach(aimY,Math.tanh(vertical)*react,dt,18)
     head=approach(head,aimX,dt,4.3)
+    // A single small nod follows a phrase attack. Suppress it under a directed gesture.
+    const phase=t-attack
+    const accent=(Math.exp(-(((phase-.19)/.145)**2))-.44*Math.exp(-(((phase-.45)/.21)**2)))
+      *react*(1-Math.max(pose.beat,pose.tilt,pose.think,pose.lift))
     const blush=shy*react
     return {name,age:elapsed(name),aimX,aimY,head,wide,blush,focus,curious,ponder,pressure,
       giggle:joy*Math.exp(-(((elapsed('joy')-.87)/.24)**2))*(1-pose.wink)*(1-pose.chin)*grin,
@@ -66,7 +71,7 @@ export function performer(){
       arch:react*(2.8*pitch+3*pressure+9*wide+3.4*joy-3.6*focus),
       warmth:Math.min(1,Math.max(pose.joy,.95*joy,.68*shy,.46*surprise)),
       roll:react*(.047*shy-.066*curious*(1-pose.tilt)+.055*ponder*(1-pose.think)-.026*wide),
-      dip:react*(.071*away-.045*wide+.029*focus-.009*pitch+.016*pressure),
-      shrug:react*(5*shy+4*wide+3*joy+2*pressure)}
+      dip:react*(.071*away-.045*wide+.029*focus-.009*pitch+.008*pressure)+.027*accent,
+      shrug:react*(5*shy+4*wide+3*joy+1.6*pressure)-1.6*accent}
   }
 }

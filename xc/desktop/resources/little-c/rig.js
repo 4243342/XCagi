@@ -71,7 +71,15 @@ export async function makeHost(canvas,studio) {
     const bow = skull*(1-ramp(220,360,x))*ramp(291,458,y)
     return [1-skull-hair,skull-bow,hair,bow]
   }
-  const depth=(x,y)=>230*bump(x-601,343)*bump(y-367,309)+105*bump(x-554,395)*bump(y-1000,371)
+  // Recess the orbits and project the bridge, cheeks and chin in skull space.
+  const depth=(x,y)=>{
+    const surface=(cx,cy,rx,ry)=>bump(x-cx,rx)*bump(y-cy,ry)
+    const base=230*surface(601,367,343,309)+105*surface(554,1000,395,371)
+    if(y<220||y>740||x<360||x>940)return base
+    return base+34*surface(649,494,122,107)+27*surface(693,463,27,34)
+      +12*surface(681,432,32,59)+15*surface(592,446,68,45)+12*surface(728,475,49,36)
+      -14*surface(578,391,65,31)-10*surface(739,436,41,30)+16*surface(641,573,66,46)
+  }
   const model=skin(art,1086,1448,bones,weight,depth)
   // Separate meshes share the skull and shoulder skeleton. Secondary
   // deformation is applied before skinning so roots cannot drift in a turn.
@@ -87,18 +95,23 @@ export async function makeHost(canvas,studio) {
     scene.add(mesh)
   }
   // Update only the animated face. Keep the original full portrait GPU-resident.
-  const expression=new T.Vector4(), posture=new T.Vector4()
+  const expression=new T.Vector4(), posture=new T.Vector4(), cheeks=new T.Vector2()
   model.material.onBeforeCompile=shader=>{
     shader.uniforms.expression={value:expression}
     shader.uniforms.posture={value:posture}
-    shader.vertexShader='uniform vec4 expression, posture;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+    shader.uniforms.cheeks={value:cheeks}
+    shader.vertexShader='uniform vec4 expression, posture; uniform vec2 cheeks;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
       #include <begin_vertex>
       vec2 xy=position.xy*vec2(1.,-1.);
       vec2 brow=(xy-vec2(602.,343.))/vec2(66.,32.);
       vec2 farBrow=(xy-vec2(752.,390.))/vec2(30.,26.);
       vec2 jaw=(xy-vec2(646.,582.))/vec2(90.,50.);
       vec2 jewel=(xy-vec2(464.,535.))/vec2(21.,35.);
-      transformed.y+=expression.x*exp(-dot(brow,brow))+expression.y*exp(-dot(farBrow,farBrow))-expression.z*exp(-dot(jaw,jaw));
+      vec2 cheek=(xy-vec2(579.,427.))/vec2(65.,30.);
+      vec2 farCheek=(xy-vec2(733.,464.))/vec2(44.,23.);
+      transformed.y+=cheeks.x*exp(-dot(cheek,cheek))+cheeks.y*exp(-dot(farCheek,farCheek));
+      transformed.y+=expression.x*exp(-dot(brow,brow))+expression.y*exp(-dot(farBrow,farBrow));
+      transformed.xyz-=vec3(.27,1.,.68)*expression.z*exp(-dot(jaw,jaw));
       transformed.x+=expression.w*exp(-dot(jewel,jewel));
       vec2 nearEye=(xy-vec2(578.,391.))/vec2(59.,26.);
       vec2 farEye=(xy-vec2(741.,436.))/vec2(39.,24.);
@@ -170,16 +183,18 @@ export async function makeHost(canvas,studio) {
     voice=T.MathUtils.damp(voice,open,7.2,dt)
     rhythm=T.MathUtils.damp(rhythm,voice,3,dt)
     const stress=voice-rhythm
-    const gaze=(2.1*glance+7.4*act.aimX+.31*sin(1.45*t))*(1-.72*chin)
+    const gaze=(2.1*glance+8.4*act.aimX-3.6*turning-.4*sin(t*.92))*(1-.72*chin)
     const joy=act.warmth,guide=turn*(1-bow)*(1-lift)
+    const liftCheek=(3.6*joy+1.8*act.blush)*(1-.75*blink)
+    cheeks.set(liftCheek+1.7*wink,.78*liftCheek)
     face.paint({ blink,wink,joy,open,round,gaze,glance,chin,act })
     const brow=2.7*glance+1.1*stress-1.6*blink+1.45*joy+.78*act.arch
-    expression.set(brow-4*wink+6*act.curious,brow*.84+2.4*tilt-2.9*act.curious,3.9*open+1.5*voice,-5*velocity+.85*sin(t*2.1))
+    expression.set(brow-4*wink+6*act.curious,brow*.84+2.4*tilt-2.9*act.curious,2.8*open+3.2*voice,-5*velocity+.85*sin(t*2.1))
     texture.needsUpdate=true
     const breath=sin(t*1.68-.4+.27*sin(.44*t))
     const shift=(8*sin(.71*t)+3*sin(1.37*t))*(1-chin)+lift*13-12*think+8*tilt+act.head*8
     sway=T.MathUtils.damp(sway,shift,5,dt)
-    neck=T.MathUtils.damp(neck,act.dip,6,dt)
+    neck=T.MathUtils.damp(neck,act.dip+.104*beat-.009*stress,7.6,dt)
     turning=T.MathUtils.damp(turning,act.head,6.4,dt)
     const rise=breath*3+act.shrug
     posture.set(14*act.wide-4*act.focus,rise+lift*12+.19*sway,rise*.76+invite*9-.19*sway,-velocity*3+.06*sway)
@@ -192,9 +207,9 @@ export async function makeHost(canvas,studio) {
       velocity+=step*((target-roll)*148-19*velocity)
       roll+=velocity*step
     }
-    head.rotation.set(.013*cos(t*1.45)+neck+.102*beat+.134*chin-.058*think-(w<h?.081:.018)*guide-.012*stress,
+    head.rotation.set(.013*cos(t*1.45)+neck+.134*chin-.058*think-(w<h?.081:.018)*guide,
       -.051+.128*turning+.019*sin(t*.92)*(1-chin)-.086*think+.052*lift+.042*tilt,roll,'ZXY')
-    head.position.y=608-9*beat-9*chin+1.6*breath+2.3*stress-38*neck
+    head.position.y=608-4*beat-9*chin+1.6*breath-40*neck
     for(const lock of hair.locks)lock.update(air?.time??t,air?.dt??dt,2.1*(target-roll)+.58*velocity+.45*(act.head-turning),chin+neck,air?.wind)
     locks.rotation.x=-.136*bow
     ribbon.rotation.x=-.09*chin

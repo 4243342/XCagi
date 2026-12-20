@@ -63,7 +63,7 @@ export async function scene(){
   }
   new ResizeObserver(resize).observe(host);resize()
   return {motion:d,stop:studio.stop,direct:studio.direct,draw(t,open,round,caption,key='idle',age=t,air,voice){
-    const pose=d.sample(t,key,age)
+    const pose=d.sample(t,key,age,open)
     const shot=studio.sample(air?.time??t,voice?.cue??key,voice?.elapsed??age)
     const {show,focus,turn}=shot
     const point=shot.invite, glance=point+.73*focus*(1-point)

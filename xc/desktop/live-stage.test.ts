@@ -109,6 +109,22 @@ it.each([24000, 48000])('drives the mouth from PCM and relaxes in silence at %i 
   expect(narrow).toBeLessThan(open / 2)
   expect(flat).toBeLessThan(.1)
   expect(sustain(0)[0]).toBeLessThan(.001)
+  // Equal levels with different resonances must not produce the same mouth.
+  const [back, rounded] = sustain(750)
+  const [front, spread] = sustain(2250)
+  expect(back).toBeGreaterThan(front + .35)
+  expect(rounded).toBeGreaterThan(spread + .3)
+  expect(voice(new Float32Array(1), rate, .4)[0]).toBeLessThan(.001)
+})
+
+it.each([24, 30, 60])('defers a spontaneous blink to a speech pause at %i fps', async fps => {
+  const { director } = await import('./resources/little-c/motion.mjs')
+  const motion = director()
+  const frames = Array.from({length: 3 * fps}, (_, i) =>
+    motion.sample(i / fps, 'idle', i / fps, i < 2.25 * fps ? .6 : 0).blink)
+  expect(Math.max(...frames.slice(0, Math.floor(2.25 * fps)))).toBe(0)
+  expect(Math.max(...frames)).toBeGreaterThan(.99)
+  expect(frames.at(-1)).toBe(0)
 })
 
 it('releases the current gesture and pending cues when scrubbing the rehearsal', async () => {

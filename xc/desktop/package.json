@@ -37,6 +37,7 @@
     "@vitest/coverage-v8": "^5.1.1",
     "electron": "45.5.0",
     "electron-builder": "26.18.0",
+    "fft.js": "4.0.4",
     "pitchy": "4.1.0",
     "rolldown": "1.2.19",
     "typescript": "6.0.3",
