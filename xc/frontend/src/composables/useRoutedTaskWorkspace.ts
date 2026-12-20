@@ -82,7 +82,7 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
   const activeWorkspaceTask = computed(
     () => visibleTaskList.value.find((task) => task.id === visibleActiveTaskId.value) || visibleTaskList.value[0] || null,
   )
-  const activeWorkspaceSummary = computed(() => options.taskSummaries?.value.find((task) => task.task_id === workspaceTaskId.value) || null)
+  const activeWorkspaceSummary = computed(() => options.taskSummaries?.value?.find((task) => task.task_id === workspaceTaskId.value) || null)
   const workspaceHeader = computed(() => {
     const summary = activeWorkspaceSummary.value
     const localTask = activeWorkspaceTask.value
