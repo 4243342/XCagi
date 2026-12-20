@@ -1,3 +1,4 @@
+import { isUniversalOverlayModId } from './genericModPack'
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { modRouteGlob } from './modRouteGlob.enterprise'
@@ -10,6 +11,7 @@ it('loads the live Mod from its menu and requires a successful check before star
   try {
     const mod = await modRouteGlob['../../../mods/tools/x-live-studio/frontend/routes.js']()
     const [route] = mod.modRoutes as { path: string; component: () => Promise<{ default: object }> }[]
+    expect(isUniversalOverlayModId('x-live-studio')).toBe(true)
     expect(mod.modMenu).toMatchObject([{ path: route.path, label: '小X直播' }])
     const wrapper = mount((await route.component()).default)
     await flushPromises()

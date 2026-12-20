@@ -180,7 +180,7 @@ export function normalizeModSidebarNavKey(key: string): string {
  * 考勤是「可与任意客户所属行业组合使用」的通用能力（见 mod 描述），
  * 企业用户无论选中涂料/饰品还是其它行业，侧栏都应常驻考勤工作区入口。
  */
-export const UNIVERSAL_OVERLAY_MOD_IDS = [CLIENT_PRIMARY_ERP_MOD_ID] as const
+export const UNIVERSAL_OVERLAY_MOD_IDS = [CLIENT_PRIMARY_ERP_MOD_ID, 'x-live-studio'] as const
 
 export function isUniversalOverlayModId(modId: string): boolean {
   return (UNIVERSAL_OVERLAY_MOD_IDS as readonly string[]).includes(String(modId || '').trim())
