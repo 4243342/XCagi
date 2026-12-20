@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 
+import LiveWeek from '../LiveWeek.vue'
+const manual = ref(0), ready = ref(false)
+const direct = (key: string) => output('director',key,true)
+
 type Status = { state: string; account?: string; message: string }
 type Action = 'check' | 'open' | 'start'
 const bridge = (window as Window & { xcagiDesktop?: { liveStudio?: (action: Action) => Promise<Status> } }).xcagiDesktop?.liveStudio
@@ -14,9 +18,10 @@ const shot = ref('auto')
 const moods = { auto: '自动', joy: '开心', ponder: '思考', curious: '疑惑', shy: '害羞', focus: '认真', surprise: '惊喜' }
 const mood = ref('auto')
 const gestures = { wave: '挥手', wink: '眨单眼', think: '思考', tilt: '歪头', nod: '点头', smile: '笑眯眼', bow: '鞠躬', idle: '回正' }
-async function output(action: string, gesture?: string) {
+async function output(action: string, gesture?: string, scheduled=false) {
   const narration = action === 'speak' || action === 'demo'
-  if (!stage) return
+  if (!stage) return ''
+  if (!scheduled && action === 'director' && gesture && !['host','product'].includes(gesture)) manual.value++
   if (narration) {
     speaking.value = true
     notice.value = '正在用 MiMo 合成并播放…'
@@ -26,9 +31,16 @@ async function output(action: string, gesture?: string) {
     if (action === 'emotion' && gesture && ['舞台情绪已切换', '已恢复台词和语调驱动'].includes(notice.value)) mood.value = gesture
     if (action === 'director' && gesture && notice.value === '镜头已切换') shot.value = gesture
     if (notice.value.includes('已载入本地素材')) shot.value = 'present'
-    if (action === 'close' || notice.value.includes('请先打开')) mood.value = shot.value = 'auto'
+    if (action === 'show' || action === 'portrait') ready.value = notice.value.includes('请在直播伴侣添加窗口')
+    if (action === 'close' || notice.value.includes('请先打开')) {
+      ready.value = false
+      mood.value = shot.value = 'auto'
+    }
+    return notice.value
   } catch {
+    ready.value = false
     notice.value = '舞台连接失败，请重新打开舞台'
+    return notice.value
   } finally {
     if (narration) speaking.value = false
   }
@@ -55,13 +67,14 @@ onMounted(() => run('check'))
   <main aria-label="小X直播">
     <small>抖音直播伴侣 · macOS</small>
     <h1>小X直播</h1>
-    <section v-if="stage">
-      <h2>小C直播舞台</h2>
-      <div class="formats">
+      <div v-if="stage" class="formats">
         <button @click="output('show')">打开横屏</button>
         <button @click="output('portrait')">打开竖屏</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
+    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" />
+    <section v-if="stage">
+      <h2>小C直播舞台</h2>
       <div aria-label="导播镜头" class="moods">
         <span>镜头</span>
         <button v-for="(label, key) in shots" :key="key" :aria-pressed="shot === key"
@@ -100,7 +113,7 @@ onMounted(() => run('check'))
 </template>
 
 <style scoped>
-main { max-width: 680px; margin: 6vh auto; padding: 24px; }
+main { max-width: 1260px; margin: 0 auto; padding: 24px; }
 small { color: #088879; font-weight: 600; }
 .formats { margin: 16px 0; }
 .moods { margin-bottom: 12px; }
@@ -115,4 +128,9 @@ div { display: flex; flex-wrap: wrap; gap: 10px; }
 button { border: 1px solid #8494aa66; color: inherit; background: transparent; padding: 10px 16px; border-radius: 9px; cursor: pointer; }
 .start { background: #087568; color: white; margin-left: auto; }
 button:disabled { opacity: .45; cursor: default; }
+@media (min-width: 1160px) {
+  main:has([aria-label="小C周计划"]) { display:grid; grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); column-gap:20px; align-items:start }
+  small,h1,.formats { grid-column:1/-1 }
+  [aria-label="小C周计划"] { grid-row:4/8 }
+}
 </style>
