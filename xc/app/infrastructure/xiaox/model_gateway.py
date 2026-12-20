@@ -143,10 +143,16 @@ def response_usage(response: dict[str, Any]) -> dict[str, int] | None:
     usage = response.get("usage")
     if not isinstance(usage, dict):
         return None
-    prompt, output = usage.get("input_tokens"), usage.get("output_tokens")
+    prompt = usage.get("input_tokens")
+    if prompt is None:
+        prompt = usage.get("prompt_tokens")
+    output = usage.get("output_tokens")
+    if output is None:
+        output = usage.get("completion_tokens")
     if type(prompt) is not int or type(output) is not int or prompt < 0 or output < 0:
         return None
-    total = usage.get("total_tokens", prompt + output)
+    raw_total = usage.get("total_tokens")
+    total = prompt + output if raw_total is None else raw_total
     if type(total) is not int or total < prompt + output:
         return None
     return {"prompt_tokens": prompt, "completion_tokens": output, "total_tokens": total}
@@ -1844,7 +1850,9 @@ async def forward_responses(request: Request):
                             if status == "completed" and hold_tools:
                                 held = _validated_tool_frames(held, response)
                             stream_phase = "settlement"
-                            usage = response_usage(response)
+                            usage = response_usage(
+                                response if response.get("usage") is not None else payload
+                            )
                             await anyio.to_thread.run_sync(
                                 lambda: finish_usage(
                                     store,

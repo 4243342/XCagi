@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复 LiteLLM 网关返回 Chat Completions 口径 `usage`（`prompt_tokens`/`completion_tokens`）、`total_tokens: null` 或将 `usage` 放在 SSE 顶层事件时，[`response_usage()`](app/infrastructure/xiaox/model_gateway.py) 返回 `None` 导致模型运行验收报 `runtime_usage_evidence_missing` 及 `model_usage_unknown` 锁死管理端对话的问题；保持非负整数与总量一致性校验不变。
 - 修复历史会话与实时同步合并终态回复时残留旧进度占位（“正在使用工具读取业务数据”“正在读取进度”）的问题：服务端终态助手消息到达后清除本地流式过程字段并归一为已完成状态，同时过滤内部子任务回执消息，避免打开已完成或失败任务时正文卡在进度占位或只剩欢迎语。
 - 小X 的长期记忆不再保存「查看本机状态/观察桌面」这类临时流程观察，避免大量待确认噪音挤占记忆，保留真正有业务意义的任务记忆。
 - 升级 Agent 核心架构：新增统一 `ActionableError` 领域契约（`actionable_errors.py`）并在 `xiaox_runtime_errors.py` 中抽离 `xiaox_runtime.py` 边界错误翻译，透出 `error_stage`/`next_action`/`retryable`/`actionable_error` 且不泄露原始堆栈或密钥；新增版本化 `prompt_registry.py` 提示词单一真源、纯函数 `metric_answer.py`（能力清单拒答与精确差值/占比计算）及 36 用例黄金行为评测集 `test_agent_architecture_eval.py`。
