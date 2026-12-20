@@ -19,13 +19,16 @@ _ASK_MORE_RE = re.compile(r"哪个多|谁多|多多少|高多少|多出多少")
 _RATIO_RE = re.compile(
     r"占比|百分比|百分之|比例|比率|占几成|几成|占多少|占总|率是多少|在架率|下架率|成功率|失败率"
 )
-_MARKET_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+_EXTRA_ARITHMETIC_RE = re.compile(
+    r"几倍|倍数|合计|总和|一共多少|相加|相减|求和|平均|排序|排名|最多|最少|最高|最低|是否超过|超过|有没有"
+)
+MARKET_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("listed", "在架", ("在架", "上架")),
     ("pending", "待审", ("待审", "待审核", "审核中")),
     ("restricted", "受限", ("受限", "限制")),
     ("delisted", "下架", ("下架",)),
 )
-_DELIVERY_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+DELIVERY_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("standard", "购买交付", ("购买交付", "买断交付", "正式交付", "购买")),
     ("trial", "体验交付", ("体验交付", "试用交付", "体验")),
     ("custom", "定制工单", ("定制工单", "定制交付", "定制")),
@@ -63,7 +66,11 @@ class CapabilityManifest:
         return None
 
 
-def _pct(part: int, whole: int) -> str | None:
+def requests_arithmetic(text: str) -> bool:
+    return any(pattern.search(text or "") for pattern in (_COMPARE_DIFF_RE, _RATIO_RE, _EXTRA_ARITHMETIC_RE))
+
+
+def percentage(part: int, whole: int) -> str | None:
     if whole <= 0:
         return None
     formatted = f"{part * 100 / whole:.2f}".rstrip("0").rstrip(".")
@@ -87,10 +94,45 @@ def _pair_comparison(
     return f"{hi_label}更多，比{lo_label}多 {diff} {unit}（{formula}）。", formula
 
 
+_STATUS = {alias: (key, label) for key, label, aliases in MARKET_CATEGORIES for alias in aliases}
+_STATUS_RE = re.compile("|".join(sorted(_STATUS, key=len, reverse=True)))
+
+
+def _market_ratio(text: str, counts: dict[str, Any]) -> MetricAnswer | None:
+    """Bind the denominator by the order of operands, never by catalog order."""
+    mentions = list(_STATUS_RE.finditer(text))
+    if not mentions:
+        return None
+    operands = [_STATUS[m.group()] for m in mentions]
+    if any(type(counts.get(key)) is not int or counts[key] < 0 for key, _ in operands):
+        return None
+    denominator, name = "total", "商品总数"
+    if len(mentions) == 2:
+        between = text[mentions[0].end():mentions[1].start()]
+        if re.fullmatch(r"的?(?:商品)?(?:数量|个数|数)?(?:是|为|占[到了]?)(?:全部)?", "".join(between.split())):
+            denominator, name = operands.pop()
+        elif any(op in between for op in ("比", "占", "是", "为")):
+            return None
+    elif len(mentions) > 2 and "分别" not in text:
+        return None
+    whole = counts.get(denominator)
+    if type(whole) is not int or whole < 0:
+        return None
+    if not whole:
+        return MetricAnswer("ratio", f"{name}为 0，无法计算占比。")
+    clauses, formulas = [], []
+    for key, label in operands:
+        value = counts[key]
+        pct = percentage(value, whole)
+        clauses.append(f"{label} {value} 个，占{name} {whole} 的 {pct}（{value} / {whole}）")
+        formulas.append(f"{value} / {whole} = {pct}")
+    return MetricAnswer("ratio", "；".join(clauses) + "。", tuple(formulas))
+
+
 def compute_metric_answer(message: str, observations: dict[str, Any]) -> MetricAnswer | None:
     """Compute exact comparison, difference, or ratio answers from verified platform observations."""
     text = str(message or "").strip()
-    if not text:
+    if not text or _EXTRA_ARITHMETIC_RE.search(text):
         return None
     wants_compare = bool(_COMPARE_DIFF_RE.search(text))
     wants_ratio = bool(_RATIO_RE.search(text))
@@ -105,13 +147,12 @@ def compute_metric_answer(message: str, observations: dict[str, Any]) -> MetricA
     if isinstance(market, dict) and isinstance(market.get("counts"), dict):
         counts = market["counts"]
         total = counts.get("total")
-        matched = [
-            (label, counts[key])
-            for key, label, aliases in _MARKET_CATEGORIES
-            if type(counts.get(key)) is int and any(alias in text for alias in aliases)
-        ]
         if wants_compare:
-            items = list(matched)
+            items = [
+                (label, counts[key])
+                for key, label, aliases in MARKET_CATEGORIES
+                if type(counts.get(key)) is int and any(alias in text for alias in aliases)
+            ]
             if (
                 len(items) == 1
                 and type(total) is int
@@ -123,23 +164,16 @@ def compute_metric_answer(message: str, observations: dict[str, Any]) -> MetricA
                 parts.append(sentence)
                 formulas.append(formula)
                 matched_kinds.add("compare")
-        if wants_ratio and matched and type(total) is int:
-            if total <= 0:
-                parts.append("商品总数为 0，无法计算占比。")
-            else:
-                clauses = []
-                for label, val in matched:
-                    pct = _pct(val, total)
-                    clauses.append(f"{label} {val} 个，占商品总数 {total} 的 {pct}（{val} / {total}）")
-                    formulas.append(f"{val} / {total} = {pct}")
-                parts.append("；".join(clauses) + "。")
+        if wants_ratio and (ratio := _market_ratio(text, counts)):
+            parts.append(ratio.answer)
+            formulas.extend(ratio.formulas)
             matched_kinds.add("ratio")
 
     delivery = observations.get("delivery")
     if wants_compare and isinstance(delivery, dict):
         matched_d = [
             (label, delivery[key]["total"])
-            for key, label, aliases in _DELIVERY_CATEGORIES
+            for key, label, aliases in DELIVERY_CATEGORIES
             if isinstance(delivery.get(key), dict)
             and type(delivery[key].get("total")) is int
             and any(alias in text for alias in aliases)
@@ -160,17 +194,21 @@ def compute_metric_answer(message: str, observations: dict[str, Any]) -> MetricA
     ):
         checked = tasks["checked"]
         failed = len(tasks["failed"])
-        if checked <= 0:
+        if checked < failed:
+            return None
+        if checked == 0:
             parts.append("最近任务总数为 0，无法计算比例。")
-        elif "成功" in text and "失败" not in text:
-            non_failed = max(0, checked - failed)
-            pct = _pct(non_failed, checked)
-            parts.append(
-                f"最近 {checked} 个任务中非失败 {non_failed} 个，占比 {pct}（{non_failed} / {checked}）。"
-            )
-            formulas.append(f"{non_failed} / {checked} = {pct}")
-        else:
-            pct = _pct(failed, checked)
+        elif "成功" in text:
+            verified = tasks.get("verified")
+            if type(verified) is int and 0 <= verified <= checked - failed:
+                pct = percentage(verified, checked)
+                parts.append(f"最近 {checked} 个任务中已核验成功率 {pct}（{verified} / {checked}）。")
+                formulas.append(f"{verified} / {checked} = {pct}")
+            else:
+                other = checked - failed
+                parts.append(f"缺少核验结果，成功率未知。非失败 {other} 个，占比 {percentage(other, checked)}。")
+        if checked and ("失败" in text or "成功" not in text):
+            pct = percentage(failed, checked)
             parts.append(f"最近 {checked} 个任务中失败 {failed} 个，失败率 {pct}（{failed} / {checked}）。")
             formulas.append(f"{failed} / {checked} = {pct}")
         matched_kinds.add("ratio")

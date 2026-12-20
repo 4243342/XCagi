@@ -591,6 +591,48 @@ async def test_read_reply_computes_exact_difference_even_when_router_sets_analys
     llm_call.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("question", "expected"), [
+    ("在架商品数量是待审商品数量的百分之几？", "60%（30 / 50）"),
+    ("审核中商品占上架商品的百分比是多少？", "166.67%（50 / 30）"),
+    ("待审占受限的比例是多少？", "受限为 0，无法计算占比"),
+    ("在架和待审分别占商品总数的百分之几？", "50%（50 / 100）"),
+])
+async def test_direct_market_ratio_uses_requested_denominator(monkeypatch, question, expected):
+    counts = {"total": 100, "listed": 30, "pending": 50, "restricted": 0, "delisted": 20}
+    call = _patch_answer(monkeypatch, '{"action":"read","queries":["market"],"analysis":true}')
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    monkeypatch.setattr(lane, "_capability_summary", lambda ctx: "")
+    monkeypatch.setattr(lane, "_personal_recall", lambda *_: "")
+    observe = AsyncMock(return_value={"counts": counts, "source": "market_admin_catalog"})
+    monkeypatch.setattr(lane, "_observe", observe)
+    context = _context(_actor_authorization={"user_id": "7"})
+    payload = await lane.direct_reply(Mock(), _body(question), context)
+    assert payload["success"] and payload["data"]["lane"] == "direct_read"
+    assert expected in payload["response"]
+    observe.assert_awaited_once_with("market", context)
+    call.assert_awaited_once()
+
+
+async def test_task_rates_exclude_unfinished_and_unverified_success(monkeypatch):
+    verified = {"status": "verified", "accepted": True}
+    rows = [
+        {"task_id": "ok", "status": "completed", "result_verification": verified},
+        {"task_id": "legacy", "status": "completed"},
+        {"task_id": "waiting", "status": "waiting_user"},
+        {"task_id": "busy", "status": "running"},
+        {"task_id": "lost", "status": "completed", "execution": {"state": "unknown"},
+         "result_verification": verified},
+        {"task_id": "failed", "status": "failed"},
+    ]
+    monkeypatch.setattr("app.application.tools.tasks.query_tasks",
+                        lambda *_: {"success": True, "count": len(rows), "data": rows})
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    result = await lane._read_reply(_body("最近任务的成功率和失败率是多少？"), _context(),
+                                    {"action": "read", "queries": ["tasks"]}, None)
+    assert "已核验成功率 16.67%（1 / 6）" in result["response"]
+    assert "失败率 16.67%（1 / 6）" in result["response"]
+
+
 @pytest.mark.asyncio
 async def test_read_reply_computes_exact_ratio_without_entering_enterprise(monkeypatch):
     monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
