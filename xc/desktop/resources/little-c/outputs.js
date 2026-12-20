@@ -1,10 +1,10 @@
 import { direction } from './shots.mjs'
 import { projector } from './screen.js'
 
-const types='image/png,image/jpeg,image/webp,video/mp4,video/webm'
+const types=['image/png','image/jpeg','image/webp','video/mp4','video/webm']
 function choose(){
   const input=document.createElement('input')
-  input.type='file';input.accept=types
+  input.type='file';input.accept=types.join(',')
   return new Promise(resolve=>{
     input.oncancel=()=>resolve()
     input.onchange=()=>resolve(input.files[0])
@@ -47,10 +47,10 @@ export function outputs(){
     try{
       const file=await choose()
       if(!file)return '已取消选择'
-      if(!types.split(',').includes(file.type))return '请选择 PNG、JPEG、WebP、MP4 或 WebM'
-      const video=file.type.startsWith('video/')
-      const next=video?document.createElement('video'):new Image()
-      next.src=url=URL.createObjectURL(file)
+      const type=types.find(mime=>mime===file.type)
+      if(!type)return '请选择 PNG、JPEG、WebP、MP4 或 WebM'
+      const video=type.startsWith('video/'),next=video?document.createElement('video'):new Image()
+      next.src=url=URL.createObjectURL(file.slice(0,file.size,type))
       if(video){
         next.loop=next.muted=next.playsInline=true
         await next.play()
