@@ -3,7 +3,7 @@ import { defineComponent, h, KeepAlive, effectScope, nextTick, reactive, ref } f
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTaskSummary } from '@/api/agentRuns'
 import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
-import { resolveWorkspaceSessionId, selectConversationApprovalTask, useRoutedTaskWorkspace, useTaskApprovalFeedback, useWorkspaceTaskDetail } from './useRoutedTaskWorkspace'
+import { resolveWorkspaceSessionId, resolveWorkspaceTaskMessageSource, selectConversationApprovalTask, useRoutedTaskWorkspace, useTaskApprovalFeedback, useWorkspaceTaskDetail } from './useRoutedTaskWorkspace'
 
 const apiMock = vi.hoisted(() => ({ markTaskRead: vi.fn(), getRun: vi.fn(), continueRun: vi.fn(), getTask: vi.fn() }))
 const toast = vi.hoisted(() => vi.fn())
@@ -224,6 +224,33 @@ describe('useRoutedTaskWorkspace', () => {
   })
 })
 
+describe('workspace message source', () => {
+  const current = makeTaskSummary({ task_id: 'a', active_run_id: 'r', status: 'running' })
+  const detail = makeTaskSummary({
+    ...current,
+    active_run: { run_id: 'r', user_id: 'owner', message: 'original request', status: 'running', final_output: { output: 'old' } },
+  })
+
+  it.each(['completed', 'failed', 'cancelled', 'unknown', 'waiting_user'])(
+    'keeps the current summary status %s rather than the old run', status => {
+      expect(resolveWorkspaceTaskMessageSource({ ...current, status }, detail)).toMatchObject({ status, run: null })
+    },
+  )
+
+  it.each([
+    { active_run_id: 'other' }, { attempt: 2 }, { task_id: 'b' },
+    { user_id: 'other' }, { tenant_id: 'other' },
+  ])('does not use fallback evidence from a different snapshot %o', change => {
+    expect(resolveWorkspaceTaskMessageSource({ ...current, ...change }, detail).run).toBeNull()
+  })
+
+  it('preserves same-run evidence, embedded evidence and detail-only fallback', () => {
+    expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
+    expect(resolveWorkspaceTaskMessageSource(detail, null).run).toBe(detail.active_run)
+    expect(resolveWorkspaceTaskMessageSource(null, detail).run).toBe(detail.active_run)
+  })
+})
+
 describe('workspace task detail', () => {
   function setup() {
     const taskId = ref('a')
@@ -258,6 +285,27 @@ describe('workspace task detail', () => {
       old.resolve(response(old.id, 'failed'))
     }
     await flushPromises()
+    expect(detail.value?.status).toBe('completed')
+    scope.stop()
+  })
+
+  it('retires a detail request when the same run changes status or attempt', async () => {
+    const { summary, scope, calls, detail } = setup()
+    summary.value = makeTaskSummary({ task_id: 'a', active_run_id: 'r', status: 'running' })
+    await flushPromises()
+    summary.value = { ...summary.value!, status: 'completed' }
+    await flushPromises()
+    expect(calls[0].signal.aborted).toBe(true)
+    calls[0].resolve(response('a', 'running', 'r'))
+    await flushPromises()
+    expect(detail.value).toBeNull()
+    summary.value = { ...summary.value!, attempt: 2 }
+    await flushPromises()
+    expect(calls[1].signal.aborted).toBe(true)
+    calls[1].resolve(response('a', 'failed', 'r'))
+    calls[2].resolve({ success: true, data: makeTaskSummary({ task_id: 'a', active_run_id: 'r', status: 'completed', attempt: 2 }) })
+    await flushPromises()
+    expect(detail.value?.attempt).toBe(2)
     expect(detail.value?.status).toBe('completed')
     scope.stop()
   })

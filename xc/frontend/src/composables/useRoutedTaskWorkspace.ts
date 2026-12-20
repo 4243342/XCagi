@@ -167,6 +167,28 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
   }
 }
 
+/** A list summary owns current status; a separate detail may only enrich the same snapshot. */
+export function resolveWorkspaceTaskMessageSource(
+  summary: AgentTaskSummary | null,
+  detail: AgentTaskSummary | null,
+) {
+  const task = summary || detail
+  const selectRun = (source: AgentTaskSummary | null) => {
+    const runs = [source?.active_run, ...(source?.runs || [])]
+    const id = source?.active_run_id
+    return runs.find(run => run && (!id || run.run_id === id)) || null
+  }
+  const embedded = selectRun(summary)
+  const fallback = selectRun(detail)
+  const sameSnapshot = summary && detail
+    && summary.task_id === detail.task_id && summary.user_id === detail.user_id
+    && summary.tenant_id === detail.tenant_id && summary.attempt === detail.attempt
+    && summary.status === detail.status && summary.status === fallback?.status
+    && Boolean(summary.active_run_id && summary.active_run_id === fallback?.run_id)
+  const run = embedded || (!summary || sameSnapshot ? fallback : null)
+  return { summary: task, run, status: String(task?.status || run?.status || '').trim() }
+}
+
 /** Read the fallback detail only for the still-current task, run and authenticated page. */
 export function useWorkspaceTaskDetail(options: {
   workspaceTaskId: Ref<string>
@@ -184,10 +206,12 @@ export function useWorkspaceTaskDetail(options: {
     () => options.activeWorkspaceSummary.value?.task_id,
     () => options.activeWorkspaceSummary.value?.active_run_id,
     () => Boolean(options.activeWorkspaceSummary.value?.active_run),
+    () => options.activeWorkspaceSummary.value?.status,
+    () => options.activeWorkspaceSummary.value?.attempt,
     options.pageScopeKey,
     getAuthSessionEpoch,
     active,
-  ] as const, async ([taskId, , runId, hasRun, , , isActive], _, onCleanup) => {
+  ] as const, async ([taskId, , runId, hasRun, , attempt, , , isActive], _, onCleanup) => {
     detail.value = null
     if (!taskId || hasRun || !isActive) return
     const controller = new AbortController()
@@ -201,7 +225,8 @@ export function useWorkspaceTaskDetail(options: {
       const response = await agentRunsApi.getTask(taskId, undefined, controller.signal)
       const data = response?.data
       if (isCurrent() && response?.success && data?.task_id === taskId
-        && (!runId || (data.active_run_id || data.active_run?.run_id) === runId)) {
+        && (!runId || (data.active_run_id || data.active_run?.run_id) === runId)
+        && (attempt === undefined || data.attempt === attempt)) {
         detail.value = data
       }
     } catch { /* Keep the current task summary fallback. */ }
