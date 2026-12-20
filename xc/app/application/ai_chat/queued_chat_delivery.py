@@ -484,10 +484,19 @@ def queued_delivery_status(run: AgentRun) -> str | None:
     current_key = _current_delivery_request_key(run)
     current = _mapping(_mapping(run.metadata.get("runtime_requests")).get(current_key))
     current_turn = str(current.get("turn_id") or "")
-    result, _ = queued_delivery_result(run, current_turn)
-    if result is None or (
-        current_key != canonical_digest({"turn_id": current_turn, "owner": run.user_id})
+    if (
+        repaired
+        and current_key.startswith("receipt_")
+        and current.get("source") == "verified_child_receipts"
+        and current.get("turn_id") is None
     ):
+        # A verified child continuation repairs the original turn; it has no new turn.
+        current_turn, result = turn, original_result
+    else:
+        result, _ = queued_delivery_result(run, current_turn)
+        if current_key != canonical_digest({"turn_id": current_turn, "owner": run.user_id}):
+            return None
+    if result is None:
         return None
     if not _delivery_outcome_matches(run, result):
         return "pending"
