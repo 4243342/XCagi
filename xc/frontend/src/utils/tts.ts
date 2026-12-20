@@ -6,7 +6,7 @@
  *   - system：保留设置项兼容。
  */
 
-import { apiFetch, getApiBase } from './apiBase'
+import { apiFetch } from './apiBase'
 import { playOfflinePcm, synthesizeOffline, ensureOfflineReady, isOfflineReady, isOfflineLoading, getOfflineProgress, stopOffline } from './offlineTts'
 import { asRecord, asString } from '@/utils/typeGuards'
 import { showAppToast } from '@/composables/useAppToast'
@@ -402,11 +402,6 @@ export function createChineseUtterance(text: string): SpeechSynthesisUtterance {
   return configureUtterance(u)
 }
 
-/**
- * 流式朗读：直接用二进制端点作为 ``<audio src>``。
- * - 服务端返回 audio/*，浏览器拿到首块即可起播，不再等整段音频 + base64。
- * - 预取变成「预热同一 URL」，命中 HTTP 缓存（private, max-age）后重播零等待。
- */
 function onlineTtsAudioUrl(text: string): string {
   const ratePercent = Math.round(getSpeechRate() * 100) - 100
   const params = new URLSearchParams({
@@ -414,15 +409,11 @@ function onlineTtsAudioUrl(text: string): string {
     voice: getOnlineVoiceId(),
     rate: `${ratePercent >= 0 ? '+' : ''}${ratePercent}%`,
   })
-  return `${getApiBase()}/api/tts/audio?${params.toString()}`
+  return `/api/tts/audio?${params.toString()}`
 }
 
-/** 已预热过的 URL（同一句话重复播报直接命中浏览器缓存）。 */
-const ONLINE_TTS_WARM_MAX = 40
-const warmedTtsUrls = new Set<string>()
-
-async function warmOnlineTts(url: string, signal: AbortSignal): Promise<void> {
-  if (warmedTtsUrls.has(url)) return
+// 原生 Audio 重新请求接口时不携带管理端标识，直接播放已鉴权的响应。
+async function fetchOnlineTts(url: string, signal: AbortSignal): Promise<Blob> {
   const res = await apiFetch(url, { method: 'GET', signal, timeoutMs: 30_000 })
   if (!res.ok) {
     let message = `在线 TTS 失败（HTTP ${res.status}）`
@@ -434,13 +425,9 @@ async function warmOnlineTts(url: string, signal: AbortSignal): Promise<void> {
     }
     throw new Error(message)
   }
-  // 只要响应体被读走，浏览器 HTTP 缓存就保存了音频，<audio> 再次请求即命中。
-  await res.arrayBuffer().catch(() => undefined)
-  if (warmedTtsUrls.size >= ONLINE_TTS_WARM_MAX) {
-    const oldest = warmedTtsUrls.values().next().value
-    if (oldest) warmedTtsUrls.delete(oldest)
-  }
-  warmedTtsUrls.add(url)
+  const audio = await res.blob()
+  if (!audio.size || !audio.type.startsWith('audio/')) throw new Error('音频播放失败')
+  return audio
 }
 
 /**
@@ -551,15 +538,15 @@ async function playOnlineTts(text: string, controller: AbortController, onStart?
     const urls = chunks.map(onlineTtsAudioUrl)
     // 上游每块约 2s，预取 2 块：播放第 N 块时，后面两块已经在合成或已进缓存。
     const PREFETCH_AHEAD = 2
-    const synth = (url: string): Promise<void> => {
+    const synth = (url: string): Promise<Blob> => {
       // 合成超时与请求走同一信号：暂停/挂断都会立刻取消。
       const timer = setTimeout(() => onlineController.abort(new DOMException('TTS synthesis timeout', 'TimeoutError')), 30_000)
-      const pending = warmOnlineTts(url, signal).finally(() => clearTimeout(timer))
+      const pending = fetchOnlineTts(url, signal).finally(() => clearTimeout(timer))
       // 预取失败不能变成未处理的 rejection：真正 await 时仍会抛出。
       pending.catch(() => {})
       return pending
     }
-    const inflight: Array<Promise<void>> = []
+    const inflight: Array<Promise<Blob>> = []
     let nextIndex = 0
     const pump = () => {
       while (inflight.length < PREFETCH_AHEAD && nextIndex < urls.length) {
@@ -569,12 +556,18 @@ async function playOnlineTts(text: string, controller: AbortController, onStart?
     }
     pump()
     for (let i = 0; i < urls.length; i += 1) {
-      await inflight.shift()
+      const audio = await inflight.shift()!
       signal.throwIfAborted()
       pump()
-      await playAudioUri(urls[i], signal, i === 0 ? onStart : undefined)
+      const uri = URL.createObjectURL(audio)
+      try {
+        await playAudioUri(uri, signal, i === 0 ? onStart : undefined)
+      } finally {
+        URL.revokeObjectURL(uri)
+      }
     }
   } finally {
+    onlineController.abort()
     controller.signal.removeEventListener('abort', onStop)
   }
 }

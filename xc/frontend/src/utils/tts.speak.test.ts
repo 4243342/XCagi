@@ -29,7 +29,7 @@ class AudioFixture {
   })
   constructor(public src: string) { audio.push(this) }
 }
-const success = () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(4) })
+const success = () => ({ ok: true, status: 200, blob: async () => new Blob(['data'], { type: 'audio/wav' }) })
 const callText = (call: unknown[]) => new URL(String(call[0]), 'http://local').searchParams.get('text') || ''
 const callParam = (call: unknown[], key: string) => new URL(String(call[0]), 'http://local').searchParams.get(key) || ''
 function deferred<T>() {
@@ -61,6 +61,10 @@ beforeEach(async () => {
   vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} })
   audio = []; playback = 'end'
   vi.stubGlobal('Audio', AudioFixture)
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:audio-' + audio.length)
+    static revokeObjectURL = vi.fn()
+  })
   tts = await import('./tts')
   tts.setEngineMode('system')
 })
@@ -108,7 +112,8 @@ describe('TTS speech dispatch and playback', () => {
     expect(callParam(call, 'text')).toBe('在线朗读')
     expect(callParam(call, 'voice')).toBe('zh-CN-YunxiNeural')
     expect(callParam(call, 'rate')).toBe('+50%')
-    expect(audio[0].src).toBe(String(call[0]))
+    expect(audio[0].src).toBe('blob:audio-0')
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(audio[0].src)
     expect(audio[0].play).toHaveBeenCalledOnce()
     expect(onEnd).toHaveBeenCalledOnce(); expect(onError).not.toHaveBeenCalled()
     expect(mocks.toast).not.toHaveBeenCalled()
@@ -246,12 +251,12 @@ describe('TTS speech dispatch and playback', () => {
     expect(audio[0].pause).toHaveBeenCalledOnce(); expect(audio[0].src).toBe('')
     expect(mocks.toast).not.toHaveBeenCalled()
   })
-  it('reuses a warmed URL instead of re-synthesizing it', async () => {
+  it('plays each authenticated response without reusing a revoked URL', async () => {
     await tts.speakText('重复播报')
     await tts.speakText('重复播报')
-    expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
-    expect(audio).toHaveLength(2)
-    expect(audio[0].src).toBe(audio[1].src)
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2)
+    expect(audio[0].src).not.toBe(audio[1].src)
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
   it.each(['empty', 'context', 'buffer', 'connect', 'start'] as const)('reports real offline playback failure: %s', async (failure) => {
     const actual = await vi.importActual<typeof import('./offlineTts')>('./offlineTts')
