@@ -421,10 +421,9 @@ import { isWelcomeMessage } from '@/composables/useChatPersistence'
 import type { ChatMessage } from '@/composables/useChatMessages'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 import chatApi from '@/api/chat'
-import agentRunsApi, { type AgentTaskSummary } from '@/api/agentRuns'
 import { ApiError } from '@/api/core'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
-import { resolveWorkspaceSessionId, useRoutedTaskWorkspace, useTaskApprovalFeedback } from '@/composables/useRoutedTaskWorkspace'
+import { resolveWorkspaceSessionId, useRoutedTaskWorkspace, useTaskApprovalFeedback, useWorkspaceTaskDetail } from '@/composables/useRoutedTaskWorkspace'
 
 const props = withDefaults(
   defineProps<{
@@ -619,20 +618,11 @@ const {
 // A historical task may predate the current conversation scope (or its messages
 // may be unavailable). Keep its real failure/output visible instead of falling
 // back to the generic welcome screen.
-const workspaceTaskDetail = ref<AgentTaskSummary | null>(null)
-watch([workspaceTaskId, () => activeWorkspaceSummary.value?.task_id, () => activeWorkspaceSummary.value?.active_run_id], async ([taskId]) => {
-  if (!taskId) {
-    workspaceTaskDetail.value = null
-    return
-  }
-  if (activeWorkspaceSummary.value?.active_run) return
-  try {
-    const response = await agentRunsApi.getTask(taskId)
-    if (workspaceTaskId.value === taskId && response?.success && response.data?.task_id === taskId) {
-      workspaceTaskDetail.value = response.data
-    }
-  } catch { /* Keep the task summary fallback. */ }
-}, { immediate: true })
+const workspaceTaskDetail = useWorkspaceTaskDetail({
+  workspaceTaskId,
+  activeWorkspaceSummary,
+  pageScopeKey: () => JSON.stringify([chatScope.value, messageSessionKey.value]),
+})
 const workspaceTaskMessage = computed<ChatMessage | null>(() => {
   if (!workspaceMode.value) return null
   const hasConversationContent = messages.value.some(message =>

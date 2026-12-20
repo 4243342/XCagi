@@ -1,7 +1,8 @@
-import { computed, getCurrentInstance, getCurrentScope, onActivated, onDeactivated, onScopeDispose, watch, type Ref } from 'vue'
+import { computed, getCurrentInstance, getCurrentScope, onActivated, onDeactivated, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { APPROVAL_GRANT_REJECTED_MESSAGE, approveRunWithFreshGrant } from '@/api/agentRunApproval'
 import { showAppToast } from './useAppToast'
-import type { AgentStateDimensions, AgentTaskSummary } from '@/api/agentRuns'
+import agentRunsApi, { type AgentStateDimensions, type AgentTaskSummary } from '@/api/agentRuns'
+import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
 import type { TaskItem } from './useChatPersistence'
 import { taskNeedsApproval, taskProgressDetail, taskProgressPercent, taskStateDimensions, taskStatusLabel, taskStatusOf, taskUnreadCount } from '@/utils/taskWorkspacePresentation'
 
@@ -164,6 +165,48 @@ export function useRoutedTaskWorkspace(options: RoutedTaskWorkspaceOptions) {
     workspaceHeader,
     workspaceTaskId,
   }
+}
+
+/** Read the fallback detail only for the still-current task, run and authenticated page. */
+export function useWorkspaceTaskDetail(options: {
+  workspaceTaskId: Ref<string>
+  activeWorkspaceSummary: Ref<AgentTaskSummary | null>
+  pageScopeKey: () => string
+}) {
+  const detail = ref<AgentTaskSummary | null>(null)
+  const active = ref(true)
+  if (getCurrentInstance()) {
+    onDeactivated(() => { active.value = false })
+    onActivated(() => { active.value = true })
+  }
+  watch([
+    options.workspaceTaskId,
+    () => options.activeWorkspaceSummary.value?.task_id,
+    () => options.activeWorkspaceSummary.value?.active_run_id,
+    () => Boolean(options.activeWorkspaceSummary.value?.active_run),
+    options.pageScopeKey,
+    getAuthSessionEpoch,
+    active,
+  ] as const, async ([taskId, , runId, hasRun, , , isActive], _, onCleanup) => {
+    detail.value = null
+    if (!taskId || hasRun || !isActive) return
+    const controller = new AbortController()
+    const isOwnerCurrent = captureAuthSession()
+    const isCurrent = () => !controller.signal.aborted && isOwnerCurrent()
+    onCleanup(() => controller.abort())
+    // Retire synchronously even across A→B→A, but coalesce reads in the same tick.
+    await Promise.resolve()
+    if (!isCurrent()) return
+    try {
+      const response = await agentRunsApi.getTask(taskId, undefined, controller.signal)
+      const data = response?.data
+      if (isCurrent() && response?.success && data?.task_id === taskId
+        && (!runId || (data.active_run_id || data.active_run?.run_id) === runId)) {
+        detail.value = data
+      }
+    } catch { /* Keep the current task summary fallback. */ }
+  }, { immediate: true, flush: 'sync' })
+  return detail
 }
 
 export function useTaskApprovalFeedback(options: {
