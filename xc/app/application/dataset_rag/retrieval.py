@@ -405,7 +405,7 @@ class DatasetRetrieval:
             query_backend = self._vector._vector_index_backend_name()
         else:
             query_backend = "bm25s" if mode == "keyword" else "in_memory_hybrid"
-        public_index = {"query_backend": query_backend}
+        public_index: dict[str, Any] = {"query_backend": query_backend}
         chunks = scope_chunks
         if qa_pairs:
             chunks = [*chunks, *qa_chunks(qa_pairs, tenant_id=tenant_key)]
@@ -534,6 +534,17 @@ class DatasetRetrieval:
                 dataset_key, tenant_key, version, metadata_filter, access_context
             )
             top = _current_hits(top, [*scope_chunks, *current_qa])
+        if isinstance(retriever, HybridRetriever) and retriever.vector_retrieval_incomplete:
+            public_index["vector_retrieval_incomplete"] = True
+            if not top:
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "chunks": [],
+                    "message": "向量检索暂不可用，无法确认知识库无命中",
+                    "error_code": "vector_retrieval_unavailable",
+                    "index": public_index,
+                }
         rows = [_chunk_to_dict(c, public=True) for c in top]
         _attach_query_contexts(
             rows,

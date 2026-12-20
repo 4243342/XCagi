@@ -132,7 +132,11 @@ class DatasetAnswers:
         synthesized = self._synthesize_answer(
             result, llm_call=llm_call, max_context_chars=max_context_chars
         )
-        if synthesized.get("no_answer") and result.get("chunks"):
+        if (
+            synthesized.get("no_answer")
+            and result.get("chunks")
+            and not (result.get("index") or {}).get("vector_retrieval_incomplete")
+        ):
             self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
         return synthesized
 
@@ -226,6 +230,7 @@ class DatasetAnswers:
             results.append((key, result))
             if (
                 _answer_gap_scopes is not None
+                and not (result.get("index") or {}).get("vector_retrieval_incomplete")
                 and result.get("chunks")
                 and result.get("answer_grounded") is False
             ):
@@ -566,6 +571,7 @@ class DatasetAnswers:
             # low-relevance refusals before emitting meta, even if SSE disconnects.
             if (
                 result.get("success")
+                and not (result.get("index") or {}).get("vector_retrieval_incomplete")
                 and result.get("chunks")
                 and result.get("answer_grounded") is False
             ):
@@ -583,6 +589,11 @@ class DatasetAnswers:
                 "grounding": result.get("grounding", 0.0),
                 "answer_grounded": result.get("answer_grounded", False),
                 "chunk_count": len(result.get("chunks") or []),
+                **(
+                    {"vector_retrieval_incomplete": True}
+                    if (result.get("index") or {}).get("vector_retrieval_incomplete")
+                    else {}
+                ),
                 **({"rerank_filter": result["rerank_filter"]} if "rerank_filter" in result else {}),
                 "chunks": result.get("chunks") or [],
             },
@@ -597,7 +608,11 @@ class DatasetAnswers:
                 "data": (
                     {"message": result["message"], "error_code": result["error_code"]}
                     if result.get("error_code")
-                    in {"rerank_unavailable", "invalid_rerank_threshold"}
+                    in {
+                        "rerank_unavailable",
+                        "invalid_rerank_threshold",
+                        "vector_retrieval_unavailable",
+                    }
                     else {"message": "知识库检索失败，请检查访问权限和查询条件"}
                 ),
             }
