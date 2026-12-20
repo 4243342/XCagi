@@ -869,7 +869,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         matched.add(index)
         clearChatFileDownloads(localList[index])
         if (isSettledAssistantReply(server)) {
-          clearTransientProgress(localList[index])
+          // Reconcile using the original trace before clearing transient progress.
           if (!server.runtimeContinuation && localList[index].runtimeContinuation
             && (server.workflowAction === 'completed' || server.workflowAction === 'failed')) {
             const raw = serverMessages.find(row => asRecord(row).id === server.serverMessageId)
@@ -881,6 +881,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
               && (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId))
               clearSettledRuntimeContinuation(localList[index], server, sid, summaryRunId || harnessRunId)
           }
+          clearTransientProgress(localList[index])
         }
         return Object.assign(localList[index], server, { uiKey: chatMessageKey(localList[index]) })
       })

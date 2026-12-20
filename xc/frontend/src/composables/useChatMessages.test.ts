@@ -143,19 +143,25 @@ describe('useChatMessages', () => {
   })
 
   it.each([
-    ['waiting_user', 'completed'], ['waiting_approval', 'completed'],
-    ['waiting_user', 'failed'], ['waiting_approval', 'failed'],
-  ] as const)('does not carry a local %s run into the next request after an explicit %s receipt', async (status, terminal) => {
+    ['waiting_user', 'completed', false], ['waiting_approval', 'completed', false],
+    ['waiting_user', 'failed', false], ['waiting_approval', 'failed', false],
+    ['waiting_user', 'completed', true], ['waiting_approval', 'completed', true],
+    ['waiting_user', 'failed', true], ['waiting_approval', 'failed', true],
+  ] as const)('reconciles a local %s run with an explicit %s receipt (local trace: %s)', async (status, terminal, hasTrace) => {
     const api = (await import('@/api/chat')).default
     messages.loadMessages([
       { role: 'user', content: '原请求', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
       { role: 'ai', content: '等待回执', time: '', turnId: 'turn-1', workflowAction: status,
         runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status },
+        ...(hasTrace ? { agentRunTrace: { run_id: 'run-1', intent: '原请求', status: 'waiting' as const,
+          phases: [], terminal: false, pending_approval: { stepId: 'step-1', eventId: 'event-1' } } } : {}),
         persistence: { id: 'local:2', status: 'local' } },
     ], { revision: 0 })
     const placeholder = messages.messages.value[1]
     const uiKey = chatMessageKey(placeholder)
     expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe('run-1')
+    expect(Boolean(placeholder.agentRunTrace)).toBe(hasTrace)
+    expect(placeholder.approvalCard).toBeUndefined()
     vi.mocked(api.getConversation).mockResolvedValueOnce({
       success: true, id: 'session-1', revision: 1,
       messages: [
@@ -173,8 +179,10 @@ describe('useChatMessages', () => {
     expect(replies[0]).toBe(placeholder)
     expect(chatMessageKey(replies[0])).toBe(uiKey)
     expect(replies[0].workflowAction).toBe(terminal)
-    expect(replies[0].runtimeContinuation).toBeUndefined()
-    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
+    // The trace is transient UI data, but its evidence must be considered before it is removed.
+    expect(replies[0].agentRunTrace).toBeUndefined()
+    expect(replies[0].runtimeContinuation).toEqual(hasTrace ? { runId: 'run-1', sessionId: 'session-1', status } : undefined)
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe(hasTrace ? 'run-1' : undefined)
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
