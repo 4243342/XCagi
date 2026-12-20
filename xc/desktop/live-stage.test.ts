@@ -127,6 +127,24 @@ it.each([24, 30, 60])('defers a spontaneous blink to a speech pause at %i fps', 
   expect(frames.at(-1)).toBe(0)
 })
 
+it.each([24, 30, 60, 120])('closes once and eases open before a queued wink at %i fps', async fps => {
+  const { director } = await import('./resources/little-c/motion.mjs')
+  const motion = director()
+  motion.sample(0, 'idle', 0)
+  const frames = Array.from({length: 2 * fps}, (_, i) => {
+    if (i === Math.ceil(.08 * fps)) motion.request('wink')
+    return motion.sample(2 + i / fps, 'idle', 2 + i / fps)
+  })
+  const lids = frames.map(p => p.blink)
+  const peak = lids.indexOf(Math.max(...lids))
+  const open = lids.findIndex((v,i) => i > peak && v === 0)
+  expect(lids[peak]).toBeGreaterThan(.99)
+  expect(open - peak).toBeGreaterThan(peak)
+  expect(lids.slice(1).every((x,i) => i < peak ? x >= lids[i] : x <= lids[i])).toBe(true)
+  expect(frames.some(p => p.wink > .99)).toBe(true)
+  expect(frames.every(p => !p.blink || !p.wink)).toBe(true)
+})
+
 it('releases the current gesture and pending cues when scrubbing the rehearsal', async () => {
   const { director } = await import('./resources/little-c/motion.mjs')
   const motion = director()

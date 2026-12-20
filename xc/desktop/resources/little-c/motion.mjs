@@ -3,13 +3,19 @@ const durations={wave:2.69,bow:2.32,nod:1.36,tilt:2.09,think:2.58,blink:.34,wink
 const lane=k=>['wave','bow'].includes(k)?'arm':['wink','blink','smile'].includes(k)?'eyes':'head'
 const smooth=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)}
 const envelope=(x,rise,hold,fall)=>smooth(x/rise)*(1-smooth((x-hold)/fall))
+// Lids part briskly, then slow as they approach the resting aperture.
+const blinkAt=(t,close,hold,reopen)=>{
+  if(t<close)return smooth(t/close)
+  const u=Math.max(0,Math.min(1,(t-close-hold)/reopen))
+  return 1-smooth(u*(1+.45*(1-u)))
+}
 export function director(){
   let active={},pending={}
-  let previous,age=-1,now=0,due,reflexAt=-Infinity,cycle=0
+  let previous,age=-1,now=0,due,cycle=0
   function request(key,manual=true,offset=0){
-    if(!durations[key])return
+    if(!durations[key]||(key==='blink'&&active.eyes?.key==='blink'))return
     const channel=lane(key)
-    const next={key,manual,start:now-offset}
+    const next={key,manual,start:now-offset,pace:key==='blink'&&!manual?1+.055*Math.sin(2.4*cycle):1}
     const conflict=(channel==='head'||key==='wink')&&active.arm?.key==='bow'||
       key==='bow'&&(active.head||active.eyes?.key==='wink')
     if(!active[channel]&&!conflict)active[channel]=next
@@ -35,17 +41,16 @@ export function director(){
     const think=envelope(at('think')-.15,.61,1.53,.93)
     const tilt=envelope(at('tilt'),.72,1.12,.95)
     const beat=envelope(nod-.05,.33,.36,.43)+.28*envelope(nod-.775,.235,.24,.33)
-    const wink=envelope(at('wink')-.14,.132,.34,.195)
+    const wink=blinkAt(at('wink')-.14,.137,.18,.246)
     const smile=envelope(at('smile'),.35,.85,.66)
     // Let speech defer a blink into the next short pause. Reserve eye contact after gestures.
     due??=now+1.93
     if(uBow>=0||active.eyes)due=Math.max(due,now+1.32)
     if(now>=due&&(open<.09||now>=due+.76)){
-      reflexAt=now
+      request('blink',false)
       due=now+[3.14,3.62,2.91,3.48,4.18][cycle++%5]
     }
-    const reflex=envelope(now-reflexAt,.098,.135,.17)
-    const blink=Math.max(downcast,envelope(at('blink'),.09,.119,.15),reflex*(1-envelope(at('wink'),.13,.56,.29)))
+    const blink=Math.max(downcast,blinkAt(at('blink')/(active.eyes?.pace||1),.096,.036,.19))
     return {lift,bow,chin,think,tilt,beat,wink,smile,blink,
       handTime:Math.max(0,wave),
       joy:Math.max(smile*.89,wink*.8,lift*.91,.29*tilt,.21*beat,.37*chin),
@@ -56,6 +61,6 @@ export function director(){
   return {sample,request,clear(reset=false){
     previous=undefined
     pending={}
-    if(reset){due=undefined;reflexAt=-Infinity;cycle=0;active={}}
+    if(reset){due=undefined;cycle=0;active={}}
   }}
 }

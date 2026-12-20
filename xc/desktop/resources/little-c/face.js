@@ -1,9 +1,10 @@
 // Portrait-space landmarks, in the original 1086 × 1448 art.
 export function facePainter(art) {
   const canvas = document.createElement('canvas')
-  canvas.width = 328
-  canvas.height = 270
+  canvas.width = 656
+  canvas.height = 540
   const c = canvas.getContext('2d')
+  c.scale(2,2)
   c.translate(-492, -326)
   function glow(x, y, w, h, color, core=.68) {
     c.save()
@@ -17,80 +18,96 @@ export function facePainter(art) {
     c.fillRect(-1, -1, 2, 2)
     c.restore()
   }
-  // Cubics follow the near and far eyelids from temple to tear duct.
+  // A single line of ink follows each lid from open to shut. Coordinates run
+  // from temple to tear duct, with a shorter, steeper arc on the far side.
   const eyes = [
-    {mask:'M525 382 Q550 374 566 366 L584 364 574 375 590 365 Q618 370 635 399 L614 409 Q570 414 542 398Z',
-     open:[533,387,558,375,602,371,634,400], lower:[556,407,591,409],
-     shut:[532,387,559,405,598,413,633,400], iris:[578,390,23.4,18], scale:1},
-    {mask:'M705 433 Q721 416 733 411 Q750 410 764 419 L780 429 783 433 777 445 769 456 Q758 467 709 441Z',
-     open:[776,444,762,423,742,414,711,438], lower:[756,465,726,442],
-     shut:[777,443,757,458,731,447,711,438], iris:[729,433,18.5,16], scale:-.76}
-  ].map(e=>{
-    const tile=canvas.cloneNode();tile.height=155
-    const t=tile.getContext('2d'), path=new Path2D(e.mask), y=e.iris[1]
-    t.translate(-492,-326)
-    const skin=t.createLinearGradient(0,y-24,0,y+24)
-    skin.addColorStop(0,'#f5cfdc');skin.addColorStop(.65,'#fde1e7');skin.addColorStop(1,'#fbd9e1')
-    t.fillStyle=t.strokeStyle=skin
-    t.filter='blur(2px)';t.lineWidth=4;t.stroke(path);t.fill(path)
+    {mask:'M526 381 Q551 368 567 366 L581 366 Q606 363 636 397 L618 406 Q565 419 534 394Z',
+     line:[537,388,558,606,634,400], top:[377,372], bottom:[407,412], seam:[405,410],
+     iris:[578,390,23.6,18,.12], scale:1},
+    {mask:'M708 432 Q725 407 751 412 Q774 419 782 439 L774 450 Q762 466 730 448 L709 440Z',
+     line:[772,445,757,732,711,437], top:[424,414], bottom:[462,449], seam:[458,446],
+     iris:[729,433,19.5,16,.43], scale:-.76}
+  ]
+  const skin=canvas.cloneNode(), t=skin.getContext('2d')
+  t.setTransform(2,0,0,2,-984,-652)
+  t.drawImage(art,492,326,328,270,492,326,328,270)
+  for(const e of eyes){
+    const path=new Path2D(e.mask), [x,y]=e.iris, [ax,ay,,,ex,ey]=e.line
+    const veil=t.createLinearGradient(0,y-28,0,y+26)
+    veil.addColorStop(0,'#f4cddb');veil.addColorStop(.6,'#fee3e9');veil.addColorStop(1,'#fbd9e1')
+    t.fillStyle=t.strokeStyle=veil
+    t.filter='blur(4px)';t.lineWidth=5;t.stroke(path);t.fill(path)
     t.filter='none';t.fill(path)
-    const white=t.createLinearGradient(0,y-14,0,y+17)
-    white.addColorStop(0,'#9b7394');white.addColorStop(.63,'#e5d2e6');white.addColorStop(1,'#f9e9ef')
-    return {...e,tile,white}
-  })
-  function eye(right, amount, joy, dx, dy, spark) {
-    const e=eyes[+right], [x,y,rx,ry]=e.iris, s=e.scale
-    const k=Math.min(1,amount), a=Math.abs(s), opacity=Math.min(1,k*6)
-    const [ax,ay,bx,by,cx,cy,ex,ey]=e.open.map((v,i)=>{
-      const raise=i===3||i===5?joy*6*a*k:0
-      return v+(e.shut[i]-raise-v)*k
-    })
-    const [lx,ly,mx,my]=e.lower.map((v,i)=>v+([bx,by,cx,cy][i]-v)*k*k)
+    e.ink=c.createLinearGradient(ax,ay,ex,ey)
+    ;['#6f374c','#562e42','#44273d','#714056','#a9617020'].forEach((v,i)=>e.ink.addColorStop(i/4,v))
+    e.white=c.createLinearGradient(x,y-18,x,y+17)
+    e.white.addColorStop(0,'#9a7190');e.white.addColorStop(.62,'#eadbea');e.white.addColorStop(1,'#fae7ec')
+    e.corners=c.createLinearGradient(ax,ay,ex,ey)
+    ;['#8b405866','#a74e6700','#9f547000','#ffdee9a4'].forEach((v,i)=>e.corners.addColorStop(i/3,v))
+  }
+  function eye(right, k, joy, dx, dy, spark, squeeze) {
+    const {line:[ax,ay,bx,cx,ex,ey],top,bottom,seam,iris:[x,y,rx,ry,angle],scale:s,ink,white,corners}=eyes[+right]
+    const a=Math.abs(s), lift=a*(5*joy+10.5*squeeze)
+    const by=top[0]+(seam[0]-top[0]-lift)*k, cy=top[1]+(seam[1]-top[1]-lift)*k
+    const lower=i=>bottom[i]-.18*lift+(seam[i]-bottom[i]-.82*lift)*k*(.56+.44*k)
+    const ly=lower(0),my=lower(1)
+    const curve=(y1,y2)=>{c.beginPath();c.moveTo(ax,ay);c.bezierCurveTo(bx,y1,cx,y2,ex,ey)}
+    const at=(p,q,r,z,u)=>p*(1-u)**3+3*q*u*(1-u)**2+3*r*u*u*(1-u)+z*u**3
     c.save()
-    c.globalAlpha=opacity
-    c.drawImage(e.tile,492,326)
+    c.globalAlpha=1-k
+    glow(ax,ay,23*a,16*a,'#d3798e80',.13)
     c.globalAlpha=1
-    if(k<.99){
+    if(k<1){
       c.save()
-      // Clip the moving iris to the aperture, never to its original position.
-      const inset=3.4*a*(1-k)**2
-      c.beginPath();c.moveTo(ax,ay);c.bezierCurveTo(bx,by+inset,cx,cy+inset,ex,ey)
-      c.bezierCurveTo(mx,my,lx,ly,ax,ay);c.clip()
-      c.fillStyle=e.white;c.fillRect(x-68,y-24,136,52)
-      c.translate(dx*.83*a,dy*.69*a)
-      c.beginPath();c.ellipse(x,y,rx,ry,right?.43:.12,0,Math.PI*2);c.clip()
+      curve(by,cy);c.bezierCurveTo(cx,my,bx,ly,ax,ay);c.clip()
+      c.fillStyle=white;c.fillRect(x-65,y-24,135,57)
+      c.save()
+      c.translate(dx*.82*a+(right ? 1.25 : 0),dy*.66*a+1.35*k)
+      c.beginPath();c.ellipse(x,y,rx,ry,angle,0,Math.PI*2);c.clip()
       c.drawImage(art,x-27,y-21,54,42,x-27,y-21,54,42)
-      glow(x-5,y-5,2.7+spark*.68,2.9+spark*.68,'#fffaffcb')
+      glow(x-4,y-5,1.85+spark*.68,2.05+spark*.68,'#fffaffde')
       glow(x+7,y+6,1.8,1.3,'#d2f8ffbf')
       c.restore()
-      c.beginPath();c.moveTo(ex,ey);c.bezierCurveTo(mx,my,lx,ly,ax,ay)
-      c.strokeStyle='rgba(154,77,98,'+(.46*4*k*(1-k))+')';c.lineWidth=a;c.stroke()
-    }
-    if(k>0){
-      c.globalAlpha=opacity
-      const weight=(8.3-2.6*k)*a
-      c.strokeStyle='#ae526538';c.lineWidth=1.25*a
-      c.beginPath();c.moveTo(ax+6*s,ay-7*a)
-      c.bezierCurveTo(bx,by-13*a,cx,cy-12*a,ex-10*s,ey-5*a);c.stroke()
-      const shade=c.createLinearGradient(ax,ay,ex,ey)
-      shade.addColorStop(0,'#754159');shade.addColorStop(.36,'#583149');shade.addColorStop(.82,'#8d5264');shade.addColorStop(1,'#bc798350')
-      c.fillStyle=shade
-      c.shadowColor='#a34d695e';c.shadowBlur=3;c.shadowOffsetY=-1.8
-      c.beginPath();c.moveTo(ax-9*s,ay-4*a)
-      c.quadraticCurveTo(ax-3*s,ay-1,ax,ay-weight*.5)
-      c.bezierCurveTo(bx,by-weight*1.15,cx,cy-weight*.55,ex,ey)
-      c.bezierCurveTo(cx,cy+weight*.18,bx,by+weight*.28,ax,ay+1)
-      c.quadraticCurveTo(ax-5*s,ay,ax-9*s,ay-4*a);c.fill()
-      c.shadowBlur=0;c.shadowOffsetY=0
-      for(let i=0;i<3;i++){
-        const u=.029+i*.068, v=1-u
-        const at=(b,d,f,h)=>v*v*v*b+3*v*v*u*d+3*v*u*u*f+u*u*u*h
-        const px=at(ax,bx,cx,ex),py=at(ay,by,cy,ey)
-        const curl=(k*17-10+i*.55)*a
-        c.beginPath();c.moveTo(px,py-2*a)
-        c.quadraticCurveTo(px-6*s,py+.26*curl,px-(12-i)*s,py+curl)
-        c.quadraticCurveTo(px-4*s,py+.69*curl,px+3*s,py+.9*a);c.fill()
+      c.fillStyle=corners;c.fillRect(x-65,y-24,135,57)
+      curve(by,cy);c.lineWidth=6*a;c.strokeStyle='#3517312e';c.shadowBlur=7;c.shadowColor='#341630ce';c.stroke()
+      c.restore()
+      c.globalAlpha=1-k*k
+      curve(ly,my);c.lineWidth=1.18*a;c.strokeStyle='#a9617299';c.stroke()
+      c.fillStyle='#a0546180';c.beginPath();c.moveTo(ax-8*s,ay-2*a)
+      c.quadraticCurveTo(ax+2*s,ay+8*a,at(ax,bx,cx,ex,.21),at(ay,ly,my,ey,.21))
+      c.quadraticCurveTo(ax+5*s,ay+5*a,ax+4*s,ay-6*a);c.fill()
+      c.fillStyle='#a15d6d85'
+      for(const u of [.09,.17,.23,.34,.49]){
+        const px=at(ax,bx,cx,ex,u),py=at(ay,ly,my,ey,u)
+        c.beginPath();c.moveTo(px,py);c.quadraticCurveTo(px-4*s,py,px-5*s,py+4*a)
+        c.quadraticCurveTo(px-3*s,py+a,px+2*s,py);c.fill()
       }
+    }
+    c.globalAlpha=1
+    const w=(11-5.7*k)*a
+    curve(by-w-8*a,cy-w-6*a);c.lineWidth=1.2*a;c.strokeStyle='#ad59654f';c.stroke()
+    c.fillStyle=ink;c.globalAlpha=.52
+    curve(by,cy);c.bezierCurveTo(cx,cy-.72*w,bx,by-1.53*w,ax-7*s,ay-4*a);c.fill()
+    c.globalAlpha=1
+    curve(by,cy);c.bezierCurveTo(cx,cy-.69*w,bx,by-1.31*w,ax,ay-(6-3*k)*a)
+    c.quadraticCurveTo(ax-8*s,ay-2*a,ax-21*s,ay-6*a)
+    c.quadraticCurveTo(ax-6*s,ay+a,ax,ay+1)
+    c.shadowColor='#952f5061';c.shadowBlur=5;c.shadowOffsetY=-3
+    c.fillStyle=ink;c.fill();c.shadowBlur=c.shadowOffsetY=0
+    c.globalAlpha=1-k
+    c.beginPath();c.moveTo(ax-10*s,ay-7*a)
+    c.quadraticCurveTo(ax-3*s,ay-3*a,ax+11*s,ay-11*a)
+    c.quadraticCurveTo(ax+4*s,ay-6*a,ax+6*s,ay+4*a);c.fill()
+    curve(by-.74*w,cy-.59*w);c.lineWidth=1.35*a;c.strokeStyle='#e7b6d151';c.stroke()
+    // Both roots stay on the lash band as the tips roll over the cornea.
+    for(const u of [.032,.127,.285,.428,.726]){
+      const px=at(ax,bx,cx,ex,u),py=at(ay,by,cy,ey,u)-w*(.41-.23*k)
+      const len=(1-.45*u)*(.8+.06*k),tipX=px-(14-8*u)*len*s
+      const tipY=py+(18*k-10.6+1.6*Math.cos(30*u))*a*len
+      c.globalAlpha=(1-u*.24)*(1-u*k)
+      c.beginPath();c.moveTo(px-2.8*s,py)
+      c.quadraticCurveTo(px-9*len*s,py+(6*k-4)*a*len,tipX,tipY)
+      c.quadraticCurveTo(px-6*len*s,py+(9*k-5)*a*len,px+3*s,py);c.fill()
     }
     c.restore()
   }
@@ -129,17 +146,25 @@ export function facePainter(art) {
     c.restore()
   }
   function paint({ blink, wink, joy, open, round, gaze, glance, chin, act }) {
-    c.drawImage(art, 492, 326, 328, 270, 492, 326, 328, 270)
+    c.drawImage(skin,492,326,328,270)
     if (joy+act.blush > 0) {
       c.globalAlpha = .19 * joy + .26 * act.blush
       glow(570, 442, 64, 32, '#ff829e',.09)
       glow(720, 474, 43, 25, '#ff829e',.12)
       c.globalAlpha = 1
     }
-    const dy=2.2*chin-2.05*glance+act.aimY*4
+    const dy=3.4*chin-2.05*glance+act.aimY*4
     const lid=Math.max(blink,act.giggle)
-    eye(false, Math.max(lid,wink), Math.max(joy,wink), gaze, dy, act.spark)
-    eye(true, lid, joy, gaze, dy+.35, act.spark)
+    eye(false, Math.max(lid,wink), joy, gaze, dy, act.spark, Math.max(wink,act.giggle))
+    eye(true, lid, joy, gaze, dy+.35, act.spark, .19*wink+act.giggle)
+    // Rejoin the translucent strands that cross the eye masks in the original portrait.
+    c.strokeStyle='#fbe9ffa1';c.lineWidth=1.05
+    c.beginPath();c.moveTo(597,355);c.quadraticCurveTo(577,375,551,387)
+    c.moveTo(739,402);c.quadraticCurveTo(726,421,704,436)
+    c.moveTo(771,402);c.quadraticCurveTo(769,420,758,433);c.stroke()
+    c.fillStyle='#e4c5f2b0';c.beginPath();c.moveTo(736,400)
+    c.quadraticCurveTo(721,434,699,442);c.quadraticCurveTo(715,429,736,400);c.fill()
+    glow(711,436,7,6,'#f2d4efb0',.24)
     const breath=(1-chin)*(.32*act.wide+.045*act.curious)
     mouth(Math.max(open,breath,.28*act.giggle),Math.min(1,round+.48*act.wide),joy*(1-.86*act.wide),act)
   }
