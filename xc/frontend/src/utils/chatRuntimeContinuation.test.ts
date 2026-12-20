@@ -100,13 +100,15 @@ describe('legacy completed receipt continuation reconciliation', () => {
 
   it('restores a trace-cleanup veto only from a local waiting pointer', () => {
     const pointer = { runId: 'r1', sessionId: 's1', status: 'waiting_approval' }
-    const localPointer = { ...pointer, unreconciledApprovalTrace: true }
+    const localPointer = { ...pointer, unreconciledApprovalTrace: true, matchedTerminalReceipt: true }
     expect(restoreRuntimeContinuation(localPointer, true)).toEqual(localPointer)
     expect(restoreRuntimeContinuation(localPointer)).toEqual(pointer)
     for (const status of ['queued', 'running', 'completed', 'unknown']) {
       expect(restoreRuntimeContinuation({ ...localPointer, status }, true)?.unreconciledApprovalTrace).toBeUndefined()
+      expect(restoreRuntimeContinuation({ ...localPointer, status }, true)?.matchedTerminalReceipt).toBeUndefined()
     }
     expect(restoreRuntimeContinuation({ ...localPointer, runId: null }, true)?.unreconciledApprovalTrace).toBeUndefined()
+    expect(restoreRuntimeContinuation({ ...localPointer, runId: null }, true)?.matchedTerminalReceipt).toBeUndefined()
   })
 
   it('preserves an unknown pointer', () => {
@@ -132,21 +134,33 @@ describe('legacy completed receipt continuation reconciliation', () => {
       const message = local(status)
       clearSettledRuntimeContinuation(message, { ...reply, workflowAction: action }, 's1', 'r1')
       expect(message.runtimeContinuation?.status).toBe(status)
+      expect(message.runtimeContinuation?.matchedTerminalReceipt).toBeUndefined()
     }
     for (const runId of ['', 'other']) {
       const message = local(status)
       clearSettledRuntimeContinuation(message, reply, 's1', runId)
       expect(message.runtimeContinuation?.status).toBe(status)
+      expect(message.runtimeContinuation?.matchedTerminalReceipt).toBeUndefined()
+      expect(pendingRuntimeRunId([message], 's1')).toBe('r1')
     }
     for (const extra of [{ approvalCard: {} }, { agentRunTrace: {} }]) {
       for (const action of ['completed', 'failed']) {
         const message = Object.assign(local(status), extra)
         clearSettledRuntimeContinuation(message, { ...reply, workflowAction: action }, 's1', 'r1')
         expect(message.runtimeContinuation?.status).toBe(status)
+        expect(message.runtimeContinuation?.runId).toBe('r1')
+        expect(message.runtimeContinuation?.matchedTerminalReceipt).toBe(true)
+        expect(pendingRuntimeRunId([Object.assign(message, { ...reply, workflowAction: action })], 's1')).toBeUndefined()
         const server = Object.assign({ ...reply, workflowAction: action }, extra)
         const other = local(status)
         clearSettledRuntimeContinuation(other, server, 's1', 'r1')
         expect(other.runtimeContinuation?.status).toBe(status)
+        expect(other.runtimeContinuation?.runId).toBe('r1')
+        expect(other.runtimeContinuation?.matchedTerminalReceipt).toBe(true)
+        expect(pendingRuntimeRunId([Object.assign(other, server)], 's1')).toBeUndefined()
+        // A fresh explicit waiting continuation replaces the local terminal hint.
+        Object.assign(other, { runtimeContinuation: { runId: 'r1', sessionId: 's1', status } })
+        expect(pendingRuntimeRunId([other], 's1')).toBe('r1')
       }
     }
   })

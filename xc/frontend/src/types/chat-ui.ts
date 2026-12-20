@@ -43,6 +43,8 @@ export interface ChatRuntimeContinuation {
   sessionId: string
   /** Local-only veto on implicit cleanup after a trace was discarded; never an approval grant. */
   unreconciledApprovalTrace?: true
+  /** Local-only: a matching explicit terminal receipt ends implicit routing, not approval fencing. */
+  matchedTerminalReceipt?: true
 }
 
 export interface UiChatMessage {

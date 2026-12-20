@@ -187,8 +187,11 @@ export function useChatMessagePersistence(deps: {
     message.persistence ||= localMessagePersistence()
     const ui = { ...(message.turnId ? { turnId: message.turnId } : {}), ...(extras || {}) }
     delete ui.persistence
-    // The local cleanup veto must never enter persisted server UI metadata.
-    if (ui.runtimeContinuation?.unreconciledApprovalTrace) {
+    // Local-only hints must never enter persisted server UI metadata. A settled
+    // fence is not a waiting continuation and must not be published as one.
+    if (ui.runtimeContinuation?.matchedTerminalReceipt) {
+      delete ui.runtimeContinuation
+    } else if (ui.runtimeContinuation?.unreconciledApprovalTrace) {
       ui.runtimeContinuation = { ...ui.runtimeContinuation }
       delete ui.runtimeContinuation.unreconciledApprovalTrace
     }

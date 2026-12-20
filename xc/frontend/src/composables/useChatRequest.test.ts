@@ -169,6 +169,17 @@ describe('useChatRequest', () => {
       .toHaveProperty('agent_runtime_run_id', 'newer')
   })
 
+  it('does not route a new turn through a terminal approval fence retained locally', () => {
+    const waiting = { sessionId: 'session-1', runId: 'parent', status: 'waiting_approval' }
+    const current = { sessionId: 'session-1', messages: [{ role: 'ai', time: '12:00', content: '权威终态',
+      runtimeContinuation: { ...waiting, matchedTerminalReceipt: true as const } }] }
+    expect(request.buildPlannerChatRequestPayload('新请求', undefined, current).body.context)
+      .not.toHaveProperty('agent_runtime_run_id')
+    const explicit = { ...current, messages: [{ ...current.messages[0], runtimeContinuation: waiting }] }
+    expect(request.buildPlannerChatRequestPayload('补充', undefined, explicit).body.context)
+      .toHaveProperty('agent_runtime_run_id', 'parent')
+  })
+
   it('sends a model retry and a confirmed delete as separate decisions', () => {
     const retry = request.buildPlannerChatRequestPayload('清理全部客户和产品', {
       retryOf: 'turn-a',

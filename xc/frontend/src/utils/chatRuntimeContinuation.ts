@@ -11,7 +11,7 @@ function keepsRunId(status: string): boolean {
   return WAITING.has(status) || FOLLOWING.has(status)
 }
 
-export function restoreRuntimeContinuation(raw: unknown, preserveLocalTrace = false): ChatRuntimeContinuation | undefined {
+export function restoreRuntimeContinuation(raw: unknown, preserveLocalHints = false): ChatRuntimeContinuation | undefined {
   const value = asRecord(raw)
   const status = asString(value.status).trim()
   const sessionId = asString(value.sessionId).trim()
@@ -19,8 +19,10 @@ export function restoreRuntimeContinuation(raw: unknown, preserveLocalTrace = fa
   const runId = value.runId
   if (runId !== null && (typeof runId !== 'string' || !/^[\w.:-]{1,256}$/.test(runId))) return undefined
   return { runId: keepsRunId(status) ? runId as string | null : null, status, sessionId,
-    ...(preserveLocalTrace && WAITING.has(status) && typeof runId === 'string' && value.unreconciledApprovalTrace === true
-      ? { unreconciledApprovalTrace: true as const } : {}) }
+    ...(preserveLocalHints && WAITING.has(status) && typeof runId === 'string' && value.unreconciledApprovalTrace === true
+      ? { unreconciledApprovalTrace: true as const } : {}),
+    ...(preserveLocalHints && WAITING.has(status) && typeof runId === 'string' && value.matchedTerminalReceipt === true
+      ? { matchedTerminalReceipt: true as const } : {}) }
 }
 
 /** Historical wire labels identify the same runtime, not another executor. */
@@ -106,8 +108,13 @@ export function clearSettledRuntimeContinuation(local: UiChatMessage, server: Ui
     if (server.workflowAction !== 'completed' && server.workflowAction !== 'failed') return
     // A parent pointer also fences automatic approval of child runs. Do not remove
     // that fence without independently reconciling the associated approval evidence.
-    if (previous.unreconciledApprovalTrace || local.approvalCard || local.agentRunTrace
-      || server.approvalCard || server.agentRunTrace) return
+    if (previous.unreconciledApprovalTrace || previous.matchedTerminalReceipt || local.approvalCard || local.agentRunTrace
+      || server.approvalCard || server.agentRunTrace) {
+      // The matching terminal receipt closes implicit routing, not the approval fence.
+      // Only a later explicit server continuation may replace this local hint.
+      local.runtimeContinuation = { ...previous, matchedTerminalReceipt: true }
+      return
+    }
   } else if (!FOLLOWING.has(previous.status) || server.workflowAction !== 'completed') return
   delete local.runtimeContinuation
 }
@@ -136,7 +143,8 @@ export function pendingRuntimeRunId(messages: UiChatMessage[], sessionId: string
   // Earlier receipts saved unknown outcomes with a waiting_user pointer.
   if (latest?.workflowAction === 'unknown' || latest?.execution?.outcome === 'unknown'
     || latest?.execution?.effect === 'unknown') return undefined
-  const continuation = restoreRuntimeContinuation(latest?.runtimeContinuation)
-  if (!continuation || continuation.sessionId !== sessionId || !WAITING.has(continuation.status)) return undefined
+  const continuation = restoreRuntimeContinuation(latest?.runtimeContinuation, true)
+  if (!continuation || continuation.sessionId !== sessionId || !WAITING.has(continuation.status)
+    || continuation.matchedTerminalReceipt) return undefined
   return continuation.runId || undefined
 }

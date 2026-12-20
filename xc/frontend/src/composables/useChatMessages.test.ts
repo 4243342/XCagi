@@ -173,7 +173,7 @@ describe('useChatMessages', () => {
         } },
       ],
     }
-    const protectedPointer = hasTrace ? { runId: 'run-1', sessionId: 'session-1', status, unreconciledApprovalTrace: true } : undefined
+    const protectedPointer = hasTrace ? { runId: 'run-1', sessionId: 'session-1', status, unreconciledApprovalTrace: true, matchedTerminalReceipt: true } : undefined
     for (let i = 0; i < 3; i++) {
       vi.mocked(api.getConversation).mockResolvedValueOnce(page as never)
       expect(await messages.syncFromServer()).toBe(true)
@@ -185,11 +185,11 @@ describe('useChatMessages', () => {
       // Do not retain actionable UI traces to preserve an implicit-cleanup veto.
       expect(replies[0].agentRunTrace).toBeUndefined()
       expect(replies[0].runtimeContinuation).toEqual(protectedPointer)
-      expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe(hasTrace ? 'run-1' : undefined)
+      expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
     }
     // Re-read the same cached message and then accept an explicit server pointer.
     messages.loadMessages(JSON.parse(JSON.stringify(messages.messages.value)), page)
-    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe(hasTrace ? 'run-1' : undefined)
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
     const assistant = page.messages[1]
     vi.mocked(api.getConversation).mockResolvedValueOnce({
       ...page, revision: 2,
@@ -587,6 +587,17 @@ describe('useChatMessages', () => {
     })
     expect(chatApi.saveMessage).toHaveBeenCalledWith(expect.objectContaining({
       metadata: JSON.stringify({ ui: { runtimeContinuation: pointer } }),
+    }))
+  })
+
+  it('never publishes a matched terminal approval fence as a waiting continuation', async () => {
+    const chatApi = (await import('@/api/chat')).default
+    await messages.saveMessage('ai', '终态回执', undefined, {
+      turnId: 'turn-1', runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status: 'waiting_approval',
+        unreconciledApprovalTrace: true, matchedTerminalReceipt: true },
+    })
+    expect(chatApi.saveMessage).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: JSON.stringify({ ui: { turnId: 'turn-1' } }),
     }))
   })
 
