@@ -22,6 +22,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
+from tests.test_application.test_task_conversation_store import store as history_store
 
 
 @pytest.fixture
@@ -744,3 +745,70 @@ def test_runtime_error_keeps_original_failure_and_turn_observation(
         assert diagnostics[0].task_id == end[3]["task_id"]
     else:
         assert not diagnostics
+
+
+@pytest.mark.parametrize("raw", [
+    '{"nested":' + '[' * 10000 + '0' + ']' * 10000 + '}',
+    '{broken',
+], ids=["deeply-nested", "invalid-json"])
+def test_chat_evidence_isolates_damaged_history_metadata(history_store, raw):
+    from app.application.ai_chat.chat_evidence import prepare_chat_evidence
+    from app.application import task_conversation_store
+    from app.domain.shared_services.conversation_service import read_chat_metadata
+
+    scope = {"session_id": "damaged-history", "user_id": 41}
+    before = history_store.save_message(**scope, role="user", content="之前的正文")
+    damaged = history_store.save_message(**scope, role="assistant", content="原始回复")
+    after = history_store.save_message(
+        **scope, role="assistant", content="后续回复",
+        metadata=json.dumps({"clarification_candidates": [{"id": 11, "name": "甲"}]}),
+    )
+    history_store.save_message(session_id="other-history", user_id=42, role="user", content="其他用户")
+    assert read_chat_metadata(raw) is None
+    with task_conversation_store.get_db() as db:
+        db.get(AIConversation, damaged).conversation_metadata = raw
+        db.commit()
+
+    result = prepare_chat_evidence(
+        object(),
+        {"local_user_id": 41, "actor_id": 41, "session_id": scope["session_id"]},
+        "就第一个",
+    )
+    assert result["_chat_history_ids"] == [before, damaged, after]
+    rows = result["_chat_history_messages"]
+    assert rows[0]["content"] == "之前的正文"
+    assert rows[1]["content"] == "原始回复"
+    assert "1. 甲（#11）" in rows[2]["content"]
+    with task_conversation_store.get_db() as db:
+        assert db.get(AIConversation, damaged).conversation_metadata == raw
+
+
+@pytest.mark.parametrize("field,value", [
+    ("status", ["completed"]),
+    ("run_id", "\ud800"),
+    ("turn_id", "\ud800"),
+], ids=["status-shape", "run-surrogate", "turn-surrogate"])
+def test_restore_snapshot_discards_invalid_projection_without_erasing_scope(field, value):
+    def row(scope, damaged=False):
+        harness = {"recall_bound": True, "conversation_key": scope,
+                   "turn_id": "turn-1", "run_id": "run-1"}
+        summary = {"status": "completed"}
+        if damaged:
+            (summary if field == "status" else harness)[field] = value
+        return {"role": "assistant", "content": scope,
+                "metadata": json.dumps({"business_harness": harness, "summary": summary}),
+                "timestamp": None}
+
+    restored = memory._restore_snapshot(
+        {"messages": [row("foreign", True), row("local", True), row("local")]},
+        key="local",
+    )
+    damaged, healthy = restored["turns"]
+    assert damaged["content"] == healthy["content"] == "local"
+    assert damaged["status"] == "unknown"
+    assert damaged["turn_id"] == ""
+    assert damaged["payload"]["run_id"] is None
+    assert healthy["status"] == "completed"
+    assert restored["receipts"]["turn-1"]["payload"]["run_id"] == "run-1"
+    assert set(restored["receipts"]) == {"turn-1"}
+    json.dumps(restored, ensure_ascii=False).encode("utf-8")
