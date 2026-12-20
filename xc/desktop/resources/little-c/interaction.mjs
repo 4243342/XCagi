@@ -1,3 +1,4 @@
+import {linesFor} from './acting.mjs'
 import {answers,breaks} from './answers.mjs'
 
 export function conversation(main,context,analyser){
@@ -16,6 +17,11 @@ export function conversation(main,context,analyser){
     if(pending.length>3&&pending.pop()===row)return '队列已满'
     return '已排队'
   }
+  function live({id,reply:text,uri}){
+    if(stopped||main.ended||main.currentTime>breaks.at(-1))return '开场即将结束'
+    if(pending.length>=3)return '队列已满'
+    return new Promise(done=>pending.push({id:'live',topic:'live'+id,uri,line:linesFor(text),done,priority:1,expires:performance.now()+45000}))
+  }
   let watchdog
   function release(){
     clearTimeout(watchdog)
@@ -25,16 +31,18 @@ export function conversation(main,context,analyser){
     release()
     if(stopped)return
     threshold=main.currentTime+5
+    reply?.done?.(message.startsWith('已回答')?'ended':'error')
     reply=null
     last=message
     main.play().catch(()=>main.onerror?.())
   }
   function play(id){
     release()
-    const audio=player=new Audio(new URL('./answers/'+id+'.mp3',import.meta.url).href)
+    const audio=player=new Audio(id==='live'?reply.uri:new URL('./answers/'+id+'.mp3',import.meta.url).href)
     reply.lines=answers[id]
+    reply.dynamic=id==='live'
     const failed=()=>{if(player===audio)resume('答复音频失败，已恢复开场')}
-    watchdog=setTimeout(failed,22000)
+    watchdog=setTimeout(failed,id==='live'?36000:22000)
     audio.onerror=failed
     audio.onended=()=>{
       if(player!==audio)return
@@ -51,7 +59,7 @@ export function conversation(main,context,analyser){
     while(next<breaks.length && breaks[next]<=t){
       const point=breaks[next++]
       if(stopped||reply||point<threshold||t-point>.12||main.paused)continue
-      while(pending.length && pending[0].expires<performance.now())pending.shift()
+      while(pending.length && pending[0].expires<performance.now())pending.shift().done?.('expired')
       if(!pending.length)continue
       reply=pending.shift()
       recent.set(reply.topic,performance.now())
@@ -59,8 +67,13 @@ export function conversation(main,context,analyser){
       play(reply.id)
     }
     if(!reply)return
+    if(reply.dynamic)return {text:player.duration?reply.line(player.currentTime/player.duration):'',topic:reply.topic}
     return {text:reply.lines.find(([end])=>player.currentTime<end)?.[1]||'',topic:reply.topic}
   }
-  return {question,update,status:()=>reply?'正在回答':pending.length?'等待句末 · '+pending.length+' 个问题':last,
-    stop(){stopped=true;release();pending.length=0}}
+  function cancelLive(){
+    for(let i=pending.length-1;i>=0;i--)if(pending[i].done)pending.splice(i,1)[0].done('stopped')
+    if(reply?.done)resume('互动已取消')
+  }
+  return {live,cancelLive,question,update,status:()=>reply?'正在回答':pending.length?'等待句末 · '+pending.length+' 个问题':last,
+    stop(){stopped=true;release();reply?.done?.('stopped');pending.splice(0).forEach(q=>q.done?.('stopped'))}}
 }

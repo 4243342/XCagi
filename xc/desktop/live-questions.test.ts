@@ -1,5 +1,5 @@
 import {it,expect,vi} from 'vitest'
-import {answerTopic,audience} from './live-questions'
+import {answerTopic,audience,liveChat} from './live-questions'
 import type {BrowserWindow} from 'electron'
 vi.mock('electron',()=>({}))
 it.each([
@@ -53,4 +53,35 @@ it('waits for a break, prioritizes price, resumes after the bridge and stops wit
     expect(main.play).toHaveBeenCalledTimes(1)
     expect(clips[3].paused).toBe(true)
   } finally {vi.unstubAllGlobals()}
+})
+
+it('uses only played answers from this viewer for live follow-ups and never substitutes clips', async()=>{
+  const played=vi.fn().mockResolvedValue('ended')
+  const calls:{question:string;history:string[][]}[]=[]
+  const fetch=vi.fn(async(_url:string,options:RequestInit)=>{
+    calls.push(JSON.parse(String(options.body)))
+    return Response.json({reply:'请核对数量。',sources:['办公助手']})
+  })
+  const voice=vi.fn().mockResolvedValue('data:audio/wav;base64,AQ==')
+  const ctl=new AbortController()
+  const chat=liveChat({webContents:{executeJavaScript:played}} as unknown as BrowserWindow,
+    {fetch},ctl.signal,voice,42422)
+  chat.submit('手写单呢','a')
+  expect(chat.submit('手写单呢','a')).toContain('合并')
+  chat.submit('怎么看不清','a')
+  chat.submit('那这个呢','b')
+  await vi.waitFor(()=>expect(played).toHaveBeenCalledTimes(3))
+  expect(chat.status()).toContain('已回答，继续讲解 · 办公助手')
+  expect(calls.map(x=>x.history)).toEqual([[],[['手写单呢','请核对数量。']],[]])
+  played.mockResolvedValueOnce('stopped')
+  chat.submit('帮我看一下','c')
+  chat.submit('刚才说了什么','c')
+  await vi.waitFor(()=>expect(played).toHaveBeenCalledTimes(5))
+  expect(calls[4].history).toEqual([])
+  voice.mockResolvedValueOnce('语音不可用')
+  chat.submit('再详细讲讲','c')
+  await vi.waitFor(()=>expect(chat.status()).toContain('语音不可用'))
+  expect(played).toHaveBeenCalledTimes(5)
+  ctl.abort()
+  expect(chat.submit('还能问吗','a')).toContain('忽略')
 })

@@ -11,6 +11,7 @@ type Action = 'check' | 'open' | 'start'
 const bridge = (window as Window & { xcagiDesktop?: { liveStudio?: (action: Action) => Promise<Status> } }).xcagiDesktop?.liveStudio
 const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string, text?: string) => Promise<string> } }).xcagiDesktop?.liveStage
 const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
+const live = ref(false)
 const opening = ref(false), listening = ref(false), connecting = ref(false)
 const question = ref('你们这个软件多少钱？'), room = ref(''), feedback = ref(''), channel = ref(''), dialog = ref('')
 let generation = 0, polling = false
@@ -73,7 +74,7 @@ async function output(action: string, gesture?: string, scheduled=false) {
     notice.value = action === 'opening' ? '正在播放修茈科技五分钟开场 · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
   }
   try {
-    notice.value = await stage(action, action === 'speak' ? script.value : gesture)
+    notice.value = await stage(action, action === 'speak' ? script.value : action === 'opening' && live.value ? 'live' : gesture)
     if (action === 'emotion' && gesture && ['舞台情绪已切换', '已恢复台词和语调驱动'].includes(notice.value)) mood.value = gesture
     if (action === 'director' && gesture && notice.value === '镜头已切换') shot.value = gesture
     if (notice.value.includes('已载入本地素材')) shot.value = 'present'
@@ -94,6 +95,7 @@ async function output(action: string, gesture?: string, scheduled=false) {
 function leave() {
   void disconnect()
   if (speaking.value) void output('stop')
+  live.value=false
   room.value=feedback.value=dialog.value=''
 }
 watch(getRuntimeTenantStorageScopeInput,(a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b)) leave()})
@@ -129,7 +131,8 @@ onMounted(() => run('check'))
     <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
     <section v-if="stage">
       <h2>开场互动</h2>
-      <p>开场中可试提问，或输入自己的抖音直播间号，只读新弹幕。常见问题在句末回答，未匹配的问题不播报。</p>
+      <label><input type="checkbox" v-model="live" :disabled="speaking"> 小X实时回答 · 公开产品知识库 + MiMo</label>
+      <p>{{ live ? '问题和本次最近两轮问答将交给账号模型处理。仅播报带公开资料依据的回答，服务异常时跳过。' : '使用本机预录的常见答复。勾选实时回答后再开始播放，支持连续追问。' }}</p>
       <div class="moods">
         <input v-model="question" maxlength="120" aria-label="模拟弹幕" @keyup.enter="submit">
         <button :disabled="!opening || !question.trim()" @click="submit">模拟提问</button>
@@ -187,7 +190,7 @@ small { color: #088879; font-weight: 600; }
 div span { align-self: center; font-size: 13px; opacity: .76; }
 .moods [aria-pressed=true] { background: #5741a0; border-color: #5741a0; color: white; }
 .formats button { color: #55409a; background: #f1edff; }
-input { flex:1; min-width:140px; color:inherit; background:transparent; border:1px solid #8494aa66; border-radius:8px; padding:9px; font:inherit }
+input:not([type=checkbox]) { flex:1; min-width:140px; color:inherit; background:transparent; border:1px solid #8494aa66; border-radius:8px; padding:9px; font:inherit }
 textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; margin: 14px 0; font: inherit; color: inherit; background: transparent; }
 section { margin-bottom: 16px; padding: 24px; border: 1px solid #8494aa55; border-radius: 16px; }
 h2 { margin: 0; font-size: 20px; }

@@ -34,6 +34,8 @@ window.direct=show.direct
 window.emote=name=>{mood=name}
 window.gesture=name=>name==='idle'?show.motion.clear():show.motion.request(name)
 window.silence=()=>{current?.finish('stopped');show.motion.clear();show.stop()}
+window.cancelLive=()=>current?.dialog?.cancelLive()
+window.liveAnswer=payload=>current?.dialog?.live(payload)??'开场已结束'
 window.question=id=>current?.dialog?.question(id)??'请先播放五分钟开场'
 window.dialogStatus=()=>current?.dialog?.status()??''
 window.opening=()=>window.narrate('',new URL('./opening.mp3',import.meta.url).href,'',true)

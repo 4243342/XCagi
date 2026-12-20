@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron'
-import { audience } from './live-questions'
+import { audience, liveChat } from './live-questions'
 import { join } from 'node:path'
 import { DEFAULT_PORT } from './desktop-config'
 
@@ -13,6 +13,25 @@ const demo: [string, string][] = [
   ['bow', '谢谢你来看我。我们下次见！'],
 ]
 
+type Session = Pick<Electron.Session,'fetch'>
+async function synthesize(session:Session,text:string,signal:AbortSignal) {
+  const url = new URL(`http://127.0.0.1:${DEFAULT_PORT}/api/tts/audio`)
+  url.searchParams.set('text', text)
+  const response = await session.fetch(url.href, {
+    credentials: 'include', redirect: 'error', cache: 'no-store',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+  })
+  if (response.status === 401 || response.status === 403) return '请登录桌面端并检查 MiMo 语音权限'
+  if (!response.ok) return `MiMo 语音合成失败（HTTP ${response.status}），已停止播报`
+  if (response.headers.get('x-tts-provider') !== 'mimo') return '未收到 MiMo 语音回执，已停止播报'
+  const mime = response.headers.get('content-type')?.split(';')[0].trim()
+  if (!mime || !/^audio\/[a-z0-9.+-]+$/i.test(mime)) return 'MiMo 音频无效，已停止播报'
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (!bytes.length || bytes.length > 8000000) return 'MiMo 音频无效，已停止播报'
+  return `data:${mime};base64,${bytes.toString('base64')}`
+}
+
+let realtime:ReturnType<typeof liveChat>|undefined
 let stage: BrowserWindow | undefined
 let speech: AbortController | undefined
 let listeners: ReturnType<typeof audience> | undefined
@@ -35,7 +54,7 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
           backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
       })
       stage = win
-      listeners = audience(win)
+      listeners = audience(win,()=>realtime)
       win.webContents.setWindowOpenHandler(({ url, frameName }) => {
         if (url !== 'about:blank' || !['xc-product', 'xc-host'].includes(frameName)) return { action: 'deny' }
         return { action: 'allow', overrideBrowserWindowOptions: {
@@ -65,7 +84,12 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
   }
   const win = stage
   if (!win || win.isDestroyed()) return '请先打开直播舞台'
-  if (action === 'dialogStatus') return String(await win.webContents.executeJavaScript('window.dialogStatus()'))
+  if (action === 'dialogStatus') {
+    const state=await win.webContents.executeJavaScript('window.dialogStatus()')
+    const report=realtime?.status()
+    if(report && !state.startsWith('正在') && !state.startsWith('等待') && !state.includes('失败'))return report
+    return [state,report].filter(Boolean).join(' · ')
+  }
   if (typeof action==='string' && ['question','listen','disconnect','receive'].includes(action) && listeners) return listeners(action,input)
   if (action === 'close') { win.close(); return '已关闭舞台' }
   if (action === 'director') {
@@ -84,12 +108,14 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
   }
   if (action === 'opening') {
     if (speech) return '已有播报进行中'
+    if(input==='live' && !session)return '请先登录小X桌面端'
     const playing = speech = new AbortController()
+    if(input==='live' && session)realtime=liveChat(win,session,playing.signal,synthesize,DEFAULT_PORT)
     try {
       const result = await win.webContents.executeJavaScript('window.opening()')
       if (playing.signal.aborted || result === 'stopped') return '已停止播报'
       return result === 'ended' ? '五分钟开场已播完' : '开场音频播放失败'
-    } finally { speech = undefined }
+    } finally { playing.abort(); realtime=undefined; speech = undefined }
   }
   let cues = demo
   if (action !== 'demo') {
@@ -103,20 +129,8 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
     if (!session) return '请先登录桌面端再使用 MiMo 语音'
     for (const [gesture, text] of cues) {
       signal.throwIfAborted()
-      const url = new URL(`http://127.0.0.1:${DEFAULT_PORT}/api/tts/audio`)
-      url.searchParams.set('text', text)
-      const response = await session.fetch(url.href, {
-        credentials: 'include', redirect: 'error', cache: 'no-store',
-        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
-      })
-      if (response.status === 401 || response.status === 403) return '请登录桌面端并检查 MiMo 语音权限'
-      if (!response.ok) return `MiMo 语音合成失败（HTTP ${response.status}），已停止播报`
-      if (response.headers.get('x-tts-provider') !== 'mimo') return '未收到 MiMo 语音回执，已停止播报'
-      const mime = response.headers.get('content-type')?.split(';')[0].trim()
-      if (!mime || !/^audio\/[a-z0-9.+-]+$/i.test(mime)) return 'MiMo 音频无效，已停止播报'
-      const bytes = Buffer.from(await response.arrayBuffer())
-      if (!bytes.length || bytes.length > 8000000) return 'MiMo 音频无效，已停止播报'
-      const uri = `data:${mime};base64,${bytes.toString('base64')}`
+      const uri = await synthesize(session,text,signal)
+      if (!uri.startsWith('data:')) return uri
       signal.throwIfAborted()
       const status = await win.webContents.executeJavaScript('window.narrate(...' + JSON.stringify([text, uri, gesture]) + ')')
       if (status !== 'ended') return status === 'stopped' ? '已停止播报' : '舞台音频播放失败'
