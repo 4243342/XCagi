@@ -75,11 +75,12 @@ def test_cross_origin_admin_referer_cannot_select_admin_cookie() -> None:
     assert session_id_from_request(request) == "ent-sid"
 
 
-def test_same_origin_websocket_selects_admin_cookie_from_explicit_shell_parameter() -> None:
+@pytest.mark.parametrize("path", ["/api/voice/stream", "/api/aiopen/ws"])
+def test_same_origin_websocket_selects_admin_cookie_from_explicit_shell_parameter(path) -> None:
     request = _make_request(
         shell=None,
         scope_type="websocket",
-        path="/api/aiopen/ws",
+        path=path,
         cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
     )
     request.scope["query_string"] = b"client_shell=admin"
@@ -88,11 +89,12 @@ def test_same_origin_websocket_selects_admin_cookie_from_explicit_shell_paramete
     assert session_id_from_request(request) == "adm-sid"
 
 
-def test_cross_origin_websocket_cannot_select_admin_cookie() -> None:
+@pytest.mark.parametrize("path", ["/api/voice/stream", "/api/aiopen/ws"])
+def test_cross_origin_websocket_cannot_select_admin_cookie(path) -> None:
     request = _make_request(
         shell=None,
         scope_type="websocket",
-        path="/api/aiopen/ws",
+        path=path,
         cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
     )
     request.scope["query_string"] = b"client_shell=admin"

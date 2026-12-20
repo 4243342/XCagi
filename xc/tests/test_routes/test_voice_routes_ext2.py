@@ -31,19 +31,39 @@ from app.fastapi_routes.voice_routes import (
 )
 
 
-def _assert_shared_with_no_filename_uses_content_type_webm_0(
-    self, _shared_literal_0, _shared_literal_1, _shared_literal_2
-):
-    upload = MagicMock()
-    upload.filename = None
-    upload.content_type = _shared_literal_0
-    with patch("tempfile.NamedTemporaryFile") as mock_tmp:
-        mock_file = MagicMock()
-        mock_file.name = _shared_literal_1
-        mock_tmp.return_value = mock_file
-        _save_upload_to_tempfile(upload, b"data")
-        _, kwargs = mock_tmp.call_args
-        assert kwargs.get("suffix") == _shared_literal_2
+def test_admin_stream_uses_admin_session_and_final_evidence(client, monkeypatch):
+    monkeypatch.setenv("XCAGI_CHAT_ASR_PROVIDER", "mimo")
+    client.cookies.update({"admin_session_id": "admin-test", "session_id": "enterprise-test"})
+    upstream = AsyncMock()
+    upstream.recv.side_effect = [
+        '{"type":"connected"}', '{"mode":"2pass-online","text":"查询"}',
+        '{"mode":"2pass-offline","text":"查询库存"}',
+    ]
+    with (
+        patch("app.application.market_account.session_market_token", side_effect=lambda sid: sid) as lookup,
+        patch("app.fastapi_routes.voice_routes._connect_funasr", AsyncMock(return_value=upstream)),
+    ):
+        with client.websocket_connect("/api/voice/stream?client_shell=admin", headers={"origin": "http://testserver"}) as ws:
+            assert ws.receive_json()["type"] == "ready"
+            assert ws.receive_json()["type"] == "partial"
+            assert ws.receive_json() == {"type": "final", "text": "查询库存"}
+        lookup.assert_called_once_with("admin-test")
+        health = client.get("/api/voice/health", headers={"X-XCMAX-Client-Shell": "admin"}).json()["data"]
+        assert health["ready"] and health["engine"] == "funasr"
+        assert not client.get("/api/voice/health").json()["data"]["ready"]
+
+
+async def test_funasr_requires_second_pass_even_on_timeout():
+    from app.fastapi_routes.voice_routes import _funasr_final
+
+    preview = AsyncMock()
+    ws = AsyncMock()
+    ws.recv.side_effect = ['{"mode":"2pass-online","text":"查询"}', TimeoutError()]
+    with pytest.raises(TimeoutError):
+        await _funasr_final(ws, preview)
+    preview.assert_awaited_once_with({"type": "partial", "text": "查询"})
+    ws.recv.side_effect = ['{"mode":"2pass-offline","text":"查询库存"}']
+    assert await _funasr_final(ws) == "查询库存"
 
 
 @pytest.fixture(autouse=True)
@@ -386,54 +406,16 @@ class TestSaveUploadToTempfile:
             mock_file.flush.assert_called_once()
             mock_file.close.assert_called_once()
 
-    def test_with_no_filename_uses_content_type_webm(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/webm", "/tmp/test.webm", ".webm"
-        )
-
-    def test_with_no_filename_uses_content_type_ogg(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/ogg", "/tmp/test.ogg", ".ogg"
-        )
-
-    def test_with_no_filename_uses_content_type_mp4(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/mp4", "/tmp/test.m4a", ".m4a"
-        )
-
-    def test_with_no_filename_uses_content_type_m4a(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/m4a", "/tmp/test.m4a", ".m4a"
-        )
-
-    def test_with_no_filename_uses_content_type_wav(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/wav", "/tmp/test.wav", ".wav"
-        )
-
-    def test_with_no_filename_uses_content_type_wave(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/wave", "/tmp/test.wav", ".wav"
-        )
-
-    def test_with_no_filename_unknown_content_type(self):
-        return _assert_shared_with_no_filename_uses_content_type_webm_0(
-            self, "audio/unknown", "/tmp/test.bin", ".bin"
-        )
-
-    def test_with_empty_filename_and_content_type(self):
-        upload = MagicMock()
-        upload.filename = ""
-        upload.content_type = ""
-
-        with patch("tempfile.NamedTemporaryFile") as mock_tmp:
-            mock_file = MagicMock()
-            mock_file.name = "/tmp/test.bin"
-            mock_tmp.return_value = mock_file
-
-            _save_upload_to_tempfile(upload, b"data")
-            _, kwargs = mock_tmp.call_args
-            assert kwargs.get("suffix") == ".bin"
+    @pytest.mark.parametrize("mime,suffix", [
+        ("audio/webm", ".webm"), ("audio/ogg", ".ogg"), ("audio/mp4", ".m4a"),
+        ("audio/m4a", ".m4a"), ("audio/wav", ".wav"), ("audio/wave", ".wav"),
+        ("audio/unknown", ".bin"), ("", ".bin"),
+    ])
+    def test_upload_without_filename(self, mime, suffix):
+        with patch("tempfile.NamedTemporaryFile") as tmp:
+            tmp.return_value.name = "/tmp/test" + suffix
+            _save_upload_to_tempfile(MagicMock(filename=None if mime else "", content_type=mime), b"data")
+            assert tmp.call_args.kwargs["suffix"] == suffix
 
 
 # ---------------------------------------------------------------------------
@@ -605,6 +587,10 @@ class TestTranscribeAudioRoute:
         )
         assert response.status_code == 200
         assert response.json()["data"]["text"] == "你好"
+        assert response.json()["data"]["engine"] == "mimo"
+        assert client.get("/api/voice/health").json()["data"]["ready"] is True
+        with patch("app.fastapi_routes.ai_assistant_tts._session_market_token", return_value="other"):
+            assert client.get("/api/voice/health").json()["data"]["ready"] is False
         [upstream] = seen
         assert upstream.url.path == "/api/workbench/asr"
         assert upstream.headers["Authorization"] == "Bearer token"

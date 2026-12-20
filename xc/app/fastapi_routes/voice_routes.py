@@ -13,7 +13,9 @@ Voice / ASR Routes - FastAPI Implementation
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
+import json
 import logging
 import sys
 import tempfile
@@ -51,6 +53,7 @@ from app.fastapi_routes.voice_model_source import (
     resolve_model_source as _resolve_model_source,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.performance.cache_manager import LRUTTLCache
 
 _TRANSCRIBE_ERRORS: tuple[type[Exception], ...] = (RuntimeError,) + RECOVERABLE_ERRORS
 
@@ -158,7 +161,7 @@ def _run_transcribe(path: Path, language: str | None) -> dict[str, Any]:
     audio_path = str(path)
 
     try:
-        transcription = transcribe(
+        segments, info = transcribe(
             audio_path,
             language=lang,
             beam_size=beam,
@@ -166,13 +169,10 @@ def _run_transcribe(path: Path, language: str | None) -> dict[str, Any]:
             condition_on_previous_text=False,
             without_timestamps=True,
         )
+        text = "".join((seg.text or "").strip() for seg in segments).strip()
     except _TRANSCRIBE_ERRORS as exc:
         logger.exception("faster-whisper 转写失败")
         raise HTTPException(status_code=500, detail="语音识别执行失败，请稍后重试") from exc
-
-    segments_iter, info = transcription
-    parts = [(seg.text or "").strip() for seg in segments_iter]
-    text = "".join(parts).strip()
 
     return {
         "text": text,
@@ -291,48 +291,46 @@ async def _platform_funasr_transcribe(token: str, wav: bytes) -> str:
         raise HTTPException(503, "平台语音识别连接失败") from None
 
 
+async def _funasr_final(ws, preview=None) -> str:
+    """Only second-pass text can become a command. Discard previews on timeout."""
+    while True:
+        message = json.loads(await ws.recv())
+        if not isinstance(message, dict) or message.get("type") == "error":
+            raise HTTPException(502, "平台语音识别失败")
+        text = _funasr_text(message)
+        if text and message.get("mode") in {"offline", "2pass-offline"}:
+            return text
+        if text and preview:
+            await preview({"type": "partial", "text": text})
+
+
 async def _funasr_stream(ws_url: str, pcm: bytes) -> str:
-    import json as _json
 
     async with _connect_funasr(ws_url, open_timeout=10) as ws:
         try:
-            ready = _json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+            ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
         except (TimeoutError, ValueError, TypeError):
             raise HTTPException(504, "平台语音识别连接超时") from None
         if isinstance(ready, dict) and ready.get("type") == "error":
             raise HTTPException(503, "平台语音识别服务未启动")
-        await ws.send(_json.dumps(_FUNASR_STREAM_CONFIG))
+        await ws.send(json.dumps(_FUNASR_STREAM_CONFIG))
         # 60ms 一包（16k mono s16le），与平台前端一致。
         for offset in range(0, len(pcm), 1920):
             await ws.send(pcm[offset : offset + 1920])
-        await ws.send(_json.dumps({"is_speaking": False}))
+        await ws.send(json.dumps({"is_speaking": False}))
 
-        deadline = time.monotonic() + 12
-        partial = ""
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
-            except TimeoutError:
-                break
-            try:
-                message = _json.loads(raw)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(message, dict):
-                continue
-            if message.get("type") == "error":
-                raise HTTPException(502, "平台语音识别失败")
-            text = _funasr_text(message)
-            if not text:
-                continue
-            mode = str(message.get("mode") or "")
-            if "offline" in mode:
-                return text
-            partial = text
-        return partial
+        try:
+            return await asyncio.wait_for(_funasr_final(ws), timeout=12)
+        except (TimeoutError, ValueError, TypeError):
+            raise HTTPException(504, "平台语音识别未返回最终文本") from None
+
+
+# Only bounded engine evidence, never audio, transcript or a reusable credential.
+_asr_evidence = LRUTTLCache(max_size=256, ttl_seconds=300, name="voice_asr")
+
+
+def _evidence_key(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 async def _platform_transcribe(
@@ -349,6 +347,7 @@ async def _platform_transcribe(
     if not token:
         raise HTTPException(401, "当前账户未连接平台")
     wav, duration = await run_in_threadpool(_asr_wav, path)
+    key = _evidence_key(token)
     failure: HTTPException | None = None
     try:
         async with httpx_async_client(timeout=75.0) as client:
@@ -373,8 +372,9 @@ async def _platform_transcribe(
         logger.warning("platform MiMo ASR failed: %s", type(exc).__name__)
         failure = HTTPException(502, "平台语音识别请求失败，请勿自动重试")
     else:
+        _asr_evidence.set(key, "mimo" if result["text"].strip() else "empty")
         return {
-            "text": result["text"],
+            "engine": "mimo", "text": result["text"],
             "language": result.get("language", ""),
             "audio_seconds": duration,
             "cold_start": False,
@@ -383,6 +383,7 @@ async def _platform_transcribe(
 
     # 生产尚未上线 MiMo ASR 时退回平台已有的 FunASR 实时识别。
     assert failure is not None
+    _asr_evidence.set(key, "failed")
     logger.info("falling back to platform FunASR: %s", failure.detail)
     try:
         text = await _platform_funasr_transcribe(token, wav)
@@ -390,6 +391,7 @@ async def _platform_transcribe(
         logger.warning("platform FunASR unavailable: %s", exc.detail)
         text = ""
     if text.strip():
+        _asr_evidence.set(key, "funasr")
         return {
             "text": text,
             "language": "",
@@ -402,6 +404,8 @@ async def _platform_transcribe(
     # 平台两条 ASR 通道都不可用时，用本机 faster-whisper 兜底，保证语音通话可用。
     local = await run_in_threadpool(_run_transcribe, path, language)
     local["engine"] = "local-whisper"
+    if local.get("text", "").strip():
+        _asr_evidence.set(key, "local-whisper")
     return local
 
 
@@ -412,7 +416,7 @@ async def transcribe_audio(
     language: str | None = Form(default=None, description="ISO 语言代码，如 zh/en；留空走默认"),
 ):
     """短语音转文字：直接把 MediaRecorder 的 blob 发上来即可。"""
-    raw = await file.read()
+    raw = await file.read(_MAX_UPLOAD_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="录音内容为空")
     if len(raw) > _MAX_UPLOAD_BYTES:
@@ -427,7 +431,7 @@ async def transcribe_audio(
         result = (
             await _platform_transcribe(request, tmp_path, language)
             if _env("XCAGI_CHAT_ASR_PROVIDER", "mimo").lower() == "mimo"
-            else _run_transcribe(tmp_path, language)
+            else await run_in_threadpool(_run_transcribe, tmp_path, language)
         )
     finally:
         try:
@@ -470,19 +474,26 @@ async def detect_turn_complete(
 
 
 @router.get("/health")
-async def voice_health():
-    """轻量健康检查：只检查 faster-whisper 是否可导入，不触发模型加载（避免健康检查拖慢冷启动）。"""
+async def voice_health(request: Request):
+    """Report recent recognition evidence without sending a billable probe."""
     if _env("XCAGI_CHAT_ASR_PROVIDER", "mimo").lower() == "mimo":
-        return {
-            "success": True,
-            "data": {
-                "ready": False,
-                "reason": "平台识别状态尚未验证",
-                "model": "mimo-v2.5-asr",
-                "device_hint": "platform",
-                "model_loaded": False,
-            },
-        }
+        from app.fastapi_routes.ai_assistant_tts import _session_market_token
+
+        token = _session_market_token(request)
+        engine = _asr_evidence.get(_evidence_key(token)) if token else "disconnected"
+        reason = {
+            "disconnected": "当前账户未连接平台",
+            "failed": "平台语音识别失败",
+            "empty": "未识别到语音",
+            "local-whisper": "平台识别失败，最近一次由本机完成",
+            None: "平台识别状态尚未验证",
+        }.get(engine, "")
+        return {"success": True, "data": {
+            "ready": engine in {"mimo", "funasr"}, "reason": reason,
+            "model": "funasr" if engine == "funasr" else "mimo-v2.5-asr",
+            "engine": engine if engine in {"mimo", "funasr", "local-whisper"} else None,
+            "device_hint": "platform", "model_loaded": False,
+        }}
     try:
         import faster_whisper  # noqa: F401 — 仅检查可导入性，不加载模型
 
@@ -566,29 +577,8 @@ async def voice_command(
     language: str | None = Form(default=None, description="ISO 语言代码，留空走默认"),
 ):
     """ASR 后复用智能对话：不做第二次意图判决，也不直接调用业务工具。"""
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="录音内容为空")
-    if len(raw) > _MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"录音文件过大：{len(raw)} 字节，上限 {_MAX_UPLOAD_BYTES} 字节",
-        )
-
-    tmp_path = _save_upload_to_tempfile(file, raw)
-    started = time.monotonic()
-    try:
-        text = (
-            (await _platform_transcribe(request, tmp_path, language))["text"]
-            if _env("XCAGI_CHAT_ASR_PROVIDER", "mimo").lower() == "mimo"
-            else _transcribe_audio(tmp_path, language)
-        )
-    finally:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except RECOVERABLE_ERRORS as exc:
-            logger.debug("删除 ASR 临时文件失败（可忽略）: %s", exc)
-    elapsed_ms = int((time.monotonic() - started) * 1000)
+    data = (await transcribe_audio(request, file, language))["data"]
+    text, elapsed_ms = data["text"].strip(), data["elapsed_ms"]
     if not text:
         return {
             "success": True,
@@ -674,24 +664,18 @@ async def voice_command(
     }
 
 
-def _ws_session_id(ws: WebSocket) -> str:
-    try:
-        from app.config import Config
-
-        cookie_name = getattr(Config, "SESSION_COOKIE_NAME", "session_id")
-        return str(ws.cookies.get(cookie_name) or ws.query_params.get("session_id") or "").strip()
-    except RECOVERABLE_ERRORS:
-        return ""
-
-
 def _ws_market_token(ws: WebSocket) -> str:
-    session_id = _ws_session_id(ws)
-    if not session_id:
+    from app.application.market_account import session_market_token
+    from app.infrastructure.auth.client_shell_session import (
+        client_shell_from_request,
+        session_cookie_name_for_request,
+    )
+
+    if ws.query_params.get("client_shell") == "admin" and client_shell_from_request(ws) != "admin":
         return ""
     try:
-        from app.application.market_account import session_market_token
-
-        return str(session_market_token(session_id) or "").strip()
+        sid = ws.cookies.get(session_cookie_name_for_request(ws))
+        return (session_market_token(sid) or "").strip() if sid else ""
     except RECOVERABLE_ERRORS:
         return ""
 
@@ -703,7 +687,6 @@ async def voice_stream(ws: WebSocket):
     流式通道不可用（未登录平台/平台 ASR 未启动）时立即回 unavailable，
     前端据此回退到「录完整段再上传」，不会让通话失败。
     """
-    import json as _json
 
     await ws.accept()
     token = _ws_market_token(ws)
@@ -720,11 +703,10 @@ async def voice_stream(ws: WebSocket):
     try:
         upstream = await _connect_funasr(_funasr_ws_url(token), open_timeout=6)
     except (OSError, TimeoutError, WebSocketException):
+        _asr_evidence.set(_evidence_key(token), "failed")
         await ws.send_json({"type": "unavailable", "reason": "platform"})
         await ws.close()
         return
-
-    state = {"done": False, "text": ""}
 
     async def send_json(payload: dict[str, Any]) -> None:
         try:
@@ -734,32 +716,19 @@ async def voice_stream(ws: WebSocket):
 
     async def pump_upstream() -> None:
         try:
-            ready = _json.loads(await asyncio.wait_for(upstream.recv(), timeout=6))
+            ready = json.loads(await asyncio.wait_for(upstream.recv(), timeout=6))
             if isinstance(ready, dict) and ready.get("type") == "error":
+                _asr_evidence.set(_evidence_key(token), "failed")
                 await send_json({"type": "unavailable", "reason": "platform"})
                 return
-            await upstream.send(_json.dumps(_FUNASR_STREAM_CONFIG))
+            await upstream.send(json.dumps(_FUNASR_STREAM_CONFIG))
             await send_json({"type": "ready"})
-            while True:
-                message = _json.loads(await upstream.recv())
-                if not isinstance(message, dict):
-                    continue
-                if message.get("type") == "error":
-                    await send_json({"type": "error"})
-                    return
-                text = _funasr_text(message)
-                if not text:
-                    continue
-                state["text"] = text
-                if "offline" in str(message.get("mode") or ""):
-                    state["done"] = True
-                    await send_json({"type": "final", "text": text})
-                    return
-                await send_json({"type": "partial", "text": text})
-        except asyncio.CancelledError:
-            raise
-        except (TimeoutError, ValueError, TypeError, OSError, WebSocketException):
-            return
+            text = await _funasr_final(upstream, send_json)
+            _asr_evidence.set(_evidence_key(token), "funasr")
+            await send_json({"type": "final", "text": text})
+        except (HTTPException, TimeoutError, ValueError, TypeError, OSError, WebSocketException):
+            _asr_evidence.set(_evidence_key(token), "failed")
+            await send_json({"type": "error", "reason": "platform"})
 
     async def pump_client() -> None:
         try:
@@ -773,17 +742,17 @@ async def voice_stream(ws: WebSocket):
                     continue
                 raw = message.get("text") or ""
                 try:
-                    control = _json.loads(raw)
+                    control = json.loads(raw)
                 except (ValueError, TypeError):
                     continue
                 if not isinstance(control, dict) or control.get("type") != "end":
                     continue
-                await upstream.send(_json.dumps({"is_speaking": False}))
-                deadline = time.monotonic() + 8
-                while not state["done"] and time.monotonic() < deadline:
-                    await asyncio.sleep(0.05)
-                state["done"] = True
-                await send_json({"type": "final", "text": state["text"]})
+                await upstream.send(json.dumps({"is_speaking": False}))
+                # A partial caption cannot authorize a chat command. The upstream
+                # task wins FIRST_COMPLETED when an offline result arrives.
+                await asyncio.sleep(8)
+                _asr_evidence.set(_evidence_key(token), "failed")
+                await send_json({"type": "error", "reason": "final_timeout"})
                 return
         except WebSocketDisconnect:
             return
