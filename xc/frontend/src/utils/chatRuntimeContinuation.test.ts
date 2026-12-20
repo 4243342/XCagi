@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isLocalAssistantPlaceholder, isRuntimeQueued, isRuntimeWaiting, isSettledAssistantReply, pendingRuntimeRunId, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from './chatRuntimeContinuation'
+import { clearSettledRuntimeContinuation, isLocalAssistantPlaceholder, isRuntimeQueued, isRuntimeWaiting, isSettledAssistantReply, pendingRuntimeRunId, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from './chatRuntimeContinuation'
 import type { ChatPlannerPayload } from '@/types/chat'
 import type { UiChatMessage } from '@/types/chat-ui'
 
@@ -80,4 +80,43 @@ it('does not interpret an unrelated runtime as a fixed-runtime continuation', ()
   }
   expect(runtimeContinuationFromPayload(payload)).toBeUndefined()
   expect(isRuntimeWaiting(payload)).toBe(false)
+})
+
+describe('legacy completed receipt continuation reconciliation', () => {
+  const reply: UiChatMessage = {
+    role: 'ai', content: 'final', time: '', turnId: 't1', serverMessageId: 2, workflowAction: 'completed',
+  }
+  const local = (status = 'queued'): UiChatMessage => ({
+    role: 'ai', content: 'progress', time: '', turnId: 't1',
+    runtimeContinuation: { status, runId: 'r1', sessionId: 's1' },
+  })
+
+  it.each(['queued', 'running'])('clears only the matching %s pointer', status => {
+    const message = local(status)
+    clearSettledRuntimeContinuation(message, reply, 's1', 'r1')
+    expect(message.runtimeContinuation).toBeUndefined()
+    expect(isSettledAssistantReply(Object.assign(message, reply))).toBe(true)
+  })
+
+  it.each(['waiting_user', 'waiting_approval', 'unknown'])('preserves an existing %s pointer', status => {
+    const message = local(status)
+    clearSettledRuntimeContinuation(message, reply, 's1', 'r1')
+    expect(message.runtimeContinuation?.status).toBe(status)
+  })
+
+  it('preserves ambiguous identity, waiting and unknown results, and explicit server pointers', () => {
+    const cases: Array<[UiChatMessage, string, string]> = [
+      [reply, 's2', 'r1'], [reply, 's1', 'r2'], [reply, 's1', ''],
+      [{ ...reply, turnId: 't2' }, 's1', 'r1'],
+      ...['running', 'queued', 'waiting_user', 'waiting_approval', 'unknown'].map(
+        (workflowAction): [UiChatMessage, string, string] => [{ ...reply, workflowAction }, 's1', 'r1']),
+      [{ ...reply, runtimeContinuation: { status: 'completed', runId: null, sessionId: 's1' } }, 's1', 'r1'],
+      [{ ...reply, runtimeContinuation: { status: 'running', runId: 'r1', sessionId: 's1' } }, 's1', 'r1'],
+    ]
+    for (const [server, sessionId, runId] of cases) {
+      const message = local()
+      clearSettledRuntimeContinuation(message, server, sessionId, runId)
+      expect(message.runtimeContinuation).toEqual({ status: 'queued', runId: 'r1', sessionId: 's1' })
+    }
+  })
 })

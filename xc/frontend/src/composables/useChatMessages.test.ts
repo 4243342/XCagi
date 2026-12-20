@@ -98,15 +98,18 @@ describe('useChatMessages', () => {
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
-  it('replaces a local running placeholder with the settled server reply for the same turn', async () => {
+  it.each(['queued', 'running'] as const)('replaces a local %s placeholder with the settled server reply for the same turn', async status => {
     const api = (await import('@/api/chat')).default
     messages.loadMessages([
       { role: 'user', content: '查一下市场数据', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
       { role: 'ai', content: '原任务仍在执行，正在读取进度。', time: '', turnId: 'turn-1',
-        workflowAction: 'running', streamingShell: true, toolProgressLabel: '正在使用工具读取业务数据…',
+        workflowAction: status, streamingShell: true, toolProgressLabel: '正在使用工具读取业务数据…',
+        runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status },
         waitingHint: '模型正在分析任务…', thinkingSteps: '旧的过程记录',
         persistence: { id: 'local:2', status: 'local' } },
     ], { revision: 0 })
+    const placeholder = messages.messages.value[1]
+    const uiKey = chatMessageKey(placeholder)
     vi.mocked(api.getConversation).mockResolvedValueOnce({
       success: true, id: 'session-1', revision: 1,
       messages: [
@@ -132,6 +135,10 @@ describe('useChatMessages', () => {
     expect(replies[0].toolProgressLabel).toBeUndefined()
     expect(replies[0].waitingHint).toBeUndefined()
     expect(replies[0].thinkingSteps).toBeUndefined()
+    expect(replies[0].runtimeContinuation).toBeUndefined()
+    expect(replies[0]).toBe(placeholder)
+    expect(chatMessageKey(replies[0])).toBe(uiKey)
+    expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
   it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {

@@ -87,6 +87,16 @@ export function clearTransientProgress(message: UiChatMessage): void {
   delete message.thinkingSteps
 }
 
+/** Clear an older active pointer only for the same explicitly completed server run. */
+export function clearSettledRuntimeContinuation(local: UiChatMessage, server: UiChatMessage, sessionId: string, serverRunId: string): void {
+  const previous = local.runtimeContinuation
+  if (!previous || !FOLLOWING.has(previous.status) || previous.sessionId !== sessionId
+    || !previous.runId || previous.runId !== serverRunId || local.role !== 'ai' || local.turnId !== server.turnId
+    || server.runtimeContinuation || server.workflowAction !== 'completed' || !isSettledAssistantReply(server)
+    || server.execution?.outcome === 'unknown' || server.execution?.effect === 'unknown') return
+  delete local.runtimeContinuation
+}
+
 export function withoutSettledQueueReplies(messages: UiChatMessage[], hiddenIds?: Set<number>): UiChatMessage[] {
   const queued = pendingReply
   const settledTurns = new Set(messages.filter(message => message.role === 'ai' && message.turnId

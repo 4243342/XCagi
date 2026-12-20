@@ -19,7 +19,7 @@ import { captureAuthSession } from '@/utils/authSessionCache'
 import { readAgentArtifactDownloads, readDraftArtifactDownloads, readIntermediateArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readChatFileSources } from '@/utils/chatFileSources'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
-import { clearTransientProgress, isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
+import { clearSettledRuntimeContinuation, clearTransientProgress, isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
 import { readChatExecution } from '@/components/chat/chatFailureRecovery'
 import { normalizeServerContentToHtml } from '@/utils/sanitizeHtml'
 
@@ -858,7 +858,17 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         if (index < 0) return server
         matched.add(index)
         clearChatFileDownloads(localList[index])
-        if (isSettledAssistantReply(server)) clearTransientProgress(localList[index])
+        if (isSettledAssistantReply(server)) {
+          clearTransientProgress(localList[index])
+          if (server.workflowAction === 'completed' && !server.runtimeContinuation && localList[index].runtimeContinuation) {
+            const raw = serverMessages.find(row => asRecord(row).id === server.serverMessageId)
+            const metadata = metadataRecord(asRecord(raw).metadata)
+            const summaryRunId = asString(asRecord(metadata.summary).run_id)
+            const harnessRunId = asString(asRecord(metadata.business_harness).run_id)
+            if (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId)
+              clearSettledRuntimeContinuation(localList[index], server, sid, summaryRunId || harnessRunId)
+          }
+        }
         return Object.assign(localList[index], server, { uiKey: chatMessageKey(localList[index]) })
       })
       const unsaved = localList.filter((local, index) => {

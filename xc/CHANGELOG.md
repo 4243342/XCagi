@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复实时会话同步在同一会话、轮次和运行的明确完成回执缺少 continuation 时残留旧排队或运行指针的问题；保留真实等待、未知结果及显式服务端指针，不重发原任务（#3198）。
 - 修复历史会话与实时同步合并终态回复时残留旧进度占位（“正在使用工具读取业务数据”“正在读取进度”）的问题：服务端终态助手消息到达后清除本地流式过程字段并归一为已完成状态，同时过滤内部子任务回执消息，避免打开已完成或失败任务时正文卡在进度占位或只剩欢迎语。
 - 小X 的长期记忆不再保存「查看本机状态/观察桌面」这类临时流程观察，避免大量待确认噪音挤占记忆，保留真正有业务意义的任务记忆。
 - 升级 Agent 核心架构：新增统一 `ActionableError` 领域契约（`actionable_errors.py`）并在 `xiaox_runtime_errors.py` 中抽离 `xiaox_runtime.py` 边界错误翻译，透出 `error_stage`/`next_action`/`retryable`/`actionable_error` 且不泄露原始堆栈或密钥；新增版本化 `prompt_registry.py` 提示词单一真源、纯函数 `metric_answer.py`（能力清单拒答与精确差值/占比计算）及 36 用例黄金行为评测集 `test_agent_architecture_eval.py`。
