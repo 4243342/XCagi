@@ -360,10 +360,16 @@ class DatasetRetrieval:
         candidate_k = max(50, max(1, min(int(top_k), 50)) * 4)
         if not can_bypass_acl and any(document_acl(doc.metadata) for doc in documents_in_state):
             candidate_k = min(500, candidate_k * 8)
-        # The remote index applies complex filters after its LIMIT. Rank the bounded
-        # authorized corpus locally when that backend cannot evaluate the predicate.
-        local_condition = CONDITION in (metadata_filter or {}) and (
-            self._vector._vector_index_backend_name() not in {"sqlite_vector", "none"}
+        # pgvector's metadata pushdown and post-LIMIT filtering are not equivalent
+        # to the authoritative predicate (including scalar matches on list values).
+        # Reuse bounded ranking over the already authorized corpus in those cases.
+        backend_name = self._vector._vector_index_backend_name()
+        local_condition = bool(metadata_filter) and (
+            backend_name == "pgvector"
+            or (
+                CONDITION in (metadata_filter or {})
+                and backend_name not in {"sqlite_vector", "none"}
+            )
         )
         if local_condition and len(scope_chunks) > 10000 and vector_enabled:
             return {
