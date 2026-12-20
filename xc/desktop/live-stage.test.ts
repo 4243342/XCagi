@@ -31,6 +31,12 @@ it('uses one stage, bounds speech and only reports playback after the renderer e
   expect(await liveStage('gesture', 'wave')).toContain('已切换')
   expect(mock.speak).toHaveBeenLastCalledWith('window.gesture("wave")')
   expect(await liveStage('gesture', 'unknown')).toContain('未知')
+  for (const key of ['joy','ponder','curious','shy','focus','surprise','auto']) {
+    await liveStage('emotion', key)
+    expect(mock.speak).toHaveBeenLastCalledWith('window.emote("' + key + '")')
+  }
+  expect(await liveStage('emotion', 'invalid')).toBe('未知情绪')
+  expect(mock.speak).toHaveBeenLastCalledWith('window.emote("auto")')
   expect(mock.load).toHaveBeenCalledTimes(1)
   expect(mock.load).toHaveBeenCalledWith(expect.stringContaining('live-stage.html'))
   expect(await liveStage('speak', '好'.repeat(241))).toContain('240')
@@ -103,4 +109,50 @@ it('releases the current gesture and pending cues when scrubbing the rehearsal',
   expect(motion.sample(0, 'idle', 0)).toMatchObject({lift: 0, bow: 0})
   motion.clear(true)
   expect(motion.sample(20, 'bow', .9).blink).toBeCloseTo(1)
+})
+
+it('follows short lines, honors manual direction and lets eyes lead the head', async () => {
+  const { intent, linesFor, performer } = await import('./resources/little-c/acting.mjs')
+  const { director } = await import('./resources/little-c/motion.mjs')
+  const line = linesFor('哇，流星！你看到了吗？')
+  expect([line(.1),line(.8)].map(intent)).toEqual(['surprise','curious'])
+  expect(['真开心','让我想想','有些害羞','请认真核对','没成功'].map(intent))
+    .toEqual(['joy','ponder','shy','focus','focus'])
+  const act = performer(), pose = director().sample(0, 'idle', 0)
+  act(0,pose)
+  const a = act(.06,pose,{ mood:'shy', text:line(.1), look:1 })
+  expect(a.name).toBe('shy')
+  expect(a.aimX).toBeGreaterThan(a.head)
+  expect(act(.1,pose,{ text:line(.8) }).name).toBe('curious')
+  expect(act(0,pose).blush).toBeLessThan(.01)
+})
+
+it.each([24000,48000])('tracks a pitch rise and settles after a pause at %i Hz', async rate => {
+  const { articulation } = await import('./resources/little-c/voice.mjs')
+  const read = articulation()
+  const note = (hz:number) => Float32Array.from({ length:rate===24000 ? 1024 : 2048 },
+    (_,i) => .22 * Math.sin(2*Math.PI*i*hz/rate))
+  const sing = (hz:number) => Array.from({ length:12 },()=>read(note(hz),rate,1/60)).at(-1)!
+  expect(sing(200)[2]).toBeCloseTo(0,1)
+  expect(sing(310)[2]).toBeGreaterThan(.45)
+  sing(0)
+  expect(sing(0)[2]).toBeCloseTo(0,1)
+})
+
+it('eases out a closed smile and delays a wink until after the bow', async () => {
+  const { director } = await import('./resources/little-c/motion.mjs')
+  const { performer } = await import('./resources/little-c/acting.mjs')
+  const motion = director(), act = performer()
+  const rest = motion.sample(0, 'idle', 0)
+  for(let i=0;i<53;i++) act(i/60,rest,{mood:'joy'})
+  expect(act(53/60,rest,{mood:'focus'}).giggle).toBeGreaterThan(.85)
+  motion.request('bow')
+  motion.request('wink')
+  let seen = false
+  for(let i=0;i<200;i++){
+    const { chin, wink } = motion.sample(i/60, 'idle', i/60)
+    if (wink > .5) seen = true
+    expect(chin*wink).toBe(0)
+  }
+  expect(seen).toBe(true)
 })

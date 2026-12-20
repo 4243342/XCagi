@@ -5,13 +5,13 @@ export function facePainter(art) {
   canvas.height = 270
   const c = canvas.getContext('2d')
   c.translate(-492, -326)
-  function glow(x, y, w, h, color) {
+  function glow(x, y, w, h, color, core=.68) {
     c.save()
     c.translate(x, y)
     c.scale(w, h)
     const fill = c.createRadialGradient(0, 0, 0, 0, 0, 1)
     fill.addColorStop(0, color)
-    fill.addColorStop(.68, color)
+    fill.addColorStop(core, color)
     fill.addColorStop(1, color.slice(0, 7) + '00')
     c.fillStyle = fill
     c.fillRect(-1, -1, 2, 2)
@@ -39,7 +39,7 @@ export function facePainter(art) {
     t.filter='none';t.fill(path)
     return {...e,tile}
   })
-  function eye(right, amount, joy, dx, dy) {
+  function eye(right, amount, joy, dx, dy, spark) {
     const e=eyes[+right], [x,y,rx,ry]=e.iris, s=e.scale
     const k=Math.min(1,amount), a=Math.abs(s)
     const [ax,ay,bx,by,cx,cy,ex,ey]=e.open.map((v,i)=>{
@@ -57,8 +57,8 @@ export function facePainter(art) {
       c.bezierCurveTo(mx,my,lx,ly,ax,ay);c.clip()
       c.drawImage(art,500,350,310,130,500,350,310,130)
       c.beginPath();c.ellipse(x,y,rx,ry,right?.4:.1,0,Math.PI*2);c.clip()
-      c.drawImage(art,x-40,y-28,80,56,x-40+dx*.68,y-28+dy,80,56)
-      glow(x+dx*.53-5,y-5+dy*.53,3.25,3.55,'#fffaffee')
+      c.drawImage(art,x-40,y-28,80,56,x-40+dx*.87*a,y-28+dy*a,80,56)
+      glow(x+dx*.64-5,y-5+dy*.6,3.1+spark,3.4+spark,'#fffaffee')
       glow(x+dx*.53+8,y+7+dy*.7,2.2,1.6,'#d2f8ffec')
       c.restore()
       c.beginPath();c.moveTo(ex,ey);c.bezierCurveTo(mx,my,lx,ly,ax,ay)
@@ -88,16 +88,16 @@ export function facePainter(art) {
     }
     c.restore()
   }
-  function mouth(open, round, joy) {
-    const v=Math.min(1,open), u=round*v, lift=joy*4.6
-    if(v+joy<.009)return
+  function mouth(open, round, joy, act) {
+    const v=Math.min(1,open), u=round*v, lift=joy*7.4
+    if(v+joy+act.ponder+act.focus<.009)return
     c.save()
     c.translate(649+1.6*v,526+1.8*v)
     c.rotate(.21)
-    c.globalAlpha=Math.min(1,(open+joy)*9)
+    c.globalAlpha=Math.min(1,(open+joy+act.ponder+act.focus)*9)
     glow(0,-1,55,15,'#ffe4ea')
-    const w=32+joy*5+v*3-u*19, upper=1-6*v-4*u, lower=upper+1+25*v+4*u
-    const edge=-lift-1+u*4
+    const w=32+joy*6+v*3-u*19-(1-v)*(11*act.wide+9*act.ponder+5*act.curious), upper=1-6*v-4*u, lower=upper+1+25*v+4*u
+    const edge=-lift-1+u*4+act.focus*2.6
     glow(0,lower*.88+2,22,5,'#f599ac44')
     glow(4,lower*.88+3,5,.93,'#fff6f3db')
     const lip=c.createLinearGradient(0,upper,0,lower)
@@ -117,17 +117,20 @@ export function facePainter(art) {
     c.quadraticCurveTo(0,upper+6+v*3,-w*.78,edge);c.fill()
     c.restore()
   }
-  function paint({ blink, wink, joy, open, round, gaze, glance, chin }) {
+  function paint({ blink, wink, joy, open, round, gaze, glance, chin, act }) {
     c.drawImage(art, 492, 326, 328, 270, 492, 326, 328, 270)
-    if (joy > 0) {
-      c.globalAlpha = .165 * joy
-      glow(571, 441, 55, 23, '#ff879c')
-      glow(721, 473, 29, 17, '#ff879c')
+    if (joy+act.blush > 0) {
+      c.globalAlpha = .19 * joy + .26 * act.blush
+      glow(570, 442, 64, 32, '#ff829e',.09)
+      glow(720, 474, 43, 25, '#ff829e',.12)
       c.globalAlpha = 1
     }
-    eye(false, Math.max(blink, wink), Math.max(joy, wink), gaze, 2.2*chin-2.3*glance)
-    eye(true, blink, joy, gaze, .4+2*chin-2*glance)
-    mouth(open, round, joy)
+    const dy=2.2*chin-2.05*glance+act.aimY*4
+    const lid=Math.max(blink,act.giggle,.255*act.blush,.12*act.focus,.118*joy)
+    eye(false, Math.max(lid,wink), Math.max(joy,wink), gaze, dy, act.spark)
+    eye(true, lid, joy, gaze, dy+.35, act.spark)
+    const breath=(1-chin)*(.52*act.wide+.083*act.curious+.18*Math.max(0,joy-.3))
+    mouth(Math.max(open,breath,.28*act.giggle),Math.min(1,round+.73*act.wide),joy*(1-.86*act.wide),act)
   }
   return { canvas, paint }
 }

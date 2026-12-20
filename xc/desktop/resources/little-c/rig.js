@@ -86,10 +86,11 @@ export async function makeHost(canvas) {
     scene.add(mesh)
   }
   // Update only the animated face. Keep the original full portrait GPU-resident.
-  const expression=new T.Vector4()
+  const expression=new T.Vector4(), posture=new T.Vector4()
   model.material.onBeforeCompile=shader=>{
     shader.uniforms.expression={value:expression}
-    shader.vertexShader='uniform vec4 expression;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+    shader.uniforms.posture={value:posture}
+    shader.vertexShader='uniform vec4 expression, posture;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
       #include <begin_vertex>
       vec2 xy=position.xy*vec2(1.,-1.);
       vec2 brow=(xy-vec2(602.,343.))/vec2(66.,32.);
@@ -98,6 +99,14 @@ export async function makeHost(canvas) {
       vec2 jewel=(xy-vec2(464.,535.))/vec2(21.,35.);
       transformed.y+=expression.x*exp(-dot(brow,brow))+expression.y*exp(-dot(farBrow,farBrow))-expression.z*exp(-dot(jaw,jaw));
       transformed.x+=expression.w*exp(-dot(jewel,jewel));
+      vec2 nearEye=(xy-vec2(578.,391.))/vec2(59.,26.);
+      vec2 farEye=(xy-vec2(741.,436.))/vec2(39.,24.);
+      transformed.y-=posture.x*(nearEye.y*exp(-dot(nearEye,nearEye))+.82*farEye.y*exp(-dot(farEye,farEye)));
+      vec2 shoulder=(xy-vec2(358.,830.))/vec2(202.,128.);
+      vec2 farArm=(xy-vec2(817.,835.))/vec2(106.,116.);
+      transformed.y+=posture.y*exp(-dot(shoulder,shoulder))+posture.z*exp(-dot(farArm,farArm));
+      vec2 zip=(xy-vec2(604.,694.))/vec2(24.,39.);
+      transformed.x+=posture.w*exp(-dot(zip,zip));
     `)
     shader.uniforms.faceMap={value:texture}
     shader.fragmentShader='uniform sampler2D faceMap;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
@@ -139,44 +148,50 @@ export async function makeHost(canvas) {
   }
   resize()
   new ResizeObserver(resize).observe(canvas)
-  let roll, velocity=0, last=0, voice=0, rhythm=0
-  return function draw(t,pose,open,round,look=0,zoom=1,air) {
+  let roll, velocity=0, last=0, voice=0, rhythm=0,sway=0,neck=0
+  return function draw(t,pose,open,round,act,zoom=1,air) {
     const dt=Math.min(.08,Math.max(0,t-last))
-    if(t<last){roll=undefined;velocity=voice=rhythm=0}
+    if(t<last){roll=undefined;velocity=voice=rhythm=sway=neck=0}
     last=t
-    const {beat,bow,chin,think,tilt,wink,smile,lift,joy,blink,glance,accent,handTime:u}=pose
+    const {beat,bow,chin,think,tilt,wink,smile,lift,blink,glance,accent,handTime:u}=pose
     voice=T.MathUtils.damp(voice,open,11,dt)
     rhythm=T.MathUtils.damp(rhythm,voice,3,dt)
     const stress=voice-rhythm
-    const gaze=glance*6+look*3.4+1.5*Math.tanh(9*sin(t*1.23))-.9*Math.tanh(6*sin(t*2.35))
-    face.paint({ blink,wink,joy,open,round,gaze,glance,chin })
-    const brow=3.8*glance+2*stress-2.5*blink+1.5*joy
-    expression.set(brow-4*wink,brow*.84+2.4*tilt,5.5*open,-4.7*velocity+1.45*sin(t*3))
+    const gaze=2.9*glance+6.1*act.aimX+.5*sin(2*t)
+    const joy=act.warmth
+    face.paint({ blink,wink,joy,open,round,gaze,glance,chin,act })
+    const brow=3.8*glance+2*stress-2.5*blink+1.5*joy+act.arch
+    expression.set(brow-4*wink+6*act.curious,brow*.84+2.4*tilt-2.9*act.curious,5.5*open,-6*velocity+1.4*sin(t*3))
     texture.needsUpdate=true
-    const breath=sin(t*1.74-.4)
-    body.position.set(534+11*sin(t*.86)+bow*9+lift*16-19*think+9*tilt,-1220+breath*5-bow*8+8*rhythm,0)
-    body.rotation.set(bow*.17,.04*sin(t*.82)*(1-bow)+.019*lift,.012*sin(t*1.27)-tilt*.031+lift*.023+.028*think)
-    const target=.041+.027*sin(t*1.15)+.015*sin(t*2.48)+.131*think-.126*tilt+.036*lift-.056*accent+.038*smile+.021*chin
+    const breath=sin(t*1.68-.4+.27*sin(.44*t))
+    const shift=13*sin(.79*t)+5*sin(1.49*t)+lift*16-18*think+10*tilt+act.head*11
+    sway=T.MathUtils.damp(sway,shift,5,dt)
+    neck=T.MathUtils.damp(neck,act.dip,11,dt)
+    const rise=breath*3+act.shrug
+    posture.set(14*act.wide-4*act.focus,rise+lift*9+.23*sway,rise*.76-.21*sway,-velocity*3+.06*sway)
+    body.position.set(534+sway+bow*9,-1220+breath*4-bow*8+7*rhythm+act.shrug*.45,0)
+    body.rotation.set(bow*.17,.04*sin(t*.82)*(1-bow)+.019*lift,.00095*sway-tilt*.031+lift*.016+.031*think)
+    const target=.041+.027*sin(t*1.15)+.015*sin(t*2.48)+.131*think-.126*tilt+.036*lift-.056*accent+.038*smile+.021*chin+act.roll
     roll??=target
-    head.rotation.set(.022*cos(t*1.6)+.113*beat+.111*chin-.081*think-.042*stress+.016*voice,
-      -.064+.052*look+.06*sin(t*.94)*(1-chin)-.113*think+.077*lift+.047*tilt,target,'ZXY')
-    head.position.y=608-10*beat-7*chin+2*breath+8*stress
+    head.rotation.set(.022*cos(t*1.6)+neck+.113*beat+.111*chin-.081*think-.042*stress+.016*voice,
+      -.064+.114*act.head+.041*sin(t*.94)*(1-chin)-.113*think+.077*lift+.047*tilt,target,'ZXY')
+    head.position.y=608-10*beat-7*chin+2*breath+8*stress-48*neck
     for(let s=dt;s>0;s-=1/120){
       const step=Math.min(s,1/120)
       velocity+=step*((target-roll)*101-12*velocity)
       roll+=velocity*step
     }
-    for(const lock of hair.locks)lock.update(air?.time??t,air?.dt??dt,4*(target-roll)+.6*velocity,chin,air?.wind)
+    for(const lock of hair.locks)lock.update(air?.time??t,air?.dt??dt,3.3*(target-roll)+.47*velocity+.33*(act.aimX-act.head),chin+neck,air?.wind)
     locks.rotation.x=-.094*bow
     ribbon.rotation.x=-.09*chin
     locks.rotation.z=.024*sin(t*1.29)+.49*(roll-target)
-    ribbon.rotation.z=.06*sin(t*2.1)+.73*(roll-target)+.061*beat
+    ribbon.rotation.z=.06*sin(t*2.1)+.79*(roll-target)+.061*beat-.021*act.shrug/8
     arm.visible=lift>0
     if (arm.visible) {
       const phase=(u-.76)*7.43
       const follow=ramp(.36,.97,lift)
       const narrow=canvas.clientWidth<canvas.clientHeight
-      socket.set(-228-(narrow?32:60)*lift,-198+219*lift,290)
+      socket.set(-228-(narrow?32:60)*lift,-198+219*lift+rise,290)
       hinge.position.copy(body.localToWorld(socket))
       const swing=(narrow?.15:.206)*sin(phase-.45)+.034*sin(2*phase)
       fingers[0]=.25-.16*lift+.04*sin(phase+.5)

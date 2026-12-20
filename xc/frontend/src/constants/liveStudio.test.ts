@@ -46,6 +46,13 @@ it('keeps rehearsal controls separate from the public start command', async () =
       await flushPromises()
     }
     expect(liveStage.mock.calls).toEqual([['portrait', undefined], ['gesture', 'bow'], ['demo', undefined]])
+    const moods = wrapper.get('[aria-label="小C情绪"]').findAll('button')
+    expect(moods.map(b => b.text())).toEqual(['自动','开心','思考','疑惑','害羞','认真','惊喜'])
+    liveStage.mockResolvedValueOnce('舞台情绪已切换')
+    await moods[4].trigger('click')
+    await flushPromises()
+    expect(moods[4].attributes('aria-pressed')).toBe('true')
+    expect(liveStage).toHaveBeenLastCalledWith('emotion', 'shy')
     expect(liveStudio.mock.calls).toEqual([['check']])
     wrapper.unmount()
   } finally {

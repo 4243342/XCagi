@@ -52,6 +52,11 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
   const win = stage
   if (!win || win.isDestroyed()) return '请先打开直播舞台'
   if (action === 'close') { win.close(); return '已关闭舞台' }
+  if (action === 'emotion') {
+    if (typeof input !== 'string' || !['auto','joy','ponder','curious','shy','focus','surprise'].includes(input)) return '未知情绪'
+    await win.webContents.executeJavaScript('window.emote(' + JSON.stringify(input) + ')')
+    return input === 'auto' ? '已恢复台词和语调驱动' : '舞台情绪已切换'
+  }
   if (action === 'gesture') {
     if (!demo.some(([key]) => key === input) && input !== 'idle') return '未知动作'
     await win.webContents.executeJavaScript('window.gesture(' + JSON.stringify(input) + ')')

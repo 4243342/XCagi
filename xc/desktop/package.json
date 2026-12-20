@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "npm run build && electron .",
-    "build": "node scripts/inject-version.cjs && tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('resources/splash.html','dist/splash.html')\"",
+    "build": "node scripts/inject-version.cjs && tsc -p tsconfig.json && node scripts/build-live-voice.cjs && node -e \"require('node:fs').copyFileSync('resources/splash.html','dist/splash.html')\"",
     "typecheck": "tsc -p tsconfig.test.json",
     "pack": "npm run build && electron-builder --dir --config electron-builder.yml",
     "dist": "npm run build && electron-builder --config electron-builder.yml",
@@ -37,6 +37,8 @@
     "@vitest/coverage-v8": "^5.1.1",
     "electron": "45.5.0",
     "electron-builder": "26.18.0",
+    "pitchy": "4.1.0",
+    "rolldown": "1.2.19",
     "typescript": "6.0.3",
     "vitest": "^5.0.4"
   },

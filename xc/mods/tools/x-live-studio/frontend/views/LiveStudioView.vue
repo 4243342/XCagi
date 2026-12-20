@@ -8,6 +8,8 @@ const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string
 const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
 const speaking = ref(false)
 const notice = ref('舞台只展示主播和字幕。请单独采集舞台窗口，避免共享桌面。')
+const moods = { auto: '自动', joy: '开心', ponder: '思考', curious: '疑惑', shy: '害羞', focus: '认真', surprise: '惊喜' }
+const mood = ref('auto')
 const gestures = { wave: '挥手', wink: '眨单眼', think: '思考', tilt: '歪头', nod: '点头', smile: '笑眯眼', bow: '鞠躬', idle: '回正' }
 async function output(action: string, gesture?: string) {
   const narration = action === 'speak' || action === 'demo'
@@ -18,6 +20,8 @@ async function output(action: string, gesture?: string) {
   }
   try {
     notice.value = await stage(action, action === 'speak' ? script.value : gesture)
+    if (action === 'emotion' && gesture && ['舞台情绪已切换', '已恢复台词和语调驱动'].includes(notice.value)) mood.value = gesture
+    if (notice.value.includes('请先打开')) mood.value = 'auto'
   } catch {
     notice.value = '舞台连接失败，请重新打开舞台'
   } finally {
@@ -53,7 +57,12 @@ onMounted(() => run('check'))
         <button @click="output('portrait')">打开竖屏</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
-      <div aria-label="小C动作">
+      <div aria-label="小C情绪" class="moods">
+        <span>情绪</span>
+        <button v-for="(label, key) in moods" :key="key" :aria-pressed="mood === key"
+          @click="output('emotion', key)">{{ label }}</button>
+      </div>
+      <div aria-label="小C动作"><span>动作</span>
         <button v-for="(label, key) in gestures" :key="key" @click="output('gesture', key)">{{ label }}</button>
       </div>
       <textarea v-model="script" rows="3" maxlength="240" aria-label="播报稿" :disabled="speaking" />
@@ -81,6 +90,9 @@ onMounted(() => run('check'))
 main { max-width: 680px; margin: 6vh auto; padding: 24px; }
 small { color: #088879; font-weight: 600; }
 .formats { margin: 16px 0; }
+.moods { margin-bottom: 12px; }
+div span { align-self: center; font-size: 13px; opacity: .76; }
+.moods [aria-pressed=true] { background: #5741a0; border-color: #5741a0; color: white; }
 .formats button { color: #55409a; background: #f1edff; }
 textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; margin: 14px 0; font: inherit; color: inherit; background: transparent; }
 section { margin-bottom: 16px; padding: 24px; border: 1px solid #8494aa55; border-radius: 16px; }

@@ -10,6 +10,12 @@ const parts=[
   ['forelock',608,287,157,174,'M695 299Q704 362 629 403Q663 395 691 362Q661 431 614 432Q636 439 664 426Q642 446 616 444Q642 454 688 423Q660 451 628 454Q712 448 757 333L750 295Z',0,1,12,16],
   ['cheek',486,385,112,140,'M494 406Q498 491 584 513Q524 489 523 407Z',0,1,12,17],
   ['curl',368,543,250,758,'M385 552Q389 665 481 738Q576 783 518 962C504 1006 410 1084 478 1166Q527 1219 587 1179Q505 1212 493 1117C481 1000 624 1000 589 857Q576 719 456 617Z',0,1,41,8],
+]
+const strands=[
+  ['halo',274,18,485,258,'M305 251C399 81 578 -31 694 63Q734 97 702 168C739 99 706 34 629 35Q468 18 305 251',0,-1,24,15],
+  ['fringe',495,190,224,288,'M698 202Q678 401 559 414C636 415 683 332 698 202 M704 221Q693 420 586 451C659 436 708 333 704 221',0,1,15,14],
+  ['ear',293,348,190,299,'M466 367C350 470 477 523 305 626C486 523 357 468 466 367',0,1,29,11],
+  ['back',708,613,290,692,'M724 621C904 724 753 1020 908 1147Q975 1203 965 1286Q988 1211 914 1141C769 1009 920 702 724 621',0,1,54,6.4],
   ['ribbonL',60,485,340,520,'M382 496C308 705 133 588 93 783Q69 907 182 937Q70 899 101 787C146 603 316 708 382 496 M365 547C251 710 133 599 69 811C125 607 251 704 365 547',0,1,70,7.3],
   ['ribbonR',740,480,268,476,'M811 497C722 653 956 675 968 810Q976 884 903 919Q982 881 975 809C962 664 731 653 811 497 M801 529C809 672 1003 704 994 806C1009 699 811 669 801 529',0,1,69,8.2],
   ['tendril',308,486,232,522,'M390 502C412 680 514 708 379 846Q290 944 418 990Q307 946 388 851C519 714 416 673 390 502 M414 590Q545 751 388 921Q536 761 414 590',0,1,61,8.7],
@@ -23,10 +29,10 @@ function sheet(w,h){
 export function splitHair(source){
   const base=sheet(source.width,source.height)
   base.drawImage(source,0,0)
-  const locks=parts.map(([name,x,y,w,h,d,side,dir,reach,hz],i)=>{
+  const locks=parts.concat(strands).map(([name,x,y,w,h,d,side,dir,reach,hz],i)=>{
     const path=new Path2D(d), tile=sheet(w,h)
     tile.translate(-x,-y)
-    const filament=['ribbonL','ribbonR','tendril','wisp'].includes(name)
+    const filament=i>=parts.length
     if(filament){
       const silk=tile.createLinearGradient(x,y,x+w,y+h)
       ;['#af93d56b','#fbeafff5','#c6a6ead9','#ecd9fff3','#bc98d67a'].forEach((color,j)=>silk.addColorStop(j/4,color))
@@ -58,19 +64,21 @@ export function splitHair(source){
     base.restore()
     const map=new T.CanvasTexture(tile.canvas)
     map.colorSpace=T.SRGBColorSpace
-    let position=0,speed=0
+    let position=0,speed=0,tip=0,drift=0
     return {name,map,x,y,w,h,dir,update(t,dt,turn,bend,wind=1){
-      const breeze=.44*Math.sin(2.37*t+i*.58)+.22*Math.sin(3.94*t-i*.31)+.47*Math.sin(1.11*t)
+      const breeze=(.88+.21*Math.sin(.83*t))*.44*Math.sin(2.37*t+i*.58)+.22*Math.sin(3.94*t-i*.31)+.47*Math.sin(1.11*t)
       const target=wind*breeze-turn+side*bend*.38
-      // Substep the damped joint after a missed frame. One spring per lock.
+      // Integrate mid-length and tip separately so the wave travels away from the root.
       for(let left=dt;left>0;left-=1/120){
         const step=Math.min(left,1/120)
         speed+=((target-position)*hz*hz-1.25*hz*speed)*step
         position+=speed*step
+        drift+=((position-tip)*hz*hz-1.42*hz*drift)*step
+        tip+=drift*step
       }
-      this.weights[0]=reach*Math.tanh(position)
+      this.weights[0]=reach*Math.tanh(tip)
       this.weights[1]=reach*.22*wind*Math.sin(t*2.63+i)*(.7+bend)
-      this.weights[2]=reach*wind*(filament?.39:.14)*Math.sin(3.4*t+i)
+      this.weights[2]=reach*(.47*Math.tanh(position-tip)+wind*(filament?.27:.105)*Math.sin(3.4*t+i))
     }}
   })
   return {base:base.canvas,locks}

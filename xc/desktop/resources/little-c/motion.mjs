@@ -12,7 +12,8 @@ export function director(){
     if(!durations[key])return
     const channel=lane(key)
     const next={key,manual,start:now-offset}
-    const conflict=channel==='head'&&active.arm?.key==='bow'||key==='bow'&&active.head
+    const conflict=(channel==='head'||key==='wink')&&active.arm?.key==='bow'||
+      key==='bow'&&(active.head||active.eyes?.key==='wink')
     if(!active[channel]&&!conflict)active[channel]=next
     else if(manual||!pending[channel]?.manual)pending[channel]=next
   }
@@ -47,7 +48,7 @@ export function director(){
     const wink=envelope(at('wink')-.10,.132,.40,.22)
     const smile=envelope(at('smile'),.35,.85,.66)
     const phase=now%24.42
-    const reflex=Math.max(...[2.31,5.68,9.38,13.54,17.64,23.6].map(t=>now-phase+t<resumeBlink?0:envelope(phase-t,.09,.119,.15)))
+    const reflex=Math.max(...[2.31,5.68,9.38,13.54,17.64,23.6].map(t=>now-phase+t<resumeBlink&&now-phase+t>=resumeBlink-durations.bow-.55?0:envelope(phase-t,.09,.119,.15)))
     const blink=Math.max(.13*smile,downcast,envelope(at('blink'),.09,.119,.15),reflex*(1-smooth(wink*4))*(1-envelope(uBow,.18,1.98,.32)))
     return {lift,bow,chin,think,tilt,beat,wink,smile,blink,
       handTime:Math.max(0,wave),

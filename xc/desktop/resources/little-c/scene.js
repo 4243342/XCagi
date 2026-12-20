@@ -1,4 +1,5 @@
 import { makeHost } from './rig.js'
+import { performer } from './acting.mjs'
 import { director } from './motion.mjs'
 
 const {sin,cos,PI,min,max}=Math
@@ -34,7 +35,7 @@ function title(c,t){
 }
 export async function scene(){
   const host=document.querySelector('#host'), back=document.querySelector('#sky').getContext('2d')
-  const ink=document.querySelector('#line').getContext('2d'), bay=new Image(), d=director()
+  const ink=document.querySelector('#line').getContext('2d'), bay=new Image(), d=director(), perform=performer()
   bay.src='./little-c/bay.png'
   const [draw]=await Promise.all([makeHost(host),bay.decode()])
   let w,h,wide,fade,lastText=''
@@ -50,13 +51,15 @@ export async function scene(){
     fade.addColorStop(0,'#100f3000');fade.addColorStop(.63,wide?'#080d28a6':'#10102ebd');fade.addColorStop(1,'#090b23ee')
   }
   new ResizeObserver(resize).observe(host);resize()
-  return {motion:d,draw(t,open,round,caption,key='idle',age=t,air){
+  return {motion:d,draw(t,open,round,caption,key='idle',age=t,air,voice){
     const pose=d.sample(t,key,age)
+    const act=perform(t,pose,voice)
+    if(host.dataset.emotion!==act.name)host.dataset.emotion=act.name
     const scale=1.035+.012*sin(.32*t), bw=h*bay.width/bay.height*scale
     back.drawImage(bay,(w-bw)*(wide?.5:.59)+11*sin(.29*t),-h*.024,bw,h*scale)
     back.shadowBlur=7;back.shadowColor='#bde6ff'
     for(let i=0;i<96;i++)star(back,(i*457.14+76)%w,h*(.012+.554*((.1967*i)%1)),1.4+5*(i%7===0),.53+.44*sin(t*(1+i%3*.24)+i))
-    const u=(t+1.6)%9.8
+    const u=act.name==='surprise'?act.age:(t+1.6)%9.8
     if(u<1.75){
       const x=w*(.5-.36*u),y=h*.04+u*185
       const tail=back.createLinearGradient(x,y,x+216,y-105)
@@ -65,7 +68,7 @@ export async function scene(){
       back.beginPath();back.moveTo(x,y);back.lineTo(x+216,y-105);back.stroke();back.globalAlpha=1
     }
     back.shadowBlur=0
-    draw(t,pose,open,round,0,1.007+.022*(1-cos(.51*t))+.036*pose.focus,air)
+    draw(t,pose,open,round,act,1.007+.019*(1-cos(.51*t))+.033*pose.focus+.025*act.blush+.018*act.focus,air)
     ink.clearRect(0,0,w,h);ink.fillStyle=fade;ink.fillRect(0,0,w,h)
     for(let i=0;i<18;i++){
       const x=(i*313.87+23*sin(t*.68+i))%w
@@ -91,5 +94,6 @@ export async function scene(){
       ink.fillRect(mid+i*8,y+53-amp,3,2*amp)
     }
     if(lastText!==caption){ink.canvas.textContent=lastText=caption}
+    return act.name
   }}
 }
