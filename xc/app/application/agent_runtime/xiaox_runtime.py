@@ -29,7 +29,6 @@ from app.application.agent_orchestrator.trace_observation import (
 )
 from app.application.agent_runtime.goal_verification_task import (
     begin_verification,
-    compensable_verification,
     finish_verification,
     interrupted_verification,
     resumable_verification,
@@ -44,7 +43,6 @@ from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     initialize_verification_budget,
     observe_read_completion,
-    verification_reserve,
 )
 from app.application.tool_execution_deadline import remaining_invocation_seconds
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, canonicalize
@@ -59,8 +57,6 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     classification_metadata,
-    hierarchy_goal_feedback,
-    hierarchy_review_state,
     released_runtime_artifacts,
     runtime_budget_stop_reason,
     withhold_runtime_output,
@@ -99,7 +95,6 @@ from app.domain.task_lifecycle.react_progress import (
     requires_actions,
     review_signature,
 )
-from app.infrastructure.experience_readback import EXPERIENCE_SLOTS as _EXPERIENCE_SLOTS
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from app.infrastructure.xiaox.receipts import project_child_calls as _project_child_calls
 from app.infrastructure.xiaox.receipts import resume_error as _resume_error
@@ -110,6 +105,7 @@ if TYPE_CHECKING:
     from app.infrastructure.xiaox import XiaoxTransportConfig
 
 _CONTROL_POLL_SECONDS = 0.5
+_MAX_TOOL_EVIDENCE_RETRIES = 2
 logger = logging.getLogger(__name__)
 
 
@@ -238,6 +234,24 @@ async def run_xiaox_agent(
                 metadata["goal_format_retry_used"] = True
 
         # Reserve before the next request. CAS retries only the durable reservation.
+        mutate(reserve)
+        return consumed
+
+    def consume_tool_evidence_retry() -> bool:
+        consumed = False
+
+        def reserve(run: AgentRun, metadata: dict[str, Any]) -> None:
+            nonlocal consumed
+            store._validate_current(run, metadata, generation)
+            # Older runs recorded only whether the first retry was used.
+            count = metadata.get("tool_evidence_retry_count")
+            if count is None:
+                count = int(bool(metadata.get("tool_evidence_retry_used")))
+            consumed = type(count) is int and 0 <= count < _MAX_TOOL_EVIDENCE_RETRIES
+            if consumed:
+                metadata["tool_evidence_retry_count"] = count + 1
+                metadata["tool_evidence_retry_used"] = True
+
         mutate(reserve)
         return consumed
 
@@ -1768,15 +1782,7 @@ async def run_xiaox_agent(
                             )
 
                             needs_evidence = not rows and requires_host_tool_evidence(task)
-                            if needs_evidence and not binding.metadata.get(
-                                "tool_evidence_retry_used"
-                            ):
-                                def mark_tool_evidence_retry(
-                                    run: AgentRun, metadata: dict[str, Any]
-                                ) -> None:
-                                    metadata["tool_evidence_retry_used"] = True
-
-                                mutate(mark_tool_evidence_retry)
+                            if needs_evidence and consume_tool_evidence_retry():
                                 texts.clear()
                                 goal_feedback = json.dumps(
                                     {

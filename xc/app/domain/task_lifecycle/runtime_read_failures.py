@@ -1,26 +1,9 @@
 """Read-failure classification helpers for runtime results."""
 
 from __future__ import annotations
-import copy
-import re
-from typing import Any, Literal
-from app.domain.task_lifecycle.agent_runtime_contract import (
-    GOAL_PROTOCOL,
-    canonical_digest,
-    goal_answers,
-    goal_evidence_snapshot,
-    goal_report_coverage,
-)
-from app.domain.task_lifecycle.results import (
-    execution_result_envelopes,
-    execution_result_error,
-    execution_result_outcome_unknown,
-    execution_result_proven_not_executed,
-    execution_result_states,
-    verification_supports_business_completion,
-    verified_document_navigation,
-    navigation_read,
-)
+
+from typing import Any
+
 from app.domain.task_lifecycle.agent_runtime_result_base import (
     base_runtime_result as base_runtime_result,
 )
@@ -30,7 +13,12 @@ from app.domain.task_lifecycle.agent_runtime_result_base import (
 from app.domain.task_lifecycle.agent_runtime_result_base import (
     withhold_runtime_output as withhold_runtime_output,
 )
-
+from app.domain.task_lifecycle.results import (
+    execution_result_envelopes,
+    execution_result_outcome_unknown,
+    execution_result_states,
+    verification_supports_business_completion,
+)
 
 READ_FAILURE_MESSAGE = "业务数据读取未完成，统计结果不完整。请重新查询。"
 
@@ -150,6 +138,7 @@ def read_failure_message(rows: list[dict[str, Any]]) -> str:
             and row.get("state") == receipt.get("status")
             and message
             and message != READ_FAILURE_MESSAGE
+            and not _read_receipt_conflicts(row, receipt)
         ):
             prefix = "已取得的统计：" + "，".join(values) + "。" if values else ""
             if row.get("state") in {"cancelled", "rejected"}:

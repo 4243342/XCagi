@@ -69,7 +69,8 @@ def test_dispatch_failure_reopens_with_original_stage(
         assert {"permission": "权限不足", "transient": "暂时不可用", "permanent": "检查服务配置"}[
             kind
         ] in text
-        assert "未启动" not in read_failure_message([{**original, "child_run_id": "other"}])
+        for key in ("child_run_id", "child_task_id"):
+            assert "未启动" not in read_failure_message([{**original, key: "other"}])
         assert not worker_failure(child, {**original, "read_only": False})
         assert not worker_failure(child, {**original, "child_run_id": "other"})
         child.final_output["business_result"]["success"] = True
