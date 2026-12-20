@@ -4,7 +4,9 @@ export function direction(){
   let mode='auto', invite=0, from, start, previous, exit=1, live=[1,0,0]
   function select(id){mode=id;from=previous;start=undefined}
   function stop(){live=[1,0,0];invite=0;select(mode)}
-  function sample(t,key,age){
+  let answering=false
+  function sample(t,key,age,reply=false){
+    if(reply!==answering){answering=reply;select(mode)}
     if(previous&&mode==='auto'&&((key==='wave'&&live[0]>0)||(key==='narrate'&&live[0]===0)))select('auto')
     if(key!=='idle')invite=0
     switch(key){
@@ -22,7 +24,7 @@ export function direction(){
       case 'bow':live=[exit*(1-ease(age/.91)),0,5];break
     }
     if(key!=='bow')exit=live[0]
-    const target=mode==='solo'?[0,0,live[2]]:mode==='present'?[1,0,live[2]]:mode==='demo'?[1,1,5]:live
+    const target=answering||mode==='solo'?[0,0,live[2]]:mode==='present'?[1,0,live[2]]:mode==='demo'?[1,1,5]:live
     start??=t
     const q=ease((t-start)/.93)
     if(q===1||t<start)from=undefined

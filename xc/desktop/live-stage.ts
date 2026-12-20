@@ -1,4 +1,5 @@
 import { BrowserWindow } from 'electron'
+import { audience } from './live-questions'
 import { join } from 'node:path'
 import { DEFAULT_PORT } from './desktop-config'
 
@@ -14,6 +15,7 @@ const demo: [string, string][] = [
 
 let stage: BrowserWindow | undefined
 let speech: AbortController | undefined
+let listeners: ReturnType<typeof audience> | undefined
 let opening: Promise<void> | undefined
 
 export async function liveStage(action: unknown, input?: unknown, session?: Pick<Electron.Session, 'fetch'>) {
@@ -33,6 +35,7 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
           backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
       })
       stage = win
+      listeners = audience(win)
       win.webContents.setWindowOpenHandler(({ url, frameName }) => {
         if (url !== 'about:blank' || !['xc-product', 'xc-host'].includes(frameName)) return { action: 'deny' }
         return { action: 'allow', overrideBrowserWindowOptions: {
@@ -62,6 +65,8 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
   }
   const win = stage
   if (!win || win.isDestroyed()) return '请先打开直播舞台'
+  if (action === 'dialogStatus') return String(await win.webContents.executeJavaScript('window.dialogStatus()'))
+  if (typeof action==='string' && ['question','listen','disconnect','receive'].includes(action) && listeners) return listeners(action,input)
   if (action === 'close') { win.close(); return '已关闭舞台' }
   if (action === 'director') {
     if (typeof input !== 'string' || !['auto','solo','present','demo','product','host','load','reset'].includes(input)) return '未知导播指令'

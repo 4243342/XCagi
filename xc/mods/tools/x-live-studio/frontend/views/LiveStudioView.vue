@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 
+import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import LiveWeek from '../LiveWeek.vue'
 const manual = ref(0), ready = ref(false)
 const direct = (key: string) => output('director',key,true)
@@ -10,6 +11,49 @@ type Action = 'check' | 'open' | 'start'
 const bridge = (window as Window & { xcagiDesktop?: { liveStudio?: (action: Action) => Promise<Status> } }).xcagiDesktop?.liveStudio
 const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string, text?: string) => Promise<string> } }).xcagiDesktop?.liveStage
 const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
+const opening = ref(false), listening = ref(false), connecting = ref(false)
+const question = ref('你们这个软件多少钱？'), room = ref(''), feedback = ref(''), channel = ref(''), dialog = ref('')
+let generation = 0, polling = false
+async function disconnect() {
+  generation++
+  if (listening.value || connecting.value) await stage?.('disconnect').catch(()=>undefined)
+  listening.value = connecting.value = false
+  channel.value = ''
+}
+async function connect() {
+  if (!stage || connecting.value) return
+  connecting.value = true
+  const id=++generation
+  try {
+    const result=await stage('listen',room.value.trim())
+    if(id!==generation)return
+    channel.value=result
+    listening.value=result==='正在监听新弹幕'||result==='等待直播间聊天区'
+  } catch {channel.value='连接直播间失败'}
+  finally { if(id===generation)connecting.value=false }
+}
+async function submit() {
+  if (opening.value && question.value.trim() && stage)
+    feedback.value=await stage('question',question.value.trim()).catch(()=>'问题提交失败')
+}
+const timer=window.setInterval(async()=>{
+  if (!stage || !opening.value || polling) return
+  polling=true
+  const id=generation
+  try {
+    const state=await stage('dialogStatus')
+    if(id!==generation||!opening.value)return
+    dialog.value=state
+    if(listening.value){
+      const result=await stage('receive')
+      if(id!==generation)return
+      if(result==='弹幕已断开') listening.value=false
+      if(result==='正在监听新弹幕'||result.includes('等待')||result.includes('断开')||result.includes('不符'))channel.value=result
+      else feedback.value=result
+    }
+  } catch {channel.value='读取失败，请检查舞台和房间'}
+  finally {polling=false}
+},1000)
 const speaking = ref(false)
 const notice = ref('采集合成舞台，或分别采集产品主屏和小C副屏。可换本地图片或静音视频。')
 const shots = { auto: '自动导播', solo: '主播近景', present: '产品讲解', demo: '主屏特写' }
@@ -23,6 +67,8 @@ async function output(action: string, gesture?: string, scheduled=false) {
   if (!stage) return ''
   if (!scheduled && action === 'director' && gesture && !['host','product'].includes(gesture)) manual.value++
   if (narration) {
+    opening.value=action==='opening'
+    feedback.value=dialog.value=''
     speaking.value = true
     notice.value = action === 'opening' ? '正在播放修茈科技五分钟开场 · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
   }
@@ -42,10 +88,17 @@ async function output(action: string, gesture?: string, scheduled=false) {
     notice.value = '舞台连接失败，请重新打开舞台'
     return notice.value
   } finally {
-    if (narration) speaking.value = false
+    if (narration) { speaking.value=opening.value=false; void disconnect() }
   }
 }
-onBeforeUnmount(() => { if (speaking.value) void output('stop') })
+function leave() {
+  void disconnect()
+  if (speaking.value) void output('stop')
+  room.value=feedback.value=dialog.value=''
+}
+watch(getRuntimeTenantStorageScopeInput,(a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b)) leave()})
+onDeactivated(leave)
+onBeforeUnmount(() => {clearInterval(timer); leave()})
 const busy = ref(false)
 const status = ref<Status>({ state: 'blocked', message: '请在 macOS 版小X桌面主窗口使用直播控制台' })
 
@@ -75,6 +128,19 @@ onMounted(() => run('check'))
       </div>
     <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
     <section v-if="stage">
+      <h2>开场互动</h2>
+      <p>开场中可试提问，或输入自己的抖音直播间号，只读新弹幕。常见问题在句末回答，未匹配的问题不播报。</p>
+      <div class="moods">
+        <input v-model="question" maxlength="120" aria-label="模拟弹幕" @keyup.enter="submit">
+        <button :disabled="!opening || !question.trim()" @click="submit">模拟提问</button>
+        <button v-if="opening" @click="output('stop')">停止开场</button>
+      </div>
+      <div>
+        <input v-model="room" aria-label="直播间号" placeholder="抖音直播间数字房间号" maxlength="24" :disabled="listening || connecting">
+        <button v-if="listening || connecting" @click="disconnect">断开弹幕</button>
+        <button v-else :disabled="!opening || !/^\d+$/.test(room)" @click="connect">监听弹幕</button>
+      </div>
+      <p role="status">{{ channel }}　{{ opening ? feedback : '' }}　{{ opening ? dialog : '' }}</p>
       <h2>小C直播舞台</h2>
       <div aria-label="导播镜头" class="moods">
         <span>镜头</span>
@@ -121,6 +187,7 @@ small { color: #088879; font-weight: 600; }
 div span { align-self: center; font-size: 13px; opacity: .76; }
 .moods [aria-pressed=true] { background: #5741a0; border-color: #5741a0; color: white; }
 .formats button { color: #55409a; background: #f1edff; }
+input { flex:1; min-width:140px; color:inherit; background:transparent; border:1px solid #8494aa66; border-radius:8px; padding:9px; font:inherit }
 textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; margin: 14px 0; font: inherit; color: inherit; background: transparent; }
 section { margin-bottom: 16px; padding: 24px; border: 1px solid #8494aa55; border-radius: 16px; }
 h2 { margin: 0; font-size: 20px; }

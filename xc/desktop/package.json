@@ -27,6 +27,7 @@
   "dependencies": {
     "electron-log": "5.4.4",
     "electron-updater": "6.8.11",
+    "minisearch": "7.2.0",
     "three": "0.187.0"
   },
   "devDependencies": {

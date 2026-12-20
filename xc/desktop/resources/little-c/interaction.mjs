@@ -1,0 +1,66 @@
+import {answers,breaks} from './answers.mjs'
+
+export function conversation(main,context,analyser){
+  const pending=[], recent=new Map()
+  let next=0, threshold=0, player, reply, stopped=false, last=''
+  function question(id){
+    if(!Object.hasOwn(answers,id)||id==='back')return '问题类型未知'
+    if(stopped||main.ended||main.currentTime>breaks.at(-1))return '开场即将结束'
+    const topic=id==='follow'?'price':id
+    const now=performance.now()
+    if(pending.some(q=>q.topic===topic)||reply?.topic===topic||now-(recent.get(topic)??-Infinity)<60000)return '重复问题已合并'
+    const priority=['buy','price','time'].includes(topic)?2:topic==='hello'?0:1
+    const row={id,topic,priority,expires:now+45000}
+    pending.push(row)
+    pending.sort((a,b)=>b.priority-a.priority)
+    if(pending.length>3&&pending.pop()===row)return '队列已满'
+    return '已排队'
+  }
+  let watchdog
+  function release(){
+    clearTimeout(watchdog)
+    if(player){player.onerror=player.onended=null;player.pause();player=null}
+  }
+  function resume(message){
+    release()
+    if(stopped)return
+    threshold=main.currentTime+5
+    reply=null
+    last=message
+    main.play().catch(()=>main.onerror?.())
+  }
+  function play(id){
+    release()
+    const audio=player=new Audio(new URL('./answers/'+id+'.mp3',import.meta.url).href)
+    reply.lines=answers[id]
+    const failed=()=>{if(player===audio)resume('答复音频失败，已恢复开场')}
+    watchdog=setTimeout(failed,22000)
+    audio.onerror=failed
+    audio.onended=()=>{
+      if(player!==audio)return
+      if(id==='back')resume('已回答，继续讲解')
+      else play('back')
+    }
+    try {
+      context.createMediaElementSource(audio).connect(analyser)
+      audio.play().catch(failed)
+    } catch { failed() }
+  }
+  function update(){
+    const t=main.currentTime
+    while(next<breaks.length && breaks[next]<=t){
+      const point=breaks[next++]
+      if(stopped||reply||point<threshold||t-point>.12||main.paused)continue
+      while(pending.length && pending[0].expires<performance.now())pending.shift()
+      if(!pending.length)continue
+      reply=pending.shift()
+      recent.set(reply.topic,performance.now())
+      main.pause()
+      play(reply.id)
+    }
+    if(!reply)return
+    return {text:reply.lines.find(([end])=>player.currentTime<end)?.[1]||'',topic:reply.topic}
+  }
+  return {question,update,status:()=>reply?'正在回答':pending.length?'等待句末 · '+pending.length+' 个问题':last,
+    stop(){stopped=true;release();pending.length=0}}
+}
