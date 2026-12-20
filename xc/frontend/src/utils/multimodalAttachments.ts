@@ -12,6 +12,7 @@ export type MultimodalAttachmentRow = {
   mime_type: string
   /** ``data:<mime>;base64,...`` */
   data_url: string
+  analysis_only?: boolean
 }
 
 /** 浏览器端不用 ``mime-types``（其依赖 Node ``path``，会被 Vite 外部化并告警）。 */
@@ -46,16 +47,31 @@ export function readAsDataURL(file: Blob): Promise<string> {
 
 export async function filesToMultimodalRows(
   files: FileList | File[],
-  options?: { skipUnsupported?: boolean },
+  options?: { skipUnsupported?: boolean; signal?: AbortSignal },
 ): Promise<{ ok: true; rows: MultimodalAttachmentRow[] } | { ok: false; error: string }> {
   const arr = Array.from(files as FileList)
   if (!arr.length) return { ok: false, error: '未选择文件' }
-  const report = preflightDocuments(arr, 'context')
   if (arr.length > CONTEXT_MAX_FILES) {
     return { ok: false, error: `一次最多 ${CONTEXT_MAX_FILES} 个文件` }
   }
+  const originals = new Map<File, File>()
+  for (const [index, file] of arr.entries()) {
+    if (file.size <= CONTEXT_MAX_FILE_BYTES || !EXT_TO_MIME[fileExtension(file.name)]?.startsWith('video/')) continue
+    try {
+      options?.signal?.throwIfAborted()
+      const { videoSamples } = await import('./videoSamples')
+      const frames = await videoSamples(file, options?.signal)
+      const preview = new File([frames], file.name, { type: frames.type })
+      originals.set(preview, file)
+      arr[index] = preview
+    } catch {
+      options?.signal?.throwIfAborted()
+      return { ok: false, error: `「${file.name}」无法在本机抽帧，请检查文件或改用 H.264 编码的 MP4。` }
+    }
+  }
+  const report = preflightDocuments(arr, 'context')
   for (const item of report.skipped) {
-    if (options?.skipUnsupported) continue
+    if (options?.skipUnsupported && item.reason !== 'too_large') continue
     if (item.reason === 'too_large') {
       const isBatch = item.detail.startsWith('本批')
       const limit = isBatch ? CONTEXT_MAX_BATCH_BYTES : CONTEXT_MAX_FILE_BYTES
@@ -74,7 +90,9 @@ export async function filesToMultimodalRows(
 
   const rows: MultimodalAttachmentRow[] = []
   for (const file of report.accepted) {
-    const mime = resolveMime(file)
+    options?.signal?.throwIfAborted()
+    const original = originals.get(file)
+    const mime = original ? file.type : resolveMime(file)
     const ext = fileExtension(file.name)
     const isLog = ext === '.log' || ext === '.txt'
     if (!isLog && mime !== 'application/pdf' && !/^(image|video)\//.test(mime)) {
@@ -88,7 +106,8 @@ export async function filesToMultimodalRows(
     const kind: MultimodalAttachmentRow['kind'] = isLog ? 'log' : mime === 'application/pdf' ? 'pdf' : mime.startsWith('video/') ? 'video' : 'image'
     rows.push({
       kind,
-      filename: String((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name) || (kind === 'pdf' ? 'upload.pdf' : 'image.bin'),
+      filename: (original || file).webkitRelativePath || file.name,
+      ...(original && { analysis_only: true }),
       mime_type: mime,
       data_url: dataUrl.replace(/^data:[^;]*;/, 'data:' + mime + ';'),
     })
