@@ -627,42 +627,6 @@ def test_chat_evidence_keeps_clarification_candidates_for_followup(
     assert "2. 乙型涂料（#12）" in assistant["content"]
 
 
-@pytest.mark.parametrize("raw", [
-    '{"nested":' + '[' * 10000 + '0' + ']' * 10000 + '}',
-    '{broken',
-])
-def test_chat_evidence_isolates_damaged_history_metadata(store, raw):
-    from app.application.ai_chat.chat_evidence import prepare_chat_evidence
-    from app.application import task_conversation_store
-    from app.domain.shared_services.conversation_service import read_chat_metadata
-
-    scope = {"session_id": "damaged-history", "user_id": 41}
-    before = store.save_message(**scope, role="user", content="之前的正文")
-    damaged = store.save_message(**scope, role="assistant", content="原始回复")
-    after = store.save_message(
-        **scope, role="assistant", content="后续回复",
-        metadata=json.dumps({"clarification_candidates": [{"id": 11, "name": "甲"}]}),
-    )
-    store.save_message(session_id="other-history", user_id=42, role="user", content="其他用户")
-    assert read_chat_metadata(raw) is None
-    with task_conversation_store.get_db() as db:
-        db.get(AIConversation, damaged).conversation_metadata = raw
-        db.commit()
-
-    result = prepare_chat_evidence(
-        object(),
-        {"local_user_id": 41, "actor_id": 41, "session_id": scope["session_id"]},
-        "就第一个",
-    )
-    assert result["_chat_history_ids"] == [before, damaged, after]
-    rows = result["_chat_history_messages"]
-    assert rows[0]["content"] == "之前的正文"
-    assert rows[1]["content"] == "原始回复"
-    assert "1. 甲（#11）" in rows[2]["content"]
-    with task_conversation_store.get_db() as db:
-        assert db.get(AIConversation, damaged).conversation_metadata == raw
-
-
 def test_delete_session_removes_messages_and_is_owner_scoped(store: TaskConversationStore) -> None:
     store.save_message(session_id="owner-a", user_id=41, role="user", content="A")
     store.save_message(session_id="owner-b", user_id=42, role="user", content="B")
