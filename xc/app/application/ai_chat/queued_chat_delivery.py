@@ -409,6 +409,17 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
     ):
         return None, False
     latest = _mapping(requests.get(str(pending.get("request_key") or "")))
+    latest_result = _mapping(latest.get("result"))
+    continuation = latest.get("source") == "verified_child_receipts"
+    pending_task = pending.get("task")
+    continuation_task = bool(
+        continuation
+        and isinstance(pending_task, str)
+        and (
+            pending_task == run.message
+            or pending_task.startswith(run.message + "\n\n【子任务最新回执】\n")
+        )
+    )
     repaired = bool(
         run.status == "completed"
         and result.get("ok") is False
@@ -417,21 +428,25 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
             "runtime_current_request_key" not in run.metadata
             or pending.get("request_key") == run.metadata["runtime_current_request_key"]
         )
-        and pending.get("task") == run.message
+        and (pending_task == run.message or continuation_task)
         and pending.get("input_data") == run.metadata.get("_xiaox_input_data")
         and pending.get("answer_to_waiting_input") is False
         and latest.get("state") == "returned"
-        and isinstance(latest.get("turn_id"), str)
-        and pending.get("request_key")
-        == canonical_digest({"turn_id": latest["turn_id"], "owner": run.user_id})
-        and isinstance(latest.get("result"), dict)
-        and latest["result"].get("run_id") == run.run_id
-        and latest["result"].get("ok") is True
-        and latest["result"].get("execution_state") == "completed"
-        and _delivery_outcome_matches(run, latest["result"])
+        and (
+            (
+                isinstance(latest.get("turn_id"), str)
+                and pending.get("request_key")
+                == canonical_digest({"turn_id": latest["turn_id"], "owner": run.user_id})
+            )
+            or continuation_task
+        )
+        and latest_result.get("run_id") == run.run_id
+        and latest_result.get("ok") is True
+        and latest_result.get("execution_state") == "completed"
+        and _delivery_outcome_matches(run, latest_result)
     )
     if repaired:
-        result = latest["result"]
+        result = latest_result
     # Resuming a previously unclaimed task closes the old request as paused.
     # Never publish that superseded pause over the live queue acknowledgement.
     if result.get("execution_state") == "paused" and run.status in (

@@ -330,3 +330,44 @@ def test_same_text_repair_requires_current_complete_public_result(changed):
     assert queued_delivery_result(run, "original") == (
         (original, False) if changed else (repair, True)
     )
+
+
+def test_verified_child_receipt_continuation_repairs_original_turn():
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    run = AgentRun("owner", "生成一份今日经营分析 Word 报告", status="completed")
+    original_key = canonical_digest({"turn_id": "original", "owner": run.user_id})
+    continuation_key = "receipt_" + "a" * 64
+    original = {"run_id": run.run_id, "ok": False, "execution_state": "waiting_user"}
+    completion = {
+        "run_id": run.run_id,
+        "ok": True,
+        "execution_state": "completed",
+        "output": "报告已生成，下载链接见附件。",
+        "business_completed": True,
+    }
+    run.final_output["xiaox_result"] = completion
+    run.metadata.update(
+        _xiaox_input_data={},
+        runtime_current_request_key=continuation_key,
+        _xiaox_queued_request={
+            "request_key": continuation_key,
+            "task": run.message + "\n\n【子任务最新回执】\n- generate_office_document / execute：completed",
+            "input_data": {},
+            "answer_to_waiting_input": False,
+        },
+        runtime_requests={
+            original_key: {"turn_id": "original", "state": "returned", "result": original},
+            continuation_key: {
+                "source": "verified_child_receipts",
+                "state": "returned",
+                "result": completion,
+            },
+        },
+    )
+    assert queued_delivery_result(run, "original") == (completion, True)
+    unrelated = copy.deepcopy(run)
+    unrelated.metadata["_xiaox_queued_request"]["task"] = "另一项无关任务"
+    assert queued_delivery_result(unrelated, "original") == (original, False)
