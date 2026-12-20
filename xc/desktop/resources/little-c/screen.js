@@ -94,7 +94,7 @@ export function projector(){
     if(frame!==prior){
       prior=frame
       if(asset){
-        const width=moving||asset.naturalWidth,height=asset.videoHeight||asset.naturalHeight
+        const width=moving||asset.width,height=asset.videoHeight||asset.height
         const scale=min(1600/width,900/height)
         c.fillStyle='#0b1029';c.fillRect(0,0,1600,900)
         c.drawImage(asset,(1600-width*scale)/2,(900-height*scale)/2,width*scale,height*scale)
@@ -116,5 +116,5 @@ export function projector(){
     screen.traverse(mesh=>{mesh.material.opacity=opacity})
     renderer.render(screen,lens)
   }
-  return {project,replace(next){asset?.pause?.();if(asset)URL.revokeObjectURL(asset.src);asset=next;prior=lastMonitor=undefined}}
+  return {project,replace(next){if(asset?.src){asset.pause();URL.revokeObjectURL(asset.src)}else asset?.close();asset=next;prior=lastMonitor=undefined}}
 }

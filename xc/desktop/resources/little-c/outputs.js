@@ -42,21 +42,21 @@ export function outputs(){
     if(loading)return '请先完成素材选择'
     if(id==='reset'){board.replace();return '已恢复示例数据'}
     if(id!=='load')return '未知导播指令'
-    loading=true
     let url
+    loading=true
     try{
-      const file=await choose()
-      if(!file)return '已取消选择'
-      const type=types.find(mime=>mime===file.type)
-      if(!type)return '请选择 PNG、JPEG、WebP、MP4 或 WebM'
-      const video=type.startsWith('video/'),next=video?document.createElement('video'):new Image()
-      next.src=url=URL.createObjectURL(file.slice(0,file.size,type))
-      if(video){
-        next.loop=next.muted=next.playsInline=true
-        await next.play()
-        if(!next.videoWidth)throw new Error('missing picture')
-      }else await next.decode()
-      board.replace(next);cues.select('present')
+      const file=await choose(),type=types.find(mime=>mime===file?.type)
+      if(!type)return file?'请选择 PNG、JPEG、WebP、MP4 或 WebM':'已取消选择'
+      if(type.startsWith('video/')){
+        const video=document.createElement('video')
+        video.loop=video.muted=video.playsInline=true
+        url=URL.createObjectURL(new Blob([file],{type}))
+        video.src=url
+        await video.play()
+        if(!video.videoWidth)throw new Error('missing picture')
+        board.replace(video)
+      }else board.replace(await createImageBitmap(file))
+      cues.select('present')
       return '已载入本地素材，切至产品讲解'
     }catch{
       if(url)URL.revokeObjectURL(url)
