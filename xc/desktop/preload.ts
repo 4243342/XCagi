@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('xcagiDesktop', {
   installUpdate: () => ipcRenderer.invoke('xcagi:install-update'),
   getPairingQrPayload: () => ipcRenderer.invoke('xcagi:pairing-qr'),
   openKellaiDesktop: () => ipcRenderer.invoke('xcagi:open-kellai-desktop'),
+  liveStudio: process.argv.includes("--xcagi-main-workspace")
+    ? (action: string) => ipcRenderer.invoke("xcagi:live-studio", action) : undefined,
   setBadge: (count: number) => ipcRenderer.invoke('xcagi:set-badge', count),
   showNotification: (title: string, body: string) =>
     ipcRenderer.invoke('xcagi:show-notification', { title, body }),

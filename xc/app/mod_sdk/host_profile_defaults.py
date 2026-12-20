@@ -91,7 +91,7 @@ LEGACY_PLATFORM_PREFIXES: list[str] = [
 ]
 LEGACY_SKU_BUNDLED: dict[str, tuple[str, ...]] = {
     "personal": LEGACY_MINIMAL_HOST_MOD_IDS,
-    "enterprise": LEGACY_GENERIC_HOST_MOD_IDS + ("xcagi-planner-excel-tools", "kellai"),
+    "enterprise": LEGACY_GENERIC_HOST_MOD_IDS + ("xcagi-planner-excel-tools", "kellai", "x-live-studio"),
 }
 LEGACY_STAGE: dict[str, tuple[str, ...]] = {
     "personal": LEGACY_MINIMAL_HOST_MOD_IDS,
@@ -108,5 +108,6 @@ LEGACY_STAGE: dict[str, tuple[str, ...]] = {
         "xcagi-customer-service-bridge",
         "xcagi-planner-excel-tools",
         "kellai",
+        "x-live-studio",
     ),
 }

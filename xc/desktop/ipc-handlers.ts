@@ -1,3 +1,4 @@
+import { liveStudio } from './live-studio'
 import { Notification, app, clipboard, dialog, ipcMain, shell } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { createAdminCenter } from './admin-center'
@@ -164,6 +165,15 @@ export function registerDesktopIpcHandlers(): void {
     install: getDesktopInstallIdentity(),
   }))
   handleTrusted('xcagi:open-kellai-desktop', () => openKellaiDesktop())
+  handleTrusted('xcagi:live-studio', (event, action: unknown) => {
+    const win = desktopRuntime.mainWindow
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return { state: 'blocked', message: '请在桌面主窗口操作' }
+    return liveStudio(action, async account => (await dialog.showMessageBox(win, {
+      type: 'warning', title: '小X直播', message: '确认使用「' + account + '」公开开播？',
+      detail: '请先核对直播伴侣的画面和声音。确认后可能立即对外直播。',
+      buttons: ['取消', '确认开播'], defaultId: 0, cancelId: 0,
+    })).response === 1)
+  })
   handleTrusted('xcagi:export-support-bundle', () => exportSupportBundleInteractive())
   handleTrusted('xcagi:check-for-updates', () => runUpdateCheckWithDirectNet())
   handleTrusted('xcagi:get-update-status', () => getUpdateStatus())

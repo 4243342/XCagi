@@ -1,0 +1,30 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { expect, it, vi } from 'vitest'
+import { modRouteGlob } from './modRouteGlob.enterprise'
+
+it('loads the live Mod from its menu and requires a successful check before start', async () => {
+  const liveStudio = vi.fn().mockResolvedValueOnce({ state: 'blocked', message: '请添加素材' })
+    .mockResolvedValueOnce({ state: 'ready', account: '演示' })
+    .mockResolvedValueOnce({ state: 'unknown', message: '请核对直播伴侣' })
+  vi.stubGlobal('xcagiDesktop', { liveStudio })
+  try {
+    const mod = await modRouteGlob['../../../mods/tools/x-live-studio/frontend/routes.js']()
+    const [route] = mod.modRoutes as { path: string; component: () => Promise<{ default: object }> }[]
+    expect(mod.modMenu).toMatchObject([{ path: route.path, label: '小X直播' }])
+    const wrapper = mount((await route.component()).default)
+    await flushPromises()
+    const start = wrapper.get('button.start')
+    expect(start.attributes('disabled')).toBeDefined()
+    await wrapper.findAll('button')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('演示')
+    await start.trigger('click')
+    await flushPromises()
+    expect(liveStudio.mock.calls).toEqual([['check'], ['check'], ['start']])
+    expect(wrapper.text()).toContain('请核对直播伴侣')
+    expect(start.attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
