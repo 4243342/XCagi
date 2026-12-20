@@ -96,3 +96,110 @@ def test_persisted_original_run_depth_invalidates_only_bound_sample(persisted_le
     assert reopened.samples(healthy["scope"], 0)[0]["eligible"]
     with factory() as db:
         assert db.get(AgentRunRecord, run.run_id).payload_json == raw
+
+@pytest.mark.parametrize(
+    "failure", ["malformed", "event_decode", "row_digest", "projection_digest", "source_decode", "source_digest"]
+)
+def test_decomposition_recall_isolates_persisted_depth(persisted_ledger, monkeypatch, failure):
+    store, factory = persisted_ledger
+    intent, rules = "a" * 64, "b" * 64
+    observed_at = "2026-01-01T00:00:00Z"
+
+    def append_pattern(db, tag, mod_id):
+        source_payload = {"metadata": {}, "probe": tag}
+        db.add(
+            AgentRunRecord(
+                run_id=tag,
+                user_id="owner",
+                status="completed",
+                message="fixture",
+                payload_json=storage.canonical(source_payload),
+                created_at=observed_at,
+                updated_at=observed_at,
+            )
+        )
+        projection = {
+            "kind": "success_pattern",
+            "status": "completed",
+            "plan_sha256": storage.digest(tag),
+            "observed_at": observed_at,
+            "rule_set_sha256": rules,
+            "intent_sha256": intent,
+            "nodes": [{"tool_id": "fixture-tool", "action": "read"}],
+            "observed_actions": [],
+        }
+        projection["projection_sha256"] = storage.digest(projection)
+        row = observation(
+            tag,
+            mod_id=mod_id,
+            run_id=tag,
+            source="agent_run_sql_readback",
+            source_payload_sha256=storage.digest(source_payload),
+            decomposition_experience=projection,
+        )
+        return store.append(row, session=db, decomposition_attested=True)
+
+    with store.transaction() as db:
+        healthy = append_pattern(db, "healthy", "a")
+        bad = append_pattern(db, "bad", "a")
+        other = append_pattern(db, "other", "b")
+    deep = '{"metadata":{},"payload":' + "[" * 20000 + "0" + "]" * 20000 + "}"
+    with factory.begin() as db:
+        record = db.scalar(
+            select(NeuroEventLog).where(NeuroEventLog.correlation_id == bad["event_id"])
+        )
+        source = db.get(AgentRunRecord, "bad")
+        if failure == "malformed":
+            record.payload = "{"
+        elif failure == "event_decode":
+            record.payload = deep
+        elif failure == "source_decode":
+            source.payload_json = deep
+        raw_event, raw_source = record.payload, source.payload_json
+
+    original_digest = storage.digest
+    bad_plan = original_digest("bad")
+
+    def recursive_digest(value):
+        if isinstance(value, dict) and (
+            (failure == "row_digest" and value.get("trace_id") == "trace-bad")
+            or (failure == "projection_digest" and value.get("plan_sha256") == bad_plan)
+            or (failure == "source_digest" and value.get("probe") == "bad")
+        ):
+            raise RecursionError("persisted decomposition digest depth")
+        return original_digest(value)
+
+    monkeypatch.setattr(storage, "digest", recursive_digest)
+    reopened = storage.LearningStore(factory)
+    options = {
+        "intent_sha256": intent,
+        "available_actions": {("fixture-tool", "read")},
+        "rule_set_sha256": rules,
+        "verify_source": lambda source, projection: (
+            original_digest(source.run_id) == projection["plan_sha256"]
+        ),
+    }
+    for _ in range(3):
+        patterns = reopened.decomposition_experiences(healthy["scope"], **options)
+        assert [row["source_event_id"] for row in patterns] == [healthy["event_id"]]
+        assert patterns[0]["permission_granted"] is False
+        assert [
+            row["source_event_id"]
+            for row in reopened.decomposition_experiences(other["scope"], **options)
+        ] == [other["event_id"]]
+
+    # Actual verification errors are not persisted-input errors and must propagate.
+    def broken_verifier(source, projection):
+        raise RecursionError("verifier failure")
+
+    with pytest.raises(RecursionError, match="verifier failure"):
+        reopened.decomposition_experiences(
+            healthy["scope"], **{**options, "verify_source": broken_verifier}
+        )
+    assert reopened.revoke(healthy["scope"], healthy["event_id"], reason="test revocation")
+    assert reopened.decomposition_experiences(healthy["scope"], **options) == []
+    with factory() as db:
+        assert db.scalar(
+            select(NeuroEventLog.payload).where(NeuroEventLog.correlation_id == bad["event_id"])
+        ) == raw_event
+        assert db.get(AgentRunRecord, "bad").payload_json == raw_source
