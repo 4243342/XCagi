@@ -252,7 +252,9 @@ def _queued_history_rows(page, context, *, include_legacy=False):
             yield row, binding[0], binding[1], metadata["summary"].get("status"), marked is not None
 
 
-def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[str, Any] | None:
+def _refresh_queued_turn(
+    context: dict[str, Any], view: dict[str, Any], row: dict[str, Any]
+) -> dict[str, Any] | None:
     """Refresh the unfinished original request without replacing its committed reply."""
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
     from app.application.agent_orchestrator.run_models import RunContextScope
@@ -262,9 +264,10 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     run = get_agent_run_repository().get(view["run_id"])
+    if run is None:
+        return _persisted_turn_receipt([row], context, view["turn_id"])
     if (
-        run is None
-        or not valid_chat_queue_metadata(run)
+        not valid_chat_queue_metadata(run)
         or run.run_id != view["run_id"]
         or run.user_id != str(context["local_user_id"])
         or run.metadata.get("runtime_type") != "xiaox"
@@ -323,7 +326,7 @@ def _refresh_queued_turn(context: dict[str, Any], view: dict[str, Any]) -> dict[
 
 
 def _persisted_turn_receipt(
-    page: dict[str, Any], context: dict[str, Any], turn_id: str
+    messages: list[dict[str, Any]], context: dict[str, Any], turn_id: str
 ) -> dict[str, Any] | None:
     """Recover a terminal receipt from the owner's already persisted reply row."""
     from app.application.ai_chat.dialogue_memory import conversation_key
@@ -331,7 +334,7 @@ def _persisted_turn_receipt(
     scope_key = conversation_key(context)
     if not turn_id or not scope_key:
         return None
-    for raw in reversed(page.get("messages") or []):
+    for raw in reversed(messages):
         if raw.get("role") != "assistant":
             continue
         metadata = read_chat_metadata(raw.get("metadata"))
@@ -345,7 +348,8 @@ def _persisted_turn_receipt(
             or harness.get("recall_bound") is not True
             or harness.get("conversation_key") != scope_key
             or harness.get("turn_id") != turn_id
-            or (summary.get("turn_id") or turn_id) != turn_id
+            or summary.get("turn_id") not in (None, "", turn_id)
+            or (harness.get("queued_reply") is True and queued_chat_binding(metadata) is None)
         ):
             continue
         runs = [summary.get("run_id"), harness.get("run_id")]
@@ -639,9 +643,12 @@ class TaskConversationStore:
         context["_conversation_revision"] = revision = (session or {}).get("revision")
         restore_runtime_history_files(page, context)
         selected_turn = None
+        matched_queue = False
         if turn_id and type(revision) is int:
             for row, queued_turn, run_id, status, _ in _queued_history_rows(page, context):
                 if queued_turn == turn_id and status != "queued":
+                    # A rejected run binding must not fall through to memory or another task.
+                    matched_queue = True
                     selected_turn = _refresh_queued_turn(
                         context,
                         {
@@ -655,13 +662,14 @@ class TaskConversationStore:
                             "requires_reconciliation": status == "unknown",
                             **({"retryable": False} if status in {"cancelled", "unknown"} else {}),
                         },
+                        row,
                     )
                     break
-            if selected_turn is None:
-                selected_turn = _stored_turn_view(context, turn_id)
-            if selected_turn is None:
-                selected_turn = _persisted_turn_receipt(page, context, turn_id)
-        if selected_turn is None and type(revision) is int:
+            else:
+                selected_turn = _stored_turn_view(context, turn_id) or _persisted_turn_receipt(
+                    page["messages"], context, turn_id
+                )
+        if not matched_queue and selected_turn is None and type(revision) is int:
             from app.application.elt.batch_continuation import active_batch_turn
 
             selected_turn = active_batch_turn(
