@@ -35,7 +35,7 @@ function resolveMime(file: File): string {
   return EXT_TO_MIME[fileExtension(file.name)] || t || 'application/octet-stream'
 }
 
-function readAsDataURL(file: File): Promise<string> {
+export function readAsDataURL(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const fr = new FileReader()
     fr.onload = () => resolve(String(fr.result || ''))

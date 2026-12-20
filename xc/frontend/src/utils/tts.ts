@@ -6,6 +6,7 @@
  *   - system：保留设置项兼容。
  */
 
+import { readAsDataURL } from './multimodalAttachments'
 import { apiFetch } from './apiBase'
 import { playOfflinePcm, synthesizeOffline, ensureOfflineReady, isOfflineReady, isOfflineLoading, getOfflineProgress, stopOffline } from './offlineTts'
 import { asRecord, asString } from '@/utils/typeGuards'
@@ -413,7 +414,7 @@ function onlineTtsAudioUrl(text: string): string {
 }
 
 // 原生 Audio 重新请求接口时不携带管理端标识，直接播放已鉴权的响应。
-async function fetchOnlineTts(url: string, signal: AbortSignal): Promise<Blob> {
+async function fetchOnlineTts(url: string, signal: AbortSignal): Promise<string> {
   const res = await apiFetch(url, { method: 'GET', signal, timeoutMs: 30_000 })
   if (!res.ok) {
     let message = `在线 TTS 失败（HTTP ${res.status}）`
@@ -427,7 +428,7 @@ async function fetchOnlineTts(url: string, signal: AbortSignal): Promise<Blob> {
   }
   const audio = await res.blob()
   if (!audio.size || !audio.type.startsWith('audio/')) throw new Error('音频播放失败')
-  return audio
+  return readAsDataURL(audio)
 }
 
 /**
@@ -538,7 +539,7 @@ async function playOnlineTts(text: string, controller: AbortController, onStart?
     const urls = chunks.map(onlineTtsAudioUrl)
     // 上游每块约 2s，预取 2 块：播放第 N 块时，后面两块已经在合成或已进缓存。
     const PREFETCH_AHEAD = 2
-    const synth = (url: string): Promise<Blob> => {
+    const synth = (url: string): Promise<string> => {
       // 合成超时与请求走同一信号：暂停/挂断都会立刻取消。
       const timer = setTimeout(() => onlineController.abort(new DOMException('TTS synthesis timeout', 'TimeoutError')), 30_000)
       const pending = fetchOnlineTts(url, signal).finally(() => clearTimeout(timer))
@@ -546,7 +547,7 @@ async function playOnlineTts(text: string, controller: AbortController, onStart?
       pending.catch(() => {})
       return pending
     }
-    const inflight: Array<Promise<Blob>> = []
+    const inflight: Array<Promise<string>> = []
     let nextIndex = 0
     const pump = () => {
       while (inflight.length < PREFETCH_AHEAD && nextIndex < urls.length) {
@@ -556,15 +557,10 @@ async function playOnlineTts(text: string, controller: AbortController, onStart?
     }
     pump()
     for (let i = 0; i < urls.length; i += 1) {
-      const audio = await inflight.shift()!
+      const uri = await inflight.shift()!
       signal.throwIfAborted()
       pump()
-      const uri = URL.createObjectURL(audio)
-      try {
-        await playAudioUri(uri, signal, i === 0 ? onStart : undefined)
-      } finally {
-        URL.revokeObjectURL(uri)
-      }
+      await playAudioUri(uri, signal, i === 0 ? onStart : undefined)
     }
   } finally {
     onlineController.abort()
