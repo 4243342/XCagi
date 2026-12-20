@@ -1071,7 +1071,7 @@ def _restore_snapshot(snapshot: Mapping[str, Any], *, key: str) -> dict[str, Any
     for row in snapshot["messages"]:
         try:
             metadata = json.loads(row.get("metadata") or "{}")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             metadata = {}
         if not isinstance(metadata, dict):
             metadata = {}

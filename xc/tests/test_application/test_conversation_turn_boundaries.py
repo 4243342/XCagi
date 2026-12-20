@@ -750,7 +750,7 @@ def test_runtime_error_keeps_original_failure_and_turn_observation(
 @pytest.mark.parametrize("raw", [
     '{"nested":' + '[' * 10000 + '0' + ']' * 10000 + '}',
     '{broken',
-])
+], ids=["deeply-nested", "invalid-json"])
 def test_chat_evidence_isolates_damaged_history_metadata(history_store, raw):
     from app.application.ai_chat.chat_evidence import prepare_chat_evidence
     from app.application import task_conversation_store
