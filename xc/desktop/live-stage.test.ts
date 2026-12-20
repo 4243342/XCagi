@@ -77,3 +77,30 @@ it.each([24, 30, 60])('coordinates the bow and eye contact at %i fps', async fps
   expect(at(1.6).chin).toBeGreaterThan(.1)
   expect(at(2.3).chin).toBe(0)
 })
+
+it.each([24000, 48000])('drives the mouth from PCM and relaxes in silence at %i Hz', async rate => {
+  const { articulation } = await import('./resources/little-c/voice.mjs')
+  const voice = articulation()
+  const tone = (hz: number) => Float32Array.from({ length: rate / 25 },
+    (_, i) => .25 * Math.sin(2 * Math.PI * hz * i / rate))
+  const sustain = (hz: number) => Array.from({ length: 18 }, () => voice(tone(hz), rate, 1 / 60)).at(-1)!
+  const [open, round] = sustain(200)
+  const [narrow, flat] = sustain(4000)
+  expect(open).toBeGreaterThan(.8)
+  expect(round).toBeGreaterThan(.9)
+  expect(narrow).toBeLessThan(open / 2)
+  expect(flat).toBeLessThan(.1)
+  expect(sustain(0)[0]).toBeLessThan(.001)
+})
+
+it('releases the current gesture and pending cues when scrubbing the rehearsal', async () => {
+  const { director } = await import('./resources/little-c/motion.mjs')
+  const motion = director()
+  motion.sample(0, 'wave', 0)
+  motion.request('bow')
+  expect(motion.sample(1, 'wave', 1).lift).toBe(1)
+  motion.clear(true)
+  expect(motion.sample(0, 'idle', 0)).toMatchObject({lift: 0, bow: 0})
+  motion.clear(true)
+  expect(motion.sample(20, 'bow', .9).blink).toBeCloseTo(1)
+})

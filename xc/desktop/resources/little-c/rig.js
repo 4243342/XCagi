@@ -1,18 +1,19 @@
+import { splitHair } from './hair.js'
 import * as T from '../../node_modules/three/build/three.module.js'
 import { facePainter } from './face.js'
 
-const { sin, cos, exp, max, PI } = Math
+const { sin, cos, exp, PI } = Math
 const ramp = (a,b,t) => T.MathUtils.smoothstep(t,a,b)
 const bump = (x,w) => exp(-((x/w)**2))
 
 
 // Bind the drawing to a relief surface. The neck, clavicles and wrist have
 // gradual joint weights; the eyes and mouth stay rigid relative to the skull.
-function skin(map, w, h, bones, weight, depth) {
-  const geo = new T.PlaneGeometry(w,h,70,94)
+function skin(map, w, h, bones, weight, depth, joint, ox=0, oy=0) {
+  const geo = new T.PlaneGeometry(w,h,Math.ceil(w/12),Math.ceil(h/12))
   const p = geo.attributes.position, ids = [], weights = []
   for (let i=0; i<p.count; i++) {
-    const x=p.getX(i)+w/2, y=h/2-p.getY(i)
+    const x=ox+p.getX(i)+w/2, y=oy+h/2-p.getY(i)
     p.setXYZ(i,x,-y,depth(x,y))
     ids.push(0,1,bones[2]?2:0,bones[3]?3:0)
     weights.push(...weight(x,y))
@@ -24,8 +25,8 @@ function skin(map, w, h, bones, weight, depth) {
     map, transparent:true, depthWrite:false, side:T.DoubleSide, forceSinglePass:true,
   }))
   mesh.frustumCulled = false
-  mesh.add(bones[0])
-  mesh.bind(new T.Skeleton(bones))
+  if (!joint) mesh.add(bones[0])
+  mesh.bind(joint||new T.Skeleton(bones))
   return mesh
 }
 function bone(parent,x,y,z=0) {
@@ -35,26 +36,69 @@ function bone(parent,x,y,z=0) {
   return b
 }
 
+// Store flexion bases once. The GPU combines them before skinning.
+function morph(mesh, basis) {
+  const g=mesh.geometry, p=g.attributes.position, buffers=[]
+  for(let i=0;i<p.count;i++){
+    const modes=basis(p.getX(i),-p.getY(i))
+    modes.forEach((delta,j)=>(buffers[j]??=[]).push(...delta))
+  }
+  g.morphTargetsRelative=true
+  g.morphAttributes.position=buffers.map(b=>new T.Float32BufferAttribute(b,3))
+  mesh.updateMorphTargets()
+  return mesh.morphTargetInfluences
+}
+
 export async function makeHost(canvas) {
   const renderer = new T.WebGLRenderer({ canvas, alpha:true, antialias:true })
   const scene = new T.Scene(), camera = new T.OrthographicCamera(0,1,1,0,1,5000)
   camera.position.z=2200
   const loader = new T.TextureLoader()
   const [art,wave] = await Promise.all(['host','wave'].map(key=>loader.loadAsync('./little-c/'+key+'.png')))
-  const face = facePainter(art.image), texture = new T.CanvasTexture(face.canvas)
+  const hair=splitHair(art.image)
+  art.image=hair.base
+  const face = facePainter(hair.base), texture = new T.CanvasTexture(face.canvas)
   texture.generateMipmaps = false
   texture.minFilter = T.LinearFilter
   const body=bone(null,534,1220), head=bone(body,15,-608,60)
   const locks=bone(body,46,-495), ribbon=bone(head,-238,-160,-62)
   texture.colorSpace=T.SRGBColorSpace
-  const model = skin(art,1086,1448,[body,head,locks,ribbon],(x,y)=>{
+  const bones=[body,head,locks,ribbon]
+  const weight=(x,y)=>{
     const hair = ramp(680,1130,y) * ramp(285,470,Math.abs(x-568))
     const skull = (1-ramp(585,790,y))*(1-hair)
     const bow = skull*(1-ramp(220,360,x))*ramp(291,458,y)
     return [1-skull-hair,skull-bow,hair,bow]
-  },(x,y)=>230*bump(x-601,343)*bump(y-367,309)+105*bump(x-554,395)*bump(y-1000,371))
+  }
+  const depth=(x,y)=>230*bump(x-601,343)*bump(y-367,309)+105*bump(x-554,395)*bump(y-1000,371)
+  const model=skin(art,1086,1448,bones,weight,depth)
+  // Separate meshes share the skull and shoulder skeleton. Secondary
+  // deformation is applied before skinning so roots cannot drift in a turn.
+  for(const lock of hair.locks){
+    const {map,x,y,w,h,dir}=lock
+    const mesh=skin(map,w,h,bones,weight,depth,model.skeleton,x,y)
+    mesh.renderOrder=1
+    lock.weights=morph(mesh,(_,v)=>{
+      const u=(v-y)/h, q=ramp(.08,.96,dir<0?1-u:u)
+      const r=lock.name==='curl'?ramp(.33,1,u):q
+      return [[q,0,q*.31],[2*(r-q),q,0],[4*q*(1-q),0,0]]
+    })
+    scene.add(mesh)
+  }
   // Update only the animated face. Keep the original full portrait GPU-resident.
+  const expression=new T.Vector4()
   model.material.onBeforeCompile=shader=>{
+    shader.uniforms.expression={value:expression}
+    shader.vertexShader='uniform vec4 expression;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      vec2 xy=position.xy*vec2(1.,-1.);
+      vec2 brow=(xy-vec2(602.,343.))/vec2(66.,32.);
+      vec2 farBrow=(xy-vec2(752.,390.))/vec2(30.,26.);
+      vec2 jaw=(xy-vec2(646.,582.))/vec2(90.,50.);
+      vec2 jewel=(xy-vec2(464.,535.))/vec2(21.,35.);
+      transformed.y+=expression.x*exp(-dot(brow,brow))+expression.y*exp(-dot(farBrow,farBrow))-expression.z*exp(-dot(jaw,jaw));
+      transformed.x+=expression.w*exp(-dot(jewel,jewel));
+    `)
     shader.uniforms.faceMap={value:texture}
     shader.fragmentShader='uniform sampler2D faceMap;\n'+shader.fragmentShader.replace('#include <map_fragment>',`
       vec2 fc = (vMapUv * vec2(1086.,1448.) - vec2(492.,852.))/vec2(328.,270.);
@@ -70,20 +114,24 @@ export async function makeHost(canvas) {
     (_,y)=>{const f=ramp(265,341,y);return [f,1-f,0,0]},
     (x,y)=>42*bump(x-205,85)*bump(y-492,417))
   arm.renderOrder=2
+  const fingers=morph(arm,(x,y)=>{
+    const f=(1-ramp(40,248,y))*(1+.24*sin(.034*(x-214)))
+    return [[(214-x)*f,0,0],[0,-29*f,44*f]]
+  })
   // The sleeve terminates at the elbow. Scale about this joint, not the image origin.
   const hinge=new T.Group(),socket=new T.Vector3()
-  hinge.scale.setScalar(1.24)
-  wrist.scale.setScalar(1.065)
+  hinge.scale.setScalar(1.22)
+  wrist.scale.setScalar(1.058)
   arm.position.set(-200,783,0)
   hinge.add(arm)
   scene.add(hinge)
   function resize() {
     const w=canvas.clientWidth, h=canvas.clientHeight
-    renderer.setPixelRatio(1)
+    renderer.setPixelRatio(Math.min(2,devicePixelRatio))
     renderer.setSize(w,h,false)
-    const wide=w>=h, height=wide?1190:1440
-    const width=height*w/h, top=wide?78:165
-    camera.left=534-width*(wide ? .685 : .49)
+    const wide=w>=h, height=wide?1220:1490
+    const width=height*w/h, top=wide?96:173
+    camera.left=534-width*(wide ? .682 : .455)
     camera.right=camera.left+width
     camera.top=top
     camera.bottom=top-height
@@ -91,45 +139,53 @@ export async function makeHost(canvas) {
   }
   resize()
   new ResizeObserver(resize).observe(canvas)
-  let roll=0, velocity=0, last=0
-  return function draw(t,pose,open,round,look=0,zoom=1) {
-    const dt=Math.min(.04,Math.max(0,t-last))
+  let roll, velocity=0, last=0, voice=0, rhythm=0
+  return function draw(t,pose,open,round,look=0,zoom=1,air) {
+    const dt=Math.min(.08,Math.max(0,t-last))
+    if(t<last){roll=undefined;velocity=voice=rhythm=0}
     last=t
     const {beat,bow,chin,think,tilt,wink,smile,lift,joy,blink,glance,accent,handTime:u}=pose
-    const gaze=1.1*sin(t*1.3)+glance*4+look*3.4+1.2*Math.tanh(7*sin(t*1.08))
-    face.paint({ blink,wink,joy,open,round,gaze })
+    voice=T.MathUtils.damp(voice,open,11,dt)
+    rhythm=T.MathUtils.damp(rhythm,voice,3,dt)
+    const stress=voice-rhythm
+    const gaze=glance*6+look*3.4+1.5*Math.tanh(9*sin(t*1.23))-.9*Math.tanh(6*sin(t*2.35))
+    face.paint({ blink,wink,joy,open,round,gaze,glance,chin })
+    const brow=3.8*glance+2*stress-2.5*blink+1.5*joy
+    expression.set(brow-4*wink,brow*.84+2.4*tilt,5.5*open,-4.7*velocity+1.45*sin(t*3))
     texture.needsUpdate=true
     const breath=sin(t*1.74-.4)
-    body.position.set(534+9*sin(t*.8)+bow*11,-1220+breath*7-bow*10,0)
-    body.rotation.set(bow*.196,.045*sin(t*.82)*(1-bow),.014*sin(t*1.27)+tilt*.032-lift*.023+.035*think)
-    const target=.033*sin(t*1.15)+.014*sin(t*2.48)+.182*think-.156*tilt+.085*lift+.064*accent+.028*smile+.052*chin
-    head.rotation.set(.035*cos(t*1.6)+.134*beat+.116*chin-.11*think-.010*open,
-      -.034+.052*look+.087*sin(t*.94)*(1-chin)-.14*think+.10*lift,target,'ZXY')
-    head.position.y=608-17*beat-6*chin+2*breath
-    velocity+=dt*((target-roll)*68-10*velocity)
-    roll+=velocity*dt
+    body.position.set(534+11*sin(t*.86)+bow*9+lift*16-19*think+9*tilt,-1220+breath*5-bow*8+8*rhythm,0)
+    body.rotation.set(bow*.17,.04*sin(t*.82)*(1-bow)+.019*lift,.012*sin(t*1.27)-tilt*.031+lift*.023+.028*think)
+    const target=.041+.027*sin(t*1.15)+.015*sin(t*2.48)+.131*think-.126*tilt+.036*lift-.056*accent+.038*smile+.021*chin
+    roll??=target
+    head.rotation.set(.022*cos(t*1.6)+.113*beat+.111*chin-.081*think-.042*stress+.016*voice,
+      -.064+.052*look+.06*sin(t*.94)*(1-chin)-.113*think+.077*lift+.047*tilt,target,'ZXY')
+    head.position.y=608-10*beat-7*chin+2*breath+8*stress
+    for(let s=dt;s>0;s-=1/120){
+      const step=Math.min(s,1/120)
+      velocity+=step*((target-roll)*101-12*velocity)
+      roll+=velocity*step
+    }
+    for(const lock of hair.locks)lock.update(air?.time??t,air?.dt??dt,4*(target-roll)+.6*velocity,chin,air?.wind)
     locks.rotation.x=-.094*bow
     ribbon.rotation.x=-.09*chin
     locks.rotation.z=.024*sin(t*1.29)+.49*(roll-target)
     ribbon.rotation.z=.06*sin(t*2.1)+.73*(roll-target)+.061*beat
     arm.visible=lift>0
     if (arm.visible) {
-      const wavePhase=(u-.8)*8.6+1.8
-      const settle=1-lift
-      // Local shoulder to elbow offset follows the torso, with a small outward sweep.
-      socket.set(-227-32*lift,-205+169*lift,315)
-      hinge.position.copy(body.localToWorld(socket))
+      const phase=(u-.76)*7.43
+      const follow=ramp(.36,.97,lift)
       const narrow=canvas.clientWidth<canvas.clientHeight
-      const angle=(narrow?.012:.078)+(narrow?.031:.06)*sin(wavePhase-.75)
-      const swing=(narrow?.19:.24)*sin(wavePhase-1.13)
-      // Solve pitch from projected reach. A direct Euler interpolation whips
-      // the wrist past the shoulder as the forearm turns towards the viewer.
-      const pitch=Math.acos(.9856*lift-.37*settle)
-      const follow=ramp(.36,.96,lift)
-      elbow.rotation.set(pitch,.04*cos(u*5),angle*follow-.19*sin(PI*lift),'ZXY')
-      wrist.rotation.set(.075*cos(u*6)*follow-.69*settle,.10*cos(u*4),swing*follow-.12*sin(PI*lift),'ZXY')
+      socket.set(-228-(narrow?32:60)*lift,-198+219*lift,290)
+      hinge.position.copy(body.localToWorld(socket))
+      const swing=(narrow?.15:.206)*sin(phase-.45)+.034*sin(2*phase)
+      fingers[0]=.25-.16*lift+.04*sin(phase+.5)
+      fingers[1]=1-.77*lift+.19*cos(phase)
+      const pitch=Math.acos(-.64+1.606*lift)
+      elbow.rotation.set(pitch,.12*cos(phase*.46),(.034+.049*sin(phase))*follow+.19*sin(PI*lift),'ZXY')
+      wrist.rotation.set(-.82*(1-lift)+.095*cos(phase)*follow,.21*cos(phase-.8),swing*follow+.17*sin(PI*lift),'ZXY')
     }
-    camera.position.x=canvas.clientWidth<canvas.clientHeight?-88*lift:0
+    camera.position.x=canvas.clientWidth<canvas.clientHeight?-36*lift:0
     camera.zoom=zoom
     camera.position.y=(camera.top+camera.bottom)/2*(1-1/zoom)+360*(1-1/zoom)
     camera.updateProjectionMatrix()

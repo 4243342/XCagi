@@ -22,7 +22,7 @@ export function facePainter(art) {
     {mask:'M520 378 Q548 373 565 365 L583 364 571 376 591 365 Q618 370 635 399 L616 407 Q571 412 550 400Z',
      open:[531,386,558,374,602,369,635,400], lower:[554,405,595,412],
      shut:[532,389,558,404,597,410,633,400], iris:[578,390,24,15], scale:1},
-    {mask:'M710 435 Q719 426 731 411 Q751 405 769 425 L777 440 772 448 760 458 Q745 459 711 440Z',
+    {mask:'M704 433 Q719 419 730 410 Q751 405 769 425 L777 440 772 448 760 458 Q745 459 708 440Z',
      open:[776,444,761,423,744,408,711,436], lower:[755,466,728,442],
      shut:[773,444,754,453,730,448,712,438], iris:[729,432,18,13], scale:-.76}
   ].map(e=>{
@@ -57,9 +57,9 @@ export function facePainter(art) {
       c.bezierCurveTo(mx,my,lx,ly,ax,ay);c.clip()
       c.drawImage(art,500,350,310,130,500,350,310,130)
       c.beginPath();c.ellipse(x,y,rx,ry,right?.4:.1,0,Math.PI*2);c.clip()
-      c.drawImage(art,x-40,y-28,80,56,x-40+dx*.55,y-28+dy,80,56)
-      glow(x+dx*.55-4,y-5,2.8,3.1,'#fffaffdc')
-      glow(x+dx*.55+8,y+7,2,1.7,'#d2f8ffce')
+      c.drawImage(art,x-40,y-28,80,56,x-40+dx*.68,y-28+dy,80,56)
+      glow(x+dx*.53-5,y-5+dy*.53,3.25,3.55,'#fffaffee')
+      glow(x+dx*.53+8,y+7+dy*.7,2.2,1.6,'#d2f8ffec')
       c.restore()
       c.beginPath();c.moveTo(ex,ey);c.bezierCurveTo(mx,my,lx,ly,ax,ay)
       c.strokeStyle='rgba(154,77,98,'+(.46*4*k*(1-k))+')';c.lineWidth=a;c.stroke()
@@ -89,44 +89,35 @@ export function facePainter(art) {
     c.restore()
   }
   function mouth(open, round, joy) {
-    if (open < .015 && joy < .02) return
+    const v=Math.min(1,open), u=round*v, lift=joy*4.6
+    if(v+joy<.009)return
     c.save()
-    c.translate(649, 526)
-    c.rotate(.223)
-    glow(0, 0, 56, 14, '#ffe5ec')
-    const w = 33 + 5 * joy - 15 * round * open
-    const top = 2 - 6 * open
-    const h = 1.4 + 23 * open + joy * 1.3
-    const lip=c.createLinearGradient(0,-3,0,h)
-    lip.addColorStop(0,'#843851');lip.addColorStop(1,'#d5627b')
-    c.fillStyle=lip
-    c.lineWidth = 1.6
-    c.strokeStyle = '#a94b61'
+    c.translate(649+1.6*v,526+1.8*v)
+    c.rotate(.21)
+    c.globalAlpha=Math.min(1,(open+joy)*9)
+    glow(0,-1,55,15,'#ffe4ea')
+    const w=32+joy*5+v*3-u*19, upper=1-6*v-4*u, lower=upper+1+25*v+4*u
+    const edge=-lift-1+u*4
+    glow(0,lower*.88+2,22,5,'#f599ac44')
+    glow(4,lower*.88+3,5,.93,'#fff6f3db')
+    const lip=c.createLinearGradient(0,upper,0,lower)
+    lip.addColorStop(0,'#62223f');lip.addColorStop(.52,'#a33e60');lip.addColorStop(1,'#ed8697')
     c.beginPath()
-    c.moveTo(-w, -joy * 4)
-    c.bezierCurveTo(-w * .5, top, w * .54, top, w, -joy * 4)
-    c.bezierCurveTo(w * .55, h * 1.24, -w * .55, h * 1.24, -w, -joy * 4)
-    c.fill()
-    c.stroke()
+    c.moveTo(-w,edge)
+    c.bezierCurveTo(-w*.56,upper+1,w*.54,upper-1,w,edge-.38)
+    c.bezierCurveTo(w*(.54+.38*u),lower,-w*(.54+.38*u),lower+1,-w,edge)
+    c.fillStyle=lip;c.fill()
+    c.strokeStyle='#973f579e';c.lineWidth=1.25;c.stroke()
     c.clip()
-    c.fillStyle = '#f68c9b'
-    c.beginPath()
-    c.ellipse(0, h, .78 * w, h * .5, 0, 0, Math.PI * 2)
-    c.fill()
-    const teeth=Math.min(1,(.83-round)/.24,(open-.11)/.21)
-    if(teeth>0){
-      c.globalAlpha=teeth*teeth*(3-2*teeth)
-      c.fillStyle = '#fff5f0'
-      c.beginPath()
-      c.moveTo(-w, -10)
-      c.lineTo(w, -10)
-      c.lineTo(w * .77, 0)
-      c.quadraticCurveTo(0, 6, -w * .78, 0)
-      c.fill()
-    }
+    c.fillStyle='#ff95a0'
+    c.beginPath();c.ellipse(0,lower*.94,w*.71,v*9,0,0,Math.PI*2);c.fill()
+    c.globalAlpha=Math.max(0,Math.min(1,(v-.05)*7,2.4-2.6*round))
+    c.fillStyle='#fff6f3'
+    c.beginPath();c.moveTo(-w,-16);c.lineTo(w,-16);c.lineTo(w*.82,edge)
+    c.quadraticCurveTo(0,upper+6+v*3,-w*.78,edge);c.fill()
     c.restore()
   }
-  function paint({ blink, wink, joy, open, round, gaze }) {
+  function paint({ blink, wink, joy, open, round, gaze, glance, chin }) {
     c.drawImage(art, 492, 326, 328, 270, 492, 326, 328, 270)
     if (joy > 0) {
       c.globalAlpha = .165 * joy
@@ -134,8 +125,8 @@ export function facePainter(art) {
       glow(721, 473, 29, 17, '#ff879c')
       c.globalAlpha = 1
     }
-    eye(false, Math.max(blink, wink), Math.max(joy, wink), gaze, 0)
-    eye(true, blink, joy, gaze, 1)
+    eye(false, Math.max(blink, wink), Math.max(joy, wink), gaze, 2.2*chin-2.3*glance)
+    eye(true, blink, joy, gaze, .4+2*chin-2*glance)
     mouth(open, round, joy)
   }
   return { canvas, paint }

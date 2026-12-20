@@ -1,0 +1,95 @@
+import { makeHost } from './rig.js'
+import { director } from './motion.mjs'
+
+const {sin,cos,PI,min,max}=Math
+const gold='#ffdfa6', white='#fff9f2', serif='"Songti SC",STSong,serif'
+function star(c,x,y,r,opacity){
+  c.save();c.translate(x,y);c.globalAlpha=opacity;c.fillStyle=white
+  c.beginPath();c.moveTo(0,-r)
+  for(let k=0;k<4;k++){c.quadraticCurveTo(0,0,r,0);c.rotate(PI/2)}
+  c.fill();c.restore()
+}
+function text(c,str,x,y,size,face,color,weight='500',spacing=0){
+  c.font=weight+' '+size+'px '+face;c.letterSpacing=spacing+'px';c.fillStyle=color;c.fillText(str,x,y)
+}
+function emblem(c,x,y,scale){
+  c.save();c.translate(x,y);c.scale(scale,scale)
+  c.lineWidth=4.3;c.strokeStyle=white
+  c.stroke(new Path2D('M4 4L42 42Q66 64 85 37M4 45L40 9Q65 -5 85 12M18 45L47 16Q61 4 78 17M17 5L49 36Q63 46 77 31'))
+  text(c,'XCAGI',104,38,36,'Arial',white,'600',4)
+  c.fillStyle='#ffe6bb99';c.fillRect(273,10,1.5,33)
+  text(c,'AI 虚拟主播',300,36,29,'system-ui',white,'400',3);c.restore()
+}
+function title(c,t){
+  c.save();c.translate(140,409)
+  c.shadowColor='#4c2e87';c.shadowBlur=13
+  text(c,'小',0,79,154,serif,white,'600')
+  text(c,'C',155,78,208,'Baskerville,serif',gold,'italic 400')
+  c.lineWidth=1.3;c.strokeStyle='#ffdcaaad'
+  c.beginPath();c.ellipse(205,5,184,42,-.39,-1.12,2.14);c.stroke()
+  star(c,354,-79,14+3*sin(t*2.4),1);star(c,379,-64,5,.91)
+  text(c,'星海电台',14,157,37,serif,'#fff3db','600',16)
+  c.fillStyle='#ffe1b89c';c.fillRect(242,146,86,1.4);star(c,337,146,6,1)
+  c.restore()
+}
+export async function scene(){
+  const host=document.querySelector('#host'), back=document.querySelector('#sky').getContext('2d')
+  const ink=document.querySelector('#line').getContext('2d'), bay=new Image(), d=director()
+  bay.src='./little-c/bay.png'
+  const [draw]=await Promise.all([makeHost(host),bay.decode()])
+  let w,h,wide,fade,lastText=''
+  function resize(){
+    wide=host.clientWidth>=host.clientHeight
+    const scale=1080/Math.max(1,min(host.clientWidth,host.clientHeight))
+    w=host.clientWidth*scale;h=host.clientHeight*scale
+    for(const c of [back,ink]){
+      c.canvas.width=host.width;c.canvas.height=host.height
+      c.setTransform(host.width/w,0,0,host.height/h,0,0)
+    }
+    fade=ink.createLinearGradient(0,h*.69,0,h)
+    fade.addColorStop(0,'#100f3000');fade.addColorStop(.63,wide?'#080d28a6':'#10102ebd');fade.addColorStop(1,'#090b23ee')
+  }
+  new ResizeObserver(resize).observe(host);resize()
+  return {motion:d,draw(t,open,round,caption,key='idle',age=t,air){
+    const pose=d.sample(t,key,age)
+    const scale=1.035+.012*sin(.32*t), bw=h*bay.width/bay.height*scale
+    back.drawImage(bay,(w-bw)*(wide?.5:.59)+11*sin(.29*t),-h*.024,bw,h*scale)
+    back.shadowBlur=7;back.shadowColor='#bde6ff'
+    for(let i=0;i<96;i++)star(back,(i*457.14+76)%w,h*(.012+.554*((.1967*i)%1)),1.4+5*(i%7===0),.53+.44*sin(t*(1+i%3*.24)+i))
+    const u=(t+1.6)%9.8
+    if(u<1.75){
+      const x=w*(.5-.36*u),y=h*.04+u*185
+      const tail=back.createLinearGradient(x,y,x+216,y-105)
+      tail.addColorStop(0,'#fffdee');tail.addColorStop(1,'#add4ff00')
+      back.globalAlpha=sin(PI*u/1.75)**2;back.strokeStyle=tail;back.lineWidth=2
+      back.beginPath();back.moveTo(x,y);back.lineTo(x+216,y-105);back.stroke();back.globalAlpha=1
+    }
+    back.shadowBlur=0
+    draw(t,pose,open,round,0,1.007+.022*(1-cos(.51*t))+.036*pose.focus,air)
+    ink.clearRect(0,0,w,h);ink.fillStyle=fade;ink.fillRect(0,0,w,h)
+    for(let i=0;i<18;i++){
+      const x=(i*313.87+23*sin(t*.68+i))%w
+      if(Math.abs(x/w-(wide?.68:.58))>.21)star(ink,x,h-(i*129+t*(13+i%7))%h,2+i%8,.24+.22*sin(i+1.6*t))
+    }
+    emblem(ink,wide?99:60,wide?73:82,wide?.88:.87)
+    if(wide)title(ink,t)
+    else{
+      text(ink,'小C',w-234,117,50,serif,white,'600',3)
+      star(ink,w-141,101,10,1);text(ink,'星海',w-118,111,24,serif,gold,'600',4)
+    }
+    const x=wide?136:w/2,y=wide?942:1550
+    ink.save();ink.shadowBlur=10;ink.shadowColor='#101335';ink.shadowOffsetY=3
+    ink.textAlign=wide?'left':'center'
+    const words=caption.replace(/[。，！]$/,'')
+    const size=min(wide?45:56,(wide?775:952)/max(1,words.length)-1)
+    text(ink,words,x,y,size,'"PingFang SC",system-ui',white,'500',1)
+    ink.restore()
+    const mid=wide?x+102:x
+    ink.fillStyle=gold
+    for(let i=-12;i<=12;i++){
+      const amp=2+(5+open*19)*(1-Math.abs(i)/13)*(.6+.39*sin(t*7+i*4.71))
+      ink.fillRect(mid+i*8,y+53-amp,3,2*amp)
+    }
+    if(lastText!==caption){ink.canvas.textContent=lastText=caption}
+  }}
+}
