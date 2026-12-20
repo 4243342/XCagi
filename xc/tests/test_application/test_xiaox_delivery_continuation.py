@@ -332,9 +332,13 @@ def test_same_text_repair_requires_current_complete_public_result(changed):
     )
 
 
-def test_verified_child_receipt_continuation_repairs_original_turn():
+@pytest.mark.parametrize("delivery_state", ["pending", "failed", "delivered"])
+def test_verified_child_receipt_continuation_repairs_original_turn(delivery_state):
     from app.application.agent_orchestrator.run_models import AgentRun
-    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
+    from app.application.ai_chat.queued_chat_delivery import (
+        queued_delivery_result,
+        queued_delivery_status,
+    )
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     run = AgentRun("owner", "生成一份今日经营分析 Word 报告", status="completed")
@@ -371,3 +375,66 @@ def test_verified_child_receipt_continuation_repairs_original_turn():
     unrelated = copy.deepcopy(run)
     unrelated.metadata["_xiaox_queued_request"]["task"] = "另一项无关任务"
     assert queued_delivery_result(unrelated, "original") == (original, False)
+
+    scope = {
+        "user_id": run.user_id,
+        "tenant_id": "tenant",
+        "mod_id": "mod",
+        "session_id": "session",
+        "conversation_revision": 1,
+    }
+    run.metadata.update(
+        runtime_type="xiaox",
+        runtime_context={
+            "turn_id": "original",
+            "tenant_id": "tenant",
+            "mod_id": "mod",
+            "session_id": "session",
+            "_conversation_revision": 1,
+        },
+        delivery_receipts={
+            original_key: {
+                "run_id": run.run_id,
+                "turn_id": "original",
+                "scope": scope,
+                "result_digest": canonical_digest(completion),
+                "state": delivery_state,
+                "message_ids": [7] if delivery_state == "delivered" else [],
+            },
+        },
+    )
+    before = copy.deepcopy(run.to_dict())
+    for _ in range(2):
+        assert queued_delivery_status(run) == delivery_state
+    assert run.to_dict() == before
+
+    # A repaired result is not itself evidence of delivery.
+    for field, value in (
+        ("result_digest", canonical_digest(original)),
+        ("scope", {**scope, "tenant_id": "other"}),
+        ("scope", {**scope, "conversation_revision": True}),
+        ("message_ids", []),
+    ):
+        invalid = copy.deepcopy(run)
+        invalid.metadata["delivery_receipts"][original_key][field] = value
+        expected = (
+            delivery_state
+            if field == "message_ids" and delivery_state != "delivered"
+            else "pending"
+        )
+        assert queued_delivery_status(invalid) == expected
+
+    for key in (None, "unknown", original_key):
+        invalid = copy.deepcopy(run)
+        invalid.metadata["runtime_current_request_key"] = key
+        assert queued_delivery_status(invalid) != "delivered"
+    legacy = copy.deepcopy(run)
+    legacy.metadata.pop("runtime_current_request_key")
+    assert queued_delivery_status(legacy) != "delivered"
+    for field, value in (("source", "unverified"), ("state", "admitted")):
+        invalid = copy.deepcopy(run)
+        invalid.metadata["runtime_requests"][continuation_key][field] = value
+        assert queued_delivery_status(invalid) is None
+    unrelated = copy.deepcopy(run)
+    unrelated.metadata["_xiaox_queued_request"]["task"] = "另一项无关任务"
+    assert queued_delivery_status(unrelated) is None
