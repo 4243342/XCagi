@@ -176,7 +176,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     !(editor as HTMLTextAreaElement).value && !editor.querySelector('img,video,[style*="background-image"]'))})
   if (header && normalizeTitle(text(header)) !== normalizeTitle(name)) {
     // Streak badges are separate elements. Never trim digits from an actual nickname.
-    const title = document.evaluate('string((.//text()[normalize-space()])[1])', header).stringValue.trim()
+    const title = document.evaluate('string((.//text()[normalize-space()])[1])', header, null, XPathResult.STRING_TYPE, null).stringValue.trim()
     const suffix = text(header).slice(title.length).trim()
     if (!world.inbox || world.inbox.path !== path || world.inbox.number !== number ||
         !title || title !== name || !text(header).startsWith(title) || !/^\d+$/.test(suffix))
