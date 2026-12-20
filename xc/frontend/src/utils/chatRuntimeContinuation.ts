@@ -11,14 +11,18 @@ function keepsRunId(status: string): boolean {
   return WAITING.has(status) || FOLLOWING.has(status)
 }
 
-export function restoreRuntimeContinuation(raw: unknown): ChatRuntimeContinuation | undefined {
+export function restoreRuntimeContinuation(raw: unknown, preserveLocalHints = false): ChatRuntimeContinuation | undefined {
   const value = asRecord(raw)
   const status = asString(value.status).trim()
   const sessionId = asString(value.sessionId).trim()
   if (!status || status.length > 64 || !sessionId || sessionId.length > 512) return undefined
   const runId = value.runId
   if (runId !== null && (typeof runId !== 'string' || !/^[\w.:-]{1,256}$/.test(runId))) return undefined
-  return { runId: keepsRunId(status) ? runId as string | null : null, status, sessionId }
+  return { runId: keepsRunId(status) ? runId as string | null : null, status, sessionId,
+    ...(preserveLocalHints && WAITING.has(status) && typeof runId === 'string' && value.unreconciledApprovalTrace === true
+      ? { unreconciledApprovalTrace: true as const } : {}),
+    ...(preserveLocalHints && WAITING.has(status) && typeof runId === 'string' && value.matchedTerminalReceipt === true
+      ? { matchedTerminalReceipt: true as const } : {}) }
 }
 
 /** Historical wire labels identify the same runtime, not another executor. */
@@ -79,12 +83,40 @@ export function clearTransientProgress(message: UiChatMessage): void {
   delete message.waitingHint
   delete message.toolProgressLabel
   delete message.executionProgress
+  // Discard the actionable trace, not the earlier veto on implicit cleanup.
+  // An explicit server continuation will replace this local hint as before.
+  const continuation = message.runtimeContinuation
+  if (message.agentRunTrace && continuation?.runId && WAITING.has(continuation.status)) {
+    message.runtimeContinuation = { ...continuation, unreconciledApprovalTrace: true }
+  }
   delete message.agentRunTrace
   delete message.liveSteps
   delete message.trace
   delete message.todoSteps
   delete message.nodeResults
   delete message.thinkingSteps
+}
+
+/** Clear an older pointer only for the same explicitly settled server run. */
+export function clearSettledRuntimeContinuation(local: UiChatMessage, server: UiChatMessage, sessionId: string, serverRunId: string): void {
+  const previous = local.runtimeContinuation
+  if (!previous || previous.sessionId !== sessionId
+    || !previous.runId || previous.runId !== serverRunId || local.role !== 'ai' || local.turnId !== server.turnId
+    || server.runtimeContinuation || !isSettledAssistantReply(server)
+    || server.execution?.outcome === 'unknown' || server.execution?.effect === 'unknown') return
+  if (WAITING.has(previous.status)) {
+    if (server.workflowAction !== 'completed' && server.workflowAction !== 'failed') return
+    // A parent pointer also fences automatic approval of child runs. Do not remove
+    // that fence without independently reconciling the associated approval evidence.
+    if (previous.unreconciledApprovalTrace || previous.matchedTerminalReceipt || local.approvalCard || local.agentRunTrace
+      || server.approvalCard || server.agentRunTrace) {
+      // The matching terminal receipt closes implicit routing, not the approval fence.
+      // Only a later explicit server continuation may replace this local hint.
+      local.runtimeContinuation = { ...previous, matchedTerminalReceipt: true }
+      return
+    }
+  } else if (!FOLLOWING.has(previous.status) || server.workflowAction !== 'completed') return
+  delete local.runtimeContinuation
 }
 
 export function withoutSettledQueueReplies(messages: UiChatMessage[], hiddenIds?: Set<number>): UiChatMessage[] {
@@ -111,7 +143,8 @@ export function pendingRuntimeRunId(messages: UiChatMessage[], sessionId: string
   // Earlier receipts saved unknown outcomes with a waiting_user pointer.
   if (latest?.workflowAction === 'unknown' || latest?.execution?.outcome === 'unknown'
     || latest?.execution?.effect === 'unknown') return undefined
-  const continuation = restoreRuntimeContinuation(latest?.runtimeContinuation)
-  if (!continuation || continuation.sessionId !== sessionId || !WAITING.has(continuation.status)) return undefined
+  const continuation = restoreRuntimeContinuation(latest?.runtimeContinuation, true)
+  if (!continuation || continuation.sessionId !== sessionId || !WAITING.has(continuation.status)
+    || continuation.matchedTerminalReceipt) return undefined
   return continuation.runId || undefined
 }
