@@ -14,6 +14,7 @@ files:
   - resources/icon.png
   - resources/splash.html
   - resources/live-stage.html
+  - resources/little-c/**
 extraResources:
   - from: ../dist/xcagi-backend
     to: backend

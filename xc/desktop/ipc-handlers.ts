@@ -169,7 +169,7 @@ export function registerDesktopIpcHandlers(): void {
     const win = desktopRuntime.mainWindow
     if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return '请在桌面主窗口操作'
     const { liveStage } = await import('./live-stage.js')
-    return liveStage(action, input)
+    return liveStage(action, input, event.sender.session)
   })
   handleTrusted('xcagi:live-studio', (event, action: unknown) => {
     const win = desktopRuntime.mainWindow

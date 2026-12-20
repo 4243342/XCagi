@@ -2,7 +2,7 @@
 
 XCAGI 源码位于本仓 `xc/`，产品宪章见[仓库首页](../README.md)。Windows 与 macOS 共用由 `main` 构建的宿主；客户定制通过版本化 Mod、账号权益和数据归属隔离交付。
 
-小X直播复用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（MIT）提供主窗口通信与原生确认框，复用 [Vue 3.5.46](https://github.com/vuejs/core/tree/v3.5.46)（MIT）呈现控制台。macOS 通过系统辅助功能操作抖音直播伴侣，由伴侣负责推流。独立舞台使用 macOS 自带的 Tingting 和 Web Audio 播放中文，按口播音量驱动口型。
+小X直播复用 [Electron 45.5.0](https://github.com/electron/electron/tree/v45.5.0)（MIT）提供主窗口通信与原生确认框，复用 [Vue 3.5.46](https://github.com/vuejs/core/tree/v3.5.46)（MIT）呈现控制台。macOS 通过系统辅助功能操作抖音直播伴侣，由伴侣负责推流。独立舞台使用 当前桌面会话的 /api/tts/audio 和 Web Audio 播放中文，仅接受平台确认的 MiMo 音频，[Three.js 0.187.0](https://github.com/mrdoob/three.js/tree/r187)（MIT）负责半身骨骼和材质渲染，口型跟随音量与频谱，试播提供七种动作。
 
 小X视觉输入复用 [PyAV 17.1.0](https://github.com/PyAV-Org/PyAV/tree/v17.1.0)（BSD-3-Clause）做视频解码和时间定位，复用 [Pillow 13.0.0](https://github.com/python-pillow/Pillow/tree/13.0.0)（MIT-CMU）处理图片方向与缩放。
 

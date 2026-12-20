@@ -1,66 +1,51 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; media-src data:; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src data:; script-src 'self'">
 <title>小C直播舞台</title>
 <style>
-body{margin:0;overflow:hidden;color:#e4f9ff;font-family:"PingFang SC",sans-serif;background:#061029;-webkit-app-region:drag}
-main{position:absolute;inset:0;background:radial-gradient(ellipse at 68% 108%,#16477a,transparent 59%),radial-gradient(ellipse at 20% 35%,#0e3960,transparent 60%),#070f28}
-main:before{content:"";position:absolute;inset:0;background:radial-gradient(#a3ebff35 .07vw,transparent .1vw) 0 0/2.4vw 2.4vw;mask-image:linear-gradient(100deg,transparent,#000)}
-header,footer{position:absolute;left:5%;right:5%;display:flex;justify-content:space-between;align-items:center;font-size:1.55vw;letter-spacing:.13em}
-header{top:7%;font-weight:600}header span{border:1px solid #93e9ff55;border-radius:3vw;padding:.45vw 1.2vw;color:#92ffe6;font-size:1.3vw}
-article{position:absolute;left:7%;top:30%}small{font-size:1.7vw;letter-spacing:.24em;color:#79eadb}
-h1{font-size:7vw;letter-spacing:-.04em;line-height:1;margin:2vw 0;font-weight:700}
-p{font-size:2vw;color:#b9d6ee;letter-spacing:.07em}
-figure{margin:0;position:absolute;width:34vw;height:34vw;right:8%;top:12%;display:grid;place-items:center}
-figure:before,figure:after{position:absolute;content:"";inset:0;border:1px solid #7ce9ff60;border-radius:50%;transform:rotate(-23deg) scale(1.26,.45)}
-figure:after{transform:rotate(37deg) scale(1.12,.66);border-color:#a2bbff4a}
-.face{z-index:1;position:relative;width:26vw;height:25vw;border-radius:51% 49% 48% 52%;background:radial-gradient(circle at 32% 19%,white,#acf0ff 26%,#3da8ed 58%,#5055ca 76%,#8dfff9 100%);box-shadow:inset 0 0 1.9vw #acffff,0 0 5vw #3cdfeb55;animation:float 5s ease-in-out infinite}
-.visor{position:absolute;left:7%;top:24%;width:81%;height:54%;border-radius:48%;background:linear-gradient(155deg,#1c3859,#050f28 65%);box-shadow:0 .3vw 1vw #c5ffff,inset 0 .5vw 1vw #02142e}
-.eyes{position:absolute;left:24%;top:29%;background:#89fff0;width:1.8vw;height:4vw;border-radius:2vw;box-shadow:0 0 1.3vw cyan,9vw 0 #89fff0,9vw 0 1.3vw cyan;animation:blink 6s infinite}
-.mouth{position:absolute;left:42%;bottom:18%;width:16%;height:12%;border-bottom:.46vw solid #89fff0;border-radius:50%}
-@keyframes float{50%{transform:translateY(-1.2vw) rotate(3deg)}}@keyframes blink{0%,48%,52%,100%{transform:scaleY(1)}50%{transform:scaleY(.08)}}
-footer{bottom:6%;min-height:5vw;background:#07152ec9;border:1px solid #9defff33;border-radius:1.7vw;padding:1.1vw 2.3vw;gap:2vw;justify-content:flex-start;letter-spacing:0}
-strong{white-space:nowrap;color:#7ef5dd;font-size:1.8vw}#line{font-size:2.16vw;line-height:1.4;overflow-wrap:anywhere}
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#ece9fe;color:#342953;font-family:"PingFang SC","Microsoft YaHei",sans-serif}
+main{position:absolute;inset:0;overflow:hidden;isolation:isolate;-webkit-app-region:drag;background:radial-gradient(ellipse at 85% 88%,#9873e7,transparent 53%),radial-gradient(ellipse at 2% 25%,#fff9fd,transparent 53%),linear-gradient(138deg,#edeaff,#dad6ff 49%,#adbfff)}
+main:before{content:"";position:absolute;inset:0;background:radial-gradient(#7862a028 .08vw,transparent .09vw) 0 0/1.42vw 1.42vw;mask-image:linear-gradient(90deg,#000,transparent 50%)}
+.halo,.halo:after,.halo:before{position:absolute;border-radius:50%;border:1px solid #ffffffb8}
+.halo{width:60vw;height:60vw;left:39%;top:6vh;box-shadow:0 0 4vw #fbf7ffb0,inset 0 0 3vw #fff; background:linear-gradient(135deg,#ffffffa8,#ffcfe744 50%,#758ef540)}
+.halo:before,.halo:after{content:"";inset:-3%;transform:rotate(-33deg) scale(1.62,.5);box-shadow:0 -.18vw .6vw #fff7}
+.halo:after{transform:rotate(-46deg) scale(1.54,.65)}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+header{position:absolute;left:5%;top:7%;display:flex;align-items:center;gap:1vw;font-weight:600;font-size:1.58vw;letter-spacing:.12em}
+svg{width:4.1vw}
+article{position:absolute;left:7%;top:31%;color:#322952}
+small{display:flex;align-items:center;gap:.8vw;font-weight:600;letter-spacing:.32em;text-transform:uppercase;font-size:1.16vw;color:#6e58a9}
+small:before{content:"";height:2px;width:2.6vw;background:#9574ee}
+h1{margin:1.5vw 0 1.7vw;font-weight:700;font-size:7.9vw;letter-spacing:-.04em;line-height:1.1}
+h1 i{font-family:Georgia,serif;display:inline-block;margin-left:.16em;font-weight:400;font-size:1.24em;line-height:.8;background:linear-gradient(135deg,#493384,#8a63dc 72%,#9768e4);color:transparent;background-clip:text;padding-right:.07em}
+p{font-size:1.9vw;margin:0;letter-spacing:.14em;color:#584d7a}
+footer{position:absolute;bottom:5.4%;left:50%;transform:translateX(-50%);border:1px solid #ffffff61;box-shadow:0 .7vw 3vw #48318324;display:flex;align-items:center;justify-content:center;min-height:5.6vw;width:max-content;max-width:91%;padding:1.15vw 2.5vw;gap:1.7vw;border-radius:2vw;background:linear-gradient(120deg,#221b42ea,#393065e8);color:#fff;letter-spacing:.03em}
+#line{font-size:2.12vw;font-weight:500;line-height:1.45;text-wrap:balance;overflow-wrap:anywhere;white-space:pre-line;text-align:center}
+#badge{display:none}
+#bars{height:2.15vw;display:flex;gap:.26vw;align-items:center}
+#bars b{width:.29vw;background:#d8c3ff;border-radius:2vw;height:100%}
+#stars{position:absolute;inset:0;pointer-events:none}
+#stars b{position:absolute;background:white;clip-path:polygon(0 50%,39% 39%,50% 0,61% 39%,100% 50%,61% 61%,50% 100%,39% 61%)}
+@media(max-aspect-ratio:1/1){
+  .halo{width:116vw;height:116vw;top:28%;left:-8%}
+  header{font-size:3vw;top:4%;gap:2vw}svg{width:8vw}
+  #badge{display:block;position:absolute;top:4%;right:6%;color:#574980;font-size:3vw;letter-spacing:.12em}
+  article{top:10%;left:6%}h1{font-size:9vw}p{font-size:3vw}small{display:none}
+  footer{bottom:7%;min-height:14vw;padding:2vw 4vw;border-radius:4vw}
+  #line{font-size:4.4vw}#bars{height:4vw}#bars b{width:.7vw}
+}
 </style>
 <main>
-<header>XCAGI　/　修茈科技<span>AI 主播 · 试运行</span></header>
-<article><small>你好，我是</small><h1>小 C</h1><p>产品演示　·　交流合作</p></article>
-<figure><div class="face"><div class="visor"><div class="eyes"></div><div class="mouth"></div></div></div></figure>
-<footer><strong>小 C</strong><div id="line">欢迎来到直播间，有想看的功能可以留言。</div></footer>
+<div class="halo"></div>
+<div id="stars"></div><span id="badge">AI 主播</span>
+<header><svg viewBox="0 0 90 50" fill="none" stroke-width="5" stroke-linecap="round">
+<path d="M4 5L43 43M17 5L49 36Q68 53 85 37M4 45L40 9Q65 -5 85 12" stroke="#453175"/>
+<path d="M18 45L47 16Q61 4 78 17M47 20Q60 39 77 30" stroke="#916bee"/></svg>修茈科技</header>
+<article><small>XCAGI　/　AI 主播</small><h1>小<i>C</i></h1><p>产品演示 · 交流合作</p></article>
+<canvas aria-label="小C"></canvas>
+<footer><div id="bars"><b></b><b></b><b></b><b></b><b></b></div><div id="line">欢迎来到直播间，想看什么尽管说。</div></footer>
 </main>
-<script>
-const line = document.querySelector('#line'), greeting = line.textContent
-let current
-window.silence = () => { if (current) current.stop() }
-window.narrate = (text, wav) => new Promise(resolve => {
-  window.silence()
-  const audio = new Audio('data:audio/wav;base64,' + wav)
-  const context = new AudioContext(), analyser = context.createAnalyser()
-  context.createMediaElementSource(audio).connect(analyser).connect(context.destination)
-  const samples = new Uint8Array(analyser.fftSize)
-  const mouth = document.querySelector('.mouth')
-  function frame() {
-    if (current !== audio) return
-    analyser.getByteTimeDomainData(samples)
-    mouth.style.transform = 'scaleY(' + (1 + (Math.max(...samples) - 128) / 50) + ')'
-    requestAnimationFrame(frame)
-  }
-  function finish(state) {
-    if (current !== audio) return
-    current = null
-    audio.pause()
-    context.close()
-    mouth.style.transform = ''
-    line.textContent = greeting
-    resolve(state)
-  }
-  current = audio
-  audio.stop = () => finish('stopped')
-  audio.onended = () => finish('ended')
-  audio.onerror = () => finish('error')
-  audio.onplaying = () => { line.textContent = text; frame() }
-  context.resume().then(() => audio.play()).catch(() => finish('error'))
-})
-</script>
+<script type="module" src="./little-c/stage.js"></script>
 </html>

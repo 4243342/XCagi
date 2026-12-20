@@ -1,20 +1,31 @@
 import { BrowserWindow } from 'electron'
-import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { DEFAULT_PORT } from './desktop-config'
+
+const demo: [string, string][] = [
+  ['wave', '嗨，你好！我是小C。'],
+  ['wink', '第一次见面，先跟你打个招呼。'],
+  ['think', '嗯，今天想看我演示点什么呢？'],
+  ['tilt', '比如，把一堆订单整理成一张报表？'],
+  ['nod', '好呀。你来出题，我来操作。'],
+  ['smile', '想看的功能，都可以告诉我。'],
+  ['bow', '谢谢你来看我。我们下次见！'],
+]
 
 let stage: BrowserWindow | undefined
 let speech: AbortController | undefined
+let opening: Promise<void> | undefined
 
-export async function liveStage(action: unknown, input?: unknown) {
+export async function liveStage(action: unknown, input?: unknown, session?: Pick<Electron.Session, 'fetch'>) {
+  if (opening) await opening
+  if (action === 'demo' && (!stage || stage.isDestroyed())) await liveStage('show')
   if (action === 'stop') {
     speech?.abort()
     if (stage && !stage.isDestroyed()) await stage.webContents.executeJavaScript('window.silence()')
     return '已停止播报'
   }
-  if (action === 'show') {
+  if (action === 'show' || action === 'portrait') {
+    const portrait = action === 'portrait'
     if (!stage || stage.isDestroyed()) {
       const win = new BrowserWindow({
         title: '小C直播舞台', width: 960, height: 540, frame: false, show: false, backgroundColor: '#061029',
@@ -22,38 +33,62 @@ export async function liveStage(action: unknown, input?: unknown) {
           backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
       })
       stage = win
-      win.setAspectRatio(16 / 9)
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       win.webContents.on('will-navigate', event => event.preventDefault())
       win.once('closed', () => { speech?.abort(); stage = undefined })
-      try { await win.loadFile(join(__dirname, '../resources/live-stage.html')) }
+      opening = win.loadFile(join(__dirname, '../resources/live-stage.html')).then(async () => {
+        const ready = await win.webContents.executeJavaScript('window.stageReady')
+        if (!ready) throw new Error('小C模型加载失败')
+      })
+      try { await opening }
       catch (error) { if (!win.isDestroyed()) win.destroy(); throw error }
+      finally { opening = undefined }
     }
+    stage.setAspectRatio(portrait ? 9 / 16 : 16 / 9)
+    stage.setContentSize(portrait ? 405 : 960, portrait ? 720 : 540)
     stage.show()
     return '请在直播伴侣添加窗口「小C直播舞台」'
   }
   const win = stage
   if (!win || win.isDestroyed()) return '请先打开直播舞台'
   if (action === 'close') { win.close(); return '已关闭舞台' }
-  if (action !== 'speak' || typeof input !== 'string' || !input.trim() || input.length > 240) return '请输入 1 至 240 字'
+  if (action === 'gesture') {
+    if (!demo.some(([key]) => key === input) && input !== 'idle') return '未知动作'
+    await win.webContents.executeJavaScript('window.gesture(' + JSON.stringify(input) + ')')
+    return '舞台动作已切换'
+  }
+  let cues = demo
+  if (action !== 'demo') {
+    if (action !== 'speak' || typeof input !== 'string' || !input.trim() || input.length > 240) return '请输入 1 至 240 字'
+    cues = [['', input.trim().replace(/\s+/g, ' ')]]
+  }
   if (speech) return '已有播报进行中'
   const controller = speech = new AbortController()
   const { signal } = controller
   try {
-    const dir = await mkdtemp(join(tmpdir(), 'xcagi-voice-'))
-    try {
-      const path = join(dir, 'voice.wav')
-      for (const part of input.trim().replace(/\s+/g, ' ').match(/.{1,30}(?:[，。！？、；]|$)|.{1,30}/gu) || []) {
-        signal.throwIfAborted()
-        await promisify(execFile)('/usr/bin/say', ['-v', 'Tingting', '--file-format=WAVE', '--data-format=LEI16@24000', '-o', path, '--', part], { signal, timeout: 20000 })
-        const data = await readFile(path, { encoding: 'base64', signal })
-        signal.throwIfAborted()
-        const result = await win.webContents.executeJavaScript('window.narrate(' + JSON.stringify(part) + ',' + JSON.stringify(data) + ')')
-        if (result !== 'ended') return result === 'stopped' ? '已停止播报' : '舞台音频播放失败'
-      }
-      return '舞台已播放完毕，请在直播伴侣核对收音'
-    } finally { await rm(dir, { recursive: true, force: true }) }
+    if (!session) return '请先登录桌面端再使用 MiMo 语音'
+    for (const [gesture, text] of cues) {
+      signal.throwIfAborted()
+      const url = new URL(`http://127.0.0.1:${DEFAULT_PORT}/api/tts/audio`)
+      url.searchParams.set('text', text)
+      const response = await session.fetch(url.href, {
+        credentials: 'include', redirect: 'error', cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+      })
+      if (response.status === 401 || response.status === 403) return '请登录桌面端并检查 MiMo 语音权限'
+      if (!response.ok) return `MiMo 语音合成失败（HTTP ${response.status}），已停止播报`
+      if (response.headers.get('x-tts-provider') !== 'mimo') return '未收到 MiMo 语音回执，已停止播报'
+      const mime = response.headers.get('content-type')?.split(';')[0].trim()
+      if (!mime || !/^audio\/[a-z0-9.+-]+$/i.test(mime)) return 'MiMo 音频无效，已停止播报'
+      const bytes = Buffer.from(await response.arrayBuffer())
+      if (!bytes.length || bytes.length > 8000000) return 'MiMo 音频无效，已停止播报'
+      const uri = `data:${mime};base64,${bytes.toString('base64')}`
+      signal.throwIfAborted()
+      const status = await win.webContents.executeJavaScript('window.narrate(...' + JSON.stringify([text, uri, gesture]) + ')')
+      if (status !== 'ended') return status === 'stopped' ? '已停止播报' : '舞台音频播放失败'
+    }
+    return 'MiMo 语音已播放完毕，请在直播伴侣核对收音'
   } catch {
-    return signal.aborted ? '已停止播报' : '语音输出失败，请检查中文语音 Tingting 和舞台窗口'
+    return signal.aborted ? '已停止播报' : 'MiMo 语音输出失败，请检查平台连接和舞台窗口'
   } finally { speech = undefined }
 }

@@ -30,3 +30,25 @@ it('loads the live Mod from its menu and requires a successful check before star
     vi.unstubAllGlobals()
   }
 })
+
+it('keeps rehearsal controls separate from the public start command', async () => {
+  const liveStage = vi.fn().mockResolvedValue('完成')
+  const liveStudio = vi.fn().mockResolvedValue({ state: 'blocked', message: '未连接' })
+  vi.stubGlobal('xcagiDesktop', { liveStage, liveStudio })
+  try {
+    const mod = await modRouteGlob['../../../mods/tools/x-live-studio/frontend/routes.js']()
+    const [route] = mod.modRoutes as { component: () => Promise<{ default: object }> }[]
+    const wrapper = mount((await route.component()).default)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('比心')
+    for (const label of ['打开竖屏', '鞠躬', '试播全部动作']) {
+      await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    expect(liveStage.mock.calls).toEqual([['portrait', undefined], ['gesture', 'bow'], ['demo', undefined]])
+    expect(liveStudio.mock.calls).toEqual([['check']])
+    wrapper.unmount()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

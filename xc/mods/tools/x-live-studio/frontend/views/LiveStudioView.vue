@@ -8,18 +8,20 @@ const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string
 const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
 const speaking = ref(false)
 const notice = ref('舞台只展示主播和字幕。请单独采集舞台窗口，避免共享桌面。')
-async function output(action: string) {
+const gestures = { wave: '挥手', wink: '眨单眼', think: '思考', tilt: '歪头', nod: '点头', smile: '笑眯眼', bow: '鞠躬', idle: '回正' }
+async function output(action: string, gesture?: string) {
+  const narration = action === 'speak' || action === 'demo'
   if (!stage) return
-  if (action === 'speak') {
+  if (narration) {
     speaking.value = true
-    notice.value = '正在合成并播放…'
+    notice.value = '正在用 MiMo 合成并播放…'
   }
   try {
-    notice.value = await stage(action, action === 'speak' ? script.value : undefined)
+    notice.value = await stage(action, action === 'speak' ? script.value : gesture)
   } catch {
     notice.value = '舞台连接失败，请重新打开舞台'
   } finally {
-    if (action === 'speak') speaking.value = false
+    if (narration) speaking.value = false
   }
 }
 onBeforeUnmount(() => { if (speaking.value) void output('stop') })
@@ -45,11 +47,18 @@ onMounted(() => run('check'))
     <small>抖音直播伴侣 · macOS</small>
     <h1>小X直播</h1>
     <section v-if="stage">
-      <h2>小C直播舞台 · 横屏</h2>
+      <h2>小C直播舞台</h2>
+      <div class="formats">
+        <button @click="output('show')">打开横屏</button>
+        <button @click="output('portrait')">打开竖屏</button>
+        <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
+      </div>
+      <div aria-label="小C动作">
+        <button v-for="(label, key) in gestures" :key="key" @click="output('gesture', key)">{{ label }}</button>
+      </div>
       <textarea v-model="script" rows="3" maxlength="240" aria-label="播报稿" :disabled="speaking" />
       <div>
-        <button :disabled="speaking" @click="output('show')">打开舞台</button>
-        <button :disabled="speaking || !script.trim()" @click="output('speak')">播报并显示字幕</button>
+        <button :disabled="speaking || !script.trim()" @click="output('speak')">MiMo 播报并显示字幕</button>
         <button :disabled="!speaking" @click="output('stop')">停止播报</button>
         <button @click="output('close')">关闭舞台</button>
       </div>
@@ -71,6 +80,8 @@ onMounted(() => run('check'))
 <style scoped>
 main { max-width: 680px; margin: 6vh auto; padding: 24px; }
 small { color: #088879; font-weight: 600; }
+.formats { margin: 16px 0; }
+.formats button { color: #55409a; background: #f1edff; }
 textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; margin: 14px 0; font: inherit; color: inherit; background: transparent; }
 section { margin-bottom: 16px; padding: 24px; border: 1px solid #8494aa55; border-radius: 16px; }
 h2 { margin: 0; font-size: 20px; }

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { liveStage } from './live-stage'
 
 const mock = vi.hoisted(() => ({
-  exec: vi.fn(), load: vi.fn(), show: vi.fn(), close: vi.fn(), speak: vi.fn(),
+  load: vi.fn(), show: vi.fn(), close: vi.fn(), speak: vi.fn(),
 }))
 vi.mock('electron', () => ({
   BrowserWindow: class {
@@ -12,30 +12,51 @@ vi.mock('electron', () => ({
     close = mock.close
     isDestroyed = () => false
     setAspectRatio = vi.fn()
+    setContentSize = vi.fn()
     once = vi.fn()
   },
 }))
-vi.mock('node:child_process', () => ({ execFile: mock.exec }))
-vi.mock('node:fs/promises', () => ({
-  mkdtemp: async () => '/mock/voice', readFile: async () => 'YQ==', rm: vi.fn(),
-}))
+vi.mock('./desktop-config', () => ({ DEFAULT_PORT: 17500 }))
+const uri = 'data:audio/mpeg;base64,YQ=='
+const response = (provider = 'mimo', mime = 'audio/mpeg') =>
+  new Response('a', {headers:{'x-tts-provider':provider,'content-type':mime}})
+const session = { fetch: vi.fn(() => Promise.resolve(response())) }
 
 it('uses one stage, bounds speech and only reports playback after the renderer ends', async () => {
   expect(await liveStage('speak', '你好')).toContain('请先打开')
+  mock.load.mockResolvedValue(undefined)
+  mock.speak.mockResolvedValueOnce(true)
   await liveStage('show')
-  await liveStage('show')
+  await liveStage('portrait')
+  expect(await liveStage('gesture', 'wave')).toContain('已切换')
+  expect(mock.speak).toHaveBeenLastCalledWith('window.gesture("wave")')
+  expect(await liveStage('gesture', 'unknown')).toContain('未知')
   expect(mock.load).toHaveBeenCalledTimes(1)
   expect(mock.load).toHaveBeenCalledWith(expect.stringContaining('live-stage.html'))
   expect(await liveStage('speak', '好'.repeat(241))).toContain('240')
-  expect(mock.exec).not.toHaveBeenCalled()
-  mock.exec.mockImplementation((_cmd, _args, _opts, cb) => cb(null))
+  expect(await liveStage('gesture', 'heart')).toContain('未知')
+  expect(session.fetch).not.toHaveBeenCalled()
+  const speak = (text: string) => liveStage('speak', text, session)
+  session.fetch.mockResolvedValueOnce(response('edge'))
+  expect(await speak('拒绝其他来源')).toContain('未收到 MiMo')
+  session.fetch.mockResolvedValueOnce(response('mimo', 'text/html'))
+  expect(await speak('无效音频')).toContain('无效')
+  session.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  expect(await speak('不可用')).toContain('503')
+  expect(mock.speak).not.toHaveBeenCalledWith(expect.stringContaining('narrate'))
   mock.speak.mockResolvedValueOnce('error')
-  expect(await liveStage('speak', '测试')).toContain('失败')
+  expect(await speak('测试')).toContain('失败')
   mock.speak.mockResolvedValue('ended')
-  expect(await liveStage('speak', '小C"欢迎你')).toContain('播放完毕')
-  expect(mock.exec.mock.calls.at(-1)?.[1].slice(-2)).toEqual(['--', '小C"欢迎你'])
-  expect(mock.speak).toHaveBeenLastCalledWith('window.narrate(' + JSON.stringify('小C"欢迎你') + ',"YQ==")')
-  const pending = liveStage('speak', '中止')
+  const text = '小C"欢迎你'
+  expect(await speak(text)).toContain('播放完毕')
+  expect(session.fetch).toHaveBeenLastCalledWith('http://127.0.0.1:17500/api/tts/audio?' + new URLSearchParams({ text }),
+    expect.objectContaining({ credentials: 'include', redirect: 'error' }))
+  expect(mock.speak).toHaveBeenLastCalledWith('window.narrate(...' + JSON.stringify([text, uri, '']) + ')')
+  session.fetch.mockClear()
+  expect(await liveStage('demo', undefined, session)).toContain('播放完毕')
+  expect(session.fetch).toHaveBeenCalledTimes(7)
+  expect(mock.speak).toHaveBeenLastCalledWith(expect.stringContaining('"bow"'))
+  const pending = speak('中止')
   expect(await liveStage('speak', '重复')).toContain('进行中')
   await liveStage('stop')
   expect(await pending).toContain('已停止')
