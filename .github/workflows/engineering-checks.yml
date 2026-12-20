@@ -750,7 +750,8 @@ jobs:
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_legacy_recursive_row_is_quarantined_and_sql_continues \
             tests/test_neuro_bus/test_learning_checkpoint_isolation.py \
-            tests/test_neuro_bus/test_learning_sample_numeric_bounds.py
+            tests/test_neuro_bus/test_learning_sample_numeric_bounds.py \
+            tests/test_neuro_bus/test_learning_persisted_depth.py::test_decomposition_recall_isolates_persisted_depth
           python - <<'PY'
           import os
           from pathlib import Path
@@ -781,6 +782,28 @@ jobs:
           assert all(
               case.find(tag) is None
               for case in recursive_cases for tag in ("skipped", "failure", "error")
+          )
+          decomposition_cases = [
+              case for case in report.iter("testcase")
+              if case.attrib.get("classname", "").endswith(".test_learning_persisted_depth")
+          ]
+          expected_decomposition = {
+              frozenset((backend, failure))
+              for backend in ("sqlite", "postgres")
+              for failure in ("malformed", "event_decode", "row_digest", "projection_digest",
+                              "source_decode", "source_digest", "oversized_int", "invalid_kind")
+          }
+          prefix = "test_decomposition_recall_isolates_persisted_depth["
+          assert len(decomposition_cases) == len(expected_decomposition)
+          assert all(case.attrib["name"].startswith(prefix) and case.attrib["name"].endswith("]")
+                     for case in decomposition_cases)
+          assert {
+              frozenset(case.attrib["name"][len(prefix):-1].split("-"))
+              for case in decomposition_cases
+          } == expected_decomposition
+          assert all(
+              case.find(tag) is None
+              for case in decomposition_cases for tag in ("skipped", "failure", "error")
           )
           numeric_cases = [
               case for case in report.iter("testcase")
