@@ -781,3 +781,34 @@ def test_chat_evidence_isolates_damaged_history_metadata(history_store, raw):
     assert "1. 甲（#11）" in rows[2]["content"]
     with task_conversation_store.get_db() as db:
         assert db.get(AIConversation, damaged).conversation_metadata == raw
+
+
+@pytest.mark.parametrize("field,value", [
+    ("status", ["completed"]),
+    ("run_id", "\ud800"),
+    ("turn_id", "\ud800"),
+], ids=["status-shape", "run-surrogate", "turn-surrogate"])
+def test_restore_snapshot_discards_invalid_projection_without_erasing_scope(field, value):
+    def row(scope, damaged=False):
+        harness = {"recall_bound": True, "conversation_key": scope,
+                   "turn_id": "turn-1", "run_id": "run-1"}
+        summary = {"status": "completed"}
+        if damaged:
+            (summary if field == "status" else harness)[field] = value
+        return {"role": "assistant", "content": scope,
+                "metadata": json.dumps({"business_harness": harness, "summary": summary}),
+                "timestamp": None}
+
+    restored = memory._restore_snapshot(
+        {"messages": [row("foreign", True), row("local", True), row("local")]},
+        key="local",
+    )
+    damaged, healthy = restored["turns"]
+    assert damaged["content"] == healthy["content"] == "local"
+    assert damaged["status"] == "unknown"
+    assert damaged["turn_id"] == ""
+    assert damaged["payload"]["run_id"] is None
+    assert healthy["status"] == "completed"
+    assert restored["receipts"]["turn-1"]["payload"]["run_id"] == "run-1"
+    assert set(restored["receipts"]) == {"turn-1"}
+    json.dumps(restored, ensure_ascii=False).encode("utf-8")
