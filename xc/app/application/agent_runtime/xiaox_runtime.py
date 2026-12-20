@@ -1778,17 +1778,24 @@ async def run_xiaox_agent(
                                     ensure_ascii=False,
                                 )
                                 continue
-                            if needs_evidence and not is_honest_unavailable_reply(output):
-                                result.update(
-                                    error_code="tool_evidence_missing",
-                                    error=(
-                                        "任务要求查询或操作平台业务数据，但未调用任何平台工具，"
-                                        "未取得执行回执，结果未发布。"
-                                    ),
-                                    output=(
-                                        "未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。"
-                                    ),
-                                )
+                            if needs_evidence:
+                                if is_honest_unavailable_reply(output):
+                                    # An admission does not attest to any other model claims.
+                                    texts.clear()
+                                    texts["unverified_reply"] = (
+                                        "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
+                                    )
+                                else:
+                                    result.update(
+                                        error_code="tool_evidence_missing",
+                                        error=(
+                                            "任务要求查询或操作平台业务数据，但未调用任何平台工具，"
+                                            "未取得执行回执，结果未发布。"
+                                        ),
+                                        output=(
+                                            "未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。"
+                                        ),
+                                    )
                             break
                         plan_delivery = None
                         if structured_plan:
