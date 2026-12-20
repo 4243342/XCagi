@@ -38,6 +38,15 @@ export async function scene(){
   const ink=document.querySelector('#line').getContext('2d'), bay=new Image(), d=director(), perform=performer()
   bay.src='./little-c/bay.png'
   const [draw]=await Promise.all([makeHost(host),bay.decode()])
+  // Rasterize the two star glows once. Per-frame blur caused a stall for each star.
+  const stars=[1.4,6.4].map(radius=>{
+    const sprite=document.createElement('canvas')
+    sprite.width=sprite.height=48
+    const ctx=sprite.getContext('2d')
+    ctx.shadowBlur=7;ctx.shadowColor='#bde6ff'
+    star(ctx,24,24,radius,1)
+    return sprite
+  })
   let w,h,wide,fade,lastText=''
   function resize(){
     wide=host.clientWidth>=host.clientHeight
@@ -57,8 +66,11 @@ export async function scene(){
     if(host.dataset.emotion!==act.name)host.dataset.emotion=act.name
     const scale=1.035+.012*sin(.32*t), bw=h*bay.width/bay.height*scale
     back.drawImage(bay,(w-bw)*(wide?.5:.59)+11*sin(.29*t),-h*.024,bw,h*scale)
-    back.shadowBlur=7;back.shadowColor='#bde6ff'
-    for(let i=0;i<96;i++)star(back,(i*457.14+76)%w,h*(.012+.554*((.1967*i)%1)),1.4+5*(i%7===0),.53+.44*sin(t*(1+i%3*.24)+i))
+    for(let i=0;i<96;i++){
+      back.globalAlpha=.53+.44*sin(t*(1+i%3*.24)+i)
+      back.drawImage(stars[i%7===0?1:0],(i*457.14+76)%w-24,h*(.012+.554*((.1967*i)%1))-24)
+    }
+    back.globalAlpha=1
     const u=act.name==='surprise'?act.age:(t+1.6)%9.8
     if(u<1.75){
       const x=w*(.5-.36*u),y=h*.04+u*185
@@ -67,7 +79,6 @@ export async function scene(){
       back.globalAlpha=sin(PI*u/1.75)**2;back.strokeStyle=tail;back.lineWidth=2
       back.beginPath();back.moveTo(x,y);back.lineTo(x+216,y-105);back.stroke();back.globalAlpha=1
     }
-    back.shadowBlur=0
     draw(t,pose,open,round,act,1.007+.019*(1-cos(.51*t))+.033*pose.focus+.025*act.blush+.018*act.focus,air)
     ink.clearRect(0,0,w,h);ink.fillStyle=fade;ink.fillRect(0,0,w,h)
     for(let i=0;i<18;i++){
