@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from concurrent.futures import wait
@@ -47,11 +46,10 @@ HISTORY_WINDOW_MESSAGES = 16
 def _history_row_content(item: dict[str, Any], scope: str) -> str | None:
     """把澄清候选带回历史正文，追问才能用序号指代上一轮目标。"""
     content = str(item.get("content") or "")
-    try:
-        metadata = json.loads(str(item.get("metadata") or "{}"))
-    except (TypeError, ValueError):
-        return content
-    if not isinstance(metadata, dict):
+    from app.domain.shared_services.conversation_service import read_chat_metadata
+
+    metadata = read_chat_metadata(str(item.get("metadata") or "{}"))
+    if metadata is None:
         return content
     harness = metadata.get("business_harness")
     summary = metadata.get("summary")
