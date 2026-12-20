@@ -1,5 +1,7 @@
 """Persisted learning events must isolate input recursion failures."""
 
+import json
+
 import pytest
 from sqlalchemy import select
 
@@ -100,7 +102,16 @@ def test_persisted_original_run_depth_invalidates_only_bound_sample(persisted_le
 
 @pytest.mark.parametrize(
     "failure",
-    ["malformed", "event_decode", "row_digest", "projection_digest", "source_decode", "source_digest"],
+    [
+        "malformed",
+        "event_decode",
+        "row_digest",
+        "projection_digest",
+        "source_decode",
+        "source_digest",
+        "oversized_int",
+        "invalid_kind",
+    ],
 )
 def test_decomposition_recall_isolates_persisted_depth(persisted_ledger, monkeypatch, failure):
     store, factory = persisted_ledger
@@ -157,6 +168,12 @@ def test_decomposition_recall_isolates_persisted_depth(persisted_ledger, monkeyp
             record.payload = deep
         elif failure == "source_decode":
             source.payload_json = deep
+        elif failure == "oversized_int":
+            record.payload = '{"extra":{},"payload":' + "1" * 5000 + "}"
+        elif failure == "invalid_kind":
+            damaged = json.loads(record.payload)
+            damaged["extra"]["decomposition_experience"]["kind"] = []
+            record.payload = storage.canonical(damaged)
         raw_event, raw_source = record.payload, source.payload_json
 
     original_digest = storage.digest
