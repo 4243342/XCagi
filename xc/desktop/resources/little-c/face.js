@@ -1,11 +1,9 @@
 // Portrait-space landmarks, in the original 1086 × 1448 art.
 export function facePainter(art) {
   const canvas = document.createElement('canvas')
-  canvas.width = 656
-  canvas.height = 540
+  canvas.width = 656; canvas.height = 540
   const c = canvas.getContext('2d')
-  c.scale(2,2)
-  c.translate(-492, -326)
+  c.setTransform(2,0,0,2,-984,-652)
   function glow(x, y, w, h, color, core=.68) {
     c.save()
     c.translate(x, y)
@@ -29,7 +27,7 @@ export function facePainter(art) {
      iris:[729,433,19.5,16,.43], scale:-.76}
   ]
   const skin=canvas.cloneNode(), t=skin.getContext('2d')
-  t.setTransform(2,0,0,2,-984,-652)
+  t.setTransform(c.getTransform())
   t.drawImage(art,492,326,328,270,492,326,328,270)
   // Retain the hairline on both sides when painting the sockets.
   t.clip(new Path2D('M529 360 H800 V404 L767 462 H520 Z'))
@@ -62,9 +60,10 @@ export function facePainter(art) {
     const curve=(y1,y2)=>{c.beginPath();c.moveTo(ax,ay);c.bezierCurveTo(bx,y1,cx,y2,ex,ey)}
     const at=(p,q,r,z,u)=>p*(1-u)**3+3*q*u*(1-u)**2+3*r*u*u*(1-u)+z*u**3
     c.save()
-    glow(ax+2*s,ay,26*a,20*a,'#c5566b9a',.14)
+    c.globalAlpha=1-.76*k
+    glow(ax+2*s,ay,26*a,20*a,'#c5566b8c',.14)
     if(k<1){
-      c.save()
+      c.globalAlpha=1;c.save()
       curve(by,cy);c.bezierCurveTo(cx,my,bx,ly,ax,ay);c.clip()
       c.fillStyle=white;c.fillRect(x-65,y-24,135,57)
       c.fillStyle=corners;c.fillRect(x-65,y-24,135,57)
@@ -74,7 +73,7 @@ export function facePainter(art) {
       c.drawImage(art,x-27,y-21,54,42,x-27,y-21,54,42)
       glow(x+(right?-2:1),y-5,1.5+spark*.64,1.7+spark*.64,'#fffafcdd')
       c.restore()
-      curve(by,cy);c.lineWidth=12*a;c.strokeStyle='#60406b26';c.shadowBlur=7;c.shadowColor='#34163081';c.stroke()
+      curve(by,cy);c.lineWidth=12*a;c.strokeStyle='rgba(76,44,76,'+(.14+.36*k*k)+')';c.shadowBlur=7;c.shadowColor='#34163081';c.stroke()
       c.restore()
       curve(ly,my);c.bezierCurveTo(cx,my+12*a,bx,ly+20*a,ax-9*s,ay+4*a)
       rim(x,y,at(0,ly-bottom[0],my-bottom[1],0,.5)-.55,.85*(1-k)**2)
