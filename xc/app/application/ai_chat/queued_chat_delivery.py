@@ -8,7 +8,10 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from app.application.ai_chat.chat_delivery_validation import valid_chat_queue_metadata
+from app.application.ai_chat.chat_delivery_validation import (
+    _delivery_scope,
+    valid_chat_queue_metadata,
+)
 from app.application.ai_chat.chat_recovery_write import (
     ReplySweep,
     begin_reply_write,
@@ -311,28 +314,6 @@ def decide_delivery(
         if not repository.save_if_unchanged_in_session(db, updated, run):
             raise XiaoxBindingError("delivery_changed", "签收时原任务版本已变化")
     return {"manifest": manifest, "acceptance": acceptance}
-
-
-def _delivery_scope(run: AgentRun) -> dict[str, Any] | None:
-    context = _mapping(run.metadata.get("runtime_context"))
-    session = str(context.get("session_id") or context.get("conversation_id") or "")
-    revision = context.get("_conversation_revision")
-    if (
-        not run.user_id
-        or not session
-        or type(revision) is not int
-        or context.get("session_id")
-        and context.get("conversation_id")
-        and str(context["session_id"]) != str(context["conversation_id"])
-    ):
-        return None
-    return {
-        "user_id": run.user_id,
-        "tenant_id": str(context.get("tenant_id") or ""),
-        "mod_id": str(context.get("mod_id") or context.get("active_mod_id") or ""),
-        "session_id": session,
-        "conversation_revision": revision,
-    }
 
 
 def _delivery_outcome_matches(run: AgentRun, result: dict[str, Any]) -> bool:

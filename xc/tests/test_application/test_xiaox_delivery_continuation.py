@@ -438,3 +438,40 @@ def test_verified_child_receipt_continuation_repairs_original_turn(delivery_stat
     unrelated = copy.deepcopy(run)
     unrelated.metadata["_xiaox_queued_request"]["task"] = "另一项无关任务"
     assert queued_delivery_status(unrelated) is None
+
+
+@pytest.mark.parametrize(
+    "context, expected_session",
+    [
+        ({"session_id": "s", "_conversation_revision": 1}, "s"),
+        ({"conversation_id": "s", "_conversation_revision": 0}, "s"),
+        ({"session_id": "s", "conversation_id": "s", "_conversation_revision": 1}, "s"),
+        ({"session_id": "s", "conversation_id": "other", "_conversation_revision": 1}, None),
+        ({"session_id": "s", "_conversation_revision": True}, None),
+        ({"session_id": "s", "_conversation_revision": "1"}, None),
+        ({"_conversation_revision": 1}, None),
+        (["malformed"], None),
+    ],
+)
+def test_delivery_scope_projection_preserves_saved_identity(context, expected_session):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.ai_chat.chat_delivery_validation import _delivery_scope
+    from app.application.ai_chat.queued_chat_delivery import _delivery_scope as delivery_scope
+
+    run = AgentRun("owner", "task")
+    run.metadata["runtime_context"] = context
+    before = copy.deepcopy(run.to_dict())
+    assert delivery_scope is _delivery_scope
+    expected = (
+        {
+            "user_id": "owner",
+            "tenant_id": "",
+            "mod_id": "",
+            "session_id": expected_session,
+            "conversation_revision": context["_conversation_revision"],
+        }
+        if expected_session is not None
+        else None
+    )
+    assert delivery_scope(run) == expected
+    assert run.to_dict() == before
