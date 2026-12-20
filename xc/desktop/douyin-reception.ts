@@ -158,7 +158,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     path: string; number: string; opened: HTMLElement; editor?: HTMLElement; chat?: HTMLElement
   } }
   if (!fields.length) {
-    if (action === 'open') {
+    if (action === 'open' || action === 'read') {
       const button = label(document.body, '私信')
       if (button && name) {
         world.inbox = {path, number, opened: button}
@@ -169,19 +169,26 @@ async function surface(profile: string, action: string, expected: string, reply:
   }
   if (fields.length !== 1 || !name) return { number, status: '无法唯一确认私信输入框' }
   const editor = fields[0], rect = editor.getBoundingClientRect()
-  const header = Array.from(document.querySelectorAll<HTMLElement>('[class*="ChatHeadertitle"]'))
-    .find(e => visible(e) && text(e))
+  const header = all(document.body,'[class*="ChatHeadertitle"]').find(e => text(e))
   // 昵称在主页 h1 与聊天标题栏可能差一个装饰 emoji/状态后缀，按字母数字汉字归一化比对。
   const normalizeTitle = (value: string) => value.replace(/[^\p{L}\p{N}_-]+/gu, '').toLowerCase()
-  if (header && normalizeTitle(text(header)) !== normalizeTitle(name))
-    return { number, status: '等待核对本人会话标题' }
+  const stale = (status: string) => ({number, status, reconnect: String(!text(editor) &&
+    !(editor as HTMLTextAreaElement).value && !editor.querySelector('img,video,[style*="background-image"]'))})
+  if (header && normalizeTitle(text(header)) !== normalizeTitle(name)) {
+    // Streak badges are separate elements. Never trim digits from an actual nickname.
+    const title = document.evaluate('string((.//text()[normalize-space()])[1])', header, null, XPathResult.STRING_TYPE, null).stringValue.trim()
+    const suffix = text(header).slice(title.length).trim()
+    if (!world.inbox || world.inbox.path !== path || world.inbox.number !== number ||
+        !title || title !== name || !text(header).startsWith(title) || !/^\d+$/.test(suffix))
+      return stale('等待核对本人会话标题' + (title === name ? '（附加标记）' : '（昵称不一致）'))
+  }
   let chat = editor.closest<HTMLElement>('[class*="componentsRightPanelnotHeaderArea"],[class*="componentsRightPanelwrapper"]')
   if (!chat) {
     chat = editor.parentElement
     while (chat && chat !== document.body && !label(chat, name)) chat = chat.parentElement
   }
   if (!chat || chat === document.body || (!header && !label(chat, name)) || chat.getBoundingClientRect().width > rect.width + 360)
-    return { number, status: '等待核对本人会话标题' }
+    return stale('等待核对私信窗口范围')
   const inbox = world.inbox
   if (inbox && inbox.path === path && inbox.number === number && !chat.contains(inbox.opened)) {
     inbox.editor = editor
@@ -340,12 +347,8 @@ async function surface(profile: string, action: string, expected: string, reply:
     return mediaDraft() ? {state:'ready'} : {state:'changed', error:'图片或视频未进入输入框'}
   }
   if (action === 'send' || action === 'confirm' || action === 'append') {
-    if (action === 'append') {
-      if (id !== expected || direction !== 'out' || !linked) return { state: 'changed', error: '来信有变化，未发送' }
-    } else if (action === 'confirm') {
-      // 任务回执追加在已发确认语之后，最后一条方向就是 out；确认只看会话指纹和草稿。
-      if (id !== expected || !linked) return { state: 'changed', error: '来信有变化，未发送' }
-    } else if (id !== expected || direction !== 'in' || !linked) return { state: 'changed', error: '来信有变化，未发送' }
+    const wrongSide = action === 'append' ? direction !== 'out' : action === 'send' && direction !== 'in'
+    if (id !== expected || !linked || wrongSide) return { state: 'changed', error: '来信有变化，未发送' }
     if (action === 'confirm') return {state:document.activeElement===editor && ((editor as HTMLTextAreaElement).value || text(editor))===reply?'ready':'changed'}
     return submit(editor, editor.parentElement!)
   }
@@ -400,6 +403,9 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
   }
   admin.once('destroyed', stop)
   admin.on('did-start-navigation', e => { if (e.isMainFrame && !e.isSameDocument) stop() })
+  const reloadProfile = (win: BrowserWindow, slug: string) =>
+    win.loadURL(origin + '/user/' + slug).catch(() => console.warn('[小X接待] 原主页重载未完成'))
+  const retryAt = new WeakMap<BrowserWindow, number>()
   async function inspect(win: BrowserWindow, action: string, id = '', reply = ''): Promise<Data> {
     const guest = [...guests].find(([, w]) => w === win)?.[0]
     if (win.isDestroyed() || (!guest && ![self,peer,reader].includes(win))) throw Error('接待已停止')
@@ -410,6 +416,18 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     const args = [guest || profile,action.replace('comment:',''),id,reply].map(v=>JSON.stringify(v)).join(',')
     try {
       const result = await page.executeJavaScriptInIsolatedWorld(1001, [{code: '(' + (comment ? comments : surface).toString() + ')(' + args + ',' + arm.toString() + ')'}])
+      if (action === 'open' || action === 'read') {
+        if (result?.id || result?.empty === 'true') retryAt.delete(win)
+        else if (result?.reconnect === 'true' && !pending && !win.isDestroyed() && live()) {
+          const now = Date.now(), due = retryAt.get(win)
+          if (!due) retryAt.set(win, now + 6000)
+          else if (now >= due) {
+            retryAt.set(win, now + 60000)
+            console.info('[小X接待] 重新核对原主页', guest ? 'guest' : 'dm', result.status)
+            void reloadProfile(win, guest || profile)
+          }
+        }
+      }
       if (action !== 'media' || !result || typeof result.mediaRefs !== 'string') return result
       try {
         const refs = JSON.parse(result.mediaRefs) as Array<{kind?: string, url?: string, inline?: string}>
@@ -590,6 +608,15 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       pending = undefined
       return {status:'已跳过已登记来信'}
     }
+    async function verified(win: BrowserWindow, id: string) {
+      do {
+        const proof = await inspect(win,'verify',id,data.reply)
+        if (proof.visible==='true') return true
+        if (proof.visible==='false') await wake(win)
+        else await delay(500)
+      } while (Date.now()-submitted < 4000 && current===self)
+      return false
+    }
     if (['send','commit','readback'].includes(data.action)) {
       const event = pending
       if (data.action==='send') generated = Date.now()
@@ -742,12 +769,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         }
         return {error:'新窗口未确认评论，保留记录，下次仅核对不重发'}
       }
-      do {
-        const proof = await inspect(win,'verify',event.id,data.reply)
-        if (proof.visible==='true') return receipt()
-        if (proof.visible==='false') await wake(win)
-        else await delay(500)
-      } while (Date.now()-submitted < 4000 && current===self)
+      if (await verified(win,event.id)) return receipt()
       return {error:'发送状态未确认，已暂停，请在抖音核对，勿重发'}
     }
     const dm = snapshot || await inspect(chat,'read')
@@ -767,30 +789,16 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       console.info('[小X接待] 提交任务回执 dm')
       chat.webContents.sendInputEvent({type:'keyDown',keyCode:'Enter'})
       chat.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'})
-      do {
-        const proof = await inspect(chat, 'verify', dm.id, data.reply)
-        if (proof.visible === 'true')
-          return {action:'receipt', service, owner, guest:'', channel:'dm', event:data.followup || '', reply:data.reply, status:'已在原会话读回'}
-        if (proof.visible === 'false') await wake(chat)
-        else await delay(500)
-      } while (Date.now()-submitted < 4000 && current===self)
+      if (await verified(chat,dm.id))
+        return {action:'receipt', service, owner, guest:'', channel:'dm', event:data.followup || '', reply:data.reply, status:'已在原会话读回'}
       return {error:'发送状态未确认，请在抖音核对，勿重发'}
     }
-    let changedInbox=false, refreshOwner=false
-    if (dm.id && dm.number===owner && me.unread) {
-      const increased = unread>=0 && Number(me.unread)>unread
-      if (unread<0 || increased || reopening) console.info('[小X接待] 私信同步', reopening?'已重连':increased?'未读增加':'已建立',dm.direction)
-      changedInbox=increased
-      unread = Number(me.unread)
-      if (increased && !reopening && dm.clean==='true' && seen.has(hash('dm'+dm.id))) {
-        // The badge is only a wakeup. Re-read the original bound profile, preserving seen IDs.
-        refreshOwner = true
-      }
-      if (dm.id) reopening = false
-    }
+    const changedInbox = !!me.unread && unread >= 0 && Number(me.unread) > unread
+    if (me.unread) unread = Number(me.unread)
+    const refreshOwner = changedInbox && !reopening && dm.clean === 'true' && seen.has(hash('dm'+dm.id))
+    if (dm.id) reopening = false
     const notes = await notifications(current)
     if (current!==self || !live()) return {status:'等待本机连接恢复'}
-    if (dm.number!==owner) return {status:dm.status || '核对会话中'}
     const events: Data[] = []
     function collect(item: Data, guest = '') {
       if (!item.id) return
@@ -800,10 +808,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       const fingerprint = (id: string) => hash(channel + guest + id)
       if (!ready.has(key)) {
         ready.add(key)
-        if (guest || (!catchup && !latestDM)) {
-          seen.add(fingerprint(item.id))
-          return
-        }
+        if (guest || (!catchup && !latestDM)) return void seen.add(fingerprint(item.id))
         if (latestDM) item.message = rows[0][1]
       }
       if (item.direction !== 'in' || !item.message || seen.has(fingerprint(item.id))) return
@@ -828,11 +833,8 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     })))
     if (current!==self || !live()) return {status:'接待已停止'}
     for (const {slug,win,item} of snapshots) {
-      if (guests.get(slug)!==win || !item.number || item.number===owner || item.number===service) {
-        guestInfo.delete(slug)
-        continue
-      }
-      if (!item.id && item.empty!=='true') { guestInfo.delete(slug); continue }
+      if (guests.get(slug)!==win || !item.number || item.number===owner || item.number===service ||
+          (!item.id && item.empty!=='true')) { guestInfo.delete(slug); continue }
       const key = item.id ? hash('guest'+slug+item.id) : ''
       const before = guestInfo.get(slug)
       const incoming = item.direction==='in' && item.linked==='true'
@@ -887,19 +889,13 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     }
     if (refreshOwner) {
       reopening = true
-      try {
-        await chat.loadURL(origin+'/user/'+profile)
-      } catch {
-        // 页面自身重定向或并发刷新会中止本次加载，交给下一轮核对，不中断接待。
-      }
+      await reloadProfile(chat, profile)
       return {status:'正在同步本人会话'}
     }
     if (notes.list) ready.add('comment')
     const status = [dm.status,notes.status,commentNotice,guests.size ? '仅聊天好友 '+connected+'/'+guests.size : ''].filter(Boolean).join(' · ')
-    if (lastStatus !== status) {
-      lastStatus = status
-      console.info('[小X接待]',status)
-    }
+    if (lastStatus !== status) console.info('[小X接待]',status)
+    lastStatus = status
     armed = Boolean(dm.id && notes.list)
     return {status, guestInfo:JSON.stringify(Object.fromEntries(guestInfo)), watch:armed ? 'ready' : ''}
   })
