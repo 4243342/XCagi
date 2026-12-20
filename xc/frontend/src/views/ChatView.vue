@@ -45,7 +45,7 @@
         :load-earlier="loadEarlierMessages"
         :proactive-suggestions="proactiveSuggestionsByMessage"
         @pick-proactive-suggestion="pickProactiveSuggestion"
-        :messages="messages"
+        :messages="displayMessages"
         @retry-save="retryMessageSave"
         :is-loading="isLoading"
         :is-streaming-reply="isStreamingReply"
@@ -416,7 +416,12 @@ import { captureAuthSession } from '@/utils/authSessionCache'
 import { readChatComposerDraft, writeChatComposerDraft } from '@/utils/chatComposerDraft'
 import { createChatComposerImeGuard } from '@/utils/chatComposerIme'
 import { plainTextFromChatHtml } from '@/utils/sanitizeHtml'
+import { escapeHtml } from '@/utils'
+import { isWelcomeMessage } from '@/composables/useChatPersistence'
+import type { ChatMessage } from '@/composables/useChatMessages'
+import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 import chatApi from '@/api/chat'
+import agentRunsApi, { type AgentTaskSummary } from '@/api/agentRuns'
 import { ApiError } from '@/api/core'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
 import { resolveWorkspaceSessionId, useRoutedTaskWorkspace, useTaskApprovalFeedback } from '@/composables/useRoutedTaskWorkspace'
@@ -594,6 +599,7 @@ onBeforeUnmount(() => window.removeEventListener('xcagi:retry-last-failed-turn',
 const {
   workspaceTaskId,
   workspaceMode,
+  activeWorkspaceSummary,
   visibleTaskList,
   visibleFilteredTaskList,
   visibleActiveTaskId,
@@ -609,6 +615,57 @@ const {
     loadSession,
     taskSummaries: storeToRefs(taskCenterStore).tasks,
   })
+
+// A historical task may predate the current conversation scope (or its messages
+// may be unavailable). Keep its real failure/output visible instead of falling
+// back to the generic welcome screen.
+const workspaceTaskDetail = ref<AgentTaskSummary | null>(null)
+watch([workspaceTaskId, () => activeWorkspaceSummary.value?.task_id, () => activeWorkspaceSummary.value?.active_run_id], async ([taskId]) => {
+  if (!taskId) {
+    workspaceTaskDetail.value = null
+    return
+  }
+  if (activeWorkspaceSummary.value?.active_run) return
+  try {
+    const response = await agentRunsApi.getTask(taskId)
+    if (workspaceTaskId.value === taskId && response?.success && response.data?.task_id === taskId) {
+      workspaceTaskDetail.value = response.data
+    }
+  } catch { /* Keep the task summary fallback. */ }
+}, { immediate: true })
+const workspaceTaskMessage = computed<ChatMessage | null>(() => {
+  if (!workspaceMode.value) return null
+  const hasConversationContent = messages.value.some(message =>
+    plainTextFromChatHtml(message.content).trim() && !isWelcomeMessage(message))
+  if (hasConversationContent) return null
+  const detail = workspaceTaskDetail.value?.task_id === workspaceTaskId.value ? workspaceTaskDetail.value : null
+  const summary = activeWorkspaceSummary.value || detail
+  const run = summary?.active_run || summary?.runs?.[0] || detail?.active_run || detail?.runs?.[0] || null
+  if (!summary && !run) return null
+  const status = String(run?.status || summary?.status || '').trim()
+  const request = String(run?.message || summary?.title || '').trim()
+  const error = String(run?.error || '').trim()
+  const outputRecord = run?.final_output && typeof run.final_output === 'object'
+    ? run.final_output as Record<string, unknown>
+    : {}
+  const xiaoxResult = outputRecord.xiaox_result && typeof outputRecord.xiaox_result === 'object'
+    ? outputRecord.xiaox_result as Record<string, unknown>
+    : {}
+  const output = [xiaoxResult.output, outputRecord.output].find(value => typeof value === 'string' && value.trim()) as string | undefined
+  const lines: string[] = []
+  if (status) lines.push(`任务状态：${taskStatusLabel(status)}`)
+  if (request) lines.push(`原始请求：${request}`)
+  if (error) lines.push(`失败原因：${error}`)
+  if (output) lines.push(`执行结果：${output}`)
+  if (!lines.length) return null
+  return {
+    role: 'ai',
+    content: lines.map(line => escapeHtml(line)).join('<br>'),
+    time: '',
+  }
+})
+const displayMessages = computed<ChatMessage[]>(() =>
+  workspaceTaskMessage.value ? [workspaceTaskMessage.value] : messages.value)
 
 // Workspace commands are UI intents, not agent or business execution routes.
 // Ignore deactivated keep-alive instances and routed task workspaces.
@@ -918,11 +975,11 @@ const {
 let voiceWarmTimer: number | undefined
 let restoreGeneration = 0
 let restoreActive = true
-const adminReloadKey = () => buildChatScopedKey('admin_reload_', 'turn', modsStore.activeModId, chatScope.value)
+const adminReloadKey = () => buildChatScopedKey('admin_reload_', 'turn', '', chatScope.value)
 function rememberRunningConversation() {
   if (!adminConsole || !isDurableChatScope(chatScope.value) || resolveWorkspaceSessionId(props)) return
   try {
-    if (restoreActive && (isLoading.value || observingRun.value)) sessionStorage.setItem(adminReloadKey(), currentSessionId.value)
+    if (restoreActive && (isLoading.value || observingRun.value || isExecuting.value)) sessionStorage.setItem(adminReloadKey(), currentSessionId.value)
     else sessionStorage.removeItem(adminReloadKey())
   } catch { /* Server history remains available. */ }
 }

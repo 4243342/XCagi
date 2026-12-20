@@ -86,6 +86,10 @@ export function useModsActiveSelection(deps: ModsActiveSelectionDeps) {
     }
     const entitled = entitledModIds.value
     if (!entitled.length) return
+    if (isAdminConsoleSpa()) {
+      setActiveModId('')
+      return
+    }
 
     const sessionCurrent = captureAuthSession()
     await bootstrapHostConfig()
@@ -125,6 +129,11 @@ export function useModsActiveSelection(deps: ModsActiveSelectionDeps) {
    */
   async function syncActiveModWithServerIndustry(): Promise<void> {
     if (clientModsUiOff.value || !mods.value.length) return
+    // 管理端始终使用宿主作用域，不得被账号行业自动切换到行业扩展包。
+    if (isAdminConsoleSpa()) {
+      setActiveModId('')
+      return
+    }
     const current = String(activeModId.value || '').trim()
     if (current) {
       // 已经有用户选定的 active mod，server 行业以它为准，不再反向覆盖

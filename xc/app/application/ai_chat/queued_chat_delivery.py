@@ -34,7 +34,7 @@ def _mapping(value: Any) -> dict[str, Any]:
 
 
 def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[dict, dict]:
-    """Bind final acceptance to the original goal and current scoped SQL receipts."""
+    """Bind final acceptance to the goal and current scoped receipts."""
     from app.application.agent_orchestrator.artifact_files import verified_delivery_artifacts
     from app.application.agent_orchestrator.run_audit_scope import _independently_verified_child
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
@@ -409,6 +409,19 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
     ):
         return None, False
     latest = _mapping(requests.get(str(pending.get("request_key") or "")))
+    latest_result = _mapping(latest.get("result"))
+    pending_task = pending.get("task")
+    continuation = latest.get("source") == "verified_child_receipts" and isinstance(
+        pending_task, str
+    ) and (
+        pending_task == run.message
+        or pending_task.startswith(run.message + "\n\n【子任务最新回执】\n")
+    )
+    same_turn = (
+        isinstance(latest.get("turn_id"), str)
+        and pending.get("request_key")
+        == canonical_digest({"turn_id": latest["turn_id"], "owner": run.user_id})
+    )
     repaired = bool(
         run.status == "completed"
         and result.get("ok") is False
@@ -417,21 +430,18 @@ def queued_delivery_result(run: AgentRun, turn_id: str) -> tuple[dict[str, Any] 
             "runtime_current_request_key" not in run.metadata
             or pending.get("request_key") == run.metadata["runtime_current_request_key"]
         )
-        and pending.get("task") == run.message
+        and (pending_task == run.message or continuation)
         and pending.get("input_data") == run.metadata.get("_xiaox_input_data")
         and pending.get("answer_to_waiting_input") is False
         and latest.get("state") == "returned"
-        and isinstance(latest.get("turn_id"), str)
-        and pending.get("request_key")
-        == canonical_digest({"turn_id": latest["turn_id"], "owner": run.user_id})
-        and isinstance(latest.get("result"), dict)
-        and latest["result"].get("run_id") == run.run_id
-        and latest["result"].get("ok") is True
-        and latest["result"].get("execution_state") == "completed"
-        and _delivery_outcome_matches(run, latest["result"])
+        and (same_turn or continuation)
+        and latest_result.get("run_id") == run.run_id
+        and latest_result.get("ok") is True
+        and latest_result.get("execution_state") == "completed"
+        and _delivery_outcome_matches(run, latest_result)
     )
     if repaired:
-        result = latest["result"]
+        result = latest_result
     # Resuming a previously unclaimed task closes the old request as paused.
     # Never publish that superseded pause over the live queue acknowledgement.
     if result.get("execution_state") == "paused" and run.status in (
@@ -702,7 +712,7 @@ def reconcile_queued_chat_reply(
     publish: bool = True,
     sweep: ReplySweep | None = None,
 ) -> bool:
-    """Project the committed outcome of the original queue turn into its chat message."""
+    """Project the original queue turn's committed outcome to its chat message."""
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -820,13 +830,7 @@ def reconcile_pending_chat_replies(
     cursor: dict[str, str] | None = None,
     limit: int = 50,
 ) -> int:
-    """Retry only committed reply projections in the existing dispatcher recovery cycle.
-
-    The run ledger is the source; no model, tool, claim or business state is replayed.
-    Recent receipts are checked first; a bounded keyset sweep also reaches old
-    receipts without letting historical volume delay newly completed work.
-    Conversation revision and original queue bindings fence every actual write.
-    """
+    """Retry committed reply projections only; no model, tool or business state replays."""
     from itertools import chain
 
     from sqlalchemy import and_, or_
