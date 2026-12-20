@@ -313,6 +313,13 @@ async def test_rate_limit_wait_stops_when_asgi_client_disconnects():
 def test_unknown_usage_is_not_zero():
     assert response_usage({}) is None
     assert response_usage({"usage": {"input_tokens": -1, "output_tokens": 10}}) is None
+    assert response_usage({"usage": {"prompt_tokens": True, "completion_tokens": 1}}) is None
+    assert response_usage(
+        {"usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}}
+    ) == {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20}
+    assert response_usage(
+        {"usage": {"input_tokens": None, "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": None}}
+    ) == {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
 
 
 @pytest.mark.parametrize("problem", ["full", "busy"])

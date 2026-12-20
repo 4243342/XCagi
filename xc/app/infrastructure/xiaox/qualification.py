@@ -412,7 +412,9 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
                     if not isinstance(response, dict) or response.get("status") != "completed":
                         raise _QualificationError("runtime_stream_evidence_missing")
                     _validate_model_output(response)
-                    usage = response_usage(response)
+                    usage = response_usage(
+                        response if response.get("usage") is not None else value
+                    )
                     if usage is None:
                         raise _QualificationError("runtime_usage_evidence_missing")
                     terminal = response
