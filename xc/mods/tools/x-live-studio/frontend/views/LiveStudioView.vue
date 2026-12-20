@@ -1,9 +1,28 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 
 type Status = { state: string; account?: string; message: string }
 type Action = 'check' | 'open' | 'start'
 const bridge = (window as Window & { xcagiDesktop?: { liveStudio?: (action: Action) => Promise<Status> } }).xcagiDesktop?.liveStudio
+const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string, text?: string) => Promise<string> } }).xcagiDesktop?.liveStage
+const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
+const speaking = ref(false)
+const notice = ref('舞台只展示主播和字幕。请单独采集舞台窗口，避免共享桌面。')
+async function output(action: string) {
+  if (!stage) return
+  if (action === 'speak') {
+    speaking.value = true
+    notice.value = '正在合成并播放…'
+  }
+  try {
+    notice.value = await stage(action, action === 'speak' ? script.value : undefined)
+  } catch {
+    notice.value = '舞台连接失败，请重新打开舞台'
+  } finally {
+    if (action === 'speak') speaking.value = false
+  }
+}
+onBeforeUnmount(() => { if (speaking.value) void output('stop') })
 const busy = ref(false)
 const status = ref<Status>({ state: 'blocked', message: '请在 macOS 版小X桌面主窗口使用直播控制台' })
 
@@ -25,6 +44,17 @@ onMounted(() => run('check'))
   <main aria-label="小X直播">
     <small>抖音直播伴侣 · macOS</small>
     <h1>小X直播</h1>
+    <section v-if="stage">
+      <h2>小C直播舞台 · 横屏</h2>
+      <textarea v-model="script" rows="3" maxlength="240" aria-label="播报稿" :disabled="speaking" />
+      <div>
+        <button :disabled="speaking" @click="output('show')">打开舞台</button>
+        <button :disabled="speaking || !script.trim()" @click="output('speak')">播报并显示字幕</button>
+        <button :disabled="!speaking" @click="output('stop')">停止播报</button>
+        <button @click="output('close')">关闭舞台</button>
+      </div>
+      <p role="status">{{ notice }}</p>
+    </section>
     <section :aria-busy="busy">
       <h2>{{ status.account || '开播检查' }}</h2>
       <p role="status">{{ busy ? '正在处理，请留意系统确认窗口…' : status.message }}</p>
@@ -41,7 +71,8 @@ onMounted(() => run('check'))
 <style scoped>
 main { max-width: 680px; margin: 6vh auto; padding: 24px; }
 small { color: #088879; font-weight: 600; }
-section { padding: 24px; border: 1px solid #8494aa55; border-radius: 16px; }
+textarea { width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; margin: 14px 0; font: inherit; color: inherit; background: transparent; }
+section { margin-bottom: 16px; padding: 24px; border: 1px solid #8494aa55; border-radius: 16px; }
 h2 { margin: 0; font-size: 20px; }
 p { line-height: 1.7; opacity: .82; }
 div { display: flex; flex-wrap: wrap; gap: 10px; }

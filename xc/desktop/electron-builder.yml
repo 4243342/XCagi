@@ -13,6 +13,7 @@ files:
   - resources/icon.ico
   - resources/icon.png
   - resources/splash.html
+  - resources/live-stage.html
 extraResources:
   - from: ../dist/xcagi-backend
     to: backend

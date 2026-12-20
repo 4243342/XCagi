@@ -165,6 +165,12 @@ export function registerDesktopIpcHandlers(): void {
     install: getDesktopInstallIdentity(),
   }))
   handleTrusted('xcagi:open-kellai-desktop', () => openKellaiDesktop())
+  handleTrusted('xcagi:live-stage', async (event, action: unknown, input: unknown) => {
+    const win = desktopRuntime.mainWindow
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return '请在桌面主窗口操作'
+    const { liveStage } = await import('./live-stage.js')
+    return liveStage(action, input)
+  })
   handleTrusted('xcagi:live-studio', (event, action: unknown) => {
     const win = desktopRuntime.mainWindow
     if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) return { state: 'blocked', message: '请在桌面主窗口操作' }
