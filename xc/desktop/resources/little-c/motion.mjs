@@ -1,5 +1,5 @@
 // In seconds. Eye and head cues can overlap an arm gesture. A bow needs both arms down.
-const durations={wave:2.69,bow:1.95,nod:1.36,tilt:2.09,think:2.58,blink:.34,wink:.91,smile:1.53}
+const durations={wave:2.69,bow:2.32,nod:1.36,tilt:2.09,think:2.58,blink:.34,wink:.91,smile:1.53}
 const lane=k=>['wave','bow'].includes(k)?'arm':['wink','blink','smile'].includes(k)?'eyes':'head'
 const smooth=x=>{x=Math.max(0,Math.min(1,x));return x*x*(3-2*x)}
 function envelope(x,rise,hold,fall){
@@ -34,7 +34,10 @@ export function director(){
     const at=k=>active[lane(k)]?.key===k?now-active[lane(k)].start:-10
     const wave=at('wave')
     const lift=envelope(wave,.82,1.86,.82)
-    const bow=envelope(at('bow'),.71,1.04,.88)
+    const uBow=at('bow')
+    const bow=envelope(uBow-.13,.76,1.02,1.06)
+    const chin=envelope(uBow,.71,1.13,1.08)
+    const downcast=.38*envelope(uBow-.13,.46,1.03,.40)+.62*envelope(uBow-.45,.21,.66,.41)
     const think=envelope(at('think')-.10,.55,1.79,.66)
     const tilt=envelope(at('tilt'),.64,1.3,.74)
     const nod=at('nod')
@@ -42,9 +45,9 @@ export function director(){
     const wink=envelope(at('wink')-.08,.14,.54,.24)
     const smile=envelope(at('smile'),.32,.97,.52)
     const phase=now%24.42
-    const reflex=Math.max(...[1.8,5.9,9.6,14.1,18.05,22.94].map(t=>envelope(phase-t,.094,.135,.16)))
-    const blink=Math.max(smile,bow,envelope(at('blink'),.094,.135,.16),reflex*(1-smooth(wink*4)))
-    return {lift,bow,think,tilt,beat,wink,smile,blink,
+    const reflex=Math.max(...[1.8,5.9,9.6,14.1,17.91,23.6].map(t=>envelope(phase-t,.09,.119,.15)))
+    const blink=Math.max(.17*smile,downcast,envelope(at('blink'),.09,.119,.15),reflex*(1-smooth(wink*4))*(1-envelope(uBow,.18,1.98,.32)))
+    return {lift,bow,chin,think,tilt,beat,wink,smile,blink,
       handTime:Math.max(0,wave),
       joy:Math.max(smile,wink*.72,lift*.86),
       glance:envelope(at('think'),.23,1.67,.52),

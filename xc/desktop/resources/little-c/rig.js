@@ -95,19 +95,21 @@ export async function makeHost(canvas) {
   return function draw(t,pose,open,round,look=0,zoom=1) {
     const dt=Math.min(.04,Math.max(0,t-last))
     last=t
-    const {beat,bow,think,tilt,wink,smile,lift,joy,blink,glance,accent,handTime:u}=pose
+    const {beat,bow,chin,think,tilt,wink,smile,lift,joy,blink,glance,accent,handTime:u}=pose
     const gaze=1.1*sin(t*1.3)+glance*4+look*3.4+1.2*Math.tanh(7*sin(t*1.08))
     face.paint({ blink,wink,joy,open,round,gaze })
     texture.needsUpdate=true
     const breath=sin(t*1.74-.4)
-    body.position.set(534+9*sin(t*.8),-1220+breath*7-bow*61,0)
-    body.rotation.set(bow*.10,.045*sin(t*.82),.014*sin(t*1.27)+tilt*.032-lift*.023+.035*think)
-    const target=.033*sin(t*1.15)+.014*sin(t*2.48)+.182*think-.156*tilt+.085*lift+.064*accent+.028*smile
-    head.rotation.set(.035*cos(t*1.6)+.134*beat+.24*bow-.11*think-.010*open,
-      -.034+.052*look+.087*sin(t*.94)-.14*think+.10*lift,target,'ZXY')
-    head.position.y=608-17*beat-22*bow+2*breath
+    body.position.set(534+9*sin(t*.8)+bow*11,-1220+breath*7-bow*10,0)
+    body.rotation.set(bow*.196,.045*sin(t*.82)*(1-bow),.014*sin(t*1.27)+tilt*.032-lift*.023+.035*think)
+    const target=.033*sin(t*1.15)+.014*sin(t*2.48)+.182*think-.156*tilt+.085*lift+.064*accent+.028*smile+.052*chin
+    head.rotation.set(.035*cos(t*1.6)+.134*beat+.116*chin-.11*think-.010*open,
+      -.034+.052*look+.087*sin(t*.94)*(1-chin)-.14*think+.10*lift,target,'ZXY')
+    head.position.y=608-17*beat-6*chin+2*breath
     velocity+=dt*((target-roll)*68-10*velocity)
     roll+=velocity*dt
+    locks.rotation.x=-.094*bow
+    ribbon.rotation.x=-.09*chin
     locks.rotation.z=.024*sin(t*1.29)+.49*(roll-target)
     ribbon.rotation.z=.06*sin(t*2.1)+.73*(roll-target)+.061*beat
     arm.visible=lift>0

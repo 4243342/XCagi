@@ -64,3 +64,16 @@ it('uses one stage, bounds speech and only reports playback after the renderer e
   await liveStage('close')
   expect(mock.close).toHaveBeenCalledOnce()
 })
+
+it.each([24, 30, 60])('coordinates the bow and eye contact at %i fps', async fps => {
+  const { director } = await import('./resources/little-c/motion.mjs')
+  const motion = director()
+  const frames = Array.from({ length: 3 * fps }, (_, i) => motion.sample(i / fps, 'bow', i / fps))
+  const at = (t: number) => frames[Math.round(t * fps)]
+  expect(at(.15).chin).toBeGreaterThan(at(.15).bow)
+  expect(at(.9).blink).toBeCloseTo(1)
+  expect(frames.filter(p => p.blink > .98).length / fps).toBeCloseTo(.5, 1)
+  expect(at(1.6).blink).toBeLessThan(.01)
+  expect(at(1.6).chin).toBeGreaterThan(.1)
+  expect(at(2.3).chin).toBe(0)
+})
