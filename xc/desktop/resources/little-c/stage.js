@@ -2,6 +2,7 @@ import { scene } from './scene.js'
 import { linesFor } from './acting.mjs'
 import { articulation } from '../../dist/live-voice.mjs'
 
+import {opening} from './opening.mjs'
 const ready=scene(), voice=articulation(), silence=new Float32Array(1)
 window.stageReady=ready.then(()=>true,()=>false)
 const show=await ready
@@ -11,15 +12,16 @@ function tick(ms){
   if(ms-last>=15){
     const dt=Math.min(.08,(ms-last)/1000)
     last=ms
-    let text=''
+    const part=current?.intro?opening(current.audio.currentTime):null
+    let text=part?.text??''
     if(current){
       const {audio,analyser,samples,line}=current
       analyser.getFloatTimeDomainData(samples)
-      if(audio.duration>0)text=line(audio.currentTime/audio.duration)
+      if(!part&&audio.duration>0)text=line(audio.currentTime/audio.duration)
     }
     const [open,round,pitch,force]=voice(current?.samples||silence,current?.rate||24000,dt)
-    const state=show.draw(ms*.001,open,round,text||'欢迎来到直播间，想看什么尽管说。','idle',ms*.001,undefined,{mood,text,pitch,force,cue:current?.cue,elapsed:current?.audio.currentTime})
-    if(current&&current.state!==state){
+    const state=show.draw(ms*.001,open,round,part?text:text||'欢迎来到直播间，想看什么尽管说。',part?.gesture??'idle',part?.age??ms*.001,undefined,{mood,text,pitch,force,opening:part,cue:part?'narrate':current?.cue,elapsed:current?.audio.currentTime})
+    if(current&&!part&&current.state!==state){
       current.audio.playbackRate=tempo[state]||1
       current.state=state
     }
@@ -30,7 +32,8 @@ window.direct=show.direct
 window.emote=name=>{mood=name}
 window.gesture=name=>name==='idle'?show.motion.clear():show.motion.request(name)
 window.silence=()=>{current?.finish('stopped');show.motion.clear();show.stop()}
-window.narrate=(text,uri,gesture)=>new Promise(resolve=>{
+window.opening=()=>window.narrate('',new URL('./opening.mp3',import.meta.url).href,'',true)
+window.narrate=(text,uri,gesture,intro=false)=>new Promise(resolve=>{
   current?.finish('stopped')
   const audio=new Audio(uri), context=new AudioContext(), analyser=context.createAnalyser()
   audio.preservesPitch=true
@@ -41,7 +44,7 @@ window.narrate=(text,uri,gesture)=>new Promise(resolve=>{
     if(!gesture||state==='error')show.stop()
     current=null;audio.pause();context.close();resolve(state)
   }
-  current={audio,finish,line:linesFor(text),analyser,rate:context.sampleRate,samples:new Float32Array(analyser.fftSize)}
+  current={audio,intro,finish,line:linesFor(text),analyser,rate:context.sampleRate,samples:new Float32Array(analyser.fftSize)}
   audio.onended=()=>finish('ended')
   audio.onerror=()=>finish('error')
   audio.onplaying=()=>{

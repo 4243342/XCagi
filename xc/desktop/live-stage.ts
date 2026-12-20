@@ -77,6 +77,15 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
     await win.webContents.executeJavaScript('window.gesture(' + JSON.stringify(input) + ')')
     return '舞台动作已切换'
   }
+  if (action === 'opening') {
+    if (speech) return '已有播报进行中'
+    const playing = speech = new AbortController()
+    try {
+      const result = await win.webContents.executeJavaScript('window.opening()')
+      if (playing.signal.aborted || result === 'stopped') return '已停止播报'
+      return result === 'ended' ? '五分钟开场已播完' : '开场音频播放失败'
+    } finally { speech = undefined }
+  }
   let cues = demo
   if (action !== 'demo') {
     if (action !== 'speak' || typeof input !== 'string' || !input.trim() || input.length > 240) return '请输入 1 至 240 字'

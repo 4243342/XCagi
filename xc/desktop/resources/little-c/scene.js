@@ -65,6 +65,7 @@ export async function scene(){
   return {motion:d,stop:studio.stop,direct:studio.direct,draw(t,open,round,caption,key='idle',age=t,air,voice){
     const pose=d.sample(t,key,age,open)
     const shot=studio.sample(air?.time??t,voice?.cue??key,voice?.elapsed??age)
+    if(voice?.opening)shot.data=voice.opening
     const {show,focus,turn}=shot
     const point=shot.invite, glance=point+.73*focus*(1-point)
     const guide=turn*(1-pose.chin)*(1-pose.lift)*(.11+.89*glance)

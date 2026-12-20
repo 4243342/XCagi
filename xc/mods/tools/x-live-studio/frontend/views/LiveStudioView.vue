@@ -19,12 +19,12 @@ const moods = { auto: '自动', joy: '开心', ponder: '思考', curious: '疑�
 const mood = ref('auto')
 const gestures = { wave: '挥手', wink: '眨单眼', think: '思考', tilt: '歪头', nod: '点头', smile: '笑眯眼', bow: '鞠躬', idle: '回正' }
 async function output(action: string, gesture?: string, scheduled=false) {
-  const narration = action === 'speak' || action === 'demo'
+  const narration = action === 'speak' || action === 'demo' || action === 'opening'
   if (!stage) return ''
   if (!scheduled && action === 'director' && gesture && !['host','product'].includes(gesture)) manual.value++
   if (narration) {
     speaking.value = true
-    notice.value = '正在用 MiMo 合成并播放…'
+    notice.value = action === 'opening' ? '正在播放修茈科技五分钟开场 · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
   }
   try {
     notice.value = await stage(action, action === 'speak' ? script.value : gesture)
@@ -70,9 +70,10 @@ onMounted(() => run('check'))
       <div v-if="stage" class="formats">
         <button @click="output('show')">打开横屏</button>
         <button @click="output('portrait')">打开竖屏</button>
+        <button :disabled="speaking || !ready" @click="output('opening')">播放五分钟开场</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
-    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" />
+    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
     <section v-if="stage">
       <h2>小C直播舞台</h2>
       <div aria-label="导播镜头" class="moods">

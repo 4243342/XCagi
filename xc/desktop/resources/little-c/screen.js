@@ -1,4 +1,5 @@
 import * as T from '../../node_modules/three/build/three.module.js'
+import { paintOpening } from './opening.mjs'
 const {sin,PI,min}=Math
 const fade=(x,a=0,b=1)=>T.MathUtils.smoothstep(x,a,b)
 const orders=[6800,9200,5400,7240],total=orders.reduce((a,b)=>a+b)
@@ -90,10 +91,12 @@ export function projector(){
     if(!monitor)lastMonitor=undefined
     if(!show&&!monitor)return
     const moving=asset?.videoWidth
-    const frame=asset?(moving?asset.currentTime:asset):data>2.68?'total':data||Math.floor(t*30)
+    const card=typeof data==='object'
+    const frame=card?'opening'+Math.floor(data.seconds*24):asset?(moving?asset.currentTime:asset):data>2.68?'total':data||Math.floor(t*30)
     if(frame!==prior){
       prior=frame
-      if(asset){
+      if(card)paintOpening(c,data)
+      else if(asset){
         const width=moving||asset.width,height=asset.videoHeight||asset.height
         const scale=min(1600/width,900/height)
         c.fillStyle='#0b1029';c.fillRect(0,0,1600,900)

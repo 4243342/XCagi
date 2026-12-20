@@ -7,7 +7,8 @@ import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRun
 
 const props = defineProps<{ ready: boolean; speaking: boolean; manual: number; shots: Record<string,string>;
   direct: (shot: string) => Promise<string> }>()
-type Slot = { start: string; end: string; name: string; shot: string }
+const emit = defineEmits<{ opening: [] }>()
+type Slot = { opening?: boolean; start: string; end: string; name: string; shot: string }
 const defaults = () => [
   ['09:00 09:30 上班问候与今日任务 solo','09:30 10:30 产品介绍与推销 present','10:30 11:30 实机演示 demo',
    '11:30 12:00 公司宣传与互动答疑 solo','12:00 14:00 午休与自由活动 solo','14:00 15:00 产品介绍与推销 present',
@@ -19,10 +20,12 @@ const defaults = () => [
   const [start, end, name, shot] = line.split(' ')
   return { start, end, name, shot }
 }))
+const minutes = (t:string) => Number(t.slice(0,2))*60 + Number(t.slice(3))
 const time = /^([01]\d|2[0-3]):[0-5]\d$/
 function valid(day: Slot[]) {
   return Array.isArray(day) && day.length > 0 && day.every((s,i) => s && typeof s.name === 'string' && s.name.trim()
     && s.name.length <= 36 && time.test(s.start) && time.test(s.end) && s.start < s.end
+    && (s.opening === undefined || s.opening === false || (s.opening === true && minutes(s.end)-minutes(s.start)>=5))
     && (!i || day[i-1].end <= s.start) && Object.hasOwn(props.shots,s.shot))
 }
 // China Standard Time. Resolve from wall time on wake, never replay missed slots.
@@ -85,6 +88,16 @@ const target = computed(() => {
   const s = current.value
   return s ? [clock.value.slice(0,10),s.start,s.shot].join('/') : ''
 })
+// Claim the slot before playback. Returning from a stop must not restart the same opening.
+function claim(start:string) {
+  const key = storage.value + '.opening.' + start
+  const date = clock.value.slice(0,10)
+  try {
+    if (localStorage.getItem(key) === date) return false
+    localStorage.setItem(key,date)
+    return true
+  } catch { error.value = '无法记录开场，已跳过自动播放。'; return false }
+}
 let busy = false
 async function sync() {
   if (busy) return
@@ -96,6 +109,8 @@ async function sync() {
       if (key !== target.value) continue
       if (result !== '镜头已切换') { setMode(true,true); break }
       applied.value = key
+      const slot = current.value
+      if (slot?.opening && storage.value && slot.start === hhmm.value && claim(slot.start)) emit('opening')
     }
   } finally { busy = false }
 }
@@ -128,15 +143,16 @@ const state = computed(() => !auto.value ? '已关闭' : held.value ? '已暂停
         <span class="times"><input v-model="s.start" type="time" aria-label="开始时间"> – <input v-model="s.end" type="time" aria-label="结束时间"></span>
         <input v-model.trim="s.name" aria-label="内容" maxlength="36">
         <select v-model="s.shot" aria-label="计划镜头"><option v-for="(title,k) in shots" :key="k" :value="k">{{ title }}</option></select>
+        <label><input type="checkbox" v-model="s.opening">开场</label>
         <button :disabled="rows.length===1" @click="draft.splice(i,1)">删除</button>
       </template>
-      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}</span><small>{{ shots[s.shot] }}</small></template>
+      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small></template>
     </div>
     <footer v-if="draft"><button @click="draft.push({start:rows[rows.length-1].end,end:'',name:'',shot:'solo'})">＋ 添加时段</button>
       <button @click="draft=defaults()[selected]">恢复默认</button>
-      <span v-if="!valid(draft)" role="alert">请填写内容，时间按先后排列且不能重叠。</span></footer>
+      <span v-if="!valid(draft)" role="alert">请填写内容，时段不能重叠，含开场须满五分钟。</span></footer>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p>{{ storage ? '按账号保存在本机' : '未识别账号，仅本次有效' }}。打开本页和舞台后按时切镜，空档保留原画面。不会开播、读稿或操作抖音。</p>
+    <p>{{ storage ? '按账号保存在本机' : '未识别账号，仅本次有效' }}。打开本页和舞台后按时切镜，空档保留原画面。勾选「开场」后，自动切镜会在时段首分钟播放一次介绍。未识别账号时仅支持手动试播，不会自动开播。</p>
   </section>
 </template>
 
