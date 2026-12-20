@@ -11,14 +11,16 @@ function keepsRunId(status: string): boolean {
   return WAITING.has(status) || FOLLOWING.has(status)
 }
 
-export function restoreRuntimeContinuation(raw: unknown): ChatRuntimeContinuation | undefined {
+export function restoreRuntimeContinuation(raw: unknown, preserveLocalTrace = false): ChatRuntimeContinuation | undefined {
   const value = asRecord(raw)
   const status = asString(value.status).trim()
   const sessionId = asString(value.sessionId).trim()
   if (!status || status.length > 64 || !sessionId || sessionId.length > 512) return undefined
   const runId = value.runId
   if (runId !== null && (typeof runId !== 'string' || !/^[\w.:-]{1,256}$/.test(runId))) return undefined
-  return { runId: keepsRunId(status) ? runId as string | null : null, status, sessionId }
+  return { runId: keepsRunId(status) ? runId as string | null : null, status, sessionId,
+    ...(preserveLocalTrace && WAITING.has(status) && typeof runId === 'string' && value.unreconciledApprovalTrace === true
+      ? { unreconciledApprovalTrace: true as const } : {}) }
 }
 
 /** Historical wire labels identify the same runtime, not another executor. */
@@ -79,6 +81,12 @@ export function clearTransientProgress(message: UiChatMessage): void {
   delete message.waitingHint
   delete message.toolProgressLabel
   delete message.executionProgress
+  // Discard the actionable trace, not the earlier veto on implicit cleanup.
+  // An explicit server continuation will replace this local hint as before.
+  const continuation = message.runtimeContinuation
+  if (message.agentRunTrace && continuation?.runId && WAITING.has(continuation.status)) {
+    message.runtimeContinuation = { ...continuation, unreconciledApprovalTrace: true }
+  }
   delete message.agentRunTrace
   delete message.liveSteps
   delete message.trace
@@ -98,7 +106,8 @@ export function clearSettledRuntimeContinuation(local: UiChatMessage, server: Ui
     if (server.workflowAction !== 'completed' && server.workflowAction !== 'failed') return
     // A parent pointer also fences automatic approval of child runs. Do not remove
     // that fence without independently reconciling the associated approval evidence.
-    if (local.approvalCard || local.agentRunTrace || server.approvalCard || server.agentRunTrace) return
+    if (previous.unreconciledApprovalTrace || local.approvalCard || local.agentRunTrace
+      || server.approvalCard || server.agentRunTrace) return
   } else if (!FOLLOWING.has(previous.status) || server.workflowAction !== 'completed') return
   delete local.runtimeContinuation
 }

@@ -98,6 +98,17 @@ describe('legacy completed receipt continuation reconciliation', () => {
     expect(isSettledAssistantReply(Object.assign(message, reply))).toBe(true)
   })
 
+  it('restores a trace-cleanup veto only from a local waiting pointer', () => {
+    const pointer = { runId: 'r1', sessionId: 's1', status: 'waiting_approval' }
+    const localPointer = { ...pointer, unreconciledApprovalTrace: true }
+    expect(restoreRuntimeContinuation(localPointer, true)).toEqual(localPointer)
+    expect(restoreRuntimeContinuation(localPointer)).toEqual(pointer)
+    for (const status of ['queued', 'running', 'completed', 'unknown']) {
+      expect(restoreRuntimeContinuation({ ...localPointer, status }, true)?.unreconciledApprovalTrace).toBeUndefined()
+    }
+    expect(restoreRuntimeContinuation({ ...localPointer, runId: null }, true)?.unreconciledApprovalTrace).toBeUndefined()
+  })
+
   it('preserves an unknown pointer', () => {
     const message = local('unknown')
     clearSettledRuntimeContinuation(message, reply, 's1', 'r1')

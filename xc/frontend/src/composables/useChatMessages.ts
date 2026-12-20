@@ -117,7 +117,7 @@ export function isInternalAgentRunRow(raw: unknown): boolean {
 }
 
 /** Restore only the structured UI fields that the chat renderer understands. */
-export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras {
+export function chatMessageExtrasFromServerRow(raw: unknown, source: 'server' | 'local' = 'server'): ChatMessageExtras {
   const row = asRecord(raw)
   const metadata = metadataRecord(row.metadata)
   const ui = asRecord(row.ui_payload || metadata.ui)
@@ -135,7 +135,7 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
   const turnId = asString(ui.turnId || asRecord(metadata.business_harness).turn_id || asRecord(metadata.summary).turn_id).trim()
   if (turnId) extras.turnId = turnId
   if (row.role !== 'user' && ui.role !== 'user') {
-    const continuation = restoreRuntimeContinuation(ui.runtimeContinuation)
+    const continuation = restoreRuntimeContinuation(ui.runtimeContinuation, source === 'local')
       || runtimeContinuationFromPayload(metadata)
     if (continuation) extras.runtimeContinuation = continuation
     const execution = readChatExecution({ execution: ui.execution })
@@ -655,7 +655,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
           time: asString(row.time).trim() || new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
           ...(streamingShell ? { streamingShell: true } : {}),
           ...(toolProgressLabel ? { toolProgressLabel } : {}),
-          ...chatMessageExtrasFromServerRow({ ui_payload: row }),
+          ...chatMessageExtrasFromServerRow({ ui_payload: row }, 'local'),
         } as ChatMessage
       })
       .filter((m): m is ChatMessage => !!m)

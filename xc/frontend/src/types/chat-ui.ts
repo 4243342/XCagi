@@ -41,6 +41,8 @@ export interface ChatRuntimeContinuation {
   runId: string | null
   status: string
   sessionId: string
+  /** Local-only veto on implicit cleanup after a trace was discarded; never an approval grant. */
+  unreconciledApprovalTrace?: true
 }
 
 export interface UiChatMessage {

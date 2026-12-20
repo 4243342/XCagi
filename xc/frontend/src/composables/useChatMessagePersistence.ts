@@ -182,11 +182,16 @@ export function useChatMessagePersistence(deps: {
       message = { role, content: deps.html(visible), turnId: extras?.turnId, time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) }
       list.push(message)
     }
-    const continuation = role === 'ai' ? restoreRuntimeContinuation(extras?.runtimeContinuation) : undefined
+    const continuation = role === 'ai' ? restoreRuntimeContinuation(extras?.runtimeContinuation, true) : undefined
     if (continuation?.sessionId === sid) message.runtimeContinuation = continuation
     message.persistence ||= localMessagePersistence()
     const ui = { ...(message.turnId ? { turnId: message.turnId } : {}), ...(extras || {}) }
     delete ui.persistence
+    // The local cleanup veto must never enter persisted server UI metadata.
+    if (ui.runtimeContinuation?.unreconciledApprovalTrace) {
+      ui.runtimeContinuation = { ...ui.runtimeContinuation }
+      delete ui.runtimeContinuation.unreconciledApprovalTrace
+    }
     message.persistence.request ||= { role, content: visible, expected_revision: deps.revision?.(sid) ?? 0, ...(Object.keys(ui).length ? { metadata: JSON.stringify({ ui }) } : {}) }
     await persistMessage(message, list, sid)
   }

@@ -162,7 +162,7 @@ describe('useChatMessages', () => {
     expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe('run-1')
     expect(Boolean(placeholder.agentRunTrace)).toBe(hasTrace)
     expect(placeholder.approvalCard).toBeUndefined()
-    vi.mocked(api.getConversation).mockResolvedValueOnce({
+    const page = {
       success: true, id: 'session-1', revision: 1,
       messages: [
         { id: 1, role: 'user', content: '原请求', ui_payload: { turnId: 'turn-1' } },
@@ -172,17 +172,37 @@ describe('useChatMessages', () => {
           ui: { workflowAction: status },
         } },
       ],
+    }
+    const protectedPointer = hasTrace ? { runId: 'run-1', sessionId: 'session-1', status, unreconciledApprovalTrace: true } : undefined
+    for (let i = 0; i < 3; i++) {
+      vi.mocked(api.getConversation).mockResolvedValueOnce(page as never)
+      expect(await messages.syncFromServer()).toBe(true)
+      const replies = messages.messages.value.filter(row => row.role === 'ai' && row.turnId === 'turn-1')
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toBe(placeholder)
+      expect(chatMessageKey(replies[0])).toBe(uiKey)
+      expect(replies[0].workflowAction).toBe(terminal)
+      // Do not retain actionable UI traces to preserve an implicit-cleanup veto.
+      expect(replies[0].agentRunTrace).toBeUndefined()
+      expect(replies[0].runtimeContinuation).toEqual(protectedPointer)
+      expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe(hasTrace ? 'run-1' : undefined)
+    }
+    // Re-read the same cached message and then accept an explicit server pointer.
+    messages.loadMessages(JSON.parse(JSON.stringify(messages.messages.value)), page)
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe(hasTrace ? 'run-1' : undefined)
+    const assistant = page.messages[1]
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      ...page, revision: 2,
+      messages: [page.messages[0], { ...assistant, metadata: {
+        ...assistant.metadata,
+        ui: { workflowAction: terminal, runtimeContinuation: { runId: null, sessionId: 'session-1', status: terminal } },
+      } }],
     } as never)
     expect(await messages.syncFromServer()).toBe(true)
-    const replies = messages.messages.value.filter(row => row.role === 'ai' && row.turnId === 'turn-1')
-    expect(replies).toHaveLength(1)
-    expect(replies[0]).toBe(placeholder)
-    expect(chatMessageKey(replies[0])).toBe(uiKey)
-    expect(replies[0].workflowAction).toBe(terminal)
-    // The trace is transient UI data, but its evidence must be considered before it is removed.
-    expect(replies[0].agentRunTrace).toBeUndefined()
-    expect(replies[0].runtimeContinuation).toEqual(hasTrace ? { runId: 'run-1', sessionId: 'session-1', status } : undefined)
-    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe(hasTrace ? 'run-1' : undefined)
+    expect(messages.messages.value.find(row => row.role === 'ai')?.runtimeContinuation).toEqual({
+      runId: null, sessionId: 'session-1', status: terminal,
+    })
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
@@ -557,6 +577,17 @@ describe('useChatMessages', () => {
         }),
       }),
     )
+  })
+
+  it('never sends a local trace-cleanup veto in server message metadata', async () => {
+    const chatApi = (await import('@/api/chat')).default
+    const pointer = { runId: 'run-1', sessionId: 'session-1', status: 'waiting_approval' }
+    await messages.saveMessage('ai', '等待回执', undefined, {
+      runtimeContinuation: { ...pointer, unreconciledApprovalTrace: true },
+    })
+    expect(chatApi.saveMessage).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: JSON.stringify({ ui: { runtimeContinuation: pointer } }),
+    }))
   })
 
   it('saveMessage ignores empty content', async () => {
