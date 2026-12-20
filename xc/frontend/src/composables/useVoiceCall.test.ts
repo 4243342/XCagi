@@ -296,6 +296,7 @@ describe('useVoiceCall', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     try { call?.hangUp() } catch { /* ignore */ }
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -902,7 +903,10 @@ describe('useVoiceCall', () => {
     expect(ws).toBeTruthy()
 
     ws.open()
+    scriptProcessors[0].onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(48_000) } })
+    expect(ws.sent).toHaveLength(0)
     ws.emit({ type: 'ready' })
+    expect(ws.sent).toHaveLength(1)
     ws.emit({ type: 'partial', text: '帮我查' })
     expect(call!.partialText.value).toBe('帮我查')
     expect(call!.statusText.value).toBe('正在识别…')
@@ -924,6 +928,25 @@ describe('useVoiceCall', () => {
     const transcribeCalls = vi.mocked(apiFetch).mock.calls.filter(item => String(item[0]).includes('/transcribe'))
     expect(transcribeCalls).toHaveLength(0)
     expect(call!.partialText.value).toBe('')
+  })
+
+  it('管理端连接中断时只提交整段转写，不把临时字幕当作指令', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    transcriptQueue = ['帮我查下库存']
+    await startCall()
+    micLevel = 0.3
+    await vi.advanceTimersByTimeAsync(1_100)
+    const ws = MockWebSocket.instances[0]
+    expect(ws.url).toContain('/api/voice/stream?client_shell=admin')
+    ws.open()
+    ws.emit({ type: 'ready' })
+    ws.emit({ type: 'partial', text: '帮我查' })
+    ws.close()
+    micLevel = 0
+    await vi.advanceTimersByTimeAsync(900)
+    await flush()
+    await completeTurn()
+    expect(sendMessageMock.mock.calls.map(([text]) => text)).toEqual(['帮我查下库存'])
   })
 
   it('流式识别不可用时降级为整段识别', async () => {

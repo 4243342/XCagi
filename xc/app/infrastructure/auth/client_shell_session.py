@@ -30,7 +30,7 @@ def client_shell_from_request(request: HTTPConnection) -> str:
     referer = str(headers.get("referer") or "").lower()
     if ":5011/admin" in referer or referer.rstrip("/").endswith(":5011/admin"):
         return ADMIN_SHELL
-    if request.scope.get("type") == "websocket" and request.scope.get("path") == "/api/aiopen/ws":
+    if request.scope.get("type") == "websocket" and request.scope.get("path") in {"/api/aiopen/ws", "/api/voice/stream"}:
         if _same_origin_ws(request, str(headers.get("referer") or ""), admin_console=True):
             return ADMIN_SHELL
         if str(request.query_params.get("client_shell") or "") == ADMIN_SHELL and _same_origin_ws(

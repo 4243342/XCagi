@@ -7,6 +7,7 @@
  */
 import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
 import { apiUrl } from '@/utils/apiBase'
+import { resolveClientShellId } from '@/utils/clientShell'
 import { createVoiceRecognition } from './voiceRecognition'
 import {
   speakText,
@@ -251,8 +252,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     ws: WebSocket | null
     ready: boolean
     unavailable: boolean
-    partial: string
-    finalText: string
+    pending: ArrayBuffer[]
     finished: Promise<string>
     resolveFinished: (text: string) => void
   }
@@ -571,7 +571,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   }
 
   function voiceStreamUrl(): string {
-    const path = apiUrl('/api/voice/stream')
+    const path = apiUrl('/api/voice/stream') + (resolveClientShellId() === 'admin' ? '?client_shell=admin' : '')
     if (/^wss?:\/\//i.test(path)) return path
     if (/^https?:\/\//i.test(path)) return path.replace(/^http/i, 'ws')
     const origin = typeof window !== 'undefined' ? window.location.origin : ''
@@ -586,8 +586,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       ws: null,
       ready: false,
       unavailable: false,
-      partial: '',
-      finalText: '',
+      pending: [],
       finished: new Promise<string>(resolve => { resolveFinished = resolve }),
       resolveFinished: (text: string) => resolveFinished(text),
     }
@@ -597,42 +596,45 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       session.ws = ws
       const readyTimer = window.setTimeout(() => {
         if (!session.ready) {
+          session.pending.length = 0
           session.unavailable = true
-          session.resolveFinished(session.partial)
+          session.resolveFinished('')
         }
       }, STREAM_READY_TIMEOUT_MS)
       ws.onmessage = (event: MessageEvent) => {
+        if (session.unavailable) return
         let payload: { type?: string; text?: string; reason?: string } = {}
         try { payload = JSON.parse(String(event.data || '{}')) } catch { return }
         if (payload.type === 'ready') {
           window.clearTimeout(readyTimer)
+          if (voiceStream !== session || ws.readyState !== WebSocket.OPEN) return
           session.ready = true
+          for (const chunk of session.pending.splice(0)) ws.send(chunk)
           recordVoiceCount('stream_ready')
         } else if (payload.type === 'partial') {
-          session.partial = String(payload.text || '')
-          const preview = normalizeVoiceTranscript(session.partial)
+          if (voiceStream !== session) return
+          const preview = normalizeVoiceTranscript(String(payload.text || ''))
           if (preview && !heardText.value) partialText.value = preview
         } else if (payload.type === 'final') {
           window.clearTimeout(readyTimer)
-          session.finalText = String(payload.text || session.partial)
-          session.resolveFinished(session.finalText)
+          session.resolveFinished(typeof payload.text === 'string' ? payload.text : '')
         } else if (payload.type === 'unavailable' || payload.type === 'error') {
           window.clearTimeout(readyTimer)
           session.unavailable = true
           recordVoiceCount(`stream_${payload.type}`)
           recordVoiceEvent('stream_fallback', payload.reason || payload.type)
           noticeText.value = '流式识别不可用，已改用整段识别'
-          session.resolveFinished(session.partial)
+          session.resolveFinished('')
         }
       }
       ws.onerror = () => {
         session.unavailable = true
         recordVoiceEvent('stream_error')
-        session.resolveFinished(session.partial)
+        session.resolveFinished('')
       }
       ws.onclose = () => {
         window.clearTimeout(readyTimer)
-        session.resolveFinished(session.finalText || session.partial)
+        session.resolveFinished('')
       }
     } catch {
       return null
@@ -651,11 +653,13 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       silent.gain.value = 0
       node.onaudioprocess = (event: AudioProcessingEvent) => {
         const session = voiceStream
-        if (!streamArmed || !session?.ready || !session.ws || session.ws.readyState !== WebSocket.OPEN) return
+        if (!streamArmed || !session?.ws || session.unavailable) return
         // 不做门限截断：说话音量偏低时截断会把整句吃掉，导致「识别不出来」。
         // 噪声抑制交给浏览器约束与 VAD 决定何时开始流式。
         const pcm = downsampleToPcm16(event.inputBuffer.getChannelData(0), audioCtx?.sampleRate || 16000)
-        if (pcm.byteLength) session.ws.send(pcm)
+        if (!pcm.byteLength) return
+        if (!session.ready) session.pending.push(pcm)
+        else if (session.ws.readyState === WebSocket.OPEN) session.ws.send(pcm)
       }
       // analyser → processor → 静音增益 → destination：保证节点被驱动且不产生回声。
       analyser.connect(node)
@@ -683,13 +687,17 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     if (!session) return null
     voiceStream = null
     const ws = session.ws
-    if (!session.unavailable && ws && ws.readyState === WebSocket.OPEN) {
+    if (!session.ready || session.unavailable) {
+      ws?.close()
+      return null
+    }
+    if (ws && ws.readyState === WebSocket.OPEN) {
       try { ws.send(JSON.stringify({ type: 'end' })) } catch { /* ignore */ }
     }
     return Promise.race([
       session.finished,
       new Promise<string>(resolve => {
-        window.setTimeout(() => resolve(session.finalText || session.partial), STREAM_FINAL_TIMEOUT_MS)
+        window.setTimeout(() => resolve(''), STREAM_FINAL_TIMEOUT_MS)
       }),
     ]).then((text) => {
       try { ws?.close() } catch { /* ignore */ }
@@ -703,7 +711,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     voiceStream = null
     if (!session) return
     try { session.ws?.close() } catch { /* ignore */ }
-    session.resolveFinished(session.finalText || session.partial)
+    session.resolveFinished('')
   }
 
   /**
