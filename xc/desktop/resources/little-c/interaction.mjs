@@ -7,11 +7,11 @@ export function conversation(main,context,analyser){
   function question(id){
     if(!Object.hasOwn(answers,id)||id==='back')return '问题类型未知'
     if(stopped||main.ended||main.currentTime>breaks.at(-1))return '开场即将结束'
-    const topic=id==='follow'?'price':id
+    const topic=id
     const now=performance.now()
     if(pending.some(q=>q.topic===topic)||reply?.topic===topic||now-(recent.get(topic)??-Infinity)<60000)return '重复问题已合并'
-    const priority=['buy','price','time'].includes(topic)?2:topic==='hello'?0:1
-    const row={id,topic,priority,expires:now+45000}
+    const priority=['buy','price','follow','time'].includes(topic)?2:topic==='hello'?0:1
+    const row={id,topic,priority,expires:now+(['price','follow','trial'].includes(id)?75000:45000)}
     pending.push(row)
     pending.sort((a,b)=>b.priority-a.priority)
     if(pending.length>3&&pending.pop()===row)return '队列已满'

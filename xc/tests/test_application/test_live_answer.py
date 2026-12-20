@@ -81,3 +81,33 @@ def test_desktop_route_is_local_and_bounds_viewer_history(monkeypatch):
     assert asyncio.run(post("192.0.2.1", turns)).status_code == 403
     assert asyncio.run(post("127.0.0.1", turns * 3)).status_code == 422
     assert asyncio.run(post("127.0.0.1", turns)).json()["sources"] == ["办公助手"]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("你们软件多少钱？", ("基础功能免费", "99元", "3000元", "999元起", "另计")),
+        ("那定制呢", ("999元起", "总价")),
+        ("是6800元吗", ("3000元",)),
+        ("试用多少钱", ("99元", "30天", "100元AI")),
+        ("AI怎么计费", ("用量", "另计")),
+        ("标准版加上定制多少钱", ("3000元", "999元起", "另算")),
+    ],
+)
+def test_public_prices_never_quote_chat(monkeypatch, query, expected):
+    result = respond(monkeypatch, "特价6800元[1]", query)
+    assert result["sources"] == ["XCAGI 商城公开价目表"]
+    assert "6800" not in result["reply"] and len(result["reply"]) <= 80
+    assert all(part in result["reply"] for part in expected)
+
+
+def test_price_follows_custom_context_and_tracks_catalog(monkeypatch):
+    monkeypatch.delenv("XCAGI_ENTERPRISE_CS_KB_KEY", raising=False)
+    data = dict(live.load_saas_plans_config())
+    data["commercial_terms"] = dict(data["commercial_terms"], customization_from_cents=123450)
+    monkeypatch.setattr(live, "load_saas_plans_config", lambda: data)
+    history = [("能做定制吗", "可以。")]
+    answer = asyncio.run(live.live_answer(None, {}, "多少钱", history))
+    assert "1234.5元起" in answer["reply"] and "3000元" not in answer["reply"]
+    data["plans"] = []
+    assert asyncio.run(live.live_answer(None, {}, "多少钱", [])) == {"skip": True}

@@ -3,10 +3,10 @@ import { BrowserWindow } from 'electron'
 
 // Only an answer ID crosses into the stage. Never speak spectator-supplied text.
 const topics = {
-  price: '多少钱 价格 怎么收费 费用 报价 多钱 价位 怎么卖 收费标准 什么价 预算',
+  price: '多少钱 价格 怎么收费 费用 报价 多钱 价位 怎么卖 收费标准 什么价 预算 收费 起步价 大概多少 贵不贵 买断价 定制呢 订制呢',
   time: '工期 多久能 多长时间 交付时间 几天能 要多久 做多久',
   buy: '购买 怎么买 怎么下单 联系你 怎么联系 合作 找谁买 找谁聊',
-  trial: '体验 试用 试一下 试试看 试一试',
+  trial: '体验 试用 试一下 试试看 试一试 免费吗',
   host: '真人 机器人 你是谁 你是ai 虚拟主播 数字人 你叫什么',
   join: '对接 接入 接口 现有系统 已有系统 原来的系统 已经有系统',
   custom: '定制 二次开发 按需开发 个性化开发 订制',
@@ -137,9 +137,11 @@ export function audience(stage:BrowserWindow,live:()=>ReturnType<typeof liveChat
     const topic=answerTopic(text)
     if (!topic) return '未匹配可靠答复，不打断'
     const now=Date.now()
-    const id=topic==='price' && (now-(history.get(author)||0)<90000 || /定制|订制/.test(text)) ? 'follow' : topic
+    const custom=/定制|订制|对接|二次开发/.test(text) ||
+      (now-(history.get(author)||0)<90000 && !/软件|买断|标准版|AI/i.test(text))
+    const id=topic!=='price'?topic:/试用|体验|免费/.test(text)?'trial':custom?'follow':'price'
     const result=await stage.webContents.executeJavaScript('window.question('+JSON.stringify(id)+')')
-    if (result==='已排队' && topic==='custom') {
+    if (result==='已排队' && (topic==='custom'||id==='follow')) {
       if(history.size>=50)history.clear()
       history.set(author,now)
     }

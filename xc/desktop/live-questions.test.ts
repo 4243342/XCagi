@@ -3,6 +3,7 @@ import {answerTopic,audience,liveChat} from './live-questions'
 import type {BrowserWindow} from 'electron'
 vi.mock('electron',()=>({}))
 it.each([
+ ['那定制呢','price'],['怎么收费','price'],['贵不贵','price'],
  ['你们这个软件多少钱？','price'],['定制要多少钱','price'],['定制开发要多久？','time'],['我能先试用吗','trial'],
  ['可以对接我现在的系统吗','join'],['能定制吗','custom'],['AI员工能干什么','agent'],['你好小C','hello'],
  ['你是真人吗？','host'],['我怎么购买呢','buy'],['怎么管理订单','order'],['你们卖什么','software'],
@@ -39,6 +40,7 @@ it('waits for a break, prioritizes price, resumes after the bridge and stops wit
     expect(q.update()).toBeUndefined()
     main.currentTime=7.04
     expect(q.update()?.topic).toBe('price')
+    expect(q.question('follow')).toBe('已排队')
     expect(main.paused).toBe(true)
     clips[1].onended!()
     expect(clips[2].url).toMatch(/back.mp3$/)
@@ -46,7 +48,7 @@ it('waits for a break, prioritizes price, resumes after the bridge and stops wit
     expect(main.currentTime).toBe(7.04)
     expect(main.play).toHaveBeenCalledTimes(1)
     main.currentTime=12.71
-    expect(q.update()?.topic).toBe('hello')
+    expect(q.update()?.topic).toBe('follow')
     const ended=clips[3].onended!
     q.stop()
     ended()
