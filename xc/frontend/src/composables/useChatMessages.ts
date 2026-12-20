@@ -100,6 +100,11 @@ function metadataRecord(raw: unknown): Record<string, unknown> {
   }
 }
 
+/** Only the original runtime summary can authorize implicit continuation cleanup. */
+function isCompletedSummary(summary: Record<string, unknown>): boolean {
+  return ['completed', 'succeeded', 'success'].includes(asString(summary.status)) && summary.success !== false
+}
+
 /** Internal child-run receipts are persisted for audit, not as user-visible chat turns. */
 export function isInternalAgentRunRow(raw: unknown): boolean {
   const metadata = metadataRecord(asRecord(raw).metadata)
@@ -151,11 +156,11 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
   const summary = asRecord(metadata.summary)
   const serverStatus = asString(summary.status)
   const observationStatus = ['unknown', 'outcome_unknown'].includes(serverStatus) ? 'unknown'
-    : ['running', 'queued', 'waiting_approval', 'paused'].includes(serverStatus) ? serverStatus : ''
-  const summaryCompleted = ['completed', 'succeeded', 'success'].includes(serverStatus) && summary.success !== false
+    : ['running', 'queued', 'waiting_user', 'waiting_approval', 'paused'].includes(serverStatus) ? serverStatus : ''
+  const summaryCompleted = isCompletedSummary(summary)
   if (row.role !== 'user') {
     if (observationStatus) extras.workflowAction = observationStatus
-    else if (summary.success === false) extras.workflowAction = 'failed'
+    else if (summary.success === false || serverStatus === 'failed') extras.workflowAction = 'failed'
     else if (summaryCompleted) extras.workflowAction = 'completed'
   }
   const savedId = asString(metadata.client_message_id || row.client_message_id).trim()
@@ -863,9 +868,10 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
           if (server.workflowAction === 'completed' && !server.runtimeContinuation && localList[index].runtimeContinuation) {
             const raw = serverMessages.find(row => asRecord(row).id === server.serverMessageId)
             const metadata = metadataRecord(asRecord(raw).metadata)
-            const summaryRunId = asString(asRecord(metadata.summary).run_id)
+            const summary = asRecord(metadata.summary)
+            const summaryRunId = asString(summary.run_id)
             const harnessRunId = asString(asRecord(metadata.business_harness).run_id)
-            if (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId)
+            if (isCompletedSummary(summary) && (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId))
               clearSettledRuntimeContinuation(localList[index], server, sid, summaryRunId || harnessRunId)
           }
         }

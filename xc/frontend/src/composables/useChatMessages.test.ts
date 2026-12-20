@@ -141,6 +141,43 @@ describe('useChatMessages', () => {
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['waiting_user', 'waiting_user'],
+    ['waiting_approval', 'waiting_approval'],
+    ['failed', 'failed'],
+    ['unknown', 'unknown'],
+    [undefined, 'completed'],
+  ] as const)('does not clear the active pointer from stale UI completion when summary status is %s', async (status, action) => {
+    const api = (await import('@/api/chat')).default
+    const continuation = { runId: 'run-1', sessionId: 'session-1', status: 'queued' }
+    messages.loadMessages([
+      { role: 'user', content: '原请求', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
+      { role: 'ai', content: '原任务正在执行', time: '', turnId: 'turn-1',
+        workflowAction: 'queued', runtimeContinuation: continuation, persistence: { id: 'local:2', status: 'local' } },
+    ], { revision: 0 })
+    const placeholder = messages.messages.value[1]
+    const uiKey = chatMessageKey(placeholder)
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      success: true, id: 'session-1', revision: 1,
+      messages: [
+        { id: 1, role: 'user', content: '原请求', ui_payload: { turnId: 'turn-1' } },
+        { id: 2, role: 'assistant', content: '服务端回执', metadata: {
+          summary: { turn_id: 'turn-1', run_id: 'run-1', status },
+          business_harness: { turn_id: 'turn-1', run_id: 'run-1' },
+          ui: { workflowAction: 'completed' },
+        } },
+      ],
+    } as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    const replies = messages.messages.value.filter(row => row.role === 'ai')
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toBe(placeholder)
+    expect(chatMessageKey(replies[0])).toBe(uiKey)
+    expect(replies[0].workflowAction).toBe(action)
+    expect(replies[0].runtimeContinuation).toEqual(continuation)
+    expect(api.saveMessage).not.toHaveBeenCalled()
+  })
+
   it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {
     const api = (await import('@/api/chat')).default
     messages.loadMessages([{ role: 'ai', content: 'current', time: '', persistence: { id: 'server:80', status: 'saved' } }],

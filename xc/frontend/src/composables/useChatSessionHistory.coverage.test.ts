@@ -431,6 +431,26 @@ describe('useChatSessionHistory — coverage ramp', () => {
       expect(showHistory.value).toBe(false)
     })
 
+    it.each(['waiting_user', 'waiting_approval', 'failed', 'unknown'] as const)(
+      'prefers explicit summary %s over stale completed UI in history', async status => {
+        chatApiMock.getConversation.mockResolvedValue({
+          success: true, id: 's1', messages: [
+            { id: 2, role: 'assistant', content: '服务端回执', metadata: {
+              summary: { turn_id: 'turn-1', run_id: 'run-1', status },
+              ui: { workflowAction: 'completed' },
+            } },
+          ],
+        })
+        const { deps, mocks } = makeDeps()
+        await makeHistory(deps).loadSession('s1')
+        expect(mocks.loadMessages.mock.calls[0][0]).toEqual([
+          expect.objectContaining({ role: 'ai', turnId: 'turn-1', workflowAction: status }),
+        ])
+        // An absent authoritative continuation must not be manufactured on cold history load.
+        expect(mocks.loadMessages.mock.calls[0][0][0].runtimeContinuation).toBeUndefined()
+      },
+    )
+
     it('keeps original local order context when approval returns only a server receipt', async () => {
       const local = [
         { role: 'user', content: '创建销售订单，数量2，单价9.90', time: '20:34' },
