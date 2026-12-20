@@ -2,6 +2,7 @@
 
 import copy
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -165,7 +166,15 @@ def test_dependency_cycle_cannot_suggest_a_merge_order():
 
 def test_authority_blobs_are_bound_to_main_not_mutable_branch():
     data = GitHubFacts().snapshot()
-    assert len(data["authorities"]) == len(facts.AUTHORITY_PATHS)
+    assert [row["path"] for row in data["authorities"]] == [
+        "xc/.github/CONTRIBUTING.md",
+        "README.md",
+        "docs/CI_SSOT.md",
+        "xc/docs/architecture/PROCESS_FLOW_SSOT.md",
+        "xc/docs/MIGRATION_REGISTRY.md",
+    ]
+    root = Path(__file__).resolve().parents[3]
+    assert all((root / row["path"]).is_file() for row in data["authorities"])
     assert all(row["source_sha"] == MAIN for row in data["authorities"])
 
 
