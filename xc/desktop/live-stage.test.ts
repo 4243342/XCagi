@@ -2,11 +2,11 @@ import { expect, it, vi } from 'vitest'
 import { liveStage } from './live-stage'
 
 const mock = vi.hoisted(() => ({
-  load: vi.fn(), show: vi.fn(), close: vi.fn(), speak: vi.fn(),
+  open: vi.fn(), load: vi.fn(), show: vi.fn(), close: vi.fn(), speak: vi.fn(),
 }))
 vi.mock('electron', () => ({
   BrowserWindow: class {
-    webContents = { setWindowOpenHandler: vi.fn(), on: vi.fn(), executeJavaScript: mock.speak }
+    webContents = { setWindowOpenHandler: mock.open, on: vi.fn(), executeJavaScript: mock.speak }
     loadFile = mock.load
     show = mock.show
     close = mock.close
@@ -37,6 +37,18 @@ it('uses one stage, bounds speech and only reports playback after the renderer e
   }
   expect(await liveStage('emotion', 'invalid')).toBe('未知情绪')
   expect(mock.speak).toHaveBeenLastCalledWith('window.emote("auto")')
+  const allow = mock.open.mock.calls[0][0]
+  expect(allow({ url: 'about:blank', frameName: 'other' }).action).toBe('deny')
+  expect(allow({ url: 'https://example.org/', frameName: 'xc-host' }).action).toBe('deny')
+  for (const id of ['product', 'host']) {
+    expect(allow({ url: 'about:blank', frameName: 'xc-' + id })).toMatchObject({
+      action: 'allow', overrideBrowserWindowOptions: { webPreferences: { nodeIntegration: false, sandbox: true } },
+    })
+    mock.speak.mockResolvedValueOnce('已打开')
+    expect(await liveStage('director', id)).toBe('已打开')
+    expect(mock.speak).toHaveBeenLastCalledWith('window.direct("' + id + '")', true)
+  }
+  expect(await liveStage('director', 'no')).toContain('未知')
   expect(mock.load).toHaveBeenCalledTimes(1)
   expect(mock.load).toHaveBeenCalledWith(expect.stringContaining('live-stage.html'))
   expect(await liveStage('speak', '好'.repeat(241))).toContain('240')
@@ -155,4 +167,37 @@ it('eases out a closed smile and delays a wink until after the bow', async () =>
     expect(chin*wink).toBe(0)
   }
   expect(seen).toBe(true)
+})
+
+it('choreographs presentation, camera retargeting and return without jumping', async () => {
+  const { direction } = await import('./resources/little-c/shots.mjs')
+  const cues = direction()
+  expect(cues.sample(0,'wave',0).show).toBe(0)
+  expect(cues.sample(7.5,'think',2).invite).toBe(1)
+  const close = cues.sample(11.5,'tilt',3)
+  expect(close).toMatchObject({ show: 1, focus: 1, invite: 0 })
+  cues.select('solo')
+  expect(cues.sample(11.6,'nod',0).focus).toBe(close.focus)
+  const halfway = cues.sample(12,'nod',.4)
+  expect(halfway.focus).toBeGreaterThan(0)
+  expect(halfway.focus).toBeLessThan(1)
+  cues.select('present')
+  expect(cues.sample(12.1,'nod',.5).show).toBeCloseTo(halfway.show)
+  expect(cues.sample(13.2,'nod',1.6)).toMatchObject({ show: 1, focus: 0 })
+  cues.select('auto')
+  cues.sample(17,'smile',1)
+  expect(cues.sample(21,'bow',2)).toMatchObject({ show: 0, invite: 0 })
+  cues.stop()
+  cues.sample(21.1,'idle',0)
+  expect(cues.sample(22.1,'idle',1)).toMatchObject({ show: 1, data: 0 })
+})
+
+it('uses spoken time for unscripted product close-ups', async () => {
+  const cues = (await import('./resources/little-c/shots.mjs')).direction()
+  expect(cues.sample(10,'narrate',2).invite).toBe(1)
+  expect(cues.sample(15,'narrate',7).focus).toBe(1)
+  expect(cues.sample(20,'narrate',12).focus).toBe(0)
+  cues.select('solo')
+  cues.sample(21,'narrate',13)
+  expect(cues.sample(29,'narrate',21).show).toBe(0)
 })

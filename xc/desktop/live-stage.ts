@@ -33,7 +33,18 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
           backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
       })
       stage = win
-      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+        if (url !== 'about:blank' || !['xc-product', 'xc-host'].includes(frameName)) return { action: 'deny' }
+        return { action: 'allow', overrideBrowserWindowOptions: {
+          useContentSize: true, autoHideMenuBar: true, backgroundColor: '#080d22',
+          webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+        } }
+      })
+      win.webContents.on('did-create-window', (output, details) => {
+        output.setAspectRatio(details.frameName === 'xc-host' ? 9 / 16 : 16 / 9)
+        output.webContents.on('will-navigate', event => event.preventDefault())
+        output.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      })
       win.webContents.on('will-navigate', event => event.preventDefault())
       win.once('closed', () => { speech?.abort(); stage = undefined })
       opening = win.loadFile(join(__dirname, '../resources/live-stage.html')).then(async () => {
@@ -52,6 +63,10 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
   const win = stage
   if (!win || win.isDestroyed()) return '请先打开直播舞台'
   if (action === 'close') { win.close(); return '已关闭舞台' }
+  if (action === 'director') {
+    if (typeof input !== 'string' || !['auto','solo','present','demo','product','host','load','reset'].includes(input)) return '未知导播指令'
+    return String(await win.webContents.executeJavaScript('window.direct(' + JSON.stringify(input) + ')', true))
+  }
   if (action === 'emotion') {
     if (typeof input !== 'string' || !['auto','joy','ponder','curious','shy','focus','surprise'].includes(input)) return '未知情绪'
     await win.webContents.executeJavaScript('window.emote(' + JSON.stringify(input) + ')')

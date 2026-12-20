@@ -49,12 +49,14 @@ function morph(mesh, basis) {
   return mesh.morphTargetInfluences
 }
 
-export async function makeHost(canvas) {
+export async function makeHost(canvas,studio) {
   const renderer = new T.WebGLRenderer({ canvas, alpha:true, antialias:true })
   const scene = new T.Scene(), camera = new T.OrthographicCamera(0,1,1,0,1,5000)
+  renderer.setClearColor(0,0)
+  renderer.autoClear=false
   camera.position.z=2200
   const loader = new T.TextureLoader()
-  const [art,wave] = await Promise.all(['host','wave'].map(key=>loader.loadAsync('./little-c/'+key+'.png')))
+  const [art,wave,offer] = await Promise.all(['host','wave','offer'].map(key=>loader.loadAsync('./little-c/'+key+'.png')))
   const hair=splitHair(art.image)
   art.image=hair.base
   const face = facePainter(hair.base), texture = new T.CanvasTexture(face.canvas)
@@ -134,22 +136,34 @@ export async function makeHost(canvas) {
   arm.position.set(-200,783,0)
   hinge.add(arm)
   scene.add(hinge)
+  // The far elbow belongs behind the torso. Let the wrist settle after the forearm.
+  const joint=bone(null,94,258),palm=bone(joint,498,-35)
+  const forearm=skin(offer,880,440,[joint,palm],x=>{
+    const v=ramp(539,635,x);return [1-v,v,0,0]
+  },(x,y)=>45*bump(y-256,93)*bump(x-291,328))
+  palm.scale.setScalar(1.14)
+  forearm.renderOrder=-1
+  scene.add(forearm)
   function resize() {
     const w=canvas.clientWidth, h=canvas.clientHeight
     renderer.setPixelRatio(Math.min(2,devicePixelRatio))
     renderer.setSize(w,h,false)
-    const wide=w>=h, height=wide?1220:1490
-    const width=height*w/h, top=wide?96:173
-    camera.left=534-width*(wide ? .682 : .455)
+  }
+  function frame(height,top,anchor,zoom) {
+    const width=height*canvas.width/canvas.height
+    camera.left=534-width*anchor
     camera.right=camera.left+width
     camera.top=top
     camera.bottom=top-height
+    camera.zoom=zoom
+    camera.position.y=(top-height/2+360)*(1-1/zoom)
     camera.updateProjectionMatrix()
+    renderer.render(scene,camera)
   }
   resize()
   new ResizeObserver(resize).observe(canvas)
   let roll, velocity=0, last=0, voice=0, rhythm=0,sway=0,neck=0
-  return function draw(t,pose,open,round,act,zoom=1,air) {
+  return function draw(t,pose,open,round,act,zoom,air,{show,focus,turn,data,invite},w,h,sky) {
     const dt=Math.min(.08,Math.max(0,t-last))
     if(t<last){roll=undefined;velocity=voice=rhythm=sway=neck=0}
     last=t
@@ -157,8 +171,8 @@ export async function makeHost(canvas) {
     voice=T.MathUtils.damp(voice,open,11,dt)
     rhythm=T.MathUtils.damp(rhythm,voice,3,dt)
     const stress=voice-rhythm
-    const gaze=2.9*glance+6.1*act.aimX+.5*sin(2*t)
-    const joy=act.warmth
+    const gaze=2.9*glance+8.7*act.aimX+.5*sin(2*t)
+    const joy=act.warmth,guide=turn*(1-bow)*(1-lift)
     face.paint({ blink,wink,joy,open,round,gaze,glance,chin,act })
     const brow=3.8*glance+2*stress-2.5*blink+1.5*joy+act.arch
     expression.set(brow-4*wink+6*act.curious,brow*.84+2.4*tilt-2.9*act.curious,5.5*open,-6*velocity+1.4*sin(t*3))
@@ -170,11 +184,11 @@ export async function makeHost(canvas) {
     const rise=breath*3+act.shrug
     posture.set(14*act.wide-4*act.focus,rise+lift*9+.23*sway,rise*.76-.21*sway,-velocity*3+.06*sway)
     body.position.set(534+sway+bow*9,-1220+breath*4-bow*8+7*rhythm+act.shrug*.45,0)
-    body.rotation.set(bow*.17,.04*sin(t*.82)*(1-bow)+.019*lift,.00095*sway-tilt*.031+lift*.016+.031*think)
+    body.rotation.set(bow*.17,.04*sin(t*.82)*(1-bow)+.019*lift+.145*guide,.00095*sway-tilt*.031+lift*.016+.031*think)
     const target=.041+.027*sin(t*1.15)+.015*sin(t*2.48)+.131*think-.126*tilt+.036*lift-.056*accent+.038*smile+.021*chin+act.roll
     roll??=target
-    head.rotation.set(.022*cos(t*1.6)+neck+.113*beat+.111*chin-.081*think-.042*stress+.016*voice,
-      -.064+.114*act.head+.041*sin(t*.94)*(1-chin)-.113*think+.077*lift+.047*tilt,target,'ZXY')
+    head.rotation.set(.022*cos(t*1.6)+neck+.113*beat+.111*chin-.081*think-(w<h?.09:.025)*guide-.042*stress+.016*voice,
+      -.064+.16*act.head+.041*sin(t*.94)*(1-chin)-.113*think+.077*lift+.047*tilt,target,'ZXY')
     head.position.y=608-10*beat-7*chin+2*breath+8*stress-48*neck
     for(let s=dt;s>0;s-=1/120){
       const step=Math.min(s,1/120)
@@ -200,10 +214,31 @@ export async function makeHost(canvas) {
       elbow.rotation.set(pitch,.12*cos(phase*.46),(.034+.049*sin(phase))*follow+.19*sin(PI*lift),'ZXY')
       wrist.rotation.set(-.82*(1-lift)+.095*cos(phase)*follow,.21*cos(phase-.8),swing*follow+.17*sin(PI*lift),'ZXY')
     }
-    camera.position.x=canvas.clientWidth<canvas.clientHeight?-36*lift:0
-    camera.zoom=zoom
-    camera.position.y=(camera.top+camera.bottom)/2*(1-1/zoom)+360*(1-1/zoom)
-    camera.updateProjectionMatrix()
-    renderer.render(scene,camera)
+    const present=invite*(1-lift)*(1-chin)
+    forearm.visible=present>0
+    function offerTo(upright){
+      socket.set(292+(upright?-5:16)*present,-177+(upright?305:164)*present+rise,-68)
+      joint.position.copy(body.localToWorld(socket))
+      const retract=upright?1.18*sin(PI*present):.36*(1-present)
+      joint.rotation.set(0,.22+retract,-1.55+(upright?2.71:1.72)*present+.029*sin(t*3.1),'YZX')
+      palm.rotation.z=-.25*(1-present)+(.018-(upright?.24:0)+.041*sin(3*t-.7))*present
+    }
+    const side=studio.source('host')
+    if(side){
+      renderer.clear()
+      camera.position.x=-36*lift
+      if(forearm.visible)offerTo(true)
+      frame(1490+730*present,173+730*present,.5-(.045+.07*present)*9*h/(16*w),zoom)
+      const width=canvas.height*9/16
+      for(const layer of [sky,canvas])side.drawImage(layer,(canvas.width-width)/2,0,width,canvas.height,0,0,1080,1920)
+    }
+    renderer.clear()
+    studio.project(renderer,t,w,h,{show,focus,data})
+    renderer.clearDepth()
+    const wide=w>=h
+    if(forearm.visible)offerTo(!wide)
+    camera.position.x=wide?0:-36*lift
+    if(wide)frame(1220+310*show+330*focus,96+103*show+303*focus,.636-.468*show-.063*focus,zoom)
+    else frame(1490+718*show+200*focus,173+718*show+200*focus,.455-.023*show-.015*focus-.063*present,zoom)
   }
 }

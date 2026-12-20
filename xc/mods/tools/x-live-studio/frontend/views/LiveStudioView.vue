@@ -7,7 +7,10 @@ const bridge = (window as Window & { xcagiDesktop?: { liveStudio?: (action: Acti
 const stage = (window as Window & { xcagiDesktop?: { liveStage?: (action: string, text?: string) => Promise<string> } }).xcagiDesktop?.liveStage
 const script = ref('大家好，我是小C。欢迎来到修茈科技的直播间。今天是试运行，想看什么功能，欢迎留言。')
 const speaking = ref(false)
-const notice = ref('舞台只展示主播和字幕。请单独采集舞台窗口，避免共享桌面。')
+const notice = ref('采集合成舞台，或分别采集产品主屏和小C副屏。可换本地图片或静音视频。')
+const shots = { auto: '自动导播', solo: '主播近景', present: '产品讲解', demo: '主屏特写' }
+const sources = { load: '更换素材', reset: '恢复示例', product: '产品主屏', host: '小C副屏' }
+const shot = ref('auto')
 const moods = { auto: '自动', joy: '开心', ponder: '思考', curious: '疑惑', shy: '害羞', focus: '认真', surprise: '惊喜' }
 const mood = ref('auto')
 const gestures = { wave: '挥手', wink: '眨单眼', think: '思考', tilt: '歪头', nod: '点头', smile: '笑眯眼', bow: '鞠躬', idle: '回正' }
@@ -21,7 +24,9 @@ async function output(action: string, gesture?: string) {
   try {
     notice.value = await stage(action, action === 'speak' ? script.value : gesture)
     if (action === 'emotion' && gesture && ['舞台情绪已切换', '已恢复台词和语调驱动'].includes(notice.value)) mood.value = gesture
-    if (notice.value.includes('请先打开')) mood.value = 'auto'
+    if (action === 'director' && gesture && notice.value === '镜头已切换') shot.value = gesture
+    if (notice.value.includes('已载入本地素材')) shot.value = 'present'
+    if (action === 'close' || notice.value.includes('请先打开')) mood.value = shot.value = 'auto'
   } catch {
     notice.value = '舞台连接失败，请重新打开舞台'
   } finally {
@@ -56,6 +61,14 @@ onMounted(() => run('check'))
         <button @click="output('show')">打开横屏</button>
         <button @click="output('portrait')">打开竖屏</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
+      </div>
+      <div aria-label="导播镜头" class="moods">
+        <span>镜头</span>
+        <button v-for="(label, key) in shots" :key="key" :aria-pressed="shot === key"
+          @click="output('director', key)">{{ label }}</button>
+      </div>
+      <div aria-label="直播素材" class="moods"><span>素材</span>
+        <button v-for="(label, key) in sources" :key="key" @click="output('director', key)">{{ label }}</button>
       </div>
       <div aria-label="小C情绪" class="moods">
         <span>情绪</span>

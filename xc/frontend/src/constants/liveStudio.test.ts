@@ -46,6 +46,16 @@ it('keeps rehearsal controls separate from the public start command', async () =
       await flushPromises()
     }
     expect(liveStage.mock.calls).toEqual([['portrait', undefined], ['gesture', 'bow'], ['demo', undefined]])
+    const shots = wrapper.get('[aria-label="导播镜头"]').findAll('button')
+    liveStage.mockResolvedValueOnce('镜头已切换')
+    await shots[3].trigger('click')
+    await flushPromises()
+    expect(shots[3].attributes('aria-pressed')).toBe('true')
+    expect(liveStage).toHaveBeenLastCalledWith('director', 'demo')
+    for (const [i, name] of ['load', 'reset', 'product', 'host'].entries()) {
+      await wrapper.get('[aria-label="直播素材"]').findAll('button')[i].trigger('click')
+      expect(liveStage).toHaveBeenLastCalledWith('director', name)
+    }
     const moods = wrapper.get('[aria-label="小C情绪"]').findAll('button')
     expect(moods.map(b => b.text())).toEqual(['自动','开心','思考','疑惑','害羞','认真','惊喜'])
     liveStage.mockResolvedValueOnce('舞台情绪已切换')

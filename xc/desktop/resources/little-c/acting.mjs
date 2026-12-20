@@ -21,7 +21,9 @@ const approach=(v,target,dt,k)=>target+(v-target)*Math.exp(-dt*k)
 export function performer(){
   let last,previous,emphasis=0,aimX=0,aimY=0,pressure=0,head=0,previousText='',inferred
   const weights={},entered={}
-  return (t,pose,{mood='auto',text='',pitch=0,force=0,look,horizon}={})=>{
+  /** @param {{mood?:string,text?:string,pitch?:number,force?:number,look?:number,horizon?:number}} [voice] */
+  return (t,pose,voice={})=>{
+    const {mood='auto',text='',pitch=0,force=0,look,horizon}=voice
     if(text!==previousText){inferred=intent(text);previousText=text;emphasis=0}
     const reset=last===undefined||t<last||t-last>.35
     if(reset){
