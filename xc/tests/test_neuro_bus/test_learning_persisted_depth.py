@@ -97,8 +97,10 @@ def test_persisted_original_run_depth_invalidates_only_bound_sample(persisted_le
     with factory() as db:
         assert db.get(AgentRunRecord, run.run_id).payload_json == raw
 
+
 @pytest.mark.parametrize(
-    "failure", ["malformed", "event_decode", "row_digest", "projection_digest", "source_decode", "source_digest"]
+    "failure",
+    ["malformed", "event_decode", "row_digest", "projection_digest", "source_decode", "source_digest"],
 )
 def test_decomposition_recall_isolates_persisted_depth(persisted_ledger, monkeypatch, failure):
     store, factory = persisted_ledger
