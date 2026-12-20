@@ -15,6 +15,7 @@ import pytest
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_runtime import xiaox_runtime as runtime
+from app.application.agent_runtime import xiaox_runtime_hierarchy as hierarchy
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
 from app.infrastructure.xiaox import XiaoxTransportConfig
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -78,7 +79,7 @@ def test_optional_recall_timeout_preserves_original_deadline_and_sdk_turn(
     invoke, config = setup_runtime
     object.__setattr__(config, "turn_timeout_seconds", 1.0)
     slots = threading.BoundedSemaphore(2)
-    monkeypatch.setattr(runtime, "_EXPERIENCE_SLOTS", slots)
+    monkeypatch.setattr(hierarchy, "_EXPERIENCE_SLOTS", slots)
     release = threading.Event()
     started = threading.Event()
     deadlines = []
@@ -131,7 +132,7 @@ def test_optional_recall_timeout_preserves_original_deadline_and_sdk_turn(
 
 def test_optional_recall_capacity_stays_occupied_until_real_readers_finish(monkeypatch):
     slots = threading.BoundedSemaphore(2)
-    monkeypatch.setattr(runtime, "_EXPERIENCE_SLOTS", slots)
+    monkeypatch.setattr(hierarchy, "_EXPERIENCE_SLOTS", slots)
     release = threading.Event()
     seen = []
     binding = SimpleNamespace(run=Store().run, metadata={"deadline_at": time.time() + 2})
@@ -174,7 +175,7 @@ def test_optional_recall_capacity_stays_occupied_until_real_readers_finish(monke
 def test_optional_recall_saturation_still_runs_sdk(setup_runtime, monkeypatch):
     invoke, _ = setup_runtime
     slots = threading.BoundedSemaphore(2)
-    monkeypatch.setattr(runtime, "_EXPERIENCE_SLOTS", slots)
+    monkeypatch.setattr(hierarchy, "_EXPERIENCE_SLOTS", slots)
     assert slots.acquire(blocking=False) and slots.acquire(blocking=False)
     store = Store(goal_kind="reply")
     transport = Transport(store, completed("目录繁忙时仍处理原任务"))
@@ -212,10 +213,10 @@ def test_optional_recall_programming_error_is_observable_without_failing_sdk(
         "app.application.neuro_learning.recall_decomposition_experiences", broken_recall
     )
     if broken_logging:
-        monkeypatch.setattr(runtime.logger, "error", unavailable_logger)
+        monkeypatch.setattr(hierarchy.logger, "error", unavailable_logger)
     store = Store(goal_kind="reply")
     transport = Transport(store, completed("可选诊断异常时仍处理原任务"))
-    with caplog.at_level(logging.ERROR, logger=runtime.__name__):
+    with caplog.at_level(logging.ERROR, logger=hierarchy.__name__):
         result = asyncio.run(invoke(store, transport, completion_mode="reply"))
     assert result["ok"] and len(transport.inputs) == 1
     assert store.run.metadata["decomposition_experience_recall"] == {
@@ -227,7 +228,7 @@ def test_optional_recall_programming_error_is_observable_without_failing_sdk(
         observed_errors = [
             record.getMessage()
             for record in caplog.records
-            if record.name == runtime.__name__ and record.levelno == logging.ERROR
+            if record.name == hierarchy.__name__ and record.levelno == logging.ERROR
         ]
     assert observed_errors == ["Optional decomposition readback unavailable: TypeError"]
     assert "private-business-source" not in caplog.text

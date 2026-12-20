@@ -29,7 +29,6 @@ from app.application.agent_orchestrator.trace_observation import (
 )
 from app.application.agent_runtime.goal_verification_task import (
     begin_verification,
-    compensable_verification,
     finish_verification,
     interrupted_verification,
     resumable_verification,
@@ -44,7 +43,6 @@ from app.application.agent_runtime.verification_budget import (
     JOB_KEY,
     initialize_verification_budget,
     observe_read_completion,
-    verification_reserve,
 )
 from app.application.tool_execution_deadline import remaining_invocation_seconds
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, canonicalize
@@ -59,8 +57,6 @@ from app.domain.task_lifecycle.agent_runtime_results import (
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
     classification_metadata,
-    hierarchy_goal_feedback,
-    hierarchy_review_state,
     released_runtime_artifacts,
     runtime_budget_stop_reason,
     withhold_runtime_output,
@@ -99,7 +95,6 @@ from app.domain.task_lifecycle.react_progress import (
     requires_actions,
     review_signature,
 )
-from app.infrastructure.experience_readback import EXPERIENCE_SLOTS as _EXPERIENCE_SLOTS
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from app.infrastructure.xiaox.receipts import project_child_calls as _project_child_calls
 from app.infrastructure.xiaox.receipts import resume_error as _resume_error
