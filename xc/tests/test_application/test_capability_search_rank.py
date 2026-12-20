@@ -1,5 +1,16 @@
+from types import SimpleNamespace
+
+from jsonschema import Draft202012Validator
+
+from app.application import capability_catalog
+from app.application.agent_orchestrator import tool_spec
+from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.capability_catalog import capability_search_score
-from app.infrastructure.xiaox.tool_schemas import mcp_tool_definitions
+from app.infrastructure.xiaox.tool_schemas import (
+    mcp_tool_definitions,
+    project_task_tool_definitions,
+)
+from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
 
 def test_natural_chinese_market_and_delivery_queries_rank_real_domains():
@@ -13,10 +24,6 @@ def test_natural_chinese_market_and_delivery_queries_rank_real_domains():
 
 
 def test_platform_overviews_use_dynamic_read_without_fixed_shortcuts():
-    from jsonschema import Draft202012Validator
-    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-    from app.infrastructure.xiaox.tool_schemas import project_task_tool_definitions
-
     specs = [get_tool_action_spec("market", "overview"), get_tool_action_spec("delivery", "overview")]
     tools = {tool.name: tool for tool in project_task_tool_definitions(mcp_tool_definitions(), specs)}
     assert not {"execute_market_overview", "execute_delivery_overview"} & tools.keys()
@@ -28,10 +35,6 @@ def test_platform_overviews_use_dynamic_read_without_fixed_shortcuts():
 
 
 def test_task_projection_exposes_only_exact_authorized_pairs_and_keeps_search_fallback():
-    from jsonschema import Draft202012Validator
-    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-    from app.infrastructure.xiaox.tool_schemas import project_task_tool_definitions
-
     spec = get_tool_action_spec("market", "overview")
     definitions = mcp_tool_definitions()
     projected = {tool.name: tool for tool in project_task_tool_definitions(definitions, [spec])}
@@ -72,12 +75,6 @@ def test_registered_domain_and_business_synonyms_are_searchable():
 
 
 def test_denied_candidates_do_not_consume_projection_budget(monkeypatch):
-    from types import SimpleNamespace
-
-    from app.application.agent_orchestrator import tool_spec
-    from app.application import capability_catalog
-    from app.infrastructure.xiaox.tools import XiaoxToolBridge
-
     specs = {
         (f"fixture_{i:02d}", "query"): tool_spec.ToolActionSpecV2(
             tool_id=f"fixture_{i:02d}", action="query", description="库存查询",
@@ -94,7 +91,7 @@ def test_denied_candidates_do_not_consume_projection_budget(monkeypatch):
         },
     )
     monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
-    binding = SimpleNamespace(metadata={}, context={})
+    binding = SimpleNamespace(metadata={}, context={}, run=SimpleNamespace(metadata={}))
     found = list(XiaoxToolBridge.visible_actions(
         binding, ["库存查询"], candidate_limit=8, inline_only=True,
     ))
@@ -175,12 +172,6 @@ def test_cached_local_embedding_never_uses_remote_or_unloaded_models(monkeypatch
 
 
 def test_dense_recall_does_not_bypass_live_scope(monkeypatch):
-    from types import SimpleNamespace
-
-    from app.application import capability_catalog
-    from app.application.agent_orchestrator import tool_spec
-    from app.infrastructure.xiaox.tools import XiaoxToolBridge
-
     spec = tool_spec.ToolActionSpecV2(
         tool_id="fixture_alpha", action="query", description="处理周转异常",
         input_schema={"type": "object", "properties": {}},
@@ -192,17 +183,11 @@ def test_dense_recall_does_not_bypass_live_scope(monkeypatch):
         capability_catalog, "_semantic_scores", lambda *_: {"fixture_alpha.query": 0.95}
     )
     monkeypatch.setattr(capability_catalog, "authorized_tool_specs", lambda *a, **kw: {})
-    binding = SimpleNamespace(metadata={}, context={})
+    binding = SimpleNamespace(metadata={}, context={}, run=SimpleNamespace(metadata={}))
     assert list(XiaoxToolBridge.visible_actions(binding, ["解决积压"])) == []
 
 
 def test_business_history_breaks_only_relevance_ties(monkeypatch):
-    from types import SimpleNamespace
-
-    from app.application import capability_catalog
-    from app.application.agent_orchestrator import tool_spec
-    from app.infrastructure.xiaox.tools import XiaoxToolBridge
-
     specs = {
         (name, "query"): tool_spec.ToolActionSpecV2(
             tool_id=name, action="query", description="库存查询",
@@ -221,14 +206,12 @@ def test_business_history_breaks_only_relevance_ties(monkeypatch):
         lambda context, identities: {"fixture_a.query": 0.2, "fixture_b.query": 0.9},
     )
     monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
-    binding = SimpleNamespace(metadata={}, context={})
+    binding = SimpleNamespace(metadata={}, context={}, run=SimpleNamespace(metadata={}))
     found = list(XiaoxToolBridge.visible_actions(binding, ["库存"]))
     assert [spec.tool_id for spec in found] == ["fixture_b", "fixture_c", "fixture_a"]
 
 
 def test_ready_hierarchy_projection_prioritizes_authorized_contracts(monkeypatch):
-    from types import SimpleNamespace
-
     from app.application import capability_catalog
     from app.application.agent_orchestrator import tool_spec
     from app.domain.task_lifecycle import hierarchy
@@ -270,12 +253,6 @@ def test_ready_hierarchy_projection_prioritizes_authorized_contracts(monkeypatch
     ]
 
 def test_public_exact_lookup_does_not_substitute_other_authorized_actions(monkeypatch):
-    from types import SimpleNamespace
-
-    from app.application import capability_catalog
-    from app.application.agent_orchestrator import tool_spec
-    from app.infrastructure.xiaox.tools import XiaoxToolBridge
-
     target = ("super_employee", "develop")
     other = ("employee", "context")
     specs = {
@@ -296,7 +273,7 @@ def test_public_exact_lookup_does_not_substitute_other_authorized_actions(monkey
         },
     )
     monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
-    binding = SimpleNamespace(metadata={}, context={})
+    binding = SimpleNamespace(metadata={}, context={}, run=SimpleNamespace(metadata={}))
 
     def pairs(words, **kwargs):
         return [
