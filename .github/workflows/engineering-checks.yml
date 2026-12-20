@@ -557,6 +557,10 @@ jobs:
           tests/test_application/test_dialogue_settlement_routes.py
           tests/test_application/test_conversation_turn_boundaries.py
           tests/test_application/test_conversation_stream_settlement.py
+          tests/test_application/test_xiaox_delivery_continuation.py
+          tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_stops_nudging_on_receipt
+          tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_withholds_fabricated_answer_at_limit
+          tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges
       - name: Verify original approved Para request recovery
         run: >-
           uv run --no-sync pytest -q
