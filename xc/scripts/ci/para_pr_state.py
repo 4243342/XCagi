@@ -23,8 +23,8 @@ from scripts.ci.para_pr_coordination import (
 )
 
 AUTHORITY_PATHS = (
-    "AGENTS.md",
-    "specs/product-lines-3-plus-2.md",
+    "xc/.github/CONTRIBUTING.md",
+    "README.md",
     "docs/CI_SSOT.md",
     "xc/docs/architecture/PROCESS_FLOW_SSOT.md",
     "xc/docs/MIGRATION_REGISTRY.md",
