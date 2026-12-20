@@ -19,7 +19,7 @@ import { captureAuthSession } from '@/utils/authSessionCache'
 import { readAgentArtifactDownloads, readDraftArtifactDownloads, readIntermediateArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readChatFileSources } from '@/utils/chatFileSources'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
-import { clearTransientProgress, isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
+import { clearSettledRuntimeContinuation, clearTransientProgress, isLocalAssistantPlaceholder, isSettledAssistantReply, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from '@/utils/chatRuntimeContinuation'
 import { readChatExecution } from '@/components/chat/chatFailureRecovery'
 import { normalizeServerContentToHtml } from '@/utils/sanitizeHtml'
 
@@ -100,6 +100,16 @@ function metadataRecord(raw: unknown): Record<string, unknown> {
   }
 }
 
+/** Only the original runtime summary can authorize implicit continuation cleanup. */
+function isCompletedSummary(summary: Record<string, unknown>): boolean {
+  return ['completed', 'succeeded', 'success'].includes(asString(summary.status)) && summary.success !== false
+}
+
+function isExplicitTerminalSummary(summary: Record<string, unknown>, action: string | undefined): boolean {
+  return action === 'completed' ? isCompletedSummary(summary)
+    : action === 'failed' && asString(summary.status) === 'failed' && summary.success !== true
+}
+
 /** Internal child-run receipts are persisted for audit, not as user-visible chat turns. */
 export function isInternalAgentRunRow(raw: unknown): boolean {
   const metadata = metadataRecord(asRecord(raw).metadata)
@@ -107,7 +117,7 @@ export function isInternalAgentRunRow(raw: unknown): boolean {
 }
 
 /** Restore only the structured UI fields that the chat renderer understands. */
-export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras {
+export function chatMessageExtrasFromServerRow(raw: unknown, source: 'server' | 'local' = 'server'): ChatMessageExtras {
   const row = asRecord(raw)
   const metadata = metadataRecord(row.metadata)
   const ui = asRecord(row.ui_payload || metadata.ui)
@@ -125,7 +135,7 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
   const turnId = asString(ui.turnId || asRecord(metadata.business_harness).turn_id || asRecord(metadata.summary).turn_id).trim()
   if (turnId) extras.turnId = turnId
   if (row.role !== 'user' && ui.role !== 'user') {
-    const continuation = restoreRuntimeContinuation(ui.runtimeContinuation)
+    const continuation = restoreRuntimeContinuation(ui.runtimeContinuation, source === 'local')
       || runtimeContinuationFromPayload(metadata)
     if (continuation) extras.runtimeContinuation = continuation
     const execution = readChatExecution({ execution: ui.execution })
@@ -151,11 +161,11 @@ export function chatMessageExtrasFromServerRow(raw: unknown): ChatMessageExtras 
   const summary = asRecord(metadata.summary)
   const serverStatus = asString(summary.status)
   const observationStatus = ['unknown', 'outcome_unknown'].includes(serverStatus) ? 'unknown'
-    : ['running', 'queued', 'waiting_approval', 'paused'].includes(serverStatus) ? serverStatus : ''
-  const summaryCompleted = ['completed', 'succeeded', 'success'].includes(serverStatus) && summary.success !== false
+    : ['running', 'queued', 'waiting_user', 'waiting_approval', 'paused'].includes(serverStatus) ? serverStatus : ''
+  const summaryCompleted = isCompletedSummary(summary)
   if (row.role !== 'user') {
     if (observationStatus) extras.workflowAction = observationStatus
-    else if (summary.success === false) extras.workflowAction = 'failed'
+    else if (summary.success === false || serverStatus === 'failed') extras.workflowAction = 'failed'
     else if (summaryCompleted) extras.workflowAction = 'completed'
   }
   const savedId = asString(metadata.client_message_id || row.client_message_id).trim()
@@ -645,7 +655,7 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
           time: asString(row.time).trim() || new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
           ...(streamingShell ? { streamingShell: true } : {}),
           ...(toolProgressLabel ? { toolProgressLabel } : {}),
-          ...chatMessageExtrasFromServerRow({ ui_payload: row }),
+          ...chatMessageExtrasFromServerRow({ ui_payload: row }, 'local'),
         } as ChatMessage
       })
       .filter((m): m is ChatMessage => !!m)
@@ -858,7 +868,21 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         if (index < 0) return server
         matched.add(index)
         clearChatFileDownloads(localList[index])
-        if (isSettledAssistantReply(server)) clearTransientProgress(localList[index])
+        if (isSettledAssistantReply(server)) {
+          // Reconcile using the original trace before clearing transient progress.
+          if (!server.runtimeContinuation && localList[index].runtimeContinuation
+            && (server.workflowAction === 'completed' || server.workflowAction === 'failed')) {
+            const raw = serverMessages.find(row => asRecord(row).id === server.serverMessageId)
+            const metadata = metadataRecord(asRecord(raw).metadata)
+            const summary = asRecord(metadata.summary)
+            const summaryRunId = asString(summary.run_id)
+            const harnessRunId = asString(asRecord(metadata.business_harness).run_id)
+            if (isExplicitTerminalSummary(summary, server.workflowAction)
+              && (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId))
+              clearSettledRuntimeContinuation(localList[index], server, sid, summaryRunId || harnessRunId)
+          }
+          clearTransientProgress(localList[index])
+        }
         return Object.assign(localList[index], server, { uiKey: chatMessageKey(localList[index]) })
       })
       const unsaved = localList.filter((local, index) => {

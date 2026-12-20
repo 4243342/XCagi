@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const { chatStorageScope } = vi.hoisted(() => ({ chatStorageScope: { value: 'local', fromRuntime: false } }))
 import { chatMessageKey } from '@/utils/chatMessageIdentity'
+import { pendingRuntimeRunId } from '@/utils/chatRuntimeContinuation'
 import { speakText, stopSpeaking } from '@/utils/tts'
 import { useChatMessageUi } from './useChatMessageUi'
 import { effectScope, ref, nextTick } from 'vue'
@@ -98,15 +99,18 @@ describe('useChatMessages', () => {
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
-  it('replaces a local running placeholder with the settled server reply for the same turn', async () => {
+  it.each(['queued', 'running'] as const)('replaces a local %s placeholder with the settled server reply for the same turn', async status => {
     const api = (await import('@/api/chat')).default
     messages.loadMessages([
       { role: 'user', content: '查一下市场数据', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
       { role: 'ai', content: '原任务仍在执行，正在读取进度。', time: '', turnId: 'turn-1',
-        workflowAction: 'running', streamingShell: true, toolProgressLabel: '正在使用工具读取业务数据…',
+        workflowAction: status, streamingShell: true, toolProgressLabel: '正在使用工具读取业务数据…',
+        runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status },
         waitingHint: '模型正在分析任务…', thinkingSteps: '旧的过程记录',
         persistence: { id: 'local:2', status: 'local' } },
     ], { revision: 0 })
+    const placeholder = messages.messages.value[1]
+    const uiKey = chatMessageKey(placeholder)
     vi.mocked(api.getConversation).mockResolvedValueOnce({
       success: true, id: 'session-1', revision: 1,
       messages: [
@@ -132,6 +136,111 @@ describe('useChatMessages', () => {
     expect(replies[0].toolProgressLabel).toBeUndefined()
     expect(replies[0].waitingHint).toBeUndefined()
     expect(replies[0].thinkingSteps).toBeUndefined()
+    expect(replies[0].runtimeContinuation).toBeUndefined()
+    expect(replies[0]).toBe(placeholder)
+    expect(chatMessageKey(replies[0])).toBe(uiKey)
+    expect(api.saveMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['waiting_user', 'completed', false], ['waiting_approval', 'completed', false],
+    ['waiting_user', 'failed', false], ['waiting_approval', 'failed', false],
+    ['waiting_user', 'completed', true], ['waiting_approval', 'completed', true],
+    ['waiting_user', 'failed', true], ['waiting_approval', 'failed', true],
+  ] as const)('reconciles a local %s run with an explicit %s receipt (local trace: %s)', async (status, terminal, hasTrace) => {
+    const api = (await import('@/api/chat')).default
+    messages.loadMessages([
+      { role: 'user', content: '原请求', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
+      { role: 'ai', content: '等待回执', time: '', turnId: 'turn-1', workflowAction: status,
+        runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status },
+        ...(hasTrace ? { agentRunTrace: { run_id: 'run-1', intent: '原请求', status: 'waiting' as const,
+          phases: [], terminal: false, pending_approval: { stepId: 'step-1', eventId: 'event-1' } } } : {}),
+        persistence: { id: 'local:2', status: 'local' } },
+    ], { revision: 0 })
+    const placeholder = messages.messages.value[1]
+    const uiKey = chatMessageKey(placeholder)
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe('run-1')
+    expect(Boolean(placeholder.agentRunTrace)).toBe(hasTrace)
+    expect(placeholder.approvalCard).toBeUndefined()
+    const page = {
+      success: true, id: 'session-1', revision: 1,
+      messages: [
+        { id: 1, role: 'user', content: '原请求', ui_payload: { turnId: 'turn-1' } },
+        { id: 2, role: 'assistant', content: '权威终态回执', metadata: {
+          summary: { turn_id: 'turn-1', run_id: 'run-1', status: terminal, success: terminal === 'completed' },
+          business_harness: { turn_id: 'turn-1', run_id: 'run-1' },
+          ui: { workflowAction: status },
+        } },
+      ],
+    }
+    const protectedPointer = hasTrace ? { runId: 'run-1', sessionId: 'session-1', status, unreconciledApprovalTrace: true, matchedTerminalReceipt: true } : undefined
+    for (let i = 0; i < 3; i++) {
+      vi.mocked(api.getConversation).mockResolvedValueOnce(page as never)
+      expect(await messages.syncFromServer()).toBe(true)
+      const replies = messages.messages.value.filter(row => row.role === 'ai' && row.turnId === 'turn-1')
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toBe(placeholder)
+      expect(chatMessageKey(replies[0])).toBe(uiKey)
+      expect(replies[0].workflowAction).toBe(terminal)
+      // Do not retain actionable UI traces to preserve an implicit-cleanup veto.
+      expect(replies[0].agentRunTrace).toBeUndefined()
+      expect(replies[0].runtimeContinuation).toEqual(protectedPointer)
+      expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
+    }
+    // Re-read the same cached message and then accept an explicit server pointer.
+    messages.loadMessages(JSON.parse(JSON.stringify(messages.messages.value)), page)
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
+    const assistant = page.messages[1]
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      ...page, revision: 2,
+      messages: [page.messages[0], { ...assistant, metadata: {
+        ...assistant.metadata,
+        ui: { workflowAction: terminal, runtimeContinuation: { runId: null, sessionId: 'session-1', status: terminal } },
+      } }],
+    } as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    expect(messages.messages.value.find(row => row.role === 'ai')?.runtimeContinuation).toEqual({
+      runId: null, sessionId: 'session-1', status: terminal,
+    })
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
+    expect(api.saveMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['waiting_user', 'waiting_user'],
+    ['waiting_approval', 'waiting_approval'],
+    ['failed', 'failed'],
+    ['unknown', 'unknown'],
+    [undefined, 'completed'],
+  ] as const)('does not clear the active pointer from stale UI completion when summary status is %s', async (status, action) => {
+    const api = (await import('@/api/chat')).default
+    const continuation = { runId: 'run-1', sessionId: 'session-1', status: 'queued' }
+    messages.loadMessages([
+      { role: 'user', content: '原请求', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
+      { role: 'ai', content: '原任务正在执行', time: '', turnId: 'turn-1',
+        workflowAction: 'queued', runtimeContinuation: continuation, persistence: { id: 'local:2', status: 'local' } },
+    ], { revision: 0 })
+    const placeholder = messages.messages.value[1]
+    const uiKey = chatMessageKey(placeholder)
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      success: true, id: 'session-1', revision: 1,
+      messages: [
+        { id: 1, role: 'user', content: '原请求', ui_payload: { turnId: 'turn-1' } },
+        { id: 2, role: 'assistant', content: '服务端回执', metadata: {
+          summary: { turn_id: 'turn-1', run_id: 'run-1', status },
+          business_harness: { turn_id: 'turn-1', run_id: 'run-1' },
+          ui: { workflowAction: 'completed' },
+        } },
+      ],
+    } as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    const replies = messages.messages.value.filter(row => row.role === 'ai')
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toBe(placeholder)
+    expect(chatMessageKey(replies[0])).toBe(uiKey)
+    expect(replies[0].workflowAction).toBe(action)
+    expect(replies[0].runtimeContinuation).toEqual(continuation)
+    expect(api.saveMessage).not.toHaveBeenCalled()
   })
 
   it.each(['sync', 'required', 'earlier'])('bounds stalled history reads and ignores late data for %s', async mode => {
@@ -468,6 +577,28 @@ describe('useChatMessages', () => {
         }),
       }),
     )
+  })
+
+  it('never sends a local trace-cleanup veto in server message metadata', async () => {
+    const chatApi = (await import('@/api/chat')).default
+    const pointer = { runId: 'run-1', sessionId: 'session-1', status: 'waiting_approval' }
+    await messages.saveMessage('ai', '等待回执', undefined, {
+      runtimeContinuation: { ...pointer, unreconciledApprovalTrace: true },
+    })
+    expect(chatApi.saveMessage).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: JSON.stringify({ ui: { runtimeContinuation: pointer } }),
+    }))
+  })
+
+  it('never publishes a matched terminal approval fence as a waiting continuation', async () => {
+    const chatApi = (await import('@/api/chat')).default
+    await messages.saveMessage('ai', '终态回执', undefined, {
+      turnId: 'turn-1', runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status: 'waiting_approval',
+        unreconciledApprovalTrace: true, matchedTerminalReceipt: true },
+    })
+    expect(chatApi.saveMessage).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: JSON.stringify({ ui: { turnId: 'turn-1' } }),
+    }))
   })
 
   it('saveMessage ignores empty content', async () => {

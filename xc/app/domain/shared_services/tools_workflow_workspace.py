@@ -509,11 +509,15 @@ def _registered_router_employee(
     )
     ok = bool(result.get("success")) and (not bool(result.get("blocked_by_risk_gate")))
     from app.application.employee_runtime.result_verifier import (
+        context_setup_refusal,
         pending_employee_message,
         pending_employee_result,
     )
 
     pending = pending_employee_result(result)
+    if action == "context" and pending.get("execution_state") == "blocked":
+        if refusal := context_setup_refusal(result, employee_id, task):
+            return refusal
     artifacts = []
     if ok:
         from app.application.tools.workflow_spreadsheet_scope import employee_output_receipts

@@ -295,7 +295,7 @@ export function useChatHistoryPersistence(deps: ChatHistoryPersistenceDeps) {
             role: m?.role === 'user' || m?.role === 'task' ? m.role : 'ai',
             content: String(m?.content || ''),
             time: String(m?.time || '').trim() || new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
-            ...chatMessageExtrasFromServerRow({ ui_payload: m }),
+            ...chatMessageExtrasFromServerRow({ ui_payload: m }, 'local'),
           } as ChatMessage
         })
         .filter((msg: ChatMessage) => !!toPlainText(msg.content))

@@ -598,7 +598,7 @@ class LearningStore:
                     continue
                 try:
                     row = json.loads(record.payload)
-                except (json.JSONDecodeError, UnicodeDecodeError):
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(row, dict) or not isinstance(row.get("extra"), dict):
                     continue
@@ -634,12 +634,13 @@ class LearningStore:
                             if key != "projection_sha256"
                         }
                     )
-                except (ValueError, UnicodeEncodeError):
+                except (ValueError, UnicodeEncodeError, RecursionError):
                     continue
                 if (
                     row.get("decomposition_experience_eligible") is not True
                     or scope_for(extra) != scope
                     or extra.get("source") != "agent_run_sql_readback"
+                    or not isinstance(projection.get("kind"), str)
                     or projection.get("kind") not in {"success_pattern", "failure_pattern"}
                     or projection.get("rule_set_sha256") != rule_set_sha256
                     or projection.get("intent_sha256") != intent_sha256
@@ -659,7 +660,7 @@ class LearningStore:
                 try:
                     payload = json.loads(source.payload_json)
                     source_digest = digest(payload)
-                except (json.JSONDecodeError, UnicodeDecodeError, ValueError, UnicodeEncodeError):
+                except (ValueError, UnicodeDecodeError, UnicodeEncodeError, RecursionError):
                     continue
                 if not isinstance(payload, dict) or not isinstance(
                     payload.get("metadata", {}), dict

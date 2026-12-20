@@ -41,6 +41,45 @@ def pending_employee_result(data: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def context_setup_refusal(data: dict[str, Any], employee_id: str, task: str) -> dict | None:
+    """Project a refused, tool-free context request as a failed call, retaining the runtime state."""
+    from app.application.agent_runtime.runtime_error_surface import runtime_explicitly_not_started
+    from app.domain.task_lifecycle.actionable_errors import resolve_actionable_error
+    from app.domain.task_lifecycle.results import execution_result_outcome_unknown
+
+    match data:
+        case {
+            "source": "employee_runtime.local", "success": False, "execution_state": "blocked",
+            "collaboration_upstream": None, "employee_id": owner, "run_id": str() as run_id,
+            "retryable": False,
+            "result": {"task": original, "outputs": [{
+                "handler": "collaboration_context", "runtime": "xiaox",
+                "error_code": "verification_budget_insufficient", "failure_stage": "runtime_setup",
+                "execution_state": "blocked", "resume_required": False, "retryable": False,
+                "business_completed": False, "verified_operations": False,
+                "rounds": 0, "trajectory": [], "run_events": [], "tool_calls": [],
+            } as receipt]} as result,
+        } if (
+            (owner, original) == (employee_id, task) and run_id and type(receipt["rounds"]) is int
+            and run_id == receipt.get("run_id") == data.get("agent_run_id")
+            and receipt.get("exit_status") == receipt["error_code"]
+            and not any(receipt.get(k) for k in ("execution", "committed", "usage", "model_requests"))
+            and runtime_explicitly_not_started(
+                receipt, state="blocked",
+                reconciling=execution_result_outcome_unknown(data, include_execution=True),
+            )
+        ):
+            error = resolve_actionable_error(receipt["error_code"])
+            handler = {**receipt, "runtime_execution_state": "blocked", "execution_state": "failed"}
+            return {
+                "success": False, "execution_started": False, "execution_state": "failed",
+                "message": error.user_reason, "error_code": error.error_code, "retryable": False,
+                "agent_run_id": run_id, "run_id": run_id, "employee_id": owner, "artifacts": [],
+                "data": {**data, "execution_state": "failed", "result": {**result, "outputs": [handler]}},
+            }
+    return None
+
+
 def pending_employee_message(data: dict[str, Any], state: str) -> str:
     """Use fixed public messages. An unfinished receipt alone does not confirm admission."""
     if state == "blocked" and any(

@@ -178,3 +178,4 @@ def test_task_capability_is_read_only_and_available_in_current_account_catalog(t
     result = discover_capabilities(task_runtime.owner.context, query="tasks.query")
     assert result["success"] is True
     assert [row["capability_id"] for row in result["capabilities"]] == ["tasks.query"]
+    assert discover_capabilities(task_runtime.owner.context, query="missing.query")["capabilities"] == []

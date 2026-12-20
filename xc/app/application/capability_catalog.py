@@ -637,26 +637,23 @@ def discover_capabilities(
     try:
         _bound_actor(context)
         entries = capability_entries(context)
-        employees = available_employees(context, include_execution_facts=include_execution_facts)
         term = str(query or "").strip().casefold()
-        if term:
-            scores = capability_search_scores(
-                term,
-                (
-                    (entry["capability_id"], entry["description"], str(entry.get("owner_mod_id") or ""))
-                    for entry in entries
-                ),
-            )
-            scored = [(scores[entry["capability_id"]], entry) for entry in entries]
-            history = capability_history_rates(
-                context, {identity for identity, score in scores.items() if score > 0}
-            ) if include_execution_facts else {}
-            entries = [entry for score, entry in sorted(
-                scored, key=lambda item: (
-                    -item[0], -history.get(item[1]["capability_id"], 0.5), item[1]["capability_id"]
-                )
-            ) if score > 0]
-            employees = rank_available_employees(term, employees)
+        if re.fullmatch(r"[a-z_][\w-]*(?:\.[\w-]+)+", term, re.ASCII):
+            entries = [e for e in entries if e["capability_id"].casefold() == term]
+            employees = []
+        else:
+            employees = available_employees(context, include_execution_facts=include_execution_facts)
+            if term:
+                scores = capability_search_scores(term, (
+                    (e["capability_id"], e["description"], str(e.get("owner_mod_id") or "")) for e in entries
+                ))
+                hits = {key for key, score in scores.items() if score > 0}
+                history = capability_history_rates(context, hits) if include_execution_facts else {}
+                entries = [e for e in entries if e["capability_id"] in hits]
+                entries.sort(key=lambda e: (
+                    -scores[e["capability_id"]], -history.get(e["capability_id"], 0.5), e["capability_id"]
+                ))
+                employees = rank_available_employees(term, employees)
         size = min(500, max(1, int(limit)))
         return {
             "success": True,

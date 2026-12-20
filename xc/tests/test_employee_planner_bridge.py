@@ -285,6 +285,27 @@ def test_execute_employee_csv_read_tool(employee_mods_root, tmp_path, monkeypatc
         {**reply, "handler": "collaboration_context"}
     ]
     assert failed_context["artifacts"] == []
+    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
+    from app.domain.task_lifecycle.results import execution_result_requires_reconciliation
+
+    step = AgentStep(node_id="read", tool_id="employee", action="context", params=context_params)
+    code = "verification_budget_insufficient"
+    reply.update(runtime="xiaox", execution_state="blocked", error_code=code, exit_status=code,
+                 run_id="run_" + "a" * 32, execution_started=False, resume_required=False,
+                 failure_stage="runtime_setup", retryable=False, run_events=[], tool_calls=[],
+                 trajectory=[], rounds=0, business_completed=False, verified_operations=False)
+    executor = AgentToolExecutor()
+    denied = executor.execute(step, runtime_context=owner.context)
+    assert denied["execution_started"] is False and denied["error_code"] == code
+    assert denied["success"] is False and denied["retryable"] is False
+    assert denied["execution_state"] == "failed" and not execution_result_requires_reconciliation(denied)
+    assert denied["data"]["result"]["outputs"][0]["runtime_execution_state"] == "blocked"
+    for conflict in ({"execution_started": None}, {"resume_required": True}, {"rounds": 1},
+                     {"tool_calls": [{}]}, {"reconciliation_required": True}):
+        with monkeypatch.context() as patch:
+            for key, value in conflict.items():
+                patch.setitem(reply, key, value)
+            assert executor.execute(step, runtime_context=owner.context)["outcome"] == "unknown"
     assert not target.exists()
     viewer = trusted_actor(user_id=9, role="viewer", permissions=["customer.view"])
     for context in (viewer.context, {**owner.context, "tenant_id": "999"}):

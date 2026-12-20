@@ -137,7 +137,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
   const normalizeLocalMessages = (messages: ChatMessage[]): ChatMessage[] => messages.map((msg) => {
     const row = asRecord(msg)
     const roleRaw = asString(row.role || (msg as { role?: string }).role)
-    const extras = chatMessageExtrasFromServerRow({ ui_payload: row })
+    const extras = chatMessageExtrasFromServerRow({ ui_payload: row }, 'local')
     if (extras.persistence?.status === 'saving') {
       extras.persistence.status = 'failed'
       extras.persistence.error = '上次保存未确认，请仅重试保存。'
