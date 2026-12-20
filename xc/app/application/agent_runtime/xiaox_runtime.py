@@ -1766,7 +1766,7 @@ async def run_xiaox_agent(
                                         "status": "needs_work",
                                         "error_code": "tool_evidence_missing",
                                         "feedback": WORD_DRAFT_HINT if missing_word else (
-                                            "本轮没有平台回执。先调用本轮已授权的工具，再根据真实结果回答，禁止猜测。"
+                                            "本轮没有调用任何平台工具，未取得回执。先调用本轮已授权的工具，再根据真实结果回答，禁止猜测。"
                                             "execute_read 参数示例（按原任务选用）：企业客户档案总数"
                                             '{"tool_id":"delivery","action":"overview","params":{"sections":["enterprise_customers"]}}；'
                                             '市场商品总数{"tool_id":"market","action":"overview","params":{}}；'
