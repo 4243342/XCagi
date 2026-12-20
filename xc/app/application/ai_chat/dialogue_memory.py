@@ -25,6 +25,7 @@ from app.domain.shared_services.conversation_service import (
     ConversationRevisionError,
     begin_conversation_write,
     lock_conversation_session,
+    read_chat_metadata,
 )
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.execution_mode import CONVERSATION_KEY
@@ -1069,11 +1070,20 @@ def _restore_snapshot(snapshot: Mapping[str, Any], *, key: str) -> dict[str, Any
     turns: list[dict[str, Any]] = []
     receipts: dict[str, dict[str, Any]] = {}
     for row in snapshot["messages"]:
-        try:
-            metadata = json.loads(row.get("metadata") or "{}")
-        except (TypeError, ValueError):
-            metadata = {}
-        if not isinstance(metadata, dict):
+        raw = row.get("metadata")
+        metadata = read_chat_metadata(raw)
+        if metadata is None:
+            # A damaged projection cannot supply a receipt, but must not erase
+            # an explicit foreign-scope fence on an otherwise parseable row.
+            try:
+                damaged = json.loads(raw or "{}")
+            except (TypeError, ValueError, RecursionError):
+                damaged = None
+            binding = damaged.get("business_harness") if isinstance(damaged, dict) else None
+            if isinstance(binding, dict) and binding.get("recall_bound") is True:
+                scope = binding.get("conversation_key")
+                if scope and scope != key:
+                    continue
             metadata = {}
         summary = metadata.get("summary") or {}
         harness = metadata.get("business_harness") or {}
