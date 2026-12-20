@@ -146,6 +146,13 @@ async def _observe(key: str, context: Context, reads: dict) -> dict:
                 if key == "tasks":
                     return {
                         "checked": len(data),
+                        "verified": sum(
+                            row["status"] == "completed"
+                            and (row.get("execution") is None or row["execution"].get("state") in {"completed", "succeeded"})
+                            and (row.get("result_verification") or {}).get("status") == "verified"
+                            and row["result_verification"].get("accepted") is True
+                            for row in data
+                        ),
                         "failed": [
                             {
                                 "task_id": row["task_id"],

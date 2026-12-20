@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isLocalAssistantPlaceholder, isRuntimeQueued, isRuntimeWaiting, isSettledAssistantReply, pendingRuntimeRunId, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from './chatRuntimeContinuation'
+import { clearSettledRuntimeContinuation, isLocalAssistantPlaceholder, isRuntimeQueued, isRuntimeWaiting, isSettledAssistantReply, pendingRuntimeRunId, restoreRuntimeContinuation, runtimeContinuationFromPayload, withoutSettledQueueReplies } from './chatRuntimeContinuation'
 import type { ChatPlannerPayload } from '@/types/chat'
 import type { UiChatMessage } from '@/types/chat-ui'
 
@@ -80,4 +80,104 @@ it('does not interpret an unrelated runtime as a fixed-runtime continuation', ()
   }
   expect(runtimeContinuationFromPayload(payload)).toBeUndefined()
   expect(isRuntimeWaiting(payload)).toBe(false)
+})
+
+describe('legacy completed receipt continuation reconciliation', () => {
+  const reply: UiChatMessage = {
+    role: 'ai', content: 'final', time: '', turnId: 't1', serverMessageId: 2, workflowAction: 'completed',
+  }
+  const local = (status = 'queued'): UiChatMessage => ({
+    role: 'ai', content: 'progress', time: '', turnId: 't1',
+    runtimeContinuation: { status, runId: 'r1', sessionId: 's1' },
+  })
+
+  it.each(['queued', 'running'])('clears only the matching %s pointer', status => {
+    const message = local(status)
+    clearSettledRuntimeContinuation(message, reply, 's1', 'r1')
+    expect(message.runtimeContinuation).toBeUndefined()
+    expect(isSettledAssistantReply(Object.assign(message, reply))).toBe(true)
+  })
+
+  it('restores a trace-cleanup veto only from a local waiting pointer', () => {
+    const pointer = { runId: 'r1', sessionId: 's1', status: 'waiting_approval' }
+    const localPointer = { ...pointer, unreconciledApprovalTrace: true, matchedTerminalReceipt: true }
+    expect(restoreRuntimeContinuation(localPointer, true)).toEqual(localPointer)
+    expect(restoreRuntimeContinuation(localPointer)).toEqual(pointer)
+    for (const status of ['queued', 'running', 'completed', 'unknown']) {
+      expect(restoreRuntimeContinuation({ ...localPointer, status }, true)?.unreconciledApprovalTrace).toBeUndefined()
+      expect(restoreRuntimeContinuation({ ...localPointer, status }, true)?.matchedTerminalReceipt).toBeUndefined()
+    }
+    expect(restoreRuntimeContinuation({ ...localPointer, runId: null }, true)?.unreconciledApprovalTrace).toBeUndefined()
+    expect(restoreRuntimeContinuation({ ...localPointer, runId: null }, true)?.matchedTerminalReceipt).toBeUndefined()
+  })
+
+  it('preserves an unknown pointer', () => {
+    const message = local('unknown')
+    clearSettledRuntimeContinuation(message, reply, 's1', 'r1')
+    expect(message.runtimeContinuation?.status).toBe('unknown')
+  })
+
+  it.each([
+    ['waiting_user', 'completed'], ['waiting_approval', 'completed'],
+    ['waiting_user', 'failed'], ['waiting_approval', 'failed'],
+  ])('does not route a new turn to a stale %s pointer after %s', (status, workflowAction) => {
+    const message = local(status)
+    const server = { ...reply, workflowAction }
+    expect(pendingRuntimeRunId([message], 's1')).toBe('r1')
+    clearSettledRuntimeContinuation(message, server, 's1', 'r1')
+    expect(message.runtimeContinuation).toBeUndefined()
+    expect(pendingRuntimeRunId([Object.assign(message, server)], 's1')).toBeUndefined()
+  })
+
+  it.each(['waiting_user', 'waiting_approval'])('keeps the %s pointer when identity, waiting state or approval evidence is unresolved', status => {
+    for (const action of ['waiting_user', 'waiting_approval', 'unknown']) {
+      const message = local(status)
+      clearSettledRuntimeContinuation(message, { ...reply, workflowAction: action }, 's1', 'r1')
+      expect(message.runtimeContinuation?.status).toBe(status)
+      expect(message.runtimeContinuation?.matchedTerminalReceipt).toBeUndefined()
+    }
+    for (const runId of ['', 'other']) {
+      const message = local(status)
+      clearSettledRuntimeContinuation(message, reply, 's1', runId)
+      expect(message.runtimeContinuation?.status).toBe(status)
+      expect(message.runtimeContinuation?.matchedTerminalReceipt).toBeUndefined()
+      expect(pendingRuntimeRunId([message], 's1')).toBe('r1')
+    }
+    for (const extra of [{ approvalCard: {} }, { agentRunTrace: {} }]) {
+      for (const action of ['completed', 'failed']) {
+        const message = Object.assign(local(status), extra)
+        clearSettledRuntimeContinuation(message, { ...reply, workflowAction: action }, 's1', 'r1')
+        expect(message.runtimeContinuation?.status).toBe(status)
+        expect(message.runtimeContinuation?.runId).toBe('r1')
+        expect(message.runtimeContinuation?.matchedTerminalReceipt).toBe(true)
+        expect(pendingRuntimeRunId([Object.assign(message, { ...reply, workflowAction: action })], 's1')).toBeUndefined()
+        const server = Object.assign({ ...reply, workflowAction: action }, extra)
+        const other = local(status)
+        clearSettledRuntimeContinuation(other, server, 's1', 'r1')
+        expect(other.runtimeContinuation?.status).toBe(status)
+        expect(other.runtimeContinuation?.runId).toBe('r1')
+        expect(other.runtimeContinuation?.matchedTerminalReceipt).toBe(true)
+        expect(pendingRuntimeRunId([Object.assign(other, server)], 's1')).toBeUndefined()
+        // A fresh explicit waiting continuation replaces the local terminal hint.
+        Object.assign(other, { runtimeContinuation: { runId: 'r1', sessionId: 's1', status } })
+        expect(pendingRuntimeRunId([other], 's1')).toBe('r1')
+      }
+    }
+  })
+
+  it('preserves ambiguous identity, waiting and unknown results, and explicit server pointers', () => {
+    const cases: Array<[UiChatMessage, string, string]> = [
+      [reply, 's2', 'r1'], [reply, 's1', 'r2'], [reply, 's1', ''],
+      [{ ...reply, turnId: 't2' }, 's1', 'r1'],
+      ...['running', 'queued', 'waiting_user', 'waiting_approval', 'unknown'].map(
+        (workflowAction): [UiChatMessage, string, string] => [{ ...reply, workflowAction }, 's1', 'r1']),
+      [{ ...reply, runtimeContinuation: { status: 'completed', runId: null, sessionId: 's1' } }, 's1', 'r1'],
+      [{ ...reply, runtimeContinuation: { status: 'running', runId: 'r1', sessionId: 's1' } }, 's1', 'r1'],
+    ]
+    for (const [server, sessionId, runId] of cases) {
+      const message = local()
+      clearSettledRuntimeContinuation(message, server, sessionId, runId)
+      expect(message.runtimeContinuation).toEqual({ status: 'queued', runId: 'r1', sessionId: 's1' })
+    }
+  })
 })

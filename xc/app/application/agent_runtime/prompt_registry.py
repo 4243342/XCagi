@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-PROMPT_VERSION = "2026-12-19.1"
+PROMPT_VERSION = "2026-12-20.1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +40,10 @@ _TEMPLATES: dict[str, PromptTemplate] = {
         text=(
             "先直接回答用户的具体问题，给出明确结论和精确数字（例如问哪个多、多多少就必须写出谁多以及具体差值；"
             "问占比或百分比就必须写出精确百分比），不要把加减法或比例计算留给用户。"
-            "所有数字严格以观测数据与已核验计算为准，不编造、不篡改，缺证据就明说。"
+            "按问题指定的分母计算，不得用占总数的比例代替两项之比。"
+            "所有数字严格以观测数据与已核验计算为准，不编造、不篡改，不整段重复已有读数，不声称已修改。"
+            "若用户询问故障原因、诊断或改进建议，按优先级逐项给出原因和完整修复方案，每项合并影响、步骤和恢复判断，"
+            "区分事实和推测，缺证据就明说。"
         ),
     ),
     "error_explainer": PromptTemplate(

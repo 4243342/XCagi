@@ -14,10 +14,6 @@ import logging
 
 import pytest
 
-from app.domain.task_lifecycle.metric_answer import (
-    CapabilityManifest,
-    compute_metric_answer,
-)
 from app.application.agent_runtime.prompt_registry import (
     PROMPT_VERSION,
     get_prompt,
@@ -29,6 +25,10 @@ from app.application.agent_runtime.xiaox_runtime_errors import (
 from app.domain.task_lifecycle.actionable_errors import (
     DEFAULT_FALLBACK_REASON,
     resolve_actionable_error,
+)
+from app.domain.task_lifecycle.metric_answer import (
+    CapabilityManifest,
+    compute_metric_answer,
 )
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 from app.infrastructure.xiaox.transport import XiaoxTransportError
@@ -184,7 +184,7 @@ def test_capability_manifest_detects_unsupported_sources(question: str, should_r
         (
             "最近任务成功率是多少",
             {"tasks": {"checked": 8, "failed": [{"task_id": "t1"}, {"task_id": "t2"}]}},
-            ("非失败 6 个", "75%"),
+            ("成功率未知", "非失败 6 个", "75%"),
         ),
     ],
 )
