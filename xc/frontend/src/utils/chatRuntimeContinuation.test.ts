@@ -98,10 +98,46 @@ describe('legacy completed receipt continuation reconciliation', () => {
     expect(isSettledAssistantReply(Object.assign(message, reply))).toBe(true)
   })
 
-  it.each(['waiting_user', 'waiting_approval', 'unknown'])('preserves an existing %s pointer', status => {
-    const message = local(status)
+  it('preserves an unknown pointer', () => {
+    const message = local('unknown')
     clearSettledRuntimeContinuation(message, reply, 's1', 'r1')
-    expect(message.runtimeContinuation?.status).toBe(status)
+    expect(message.runtimeContinuation?.status).toBe('unknown')
+  })
+
+  it.each([
+    ['waiting_user', 'completed'], ['waiting_approval', 'completed'],
+    ['waiting_user', 'failed'], ['waiting_approval', 'failed'],
+  ])('does not route a new turn to a stale %s pointer after %s', (status, workflowAction) => {
+    const message = local(status)
+    const server = { ...reply, workflowAction }
+    expect(pendingRuntimeRunId([message], 's1')).toBe('r1')
+    clearSettledRuntimeContinuation(message, server, 's1', 'r1')
+    expect(message.runtimeContinuation).toBeUndefined()
+    expect(pendingRuntimeRunId([Object.assign(message, server)], 's1')).toBeUndefined()
+  })
+
+  it.each(['waiting_user', 'waiting_approval'])('keeps the %s pointer when identity, waiting state or approval evidence is unresolved', status => {
+    for (const action of ['waiting_user', 'waiting_approval', 'unknown']) {
+      const message = local(status)
+      clearSettledRuntimeContinuation(message, { ...reply, workflowAction: action }, 's1', 'r1')
+      expect(message.runtimeContinuation?.status).toBe(status)
+    }
+    for (const runId of ['', 'other']) {
+      const message = local(status)
+      clearSettledRuntimeContinuation(message, reply, 's1', runId)
+      expect(message.runtimeContinuation?.status).toBe(status)
+    }
+    for (const extra of [{ approvalCard: {} }, { agentRunTrace: {} }]) {
+      for (const action of ['completed', 'failed']) {
+        const message = Object.assign(local(status), extra)
+        clearSettledRuntimeContinuation(message, { ...reply, workflowAction: action }, 's1', 'r1')
+        expect(message.runtimeContinuation?.status).toBe(status)
+        const server = Object.assign({ ...reply, workflowAction: action }, extra)
+        const other = local(status)
+        clearSettledRuntimeContinuation(other, server, 's1', 'r1')
+        expect(other.runtimeContinuation?.status).toBe(status)
+      }
+    }
   })
 
   it('preserves ambiguous identity, waiting and unknown results, and explicit server pointers', () => {

@@ -87,13 +87,19 @@ export function clearTransientProgress(message: UiChatMessage): void {
   delete message.thinkingSteps
 }
 
-/** Clear an older active pointer only for the same explicitly completed server run. */
+/** Clear an older pointer only for the same explicitly settled server run. */
 export function clearSettledRuntimeContinuation(local: UiChatMessage, server: UiChatMessage, sessionId: string, serverRunId: string): void {
   const previous = local.runtimeContinuation
-  if (!previous || !FOLLOWING.has(previous.status) || previous.sessionId !== sessionId
+  if (!previous || previous.sessionId !== sessionId
     || !previous.runId || previous.runId !== serverRunId || local.role !== 'ai' || local.turnId !== server.turnId
-    || server.runtimeContinuation || server.workflowAction !== 'completed' || !isSettledAssistantReply(server)
+    || server.runtimeContinuation || !isSettledAssistantReply(server)
     || server.execution?.outcome === 'unknown' || server.execution?.effect === 'unknown') return
+  if (WAITING.has(previous.status)) {
+    if (server.workflowAction !== 'completed' && server.workflowAction !== 'failed') return
+    // A parent pointer also fences automatic approval of child runs. Do not remove
+    // that fence without independently reconciling the associated approval evidence.
+    if (local.approvalCard || local.agentRunTrace || server.approvalCard || server.agentRunTrace) return
+  } else if (!FOLLOWING.has(previous.status) || server.workflowAction !== 'completed') return
   delete local.runtimeContinuation
 }
 

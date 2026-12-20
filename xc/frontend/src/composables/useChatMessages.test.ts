@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const { chatStorageScope } = vi.hoisted(() => ({ chatStorageScope: { value: 'local', fromRuntime: false } }))
 import { chatMessageKey } from '@/utils/chatMessageIdentity'
+import { pendingRuntimeRunId } from '@/utils/chatRuntimeContinuation'
 import { speakText, stopSpeaking } from '@/utils/tts'
 import { useChatMessageUi } from './useChatMessageUi'
 import { effectScope, ref, nextTick } from 'vue'
@@ -138,6 +139,42 @@ describe('useChatMessages', () => {
     expect(replies[0].runtimeContinuation).toBeUndefined()
     expect(replies[0]).toBe(placeholder)
     expect(chatMessageKey(replies[0])).toBe(uiKey)
+    expect(api.saveMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['waiting_user', 'completed'], ['waiting_approval', 'completed'],
+    ['waiting_user', 'failed'], ['waiting_approval', 'failed'],
+  ] as const)('does not carry a local %s run into the next request after an explicit %s receipt', async (status, terminal) => {
+    const api = (await import('@/api/chat')).default
+    messages.loadMessages([
+      { role: 'user', content: '原请求', time: '', turnId: 'turn-1', persistence: { id: 'server:1', status: 'saved' } },
+      { role: 'ai', content: '等待回执', time: '', turnId: 'turn-1', workflowAction: status,
+        runtimeContinuation: { runId: 'run-1', sessionId: 'session-1', status },
+        persistence: { id: 'local:2', status: 'local' } },
+    ], { revision: 0 })
+    const placeholder = messages.messages.value[1]
+    const uiKey = chatMessageKey(placeholder)
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBe('run-1')
+    vi.mocked(api.getConversation).mockResolvedValueOnce({
+      success: true, id: 'session-1', revision: 1,
+      messages: [
+        { id: 1, role: 'user', content: '原请求', ui_payload: { turnId: 'turn-1' } },
+        { id: 2, role: 'assistant', content: '权威终态回执', metadata: {
+          summary: { turn_id: 'turn-1', run_id: 'run-1', status: terminal, success: terminal === 'completed' },
+          business_harness: { turn_id: 'turn-1', run_id: 'run-1' },
+          ui: { workflowAction: status },
+        } },
+      ],
+    } as never)
+    expect(await messages.syncFromServer()).toBe(true)
+    const replies = messages.messages.value.filter(row => row.role === 'ai' && row.turnId === 'turn-1')
+    expect(replies).toHaveLength(1)
+    expect(replies[0]).toBe(placeholder)
+    expect(chatMessageKey(replies[0])).toBe(uiKey)
+    expect(replies[0].workflowAction).toBe(terminal)
+    expect(replies[0].runtimeContinuation).toBeUndefined()
+    expect(pendingRuntimeRunId(messages.messages.value, 'session-1')).toBeUndefined()
     expect(api.saveMessage).not.toHaveBeenCalled()
   })
 

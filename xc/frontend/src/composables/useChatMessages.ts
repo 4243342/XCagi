@@ -105,6 +105,11 @@ function isCompletedSummary(summary: Record<string, unknown>): boolean {
   return ['completed', 'succeeded', 'success'].includes(asString(summary.status)) && summary.success !== false
 }
 
+function isExplicitTerminalSummary(summary: Record<string, unknown>, action: string | undefined): boolean {
+  return action === 'completed' ? isCompletedSummary(summary)
+    : action === 'failed' && asString(summary.status) === 'failed' && summary.success !== true
+}
+
 /** Internal child-run receipts are persisted for audit, not as user-visible chat turns. */
 export function isInternalAgentRunRow(raw: unknown): boolean {
   const metadata = metadataRecord(asRecord(raw).metadata)
@@ -865,13 +870,15 @@ export function useChatMessages(sessionId: Ref<string>, options: { isBusy?: () =
         clearChatFileDownloads(localList[index])
         if (isSettledAssistantReply(server)) {
           clearTransientProgress(localList[index])
-          if (server.workflowAction === 'completed' && !server.runtimeContinuation && localList[index].runtimeContinuation) {
+          if (!server.runtimeContinuation && localList[index].runtimeContinuation
+            && (server.workflowAction === 'completed' || server.workflowAction === 'failed')) {
             const raw = serverMessages.find(row => asRecord(row).id === server.serverMessageId)
             const metadata = metadataRecord(asRecord(raw).metadata)
             const summary = asRecord(metadata.summary)
             const summaryRunId = asString(summary.run_id)
             const harnessRunId = asString(asRecord(metadata.business_harness).run_id)
-            if (isCompletedSummary(summary) && (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId))
+            if (isExplicitTerminalSummary(summary, server.workflowAction)
+              && (!summaryRunId || !harnessRunId || summaryRunId === harnessRunId))
               clearSettledRuntimeContinuation(localList[index], server, sid, summaryRunId || harnessRunId)
           }
         }
