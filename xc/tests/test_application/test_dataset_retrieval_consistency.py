@@ -58,6 +58,48 @@ def test_keyword_recall_is_independent_of_dense_candidate_limit(tmp_path, monkey
         assert calls == [] and embedded == [], "keyword retrieval must not depend on embeddings"
 
 
+@pytest.mark.parametrize(
+    "metadata_filter",
+    [{"tags": ["policy"]}, {"tags": "policy"}, {"detail": {"kind": "policy"}}],
+)
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_pg_metadata_filter_ranks_authorized_corpus(tmp_path, monkeypatch, metadata_filter, mode):
+    service = _service(tmp_path, lambda text: [1.0, 0.0])
+    for tenant, source, value in [
+        ("t1", "target", "policy"),
+        ("t1", "other", "other"),
+        ("t2", "foreign", "policy"),
+    ]:
+        assert service.ingest_document(
+            dataset_id="catalog",
+            tenant_id=tenant,
+            source=source,
+            text=f"{source} {value} guidance",
+            metadata={"tags": [value], "detail": {"kind": value}},
+            chunk_strategy="fixed",
+        )["success"]
+    assert service._repository.datasets["catalog"].index["vector_backend_sync_status"] == "synced"
+    calls, gaps = [], []
+
+    def clipped_backend(**kwargs):
+        calls.append(kwargs)
+        return []  # A saturated PG window can appear empty after metadata filtering.
+
+    monkeypatch.setattr(service._vector, "_vector_index_backend_name", lambda: "pgvector")
+    monkeypatch.setattr(service._vector, "_query_vector_index_candidates", clipped_backend)
+    monkeypatch.setattr(service, "_record_query_gap", lambda *args: gaps.append(args))
+    result = service.query(
+        dataset_id="catalog",
+        tenant_id="t1",
+        query="policy guidance",
+        metadata_filter=metadata_filter,
+        retrieval_mode=mode,
+    )
+    assert result["success"] and not result["vector_backend_used"]
+    assert [chunk["text"] for chunk in result["chunks"]] == ["target policy guidance"]
+    assert calls == [] and gaps == []
+
+
 class _Embedding:
     def __init__(self, identity, vector):
         self.embedding_fingerprint = identity
