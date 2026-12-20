@@ -337,16 +337,16 @@ def _persisted_turn_receipt(
         metadata = read_chat_metadata(raw.get("metadata"))
         if metadata is None:
             continue
-        summary = metadata.get("summary") if isinstance(metadata.get("summary"), dict) else {}
-        harness = (
-            metadata.get("business_harness")
-            if isinstance(metadata.get("business_harness"), dict)
-            else {}
-        )
-        if harness.get("conversation_key") != scope_key:
-            continue
-        turns = [summary.get("turn_id"), harness.get("turn_id")]
-        if turn_id not in turns or any(value and value != turn_id for value in turns):
+        summary = metadata.get("summary")
+        harness = metadata.get("business_harness")
+        if (
+            not isinstance(summary, dict)
+            or not isinstance(harness, dict)
+            or harness.get("recall_bound") is not True
+            or harness.get("conversation_key") != scope_key
+            or harness.get("turn_id") != turn_id
+            or (summary.get("turn_id") or turn_id) != turn_id
+        ):
             continue
         runs = [summary.get("run_id"), harness.get("run_id")]
         if runs[0] and runs[1] and runs[0] != runs[1]:
