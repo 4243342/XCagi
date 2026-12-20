@@ -14,7 +14,12 @@ from fastapi.responses import JSONResponse, Response
 from starlette.requests import ClientDisconnect
 
 from app.infrastructure.xiaox.binding import XiaoxBindingError
-from app.infrastructure.xiaox.tools import XiaoxToolBridge, coerce_schema_scalars, mcp_tool_definitions, schema_violation
+from app.infrastructure.xiaox.tools import (
+    XiaoxToolBridge,
+    coerce_schema_scalars,
+    mcp_tool_definitions,
+    schema_violation,
+)
 
 MCP_PATH = "/api/agent-runtime/xiaox/mcp"
 @asynccontextmanager
@@ -144,6 +149,11 @@ def _production_server(app: Any):
                     "message": "工具参数不满足已发布的能力契约",
                     "schema_violation": schema_violation(error),
                 }
+                if params.name == "execute_action":
+                    result["message"] = (
+                        "未执行。请按已查到的契约传入 tool_id、action 和 params 对象，"
+                        "将业务必填字段放在 params 内，不要重复提交空对象。没有回执不得声称已生成或待审批。"
+                    )
                 if params.name == "execute_read":
                     result["message"] = (
                         "execute_read 必填 tool_id、action、params 对象，不传 schema_digest。"

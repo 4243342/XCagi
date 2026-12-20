@@ -7,7 +7,7 @@ import { parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
 import { isRuntimeQueued, isRuntimeWaiting, runtimeContinuationFromPayload } from '@/utils/chatRuntimeContinuation'
 import { plannerExecutionState } from './chat-orchestration/chatOrchestrationShared'
 
-export type ChatConversationStatus = ChatStatus | 'waiting' | 'review' | 'stopped'
+export type ChatConversationStatus = ChatStatus | 'processing' | 'waiting' | 'review' | 'stopped'
 
 export const isChatConversationBusy = (status?: ChatConversationStatus) => status === 'submitted' || status === 'streaming'
 const normalizeId = (id: string) => String(id || '').trim() || 'default'

@@ -112,6 +112,10 @@ def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch,
         tools = project_task_tool_definitions(mcp_tool_definitions(), XiaoxToolBridge._task_specs(binding))
         return Draft202012Validator(next(t.input_schema for t in tools if t.name == "execute_read"))
 
+    analysis = reads("分析目前公司的整体经营状况")
+    for entity in ("order", "purchase_order", "customer", "journal_entry", "employee", "inventory", "fund"):
+        analysis.validate({"tool_id": "enterprise_cognition", "action": "query",
+                           "params": {"entity_type": entity, "limit": 20}})
     stats = reads("请查询当前的市场商品总数、在架数量、企业客户数和交付订单数，并直接列出数字。")
     for tool in ("market", "delivery"):
         stats.validate({"tool_id": tool, "action": "overview", "params": {}})

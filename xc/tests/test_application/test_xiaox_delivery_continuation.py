@@ -13,6 +13,7 @@ from tests.fixtures.backend_ci_isolation import conversation_storage as conversa
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.fixtures.xiaox_runtime import Store, Transport, receipt
 from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
@@ -26,7 +27,7 @@ from tests.test_application.test_xiaox_chat_delivery import (
 
 @pytest.mark.parametrize("lose_delivery_ack", [False, True])
 def test_sync_clarification_result_requires_its_own_committed_delivery(
-    dynamic_chat_runtime, monkeypatch, lose_delivery_ack
+    dynamic_chat_runtime, monkeypatch, lose_delivery_ack, pre_receipt
 ):
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
     from app.application.agent_runtime.chat import runtime_chat_payload
@@ -106,7 +107,8 @@ def test_sync_clarification_result_requires_its_own_committed_delivery(
     assert transitions.index(("waiting_user", "queued")) < max(
         index for index, transition in enumerate(transitions) if transition == ("queued", "running")
     )
-    assert run_state_dimensions(completed)["verification_status"] == "passed"
+    assert goal_answers(completed)[-1]["answer"] == "请按可售数量口径解释。"
+    assert run_state_dimensions(completed)["verification_status"] == ("passed" if pre_receipt else "not_required")
     assert completed.metadata["_xiaox_queued_request"] == original_queue
     answer_key = canonical_digest({"turn_id": answer_context["turn_id"], "owner": waiting.user_id})
     assert completed.metadata["runtime_current_request_key"] == answer_key
@@ -126,7 +128,7 @@ def test_sync_clarification_result_requires_its_own_committed_delivery(
         rows = db.query(AIConversation).order_by(AIConversation.id).all()
         assert [row.id for row in rows] == ack["message_ids"]
         assert rows[1].content == "请确认库存解释采用哪个口径？"
-    assert len(state.transports) == 2 and len(state.model_requests) == 1
+    assert len(state.transports) == 2 and len(state.model_requests) == int(pre_receipt)
     assert state.queue.get(waiting.run_id).execution_count == 1
     assert queued_delivery_status(completed) == "pending"
     assert run_state_dimensions(completed)["delivery_status"] == "pending"
@@ -195,7 +197,7 @@ def test_sync_clarification_result_requires_its_own_committed_delivery(
     )
     assert receipt["message_ids"] == [saved["message_ids"][1]]
     assert delivery_receipt(delivered, context["turn_id"]) == original_delivery
-    assert len(state.transports) == 2 and len(state.model_requests) == 1
+    assert len(state.transports) == 2 and len(state.model_requests) == int(pre_receipt)
     assert state.queue.get(waiting.run_id).execution_count == 1
 
 

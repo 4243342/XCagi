@@ -697,9 +697,11 @@ def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_afte
     "prior_retries,turns",
     [({}, 3), ({"tool_evidence_retry_used": True}, 2), ({"tool_evidence_retry_count": 2}, 1)],
 )
-def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, prior_retries, turns):
+@pytest.mark.parametrize("task", ["帮我查一下企业客户档案总数", "生成公司经营分析 Word 报告",
+                                  "分析目前公司的整体经营状况", "查询当前员工列表和角色"])
+def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, prior_retries, turns, task):
     _, config = setup_runtime
-    store = _receipt_basis_store("帮我查一下企业客户档案总数")
+    store = _receipt_basis_store(task)
     store.run.metadata["xiaox_runtime"].update(prior_retries)
     transport = _EvidenceTransport(store, receipt_after=None)
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
@@ -732,3 +734,15 @@ def test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges(se
     assert "查不到" in result["output"]
     assert "分别是" not in result["output"]
     assert result.get("error_code") != "tool_evidence_missing"
+
+
+def test_word_report_cannot_use_read_receipts_as_document_delivery(setup_runtime):
+    _, config = setup_runtime
+    store = _receipt_basis_store("生成一份今日经营分析 Word 报告")
+    store.rows = [receipt()]
+    transport = Transport(store)
+    transport.events = completed("Word 报告已生成，当前处于待审批状态")
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    assert not result["ok"] and result["error_code"] == "execution_receipt_missing"
+    assert "待审批" not in result["output"]
+    assert len(transport.inputs) == 3 and "draft_publication" in transport.inputs[1]
