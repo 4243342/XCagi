@@ -184,6 +184,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
 
   function conversationStatus(payload: ChatPlannerPayload): ChatConversationStatus {
     const activeTurn = readActiveChatTurn(payload)
+    if (activeTurn && ['queued', 'running'].includes(activeTurn.status)) return 'processing'
     if (activeTurn) return ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(activeTurn.status) ? 'waiting' : 'review'
     if (requiresTurnReconciliation(payload)) return 'review'
     if (isRuntimeWaiting(payload) || payload.requires_token || parseApprovalCardFromPayload(payload)?.status === 'pending') return 'waiting'
@@ -717,7 +718,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
               if (earlyQueue) {
                 cancelStreamFrame()
                 streamTextFromAi = false
-                round.setStatus('review')
+                round.setStatus('processing')
                 streamMessage.streamStatus = 'ready'
                 delete streamMessage.waitingHint
                 if (streamMessage.thinkingSteps?.trim() === '正在分析你的需求…') delete streamMessage.thinkingSteps
@@ -1076,7 +1077,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
     const results = data.batch && Array.isArray(data.results) ? data.results.map(asPlannerPayload) : [data]
     const statuses = results.map(conversationStatus)
     round.setStatus(statuses.includes('review') ? 'review' : statuses.includes('error') ? 'error'
-      : statuses.includes('waiting') ? 'waiting' : statuses.includes('stopped') ? 'stopped' : data.success === false ? 'error' : 'ready')
+      : statuses.includes('waiting') ? 'waiting' : statuses.includes('stopped') ? 'stopped' : statuses.includes('processing') ? 'processing' : data.success === false ? 'error' : 'ready')
     if (!round.isActive()) return persistDetachedPlannerResult(data, requestScope.sessionId, saveMessage)
     const receipt = data.batch && Array.isArray(data.results) ? data.results[data.results.length - 1] : data
     recordChatModelRoute(requestScope.sessionId, receipt?.route_metadata, identity)

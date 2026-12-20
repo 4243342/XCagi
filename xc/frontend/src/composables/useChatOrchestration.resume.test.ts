@@ -455,8 +455,10 @@ describe('persisted chat turn observation through the real SDK and task workspac
         messages: [{ id: 8, role: 'assistant', content: '旧排队回执' }] } : {}),
     })
     await api.sendMessage('请整理本次资料')
-    await vi.advanceTimersByTimeAsync(31_000)
+    await vi.advanceTimersByTimeAsync(4000)
     const reply = api.messages.value.find(message => message.role === 'ai' && message.turnId === turnId)!
+    expect(reply.workflowAction).not.toBe('unknown')
+    await vi.advanceTimersByTimeAsync(27_000)
     expect(reply.workflowAction).toBe('unknown')
     expect(reply.toolProgressLabel).toBeUndefined()
     readReceipt = async () => terminalHistory('completed', 'fresh', turnId)
@@ -594,13 +596,16 @@ describe('persisted chat turn observation through the real SDK and task workspac
     readReceipt = async () => data
     await api.refreshTasks()
     await vi.advanceTimersByTimeAsync(1000)
-    expect(originalReply().workflowAction).toBe('unknown')
+    expect(originalReply().workflowAction).toBe('running')
+    const activity = () => api.historySessions.value.find(session => session.session_id === 'original')?.activity
+    expect(activity()).toBe('processing')
     expect(originalReply().outputArtifacts).toBeUndefined()
     readReceipt = async () => terminalHistory()
     await vi.advanceTimersByTimeAsync(10_000)
     await api.refreshTasks()
     await flushPromises()
     expect(originalReply().workflowAction).toBe('completed')
+    expect(activity()).toBe('ready')
     expect(originalReply().outputArtifacts).toHaveLength(1)
   })
 
@@ -1038,7 +1043,7 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reply.agentRunTrace?.phases).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'tool', status: 'waiting', node_id: 'call-1' }),
     ]))
-    expect(reply.content).toContain('工具调用结束，等待后续响应')
+    expect(reply.content).toContain('工具调用已返回，等待后续处理')
     expect(reply.content).not.toContain('工具执行成功')
     taskStatus = 'blocked'
     readReceipt = async () => ({ ...terminalHistory('blocked'), messages: [{

@@ -5,34 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_BUSINESS_DB_MUTATION_KEYWORDS = frozenset(
-    {
-        "新增",
-        "新建",
-        "添加",
-        "创建",
-        "写入",
-        "加入数据库",
-        "添加到数据库",
-        "保存到数据库",
-        "入库",
-        "修改",
-        "更新",
-        "改为",
-        "改成",
-        "删除",
-        "移除",
-    }
+_UNAMBIGUOUS_BUSINESS_DB_MUTATION_KEYWORDS = frozenset(
+    ["新建", "创建", "写入", "修改", "更新", "改为", "改成", "删除", "移除"]
 )
-
-_UNAMBIGUOUS_BUSINESS_DB_MUTATION_KEYWORDS = _BUSINESS_DB_MUTATION_KEYWORDS - {
-    "新增",
-    "添加",
-    "加入数据库",
-    "添加到数据库",
-    "保存到数据库",
-    "入库",
-}
+_BUSINESS_DB_MUTATION_KEYWORDS = _UNAMBIGUOUS_BUSINESS_DB_MUTATION_KEYWORDS.union(
+    ["新增", "添加", "加入数据库", "添加到数据库", "保存到数据库", "入库"]
+)
 
 _MAX_CHAT_INTENT_CHARS = 4096
 
@@ -218,7 +196,7 @@ _LIVE_DATA_ZH = (
     r"新增|新建|创建|添加|修改|更新|删除|移除|下架|上架|发布|发送|导入|导出|写入|执行|处理|提交|取消"
 )
 _LIVE_TARGET_ZH = (
-    r"企业客户|客户档案|客户总数|购买单位|平台.{0,8}(?:数据|统计)|市场商品|商品总数|商品数量|"
+    r"员工列表|员工档案|员工角色|企业客户|客户档案|客户总数|购买单位|平台.{0,8}(?:数据|统计)|市场商品|商品总数|商品数量|"
     r"在架|待审|受限|下架|订单|交付|库存|产品档案|产品记录|客户记录|业务数据|经营数据|客户|商品|产品"
 )
 _LIVE_DATA_EN = (
@@ -246,42 +224,12 @@ def _near(value: str, verb: str, target: str, *, left: int, right: int) -> bool:
 
 
 _UNAVAILABLE_MARKERS = (
-    "查不到",
-    "查询不到",
-    "未能查到",
-    "没有查到",
-    "未查到",
-    "无法查询",
-    "无法获取",
-    "无法读取",
-    "没有这项数据",
-    "没有该数据",
-    "没有相关数据",
-    "没有对应的查询",
-    "没有对应接口",
-    "没有可用接口",
-    "当前没有",
-    "平台没有提供",
-    "不提供这项数据",
-    "不提供该数据",
-    "缺少这项数据",
-    "cannot find",
-    "can't find",
-    "unable to",
-    "no data",
-    "not available",
-    "no such data",
+    "查不到", "查询不到", "未能查到", "没有查到", "未查到", "无法查询", "无法获取", "无法读取",
+    "没有这项数据", "没有该数据", "没有相关数据", "没有对应的查询", "没有对应接口", "没有可用接口",
+    "当前没有", "平台没有提供", "不提供这项数据", "不提供该数据", "缺少这项数据",
+    "cannot find", "can't find", "unable to", "no data", "not available", "no such data",
 )
-_CLAIMED_DATA_MARKERS = (
-    "分别是",
-    "如下",
-    "共有",
-    "总计",
-    "上架了",
-    "新品包括",
-    "名单如下",
-    "分别是：",
-)
+_CLAIMED_DATA_MARKERS = ("分别是", "如下", "共有", "总计", "上架了", "新品包括", "已生成", "待审批")
 
 
 def is_honest_unavailable_reply(text: str) -> bool:
@@ -293,6 +241,15 @@ def is_honest_unavailable_reply(text: str) -> bool:
     return any(marker in lowered for marker in _UNAVAILABLE_MARKERS) and not any(
         marker in value for marker in _CLAIMED_DATA_MARKERS
     )
+
+
+def requests_word_file(value: str) -> bool:
+    if re.match(r"^(?:请问|请介绍|请说明|告诉我)?(?:如何|怎样|怎么|how (?:do|to) )", value.strip(), re.I):
+        return False
+    return len(value) <= _MAX_CHAT_INTENT_CHARS and _near(
+        value, r"生成|制作|导出|创建|写一份|给我一份|create|generate|export",
+        r"(?<![a-z])word(?![a-z])|docx", left=80, right=40,
+    ) and not is_negated_action_request(value)
 
 
 def requires_host_tool_evidence(message: str) -> bool:
@@ -311,6 +268,10 @@ def requires_host_tool_evidence(message: str) -> bool:
         re.IGNORECASE,
     ):
         return False
+    if requests_word_file(value):
+        return True
+    if _near(value, r"分析|评估", r"经营状况|经营情况|经营数据", left=40, right=40):
+        return True
     return _near(value, _LIVE_DATA_ZH, _LIVE_TARGET_ZH, left=80, right=40) or _near(
         value, _LIVE_DATA_EN, _LIVE_TARGET_EN, left=100, right=60
     )

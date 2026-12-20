@@ -560,7 +560,7 @@ class XiaoxToolBridge:
             if permits_admin_action(actor, "computer_status"):
                 preferred.update(("desktop_automation.computer_status", "desktop_automation.computer_observe",
                                   "desktop_automation.computer_execute"))
-            preferred.update(("market.overview", "delivery.overview", ".".join(OFFICE_ACTION)))
+            preferred.update(("market.overview", "delivery.overview", "enterprise_cognition.query", ".".join(OFFICE_ACTION)))
         if plan:
             try:
                 snapshot = hierarchy_snapshot(plan, binding.metadata.get("calls", {}))

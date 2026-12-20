@@ -728,7 +728,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     observation.message.workflowAction = status
     observingRun.value = status === 'queued' || status === 'running'
     const waiting = ['waiting_approval', 'waiting_auth', 'waiting_input', 'paused'].includes(status)
-    chatSessionActivity.forSession(observation.sessionId).setStatus(waiting ? 'waiting' : 'review')
+    chatSessionActivity.forSession(observation.sessionId).setStatus(waiting ? 'waiting' : observingRun.value ? 'processing' : 'review')
   }
 
   function markTerminal(observation: NonNullable<typeof observedTurn>) {
@@ -907,6 +907,13 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         observation.receiptTimer = undefined
         if (observedTurn === observation) void reconcileObservedTurn()
       }, delay)
+    }
+    if (observation.terminalDue && failures < 3 && !receiptUnavailable
+      && ['queued', 'running'].includes(observation.message.workflowAction || '')) {
+      observation.feedbackStatus = '正在同步原任务的交付回执…'
+      renderObservedFeedback(observation)
+      chatSessionActivity.forSession(observation.sessionId).setStatus('processing')
+      return
     }
     observation.feedbackStatus = '原任务交付回执正在同步。业务结果请在原任务中核对，无需重复提交。'
     observation.message.workflowAction = 'unknown'

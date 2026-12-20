@@ -12,6 +12,7 @@
     "messageCount": "{count} 条消息",
     "localOnly": "仅本地",
     "conversationStatus": {
+      "processing": "处理中",
       "submitted": "正在提交",
       "streaming": "处理中",
       "ready": "已回复",

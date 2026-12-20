@@ -45,42 +45,18 @@ from app.application.agent_runtime.verification_budget import (
     observe_read_completion,
 )
 from app.application.tool_execution_deadline import remaining_invocation_seconds
+from app.domain.conversation.services.chat_tool_intent import requests_word_file
+from app.domain.task_lifecycle import agent_runtime_results as outcomes
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, canonicalize
 from app.domain.task_lifecycle.agent_runtime_results import (
-    ACTIVE_STATES as _ACTIVE,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    WAITING_STATES as _WAITING,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    base_runtime_result as _base_result,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
     classification_metadata,
+    receipt_read_complete,
     released_runtime_artifacts,
     runtime_budget_stop_reason,
     withhold_runtime_output,
 )
 from app.domain.task_lifecycle.agent_runtime_results import (
-    classify_runtime_result as _classify,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    has_blocking_receipt as _has_blocking_receipt,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    model_unsettled as _model_unsettled,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    receipt_state as _receipt_state,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    receipt_verified as _receipt_verified,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
     runtime_failure_diagnostics as _failure_diagnostics,
-)
-from app.domain.task_lifecycle.agent_runtime_results import (
-    write_goal_unmet as _write_goal_unmet,
 )
 from app.domain.task_lifecycle.react_progress import (
     CONTROL_KEY,
@@ -182,7 +158,7 @@ async def run_xiaox_agent(
     """Run one authenticated turn; no action is executed outside the MCP bridge."""
     from app.infrastructure.xiaox import CODEX_RUNTIME_VERSION, CODEX_SDK_VERSION, XiaoxTransport
 
-    result = _base_result(run_id)
+    result = outcomes.base_runtime_result(run_id)
     if completion_mode not in {"business", "reply", "auto"} or not str(task).strip():
         return {**result, "exit_status": "invalid_request", "error": "任务或完成模式无效"}
     pinned = dict(runtime_config or {})
@@ -223,26 +199,17 @@ async def run_xiaox_agent(
 
         return store.update(run_id, guarded, guard=guard)
 
-    def consume_format_retry() -> bool:
+    def reserve_retry(*, evidence: bool = False) -> bool:
         consumed = False
 
         def reserve(run: AgentRun, metadata: dict[str, Any]) -> None:
             nonlocal consumed
             store._validate_current(run, metadata, generation)
-            consumed = metadata.get("goal_format_retry_used", False) is False
-            if consumed:
-                metadata["goal_format_retry_used"] = True
-
-        # Reserve before the next request. CAS retries only the durable reservation.
-        mutate(reserve)
-        return consumed
-
-    def consume_tool_evidence_retry() -> bool:
-        consumed = False
-
-        def reserve(run: AgentRun, metadata: dict[str, Any]) -> None:
-            nonlocal consumed
-            store._validate_current(run, metadata, generation)
+            if not evidence:
+                consumed = metadata.get("goal_format_retry_used", False) is False
+                if consumed:
+                    metadata["goal_format_retry_used"] = True
+                return
             # Older runs recorded only whether the first retry was used.
             count = metadata.get("tool_evidence_retry_count")
             if count is None:
@@ -288,15 +255,15 @@ async def run_xiaox_agent(
             actual_config,
             rows=rows,
             output=output,
-            consume_format_retry=consume_format_retry,
+            consume_format_retry=reserve_retry,
             on_progress=progress,
             replay_response=replay,
             **({"plan_delivery": plan_delivery} if plan_delivery is not None else {}),
         )
         if (
             review.get("status") == "needs_work"
-            and _write_goal_unmet(review)
-            and not _has_blocking_receipt(rows)
+            and outcomes.write_goal_unmet(review)
+            and not outcomes.has_blocking_receipt(rows)
         ):
             review = {**review, "error_code": "business_action_required"}
             review["report_digest"] = canonical_digest(
@@ -458,16 +425,22 @@ async def run_xiaox_agent(
             facts = classification_metadata(binding.run)
             # An unusable upload asks for input before there is a goal to attest.
             if direct and runtime_status == "completed" and not facts.get("waiting_input"):
-                from app.domain.task_lifecycle.agent_runtime_results import completion_receipt
-
-                facts["goal_verification"] = completion_receipt(facts, rows, result["output"])
-            status: RunStatus = _classify(
+                facts["goal_verification"] = outcomes.completion_receipt(facts, rows, result["output"])
+            status: RunStatus = outcomes.classify_runtime_result(
                 result,
                 rows,
                 facts,
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
+            if direct and result["ok"] and requests_word_file(task):
+                if not any(
+                    file["name"].lower().endswith(".docx")
+                    for drafts in (False, True) for file in outcomes.verified_receipt_artifacts(rows, drafts=drafts)
+                ):
+                    status = "failed"
+                    withhold_runtime_output(result, status=status, error="未取得核验通过的 Word 文档回执。")
+                    result.update(error_code="execution_receipt_missing", goal_response="", output=result["error"])
             from app.infrastructure.xiaox.lifecycle import (
                 native_item_completion_missing,
                 native_terminal_observed,
@@ -483,11 +456,11 @@ async def run_xiaox_agent(
             )
             budget_stop = runtime_budget_stop_reason(binding.metadata)
             discovery_stopped = (
-                budget_stop == "tool_loop_detected" and not _has_blocking_receipt(rows)
-                and all(row.get("read_only") is True and _receipt_verified(row) for row in rows)
+                budget_stop == "tool_loop_detected" and not outcomes.has_blocking_receipt(rows)
+                and all(row.get("read_only") is True and outcomes.receipt_verified(row) for row in rows)
                 and all(call.get("read_only") is True and call.get("state") == "completed"
                         for call in (binding.metadata.get("calls") or {}).values())
-                and not _model_unsettled(binding.metadata)
+                and not outcomes.model_unsettled(binding.metadata)
                 and not transport_outcome_unknown
                 and not binding.metadata.get("model_reconciliation_required")
             )
@@ -1016,8 +989,8 @@ async def run_xiaox_agent(
                     "goal_verification_not_resumable",
                     "原核验检查点、证据或剩余预算尚不满足恢复条件",
                 )
-            if any(_receipt_state(row) in (_WAITING | _ACTIVE) for row in rows):
-                _classify(
+            if any(outcomes.receipt_state(row) in (outcomes.WAITING_STATES | outcomes.ACTIVE_STATES) for row in rows):
+                outcomes.classify_runtime_result(
                     result,
                     rows,
                     classification_metadata(previous.run),
@@ -1027,7 +1000,7 @@ async def run_xiaox_agent(
                 result["thread_id"] = previous.thread_id
                 return result
             if previous.metadata.get("waiting_input") and not answer_to_waiting_input:
-                _classify(
+                outcomes.classify_runtime_result(
                     result,
                     rows,
                     classification_metadata(previous.run),
@@ -1746,11 +1719,11 @@ async def run_xiaox_agent(
                         if received_feedback:
                             texts.clear()  # Never publish the superseded answer.
                         if (
-                            _model_unsettled(binding.metadata)
+                            outcomes.model_unsettled(binding.metadata)
                             or runtime_budget_stop_reason(binding.metadata)
                             or binding.metadata.get("waiting_input")
                             or any(
-                                _receipt_state(row) in (_WAITING | _ACTIVE | {"unknown"})
+                                outcomes.receipt_state(row) in (outcomes.WAITING_STATES | outcomes.ACTIVE_STATES | {"unknown"})
                                 for row in rows
                             )
                         ):
@@ -1781,22 +1754,25 @@ async def run_xiaox_agent(
                                 requires_host_tool_evidence,
                             )
 
+                            missing_word = requests_word_file(task) and all(
+                                row.get("read_only") is True and receipt_read_complete(row) for row in rows
+                            )
                             needs_evidence = not rows and requires_host_tool_evidence(task)
-                            if needs_evidence and consume_tool_evidence_retry():
+                            if (needs_evidence or missing_word) and reserve_retry(evidence=True):
+                                from app.infrastructure.xiaox.tool_schemas import WORD_DRAFT_HINT
                                 texts.clear()
                                 goal_feedback = json.dumps(
                                     {
                                         "status": "needs_work",
                                         "error_code": "tool_evidence_missing",
-                                        "feedback": (
-                                            "原任务要求查询或操作平台业务数据，但本轮没有调用任何平台工具，"
-                                            "也没有宿主执行回执。不得凭记忆、假设或历史经验直接给出数字、"
-                                            "声称已取得数据或宣称已完成。请先使用 execute_read 调用当前已发布的"
-                                            "只读契约（查询平台经营统计时按权威口径：企业客户档案总数查 "
-                                            "delivery.overview，sections 传 [\"enterprise_customers\"]；"
-                                            "市场商品总数等查 market.overview），或按需调用 execute_action/"
-                                            "request_input；拿到真实回执后再作答。若当前没有对应能力，如实说明"
-                                            "未能查询或执行，不得编造结果。"
+                                        "feedback": WORD_DRAFT_HINT if missing_word else (
+                                            "本轮没有平台回执。先调用本轮已授权的工具，再根据真实结果回答，禁止猜测。"
+                                            "execute_read 参数示例（按原任务选用）：企业客户档案总数"
+                                            '{"tool_id":"delivery","action":"overview","params":{"sections":["enterprise_customers"]}}；'
+                                            '市场商品总数{"tool_id":"market","action":"overview","params":{}}；'
+                                            '员工档案{"tool_id":"enterprise_cognition","action":"query","params":{"entity_type":"employee"}}。'
+                                            "仅报告实际返回的角色。契约未列出时先检索授权能力，再按契约调用 execute_action。"
+                                            "缺少必要信息用 request_input，能力不可用时如实说明。"
                                         ),
                                     },
                                     ensure_ascii=False,

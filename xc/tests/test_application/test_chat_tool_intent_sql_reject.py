@@ -26,6 +26,8 @@ def test_local_file_write_is_not_a_business_db_mutation():
 def test_explicit_live_platform_lookups_require_a_real_tool_receipt():
     from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
 
+    assert not requires_host_tool_evidence("如何生成 Word 报告？")
+    assert not requires_host_tool_evidence("不要生成 Word 报告")
     assert requires_host_tool_evidence("帮我查一下企业客户档案总数")
     assert requires_host_tool_evidence("平台市场商品总数和在架数量是多少？")
     assert requires_host_tool_evidence("帮我把这个商品下架")

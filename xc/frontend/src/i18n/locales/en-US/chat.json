@@ -12,6 +12,7 @@
     "messageCount": "{count} messages",
     "localOnly": "Local only",
     "conversationStatus": {
+      "processing": "Processing",
       "submitted": "Submitting",
       "streaming": "In progress",
       "ready": "Replied",
