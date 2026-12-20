@@ -2,9 +2,10 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, effectScope, nextTick, reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTaskSummary } from '@/api/agentRuns'
-import { resolveWorkspaceSessionId, selectConversationApprovalTask, useRoutedTaskWorkspace, useTaskApprovalFeedback } from './useRoutedTaskWorkspace'
+import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
+import { resolveWorkspaceSessionId, selectConversationApprovalTask, useRoutedTaskWorkspace, useTaskApprovalFeedback, useWorkspaceTaskDetail } from './useRoutedTaskWorkspace'
 
-const apiMock = vi.hoisted(() => ({ markTaskRead: vi.fn(), getRun: vi.fn(), continueRun: vi.fn() }))
+const apiMock = vi.hoisted(() => ({ markTaskRead: vi.fn(), getRun: vi.fn(), continueRun: vi.fn(), getTask: vi.fn() }))
 const toast = vi.hoisted(() => vi.fn())
 vi.mock('./useAppToast', () => ({ showAppToast: toast }))
 vi.mock('@/api/agentRuns', () => ({ default: apiMock }))
@@ -220,6 +221,94 @@ describe('useRoutedTaskWorkspace', () => {
     expect(workspace.workspaceHeader.value.stateDimensions).toEqual(phases)
     expect(workspace.workspaceHeader.value.approvalRequired).toBe(false)
     scope.stop()
+  })
+})
+
+describe('workspace task detail', () => {
+  function setup() {
+    const taskId = ref('a')
+    const summary = ref<AgentTaskSummary | null>(null)
+    const page = ref('owner-a')
+    const scope = effectScope()
+    const calls: { id: string; signal: AbortSignal; resolve: (value: unknown) => void; reject: (reason: unknown) => void }[] = []
+    apiMock.getTask.mockReset().mockImplementation((id: string, _: unknown, signal: AbortSignal) =>
+      new Promise((resolve, reject) => calls.push({ id, signal, resolve, reject })))
+    const detail = scope.run(() => useWorkspaceTaskDetail({
+      workspaceTaskId: taskId, activeWorkspaceSummary: summary, pageScopeKey: () => page.value,
+    }))!
+    return { taskId, summary, page, scope, calls, detail }
+  }
+  const response = (id: string, status: string, runId?: string) => ({
+    success: true, data: makeTaskSummary({ task_id: id, status, active_run_id: runId }),
+  })
+
+  it.each([true, false])('rejects stale A→B→A reads (same tick: %s)', async sameTick => {
+    const { taskId, scope, calls, detail } = setup()
+    await flushPromises()
+    taskId.value = 'b'
+    if (!sameTick) await flushPromises()
+    taskId.value = 'a'
+    await flushPromises()
+    expect(calls.map(call => call.id)).toEqual(sameTick ? ['a', 'a'] : ['a', 'b', 'a'])
+    const latest = calls[calls.length - 1]
+    latest.resolve(response('a', 'completed'))
+    await flushPromises()
+    for (const old of calls.slice(0, -1)) {
+      expect(old.signal.aborted).toBe(true)
+      old.resolve(response(old.id, 'failed'))
+    }
+    await flushPromises()
+    expect(detail.value?.status).toBe('completed')
+    scope.stop()
+  })
+
+  it('rejects a changed run and preserves only the current run detail', async () => {
+    const { summary, scope, calls, detail } = setup()
+    summary.value = makeTaskSummary({ task_id: 'a', active_run_id: 'r1' })
+    await flushPromises()
+    summary.value = makeTaskSummary({ task_id: 'a', active_run_id: 'r2' })
+    await flushPromises()
+    expect(calls[0].signal.aborted).toBe(true)
+    calls[1].resolve(response('a', 'completed', 'r1'))
+    calls[0].resolve(response('a', 'failed', 'r1'))
+    await flushPromises()
+    expect(detail.value).toBeNull()
+    summary.value = makeTaskSummary({ task_id: 'a', active_run_id: 'r3' })
+    await flushPromises()
+    calls[2].resolve(response('a', 'completed', 'r3'))
+    await flushPromises()
+    expect(detail.value?.active_run_id).toBe('r3')
+    scope.stop()
+  })
+
+  it.each(['scope', 'auth'])('clears detail and retires pending reads on %s changes', async change => {
+    const { page, scope, calls, detail } = setup()
+    await flushPromises()
+    calls[0].resolve(response('a', 'completed'))
+    await flushPromises()
+    expect(detail.value?.status).toBe('completed')
+    page.value = 'owner-b'
+    expect(detail.value).toBeNull()
+    await flushPromises()
+    if (change === 'scope') page.value = 'owner-a'
+    else invalidateEnterpriseSessionCache()
+    await flushPromises()
+    expect(calls[1].signal.aborted).toBe(true)
+    calls[1].resolve(response('a', 'failed'))
+    calls[2].reject(new Error('read failed'))
+    await flushPromises()
+    expect(detail.value).toBeNull()
+    scope.stop()
+  })
+
+  it('does not write a detail after its scope is disposed', async () => {
+    const { scope, calls, detail } = setup()
+    await flushPromises()
+    scope.stop()
+    expect(calls[0].signal.aborted).toBe(true)
+    calls[0].resolve(response('a', 'completed'))
+    await flushPromises()
+    expect(detail.value).toBeNull()
   })
 })
 

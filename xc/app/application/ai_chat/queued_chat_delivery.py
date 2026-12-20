@@ -8,7 +8,10 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from app.application.ai_chat.chat_delivery_validation import valid_chat_queue_metadata
+from app.application.ai_chat.chat_delivery_validation import (
+    _delivery_scope,
+    valid_chat_queue_metadata,
+)
 from app.application.ai_chat.chat_recovery_write import (
     ReplySweep,
     begin_reply_write,
@@ -313,28 +316,6 @@ def decide_delivery(
     return {"manifest": manifest, "acceptance": acceptance}
 
 
-def _delivery_scope(run: AgentRun) -> dict[str, Any] | None:
-    context = _mapping(run.metadata.get("runtime_context"))
-    session = str(context.get("session_id") or context.get("conversation_id") or "")
-    revision = context.get("_conversation_revision")
-    if (
-        not run.user_id
-        or not session
-        or type(revision) is not int
-        or context.get("session_id")
-        and context.get("conversation_id")
-        and str(context["session_id"]) != str(context["conversation_id"])
-    ):
-        return None
-    return {
-        "user_id": run.user_id,
-        "tenant_id": str(context.get("tenant_id") or ""),
-        "mod_id": str(context.get("mod_id") or context.get("active_mod_id") or ""),
-        "session_id": session,
-        "conversation_revision": revision,
-    }
-
-
 def _delivery_outcome_matches(run: AgentRun, result: dict[str, Any]) -> bool:
     from app.application.agent_runtime.gateway import public_runtime_result
 
@@ -484,10 +465,19 @@ def queued_delivery_status(run: AgentRun) -> str | None:
     current_key = _current_delivery_request_key(run)
     current = _mapping(_mapping(run.metadata.get("runtime_requests")).get(current_key))
     current_turn = str(current.get("turn_id") or "")
-    result, _ = queued_delivery_result(run, current_turn)
-    if result is None or (
-        current_key != canonical_digest({"turn_id": current_turn, "owner": run.user_id})
+    if (
+        repaired
+        and current_key.startswith("receipt_")
+        and current.get("source") == "verified_child_receipts"
+        and current.get("turn_id") is None
     ):
+        # A verified child continuation repairs the original turn; it has no new turn.
+        current_turn, result = turn, original_result
+    else:
+        result, _ = queued_delivery_result(run, current_turn)
+        if current_key != canonical_digest({"turn_id": current_turn, "owner": run.user_id}):
+            return None
+    if result is None:
         return None
     if not _delivery_outcome_matches(run, result):
         return "pending"

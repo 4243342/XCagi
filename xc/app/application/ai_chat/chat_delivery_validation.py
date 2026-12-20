@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
@@ -36,3 +36,27 @@ def valid_chat_queue_metadata(run: AgentRun) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def _delivery_scope(run: AgentRun) -> dict[str, Any] | None:
+    context = run.metadata.get("runtime_context")
+    if not isinstance(context, dict):
+        context = {}
+    session = str(context.get("session_id") or context.get("conversation_id") or "")
+    revision = context.get("_conversation_revision")
+    if (
+        not run.user_id
+        or not session
+        or type(revision) is not int
+        or context.get("session_id")
+        and context.get("conversation_id")
+        and str(context["session_id"]) != str(context["conversation_id"])
+    ):
+        return None
+    return {
+        "user_id": run.user_id,
+        "tenant_id": str(context.get("tenant_id") or ""),
+        "mod_id": str(context.get("mod_id") or context.get("active_mod_id") or ""),
+        "session_id": session,
+        "conversation_revision": revision,
+    }
