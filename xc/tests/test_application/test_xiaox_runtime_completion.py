@@ -642,15 +642,15 @@ def _receipt_basis_store(message):
 
 
 class _EvidenceTransport(Transport):
-    def __init__(self, store, *, provide_receipt):
+    def __init__(self, store, *, receipt_after):
         super().__init__(store)
-        self.provide_receipt = provide_receipt
+        self.receipt_after = receipt_after
 
     async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
         if not self.inputs:
             self.events = completed("企业客户总数：0。文件已写入并读回确认。")
         else:
-            if self.provide_receipt:
+            if len(self.inputs) == self.receipt_after:
                 self.store.rows = [receipt()]
             self.events = completed("企业客户总数：42。文件部分未执行，未创建文件。")
         async for item in super().stream_turn(
@@ -676,29 +676,37 @@ def _invoke_receipt_basis(config, store, transport):
     )
 
 
-def test_receipt_basis_task_nudges_once_for_missing_tool_evidence(setup_runtime):
+@pytest.mark.parametrize("receipt_after", [1, 2])
+def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_after):
     _, config = setup_runtime
     store = _receipt_basis_store("帮我查一下企业客户档案总数")
-    transport = _EvidenceTransport(store, provide_receipt=True)
+    transport = _EvidenceTransport(store, receipt_after=receipt_after)
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
-    assert len(transport.inputs) == 2
-    assert "tool_evidence_missing" in transport.inputs[1]
+    assert len(transport.inputs) == receipt_after + 1
+    assert all("tool_evidence_missing" in text for text in transport.inputs[1:])
     assert "没有调用任何平台工具" in transport.inputs[1]
     assert result["ok"] is True and result["business_completed"] is True
     assert result["output"] == "企业客户总数：42。文件部分未执行，未创建文件。"
     assert [call["tool"] for call in result["tool_calls"]] == ["sales.query"]
-    assert store.run.metadata["xiaox_runtime"]["tool_evidence_retry_used"] is True
+    metadata = store.run.metadata["xiaox_runtime"]
+    assert metadata["tool_evidence_retry_used"] is True
+    assert metadata["tool_evidence_retry_count"] == receipt_after
 
 
-def test_receipt_basis_task_withholds_fabricated_answer_after_one_nudge(setup_runtime):
+@pytest.mark.parametrize(
+    "prior_retries,turns",
+    [({}, 3), ({"tool_evidence_retry_used": True}, 2), ({"tool_evidence_retry_count": 2}, 1)],
+)
+def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, prior_retries, turns):
     _, config = setup_runtime
     store = _receipt_basis_store("帮我查一下企业客户档案总数")
-    transport = _EvidenceTransport(store, provide_receipt=False)
+    store.run.metadata["xiaox_runtime"].update(prior_retries)
+    transport = _EvidenceTransport(store, receipt_after=None)
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
-    assert len(transport.inputs) == 2
+    assert len(transport.inputs) == turns
     assert result["ok"] is False and result["error_code"] == "tool_evidence_missing"
     assert result["exit_status"] == "failed" and store.run.status == "failed"
-    assert "企业客户总数：0" not in result["output"]
+    assert "企业客户总数" not in result["output"]
     assert "未能调用平台工具" in result["output"]
 
 
@@ -714,12 +722,12 @@ class _UnavailableTransport(Transport):
             yield item
 
 
-def test_receipt_basis_task_accepts_honest_unavailable_reply_after_nudge(setup_runtime):
+def test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges(setup_runtime):
     _, config = setup_runtime
     store = _receipt_basis_store("查询昨天上架的商品有哪些")
     transport = _UnavailableTransport(store)
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
-    assert len(transport.inputs) == 2
+    assert len(transport.inputs) == 3
     assert result["ok"] is True and result["exit_status"] == "reply_completed"
     assert "查不到" in result["output"]
     assert "分别是" not in result["output"]

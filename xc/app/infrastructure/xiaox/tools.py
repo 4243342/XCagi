@@ -1360,7 +1360,9 @@ class XiaoxToolBridge:
             generation=binding.metadata["generation"],
             cost_units=spec.cost_units,
             isolated_artifact=isolated_artifact,
+            # employee.context is read-only but runs an employee model and its verifier.
             parallel_read=host_read_eligible(spec)
+            and (spec.tool_id, spec.action) != ("employee", "context")
             and (
                 spec.cost_units == 0
                 or (

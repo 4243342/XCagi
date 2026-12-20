@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from app.infrastructure.xiaox import XiaoxTransportConfig
 
 _CONTROL_POLL_SECONDS = 0.5
+_MAX_TOOL_EVIDENCE_RETRIES = 2
 logger = logging.getLogger(__name__)
 
 
@@ -238,6 +239,24 @@ async def run_xiaox_agent(
                 metadata["goal_format_retry_used"] = True
 
         # Reserve before the next request. CAS retries only the durable reservation.
+        mutate(reserve)
+        return consumed
+
+    def consume_tool_evidence_retry() -> bool:
+        consumed = False
+
+        def reserve(run: AgentRun, metadata: dict[str, Any]) -> None:
+            nonlocal consumed
+            store._validate_current(run, metadata, generation)
+            # Older runs recorded only whether the first retry was used.
+            count = metadata.get("tool_evidence_retry_count")
+            if count is None:
+                count = int(bool(metadata.get("tool_evidence_retry_used")))
+            consumed = type(count) is int and 0 <= count < _MAX_TOOL_EVIDENCE_RETRIES
+            if consumed:
+                metadata["tool_evidence_retry_count"] = count + 1
+                metadata["tool_evidence_retry_used"] = True
+
         mutate(reserve)
         return consumed
 
@@ -1768,15 +1787,7 @@ async def run_xiaox_agent(
                             )
 
                             needs_evidence = not rows and requires_host_tool_evidence(task)
-                            if needs_evidence and not binding.metadata.get(
-                                "tool_evidence_retry_used"
-                            ):
-                                def mark_tool_evidence_retry(
-                                    run: AgentRun, metadata: dict[str, Any]
-                                ) -> None:
-                                    metadata["tool_evidence_retry_used"] = True
-
-                                mutate(mark_tool_evidence_retry)
+                            if needs_evidence and consume_tool_evidence_retry():
                                 texts.clear()
                                 goal_feedback = json.dumps(
                                     {

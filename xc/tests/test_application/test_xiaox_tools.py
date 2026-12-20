@@ -83,11 +83,14 @@ def _make_bridge(
     message="执行企业任务",
     requirements=None,
     history=None,
+    extra_permissions=(),
 ):
     from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    actor = trusted_actor(permissions=["customer.edit", "customer.view", "business_db.read"])
+    actor = trusted_actor(
+        permissions=["customer.edit", "customer.view", "business_db.read", *extra_permissions]
+    )
     bind_official_customers(actor, monkeypatch, customer_names)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     run = AgentRun(user_id=str(actor.user_id), message=message, status="running")
@@ -125,6 +128,48 @@ def bridge_setup(trusted_actor, monkeypatch, tmp_path, request):
             "new-parent-evidence",
         ),
     )
+
+
+@pytest.mark.parametrize("action", ["context", "list"])
+def test_employee_read_child_budget(trusted_actor, monkeypatch, tmp_path, action):
+    from app.application.agent_runtime.verification_budget import (
+        INTERACTIVE_BUDGET_KEY,
+        initialize_verification_budget,
+        interactive_query_budget,
+    )
+
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read", customer_names=(),
+        extra_permissions=("employee.execute", "employee.list"),
+    )
+
+    def set_budget(parent, _metadata):
+        budget = interactive_query_budget(32000)
+        parent.metadata[INTERACTIVE_BUDGET_KEY] = budget
+        parent.metadata["ai_cost_budget_units"] = budget["cost_units"] + parent.metadata.get(
+            "ai_cost_units_total", 0
+        )
+
+    setup.store.update(setup.run.run_id, set_budget)
+    dispatched = []
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", dispatched.append)
+    params = {"employee_id": "quote-agent", "task": "汇总客户信息"} if action == "context" else {}
+    _invoke(
+        setup.bridge, setup.grant.mcp_token, "execute_action",
+        {"call_id": "read", "tool_id": "employee", "action": action, "params": params},
+    )
+    call = setup.store.get(setup.run.run_id).metadata["calls"]["read"]
+    assert call["read_only"] and dispatched == [call["child_run_id"]]
+    child = setup.store.repository.get(call["child_run_id"])
+    assert child.metadata["ai_cost_budget_units"] == call["reservation_units"]
+    if action == "context":
+        initialize_verification_budget(
+            child, {}, context_window=32000, max_model_calls=24, total_seconds=120
+        )
+        # The interactive parent keeps two model calls to read the receipt and reply.
+        assert not call.get("parallel_read") and call["budget_units"] == 128
+    else:
+        assert call["parallel_read"] and call["budget_units"] == 1
 
 
 def test_authority_arguments_and_unbound_tools_never_publish_tasks(bridge_setup):
