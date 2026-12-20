@@ -57,6 +57,12 @@ it('uses one stage, bounds speech and only reports playback after the renderer e
   mock.speak.mockResolvedValueOnce('ended')
   expect(await liveStage('opening')).toBe('五分钟开场已播完')
   expect(mock.speak).toHaveBeenLastCalledWith('window.opening()')
+  for(const mode of ['platform','both']){
+    expect(await liveStage('opening',mode+'-live')).toContain('请先登录')
+    mock.speak.mockResolvedValueOnce('ended')
+    expect(await liveStage('opening',mode+'-live',session)).toContain('平台介绍已播完')
+    expect(mock.speak).toHaveBeenLastCalledWith('window.opening("'+mode+'")')
+  }
   mock.speak.mockResolvedValueOnce('error')
   expect(await liveStage('opening')).toContain('失败')
   expect(session.fetch).not.toHaveBeenCalled()

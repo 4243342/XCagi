@@ -32,7 +32,7 @@ it('loads the live Mod from its menu and requires a successful check before star
 })
 
 it('keeps rehearsal controls separate from the public start command', async () => {
-  const liveStage = vi.fn().mockResolvedValue('完成')
+  const liveStage = vi.fn().mockResolvedValueOnce('请在直播伴侣添加窗口').mockResolvedValue('完成')
   const liveStudio = vi.fn().mockResolvedValue({ state: 'blocked', message: '未连接' })
   vi.stubGlobal('xcagiDesktop', { liveStage, liveStudio })
   try {
@@ -46,6 +46,11 @@ it('keeps rehearsal controls separate from the public start command', async () =
       await flushPromises()
     }
     expect(liveStage.mock.calls).toEqual([['portrait', undefined], ['gesture', 'bow'], ['demo', undefined]])
+    for (const [label,mode] of [['平台介绍','platform'],['开场连播平台介绍','both']]) {
+      await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      await flushPromises()
+      expect(liveStage.mock.calls).toContainEqual(['opening',mode])
+    }
     const shots = wrapper.get('[aria-label="导播镜头"]').findAll('button')
     liveStage.mockResolvedValueOnce('镜头已切换')
     await shots[3].trigger('click')

@@ -1,3 +1,4 @@
+import {paintPlatform} from './platform.mjs'
 import { cues } from './opening-cues.mjs'
 const chapters=['认识修茈','管理软件','数字员工','定制服务','合作咨询']
 const gestures=['wave','idle','nod','tilt','idle','nod','idle','think','idle','nod','smile','tilt','idle','nod','idle','think','idle','nod','tilt','idle','wave','idle','nod','idle','smile']
@@ -7,7 +8,8 @@ export function opening(seconds) {
   const text=lines.find(([end])=>age<end)?.[1]||''
   return {i,age,title,detail,text,gesture:gestures[i],seconds}
 }
-export function paintOpening(c,{i,age,title,detail,seconds}){
+export function paintOpening(c,frame){
+  const {i,age,title,detail,seconds}=frame
   const part=Math.floor(i/5),accent=['#5944c5','#1e59bb','#6340b2','#006f79','#6943b1'][part]
   const box=(x,y,w,h,r,color)=>{
     c.fillStyle=color;c.beginPath();c.roundRect(x,y,w,h,r);c.fill()
@@ -19,6 +21,7 @@ export function paintOpening(c,{i,age,title,detail,seconds}){
   const bg=c.createLinearGradient(0,0,1400,900)
   bg.addColorStop(0,'#fafbff');bg.addColorStop(.65,'#eef1ff');bg.addColorStop(1,'#d3dafa')
   box(0,0,1600,900,0,bg)
+  if(frame.lesson){c.restore();return paintPlatform(frame,label,box)}
   c.translate(1340,320)
   for(let j=0;j<12;j++){
     c.rotate(.16)

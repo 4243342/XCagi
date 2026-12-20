@@ -71,10 +71,10 @@ async function output(action: string, gesture?: string, scheduled=false) {
     opening.value=action==='opening'
     feedback.value=dialog.value=''
     speaking.value = true
-    notice.value = action === 'opening' ? '正在播放修茈科技五分钟开场 · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
+    notice.value = action === 'opening' ? (gesture==='both'?'开场连播平台介绍':gesture==='platform'?'XCAGI 平台介绍':'修茈科技五分钟开场')+' · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
   }
   try {
-    notice.value = await stage(action, action === 'speak' ? script.value : action === 'opening' && live.value ? 'live' : gesture)
+    notice.value = await stage(action, action === 'speak' ? script.value : action === 'opening' && live.value ? (gesture ? gesture+'-live' : 'live') : gesture)
     if (action === 'emotion' && gesture && ['舞台情绪已切换', '已恢复台词和语调驱动'].includes(notice.value)) mood.value = gesture
     if (action === 'director' && gesture && notice.value === '镜头已切换') shot.value = gesture
     if (notice.value.includes('已载入本地素材')) shot.value = 'present'
@@ -126,17 +126,19 @@ onMounted(() => run('check'))
         <button @click="output('show')">打开横屏</button>
         <button @click="output('portrait')">打开竖屏</button>
         <button :disabled="speaking || !ready" @click="output('opening')">播放五分钟开场</button>
+        <button :disabled="speaking || !ready" @click="output('opening','platform')">平台介绍</button>
+        <button :disabled="speaking || !ready" @click="output('opening','both')">开场连播平台介绍</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
     <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
     <section v-if="stage">
-      <h2>开场互动</h2>
+      <h2>讲解互动</h2>
       <label><input type="checkbox" v-model="live" :disabled="speaking"> 小X实时回答 · 公开产品知识库 + MiMo</label>
       <p>{{ live ? '问题和本次最近两轮问答将交给账号模型处理。仅播报带公开资料依据的回答，服务异常时跳过。' : '使用本机预录的常见答复。勾选实时回答后再开始播放，支持连续追问。' }}</p>
       <div class="moods">
         <input v-model="question" maxlength="120" aria-label="模拟弹幕" @keyup.enter="submit">
         <button :disabled="!opening || !question.trim()" @click="submit">模拟提问</button>
-        <button v-if="opening" @click="output('stop')">停止开场</button>
+        <button v-if="opening" @click="output('stop')">停止讲解</button>
       </div>
       <div>
         <input v-model="room" aria-label="直播间号" placeholder="抖音直播间数字房间号" maxlength="24" :disabled="listening || connecting">

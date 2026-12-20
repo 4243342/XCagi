@@ -108,13 +108,16 @@ export async function liveStage(action: unknown, input?: unknown, session?: Pick
   }
   if (action === 'opening') {
     if (speech) return '已有播报进行中'
-    if(input==='live' && !session)return '请先登录小X桌面端'
+    const mode=input==='platform'||input==='platform-live'?'platform':input==='both'||input==='both-live'?'both':''
+    const live=input==='live'||input===mode+'-live' && !!mode
+    if(live && !session)return '请先登录小X桌面端'
     const playing = speech = new AbortController()
-    if(input==='live' && session)realtime=liveChat(win,session,playing.signal,synthesize,DEFAULT_PORT)
+    if(live && session)realtime=liveChat(win,session,playing.signal,synthesize,DEFAULT_PORT)
     try {
-      const result = await win.webContents.executeJavaScript('window.opening()')
+      const result = await win.webContents.executeJavaScript('window.opening('+(mode?JSON.stringify(mode):'')+')')
       if (playing.signal.aborted || result === 'stopped') return '已停止播报'
-      return result === 'ended' ? '五分钟开场已播完' : '开场音频播放失败'
+      if(result!=='ended')return '讲解音频播放失败'
+      return mode==='both'?'开场和平台介绍已播完':mode?'平台介绍已播完':'五分钟开场已播完'
     } finally { playing.abort(); realtime=undefined; speech = undefined }
   }
   let cues = demo

@@ -4,6 +4,7 @@ import { articulation } from '../../dist/live-voice.mjs'
 
 import {conversation} from './interaction.mjs'
 import {opening} from './opening.mjs'
+import {platform,points} from './platform.mjs'
 const ready=scene(), voice=articulation(), silence=new Float32Array(1)
 window.stageReady=ready.then(()=>true,()=>false)
 const show=await ready
@@ -14,7 +15,7 @@ function tick(ms){
     const dt=Math.min(.08,(ms-last)/1000)
     last=ms
     const response=current?.dialog?.update()
-    const part=current?.intro?opening(current.audio.currentTime):null
+    const part=current?.intro?current.intro(current.audio.currentTime):null
     let text=response?.text??part?.text??''
     if(current){
       const {audio,analyser,samples,line}=current
@@ -35,11 +36,12 @@ window.emote=name=>{mood=name}
 window.gesture=name=>name==='idle'?show.motion.clear():show.motion.request(name)
 window.silence=()=>{current?.finish('stopped');show.motion.clear();show.stop()}
 window.cancelLive=()=>current?.dialog?.cancelLive()
-window.liveAnswer=payload=>current?.dialog?.live(payload)??'开场已结束'
-window.question=id=>current?.dialog?.question(id)??'请先播放五分钟开场'
+window.liveAnswer=payload=>current?.dialog?.live(payload)??'讲解已结束'
+window.question=id=>current?.dialog?.question(id)??'请先播放讲解'
 window.dialogStatus=()=>current?.dialog?.status()??''
-window.opening=()=>window.narrate('',new URL('./opening.mp3',import.meta.url).href,'',true)
-window.narrate=(text,uri,gesture,intro=false)=>new Promise(resolve=>{
+const lesson=new URL('./platform.mp3',import.meta.url).href
+window.opening=mode=>window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
+window.narrate=(text,uri,gesture,intro,chain)=>new Promise(resolve=>{
   current?.finish('stopped')
   const audio=new Audio(uri), context=new AudioContext(), analyser=context.createAnalyser()
   audio.preservesPitch=true
@@ -52,8 +54,15 @@ window.narrate=(text,uri,gesture,intro=false)=>new Promise(resolve=>{
     current=null;audio.pause();context.close();resolve(state)
   }
   current={audio,intro,finish,line:linesFor(text),analyser,rate:context.sampleRate,samples:new Float32Array(analyser.fftSize)}
-  if(intro)current.dialog=conversation(audio,context,analyser)
-  audio.onended=()=>finish('ended')
+  if(intro)current.dialog=conversation(audio,context,analyser,intro===platform?points:undefined,chain)
+  audio.onended=()=>{
+    if(current?.audio!==audio)return
+    if(!chain||current.intro===platform)return finish('ended')
+    current.intro=platform
+    current.dialog.chapter(points)
+    audio.src=lesson
+    audio.play().catch(()=>finish('error'))
+  }
   audio.onerror=()=>finish('error')
   audio.onplaying=()=>{
     if(current?.audio===audio&&!current.cue){

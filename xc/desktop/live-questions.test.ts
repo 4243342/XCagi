@@ -87,3 +87,20 @@ it('uses only played answers from this viewer for live follow-ups and never subs
   ctl.abort()
   expect(chat.submit('还能问吗','a')).toContain('忽略')
 })
+
+it('carries a question across the last opening pause into the platform chapter',async()=>{
+  const {conversation}=await import('./resources/little-c/interaction.mjs')
+  const {platform,points}=await import('./resources/little-c/platform.mjs')
+  const main={currentTime:298,ended:false}
+  const q=conversation(main,{},null,undefined,true)
+  expect(q.question('price')).toBe('已排队')
+  q.chapter(points)
+  main.currentTime=0
+  expect(q.status()).toContain('等待句末')
+  expect(platform(0).i).toBe(0)
+  expect(platform(299).i).toBe(24)
+  expect(points.every((t,i)=>!platform(t).text&&platform(t+.2).i===i+1)).toBe(true)
+  main.currentTime=299
+  expect(q.question('trial')).toContain('即将结束')
+  q.stop()
+})

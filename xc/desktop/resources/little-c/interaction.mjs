@@ -1,12 +1,13 @@
 import {linesFor} from './acting.mjs'
-import {answers,breaks} from './answers.mjs'
+import {answers,breaks as introBreaks} from './answers.mjs'
 
-export function conversation(main,context,analyser){
+export function conversation(main,context,analyser,breaks=introBreaks,chain=false){
   const pending=[], recent=new Map()
   let next=0, threshold=0, player, reply, stopped=false, last=''
+  const ending=()=>stopped||(!chain&&(main.ended||main.currentTime>breaks.at(-1)))
   function question(id){
     if(!Object.hasOwn(answers,id)||id==='back')return '问题类型未知'
-    if(stopped||main.ended||main.currentTime>breaks.at(-1))return '开场即将结束'
+    if(ending())return '本段即将结束'
     const topic=id
     const now=performance.now()
     if(pending.some(q=>q.topic===topic)||reply?.topic===topic||now-(recent.get(topic)??-Infinity)<60000)return '重复问题已合并'
@@ -18,7 +19,7 @@ export function conversation(main,context,analyser){
     return '已排队'
   }
   function live({id,reply:text,uri}){
-    if(stopped||main.ended||main.currentTime>breaks.at(-1))return '开场即将结束'
+    if(ending())return '本段即将结束'
     if(pending.length>=3)return '队列已满'
     return new Promise(done=>pending.push({id:'live',topic:'live'+id,uri,line:linesFor(text),done,priority:1,expires:performance.now()+45000}))
   }
@@ -74,6 +75,8 @@ export function conversation(main,context,analyser){
     for(let i=pending.length-1;i>=0;i--)if(pending[i].done)pending.splice(i,1)[0].done('stopped')
     if(reply?.done)resume('互动已取消')
   }
-  return {live,cancelLive,question,update,status:()=>reply?'正在回答':pending.length?'等待句末 · '+pending.length+' 个问题':last,
+  return {live,cancelLive,question,update,
+    chapter(points){chain=false;breaks=points;next=threshold=0},
+    status:()=>reply?'正在回答':pending.length?'等待句末 · '+pending.length+' 个问题':last,
     stop(){stopped=true;release();reply?.done?.('stopped');pending.splice(0).forEach(q=>q.done?.('stopped'))}}
 }

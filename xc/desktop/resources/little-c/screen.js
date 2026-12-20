@@ -92,7 +92,7 @@ export function projector(){
     if(!show&&!monitor)return
     const moving=asset?.videoWidth
     const card=typeof data==='object'
-    const frame=card?'opening'+Math.floor(data.seconds*24):asset?(moving?asset.currentTime:asset):data>2.68?'total':data||Math.floor(t*30)
+    const frame=card?(data.lesson?'platform':'opening')+Math.floor(data.seconds*24):asset?(moving?asset.currentTime:asset):data>2.68?'total':data||Math.floor(t*30)
     if(frame!==prior){
       prior=frame
       if(card)paintOpening(c,data)
