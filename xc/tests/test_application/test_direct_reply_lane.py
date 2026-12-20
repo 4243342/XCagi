@@ -565,26 +565,25 @@ async def test_visual_turn_with_untrusted_history_defers_before_model(monkeypatc
     call.assert_not_awaited()
 
 
+def _patch_market(monkeypatch, counts=None):
+    if counts is None:
+        counts = {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58}
+    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    observe = AsyncMock(return_value={"counts": counts, "source": "market_admin_catalog"})
+    monkeypatch.setattr(lane, "_observe", observe)
+    return observe
+
+
+async def _read_market(question, *, analysis=False, **kwargs):
+    route = {"action": "read", "queries": ["market"], "analysis": analysis}
+    return await lane._read_reply(_body(question), _context(), route, None, **kwargs)
+
+
 @pytest.mark.asyncio
 async def test_read_reply_computes_exact_difference_even_when_router_sets_analysis_false(monkeypatch):
-    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
-    monkeypatch.setattr(
-        lane,
-        "_observe",
-        AsyncMock(
-            return_value={
-                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
-                "source": "market_admin_catalog",
-            }
-        ),
-    )
+    _patch_market(monkeypatch)
     llm_call = _patch_answer(monkeypatch, "should not be called")
-    payload = await lane._read_reply(
-        _body("在架和下架哪个多、多多少？"),
-        _context(),
-        {"action": "read", "queries": ["market"], "analysis": False},
-        None,
-    )
+    payload = await _read_market("在架和下架哪个多、多多少？", analysis=False)
     assert payload["success"] is True
     assert "商品总数 198，在架 140，待审 0，受限 0，下架 58。" in payload["response"]
     assert "在架更多，比下架多 82 个（140 - 58 = 82）。" in payload["response"]
@@ -600,11 +599,9 @@ async def test_read_reply_computes_exact_difference_even_when_router_sets_analys
 async def test_direct_market_ratio_uses_requested_denominator(monkeypatch, question, expected):
     counts = {"total": 100, "listed": 30, "pending": 50, "restricted": 0, "delisted": 20}
     call = _patch_answer(monkeypatch, '{"action":"read","queries":["market"],"analysis":true}')
-    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
+    observe = _patch_market(monkeypatch, counts)
     monkeypatch.setattr(lane, "_capability_summary", lambda ctx: "")
     monkeypatch.setattr(lane, "_personal_recall", lambda *_: "")
-    observe = AsyncMock(return_value={"counts": counts, "source": "market_admin_catalog"})
-    monkeypatch.setattr(lane, "_observe", observe)
     context = _context(_actor_authorization={"user_id": "7"})
     payload = await lane.direct_reply(Mock(), _body(question), context)
     assert payload["success"] and payload["data"]["lane"] == "direct_read"
@@ -635,24 +632,9 @@ async def test_task_rates_exclude_unfinished_and_unverified_success(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_read_reply_computes_exact_ratio_without_entering_enterprise(monkeypatch):
-    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
-    monkeypatch.setattr(
-        lane,
-        "_observe",
-        AsyncMock(
-            return_value={
-                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
-                "source": "market_admin_catalog",
-            }
-        ),
-    )
+    _patch_market(monkeypatch)
     llm_call = _patch_answer(monkeypatch, "should not be called")
-    payload = await lane._read_reply(
-        _body("下架商品占总数的百分之几？"),
-        _context(),
-        {"action": "read", "queries": ["market"], "analysis": True},
-        None,
-    )
+    payload = await _read_market("下架商品占总数的百分之几？", analysis=True)
     assert payload["success"] is True
     assert "下架 58 个，占商品总数 198 的 29.29%（58 / 198）。" in payload["response"]
     llm_call.assert_not_awaited()
@@ -660,23 +642,10 @@ async def test_read_reply_computes_exact_ratio_without_entering_enterprise(monke
 
 @pytest.mark.asyncio
 async def test_read_reply_passes_history_and_derived_metrics_for_ellipsis_followup(monkeypatch):
-    monkeypatch.setattr("app.application.tools.platform_read.platform_read_allowed", lambda ctx: True)
-    monkeypatch.setattr(
-        lane,
-        "_observe",
-        AsyncMock(
-            return_value={
-                "counts": {"total": 198, "listed": 140, "pending": 0, "restricted": 0, "delisted": 58},
-                "source": "market_admin_catalog",
-            }
-        ),
-    )
+    _patch_market(monkeypatch)
     llm_call = _patch_answer(monkeypatch, "在架更多，比下架多 82 个。")
-    payload = await lane._read_reply(
-        _body("哪个多、多多少？"),
-        _context(),
-        {"action": "read", "queries": ["market"], "analysis": False},
-        None,
+    payload = await _read_market(
+        "哪个多、多多少？",
         history=[
             {"role": "user", "content": "查一下在架和下架商品数量"},
             {"role": "assistant", "content": "商品总数 198，在架 140，下架 58。"},
