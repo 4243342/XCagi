@@ -91,7 +91,7 @@
         @send="onSend"
         @change-cs-mode="onChangeCsMode"
       >
-        <template #ticket-results><SharedIssueAcceptancePanel v-if="activeCustomerCsConversation" /></template>
+        <template #ticket-results><SharedIssueAcceptancePanel v-if="activeCustomerCsConversation" :reply-id="messages.at(-1)?.is_self === false ? messages.at(-1)?.id : undefined" /></template>
       </ConversationChat>
       <main v-else class="im-chat im-chat--empty">
         <i class="fa fa-comment-o" aria-hidden="true"></i>
