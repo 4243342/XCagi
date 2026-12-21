@@ -297,7 +297,7 @@ export interface AgentTaskSummary extends AgentStateDimensions {
   updated_at?: string
   runs?: AgentRun[]
   history_next?: string
-  active_run?: AgentRun
+  active_run?: AgentRun | null
   capabilities?: AgentTaskCapabilities
   control_command?: AgentTaskControlCommand
   execution?: AgentTaskExecution

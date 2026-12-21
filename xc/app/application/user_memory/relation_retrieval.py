@@ -37,7 +37,10 @@ def _entities(row: dict[str, Any]) -> dict[EntityKey, str]:
     if not scope:
         return result
     for entity in entities[:6]:
-        if not isinstance(entity, dict) or entity.get("role") not in {"subject", "object"}:
+        if not isinstance(entity, dict):
+            continue
+        role = entity.get("role")
+        if not isinstance(role, str) or role not in {"subject", "object"}:
             continue
         kind = str(entity.get("type") or "")
         name = str(entity.get("name") or "").strip().casefold()
@@ -233,6 +236,18 @@ def validate_relation_value(value: Any) -> dict[str, Any] | None:
             "error_code": "memory_invalid_relation_validity",
             "message": str(exc),
         }
+    entities = value.get("entities") if isinstance(value, dict) else None
+    if isinstance(entities, list):
+        for entity in entities:
+            if not isinstance(entity, dict):
+                continue
+            role = entity.get("role")
+            if role is not None and not isinstance(role, str):
+                return {
+                    "success": False,
+                    "error_code": "memory_invalid_entity_role",
+                    "message": "entity role must be text",
+                }
     return None
 
 

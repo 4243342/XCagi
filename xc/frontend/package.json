@@ -57,6 +57,7 @@
     "eventsource-parser": "4.1.3",
     "font-awesome": "^4.7.0",
     "html-to-image": "^1.11.13",
+    "mediabunny": "1.66.8",
     "mermaid": "^12.4.0",
     "nouislider": "15.8.1",
     "onnxruntime-web": "^1.31.1",

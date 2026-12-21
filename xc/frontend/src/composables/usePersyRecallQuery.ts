@@ -161,6 +161,7 @@ export function usePersyRecallQuery(options: {
               ...(meta as unknown as KnowledgeBaseQueryResponse),
               ...(done as unknown as KnowledgeBaseQueryResponse),
               success,
+              vector_retrieval_incomplete: meta.vector_retrieval_incomplete === true || done.vector_retrieval_incomplete === true,
               dataset_id: datasetId,
               chunks: Array.isArray(meta.chunks)
                 ? (meta.chunks as KnowledgeBaseChunk[])
@@ -231,9 +232,15 @@ export function usePersyRecallQuery(options: {
       if (!answerText.value && recalledMemoryCount) {
         answerText.value = `已从长期记忆中召回 ${recalledMemoryCount} 条相关事实。`
       }
+      const vectorIncomplete = successfulKnowledge?.vector_retrieval_incomplete === true ||
+        successfulKnowledge?.index?.vector_retrieval_incomplete === true
       queryMessage.value = !successfulKnowledge
         ? '知识库检索失败，以下仅为长期记忆召回结果。'
-        : resultChunks.value.length ? '' : '未检索到相关知识'
+        : vectorIncomplete
+          ? (noAnswer.value || answerGrounded.value === false
+            ? '向量检索暂不可用，当前证据不足，暂无法确认是否存在相关知识。'
+            : '向量检索暂不可用，以下为当前可核验的召回结果。')
+          : resultChunks.value.length ? '' : '未检索到相关知识'
       committed = { datasetId, signal: request.signal, current }
       onRecallCommitted()
       if (current() && recalledMemoryCount) {
