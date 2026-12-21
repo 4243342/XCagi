@@ -108,7 +108,7 @@ async def test_duplicate_plan_resets_preview_and_only_retries_once(
     plan = _semantic_fixture([question])
     prefix = '{"summary_steps":[1],"context_sources":[1],"steps":['
     first = prefix + json.dumps(plan["steps"][0], ensure_ascii=False)
-    valid = first + "]}"
+    valid = first + '],"delivery":' + json.dumps(plan["delivery"]) + "}"
     invalid = first + '],"context_sources":[1]}'
     calls, events = [], []
 

@@ -1,7 +1,7 @@
 """Compare verified solution package prices with the original customer budget."""
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 _MONEY_NUMBER = r"(?:[0-9]{1,3}(?:[,，][0-9]{3})+|[0-9]{1,12})(?:\.[0-9]{1,2})?"
 _BUDGET_MONEY = re.compile(
@@ -53,14 +53,81 @@ def _yuan(amount: Decimal) -> str:
     return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
 
 
+# Delivery only. Never feed these figures to checkout or expose cost inputs to visitors.
+_DAY_COST = Decimal("1000")
+_COST_FACTOR = Decimal("1.50")
+_BANDS = {"light": (3, 7), "complex": (7, 30)}
+
+
+def delivery_estimate(db, provider, model, effort):
+    """Price a whole project once, not each step, package or staff member."""
+    from modstore_server.llm_billing import default_model_prices
+    from modstore_server.models import AiModelPrice
+
+    if not isinstance(effort, dict) or set(effort) != {
+        "scope",
+        "days",
+        "input_k",
+        "output_k",
+    }:
+        return None
+    scope = effort["scope"]
+    if not isinstance(scope, str) or scope not in (*_BANDS, "standard"):
+        return None
+    days, inputs, outputs = (effort[key] for key in ("days", "input_k", "output_k"))
+    low, high = _BANDS.get(scope, (0, 0))
+    ai_min = 0 if scope == "standard" else 1
+    for pair, lower, upper in (
+        (days, low, high),
+        (inputs, ai_min, 1_000_000),
+        (outputs, ai_min, 1_000_000),
+    ):
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(type(n) is not int for n in pair)
+            or not lower <= pair[0] <= pair[1] <= upper
+        ):
+            return None
+    if scope == "standard":
+        return (Decimal(0), Decimal(0)) if not any(inputs + outputs) else None
+    if days[0] == days[1]:
+        return None
+    row = (
+        db.query(AiModelPrice)
+        .filter_by(provider=provider, model=model, enabled=True)
+        .first()
+    )
+    if (
+        row
+        and row.official_input_price_per_1k is not None
+        and row.official_output_price_per_1k is not None
+    ):
+        rates = row.official_input_price_per_1k, row.official_output_price_per_1k
+    else:
+        rates = default_model_prices(db)[:2]
+    incoming, outgoing = (Decimal(str(rate)) for rate in rates)
+    if not all(x.is_finite() and x >= 0 for x in (incoming, outgoing)):
+        return None
+    return tuple(
+        (
+            (_DAY_COST * day + incoming * sent + outgoing * received) * _COST_FACTOR
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        for day, sent, received in zip(days, inputs, outputs)
+    )
+
+
+def _range(low, high):
+    return _yuan(low) if low == high else f"{_yuan(low)}–{_yuan(high)}"
+
+
 def _public_manifest_costs(
-    db, manifest: dict, requirements: str, *, candidates=None
+    db, manifest: dict, requirements: str, *, candidates=None, delivery=None
 ) -> tuple[list[str], list[str], list[str]]:
     """Use exact verified package pins; never treat an estimate as an offer or install grant."""
     from modstore_server.account_license_plans import (
         STANDARD_PLAN_ID,
         account_license_plan,
-        public_commercial_terms,
     )
     from modstore_server.catalog_store import load_store
     from modstore_server.market_shared import market_item_public
@@ -105,23 +172,26 @@ def _public_manifest_costs(
     standard = account_license_plan(STANDARD_PLAN_ID) or {}
     amount = standard.get("amount_cents")
     base = Decimal(amount) / 100 if type(amount) is int and amount >= 0 else None
-    budget = _budget_amount(requirements)
-    if budget is not None:
-        estimate = subtotal + (base or Decimal(0))
-        budget_line = f"- 您的预算是 {_yuan(budget)}。"
-        if base is not None and selected:
-            budget_line += f"标准软件和所选商品若全部新购，合计 {_yuan(estimate)}。"
-        if estimate > budget:
-            budget_line += "按新购计算，已知费用已超过预算。小X会核对已有授权，再调整首期范围。"
-        else:
-            budget_line += "总价能否控制在预算内，要等正式报价确认。"
-        lines.append(budget_line)
-    elif "预算" in requirements.split("\n" + _PLAN_STEPS + "\n", 1)[0]:
-        lines.append("- 最新预算待核实。请确认这次方案的总预算上限，再核对已知费用。")
+    known = subtotal + (base or Decimal(0))
+    minimum = known
     if base is not None:
-        lines.append(f"- 新购标准软件 {_yuan(base)}，已有企业买断授权可继续使用。")
+        lines.append(f"- 新购标准软件 {_yuan(base)}，软件和已匹配商品合计 {_yuan(known)}。")
     else:
         lines.append("- 标准软件授权价格待核实。")
+    if delivery is not None and base is not None:
+        low, high = delivery
+        minimum += low
+        scope = "项目预估总价" if selected else "软件与交付预估小计"
+        lines.insert(2, f"- {scope}（新购）约 {_range(minimum, known + high)}。")
+        lines.append(f"- 定制交付预估 {_range(low, high)}。已有买断授权，扣除软件费后约 {_range(subtotal + low, subtotal + high)}。")
+    else:
+        lines.append("- 交付工作量待核实，暂不估算项目总价。")
+    budget = _budget_amount(requirements)
+    if budget is not None:
+        comparison = "预估下限已超过预算。" if minimum > budget else "最终金额要等正式报价确认。"
+        lines.append(f"- 您的预算是 {_yuan(budget)}。按新购计算，{comparison}")
+    elif "预算" in requirements.split("\n" + _PLAN_STEPS + "\n", 1)[0]:
+        lines.append("- 最新预算待核实。")
     product_lines = []
     if selected:
         example_names: list[str] = []
@@ -145,15 +215,7 @@ def _public_manifest_costs(
         )
     else:
         lines.append("- 商品费用待核实。小X会先确认哪些环节可以用现有软件完成。")
-    terms = public_commercial_terms()
-    minimum = terms.get("customization_from_cents")
-    if type(minimum) is int and minimum >= 0:
-        lines.append(
-            f"- 如需开发专用功能，定制 {_yuan(Decimal(minimum) / 100)}起。"
-            "定制和实施费用按范围评估，AI 使用费另计。"
-        )
-    else:
-        lines.append("- 定制和实施费用按范围评估，AI 使用费另计。")
+    lines.append("- 正式报价会核对授权和实施范围，上线后 AI 使用费另计。")
     if candidates is None and requirements.startswith(_PLAN_HEADER + "\n"):
         from modstore_server.solution_capabilities import public_planning_catalog
 
