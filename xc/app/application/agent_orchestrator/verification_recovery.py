@@ -67,6 +67,51 @@ def verification_report(run: AgentRun) -> dict[str, Any]:
     return summarize_verification(run)
 
 
+def public_verification_report(run: AgentRun) -> dict[str, Any]:
+    """Expose the parent's goal verdict without authorizing tool recovery or replay."""
+    if run.metadata.get("runtime_type") != "xiaox" or any(
+        call.metadata.get("verification_contract") for call in run.tool_calls
+    ):
+        return verification_report(run)
+    unknown = {"status": "not_verified", "accepted": False, "steps": []}
+    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+    from app.application.agent_orchestrator.task_models import run_outcome_uncertain
+    from app.domain.task_lifecycle.agent_runtime_contract import (
+        canonical_digest,
+        validate_runtime_goal,
+    )
+
+    result = run.final_output.get("xiaox_result")
+    report = run.metadata.get("runtime_goal_verification")
+    runtime = run.metadata.get("xiaox_runtime")
+    if not isinstance(runtime, dict) or not isinstance(runtime.get("model_requests", {}), dict):
+        return unknown
+    try:
+        if (
+            run.status != "completed" or not isinstance(result, dict) or result.get("ok") is not True
+            or result.get("execution_state") != "completed"
+            or not isinstance(report, dict) or report.get("status") != "verified"
+            or report.get("response_digest") != canonical_digest(result.get("goal_response"))
+            or any(
+                not isinstance(entry, dict) or entry.get("state") not in ("completed", "failed", "cancelled")
+                for entry in runtime.get("model_requests", {}).values()
+            )
+            or execution_result_requires_reconciliation(run.final_output)
+            or run_outcome_uncertain(run) or model_unsettled(runtime)
+        ):
+            return unknown
+        validate_runtime_goal(run)
+        phases = run_state_dimensions(run)
+    except (KeyError, TypeError, ValueError):
+        return unknown
+    if (
+        phases["execution_status"] == "completed" and phases["verification_status"] == "passed"
+        and phases["approval_status"] in {"approved", "not_required"}
+    ):
+        return {"status": "verified", "accepted": True, "steps": []}
+    return unknown
+
+
 def _read_context(run: AgentRun, current: dict[str, Any] | None) -> dict[str, Any]:
     context = copy.deepcopy(run.metadata.get("runtime_context") or {})
     if current is None:

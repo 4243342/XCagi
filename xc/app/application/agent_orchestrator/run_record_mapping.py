@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import fields
 
 from app.application.agent_orchestrator.run_models import AgentRun, agent_run_from_dict
 from app.application.agent_orchestrator.task_models import (
@@ -16,47 +17,23 @@ from app.application.agent_orchestrator.task_models import (
 logger = logging.getLogger(__name__)
 
 
+# Mirror the dataclass-to-row projection used on save. Never copy ORM internals.
+_TASK_FIELDS = tuple(f.name for f in fields(AgentTask) if f.name != "metadata")
+_COMMAND_FIELDS = tuple(f.name for f in fields(TaskControlCommand) if f.name != "metadata")
+
+
+def _record_data(record, names):
+    data = {name: getattr(record, name) for name in names}
+    data["metadata"] = json.loads(record.metadata_json or "{}")
+    return data
+
+
 def _task_record_to_model(record) -> AgentTask:
-    return agent_task_from_dict(
-        {
-            "task_id": record.task_id,
-            "user_id": record.user_id,
-            "tenant_id": record.tenant_id,
-            "title": record.title,
-            "source": record.source,
-            "task_type": record.task_type,
-            "status": record.status,
-            "attention_state": record.attention_state,
-            "active_run_id": record.active_run_id,
-            "root_run_id": record.root_run_id,
-            "conversation_id": record.conversation_id,
-            "workspace_id": record.workspace_id,
-            "workspace_path": record.workspace_path,
-            "workspace_isolation": record.workspace_isolation,
-            "attempt": record.attempt,
-            "run_count": record.run_count,
-            "archived_at": record.archived_at,
-            "metadata": json.loads(record.metadata_json or "{}"),
-            "created_at": record.created_at,
-            "updated_at": record.updated_at,
-        }
-    )
+    return agent_task_from_dict(_record_data(record, _TASK_FIELDS))
 
 
 def _command_record_to_model(record) -> TaskControlCommand:
-    return task_control_from_dict(
-        {
-            "command_id": record.command_id,
-            "task_id": record.task_id,
-            "run_id": record.run_id,
-            "action": record.action,
-            "status": record.status,
-            "requested_by": record.requested_by,
-            "metadata": json.loads(record.metadata_json or "{}"),
-            "created_at": record.created_at,
-            "applied_at": record.applied_at,
-        }
-    )
+    return task_control_from_dict(_record_data(record, _COMMAND_FIELDS))
 
 
 def _record_to_run(

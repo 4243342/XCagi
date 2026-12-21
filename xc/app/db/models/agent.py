@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Index, Integer, String, Text, UniqueConstraint, event, false
+from sqlalchemy import (
+    Boolean,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    bindparam,
+    event,
+    false,
+    literal_column,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.db_base import Base
@@ -26,11 +37,35 @@ class AgentRunRecord(Base):
     updated_at: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
 
 
+TASK_ID_PATH = "$.metadata.task_context.task_id"
+TASK_INDEX = "ix_agent_runs_user_task_v1"
+# SQLite keeps integer 0 distinct from every text ID, including "0". Non-strict
+# payloads and ambiguous scalars must still pass through the original decoder.
+_TASK_KEY = f"""CASE WHEN json_valid(payload_json) THEN
+    CASE coalesce(json_type(payload_json, '{TASK_ID_PATH}'), 'null')
+        WHEN 'text' THEN json_extract(payload_json, '{TASK_ID_PATH}')
+        WHEN 'null' THEN '' ELSE 0 END ELSE 0 END"""
+TASK_INDEX_COLUMNS = f"user_id, ({_TASK_KEY})"
+
+
+def sqlite_task_candidates(task_ids: set[str]):
+    keys = bindparam("task_keys", [0, *sorted(task_ids)], expanding=True)
+    return literal_column(_TASK_KEY).in_(keys)
+
+
+def install_task_index(connection) -> None:
+    if connection.dialect.name == "sqlite":
+        from app.db.cron_discovery_index import create_index
+
+        create_index(connection, TASK_INDEX, "agent_runs", TASK_INDEX_COLUMNS)
+
+
 @event.listens_for(AgentRunRecord.__table__, "after_create")
-def _install_cron_discovery_index(table, connection, **kwargs):
+def _install_run_indexes(table, connection, **kwargs):
     from app.db.cron_discovery_index import install
 
     install(connection)
+    install_task_index(connection)
 
 
 class AgentTaskRecord(Base):

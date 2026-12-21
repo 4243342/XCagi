@@ -19,10 +19,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator import run_terminal_metrics
-from app.infrastructure.persistence.agent_run_scope_projection import (
-    postgres_recent_task_refs,
-    postgres_run_scopes,
-)
 from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
@@ -67,8 +63,11 @@ from app.domain.task_lifecycle.adapters import (
     assert_legacy_transition,
     canonicalize,
 )
+from app.infrastructure.persistence.agent_run_scope_projection import (
+    postgres_recent_task_refs,
+    postgres_run_scopes,
+)
 
-_TASK_ID_PATH = "$.metadata.task_context.task_id"
 _TENANT_PATH = "$.metadata.runtime_context.tenant_id"
 _MOD_PATH = "$.metadata.runtime_context._mod_authorization.mod_id"
 
@@ -1563,14 +1562,12 @@ class SQLAlchemyAgentRunRepository:
     def _list_task_runs_in_session(
         self, db: Session, *, user_id: str, task_id: str, include_legacy_identity: bool = False
     ) -> list[AgentRun]:
-        from app.db.models.agent import AgentRunRecord
+        from app.db.models.agent import AgentRunRecord, sqlite_task_candidates
 
         wanted_task = str(task_id or "")
         query = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == str(user_id or ""))
         if db.get_bind().dialect.name == "sqlite":
-            identity = _sqlite_identity_candidates(
-                AgentRunRecord.payload_json, _TASK_ID_PATH, wanted_task
-            )
+            identity = sqlite_task_candidates({wanted_task})
             if include_legacy_identity:
                 identity = or_(identity, AgentRunRecord.run_id == wanted_task)
             query = query.filter(identity)
@@ -1608,7 +1605,7 @@ class SQLAlchemyAgentRunRepository:
         self._ensure_schema()
         scopes: dict[str, list[tuple[str, str, str]]] = {}
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentRunRecord
+            from app.db.models.agent import TASK_ID_PATH, AgentRunRecord, sqlite_task_candidates
 
             if db.get_bind().dialect.name == "sqlite":
                 # 只解析任务归属字段，避免构建每条运行的完整对象。
@@ -1616,24 +1613,11 @@ class SQLAlchemyAgentRunRepository:
                 query = db.query(
                     AgentRunRecord.run_id,
                     *_sqlite_identity_columns(
-                        column, "$.user_id", _TASK_ID_PATH, _TENANT_PATH, _MOD_PATH
+                        column, "$.user_id", TASK_ID_PATH, _TENANT_PATH, _MOD_PATH
                     ),
                 ).filter(AgentRunRecord.user_id == user_id)
                 if task_ids is not None:
-                    # Keep non-strict JSON and ambiguous scalar identities for the
-                    # existing Python mapper; only reject definite text mismatches.
-                    query = query.filter(
-                        case(
-                            (
-                                func.json_valid(column) == 1,
-                                or_(
-                                    func.json_extract(column, _TASK_ID_PATH).in_(sorted(task_ids)),
-                                    func.json_type(column, _TASK_ID_PATH).not_in(("text", "null")),
-                                ),
-                            ),
-                            else_=True,
-                        )
-                    )
+                    query = query.filter(sqlite_task_candidates(task_ids))
                 for row in query.yield_per(100):
                     if row.identity_json is None:
                         run = self._record_to_run(row)
@@ -1671,13 +1655,13 @@ class SQLAlchemyAgentRunRepository:
             return []
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentRunRecord
+            from app.db.models.agent import TASK_ID_PATH, AgentRunRecord
 
             if db.get_bind().dialect.name == "sqlite":
                 query = db.query(
                     AgentRunRecord.run_id,
                     *_sqlite_identity_columns(
-                        AgentRunRecord.payload_json, _TASK_ID_PATH, _TENANT_PATH
+                        AgentRunRecord.payload_json, TASK_ID_PATH, _TENANT_PATH
                     ),
                 )
                 if user_id is not None:

@@ -806,6 +806,28 @@ def _original_timed_call(trusted_actor, monkeypatch, tmp_path):
     return setup, child
 
 
+def test_fold_validates_pending_and_batches_history(trusted_actor, monkeypatch, tmp_path, mocker):
+    from app.application.agent_runtime import verification_budget as budget
+
+    setup, child = _original_timed_call(trusted_actor, monkeypatch, tmp_path)
+    segments = child.metadata["execution"]["active_time"]["segments"]
+    segments.extend(
+        {"attempt": i, "started_at": i, "observed_at": i, "finished_at": i + 2} for i in range(20)
+    )
+    with budget.time_budget_write(child.run_id):
+        setup.store.repository.save(child)
+    parent = setup.store.get(setup.run.run_id).run
+    metadata = parent.metadata["xiaox_runtime"]
+    totals = mocker.spy(budget, "active_time_totals")
+    budget.fold_runtime_time(setup.store.repository, parent, metadata)
+    assert totals.call_count == 1
+    assert metadata["active_budget"]["measured"] == [[0, 21]]
+    pending = metadata["active_budget"]["unconfirmed"]
+    pending[f"{child.run_id}:19"] = {"start": 19, "end": float("inf")}
+    with pytest.raises(ValueError, match="active time budget is invalid"):
+        budget.fold_runtime_time(setup.store.repository, parent, metadata)
+
+
 @pytest.mark.parametrize("save_kind", ["save", "save_if_unchanged"])
 @pytest.mark.parametrize("change", ["delete_call", "child_run", "child_task", "child_source"])
 def test_original_time_child_binding_cannot_be_removed_or_reassigned_by_sql_save(

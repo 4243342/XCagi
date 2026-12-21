@@ -5,9 +5,20 @@ Only a host-owned running verification task may spend the SQL ledger reserve.
 
 from __future__ import annotations
 
-import math
 from typing import Any
 
+from app.application.agent_runtime.verification_budget_init import (  # noqa: F401
+    INTERACTIVE_ACTIVE_SECONDS,
+    INTERACTIVE_BUDGET_KEY,
+    INTERACTIVE_CONTEXT_COST_MULTIPLIER,
+    INTERACTIVE_MODEL_CALLS,
+    INTERACTIVE_TOOL_CALLS,
+    JOB_HEADER,
+    JOB_KEY,
+    initialize_verification_budget,
+    interactive_query_budget,
+    verification_time_seconds,
+)
 from app.domain.task_lifecycle.goal_review_models import VERIFIER_VERSION as VERIFIER_VERSION
 from app.domain.task_lifecycle.queue_time_records import (
     active_time_totals,
@@ -16,37 +27,6 @@ from app.domain.task_lifecycle.queue_time_records import (
     queue_time_calls,
 )
 from app.domain.task_lifecycle.queue_time_records import time_seconds as _seconds
-
-from app.application.agent_runtime.verification_budget_init import (
-    INTERACTIVE_ACTIVE_SECONDS as INTERACTIVE_ACTIVE_SECONDS,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    INTERACTIVE_BUDGET_KEY as INTERACTIVE_BUDGET_KEY,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    INTERACTIVE_CONTEXT_COST_MULTIPLIER as INTERACTIVE_CONTEXT_COST_MULTIPLIER,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    INTERACTIVE_MODEL_CALLS as INTERACTIVE_MODEL_CALLS,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    INTERACTIVE_TOOL_CALLS as INTERACTIVE_TOOL_CALLS,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    JOB_HEADER as JOB_HEADER,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    JOB_KEY as JOB_KEY,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    initialize_verification_budget as initialize_verification_budget,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    interactive_query_budget as interactive_query_budget,
-)
-from app.application.agent_runtime.verification_budget_init import (
-    verification_time_seconds as verification_time_seconds,
-)
 
 
 def parent_model_step_headroom(metadata: dict[str, Any]) -> int:
@@ -417,6 +397,8 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
     current = time.time() if now is None else _seconds(now)
     state = _time_state(metadata)
     seen = set()
+    intervals = []
+    pending = state["unconfirmed"]
     legacy_found = False
     calls = metadata.get("calls") or {}
     ids = {row["child_run_id"] for row in calls.values() if row.get("child_run_id")}
@@ -431,32 +413,21 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
             raise XiaoxBindingError("evidence_mismatch", "原子任务时间账的归属或调用绑定已变化")
         if reads := _time_reads(run.run_id):
             reads["children"][child_id] = child.to_dict()
-        activity = (child.metadata.get("execution") or {}).get("active_time")
+        execution = child.metadata.get("execution") or {}
+        activity = execution.get("active_time")
         if not activity:
-            execution = child.metadata.get("execution") or {}
-            dispatch = child.metadata.get("dispatch") or {}
-            began = bool(
+            if (
                 child.tool_calls
                 or execution.get("started_at")
-                or dispatch.get("started_at")
+                or (child.metadata.get("dispatch") or {}).get("started_at")
                 or any(step.started_at or step.attempt_count for step in child.steps)
-                or child.status
-                not in {
-                    "queued",
-                    "waiting_user",
-                    "waiting_approval",
-                    "waiting_input",
-                    "waiting_auth",
+                or child.status not in {
+                    "queued", "waiting_user", "waiting_approval", "waiting_input", "waiting_auth"
                 }
-            )
-            if began:
+            ):
                 # Leave legacy timestamps in SQL: initial_seconds may already include them.
                 state.setdefault("legacy_unresolved", {}).setdefault(
-                    child_id,
-                    {
-                        "reason": "missing_execution_intervals",
-                        "parent_call_id": call_id,
-                    },
+                    child_id, {"reason": "missing_execution_intervals", "parent_call_id": call_id}
                 )
                 legacy_found = True
             continue
@@ -472,8 +443,12 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
             start = _seconds(segment["started_at"])
             observed = max(start, _seconds(segment["observed_at"]))
             if segment.get("finished_at") is not None:
-                record_runtime_time(metadata, start, _seconds(segment["finished_at"]))
-                state["unconfirmed"].pop(key, None)
+                intervals.append((start, max(start, _seconds(segment["finished_at"]))))
+                # Validate pending evidence before replacing it, including legacy reserve overflow.
+                if key in pending or (pending and state.get("legacy_reserved_seconds")):
+                    _time_totals(metadata, intervals)
+                    intervals.clear()
+                    pending.pop(key, None)
                 continue
             expires = _seconds(segment["lease_expires_at"])
             live = False
@@ -494,17 +469,19 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
                     and expires > current
                 )
             observed = min(max(start, observed), expires)
-            record_runtime_time(metadata, start, observed)
+            intervals.append((start, max(start, observed)))
+            _time_totals(metadata, intervals)
+            intervals.clear()
             stop = max(
                 observed,
                 min(current, expires) if live else max(expires, _seconds(segment["deadline_at"])),
             )
-            state["unconfirmed"][key] = {
+            pending[key] = {
                 "start": observed,
                 "end": stop,
                 "state": "live_unobserved" if live else "lease_tail_unknown",
             }
-    _time_totals(metadata)
+    _time_totals(metadata, intervals)
     if legacy_found and not state.get("legacy_reserved_seconds"):
         state["legacy_reserved_seconds"] = max(
             0.0,
@@ -518,12 +495,8 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
     if metadata is not original and any(
         state.get(key) for key in ("measured", "unconfirmed", "legacy_unresolved")
     ):
-        original.update(
-            {
-                key: metadata[key]
-                for key in ("active_budget", "active_seconds", "active_reserved_seconds")
-            }
-        )
+        for key in ("active_budget", "active_seconds", "active_reserved_seconds"):
+            original[key] = metadata[key]
 
 
 def prepare_child_time(repository, run):
