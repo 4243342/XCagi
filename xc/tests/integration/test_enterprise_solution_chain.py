@@ -453,7 +453,13 @@ def test_one_original_order_from_contact_to_desktop(
         config_url = "/api/workspace/enterprise-solutions/" + order
         headers = {"X-Session-ID": session_id, "If-Match": f'"{handoff["approval_digest"]}"'}
         with TestClient(desktop_app, headers=headers) as desktop:
+            from app.runtime_integrity import runtime_integrity_snapshot
+
+            _ok(desktop.get("/api/mods/"))
+            _ok(desktop.get("/api/mods/routes"))
             first = _ok(desktop.post(config_url + "/apply"))
+            issues = {item["component"] for item in runtime_integrity_snapshot()["failures"]}
+            assert issues.isdisjoint("industry_mod:" + p["id"] for p in packages), issues
             assert [item["status"] for item in first["items"]] == ["verified"] * len(packages) + ["pending_custom"], first
             assert first["reported"]
             observations = {}
