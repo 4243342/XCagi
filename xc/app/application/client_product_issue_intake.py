@@ -37,6 +37,7 @@ _EXPLICIT_INTAKE_RE = re.compile(
 )
 _PLAIN_INTAKE_RE = re.compile(
     r"(?:提交|上报|反馈|建立?|创建|提|登记|报|记)(?:一?[个张条项]|一下)?(?:客服|问题|反馈|故障)?工单"
+    r"|^\s*(?:可以|你?能不能|能否)?(?:请你?|麻烦|帮我|帮忙|替我|给我)+开一?[个张](?:客服|故障|问题)?工单(?=$|[吗吧啊呀，。！？：；,.!?;:\s])"
     # 「继续提交原来的工单」是客户最常见的续办说法：提交与工单之间会插入
     # 之前/原来/上次 等指代词，不能因此判成「没提出产品问题」。
     r"|(?:继续|重新|再)?(?:提交|上报|反馈|补交|补报|建立?|创建)(?:一下)?"
@@ -133,32 +134,14 @@ def _plain_intake_match(message: str):
 
 def _bare_intake(message: str) -> bool:
     remainder = _PLAIN_INTAKE_RE.sub("", message)
-    for prefix in (
-        "我要",
-        "我想",
-        "请",
-        "麻烦",
-        "帮我",
-        "给我",
-        "替我",
-        "把",
-        "按",
-        "就",
-        "刚才",
-        "刚",
-        "说的",
-        "上面",
-        "上述",
-        "这个",
-        "这项",
-        "那个",
-        "那项",
-        "问题",
-        "反馈",
-        "的",
-    ):
-        remainder = remainder.replace(prefix, "")
-    return not re.sub(r"[\s，。！？：；,.!?;:]", "", remainder)
+    remainder = re.sub(r"[\s，。！？：；,.!?;:]", "", remainder)
+    return bool(
+        re.fullmatch(
+            r"(?:我要|我想|可以|你?能不能|能否|请你?|麻烦|帮忙|帮我|给我|替我|把|按|就|刚才?|说的|上面|上述"
+            r"|这个|这项|那个|那项|问题|反馈|的)*(?:吧|啊|呀|好吗|吗)?",
+            remainder,
+        )
+    )
 
 
 def report_message_with_context(message: str, context: dict[str, Any]) -> str:

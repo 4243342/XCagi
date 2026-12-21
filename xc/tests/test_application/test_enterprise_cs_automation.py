@@ -434,7 +434,8 @@ async def test_explicit_issue_uses_authenticated_idempotent_intake_without_model
     )
     assert repeated["intake"]["state"] == receipt_state
     assert (repeated["message"] is not None) is (outcome == "unknown")
-    followup = svc.send_message(conversation_id, 7, "提交工单", origin="customer")["message"]
+    again = "可以帮我开个工单吗？" if mode == "ai" else "提交工单"
+    followup = svc.send_message(conversation_id, 7, again, origin="customer")["message"]
     resumed = await automation.handle_customer_message(
         conversation_id=conversation_id,
         customer_user_id=7,
@@ -462,6 +463,10 @@ async def test_bare_issue_request_needs_context_and_bound_identity(cs_db, monkey
     automation = EnterpriseCsAutomationService(cs_db)
     for text, expected in [
         ("提交工单", "请说明"),
+        ("能不能帮我提交工单？", "请说明"),
+        ("请帮忙提交个工单吧", "请说明"),
+        ("帮我开个工单", "请说明"),
+        ("麻烦开一张故障工单", "请说明"),
         ("请提交故障工单：Windows500报错卡死", "暂无法确认"),
     ]:
         message = svc.send_message(cid, 7, text, origin="customer")["message"]

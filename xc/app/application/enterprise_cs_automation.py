@@ -695,7 +695,7 @@ class EnterpriseCsAutomationService:
         return self._finish(
             row,
             message_id,
-            "暂未找到可以核实的答案。请补充产品版本、功能名称和报错信息，或发工单号查询进度。",
+            "暂时没查到可靠答案。要报修，请发“提交工单：”加上出错页面、操作和报错原文。已有工单可发编号查进度。",
             action="unresolved",
             summary=summary,
             reason="资料不足或当前会话无法办理",
