@@ -423,7 +423,7 @@ import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 import chatApi from '@/api/chat'
 import { ApiError } from '@/api/core'
 import { isDurableChatScope } from '@/utils/chatSessionRestore'
-import { resolveWorkspaceSessionId, useRoutedTaskWorkspace, useTaskApprovalFeedback, useWorkspaceTaskDetail } from '@/composables/useRoutedTaskWorkspace'
+import { resolveWorkspaceSessionId, resolveWorkspaceTaskMessageSource, useRoutedTaskWorkspace, useTaskApprovalFeedback, useWorkspaceTaskDetail } from '@/composables/useRoutedTaskWorkspace'
 
 const props = withDefaults(
   defineProps<{
@@ -629,10 +629,8 @@ const workspaceTaskMessage = computed<ChatMessage | null>(() => {
     plainTextFromChatHtml(message.content).trim() && !isWelcomeMessage(message))
   if (hasConversationContent) return null
   const detail = workspaceTaskDetail.value?.task_id === workspaceTaskId.value ? workspaceTaskDetail.value : null
-  const summary = activeWorkspaceSummary.value || detail
-  const run = summary?.active_run || summary?.runs?.[0] || detail?.active_run || detail?.runs?.[0] || null
+  const { summary, run, status } = resolveWorkspaceTaskMessageSource(activeWorkspaceSummary.value, detail)
   if (!summary && !run) return null
-  const status = String(run?.status || summary?.status || '').trim()
   const request = String(run?.message || summary?.title || '').trim()
   const error = String(run?.error || '').trim()
   const outputRecord = run?.final_output && typeof run.final_output === 'object'

@@ -25,6 +25,8 @@
 
 ## 1. 迁移条线总览
 
+2026-12-21 `2026_12_21_cron_index_depth` 候选：在现行 PostgreSQL 单链中修复 `xcagi_cron_job_v1` 的 54001 异常并事务性重建原派生索引（含同一表的同名无效索引；缺失则沿原 install 路径）；不改任务记录、SQLite、权限或索引键合同。存量升级、回滚兼容与锁耗时仍须独立验收（#3203/#3230）。
+
 2026-12-12 [共享库会话归属](CONVERSATION_SCOPE_MIGRATION.md)新增企业、模块与对外会话编号。历史数据保留原状，归属核对和生产切换待验收（#192）。
 
 2026-11-30 Agent 旧职责清退候选（PR #3809，尚未合入）：删除 `conversation/api.py`、`api_llm.py`、`intent.py`、`handlers.py` 及 `ai_chat/conversation_llm.py` 的无消费者执行实现。聊天调用归于 `AIChatApplicationService → agent_runtime.chat`；超级员工历史回读撤除 CLI 能力注入，废弃工作树创建与 Planner 全局模式、批量重复分支不再保留。上下文、身份、权限和历史回执仍沿现役模块；此项不代表仍在迁移的员工连续性或外部工具执行入口已完成，验收分别记录。四份旧对话测试的 71 个原函数已逐合同审计，恢复原测试路径保护现役内核；等价覆盖、补测/修复、旧内部约束退役建议与 habit/Neuro/旧响应字段等待裁决项见 [PROCESS_FLOW_SSOT §10](architecture/PROCESS_FLOW_SSOT.md#10-四份旧对话测试的合同迁移审计pr-3809)。测试恢复不代表 CI 目录已获主干信任。
@@ -101,6 +103,8 @@
 ---
 
 ## 5. `backend/` → `app/` 全量迁移(2026-04-20 **已完成**)
+
+数据库专项待验（与本节历史路由迁移独立）：`2026_12_21_cron_index_depth` 升级前按既有客户备份及停写维护流程核准窗口；非并发 REINDEX 会锁写，需测实际耗时。回滚旧应用保留兼容修复，不恢复拒绝超深记录的旧函数，不删除原始任务记录。未取得固定 SHA 双库及独立迁移证据前不得宣称完成。
 
 **状态**:阶段 0–5 全部落地,`backend/` 目录已物理删除,备份保留在
 [.archive/legacy-backend-2026-04-final/](../.archive/legacy-backend-2026-04-final/)

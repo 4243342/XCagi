@@ -16,10 +16,10 @@ def test_application_layer_has_no_app_service_v2_modules() -> None:
 
 def test_v2_allowlist_has_no_exceptions() -> None:
     repo_root = Path(__file__).resolve().parents[3]
-    allowlist = repo_root / "scripts" / "ci" / "v2_versioned_py_allowlist.txt"
-    entries = [
-        line.strip()
-        for line in allowlist.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    assert entries == []
+    # The legacy exception list was not migrated; neither repository layout
+    # may bring it back. The application module guard above has no exceptions.
+    legacy_paths = (
+        repo_root / "scripts" / "ci" / "v2_versioned_py_allowlist.txt",
+        repo_root / "xc" / "scripts" / "ci" / "v2_versioned_py_allowlist.txt",
+    )
+    assert [p for p in legacy_paths if p.exists() or p.is_symlink()] == []

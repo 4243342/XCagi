@@ -635,6 +635,10 @@ async def direct_reply(
         if trusted_local and media_intent:
             from app.application import media_companion
 
+            if media_intent in ("send_video", "save_video") and any(
+                isinstance(item, dict) and item.get("analysis_only") for item in attachments or []
+            ):
+                return _failure("本轮只有视频采样画面，未保存或发送原片。请使用 12MB 以内的原视频。", "video_preview_only", lane="vision")
             if media_intent == "save_sticker":
                 urls = [
                     str(item.get("data_url") or "")

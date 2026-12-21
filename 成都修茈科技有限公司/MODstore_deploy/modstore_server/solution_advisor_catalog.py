@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from modstore_server.account_license_plans import (
     STANDARD_PLAN_ID,
     account_license_plan,
-    public_commercial_terms,
     public_personal_experience_summary,
     public_site_demo_summary,
     public_software_checkout_blocks,
@@ -332,16 +331,7 @@ def _business_budget_advice(question: str) -> str:
                 f"**预算核算**：{money(budget)} − {money(license_cost)}（标准软件买断）"
                 f" = {money(remaining)} 元，余款用于待确认的模块、定制及 AI 用量。"
             )
-            minimum = public_commercial_terms().get("customization_from_cents")
-            if type(minimum) is int and minimum > 0:
-                minimum_cost = Decimal(minimum) / 100
-                if remaining >= minimum_cost:
-                    lines.append(
-                        f"若确需一项定制且最终报价恰好等于官方起价 {money(minimum_cost)} 元，"
-                        f"则还剩 {money(remaining - minimum_cost)} 元；这不是实际定制报价。"
-                    )
-                else:
-                    lines.append("现有余款低于官方定制起价，建议先核实标准功能是否满足需求。")
+            lines.append("请描述具体流程，生成方案后按实际工作量估算交付费用。")
         else:
             lines.append(
                 f"按当前标准软件买断金额，首期预算还差 {money(-remaining)} 元；"
@@ -631,7 +621,7 @@ def _render_public_solution(
     candidates: dict,
     *,
     include_terms: bool,
-    question: str,
+    question: str, delivery=None,
 ) -> dict:
     from modstore_server.agent_butler_api import HTTPException
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
@@ -650,7 +640,7 @@ def _render_public_solution(
         draft,
         db=db,
         requirements=requirements,
-        summary_steps=summary_steps,
+        summary_steps=summary_steps, delivery=delivery,
         commercial_terms=terms,
         candidates=candidates,
     )

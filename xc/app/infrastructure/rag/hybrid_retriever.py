@@ -225,6 +225,8 @@ class HybridRetriever:
         self._bm25 = BM25()
         self._embeddings: list[list[float]] = []
         self._vector_candidates = vector_candidates
+        self._vector_index_incomplete = False
+        self.vector_retrieval_incomplete = False
 
     def index(
         self, chunks: list[RetrievedChunk], *,
@@ -239,6 +241,8 @@ class HybridRetriever:
             else:
                 self._bm25 = keyword_cache.get(scope, texts)
         self._embeddings = []
+        self._vector_index_incomplete = False
+        self.vector_retrieval_incomplete = False
         if not self._vector_enabled or self._vector_candidates is not None:
             return
         fingerprint = embedding_fingerprint(self._embedder)
@@ -253,12 +257,16 @@ class HybridRetriever:
                     else:
                         self._embeddings.append([float(value) for value in cached])
                 elif self._embedder is not None:
-                    self._embeddings.append(self._embedder(chunk.text))
+                    vector = self._embedder(chunk.text)
+                    if not vector:
+                        self._vector_index_incomplete = True
+                    self._embeddings.append(vector)
                 else:
                     self._embeddings.append([])
         except RECOVERABLE_ERRORS as exc:
             logger.warning("embedder 计算失败，混合检索降级为 BM25: %s", exc)
             self._embeddings = []
+            self._vector_index_incomplete = True
 
     def retrieve(
         self,
@@ -268,6 +276,7 @@ class HybridRetriever:
         min_vector_score: float = 0.0,
     ) -> list[RetrievedChunk]:
         """融合检索；低于 ``min_vector_score`` 的向量命中不参与融合。"""
+        self.vector_retrieval_incomplete = self._vector_index_incomplete
         if not self._chunks:
             return []
         limit = max(1, int(top_k or self._top_k))
@@ -297,13 +306,17 @@ class HybridRetriever:
         elif self._vector_enabled and self._embedder is not None and self._embeddings:
             try:
                 q_vec = self._embedder(query)
-                sims = [cosine_similarity(q_vec, e) for e in self._embeddings]
-                vector_ranked = sorted(
-                    (i for i in range(len(self._chunks)) if sims[i] > floor),
-                    key=lambda i: sims[i],
-                    reverse=True,
-                )[: self._top_k_vector]
+                if not q_vec:
+                    self.vector_retrieval_incomplete = True
+                else:
+                    sims = [cosine_similarity(q_vec, e) for e in self._embeddings]
+                    vector_ranked = sorted(
+                        (i for i in range(len(self._chunks)) if sims[i] > floor),
+                        key=lambda i: sims[i],
+                        reverse=True,
+                    )[: self._top_k_vector]
             except RECOVERABLE_ERRORS as e:
+                self.vector_retrieval_incomplete = True
                 logger.warning("向量检索失败: %s", e)
 
         # 3) RRF（可加权：精确编号依赖关键词、语义改写依赖向量）

@@ -1,0 +1,17 @@
+{
+  "id": "x-live-studio",
+  "name": "小X直播",
+  "version": "1.0.0",
+  "author": "成都修茈科技有限公司",
+  "description": "检查 macOS 抖音直播伴侣，在本机确认后发起直播。",
+  "primary": false,
+  "dependencies": { "xcagi": ">=1.0.0.0" },
+  "backend": {},
+  "frontend": {
+    "routes": "frontend/routes",
+    "menu": [{ "id": "mod-x-live-studio", "label": "小X直播", "icon": "fa-video", "path": "/mod/x-live-studio/workspace" }]
+  },
+  "hooks": {},
+  "comms": { "exports": [] },
+  "config": { "views_physical": true, "physical_views": ["LiveStudioView.vue"] }
+}

@@ -164,8 +164,17 @@ WEB_COMMANDS = [
         "src/views/KellaiModule.test.ts",
         "src/api/kellaiBinding.test.ts",
         "src/stores/agentTaskCenter.test.ts",
+        "src/composables/useRoutedTaskWorkspace.test.ts",
         "src/composables/chatWorkflowPanel/usePhoneAgentPolling.test.ts",
         "src/components/task-center/NotificationInbox.test.ts",
+        "--maxWorkers=2",
+    ],
+    [
+        "xc/frontend",
+        "npm",
+        "test",
+        "--",
+        "src/composables/persyKnowledgeComposables.test.ts",
         "--maxWorkers=2",
     ],
     [

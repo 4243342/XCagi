@@ -235,7 +235,7 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     let staged = false
     try {
       await withUploadDeadline(async signal => {
-        const res = await filesToMultimodalRows(list, { skipUnsupported: list.length > 1 })
+        const res = await filesToMultimodalRows(list, { skipUnsupported: list.length > 1, signal })
         if (signal.aborted || !isCurrent()) return
         if (!res.ok) {
           await addAndSaveMessage(`[附件] ${res.error}`, 'ai')
@@ -262,8 +262,9 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
         )).catch(() => {})
         const names = res.rows.slice(0, 5).map((r) => r.filename).join('、')
         const suffix = res.rows.length > 5 ? ` 等 ${res.rows.length} 个文件` : ''
+        const sampling = res.rows.some(row => row.analysis_only) ? '大视频仅提交带时间的采样画面，不含声音或原片。' : ''
         await addAndSaveMessage(
-          `[附件] 已加入 ${res.rows.length} 个文件（${names}${suffix}），发送下一条消息时将一并提交给模型。`,
+          `[附件] 已加入 ${res.rows.length} 个文件（${names}${suffix}），发送下一条消息时将一并提交给模型。${sampling}`,
           'ai',
         )
       })

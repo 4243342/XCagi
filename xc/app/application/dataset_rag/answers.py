@@ -46,6 +46,12 @@ def _resolve_max_context_chars(requested: int | None) -> int:
     return _clamp(int(raw))
 
 
+def _no_answer_message(result: dict[str, Any]) -> str:
+    if (result.get("index") or {}).get("vector_retrieval_incomplete"):
+        return "向量检索暂不可用，当前证据不足，暂无法确认是否存在相关知识。"
+    return "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
+
+
 def _cited_answer(
     tracker: CitationTracker, raw: str, result: dict[str, Any], *, used_fallback: bool
 ) -> dict[str, Any]:
@@ -132,7 +138,11 @@ class DatasetAnswers:
         synthesized = self._synthesize_answer(
             result, llm_call=llm_call, max_context_chars=max_context_chars
         )
-        if synthesized.get("no_answer") and result.get("chunks"):
+        if (
+            synthesized.get("no_answer")
+            and result.get("chunks")
+            and not (result.get("index") or {}).get("vector_retrieval_incomplete")
+        ):
             self._record_query_gap(dataset_id, query, str(result.get("tenant_id") or tenant_id))
         return synthesized
 
@@ -198,6 +208,7 @@ class DatasetAnswers:
         results: list[tuple[str, dict[str, Any]]] = []
         failures: list[dict[str, Any]] = []
         pooled: list[dict[str, Any]] = []
+        retrieval_index: dict[str, Any] = {}
         for key in keys:
             result = self._query(
                 dataset_id=key,
@@ -218,6 +229,8 @@ class DatasetAnswers:
                 # Retrieval uses the shared rewrite; gap accounting uses the user's text.
                 _gap_original_query=original_query,
             )
+            if (result.get("index") or {}).get("vector_retrieval_incomplete"):
+                retrieval_index["vector_retrieval_incomplete"] = True
             if not result.get("success"):
                 failures.append(
                     {"dataset_id": key, "message": str(result.get("message") or "query failed")}
@@ -226,6 +239,7 @@ class DatasetAnswers:
             results.append((key, result))
             if (
                 _answer_gap_scopes is not None
+                and not (result.get("index") or {}).get("vector_retrieval_incomplete")
                 and result.get("chunks")
                 and result.get("answer_grounded") is False
             ):
@@ -252,6 +266,7 @@ class DatasetAnswers:
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
+            retrieval_index=retrieval_index,
         )
         if fused is None:
             return rerank_failure(dataset_ids=keys)
@@ -269,8 +284,9 @@ class DatasetAnswers:
             )
         grounding = evidence_grounding(query, [_dict_to_retrieved_chunk(row) for row in fused])
         threshold = resolve_min_relevance(min_relevance)
+        incomplete = bool(retrieval_index.get("vector_retrieval_incomplete"))
         payload: dict[str, Any] = {
-            "success": bool(results),
+            "success": bool(results) and (bool(fused) or not incomplete),
             "dataset_ids": keys,
             "query": query,
             "chunks": fused,
@@ -291,6 +307,11 @@ class DatasetAnswers:
                 for key, result in results
             ],
         }
+        if incomplete:
+            payload["index"] = retrieval_index
+            if not fused:
+                payload["error_code"] = "vector_retrieval_unavailable"
+                payload["message"] = "向量检索暂不可用，无法确认知识库无命中"
         if rewritten:
             payload["original_query"] = original_query
             payload["query_rewritten"] = True
@@ -310,6 +331,7 @@ class DatasetAnswers:
         retrieval_mode: str = "hybrid",
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
+        retrieval_index: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]] | None:
         """Rank pooled candidates from several datasets on a single scoring scale."""
         if not pooled:
@@ -338,6 +360,8 @@ class DatasetAnswers:
         )
         retriever.index(chunks)
         top = retriever.retrieve(query)
+        if retrieval_index is not None and retriever.vector_retrieval_incomplete:
+            retrieval_index["vector_retrieval_incomplete"] = True
         from app.application.dataset_rag.retrieval import (
             _auto_rerank_available,
             _rerank_chunks,
@@ -436,7 +460,9 @@ class DatasetAnswers:
         answer = self._synthesize_answer(
             result, llm_call=llm_call, max_context_chars=max_context_chars
         )
-        if answer.get("no_answer"):
+        if answer.get("no_answer") and not (result.get("index") or {}).get(
+            "vector_retrieval_incomplete"
+        ):
             for dataset_id, resolved_tenant in low_relevance_scopes:
                 self._record_query_gap(dataset_id, query, resolved_tenant)
         return answer
@@ -566,6 +592,7 @@ class DatasetAnswers:
             # low-relevance refusals before emitting meta, even if SSE disconnects.
             if (
                 result.get("success")
+                and not (result.get("index") or {}).get("vector_retrieval_incomplete")
                 and result.get("chunks")
                 and result.get("answer_grounded") is False
             ):
@@ -583,6 +610,11 @@ class DatasetAnswers:
                 "grounding": result.get("grounding", 0.0),
                 "answer_grounded": result.get("answer_grounded", False),
                 "chunk_count": len(result.get("chunks") or []),
+                **(
+                    {"vector_retrieval_incomplete": True}
+                    if (result.get("index") or {}).get("vector_retrieval_incomplete")
+                    else {}
+                ),
                 **({"rerank_filter": result["rerank_filter"]} if "rerank_filter" in result else {}),
                 "chunks": result.get("chunks") or [],
             },
@@ -597,13 +629,17 @@ class DatasetAnswers:
                 "data": (
                     {"message": result["message"], "error_code": result["error_code"]}
                     if result.get("error_code")
-                    in {"rerank_unavailable", "invalid_rerank_threshold"}
+                    in {
+                        "rerank_unavailable",
+                        "invalid_rerank_threshold",
+                        "vector_retrieval_unavailable",
+                    }
                     else {"message": "知识库检索失败，请检查访问权限和查询条件"}
                 ),
             }
             return
         if prepared is None:
-            refusal = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
+            refusal = _no_answer_message(result)
             yield {"event": "delta", "data": {"text": refusal}}
             yield {
                 "event": "done",
@@ -661,7 +697,7 @@ class DatasetAnswers:
         prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
         if prepared is None:
             # 没有候选或证据覆盖率低于门槛时明确拒答，避免模型用无关片段编造答案。
-            result["answer"] = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
+            result["answer"] = _no_answer_message(result)
             result["citations"] = []
             result["answer_citation_occurrences"] = []
             result["raw"] = ""

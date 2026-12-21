@@ -1,5 +1,7 @@
 """Direct SQL refusal policy does not invent executable business nodes."""
 
+import pytest
+
 from app.application.workflow.sql_execution_policy import rejected_sql_plan
 
 
@@ -58,3 +60,34 @@ def test_reply_only_and_negated_messages_do_not_require_platform_tools():
     assert not requires_host_tool_evidence("写一封给客户的英文邮件")
     assert not requires_host_tool_evidence("不要查询企业客户档案总数，只解释口径")
     assert not requires_host_tool_evidence("你好")
+
+
+@pytest.mark.parametrize("length", [4095, 4096, 4097, 8193])
+@pytest.mark.parametrize("query", ["帮我查一下企业客户档案总数。", "Look up the total number of enterprise customer records."])
+@pytest.mark.parametrize("at_end", [False, True])
+def test_live_receipt_intent_length_boundary(length, query, at_end):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    padding = "。" + "甲" * (length - len(query) - 2) + "。"
+    task = padding + query if at_end else query + padding
+    assert len(task) == length
+    assert requires_host_tool_evidence(task)
+
+
+@pytest.mark.parametrize(
+    "task,expected",
+    [
+        ("甲" * 4092 + "查询企业客户档案总数" + "乙" * 100, True),
+        ("甲" * 3838 + "不要查询企业客户档案总数" + "乙" * 300, False),
+        ("帮我查一下" + " " * 5000 + "企业客户档案总数", True),
+        ("不要删除文件。" + "背景材料。" * 1000 + "帮我查一下企业客户档案总数", True),
+        ("不要查询企业客户档案总数，只解释口径。" + "背景材料。" * 1000, False),
+        ("请解释以下材料。" + "背景材料。" * 1000, False),
+        ("如何生成 Word 报告？" + "背景材料。" * 1000, False),
+        ("你好", False),
+    ],
+)
+def test_long_live_receipt_intent_keeps_negation_and_reply_only(task, expected):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence(task) is expected

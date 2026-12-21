@@ -422,6 +422,61 @@ describe('Persy knowledge composables', () => {
     expect(onRecallCommitted).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['sync', 'stream', 'multi'])('labels degraded %s recall and clears the warning after recovery', async mode => {
+    const evidence = { source: 'policy.md', text: '退款流程', score: 0.9 }
+    const healthy = { success: true, dataset_id: 'office-docking', chunks: [evidence], answer: '退款流程', answer_grounded: true }
+    const degraded = { ...healthy, index: { vector_retrieval_incomplete: true } }
+    const recall = usePersyRecallQuery({
+      activeDatasetId: ref('office-docking'),
+      adminOmniscient: computed(() => false),
+      omniscientQueryEnabled: ref(false),
+      crossDatasetIds: ref(['office-docking', 'another']),
+      refreshMemories: vi.fn().mockResolvedValue(undefined),
+      refreshGraph: vi.fn().mockResolvedValue(undefined),
+      onRecallCommitted: vi.fn(),
+    })
+    recall.queryText.value = '退款流程'
+    recall.streaming.value = mode === 'stream'
+    recall.crossDataset.value = mode === 'multi'
+    if (mode === 'stream') {
+      mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
+        handlers.onMeta?.({ ...healthy, vector_retrieval_incomplete: true })
+        handlers.onDone?.({ answer: healthy.answer, vector_retrieval_incomplete: false })
+      }).mockImplementationOnce(async (_payload, handlers) => {
+        handlers.onMeta?.(healthy)
+        handlers.onDone?.({ answer: healthy.answer })
+      })
+    } else {
+      const action = mode === 'multi' ? mocks.multiQuery : mocks.query
+      action.mockResolvedValueOnce(degraded).mockResolvedValueOnce(healthy)
+    }
+    await recall.queryKnowledge()
+    expect(recall.queryError.value).toBe('')
+    expect(recall.queryMessage.value).toContain('向量检索暂不可用')
+    expect(recall.answerText.value).toBe(healthy.answer)
+    expect(recall.resultChunks.value).toEqual([evidence])
+    await recall.queryKnowledge()
+    expect(recall.queryMessage.value).toBe('')
+    expect(recall.resultChunks.value).toEqual([evidence])
+  })
+
+  it('distinguishes a degraded low-relevance refusal from a knowledge gap', async () => {
+    mocks.query.mockResolvedValueOnce({
+      success: true,
+      chunks: [{ source: 'policy.md', text: 'partial evidence' }],
+      answer: '暂无法确认是否存在相关知识',
+      answer_grounded: false,
+      no_answer: true,
+      index: { vector_retrieval_incomplete: true },
+    })
+    const { recall } = receiptRecall()
+    recall.streaming.value = false
+    await recall.queryKnowledge()
+    expect(recall.queryMessage.value).toContain('暂无法确认')
+    expect(recall.noAnswer.value).toBe(true)
+    expect(recall.resultChunks.value).toHaveLength(1)
+  })
+
   it('preserves an explicit knowledge failure followed by a stream error without retrying', async () => {
     mocks.queryStream.mockImplementationOnce(async (_payload, handlers) => {
       handlers.onMeta?.({ success: false, chunks: [] })
