@@ -439,3 +439,37 @@ def test_multi_pool_embedding_outage_is_not_a_knowledge_gap(tmp_path, monkeypatc
     recovered = service.multi_query(**options)
     assert recovered["success"] and recovered["chunks"]
     assert not (recovered.get("index") or {}).get("vector_retrieval_incomplete")
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_low_relevance_refusal_distinguishes_vector_outage(tmp_path, monkeypatch, incomplete):
+    import asyncio
+
+    service = _service(tmp_path)
+    answers = service._answers
+    payload = {
+        "success": True,
+        "chunks": [{"source": "policy.md", "text": "partial evidence"}],
+        "answer_grounded": False,
+        "index": {"vector_retrieval_incomplete": incomplete},
+    }
+    monkeypatch.setattr(answers, "_query", lambda **kwargs: dict(payload))
+    gaps = []
+    monkeypatch.setattr(answers, "_record_query_gap", lambda *args: gaps.append(args))
+    result = answers.answer(dataset_id="kb", query="refund", tenant_id="t1")
+    assert result["no_answer"] is True
+
+    async def collect():
+        return [
+            event
+            async for event in answers.stream_answer(dataset_id="kb", query="refund", tenant_id="t1")
+        ]
+
+    meta, delta, done = asyncio.run(collect())
+    assert meta["event"] == "meta"
+    assert meta["data"].get("vector_retrieval_incomplete", False) is incomplete
+    assert done["event"] == "done" and done["data"]["no_answer"] is True
+    assert delta["data"]["text"] == done["data"]["answer"] == result["answer"]
+    assert ("暂无法确认" in result["answer"]) is incomplete
+    assert ("请补充资料" in result["answer"]) is not incomplete
+    assert len(gaps) == (0 if incomplete else 2)

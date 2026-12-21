@@ -46,6 +46,12 @@ def _resolve_max_context_chars(requested: int | None) -> int:
     return _clamp(int(raw))
 
 
+def _no_answer_message(result: dict[str, Any]) -> str:
+    if (result.get("index") or {}).get("vector_retrieval_incomplete"):
+        return "向量检索暂不可用，当前证据不足，暂无法确认是否存在相关知识。"
+    return "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
+
+
 def _cited_answer(
     tracker: CitationTracker, raw: str, result: dict[str, Any], *, used_fallback: bool
 ) -> dict[str, Any]:
@@ -633,7 +639,7 @@ class DatasetAnswers:
             }
             return
         if prepared is None:
-            refusal = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
+            refusal = _no_answer_message(result)
             yield {"event": "delta", "data": {"text": refusal}}
             yield {
                 "event": "done",
@@ -691,7 +697,7 @@ class DatasetAnswers:
         prepared = self._prepare_answer_prompt(result, max_context_chars=max_context_chars)
         if prepared is None:
             # 没有候选或证据覆盖率低于门槛时明确拒答，避免模型用无关片段编造答案。
-            result["answer"] = "知识库中没有找到与该问题足够相关的内容，请补充资料或换个问法。"
+            result["answer"] = _no_answer_message(result)
             result["citations"] = []
             result["answer_citation_occurrences"] = []
             result["raw"] = ""
