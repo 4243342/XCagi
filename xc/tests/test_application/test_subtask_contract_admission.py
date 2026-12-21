@@ -13,6 +13,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.orm import object_session
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_repository import set_agent_run_repository_for_tests
@@ -343,13 +344,14 @@ def test_child_and_parent_link_rollback_together_after_publication_failure(
     original = env.repository._save_task_record
     reached = []
 
-    def fail_after_parent_link(db, task):
+    def fail_after_parent_link(record, task):
+        db = object_session(record)
         if task.task_id == task_context_of(candidate)["task_id"]:
             persisted_parent = env.repository._record_to_run(db.get(AgentRunRecord, parent.run_id))
             assert candidate.run_id in persisted_parent.metadata["child_results"]
             reached.append(candidate.run_id)
             raise ValueError("injected failure after parent link before child commit")
-        return original(db, task)
+        return original(record, task)
 
     monkeypatch.setattr(env.repository, "_save_task_record", fail_after_parent_link)
     with pytest.raises(ValueError, match="injected failure"):

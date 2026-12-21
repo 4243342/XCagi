@@ -12,23 +12,28 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from openpyxl import Workbook
 
+from app.application.tools.workflow import handle_excel_analysis
 from app.application.tools.workflow_tools.contracts import ExcelIO
 from app.application.tools.workflow_tools.excel_analysis import (
     ExcelAnalysis,
     natural_language_query,
     read_excel_dataframe,
 )
+from app.application.tools.workflow_tools.excel_analysis import execute_query_plan as _execute
 from app.infrastructure.excel.date_norm import cn_date, first_date, normalize_excel_dates
-from app.infrastructure.excel.header_detection import detect_header_row_1based
+from app.infrastructure.excel.header_detection import (
+    HeaderConfirmationRequired,
+    detect_header_row_1based,
+)
+from app.infrastructure.excel.pandas_translator import LLMPandasTranslator
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 pytestmark = pytest.mark.usefixtures("mock_external_service")
 
 
 def _write_workbook(path: Path) -> None:
-    from openpyxl import Workbook
-
     workbook = Workbook()
     sheet = workbook.active
     sheet["A1"] = "澜宇二厂 2026 年购货明细"
@@ -115,8 +120,6 @@ def test_unreadable_workbook_returns_no_header_without_model_call(tmp_path, monk
 def test_ambiguous_header_requires_confirmation_before_reading_or_querying(
     tmp_path, monkeypatch, unconfigured_header_registry, layout, registered_excel
 ):
-    from openpyxl import Workbook
-
     from app.application.tools.workflow_excel_paths import _parse_excel_header_row_1based
 
     path = tmp_path / "blank-header.xlsx"
@@ -219,7 +222,6 @@ def test_real_sdk_header_failure_does_not_become_no_model_fallback(
     import httpx
     from openai import AuthenticationError
 
-    from app.application.tools.workflow import handle_excel_analysis
     from app.infrastructure.llm import client
 
     path = tmp_path / "ledger.xlsx"
@@ -261,8 +263,6 @@ def test_real_sdk_header_failure_does_not_become_no_model_fallback(
 
 def test_read_dataframe_fills_merged_header_columns(tmp_path: Path) -> None:
     path = tmp_path / "merged.xlsx"
-    from openpyxl import Workbook
-
     workbook = Workbook()
     sheet = workbook.active
     sheet["A1"] = "日期"
@@ -276,10 +276,6 @@ def test_read_dataframe_fills_merged_header_columns(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(("action", "rows_key"), [("read", "records"), ("structure", "sample_rows")])
 def test_merged_headers_preserve_explicit_suffixes(tmp_path, action, rows_key):
-    from openpyxl import Workbook
-
-    from app.application.tools.workflow import handle_excel_analysis
-
     path = tmp_path / "ledger.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -480,20 +476,13 @@ def test_mixed_cell_types_use_the_existing_query_plan_repair(operation, repair_s
 
 @pytest.mark.parametrize("group_by", [[], ["地区"]], ids=["whole-sheet", "by-region"])
 def test_text_currency_sum_requires_numeric_conversion(tmp_path, monkeypatch, group_by):
-    from openpyxl import Workbook
-
-    from app.application.tools.workflow import handle_excel_analysis
-    from app.infrastructure.excel.pandas_translator import LLMPandasTranslator
-
     path = tmp_path / "sales.xlsx"
     workbook = Workbook()
-    sheet = workbook.active
     for row in [("地区", "金额"), ("西", "￥10.00"), ("西", None), ("西", "￥20.00")]:
-        sheet.append(row)
+        workbook.active.append(row)
     workbook.save(path)
     args = {"file_path": str(path), "header_row": 1}
-    metric = {"column": "金额", "op": "sum"}
-    plan = {"metrics": [metric], "group_by": group_by}
+    plan = {"metrics": [{"column": "金额", "op": "sum"}], "group_by": group_by}
     direct = handle_excel_analysis({**args, "action": "aggregate", **plan}, str(tmp_path))
     assert direct["success"] is False and direct["error"] == "sum_requires_numeric_conversion"
 
@@ -514,10 +503,32 @@ def test_text_currency_sum_requires_numeric_conversion(tmp_path, monkeypatch, gr
     assert len(feedback) == 2 and "conversion" in feedback[1]
 
 
-def _execute(code: str, df: pd.DataFrame) -> pd.DataFrame:
-    from app.application.tools.workflow_tools.excel_analysis import execute_query_plan
+def test_purchase_totals_distinguish_no_records_missing_amounts_and_zero():
+    frame = pd.DataFrame({
+        "日期": ["2026-09-29", "2026-10-01", "2026-10-01", "2026-10-02"],
+        "金额": [0, 10, None, None],
+    })
+    frame.attrs["source_header"] = 1
 
-    return execute_query_plan(code, df)
+    def query(*ops, **options):
+        plan = {**options, "metrics": [{"column": "金额", "op": op} for op in ops]}
+        return natural_language_query(
+            frame, "澜宇2026/9/30购货明细多少？", lambda *_: json.dumps(plan), _execute
+        )
+
+    missing = 'c0 == "2026-09-30"'
+    empty = query("sum", query_expression=missing)
+    assert empty["success"] and empty["row_count"] == empty["source_rows"]["source_row_count"] == 0
+    assert empty["records"] == [] and empty["columns"] == ["金额_sum"]
+    assert query("sum", "count", query_expression=missing)["records"] == [
+        {"金额_sum": None, "金额_count": 0}
+    ]
+    assert query("sum", query_expression='c0 == "2026-10-02"')["records"] == [{"金额_sum": None}]
+    assert query("sum", "count", group_by=["日期"])["records"] == [
+        {"日期": "2026-09-29", "金额_sum": 0, "金额_count": 1},
+        {"日期": "2026-10-01", "金额_sum": 10, "金额_count": 1},
+        {"日期": "2026-10-02", "金额_sum": None, "金额_count": 0},
+    ]
 
 
 def test_natural_language_query_reports_translation_failure() -> None:
@@ -576,8 +587,6 @@ def test_plain_read_preserves_identifier_values_and_source_file(tmp_path):
 
 
 def test_model_header_decision_precedes_the_conflicting_rule(tmp_path):
-    from openpyxl import Workbook
-
     path = tmp_path / "merged.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -713,8 +722,6 @@ def test_configured_model_failure_does_not_succeed_with_first_row(
 def test_registered_headerless_workbook_preserves_physical_rows_and_columns(
     tmp_path, registered_excel, title
 ):
-    from openpyxl import Workbook
-
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 
     path = tmp_path / "headerless.xlsx"
@@ -773,8 +780,6 @@ def test_registered_headerless_workbook_preserves_physical_rows_and_columns(
 def test_registered_physical_sum_reports_text_cells_and_rejects_unreadable_values(
     tmp_path, registered_excel, numbers, middle, error
 ):
-    from openpyxl import Workbook
-
     path = tmp_path / "rating.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -820,7 +825,6 @@ def test_schema_tool_preserves_snapshot_contract_with_model_header(registered_wo
 
 
 def test_real_translator_keeps_owner_scope_and_runs_date_aggregation_in_both_bridges(monkeypatch):
-    from app.infrastructure.excel.pandas_translator import LLMPandasTranslator
     from app.infrastructure.llm import model_admission
     from app.infrastructure.llm.client import _scoped_client
     from app.infrastructure.llm.providers import registry
@@ -888,7 +892,6 @@ def test_real_translator_keeps_owner_scope_and_runs_date_aggregation_in_both_bri
 
 
 def test_missing_model_keeps_failure_receipt_without_python_fallback(monkeypatch):
-    from app.infrastructure.excel.pandas_translator import LLMPandasTranslator
     from app.infrastructure.llm import invoke
 
     monkeypatch.setattr(invoke, "get_active_provider", lambda **_kwargs: None)
@@ -902,8 +905,6 @@ def test_missing_model_keeps_failure_receipt_without_python_fallback(monkeypatch
 
 
 def test_header_detection_never_promotes_a_denser_business_row(tmp_path: Path) -> None:
-    from openpyxl import Workbook
-
     path = tmp_path / "sparse-header.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -911,7 +912,6 @@ def test_header_detection_never_promotes_a_denser_business_row(tmp_path: Path) -
     sheet.append(["电视柜", "十一月", "已确认", "正常"])
     sheet.append(["茶几", "十二月", "未确认", "正常"])
     workbook.save(path)
-    from app.infrastructure.excel.header_detection import HeaderConfirmationRequired
 
     with pytest.raises(HeaderConfirmationRequired) as error:
         detect_header_row_1based(path)
@@ -922,15 +922,12 @@ def test_header_detection_never_promotes_a_denser_business_row(tmp_path: Path) -
 
 
 def test_numeric_header_never_promotes_following_business_row(tmp_path: Path) -> None:
-    from openpyxl import Workbook
-
     path = tmp_path / "numeric-header.xlsx"
     workbook = Workbook()
     sheet = workbook.active
     sheet.append(["名称", 2025, 2026])
     sheet.append(["电视柜", "已确认", "正常"])
     workbook.save(path)
-    from app.infrastructure.excel.header_detection import HeaderConfirmationRequired
 
     with pytest.raises(HeaderConfirmationRequired) as error:
         detect_header_row_1based(path)

@@ -5,7 +5,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, func, text
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import (
@@ -149,8 +149,6 @@ def test_runtime_scope_keeps_legacy_scalar_and_alias_semantics(
 def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
     from contextlib import contextmanager
     from unittest.mock import MagicMock
-
-    from sqlalchemy import text
 
     from app.application.agent_orchestrator import run_sql_repository
     from app.application.agent_orchestrator.run_models import RunContextScope
@@ -442,8 +440,6 @@ def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypat
 
 
 def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(tmp_path, monkeypatch):
-    from sqlalchemy import event
-
     from app.application.agent_orchestrator import chat_trace
 
     url = f"sqlite:///{tmp_path / 'save-receipt-race.sqlite'}"
@@ -561,7 +557,6 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
     from alembic.script import ScriptDirectory
-    from sqlalchemy import event
 
     from app.application.agent_orchestrator.recovery_learning import _may_have_observations
     from app.db.models.agent import RECOVERY_INDEX, TASK_INDEX
@@ -605,6 +600,29 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     assert len(plans) == 3
     assert all(any(TASK_INDEX in row[3] and "<expr>=?" in row[3] for row in plan) for plan in plans[:2])
     assert any(RECOVERY_INDEX in row[3] for row in plans[2]), plans[2]
+
+
+def test_save_updates_one_locked_task_from_current_run_facts(scope_book):
+    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+
+    repo, factory = scope_book
+    run = AgentRun(user_id="owner", message="query", status="running")
+    run.metadata["runtime_context"] = {"tenant_id": "t1", "task_id": "shared"}
+    run = repo.save(run)
+    run.metadata["state_dimensions"] = {"verification_status": "passed"}
+    statements = []
+
+    @event.listens_for(factory.kw["bind"], "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, many):
+        if "agent_tasks" in statement:
+            statements.append(statement.split()[0])
+
+    saved = repo.save(run)
+    assert statements.count("SELECT") == 1 and "INSERT" not in statements
+    task = repo.get_task(tenant_id="t1", user_id="owner", task_id="shared")
+    assert task.metadata["state_dimensions"] == run_state_dimensions(saved)
+    assert task.metadata["state_dimensions"]["verification_status"] != "passed"
+    assert repo.get_task(tenant_id="t2", user_id="owner", task_id="shared") is None
 
 
 def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None:
@@ -766,8 +784,6 @@ def test_sql_projection_preserves_existing_scope_for_nonfinite_run_data(scope_bo
 
 
 def test_scope_projection_preserves_immutable_authority_for_nonmaximum_rows(tmp_path, monkeypatch, scope_book):
-    from sqlalchemy import func
-
     from app.db.models.agent import AgentRunRecord
 
     monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(scope_book))

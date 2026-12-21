@@ -376,17 +376,16 @@ def aggregate_frame(df: pd.DataFrame, args: Payload) -> pd.DataFrame:
     if any(column not in df.columns for column in group_by):
         raise ValueError("invalid_group_by")
     try:
+        source = df.groupby(group_by, dropna=False) if group_by else df
+        values = {}
+        for column, ops in operations.items():
+            series = source[column]
+            for op in ops:
+                # Missing amounts are not evidence of a zero balance.
+                values[column, op] = series.sum(min_count=1) if op == "sum" else series.agg(op)
         if not group_by:
-            return pd.DataFrame(
-                [
-                    {
-                        f"{column}_{op}": df[column].agg(op)
-                        for column, ops in operations.items()
-                        for op in ops
-                    }
-                ]
-            )
-        result = df.groupby(group_by, dropna=False).agg(operations)
+            return pd.DataFrame([{f"{col}_{op}": value for (col, op), value in values.items()}])
+        result = pd.DataFrame(values)
     except TypeError as exc:
         raise ValueError(
             "aggregation requires compatible column types; use an explicit conversion"
@@ -510,6 +509,9 @@ def execute_query_plan(value: str, df: pd.DataFrame) -> pd.DataFrame:
     if plan.get("metrics"):
         source_index = result.index
         result = aggregate_frame(result, plan)
+        # No matches produce no result rows unless the question explicitly asks for a count.
+        if source_index.empty and not any(metric["op"] == "count" for metric in plan["metrics"]):
+            result = result.iloc[:0]
         if "source_header" in df.attrs:
             result.attrs.update(
                 source_header=df.attrs["source_header"], matched_source_rows=source_index

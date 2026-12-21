@@ -240,6 +240,10 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
 
 
 def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentTask:
+    return _project_task(run, existing)
+
+
+def _project_task(run: AgentRun, existing: AgentTask | None, *, dimensions=None) -> AgentTask:
     from app.application.agent_orchestrator.run_state_dimensions import (
         run_requires_input,
         run_state_dimensions,
@@ -271,7 +275,8 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
     current.source = str(runtime.get("source") or current.source or "agent")[:48]
     current.task_type = str(runtime.get("task_type") or current.task_type or "agent")[:48]
     current.status = str(run.status or "queued")
-    dimensions = run_state_dimensions(run)
+    if dimensions is None:
+        dimensions = run_state_dimensions(run)
     input_required = run_requires_input(run)
     current.attention_state = attention_for_status(
         current.status,

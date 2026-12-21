@@ -583,7 +583,7 @@ def test_sql_historical_task_ack_preserves_stored_facts(admission_sessions):
         metadata={"retained": "legacy"},
     )
     with repo.transaction() as db:
-        repo._save_task_record(db, legacy)
+        assert repo._insert_task_record(db, legacy)
     candidate = repo.get_task(user_id="owner", task_id="historical", tenant_id="tenant-1")
     candidate.status, candidate.title, candidate.attention_state = "running", "changed", ""
     candidate.metadata = {"read_at": "2026-11-30T00:01:00+00:00", "retained": "overwritten"}
