@@ -251,6 +251,15 @@ describe('workspace message source', () => {
     expect(resolveWorkspaceTaskMessageSource({ ...history, active_run: detail.active_run }, null).run).toBe(detail.active_run)
   })
 
+  it('does not resurrect a history run rejected by the full detail envelope', () => {
+    // The server can return null for active_run while retaining history.
+    const rejected = { ...current, active_run: null, runs: [detail.active_run!] } as unknown as AgentTaskSummary
+    expect(resolveWorkspaceTaskMessageSource(rejected, null).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource(null, rejected).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource(current, rejected).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
+  })
+
   it('preserves same-run evidence, embedded evidence and detail-only fallback', () => {
     expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
     expect(resolveWorkspaceTaskMessageSource(detail, null).run).toBe(detail.active_run)

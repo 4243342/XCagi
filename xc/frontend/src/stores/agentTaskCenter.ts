@@ -93,7 +93,7 @@ function mergeListSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary 
   return mergeTaskSnapshot(incoming, known)
 }
 
-function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
+function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary, confirmedSummary = false): AgentTaskSummary {
   // Do not promote a prior snapshot's output or run history into the current
   // summary. Task and run status can legitimately differ in one server reply.
   const runId = controlRunId(summary)
@@ -104,9 +104,13 @@ function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSumm
     ...detail,
     ...summary,
     runs: detail.runs ?? summary.runs,
-    active_run: detail.active_run && summary.active_run
-      ? { ...detail.active_run, ...summary.active_run }
-      : summary.active_run ?? detail.active_run,
+    // A confirmed full response may explicitly reject a linked run. Unlike
+    // a lightweight list/SSE omission, that must not inherit the old output.
+    active_run: confirmedSummary && summary.active_run === null
+      ? undefined
+      : detail.active_run && summary.active_run
+        ? { ...detail.active_run, ...summary.active_run }
+        : summary.active_run ?? detail.active_run,
     capabilities: Object.keys(summary.capabilities || {}).length ? summary.capabilities : detail.capabilities,
   }
 }
@@ -219,7 +223,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       if (confirmed && merged.task_id === confirmed.task_id && merged.attempt === confirmed.attempt
           && controlRunId(merged) === controlRunId(confirmed)
           && !(Date.parse(merged.updated_at || '') > Date.parse(confirmed.updated_at || ''))) {
-        return mergeDetailWithSummary(merged, confirmed)
+        return mergeDetailWithSummary(merged, confirmed, true)
       }
       return merged
     })

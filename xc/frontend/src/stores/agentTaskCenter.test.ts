@@ -579,6 +579,20 @@ describe('agent task center store', () => {
     expect(resolveWorkspaceTaskMessageSource(current, old).run).toBeNull()
   })
 
+  it('does not reattach a rejected active run from a replayed list after a confirmed read', async () => {
+    const store = useAgentTaskCenterStore()
+    const run = { ...task.active_run, final_output: { output: 'old result' } }
+    const old = { ...task, active_run: run, runs: [run] }
+    const confirmed = { ...task, active_run: null, runs: [run] }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: confirmed })
+    await store.openTask(task.task_id)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [old] })
+    await store.refresh(true, true, confirmed as unknown as AgentTaskSummary)
+    expect(store.tasks[0].active_run).toBeUndefined()
+    expect(store.tasks[0].runs).toEqual([run])
+    expect(resolveWorkspaceTaskMessageSource(store.tasks[0], store.selectedTask).run).toBeNull()
+  })
+
   it('does not retain selected run output across a newer same-run task status', async () => {
     const store = useAgentTaskCenterStore()
     const run = { ...task.active_run, status: 'running', final_output: { output: 'old result' } }

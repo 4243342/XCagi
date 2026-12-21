@@ -174,10 +174,11 @@ export function resolveWorkspaceTaskMessageSource(
 ) {
   const task = summary || detail
   const selectRun = (source: AgentTaskSummary | null) => {
-    const runs = [source?.active_run, ...(source?.runs || [])]
+    // History is not current-run evidence: the server independently validates
+    // active_run against task, attempt, ownership and viewer before publishing it.
+    const run = source?.active_run
     const id = source?.active_run_id
-    if (!id) return source?.active_run || null
-    return runs.find(run => run && run.run_id === id) || null
+    return run && (!id || run.run_id === id) ? run : null
   }
   const embedded = selectRun(summary)
   const fallback = selectRun(detail)
