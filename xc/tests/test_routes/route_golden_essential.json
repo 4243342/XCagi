@@ -101,6 +101,7 @@
   "/api/control/input/{cmd_id}/ack",
   "/api/desktop/agent-runtime/qualification",
   "/api/desktop/automation/control",
+  "/api/desktop/automation/live-answer",
   "/api/desktop/automation/profiles",
   "/api/desktop/automation/profiles/{app_id}",
   "/api/desktop/automation/reception",

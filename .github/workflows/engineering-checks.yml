@@ -559,6 +559,7 @@ jobs:
           tests/test_application/test_conversation_turn_boundaries.py
           tests/test_application/test_conversation_stream_settlement.py
           tests/test_application/test_xiaox_delivery_continuation.py
+          tests/test_application/test_chat_tool_intent_sql_reject.py
           tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_stops_nudging_on_receipt
           tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_withholds_fabricated_answer_at_limit
           tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges
@@ -687,6 +688,20 @@ jobs:
           assert len(payment_cases) == len(expected_payment)
           assert {case.get("name") for case in payment_cases} == expected_payment
           assert all(case.find(tag) is None for case in payment_cases for tag in ("failure", "error", "skipped"))
+          expected_cron_depth = {
+              f"test_cron_depth_repair_preserves_raw_runs_and_existing_index[{backend}]"
+              for backend in ("sqlite", "postgres")
+          }
+          cron_depth_cases = [
+              case for case in report.iter("testcase")
+              if case.get("classname") == "tests.test_db.test_cron_discovery_depth_migration"
+              and case.get("name") in expected_cron_depth
+          ]
+          assert len(cron_depth_cases) == len(expected_cron_depth)
+          assert {case.get("name") for case in cron_depth_cases} == expected_cron_depth
+          assert all(case.find(tag) is None for case in cron_depth_cases for tag in ("failure", "error", "skipped"))
+          for case in cron_depth_cases:
+              print(f"PASS {case.get('classname')}.{case.get('name')}")
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/task-scope-snapshot.xml" \
             tests/test_application/test_agent_state_snapshot.py \
@@ -751,7 +766,8 @@ jobs:
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_legacy_recursive_row_is_quarantined_and_sql_continues \
             tests/test_neuro_bus/test_learning_checkpoint_isolation.py \
-            tests/test_neuro_bus/test_learning_sample_numeric_bounds.py
+            tests/test_neuro_bus/test_learning_sample_numeric_bounds.py \
+            tests/test_neuro_bus/test_learning_persisted_depth.py::test_decomposition_recall_isolates_persisted_depth
           python - <<'PY'
           import os
           from pathlib import Path
@@ -782,6 +798,28 @@ jobs:
           assert all(
               case.find(tag) is None
               for case in recursive_cases for tag in ("skipped", "failure", "error")
+          )
+          decomposition_cases = [
+              case for case in report.iter("testcase")
+              if case.attrib.get("classname", "").endswith(".test_learning_persisted_depth")
+          ]
+          expected_decomposition = {
+              frozenset((backend, failure))
+              for backend in ("sqlite", "postgres")
+              for failure in ("malformed", "event_decode", "row_digest", "projection_digest",
+                              "source_decode", "source_digest", "oversized_int", "invalid_kind")
+          }
+          prefix = "test_decomposition_recall_isolates_persisted_depth["
+          assert len(decomposition_cases) == len(expected_decomposition)
+          assert all(case.attrib["name"].startswith(prefix) and case.attrib["name"].endswith("]")
+                     for case in decomposition_cases)
+          assert {
+              frozenset(case.attrib["name"][len(prefix):-1].split("-"))
+              for case in decomposition_cases
+          } == expected_decomposition
+          assert all(
+              case.find(tag) is None
+              for case in decomposition_cases for tag in ("skipped", "failure", "error")
           )
           numeric_cases = [
               case for case in report.iter("testcase")
@@ -1149,6 +1187,9 @@ jobs:
           tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
           tests/test_application/test_dataset_rag_app_service.py::test_dataset_status_projects_queue_positions_once
           tests/test_application/test_dataset_rag_app_service.py::test_queue_positions_skip_history_scan_without_queued_receipts
+          tests/test_application/test_knowledge_auto_sync.py::test_rollback_source_chunk_config_matches_ingest
+          tests/test_application/test_knowledge_auto_sync.py::test_historical_bad_chunk_config_does_not_abort_refresh_batch
+          tests/test_application/test_knowledge_auto_sync.py::test_legacy_numeric_chunk_config_preserves_refresh_bounds
           tests/test_application/test_dataset_rag_component_boundaries.py::test_agent_rebuild_consumes_the_configured_foreground_store
           tests/test_application/test_dataset_rag_component_boundaries.py::test_vector_source_digest_matches_persisted_json_bytes
           tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
@@ -1167,6 +1208,7 @@ jobs:
           tests/test_attendance/test_upgrade_owner_constraints.py
           tests/test_routes/test_attendance_industry_management.py
           tests/test_scripts/test_structure_gates.py
+          tests/test_application/test_no_app_service_v2_files.py
           tests/test_scripts/test_electron_install_network_retry.py
           tests/test_scripts/test_macos_legacy_recovery_download.py
           tests/test_scripts/test_task_benchmark_execution.py::test_greetings_reject_planned_and_executed_product_reads
@@ -1494,8 +1536,11 @@ jobs:
           src/components/DutyFlowGraph.admin-console.test.ts tests/dutyRosterLayoutReadability.test.ts
           src/stores/kellai.test.ts src/components/im/KellaiCustomerInbox.test.ts
           src/views/KellaiModule.test.ts src/api/kellaiBinding.test.ts
-          src/stores/agentTaskCenter.test.ts
+          src/stores/agentTaskCenter.test.ts src/composables/useRoutedTaskWorkspace.test.ts
           src/composables/chatWorkflowPanel/usePhoneAgentPolling.test.ts src/components/task-center/NotificationInbox.test.ts --maxWorkers=2
+      - name: Verify Persy recall and vector degradation projection
+        working-directory: xc/frontend
+        run: npm test -- src/composables/persyKnowledgeComposables.test.ts --maxWorkers=2
       - name: Verify furniture receipt timeouts and original acknowledgement recovery
         run: npm test -- src/components/industry/FurnitureInstallationReceipt.test.js src/components/industry/FurnitureInstallationReceipt.lifecycle.test.js --maxWorkers=2
         working-directory: xc/frontend

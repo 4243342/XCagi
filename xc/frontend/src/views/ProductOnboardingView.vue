@@ -1,5 +1,5 @@
 <template>
-  <div class="product-flow studio-onboarding" :data-studio-theme="studioTheme" :data-studio-act="studioAct">
+  <div ref="flowViewport" class="product-flow studio-onboarding" :data-studio-theme="studioTheme" :data-studio-act="studioAct">
     <div class="product-flow-card">
       <header class="product-flow-header">
         <div class="product-flow-header-main">
@@ -8,19 +8,21 @@
             {{ isAttendanceOnboarding && ['host-pack', 'seed-demo', 'first-ai-task'].includes(currentStep) ? '在考勤工作区核对部门和人员，再开始考勤查询' : currentStepMeta.subtitle }}
           </p>
         </div>
+        <nav v-show="!introAct" v-if="['welcome', 'industry', 'host-pack'].includes(currentStep)" class="step-rail" aria-label="设置流程">
+          <div
+            v-for="step in steps"
+            :key="step.id"
+            class="step-rail-item"
+            :class="{ active: step.id === currentStep, done: step.index < currentIndex }"
+          >
+            <span class="step-num">{{ step.index + 2 }}</span>
+            <span class="step-label">{{ step.title }}</span>
+          </div>
+        </nav>
+        <nav class="studio-theme-dock" aria-label="初始化主题">
+          <button v-for="theme in studioThemes" :key="theme.id" type="button" :aria-pressed="studioTheme === theme.id" @click="studioTheme = theme.id">{{ theme.label }}</button>
+        </nav>
       </header>
-
-      <nav v-show="!introAct" v-if="['welcome', 'industry', 'host-pack'].includes(currentStep)" class="step-rail" aria-label="设置流程">
-        <div
-          v-for="step in steps"
-          :key="step.id"
-          class="step-rail-item"
-          :class="{ active: step.id === currentStep, done: step.index < currentIndex }"
-        >
-          <span class="step-num">{{ step.index + 2 }}</span>
-          <span class="step-label">{{ step.title }}</span>
-        </div>
-      </nav>
 
       <div class="studio-persona" :class="{ 'studio-persona-intro': introAct }">
         <svg v-if="introAct === 1" class="studio-greeting" viewBox="0 0 385 180" role="img" aria-label="你好">
@@ -130,9 +132,6 @@
         <button v-else type="button" class="btn text" @click="skipEntireFlow">先进入，稍后再设置</button>
         <span class="doc-hint">{{ footerHint }}</span>
       </footer>
-      <nav class="studio-theme-dock" aria-label="初始化主题">
-        <button v-for="theme in studioThemes" :key="theme.id" type="button" :aria-pressed="studioTheme === theme.id" @click="studioTheme = theme.id">{{ theme.label }}</button>
-      </nav>
     </div>
   </div>
 </template>
@@ -221,6 +220,7 @@ const { loginRequired, createWorkspace, refreshStatus, runBootstrap, prepareDemo
 // continue to use the existing state, route and action composables.
 const studioThemes = [{ id: 'porcelain', label: '瓷白' }, { id: 'emboss', label: '浮雕' }, { id: 'midnight', label: '极夜' }]
 const studioTheme = ref('porcelain')
+const flowViewport = ref(null)
 const introAct = ref(currentStep.value === 'welcome' ? 1 : 0)
 const studioAct = computed(() => introAct.value || ({ welcome: 3, industry: 4, 'host-pack': 5 }[currentStep.value] || 5))
 let introTimer
@@ -239,7 +239,6 @@ function playIntro() {
     introTimer = setTimeout(finishIntro, 1350)
   }, 2200)
 }
-watch(currentStep, (step) => { if (step !== 'welcome') finishIntro() })
 onMounted(playIntro)
 onBeforeUnmount(finishIntro)
 
@@ -251,6 +250,8 @@ watch(
 )
 
 watch(currentStep, (step) => {
+  if (flowViewport.value) flowViewport.value.scrollTop = 0
+  if (step !== 'welcome') finishIntro()
   if (!fromTutorial.value) saveProductFlowLastStep(step)
   if (step === 'host-pack') {
     void refreshStatus()

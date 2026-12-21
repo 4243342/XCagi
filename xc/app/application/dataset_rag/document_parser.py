@@ -12,6 +12,24 @@ from app.infrastructure.rag.semantic_chunker import Chunk
 from app.utils.security.safe_download_path import resolve_under_allowed_dirs
 
 
+def normalize_chunk_config(strategy: str, size: int, overlap: int) -> tuple[str, int, int]:
+    """Match the effective bounds of the existing document chunker."""
+    strategy = "semantic" if strategy == "semantic" else "fixed"
+    size = max(50, min(int(size), 5000))
+    overlap = max(0, min(int(overlap), 500))
+    if strategy == "fixed":
+        overlap = min(overlap, size - 1)
+    return strategy, size, overlap
+
+
+def persist_chunk_config(metadata: dict[str, Any], strategy: str, size: int, overlap: int) -> None:
+    from app.application.document_parsing.source_refresh import source_coordinates
+
+    keys = ("chunk_strategy", "chunk_size", "chunk_overlap")
+    if source_coordinates(metadata) or any(key in metadata for key in keys):
+        metadata.update(zip(keys, normalize_chunk_config(strategy, size, overlap)))
+
+
 def _pdf_ocr_enabled() -> bool:
     """扫描件 OCR 开关：XCAGI_PDF_OCR=off 关闭，其余（默认 auto）启用空页 OCR。"""
     from app.infrastructure.document_parsing.ocr import ocr_mode
@@ -365,8 +383,5 @@ class DocumentParser:
     ) -> list[Chunk]:
         if strategy == "semantic":
             return self._chunker.split_by_semantic(text)
-        return self._chunker.split_by_fixed(
-            text,
-            chunk_size=max(50, min(int(chunk_size), 5000)),
-            chunk_overlap=max(0, min(int(chunk_overlap), 500)),
-        )
+        _, size, overlap = normalize_chunk_config(strategy, chunk_size, chunk_overlap)
+        return self._chunker.split_by_fixed(text, chunk_size=size, chunk_overlap=overlap)

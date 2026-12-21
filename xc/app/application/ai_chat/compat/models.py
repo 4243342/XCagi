@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from openai import APIConnectionError, APIError, AuthenticationError, RateLimitError
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from app.application.ai_chat.compat.reply_payload import (
     _xcagi_compat_reply_payload as _xcagi_compat_reply_payload,
@@ -22,13 +22,8 @@ from app.infrastructure.modstore_transport import MarketModelError
 logger = logging.getLogger(__name__)
 
 
-class XcagiCompatChatBody(BaseModel):
+class _ChatOptions(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    message: str = Field(
-        ...,
-        min_length=1,
-        validation_alias=AliasChoices("message", "user_message", "content", "text", "query"),
-    )
     context: dict | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -53,29 +48,35 @@ class XcagiCompatChatBody(BaseModel):
     user_id: str | None = None
     source: str | None = None
 
+    @field_validator("context")
+    @classmethod
+    def require_workbook(cls, context: dict | None) -> dict | None:
+        if not context or not context.get("kitten_analyzer"):
+            return context
+        dataset = context.get("kitten_dataset")
+        if not isinstance(dataset, dict):
+            return context
+        name = str(dataset.get("file_name") or dataset.get("name") or "")
+        if not name.lower().endswith((".xlsx", ".xlsm", ".xls")):
+            return context
+        ids = context.get("attachment_upload_ids")
+        if not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str) or not ids[0].strip():
+            raise ValueError("智慧分析需要 Excel 原件，请更新客户端并重新上传。")
+        # Only canonical admission can resolve an owned upload, never trust a browser preview.
+        context["kitten_dataset"] = {k: v for k, v in dataset.items() if k != "preview_text"}
+        return context
 
-class XcagiCompatChatBatchBody(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+
+class XcagiCompatChatBody(_ChatOptions):
+    message: str = Field(
+        ...,
+        min_length=1,
+        validation_alias=AliasChoices("message", "user_message", "content", "text", "query"),
+    )
+
+
+class XcagiCompatChatBatchBody(_ChatOptions):
     messages: list[str] = Field(default_factory=list)
-    context: dict | None = Field(
-        default=None,
-        validation_alias=AliasChoices(
-            "context",
-            "runtime_context",
-            "session_context",
-            "ddd_context",
-            "neuro_context",
-            "neuro_ddd_context",
-        ),
-    )
-    system_prompt: str | None = Field(
-        default=None, validation_alias=AliasChoices("system_prompt", "system", "instructions")
-    )
-    mode: str | None = Field(default=None, validation_alias=AliasChoices("mode", "llm_mode"))
-    db_read_token: str | None = Field(default=None)
-    db_write_token: str | None = Field(default=None)
-    user_id: str | None = None
-    source: str | None = None
 
 
 def _market_connection_label() -> str:

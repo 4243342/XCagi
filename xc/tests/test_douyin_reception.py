@@ -5,12 +5,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.application import douyin_reception as reception
+from app.application import douyin_reception as reception, douyin_reception_store
 
 
 @pytest.fixture
 def store(monkeypatch, tmp_path):
-    monkeypatch.setattr(reception, "ComputerUseService", lambda: SimpleNamespace(root=tmp_path))
+    monkeypatch.setattr(douyin_reception_store, "ComputerUseService", lambda: SimpleNamespace(root=tmp_path))
 
 
 def test_local_reception_keeps_unconfirmed_writes_out_of_recall(store):

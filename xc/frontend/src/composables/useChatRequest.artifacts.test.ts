@@ -5,7 +5,6 @@ import { addChatArtifacts, clearChatArtifactIds, listChatArtifactIds } from '@/u
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }))
 vi.mock('@/api/chat', () => ({ default: { sendChat: send, sendChatBatch: send } }))
-vi.mock('./useApprovalMode', () => ({ useApprovalMode: () => ({ state: { enabled: false } }) }))
 const scope = (turnId: string): ChatRequestScope => ({ sessionId: 'conversation', messages: [], turnId })
 function setup(injectExcelContextPayload = (_context: Record<string, unknown>) => false) {
   return useChatRequest({ messages: ref([]), sessionId: ref('conversation'), lastRequestContextSummary: ref(''), injectExcelContextPayload, consumeMultimodalIntoPlannerContext: () => {} })

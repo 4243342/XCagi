@@ -4,6 +4,9 @@ import { ref } from 'vue'
 import { useKittenChatSend, type KittenChatSendDeps } from './useKittenChatSend'
 
 const boundary = vi.hoisted(() => ({ stream: vi.fn(), getRun: vi.fn(), json: vi.fn(), streaming: true }))
+vi.mock('./useKittenDataset', () => ({
+  workbookContext: async () => ({ artifact_ids: ['file'], attachment_upload_ids: ['owned'] }),
+}))
 vi.mock('@/api/chat', () => ({ chatApi: { sendChatStream: boundary.stream }, parseChatStreamErrorResponse: async () => '请求被拒绝' }))
 vi.mock('@/api/agentRuns', () => ({ agentRunsApi: { getRun: boundary.getRun } }))
 vi.mock('@/utils/safeJsonRequest', () => ({ safeJsonRequest: boundary.json }))
@@ -363,6 +366,7 @@ describe('Kitten execution receipts', () => {
     deps.messages.value.push({ role: 'user', content: '原历史', time: '' })
     deps.datasetSummary.value = { name: '原件.xlsx', rows: 2, columns: 1, fieldNames: ['名称'], previewText: '原内容' }
     const pending = sendMessage()
+    await vi.waitFor(() => expect(boundary.stream).toHaveBeenCalledOnce())
     const payload = boundary.stream.mock.calls[0][0]
     deps.datasetSummary.value.name = '新文件.xlsx'
     deps.datasetSummary.value.fieldNames[0] = '改列'
@@ -371,6 +375,7 @@ describe('Kitten execution receipts', () => {
     expect(payload.context).toMatchObject({
       kitten_web_search: true,
       recent_messages: [{ role: 'user', content: '原历史' }],
+      attachment_upload_ids: ['owned'],
       kitten_dataset: { name: '原件.xlsx', fields: ['名称'] },
     })
     expect(payload.context.turn_id).toMatch(/^turn_/)

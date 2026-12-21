@@ -78,6 +78,22 @@ async def reception(body: dict[str, str], request: Request, background: Backgrou
         return {"error": str(exc)}
 
 
+class LiveQuestion(BaseModel):
+    question: str = Field(min_length=1, max_length=120)
+    history: list[tuple[str, str]] = Field(default_factory=list, max_length=2)
+
+
+@router.post("/live-answer")
+async def answer_on_stage(body: LiveQuestion, request: Request):
+    from app.application.live_answer import live_answer
+
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="仅限本机直播工作台")
+    if any(len(q) > 120 or len(a) > 80 for q, a in body.history):
+        raise HTTPException(status_code=422, detail="对话超长")
+    return await live_answer(request, request_runtime_context(request), body.question, body.history)
+
+
 class RegisterProfileBody(BaseModel):
     profile: dict[str, Any]
 

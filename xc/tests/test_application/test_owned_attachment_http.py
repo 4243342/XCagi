@@ -280,3 +280,56 @@ def test_correct_price_without_attachment_span_review_stays_blocked(reviewed_upl
     missing = set(coverage["required_span_ids"]) - set(coverage["covered_span_ids"])
     assert len(missing) == 2
     assert all(span.startswith(f"attachment:{state.upload['upload_id']}@") for span in missing)
+
+
+@pytest.mark.parametrize("endpoint", ["/api/ai/chat", "/api/ai/chat/stream"])
+def test_kitten_workbook_requires_original_before_chat(owned_runtime, endpoint):
+    from app.fastapi_routes.domains.conversation.chat_routes import router
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    context = {"kitten_analyzer": True, "kitten_dataset": {"file_name": "ledger.XLSX", "preview_text": "123"}}
+    with TestClient(app, headers=owned_runtime.actor.headers) as client:
+        result = client.post(endpoint, json={"message": "核对", "context": context})
+        assert result.status_code == 422 and "Excel 原件" in result.text
+        assert not owned_runtime.model_requests
+
+
+def test_kitten_workbook_passes_rows_beyond_preview_to_runtime(owned_runtime, monkeypatch):
+    import openpyxl
+
+    from app.application.ai_chat_app_service import AIChatApplicationService
+    from app.application.attachment_artifacts.router import router as attachments
+    from app.fastapi_routes.domains.conversation.chat_routes import router
+
+    state = owned_runtime
+    service = AIChatApplicationService()
+    monkeypatch.setattr("app.application.get_ai_chat_app_service", lambda: service)
+    app = FastAPI()
+    app.include_router(attachments)
+    app.include_router(router, prefix="/api")
+    book = openpyxl.Workbook()
+    book.active.append(["order", "amount"])
+    for i in range(6):
+        book.active.append([f"order-{i}", i])
+    data = io.BytesIO()
+    book.save(data)
+
+    def capture(binding, text):
+        state.runtime_inputs.append(text)
+        return "input captured"
+
+    state.script = capture
+    with TestClient(app, headers=state.actor.headers) as client:
+        upload = client.post("/api/attachments/", files={"files": ("ledger.xlsx", data.getvalue())})
+        art = upload.json()["results"][0]["artifact"]
+        context = {
+            "kitten_analyzer": True,
+            "kitten_dataset": {"file_name": "ledger.xlsx", "preview_text": "forged-row"},
+            "artifact_ids": [art["id"]],
+            "attachment_upload_ids": [art["elt_upload_id"]],
+        }
+        response = client.post("/api/ai/chat", json={"message": state.source, "context": context})
+        state.drain(response.json()["run_id"])
+        assert state.runtime_inputs
+        assert "order-5" in state.runtime_inputs[0] and "forged-row" not in state.runtime_inputs[0]

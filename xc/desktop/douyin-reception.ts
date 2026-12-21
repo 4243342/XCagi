@@ -220,7 +220,7 @@ async function surface(profile: string, action: string, expected: string, reply:
     const author = avatar?.closest<HTMLAnchorElement>('a[href]')
     if (side==='in' && author && (author.origin!==location.origin || author.pathname!==path))
       return {number, status:'来信头像与绑定主页不一致，未接待'}
-    const asset = side === 'in' && all(box,'video,img').find(el => {
+    const asset = side === 'in' && [...all(box,'video'), ...all(box,'img')].find(el => {
       const b = el.getBoundingClientRect()
       return el !== avatar && Math.max(b.width, b.height) >= 80 && !el.closest('a[href*="/user/"]')
     })
@@ -265,7 +265,7 @@ async function surface(profile: string, action: string, expected: string, reply:
         if (i >= Number(reply)) continue
         if (!asset.isConnected || !visible(asset)) throw Error()
         const kind = asset instanceof HTMLVideoElement ? 'video' : 'image'
-        const raw = asset instanceof HTMLImageElement ? (asset.currentSrc || asset.src) : asset.currentSrc
+        const raw = asset.currentSrc || asset.src
         if (!raw) throw Error()
         if (raw.startsWith('https:')) {
           const src = new URL(raw)

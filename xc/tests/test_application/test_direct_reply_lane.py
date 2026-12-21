@@ -468,7 +468,10 @@ async def test_direct_memory_uses_only_authorized_records(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch):
+@pytest.mark.parametrize("question", [
+    "看视频", "看看我发的视频", "给我看看视频里有什么", "视频画面里发生了什么？", "收藏的视频里有什么？",
+])
+async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch, question):
     import base64
     import io
 
@@ -483,9 +486,11 @@ async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch
             video.mux(stream.encode(av.VideoFrame.from_image(Image.new("RGB", (64, 64), color))))
         video.mux(stream.encode())
     clip = base64.b64encode(buf.getvalue()).decode()
-    context = _context(multimodal_attachments=[{"kind": "video", "data_url": "data:video/mp4;base64," + clip}])
+    context = _context(_local_admin_request=True, local_user_id="1", tenant_id=1,
+                       multimodal_attachments=[{"kind": "video", "data_url": "data:video/mp4;base64," + clip}])
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
     call = _patch_answer(monkeypatch, '{"action":"reply","reply":"ok"}')
-    assert (await lane.direct_reply(Mock(), _body("看视频"), context))["success"]
+    assert (await lane.direct_reply(Mock(), _body(question), context))["success"]
     parts = call.await_args.args[0][-1]["content"]
     frames = [part["image_url"]["url"] for part in parts if part["type"] == "image_url"]
     assert len(frames) == 1
@@ -494,6 +499,18 @@ async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch
     assert "0.000s、0.333s、0.667s" in parts[-2]["text"]
     assert [rgb.index(max(rgb)) for rgb in pixels] == [0, 1, 2]
     assert clip not in str(context)
+
+
+@pytest.mark.parametrize("command", ["存视频", "发视频"])
+async def test_sampled_video_never_saved_or_sent_as_original(monkeypatch, command):
+    call = _patch_answer(monkeypatch, "")
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    context = _context(_local_admin_request=True, local_user_id="1", tenant_id=1,
+                       multimodal_attachments=[{"kind": "video", "analysis_only": True,
+                                                "data_url": "data:video/webm;base64,AAAA"}])
+    result = await lane.direct_reply(Mock(), _body(command), context)
+    assert result["error_code"] == "video_preview_only"
+    call.assert_not_called()
 
 
 @pytest.mark.asyncio
