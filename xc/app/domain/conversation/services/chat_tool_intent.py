@@ -252,21 +252,49 @@ def requests_word_file(value: str) -> bool:
     ) and not is_negated_action_request(value)
 
 
-def requires_host_tool_evidence(message: str) -> bool:
-    """Explicit live platform lookups and operations need a real host receipt, not memory."""
-    value = str(message or "").strip()
-    if not value or len(value) > _MAX_CHAT_INTENT_CHARS:
-        return False
+def _negates_host_tool_evidence(value: str) -> bool:
     if is_negated_action_request(value):
-        return False
-    normalized = re.sub(r"\s+", " ", value)
-    if re.search(
+        return True
+    return bool(re.search(
         r"(?:不要|不用|不需要|不必|别|勿|do not|don't|dont|no need to)\s?"
         r"(?:(?:再|先|帮我|给我|直接)\s?)?"
         r"(?:查询?|查一下|统计|核对|列出|读取|获取|看看|look ?up|query|fetch|retrieve|check|count)",
-        normalized,
+        value,
         re.IGNORECASE,
-    ):
+    ))
+
+
+def _long_host_tool_evidence(value: str) -> bool:
+    # Normalize once, then bound every intent regex to the original limit.
+    # Scan whole clauses so a negation in unrelated background does not hide a lookup.
+    normalized = re.sub(r"\s+", " ", value)
+    if len(normalized) <= _MAX_CHAT_INTENT_CHARS:
+        return requires_host_tool_evidence(normalized)
+    # Overlap exceeds the existing verb/target proximity and negation lengths.
+    step = _MAX_CHAT_INTENT_CHARS - 256
+    for match in re.finditer(r"[^。.!?]+", normalized):
+        clause = match.group()
+        found = False
+        for start in range(0, len(clause), step):
+            window = clause[start : start + _MAX_CHAT_INTENT_CHARS]
+            # Keep a same-clause negation even if an overlapping window omits it.
+            if _negates_host_tool_evidence(window):
+                break
+            found = found or requires_host_tool_evidence(window)
+        else:
+            if found:
+                return True
+    return False
+
+
+def requires_host_tool_evidence(message: str) -> bool:
+    """Explicit live platform lookups and operations need a real host receipt, not memory."""
+    value = str(message or "").strip()
+    if not value:
+        return False
+    if len(value) > _MAX_CHAT_INTENT_CHARS:
+        return _long_host_tool_evidence(value)
+    if _negates_host_tool_evidence(re.sub(r"\s+", " ", value)):
         return False
     if requests_word_file(value):
         return True
