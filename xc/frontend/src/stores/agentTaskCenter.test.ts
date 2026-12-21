@@ -29,7 +29,7 @@ vi.mock('@/api/core', () => ({ buildFullApiUrl: (path: string) => path }))
 import { useAgentTaskCenterStore } from './agentTaskCenter'
 import { resolveWorkspaceTaskMessageSource } from '@/composables/useRoutedTaskWorkspace'
 import { APPROVAL_GRANT_MISSING_MESSAGE } from '@/api/agentRunApproval'
-import type { AgentTaskProgress } from '@/api/agentRuns'
+import type { AgentTaskProgress, AgentTaskSummary } from '@/api/agentRuns'
 
 const task = {
   task_id: 'task-1',
