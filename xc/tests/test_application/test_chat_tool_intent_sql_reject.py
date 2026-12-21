@@ -182,3 +182,46 @@ def test_long_word_how_to_independent_creation_line(prefix, suffix, expected):
         "en_wrap": "How to use " + "sample " * 1000 + " to",
     }
     assert requires_host_tool_evidence(prefixes[prefix] + suffix) is expected
+
+
+@pytest.mark.parametrize(
+    "task,expected",
+    [
+        ("不要生成 Word 报告或\n导出 docx 文件。", False),
+        ("不要制作 Word 文件或者\n导出 docx 文件。", False),
+        ("不用生成 Word 文件以及\n制作 docx 文件。", False),
+        ("如何生成 Word 报告以及\n导出 docx 文件。", False),
+        ("如何制作 Word 文件或\n导出 docx 文件。", False),
+        ("How to generate a Word report and\nexport a docx file?", False),
+        ("How to create a Word report or\nexport a docx file?", False),
+        ("不要生成 Word 报告并且 \t\r\n导出 docx 文件。", False),
+        ("不要生成 Word 报告、\n导出 docx 文件。", False),
+        ("如何生成 Word 文件和\n制作 docx 文件。", False),
+        ("如何生成 Word 文件及\n制作 docx 文件。", False),
+        ("How to generate a Word report AND \t\r\nexport a docx file?", False),
+        ("如何生成 Word 文件并\n导出 docx 文件。", False),
+        ("请生成 Word 报告和\n导出 docx 文件。", True),
+    ],
+)
+def test_long_word_coordinated_line_wrap_preserves_scope(task, expected):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence(task + "背景材料。" * 1100) is expected
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "不要生成 Word 报告或\n导出 docx 文件。" + "背景材料。" * 1100 + "查询企业客户档案总数",
+        "如何根据以下模板（"
+        + "模板内容" * 1100
+        + "）生成 Word 报告以及\n导出 docx 文件？请生成 Word 文件",
+        "How to generate a Word report and\nexport a docx file?"
+        + "背景材料。" * 1100
+        + "Please generate a Word file",
+    ],
+)
+def test_long_word_coordinated_wrap_keeps_independent_evidence(task):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence(task)

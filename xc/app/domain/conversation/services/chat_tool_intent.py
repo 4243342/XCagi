@@ -319,7 +319,12 @@ def _long_host_tool_evidence(value: str) -> bool:
             # A bare verb may be an ordinary line wrap. Only separate it when
             # the preceding line already contains a complete Word action.
             previous = value[max(0, match.start() - _MAX_CHAT_INTENT_CHARS) : match.start()]
-            if _mentions_word_file_action(previous):
+            # A trailing conjunction keeps the following verb in the same
+            # clause, including its governing explanation or negation.
+            coordinated = re.search(
+                r"(?:或者|或|以及|和|及|并且|并|、|\b(?:and|or))$", previous.rstrip(), re.I
+            )
+            if not coordinated and _mentions_word_file_action(previous):
                 return "。"
         return match.group()
 
