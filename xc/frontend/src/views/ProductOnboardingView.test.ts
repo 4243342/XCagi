@@ -130,7 +130,7 @@ describe('ProductOnboardingView.vue', () => {
     })
     expect(wrapper.find('.product-flow').exists()).toBe(true)
     expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('1')
-    expect(wrapper.get('.studio-theme-dock').findAll('button')).toHaveLength(3)
+    expect(wrapper.get('.product-flow-header .studio-theme-dock').findAll('button')).toHaveLength(3)
     await wrapper.get('.studio-theme-dock button:nth-child(3)').trigger('click')
     expect(wrapper.get('.studio-onboarding').attributes('data-studio-theme')).toBe('midnight')
     const entity = wrapper.get('.studio-entity').element
@@ -140,10 +140,13 @@ describe('ProductOnboardingView.vue', () => {
     expect(wrapper.get('#onboarding-company').isVisible()).toBe(true)
     expect(wrapper.text()).toContain('您的企业名称是')
 
+    const viewport = wrapper.get<HTMLElement>('.studio-onboarding').element
+    viewport.scrollTop = 120
     await wrapper.get('#onboarding-company').setValue('新公司')
     await wrapper.get('button.btn.primary').trigger('click')
     await flushPromises()
 
+    expect(viewport.scrollTop).toBe(0)
     expect(router.currentRoute.value.query.step).toBe('industry')
     expect(wrapper.text()).toContain('告诉小C你的行业是什么')
     expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('4')
