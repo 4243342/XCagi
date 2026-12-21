@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -389,7 +390,7 @@ beforeEach(() => {
   })
   apiMock.employeePublish.mockResolvedValue({ ok: true, pkg_id: 'emp_1' })
   apiMock.employeeExportZip.mockResolvedValue(new Blob(['zip']))
-  apiMock.employeeSyncTest.mockResolvedValue({ ok: true, stage: 'done', bench: { passed: true } })
+  apiMock.employeeSyncTest.mockResolvedValue({ ok: true, stage: 'done', bench: { passed: true, level_scores: { 1: 90 }, overall_score: 90 } })
   fieldAssistMock.mockResolvedValue({ value: 'Refined prompt', explanation: 'clearer' })
   ttsSpeakMock.mockResolvedValue(undefined)
   runEmployeeDraftMock.mockResolvedValue({ abort: vi.fn() })
@@ -667,6 +668,24 @@ describe('workbench right rail coverage', () => {
     expect(ttsSpeakMock).toHaveBeenCalledWith('你好，我是您的 AI 助理')
   })
 
+  it('ignores a delayed sync after changing employees and returning', async () => {
+    const original = workbenchStore.target
+    workbenchStore.target = reactive({ ...original })
+    const wrapper = mount(RightRail, globalMount)
+    try {
+      const vm = wrapper.vm as UnsafeTestValue
+      const pending = vm.startSyncTest()
+      workbenchStore.target.id = 'emp_other'
+      workbenchStore.target.id = original.id
+      await pending
+      expect(vm.benchResult).toBeNull()
+      expect(vm.syncState).toBe('idle')
+    } finally {
+      wrapper.unmount()
+      workbenchStore.target = original
+    }
+  })
+
   it('covers right rail module, publish, download and sync flows', async () => {
     vi.useFakeTimers()
     const wrapper = mount(RightRail, globalMount)
@@ -762,7 +781,10 @@ describe('workbench right rail coverage', () => {
     await vm.startBenchTest()
     expect(vm.publishError).toContain('bench failed')
 
-    vm.benchResult = { passed: true }
+    apiMock.employeeBenchTest.mockResolvedValueOnce({ ok: true, passed: true })
+    await vm.startBenchTest()
+    expect(vm.publishError).toContain('测试报告不完整')
+    await vm.startBenchTest()
     apiMock.employeePublish.mockResolvedValueOnce({ ok: false, error: 'publish failed' })
     await vm.publishEmployee()
     expect(vm.publishError).toContain('publish failed')
@@ -788,6 +810,20 @@ describe('workbench right rail coverage', () => {
 })
 
 describe('workbench shell coverage', () => {
+  it('opens employee review from the toolbar even on a collapsed mobile canvas', async () => {
+    const wrapper = shallowMount(WorkbenchShell, globalMount)
+    await flushPromises()
+    const vm = wrapper.vm as UnsafeTestValue
+    breakpointState.isMobile.value = true
+    vm.onCanvasLayoutModeChange('workflow-focus')
+    await wrapper.get('.wb-btn--publish').trigger('click')
+    expect(workbenchStore.inspectorMode).toBe('publish')
+    expect(vm.mobilePanel).toBe('right')
+    expect(vm.sidePanelsCollapsed).toBe(false)
+    expect(wrapper.find('.wb-drawer').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('covers route resolution, load target normalization, switching, resizing and saving', async () => {
     vi.useFakeTimers()
     routeMock.params = { target: 'bad-kind', id: 'emp_route' }
@@ -800,6 +836,7 @@ describe('workbench shell coverage', () => {
     expect(vm.resolveKind()).toBe('employee')
     expect(vm.resolveId()).toBe('emp_route')
     expect(workbenchStore.setTarget).toHaveBeenCalledWith('employee', 'emp_route', expect.any(Object), 'Prefill')
+    expect(workbenchStore.dirty).toBe(true)
     expect(workbenchStore.loadEligibleWorkflows).toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(200)
 

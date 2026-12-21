@@ -283,8 +283,9 @@ describe('low coverage view business branches', () => {
     const wrapper = mount(PaymentCheckoutView, { global: globalOptions })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('你的 XCAGI 方案已生效')
-    expect(wrapper.text()).toContain('回到 XCAGI 登录')
+    expect(wrapper.get('.success-title').text()).toBe('支付成功')
+    expect(wrapper.get('.success-desc').text()).toContain('使用本次下单账号登录')
+    expect(wrapper.get('a[href="/download"]').text()).toBe('下载 XCAGI 企业版')
     expect(wrapper.text()).not.toContain('账号授权')
     expect((wrapper.vm as unknown as { planSelectionRoute: string }).planSelectionRoute).toBe('/account-plans')
     wrapper.unmount()

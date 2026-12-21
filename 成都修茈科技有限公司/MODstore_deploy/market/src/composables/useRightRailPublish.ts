@@ -1,4 +1,4 @@
-import { onUnmounted, ref, watch, type InjectionKey, type Ref } from 'vue'
+import { computed, onUnmounted, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { api } from '../api'
 import { ApiError } from '../infrastructure/http/client'
 import type { SixDimensionReport } from '../types/sixDimension'
@@ -55,10 +55,8 @@ export function useRightRailPublish(deps: {
 
   const benchResult = ref<BenchResult | null>(null)
 
-  // 五维审核动画状态
-  const auditAnimPhase = ref<AuditAnimPhase>('idle')
-  // 显示中的分数（从 0 动画滚动到真实分数）
-  const auditAnimScores = ref<Record<string, number>>({})
+  let revision = 0
+  const auditAnimPhase = computed<AuditAnimPhase>(() => benchResult.value?.audit?.dimensions ? 'done' : 'idle')
 
   const DIM_LABELS: Record<string, string> = {
     manifest_compliance: '清单合规',
@@ -68,37 +66,13 @@ export function useRightRailPublish(deps: {
     metadata_quality: '元数据质量',
   }
 
-  function _animateAuditScores(dims: Record<string, { score: number }>) {
-    auditAnimPhase.value = 'running'
-    const keys = Object.keys(dims)
-    auditAnimScores.value = Object.fromEntries(keys.map((k) => [k, 0]))
-
-    // 依次点亮每个维度，每个维度数字从 0 滚动到目标值
-    const STEP_DELAY = 260   // 每个维度间隔 ms
-    const COUNT_STEPS = 20   // 滚动帧数
-
-    keys.forEach((key, i) => {
-      const target = dims[key]?.score ?? 0
-      const startAt = i * STEP_DELAY
-      let step = 0
-      const interval = setInterval(() => {
-        step++
-        auditAnimScores.value = {
-          ...auditAnimScores.value,
-          [key]: Math.round(target * Math.min(step / COUNT_STEPS, 1)),
-        }
-        if (step >= COUNT_STEPS) {
-          clearInterval(interval)
-          if (i === keys.length - 1) {
-            // 最后一个维度完成 → 动画结束
-            setTimeout(() => { auditAnimPhase.value = 'done' }, 300)
-          }
-        }
-      }, (startAt + 50) / COUNT_STEPS)  // 每帧间隔
-    })
+  function checkReport(report: BenchResult) {
+    if (!Number.isFinite(report.overall_score) || typeof report.passed !== 'boolean' || !report.level_scores ||
+        !Object.values(report.level_scores).every(Number.isFinite)) throw new Error('测试报告不完整，请重新测试')
   }
 
   async function startBenchTest() {
+    const started = revision
     const eid = store.target.id as string | undefined
     if (!eid) {
       publishError.value = '请先保存员工（需要 ID）'
@@ -107,28 +81,23 @@ export function useRightRailPublish(deps: {
     publishState.value = 'testing'
     publishError.value = null
     benchResult.value = null
-    auditAnimPhase.value = 'idle'
-    auditAnimScores.value = {}
 
     try {
       const res = await api.employeeBenchTest(eid) as BenchResult & { ok: boolean; error?: string }
-      if (store.target.id !== eid) return
+      if (started !== revision || store.target.id !== eid) return
       if (!res.ok) throw new Error(res.error || '测试失败')
+      checkReport(res)
       benchResult.value = res
       publishState.value = 'done'
-      // 启动五维动画
-      const dims = res.audit?.dimensions
-      if (dims && Object.keys(dims).length > 0) {
-        _animateAuditScores(dims)
-      }
     } catch (e: unknown) {
-      if (store.target.id !== eid) return
+      if (started !== revision || store.target.id !== eid) return
       publishError.value = (e as Error)?.message || String(e)
       publishState.value = 'error'
     }
   }
 
   async function publishEmployee() {
+    const started = revision
     const eid = store.target.id as string | undefined
     if (!eid || !benchResult.value?.passed || publishState.value === 'publishing') return
     const amount = listingPrice.value.trim()
@@ -141,13 +110,13 @@ export function useRightRailPublish(deps: {
     publishError.value = null
     try {
       const res = await (amount ? api.employeePublish(eid, { price: Number(amount) }) : api.employeePublish(eid)) as { ok: boolean; error?: string; price?: number }
-      if (store.target.id !== eid) return
+      if (started !== revision || store.target.id !== eid) return
       if (!res.ok) throw new Error(res.error || '上架失败')
       if (amount && res.price !== Number(amount)) throw new Error('售价未核实，请先核对目录。')
       if (typeof res.price === 'number') listingPrice.value = res.price.toFixed(2)
       publishState.value = 'published'
     } catch (e: unknown) {
-      if (store.target.id !== eid) return
+      if (started !== revision || store.target.id !== eid) return
       publishError.value = (e as Error)?.message || String(e)
       publishState.value = 'error'
     }
@@ -241,12 +210,14 @@ export function useRightRailPublish(deps: {
   onUnmounted(() => clearSyncProgressTimer())
 
   async function startSyncTest() {
+    const started = revision
     const eid = store.target.id as string | undefined
     if (!eid) {
       syncError.value = '请先保存员工（需要 ID）'
       return
     }
     clearSyncProgressTimer()
+    benchResult.value = null
     syncState.value = 'running'
     syncError.value = null
     syncResult.value = null
@@ -266,8 +237,10 @@ export function useRightRailPublish(deps: {
       // 读取宿主 URL（从 store.target 或环境）
       const fhdBase = (store.target as Record<string, unknown>).fhd_base_url as string | undefined || ''
       const res = await api.employeeSyncTest(eid, fhdBase) as SyncResult & { ok: boolean }
+      if (started !== revision || store.target.id !== eid) return
       clearSyncProgressTimer()
       syncCurrentStep.value = SYNC_STEPS.length - 1
+      if (res.bench) checkReport(res.bench)
       syncResult.value = res
       if (res.ok) {
         syncState.value = 'done'
@@ -278,6 +251,7 @@ export function useRightRailPublish(deps: {
         syncError.value = res.reason || '同步测试失败'
       }
     } catch (e: unknown) {
+      if (started !== revision || store.target.id !== eid) return
       clearSyncProgressTimer()
       syncState.value = 'error'
       let msg = (e as Error)?.message || String(e)
@@ -294,20 +268,20 @@ export function useRightRailPublish(deps: {
     }
   }
 
-  watch(() => store.target.id, () => {
+  watch([() => store.target.id, () => store.target.kind, () => store.dirty], () => {
+    revision++
+    clearSyncProgressTimer()
+    syncState.value = 'idle'
+    syncResult.value = null
+    syncError.value = null
     listingPrice.value = ''
     benchResult.value = null
     publishError.value = null
     publishState.value = 'idle'
-  })
+  }, { flush: 'sync' })
 
   watch(() => store.inspectorMode, (m) => {
     if (m === 'run') runResult.value = null
-    if (m === 'publish') {
-      // 切换到上架 tab 时重置动画状态
-      auditAnimPhase.value = 'idle'
-      auditAnimScores.value = {}
-    }
   })
 
   return {
@@ -315,7 +289,6 @@ export function useRightRailPublish(deps: {
     publishError,
     benchResult,
     auditAnimPhase,
-    auditAnimScores,
     DIM_LABELS,
     startBenchTest,
     publishEmployee,
