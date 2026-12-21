@@ -377,8 +377,8 @@ def _exercise_business_replacement(
                         )
                 return output
 
-            def lose_independent_readback(book, module, tenant, task_id):
-                receipt = actual_read(book, module, tenant, task_id)
+            def lose_independent_readback(book, module, tenant, task_id, *, strict=False):
+                receipt = actual_read(book, module, tenant, task_id, strict=strict)
                 if (
                     module == CUSTOMER_CREATE_RECEIPTS
                     and str(tenant) == str(actor.tenant_id)

@@ -13,6 +13,8 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from app.db.cron_discovery_index import _SQLITE_KEY
 from app.db.cron_discovery_index import INDEX as CRON_INDEX
 from app.db.models.agent import (
+    RECOVERY_DDL,
+    RECOVERY_INDEX,
     TASK_INDEX,
     TASK_INDEX_COLUMNS,
     AgentRunRecord,
@@ -44,6 +46,7 @@ def validate_owned_host_runtime_schema(connection):
         if model is AgentRunRecord:
             # The canonical model installs this expression index in after_create;
             # it is not a SQLAlchemy Table.indexes entry. Compare its exact source.
+            expected[("index", RECOVERY_INDEX)] = compact(f"CREATE INDEX {RECOVERY_DDL}")
             expected[("index", TASK_INDEX)] = compact(
                 f"CREATE INDEX {TASK_INDEX} ON agent_runs ({TASK_INDEX_COLUMNS})"
             )

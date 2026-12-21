@@ -12,6 +12,7 @@ from app.application.agent_orchestrator import (
     AgentArtifact,
     AgentRun,
     AgentStep,
+    InMemoryAgentRunRepository,
     LLMCall,
     MemoryReference,
     RetrievalCall,
@@ -21,7 +22,7 @@ from app.application.agent_orchestrator import (
 
 
 def test_retry_reuses_saved_chat_plan_without_another_model_request(monkeypatch):
-    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
+    from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
     service = AgentOrchestrator(repository=InMemoryAgentRunRepository())
@@ -79,28 +80,17 @@ def test_sql_tenant_filter_precedes_limit_across_streaming_batches(scope_book, t
     outsider.metadata["task_context"] = {"task_id": "outsider"}
     repo.save(outsider)
     fresh = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
-    assert [
-        run.run_id for run in fresh.list_recent(user_id="owner", tenant_id=str(tenant), limit=2)
-    ] == expected
-    assert [
-        run.run_id for run in fresh.list_recent(user_id="owner", tenant_id=str(tenant), limit=1)
-    ] == expected[:1]
-    assert fresh.list_recent(user_id="owner", tenant_id="missing", limit=2) == []
-    assert fresh.list_recent(user_id="owner", tenant_id="target", limit=0) == []
-    assert [
-        run_id
-        for run_id, _, _ in fresh.recent_task_refs(
-            user_id="owner", tenant_id=str(tenant), limit=2
-        )
-    ] == expected
-    assert fresh.recent_task_refs(user_id="owner", tenant_id="missing", limit=2) == []
-    assert fresh.recent_task_refs(user_id="owner", tenant_id=str(tenant), limit=0) == []
+    for tenant_id, limit, ids in (
+        (str(tenant), 2, expected), (str(tenant), 1, expected[:1]),
+        ("missing", 2, []), ("target", 0, []), ("", 2, [legacy.run_id]),
+    ):
+        query = {"user_id": "owner", "tenant_id": tenant_id, "limit": limit}
+        assert [row.run_id for row in fresh.list_recent(**query)] == ids
+        assert [ref[0] for ref in fresh.recent_task_refs(**query)] == ids
     assert fresh.recent_task_refs(user_id="owner", tenant_id="", limit=2) == [
         (legacy.run_id, "legacy", "")
     ]
-    assert [
-        run.run_id for run in fresh.list_recent(user_id="owner", tenant_id="", limit=2)
-    ] == [legacy.run_id]
+    assert fresh.recent_task_refs(user_id="owner", tenant_id=str(tenant), limit=0) == []
 
 
 def test_sql_mod_filter_precedes_limit_across_batches(scope_book):
@@ -131,37 +121,29 @@ def test_sql_mod_filter_precedes_limit_across_batches(scope_book):
     [(1, "m", "s", 3.0), (True, True, 7, True), (1e20, "m", "s", 3), (10**25, "m", "s", 0)],
 )
 def test_runtime_scope_keeps_legacy_scalar_and_alias_semantics(
-    tmp_path, tenant, mod, session, revision
+    scope_book, tenant, mod, session, revision
 ):
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
     from app.application.agent_orchestrator.run_models import RunContextScope
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'legacy-scope.db'}")
-    try:
-        scope = RunContextScope(str(tenant), str(mod), str(session), int(revision))
-        for repository in (
-            InMemoryAgentRunRepository(),
-            SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine)),
-        ):
-            run = AgentRun("owner", "legacy identity")
-            run.metadata["runtime_context"] = {
-                "tenant_id": tenant,
-                "mod_id": "",
-                "active_mod_id": mod,
-                "session_id": False,
-                "conversation_id": session,
-                "_conversation_revision": revision,
-                "_mod_authorization": {"mod_id": "different authorization identity"},
-            }
-            repository.save(run)
-            assert [
-                item.run_id
-                for item in repository.list_recent(user_id="owner", runtime_scope=scope, limit=1)
-            ] == [run.run_id]
-            assert repository.list_recent(user_id="other-owner", runtime_scope=scope, limit=1) == []
-            assert repository.list_recent(user_id="owner", runtime_scope=scope, limit=0) == []
-    finally:
-        engine.dispose()
+    scope = RunContextScope(str(tenant), str(mod), str(session), int(revision))
+    for repository in (InMemoryAgentRunRepository(), scope_book[0]):
+        run = AgentRun("owner", "legacy identity")
+        run.metadata["runtime_context"] = {
+            "tenant_id": tenant,
+            "mod_id": "",
+            "active_mod_id": mod,
+            "session_id": False,
+            "conversation_id": session,
+            "_conversation_revision": revision,
+            "_mod_authorization": {"mod_id": "different authorization identity"},
+        }
+        repository.save(run)
+        assert [
+            item.run_id
+            for item in repository.list_recent(user_id="owner", runtime_scope=scope, limit=1)
+        ] == [run.run_id]
+        assert repository.list_recent(user_id="other-owner", runtime_scope=scope, limit=1) == []
+        assert repository.list_recent(user_id="owner", runtime_scope=scope, limit=0) == []
 
 
 def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
@@ -205,46 +187,38 @@ def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
 
 
 @pytest.mark.parametrize("backend", ["memory", "sql"])
-def test_status_filter_precedes_matches_and_limit(tmp_path, backend):
-    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
+def test_status_filter_precedes_matches_and_limit(scope_book, backend):
+    from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.run_models import RunContextScope
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'status-list.db'}")
-    try:
-        repository = (
-            InMemoryAgentRunRepository()
-            if backend == "memory"
-            else SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
+    repository = InMemoryAgentRunRepository() if backend == "memory" else scope_book[0]
+    for index, status in enumerate(("waiting_user", "waiting_user", "completed")):
+        run = AgentRun("owner", f"run-{index}")
+        run.status = status
+        run.plan_id = "wanted" if index != 1 else "different"
+        run.metadata["runtime_context"] = {
+            "tenant_id": "tenant",
+            "mod_id": "mod",
+            "session_id": "session",
+            "_conversation_revision": 0,
+        }
+        repository.save(run)
+        if index == 0:
+            wanted = run.run_id
+    service = AgentOrchestrator(repository=repository)
+    scope = RunContextScope("tenant", "mod", "session", 0)
+    assert [
+        run.run_id
+        for run in service.list_runs(
+            user_id="owner",
+            status="waiting_user",
+            runtime_scope=scope,
+            matches=lambda run: run.plan_id == "wanted",
+            limit=1,
         )
-        for index, status in enumerate(("waiting_user", "waiting_user", "completed")):
-            run = AgentRun("owner", f"run-{index}")
-            run.status = status
-            run.plan_id = "wanted" if index != 1 else "different"
-            run.metadata["runtime_context"] = {
-                "tenant_id": "tenant",
-                "mod_id": "mod",
-                "session_id": "session",
-                "_conversation_revision": 0,
-            }
-            repository.save(run)
-            if index == 0:
-                wanted = run.run_id
-        service = AgentOrchestrator(repository=repository)
-        scope = RunContextScope("tenant", "mod", "session", 0)
-        assert [
-            run.run_id
-            for run in service.list_runs(
-                user_id="owner",
-                status="waiting_user",
-                runtime_scope=scope,
-                matches=lambda run: run.plan_id == "wanted",
-                limit=1,
-            )
-        ] == [wanted]
-        assert service.list_runs(status="waiting_user", runtime_scope=scope, limit=0) == []
-        assert service.list_runs(status="failed", runtime_scope=scope) == []
-    finally:
-        engine.dispose()
+    ] == [wanted]
+    assert service.list_runs(status="waiting_user", runtime_scope=scope, limit=0) == []
+    assert service.list_runs(status="failed", runtime_scope=scope) == []
 
 
 def test_sql_waiting_query_does_not_deserialize_completed_history(scope_book, monkeypatch):
@@ -310,81 +284,34 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(scope_bo
     repo, session_factory = scope_book
     run = AgentRun(user_id="u1", message="查数据库产品 XG-5003")
     run.intent = "business_db_read"
-    run.steps.append(
-        AgentStep(
-            node_id="node_1",
-            tool_id="business_db",
-            action="read",
-            params={"keyword": "XG-5003"},
-            risk="low",
-            idempotent=True,
-            status="completed",
-            output={"success": True},
-        )
-    )
-    run.tool_calls.append(
-        ToolCall(
-            step_id=run.steps[0].step_id,
-            node_id="node_1",
-            tool_id="business_db",
-            action="read",
-            params={"keyword": "XG-5003"},
-            status="completed",
-            output={"success": True},
-            cost_units=1,
-            permission="business_db.read",
-            duration_ms=12,
-        )
-    )
-    run.llm_calls.append(
-        LLMCall(
-            provider_id="openai_compatible",
-            provider="xcauto",
-            model="xcauto-account",
-            prompt_tokens=2,
-            completion_tokens=3,
-            total_tokens=5,
-            latency_ms=12.5,
-            cost_units=1,
-            billing_status="metered",
-            billing_source="estimated_token_units",
-        )
-    )
-    run.retrieval_calls.append(
-        RetrievalCall(
-            query="合同条款",
-            retriever="rag",
-            source="contract-v1",
-            top_k=1,
-            chunks=[{"chunk_index": 0, "text": "付款条款", "score": 0.9}],
-            citations=[{"index": 1, "source": "contract.pdf", "chunk_index": 0}],
-        )
-    )
-    run.memory_references.append(
-        MemoryReference(
-            query="上次客户偏好",
-            memory_type="user_memory",
-            source="user_memory_rag",
-            hits=[
-                {
-                    "chunk_id": "mem1",
-                    "content": "客户偏好先看涂料类报价",
-                    "score": 0.88,
-                }
-            ],
-            summary="【UserMemoryRAG】客户偏好先看涂料类报价",
-        )
-    )
-    run.artifacts.append(
-        AgentArtifact(
-            artifact_type="excel_records",
-            name="报价.xlsx",
-            source="excel_analysis",
-            summary="Excel 入库记录",
-            fields=[{"name": "产品名称"}],
-            preview={"record_count": 1},
-        )
-    )
+    action = {
+        "node_id": "node_1", "tool_id": "business_db", "action": "read", "params": {"keyword": "XG-5003"},
+        "status": "completed", "output": {"success": True},
+    }
+    run.steps.append(AgentStep(**action, risk="low", idempotent=True))
+    run.tool_calls.append(ToolCall(
+        **copy.deepcopy(action), step_id=run.steps[0].step_id,
+        cost_units=1, permission="business_db.read", duration_ms=12,
+    ))
+    run.llm_calls.append(LLMCall(
+        provider_id="openai_compatible", provider="xcauto", model="xcauto-account",
+        prompt_tokens=2, completion_tokens=3, total_tokens=5, latency_ms=12.5, cost_units=1,
+        billing_status="metered", billing_source="estimated_token_units",
+    ))
+    run.retrieval_calls.append(RetrievalCall(
+        query="合同条款", retriever="rag", source="contract-v1", top_k=1,
+        chunks=[{"chunk_index": 0, "text": "付款条款", "score": 0.9}],
+        citations=[{"index": 1, "source": "contract.pdf", "chunk_index": 0}],
+    ))
+    run.memory_references.append(MemoryReference(
+        query="上次客户偏好", memory_type="user_memory", source="user_memory_rag",
+        hits=[{"chunk_id": "mem1", "content": "客户偏好先看涂料类报价", "score": 0.88}],
+        summary="【UserMemoryRAG】客户偏好先看涂料类报价",
+    ))
+    run.artifacts.append(AgentArtifact(
+        artifact_type="excel_records", name="报价.xlsx", source="excel_analysis",
+        summary="Excel 入库记录", fields=[{"name": "产品名称"}], preview={"record_count": 1},
+    ))
     run.metadata.update(
         cost_units_total=1, tool_call_count=1, llm_call_count=1, llm_token_total=5,
         llm_cost_units_total=1, ai_cost_units_total=2, retrieval_call_count=1,
@@ -509,12 +436,7 @@ def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypat
 
         assert len(set(saved_run_ids)) == 4
         tasks = repository.list_tasks(user_id="desktop-user", tenant_id="tenant-1")
-        assert {task.task_id for task in tasks} == {
-            "desktop-task-0",
-            "desktop-task-1",
-            "desktop-task-2",
-            "desktop-task-3",
-        }
+        assert {task.task_id for task in tasks} == {f"desktop-task-{i}" for i in range(4)}
     finally:
         engine.dispose()
 
@@ -641,7 +563,8 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     from alembic.script import ScriptDirectory
     from sqlalchemy import event
 
-    from app.db.models.agent import TASK_INDEX
+    from app.application.agent_orchestrator.recovery_learning import _may_have_observations
+    from app.db.models.agent import RECOVERY_INDEX, TASK_INDEX
 
     repo, factory = scope_book
     engine = factory.kw["bind"]
@@ -650,14 +573,22 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     original = repo.get(run.run_id).to_dict()
 
     config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
-    migration = ScriptDirectory.from_config(config).get_revision("2026_12_22_agent_task_lookup").module
+    chain = ScriptDirectory.from_config(config)
+    task = chain.get_revision("2026_12_22_agent_task_lookup").module
+    recovery = chain.get_revision("2026_12_22_recovery_signal").module
     with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
-        migration.downgrade()
-        assert not db.exec_driver_sql(
-            "SELECT 1 FROM sqlite_master WHERE name=?", (TASK_INDEX,)
-        ).first()
-        migration.upgrade()
-        migration.upgrade()
+        recovery.downgrade()
+        task.downgrade()
+        indexes = "SELECT name FROM sqlite_master WHERE type='index'"
+        assert not {TASK_INDEX, RECOVERY_INDEX}.intersection(db.exec_driver_sql(indexes).scalars())
+        task.upgrade()
+        task.upgrade()
+        assert RECOVERY_INDEX not in db.exec_driver_sql(indexes).scalars()
+        recovery.upgrade()
+        recovery.upgrade()
+        recovery.downgrade()
+        assert TASK_INDEX in db.exec_driver_sql(indexes).scalars()
+        recovery.upgrade()
 
     plans = []
 
@@ -670,8 +601,10 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     assert repo.list_run_scopes(user_id="owner", task_ids={"0"}) == {
         "0": [("owner", "tenant-1", "allowed-mod")]
     }
-    assert len(plans) == 2
-    assert all(any(TASK_INDEX in row[3] and "<expr>=?" in row[3] for row in plan) for plan in plans)
+    assert not _may_have_observations(repo, run)
+    assert len(plans) == 3
+    assert all(any(TASK_INDEX in row[3] and "<expr>=?" in row[3] for row in plan) for plan in plans[:2])
+    assert any(RECOVERY_INDEX in row[3] for row in plans[2]), plans[2]
 
 
 def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None:

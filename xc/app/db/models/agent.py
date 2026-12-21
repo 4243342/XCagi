@@ -46,6 +46,27 @@ _TASK_KEY = f"""CASE WHEN json_valid(payload_json) THEN
         WHEN 'text' THEN json_extract(payload_json, '{TASK_ID_PATH}')
         WHEN 'null' THEN '' ELSE 0 END ELSE 0 END"""
 TASK_INDEX_COLUMNS = f"user_id, ({_TASK_KEY})"
+RECOVERY_INDEX = "ix_agent_runs_recovery_user_v1"
+# A negative result alone may skip recovery discovery. Escaped keys, strategy
+# events and possible history/evaluation rows retain the original scoped window.
+# SQLite reads the first duplicate member, Python the last. Keep ambiguous
+# paths, but ordinary goal contracts with request.history need no observation.
+_REPEATED = " OR ".join(
+    f"json_type(json_remove(payload_json, '{path}'), '{path}') IS NOT NULL"
+    for path in ("$.metadata", "$.metadata.plan_revision", "$.metadata.recovery_learning")
+)
+_RECOVERY = f"""CASE
+    WHEN typeof(payload_json) <> 'text' OR instr(payload_json, char(92)||'u')
+         OR instr(payload_json, 'recovery.strategy_') THEN 1
+    WHEN (instr(payload_json, '"history"') AND instr(payload_json, '"plan_revision"'))
+      OR (instr(payload_json, '"evaluation"') AND instr(payload_json, '"recovery_learning"'))
+    THEN CASE WHEN NOT json_valid(payload_json) THEN 1 ELSE
+         json_type(payload_json, '$.metadata') IS NOT 'object'
+         OR json_type(payload_json, '$.metadata.plan_revision.history') IS NOT NULL
+         OR json_type(payload_json, '$.metadata.recovery_learning.evaluation') IS NOT NULL
+         OR {_REPEATED} END ELSE 0 END"""
+SQLITE_RECOVERY = literal_column(f"({_RECOVERY})")
+RECOVERY_DDL = f"{RECOVERY_INDEX} ON agent_runs (user_id) WHERE {SQLITE_RECOVERY}"
 
 
 def sqlite_task_candidates(task_ids: set[str]):
@@ -60,12 +81,18 @@ def install_task_index(connection) -> None:
         create_index(connection, TASK_INDEX, "agent_runs", TASK_INDEX_COLUMNS)
 
 
+def install_recovery_index(connection) -> None:
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS {RECOVERY_DDL}")
+
+
 @event.listens_for(AgentRunRecord.__table__, "after_create")
 def _install_run_indexes(table, connection, **kwargs):
     from app.db.cron_discovery_index import install
 
     install(connection)
     install_task_index(connection)
+    install_recovery_index(connection)
 
 
 class AgentTaskRecord(Base):
