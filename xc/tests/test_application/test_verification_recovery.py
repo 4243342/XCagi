@@ -597,6 +597,7 @@ def test_xiaox_task_and_get_report_only_current_verified_completion(api, review_
 
     def complete(run, _metadata):
         run.status = "completed"
+        _metadata["runtime_status"] = "completed"
         run.final_output["xiaox_result"] = {
             "ok": True, "execution_state": "completed", "goal_response": review_task.output
         }
@@ -622,6 +623,15 @@ def test_xiaox_task_and_get_report_only_current_verified_completion(api, review_
         lambda r: setattr(r, "message", "new request"),
         lambda r: r.final_output["xiaox_result"].update(goal_response="new answer"),
         lambda r: r.metadata["runtime_goal_verification_task"].update(output="changed"),
+        lambda r: r.metadata["runtime_goal_verification_task"].pop("output"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(report_digest="stale"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(input_digest="stale"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(state="failed"),
+        lambda r: r.metadata.update(runtime_goal_verification_task=None),
+        lambda r: r.metadata.pop("runtime_goal_verification_task"),
+        lambda r: r.metadata["xiaox_runtime"].update(runtime_status="failed"),
+        lambda r: r.metadata["xiaox_runtime"].update(runtime_status="cancelled"),
+        lambda r: r.metadata["xiaox_runtime"].update(runtime_config={"route_identity": "other"}),
         lambda r: r.metadata["xiaox_runtime"].update(model_reconciliation_required=True),
         lambda r: r.metadata["xiaox_runtime"].update(model_requests=["damaged"]),
         lambda r: r.metadata["xiaox_runtime"].update(model_requests={"missing": {}}),

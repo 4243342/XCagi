@@ -1180,7 +1180,6 @@ def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any
 def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     from fastapi import FastAPI
 
-    from app import db as host_db
     from app.application.customer_app_service import CustomerApplicationService
     from app.db.models.purchase_unit import PurchaseUnit
     from app.fastapi_routes.domains.customer import routes as customer_routes
@@ -1188,7 +1187,6 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "create").strip().lower()
     body = dict(task.get("body") or {})
-    repo = _fixture_run_repository()
     service = Mock(wraps=CustomerApplicationService())
     deleted_ids: list[int] = []
     method = "POST"
@@ -1212,23 +1210,22 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
     app = FastAPI()
     app.include_router(customer_routes.router)
-    client = _route_contract_client(app, task, repo)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir, ExitStack() as stack:
+        # Signed ERP approval, user, task and queue must share the original transaction.
+        queue = stack.enter_context(_isolated_task_execution_queue(Path(tmp_dir)))
+        customer_sessions = queue._session_factory
+        repo = _fixture_run_repository()
+        client = _route_contract_client(app, task, repo)
         stack.enter_context(
             patch.dict(
                 os.environ,
-                {
-                    "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-                    "MODEL_USAGE_WALLET_BACKEND": "audit",
-                    "MODEL_USAGE_WALLET_REQUIRED": "",
-                    "XCAGI_PRODUCT_SKU": "enterprise",
-                },
-                clear=False,
+                MODEL_USAGE_LEDGER_PATH=str(Path(tmp_dir) / "usage.json"),
+                MODEL_USAGE_WALLET_BACKEND="audit",
+                MODEL_USAGE_WALLET_REQUIRED="",
+                XCAGI_PRODUCT_SKU="enterprise",
             )
         )
-        stack.enter_context(_route_auth_fixture(client, repo, role_name="admin"))
-        customer_sessions = host_db.SessionLocal
-        engine = customer_sessions.kw["bind"]
+        stack.enter_context(_route_auth_fixture(client, repo, factory=customer_sessions))
         if action != "create":
             with customer_sessions.begin() as db:
                 db.add_all(
@@ -1241,7 +1238,7 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         stack.enter_context(
             patch(
                 "app.infrastructure.persistence.compat_db.compat_db_base.get_sync_engine",
-                return_value=engine,
+                return_value=customer_sessions.kw["bind"],
             )
         )
         stack.enter_context(patch("app.application.get_customer_app_service", return_value=service))
@@ -1257,13 +1254,10 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                 return_value=False,
             )
         )
-        headers = {}
         if method == "DELETE":
-            response = client.delete(path, headers=headers)
-        elif method == "PUT":
-            response = client.put(path, json=body, headers=headers)
+            response = client.delete(path)
         else:
-            response = client.post(path, json=body, headers=headers)
+            response = client.request(method, path, json=body)
         if action in {"delete", "batch_delete"}:
             with customer_sessions() as db:
                 remaining_ids = {
@@ -1272,7 +1266,7 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                 }
             deleted_ids = sorted({7, 8} - remaining_ids)
 
-    payload, run, checks = _route_agent_checks(response, expected, repo)
+        payload, run, checks = _route_agent_checks(response, expected, repo)
     if action in {"delete", "batch_delete"}:
         _check_equal(
             checks, "deleted_customer_ids", deleted_ids, expected.get("deleted_customer_ids", [])

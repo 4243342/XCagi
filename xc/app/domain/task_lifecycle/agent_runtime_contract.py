@@ -660,6 +660,31 @@ def valid_compensation_review(
     return True
 
 
+def _missing_attachment_evidence(contract: dict, snapshot: dict) -> bool:
+    """An earlier conversation or a different file cannot certify an OCR preview."""
+    required = []
+    for item in contract["request"].get("attachments") or ():
+        if not isinstance(item, dict):
+            return True
+        if item.get("source") != "owned_elt_upload":
+            continue
+        preview, metadata = item.get("preview"), item.get("metadata")
+        if not isinstance(preview, dict) or not isinstance(metadata, dict):
+            return True
+        coverage = preview.get("coverage")
+        if not isinstance(coverage, dict):
+            return True
+        if coverage.get("method") == "ocr_unverified":
+            required.append((metadata.get("upload_id"), metadata.get("sha256")))
+    if not required:
+        return False
+    sources = runtime_file_evidence(contract, snapshot) or {}
+    return any(
+        not isinstance(key, str) or key not in sources or sources[key]["sha256"] != digest
+        for key, digest in required
+    )
+
+
 def goal_report_coverage(
     contract: Any,
     rows: list[dict[str, Any]],
@@ -691,6 +716,15 @@ def goal_report_coverage(
 
             verified = sum(receipt_read_complete(row, peers=rows) for row in rows)
             business = bool(rows) or contract["scope"]["completion_mode"] == "business"
+            if not business and _missing_attachment_evidence(contract, snapshot):
+                return {
+                    **result,
+                    "basis": "receipts",
+                    "mode": "reply",
+                    "required": 1,
+                    "error_code": "attachment_evidence_missing",
+                    "errors": ["图片识别文字尚未核实，请上传可读取的原文件或补充原文。"],
+                }
             return {
                 "basis": "receipts",
                 "mode": "business" if business else "reply",

@@ -291,6 +291,11 @@ def classify_runtime_result(
         )
         return "failed"
     if not coverage["completed"] and coverage.get("basis") == "receipts":
+        if coverage.get("error_code") == "attachment_evidence_missing":
+            message = coverage["errors"][0]
+            withhold_runtime_output(result, status="blocked", error=message)
+            result.update(error_code=coverage["error_code"], goal_response="", output=message)
+            return "blocked"
         read_failure = bool(rows) and all(row.get("read_only") is True for row in rows)
         message = read_failure_message(rows) if read_failure else "未取得完整的执行回执，任务未完成。"
         result.update(

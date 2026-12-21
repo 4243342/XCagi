@@ -24,6 +24,20 @@ def test_llm_usage_eval_reads_back_the_current_runtime_meter(monkeypatch):
     assert trace["billing_source"] == "model_usage_ledger"
 
 
+def test_market_eval_rejects_an_unrelated_settlement_receipt(monkeypatch):
+    task = next(
+        row for row in eval_module.load_tasks()
+        if row["id"] == "agent_run_debits_market_wallet_for_xcauto_llm"
+    )
+    receipt = next(row for row in task["market_wallet_responses"] if row["method"] == "GET")
+    receipt["body"]["hold"]["request_id"] = "other-request"
+    monkeypatch.setattr(eval_module, "load_tasks", lambda _path: [task])
+    case = run_eval()["results"][0]
+    assert not case["passed"]
+    failed = {check["name"]: check["actual"] for check in case["failed_checks"]}
+    assert failed["llm_calls[0].metadata.wallet_debit.status"] == "market_debit_failed"
+
+
 def test_agent_eval_harness_baseline_passes(monkeypatch) -> None:
     from app.application.agent_orchestrator import orchestrator
 
@@ -315,7 +329,9 @@ def test_employee_eval_rejects_unbound_or_uncertain_sql_admission(monkeypatch):
 
 
 @pytest.mark.parametrize("invalid_review", ["missing", "foreign_goal"])
-def test_memory_runtime_eval_requires_its_explicit_review(monkeypatch, invalid_review) -> None:
+def test_memory_runtime_eval_requires_its_explicit_review(tmp_path, invalid_review) -> None:
+    from tests.test_application.test_multimodal_autonomous_planner import _legacy_eval
+
     task = next(
         row for row in eval_module.load_tasks() if row["kind"] == "memory_v2_planner_context"
     )
@@ -323,10 +339,13 @@ def test_memory_runtime_eval_requires_its_explicit_review(monkeypatch, invalid_r
         task.pop("runtime_review")
     else:
         task["runtime_review"]["goals"][0]["source"] = "unrelated"
-    monkeypatch.setattr(eval_module, "load_tasks", lambda _path: [task])
-    result = run_eval()
+    result = _legacy_eval(task, tmp_path / "invalid-memory-review.jsonl")
     assert result["failed"] == 1
     assert result["results"][0]["passed"] is False
+    case = result["results"][0]
+    assert [failure["name"] for failure in case["failed_checks"]] == ["original_goal_verified"]
+    report = case["details"]["run"]["metadata"]["runtime_goal_verification"]
+    assert not report["accepted"] and report["error_code"] == "goal_verification_format_invalid"
 
 
 @pytest.mark.parametrize("invalid_review", ["missing", "foreign_reply", "foreign_user"])
@@ -355,6 +374,8 @@ def test_owned_attachment_reply_review_is_bound_to_its_explicit_fixture(invalid_
 
 @pytest.mark.parametrize("missing_field", ["feedback_disposition", "file_basis"])
 def test_ocr_eval_does_not_count_a_malformed_blocked_review_as_success(tmp_path, missing_field):
+    from tests.test_application.test_multimodal_autonomous_planner import _legacy_eval
+
     task = next(
         row
         for row in eval_module.load_tasks()
@@ -364,9 +385,7 @@ def test_ocr_eval_does_not_count_a_malformed_blocked_review_as_success(tmp_path,
         task["runtime_review"].pop(missing_field)
     else:
         task["runtime_review"]["goals"][0].pop(missing_field)
-    path = tmp_path / "invalid-ocr-review.jsonl"
-    path.write_text(json.dumps(task) + "\n", encoding="utf-8")
-    result = run_eval(path)["results"][0]
+    result = _legacy_eval(task, tmp_path / "invalid-ocr-review.jsonl")["results"][0]
     assert result["passed"] is False
     assert result["details"]["run"]["status"] == "blocked"
     turns = result["details"]["run"]["metadata"]["xiaox_runtime"]["lifecycle"]["turns"]

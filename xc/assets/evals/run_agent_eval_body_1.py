@@ -168,7 +168,9 @@ def _fixture_run_repository():
 
 
 @contextmanager
-def _authenticated_route_fixture(client, *, tenant_id=7, role_name="user", permissions=()):
+def _authenticated_route_fixture(
+    client, *, tenant_id=7, role_name="user", permissions=(), factory=None
+):
     """Real test-owned host session; never bypass the production principal verifier."""
     from datetime import timedelta
     from uuid import uuid4
@@ -180,20 +182,29 @@ def _authenticated_route_fixture(client, *, tenant_id=7, role_name="user", permi
     from app.db.bootstrap.orm_tables import _serialized_schema_bind
     from app.db.db_base import Base
     from app.db.models.permission import DEFAULT_PERMISSIONS, Permission, Role
+    from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
+    from app.domain.shared_services.ai_action_audit_service import ensure_ai_action_audit_table
     from app.domain.shared_services.session_service import SessionService
     from app.infrastructure.tenant_scope import tenant_scope
     from app.utils.security.password_hash import generate_password_hash
     from app.utils.time import utc_now_naive
 
-    with tempfile.TemporaryDirectory(dir=Path.cwd()) as root:
-        engine = create_engine("sqlite:///" + str(Path(root) / "fixture-host.sqlite"))
+    with ExitStack() as scope:
+        if factory is None:
+            root = scope.enter_context(tempfile.TemporaryDirectory(dir=Path.cwd()))
+            engine = create_engine("sqlite:///" + str(Path(root) / "fixture-host.sqlite"))
+            scope.callback(engine.dispose)
+            factory = sessionmaker(bind=engine)
+        engine = factory.kw["bind"]
         with _serialized_schema_bind(engine) as schema:
             Base.metadata.create_all(schema)
-        factory = sessionmaker(bind=engine)
+        ensure_ai_action_audit_table(engine)
         sid = uuid4().hex
         with factory.begin() as db:
+            if tenant_id is not None:
+                db.add(Tenant(id=tenant_id, code=f"eval-{tenant_id}", is_active=True))
             role = Role(name=role_name)
             # Route contracts call OCR through the live permission check.
             grants = {p["code"]: p["name"] for p in DEFAULT_PERMISSIONS}
@@ -232,7 +243,6 @@ def _authenticated_route_fixture(client, *, tenant_id=7, role_name="user", permi
                 client.headers.pop("X-Session-ID", None)
             else:
                 client.headers["X-Session-ID"] = previous
-            engine.dispose()
 
 
 def run_task(task: dict[str, Any]) -> dict[str, Any]:
@@ -642,19 +652,7 @@ def _run_agent_plan_task(task: dict[str, Any]) -> dict[str, Any]:
                 (pack / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
                 env_patch["XCAGI_MODS_ROOT"] = str(mods)
             if wallet_backend == "market":
-                env_patch.update(
-                    {
-                        "MODEL_USAGE_MARKET_BASE_URL": str(
-                            task.get("market_base_url") or "http://market.eval"
-                        ),
-                        "MODEL_USAGE_MARKET_AUTH_TOKEN": str(
-                            task.get("market_auth_token") or "eval-market-token"
-                        ),
-                        "MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT": str(
-                            task.get("market_yuan_per_cost_unit") or "0.02"
-                        ),
-                    }
-                )
+                env_patch.update(_market_wallet_env(task))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             Path(env_patch["WORKSPACE_ROOT"]).mkdir()
             if any(
@@ -684,16 +682,7 @@ def _run_agent_plan_task(task: dict[str, Any]) -> dict[str, Any]:
                     reason="agent_eval",
                 )
             if wallet_backend == "market":
-                from app.infrastructure.billing import model_usage
-
-                responses = _market_wallet_eval_responses(task)
-                stack.enter_context(
-                    patch.object(
-                        model_usage.httpx,
-                        "Client",
-                        lambda *args, **kwargs: _EvalMarketWalletClient(responses, market_calls),
-                    )
-                )
+                stack.enter_context(_market_wallet_transport(task, market_calls))
             stack.enter_context(
                 patch(
                     "app.application.facades.tools_facade.execute_registered_workflow_tool",
@@ -752,61 +741,12 @@ def _run_agent_plan_task(task: dict[str, Any]) -> dict[str, Any]:
         expected.get("artifact_count"),
         skip_when_expected_missing=True,
     )
-    _check_equal(
-        checks,
-        "repair_count",
-        run.metadata.get("repair_count"),
-        expected.get("repair_count"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "observation_count",
-        run.metadata.get("observation_count"),
-        expected.get("observation_count"),
-        skip_when_expected_missing=True,
-    )
-    for key in (
-        "ai_cost_budget_units",
-        "ai_cost_budget_remaining_units",
-        "ai_cost_budget_exceeded",
-        "ai_cost_units_total",
-        "llm_call_count",
-        "llm_token_total",
-        "llm_cost_units_total",
-        "model_usage_entry_count",
-        "model_usage_cost_units_total",
-        "model_usage_ledger_status",
-        "tool_usage_entry_count",
-        "tool_usage_cost_units_total",
-        "tool_usage_ledger_status",
-        "tool_usage_refund_count",
-        "tool_usage_refund_cost_units_total",
-        "tool_usage_refund_status",
-        "model_wallet_balance_units",
-        "ai_wallet_balance_units",
-        "model_wallet_balance_yuan",
-        "ai_wallet_balance_yuan",
-    ):
+    _check_agent_usage(checks, run, market_calls, expected)
+    if "market_wallet_refund_amount_yuan" in expected:
         _check_equal(
             checks,
-            key,
-            run.metadata.get(key),
-            expected.get(key),
-            skip_when_expected_missing=True,
-        )
-    _check_equal(
-        checks,
-        "market_wallet_call_count",
-        len(market_calls),
-        expected.get("market_wallet_call_count"),
-        skip_when_expected_missing=True,
-    )
-    if len(market_calls) >= 3 and "market_wallet_refund_amount_yuan" in expected:
-        _check_equal(
-            checks,
-            "market_wallet.calls[2].json.refund_amount",
-            (market_calls[2].get("json") or {}).get("refund_amount"),
+            "market_wallet.refund.json.refund_amount",
+            market_calls[-1]["json"].get("refund_amount") if market_calls else None,
             expected.get("market_wallet_refund_amount_yuan"),
         )
     if run.llm_calls:
@@ -924,76 +864,79 @@ def _run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
     return _result(task, checks, {"trace": trace, "entries": entries})
 
 
-class _EvalMarketWalletResponse:
-    def __init__(self, status_code: int, body: dict[str, Any]) -> None:
-        self.status_code = status_code
-        self._body = body
-        self.text = json.dumps(body, ensure_ascii=False, default=str)
+def _check_agent_usage(checks, run, market_calls, expected, *, trace=False):
+    plan_keys = (
+        "repair_count",
+        "observation_count",
+        "ai_cost_budget_units",
+        "ai_cost_budget_remaining_units",
+        "ai_cost_budget_exceeded",
+        "llm_call_count",
+        "llm_token_total",
+        "tool_usage_entry_count",
+        "tool_usage_cost_units_total",
+        "tool_usage_ledger_status",
+        "tool_usage_refund_count",
+        "tool_usage_refund_cost_units_total",
+        "tool_usage_refund_status",
+        "ai_wallet_balance_units",
+        "ai_wallet_balance_yuan",
+    )
+    usage = (
+        "ai_cost_units_total",
+        "llm_cost_units_total",
+        "model_wallet_balance_units",
+        "model_wallet_balance_yuan",
+        "model_usage_entry_count",
+        "model_usage_cost_units_total",
+        "model_usage_ledger_status",
+    )
+    for key in usage if trace else usage + plan_keys:
+        if expected.get(key) is not None:
+            _check_equal(checks, key, run.metadata.get(key), expected[key])
+    _check_equal(
+        checks,
+        "market_wallet_call_count",
+        len(market_calls),
+        expected.get("market_wallet_call_count"),
+        skip_when_expected_missing=True,
+    )
 
-    def json(self) -> dict[str, Any]:
-        return self._body
+
+def _market_wallet_env(task):
+    return {
+        "MODEL_USAGE_WALLET_BACKEND": "market",
+        "MODEL_USAGE_MARKET_BASE_URL": str(task.get("market_base_url") or "http://market.eval"),
+        "MODEL_USAGE_MARKET_AUTH_TOKEN": str(task.get("market_auth_token") or "eval-market-token"),
+        "MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT": str(task.get("market_yuan_per_cost_unit") or "0.02"),
+    }
 
 
-class _EvalMarketWalletClient:
-    def __init__(
-        self, responses: list[_EvalMarketWalletResponse], calls: list[dict[str, Any]]
-    ) -> None:
-        self._responses = responses
-        self._calls = calls
+def _market_wallet_transport(task, calls):
+    """Script independent HTTP responses, including the original settlement readback."""
+    import httpx
 
-    def __enter__(self) -> _EvalMarketWalletClient:
-        return self
+    from app.infrastructure.billing import model_usage_market
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
-        return False
+    responses = iter(copy.deepcopy(task["market_wallet_responses"]))
 
-    def post(
-        self,
-        url: str,
-        *,
-        headers: dict[str, Any] | None = None,
-        json: dict[str, Any] | None = None,
-    ) -> _EvalMarketWalletResponse:
-        self._calls.append({"url": url, "headers": headers or {}, "json": json or {}})
-        if not self._responses:
-            return _EvalMarketWalletResponse(500, {"ok": False, "message": "missing eval response"})
-        return self._responses.pop(0)
+    def respond(request):
+        payload = json.loads(request.content) if request.content else {}
+        calls.append({"url": str(request.url), "headers": request.headers, "json": payload})
+        row = next(responses, None)
+        if not row or (request.method, request.url.path) != (row["method"], row["path"]):
+            return httpx.Response(500, json={"ok": False, "message": "unexpected wallet request"})
+        body = row["body"]
+        hold = body.get("hold", {})
+        if hold.get("request_id") == "$original":
+            hold["request_id"] = calls[0]["json"]["request_id"]
+        return httpx.Response(row["status_code"], json=body)
 
+    def client(**kwargs):
+        return httpx.Client(transport=httpx.MockTransport(respond), **kwargs)
 
-def _market_wallet_eval_responses(task: dict[str, Any]) -> list[_EvalMarketWalletResponse]:
-    configured = task.get("market_wallet_responses")
-    if isinstance(configured, list) and configured:
-        return [
-            _EvalMarketWalletResponse(
-                int(row.get("status_code") or 200),
-                dict(row.get("body") or {}),
-            )
-            for row in configured
-            if isinstance(row, dict)
-        ]
-    return [
-        _EvalMarketWalletResponse(
-            200,
-            {
-                "ok": True,
-                "hold": {"hold_no": "AIH-EVAL", "amount": "0.02", "status": "held"},
-                "balance": "9.98",
-            },
-        ),
-        _EvalMarketWalletResponse(
-            200,
-            {
-                "ok": True,
-                "hold": {
-                    "hold_no": "AIH-EVAL",
-                    "amount": "0.02",
-                    "settled_amount": "0.02",
-                    "status": "settled",
-                },
-                "balance": "9.98",
-            },
-        ),
-    ]
+    adapter = SimpleNamespace(Client=client, HTTPError=httpx.HTTPError)
+    return patch.object(model_usage_market, "httpx", adapter)
 
 
 def _minimal_pdf_bytes(text: str) -> bytes:
@@ -2106,20 +2049,7 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
         ledger_path = str(Path(tmp_dir) / "model_usage_ledger.json")
         env_patch = {"MODEL_USAGE_LEDGER_PATH": ledger_path, "MODEL_USAGE_WALLET_REQUIRED": ""}
         if str(task.get("wallet_backend") or "").strip().lower() == "market":
-            env_patch.update(
-                {
-                    "MODEL_USAGE_WALLET_BACKEND": "market",
-                    "MODEL_USAGE_MARKET_BASE_URL": str(
-                        task.get("market_base_url") or "http://market.eval"
-                    ),
-                    "MODEL_USAGE_MARKET_AUTH_TOKEN": str(
-                        task.get("market_auth_token") or "eval-market-token"
-                    ),
-                    "MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT": str(
-                        task.get("market_yuan_per_cost_unit") or "0.02"
-                    ),
-                }
-            )
+            env_patch.update(_market_wallet_env(task))
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
@@ -2129,16 +2059,7 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             if env_patch.get("MODEL_USAGE_WALLET_BACKEND") == "market":
-                from app.infrastructure.billing import model_usage
-
-                responses = _market_wallet_eval_responses(task)
-                stack.enter_context(
-                    patch.object(
-                        model_usage.httpx,
-                        "Client",
-                        lambda *args, **kwargs: _EvalMarketWalletClient(responses, market_calls),
-                    )
-                )
+                stack.enter_context(_market_wallet_transport(task, market_calls))
             if "wallet_balance_units" in task:
                 set_model_wallet_balance(
                     "eval-user",
@@ -2170,58 +2091,12 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
     )
     _check_equal(
         checks,
-        "llm_cost_units_total",
-        run.metadata.get("llm_cost_units_total"),
-        expected.get("llm_cost_units_total"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "ai_cost_units_total",
-        run.metadata.get("ai_cost_units_total"),
-        expected.get("ai_cost_units_total"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "model_wallet_balance_units",
-        run.metadata.get("model_wallet_balance_units"),
-        expected.get("model_wallet_balance_units"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
         "wallet.balance_units",
         wallet_snapshot.get("balance_units"),
         expected.get("wallet_balance_units"),
         skip_when_expected_missing=True,
     )
-    for key in (
-        "model_usage_entry_count",
-        "model_usage_cost_units_total",
-        "model_usage_ledger_status",
-    ):
-        _check_equal(
-            checks,
-            key,
-            run.metadata.get(key),
-            expected.get(key),
-            skip_when_expected_missing=True,
-        )
-    _check_equal(
-        checks,
-        "model_wallet_balance_yuan",
-        run.metadata.get("model_wallet_balance_yuan"),
-        expected.get("model_wallet_balance_yuan"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "market_wallet_call_count",
-        len(market_calls),
-        expected.get("market_wallet_call_count"),
-        skip_when_expected_missing=True,
-    )
+    _check_agent_usage(checks, run, market_calls, expected, trace=True)
     if market_calls and "market_wallet_amount_yuan" in expected:
         _check_equal(
             checks,
@@ -2265,30 +2140,17 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
                     wallet_debit.get(key),
                     expected.get(expected_key),
                 )
-        preauthorize_hold = (
-            wallet_debit.get("preauthorize", {}).get("hold", {})
-            if isinstance(wallet_debit.get("preauthorize"), dict)
-            else {}
-        )
-        settle_hold = (
-            wallet_debit.get("settle", {}).get("hold", {})
-            if isinstance(wallet_debit.get("settle"), dict)
-            else {}
-        )
-        if "wallet_debit_preauthorize_status" in expected:
-            _check_equal(
-                checks,
-                "llm_calls[0].metadata.wallet_debit.preauthorize.hold.status",
-                preauthorize_hold.get("status") if isinstance(preauthorize_hold, dict) else None,
-                expected.get("wallet_debit_preauthorize_status"),
-            )
-        if "wallet_debit_settle_status" in expected:
-            _check_equal(
-                checks,
-                "llm_calls[0].metadata.wallet_debit.settle.hold.status",
-                settle_hold.get("status") if isinstance(settle_hold, dict) else None,
-                expected.get("wallet_debit_settle_status"),
-            )
+        for phase in ("preauthorize", "settle"):
+            key = f"wallet_debit_{phase}_status"
+            if key in expected:
+                receipt = wallet_debit.get(phase)
+                hold = receipt.get("hold") if isinstance(receipt, dict) else None
+                _check_equal(
+                    checks,
+                    f"llm_calls[0].metadata.wallet_debit.{phase}.hold.status",
+                    hold.get("status") if isinstance(hold, dict) else None,
+                    expected[key],
+                )
     _check_event_types(checks, run.events, list(expected.get("event_types") or []))
     return _result(
         task, checks, {"run": run.to_dict(), "payload": result, "market_calls": market_calls}
@@ -2553,7 +2415,9 @@ def _run_excel_vector_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
             "MODEL_USAGE_WALLET_REQUIRED": "",
         }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
+            # The ingest denial fixture must exercise an actor without execute permission.
+            role = "user" if action == "ingest" else "admin"
+            stack.enter_context(_route_auth_fixture(client, repo, role_name=role))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
                 patch(

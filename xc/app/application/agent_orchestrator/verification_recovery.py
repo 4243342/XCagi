@@ -29,7 +29,7 @@ from app.application.agent_orchestrator.runtime_context import (
 from app.application.agent_orchestrator.task_background import task_execution_context
 from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_execution_models import AgentTaskExecution
-from app.application.agent_orchestrator.task_models import tenant_id_of_run
+from app.application.agent_orchestrator.task_models import run_outcome_uncertain, tenant_id_of_run
 from app.application.agent_orchestrator.verification_integrity import verified_execution_frontier
 from app.application.agent_orchestrator.verification_recovery_candidates import (
     _KEY,
@@ -75,23 +75,22 @@ def public_verification_report(run: AgentRun) -> dict[str, Any]:
         return verification_report(run)
     unknown = {"status": "not_verified", "accepted": False, "steps": []}
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
-    from app.application.agent_orchestrator.task_models import run_outcome_uncertain
-    from app.domain.task_lifecycle.agent_runtime_contract import (
-        canonical_digest,
-        validate_runtime_goal,
-    )
+    from app.application.agent_runtime.goal_verification_task import verified_goal_checkpoint
 
     result = run.final_output.get("xiaox_result")
     report = run.metadata.get("runtime_goal_verification")
     runtime = run.metadata.get("xiaox_runtime")
-    if not isinstance(runtime, dict) or not isinstance(runtime.get("model_requests", {}), dict):
+    if (
+        not isinstance(runtime, dict)
+        or runtime.get("runtime_status") != "completed"
+        or not isinstance(runtime.get("model_requests", {}), dict)
+    ):
         return unknown
     try:
         if (
             run.status != "completed" or not isinstance(result, dict) or result.get("ok") is not True
             or result.get("execution_state") != "completed"
             or not isinstance(report, dict) or report.get("status") != "verified"
-            or report.get("response_digest") != canonical_digest(result.get("goal_response"))
             or any(
                 not isinstance(entry, dict) or entry.get("state") not in ("completed", "failed", "cancelled")
                 for entry in runtime.get("model_requests", {}).values()
@@ -100,7 +99,8 @@ def public_verification_report(run: AgentRun) -> dict[str, Any]:
             or run_outcome_uncertain(run) or model_unsettled(runtime)
         ):
             return unknown
-        validate_runtime_goal(run)
+        if not verified_goal_checkpoint(run, runtime, report, result.get("goal_response")):
+            return unknown
         phases = run_state_dimensions(run)
     except (KeyError, TypeError, ValueError):
         return unknown
