@@ -1,4 +1,5 @@
 /** WalletView 拆分共用的类型与纯常量（自 WalletView.vue 原样迁移） */
+import type { WalletTransactionResponse, WalletRefundResponse } from '../../api/wallet'
 import type { CatalogProviderBlock } from '../../llmMedia'
 import type { LlmBillingSettings } from '../../composables/useLlmPricingDisplay'
 import type { LlmCatalogModelRow } from '../../domain/llm/types'
@@ -7,27 +8,11 @@ export type { LlmCapability } from '../../domain/llm/types'
 /** 与后端 llm_model_taxonomy.CATEGORY_ORDER 一致 */
 export { LLM_CATEGORY_ORDER } from '../../composables/llmCatalogModelHelpers'
 
-export interface TransactionRecord {
-  id: string | number
-  created_at?: string | null
-  type?: string | null
-  amount: number
-  description?: string
-  order_no?: string
-  refund_no?: string
-}
-
-export interface RawTransactionRecord extends Omit<TransactionRecord, 'amount'> {
-  amount?: unknown
-}
-
-export interface RefundRecord {
-  id: string | number
-  refund_no?: string
-  order_no?: string
-  amount?: number | string
-  status?: string | null
-}
+type TransactionFields = Pick<WalletTransactionResponse, 'id' | 'created_at' | 'type' | 'description' | 'order_no' | 'refund_no'>
+export type TransactionRecord = TransactionFields & { amount: number }
+export type RawTransactionRecord = TransactionFields & { amount?: unknown }
+export type RefundRecord = Pick<WalletRefundResponse, 'id' | 'refund_no'> &
+  Partial<Pick<WalletRefundResponse, 'order_no' | 'amount'>> & { status?: string | null }
 
 export interface PlanRecord {
   name?: string

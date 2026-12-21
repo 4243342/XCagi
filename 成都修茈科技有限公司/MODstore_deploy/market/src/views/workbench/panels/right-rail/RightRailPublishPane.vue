@@ -163,7 +163,7 @@ const {
         <input v-model="listingPrice" class="field-input" inputmode="decimal" maxlength="13"
           placeholder="保留原价，新员工默认免费" :disabled="publishState === 'publishing' || publishState === 'published'">
       </label>
-      <p class="pub-hint">填 0 免费发布。仅提交您有发布权的员工，审核通过后按实际付费订单和协议分成。</p>
+      <p class="pub-hint">填 0 免费发布。仅提交您有发布权的员工，审核通过后按实际付费订单和协议分成。<a href="/market/wallet/earnings" target="_blank" rel="noopener">查看上架分成</a></p>
       <button
         class="pub-btn pub-btn--primary"
         :disabled="publishState === 'publishing' || publishState === 'published'"
