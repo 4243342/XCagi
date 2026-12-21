@@ -185,6 +185,7 @@ class EmployeeMemoryManager:
             or str(meta.get("employee_id") or "") != self.scope.employee_id
             or str(meta.get("tenant_id") or "") != str(self.scope.tenant_id)
             or not is_employee_memory(meta)
+            or not isinstance(meta.get("execution_status"), str)
             or meta.get("execution_status") not in {"completed", "failed"}
             or meta.get("memory_scope") != ("user" if self.scope.user_scoped else "tenant")
             or not self.scope.long_term_index(meta.get("user_id"))
