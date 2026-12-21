@@ -41,7 +41,9 @@ BEGIN
         IF length(value) <= 256 THEN RETURN '=' || value; END IF;
     END IF;
     RETURN NULL;
-EXCEPTION WHEN data_exception THEN RETURN NULL;
+-- PostgreSQL's JSON parser can also raise 54001 for deeply nested input.
+-- This index is only a projection; let the existing ambiguous-row decoder decide.
+EXCEPTION WHEN data_exception OR statement_too_complex THEN RETURN NULL;
 END $$"""
 
 
