@@ -686,6 +686,20 @@ jobs:
           assert len(payment_cases) == len(expected_payment)
           assert {case.get("name") for case in payment_cases} == expected_payment
           assert all(case.find(tag) is None for case in payment_cases for tag in ("failure", "error", "skipped"))
+          expected_cron_depth = {
+              f"test_cron_depth_repair_preserves_raw_runs_and_existing_index[{backend}]"
+              for backend in ("sqlite", "postgres")
+          }
+          cron_depth_cases = [
+              case for case in report.iter("testcase")
+              if case.get("classname") == "tests.test_db.test_cron_discovery_depth_migration"
+              and case.get("name") in expected_cron_depth
+          ]
+          assert len(cron_depth_cases) == len(expected_cron_depth)
+          assert {case.get("name") for case in cron_depth_cases} == expected_cron_depth
+          assert all(case.find(tag) is None for case in cron_depth_cases for tag in ("failure", "error", "skipped"))
+          for case in cron_depth_cases:
+              print(f"PASS {case.get('classname')}.{case.get('name')}")
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/task-scope-snapshot.xml" \
             tests/test_application/test_agent_state_snapshot.py \
