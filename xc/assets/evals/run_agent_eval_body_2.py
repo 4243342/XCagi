@@ -2,6 +2,15 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
     from fastapi import FastAPI
 
     from app.fastapi_routes.business_api import router
+    from app.infrastructure.persistence.shipment_creation_receipt import SHIPMENT_EVENT_ID
+
+    shipments = []
+
+    def record_publish(event_type, payload, domain="global", **kwargs):
+        # The same bridge also carries enterprise notifications after each transaction.
+        if event_type == "shipment.created" or domain == "shipment":
+            shipments.append((event_type, domain, payload.get(SHIPMENT_EVENT_ID)))
+        return bool(task.get("mock_publish_result", True))
 
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "print_label").strip().lower() or "print_label"
@@ -68,7 +77,8 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
             publish = stack.enter_context(
                 patch(
                     "app.neuro_bus.application_neuro_bridge.publish_neuro_event",
-                    return_value=bool(task.get("mock_publish_result", True)),
+                    autospec=True,
+                    side_effect=record_publish,
                 )
             )
             response = client.post(
@@ -87,17 +97,26 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
         original_output.get("published"),
         expected.get("published"),
     )
-    for name, actual in (
-        ("error_code", payload.get("error_code")),
-        ("publish_call_count", publish.call_count),
-    ):
-        _check_equal(checks, name, actual, expected.get(name), skip_when_expected_missing=True)
+    _check_equal(
+        checks,
+        "error_code",
+        payload.get("error_code"),
+        expected.get("error_code"),
+        skip_when_expected_missing=True,
+    )
+    if action == "shipment_create" and expected.get("published"):
+        event_id = original_output.get("event_id")
+        _check_equal(checks, "shipment.issued", bool(event_id), True)
+        _check_equal(
+            checks, "shipment.command", shipments, [("shipment.created", "shipment", event_id)]
+        )
+    count = len(shipments) if action == "shipment_create" else publish.call_count
     return _result(
         task,
         checks,
         {
             "response": payload,
-            "publish_call_count": publish.call_count,
+            "publish_call_count": count,
             "run": run.to_dict() if run is not None else None,
             "print_call_count": print_domain.emit_job_submitted.call_count,
             "inventory_call_count": inventory_domain.emit_stock_changed.call_count,

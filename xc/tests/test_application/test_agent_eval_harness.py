@@ -108,6 +108,35 @@ def test_agent_eval_harness_baseline_passes(monkeypatch, tmp_path) -> None:
     assert missing_spec["details"]["publish_call_count"] == 0
 
 
+@pytest.mark.parametrize("fault", [None, "duplicate", "foreign"])
+def test_shipment_eval_binds_only_its_issued_command(monkeypatch, fault):
+    from app.neuro_bus import application_neuro_bridge as bridge
+
+    task = next(
+        row
+        for row in eval_module.load_tasks()
+        if row["id"] == "business_shipment_create_route_forces_agent_orchestrator"
+    )
+    original = bridge.publish_shipment_creation
+
+    def submit(payload):
+        bridge.publish_neuro_event("enterprise.entity_changed", {}, "enterprise")
+        receipt = original(payload)
+        if fault == "duplicate":
+            bridge.publish_neuro_event("shipment.created", payload, "shipment")
+        if fault == "foreign":
+            receipt["event_id"] = "unrelated"
+        return receipt
+
+    monkeypatch.setattr(bridge, "publish_shipment_creation", submit)
+    monkeypatch.setattr(eval_module, "load_tasks", lambda _path: [task])
+    result = run_eval()["results"][0]
+    assert result["details"]["publish_call_count"] == (2 if fault == "duplicate" else 1)
+    assert result["passed"] is (fault is None)
+    if fault:
+        assert "shipment.command" in {c["name"] for c in result["failed_checks"]}
+
+
 def test_employee_eval_admits_original_sql_plan_without_business_completion(monkeypatch):
     import os
     from pathlib import Path
