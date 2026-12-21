@@ -10,6 +10,34 @@ import { ADMIN_OPERATOR_HOME_ROUTE } from '@/constants/adminOperatorNav'
 import { clearHostPackSkippedSession } from '@/utils/hostPackOnboardingGate'
 import type { LoginViewState } from './useLoginViewState'
 
+import { apiFetch } from '@/utils/apiBase'
+import { showAppToast } from '@/composables/useAppToast'
+
+export async function installRedeemedPlan(raw: Record<string, unknown>, current: () => boolean) {
+  const data = raw.data && typeof raw.data === 'object' ? raw.data as Record<string, unknown> : raw
+  const order = data.enterprise_solution_work_order
+  const digest = data.enterprise_solution_digest
+  if (!current() || typeof order !== 'string' || !order || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return
+  showAppToast('正在安装方案中的已授权模块', 'info')
+  try {
+    const response = await apiFetch('/api/workspace/enterprise-solutions/' + encodeURIComponent(order) + '/apply', {
+      method: 'POST', cache: 'no-store', headers: { 'If-Match': '"' + digest + '"' }, signal: AbortSignal.timeout(90000),
+    })
+    if (!response.ok || !current()) throw new Error()
+    const receipt = await response.json()
+    if (receipt.work_order_no !== order || receipt.approval_digest !== digest || !receipt.items?.length || receipt.reported !== true) throw new Error()
+    const { useModsStore } = await import('@/stores/mods')
+    if (!current()) return
+    await useModsStore().initialize(true)
+    if (!current()) return
+    const installed = receipt.items.filter((item: {status: string}) => item.status === 'verified').length
+    const done = installed === receipt.items.length
+    showAppToast('方案已核验 ' + installed + '/' + receipt.items.length + ' 项' + (done ? '' : '，剩余项请查看企业方案'), done ? 'success' : 'warning')
+  } catch {
+    if (current()) showAppToast('方案安装结果待核对，请在企业方案中复核本机配置', 'warning')
+  }
+}
+
 let latestLoginAttempt = 0
 export function useLoginViewSession(state: LoginViewState, options: { router: Router }) {
   const { username, errorMessage, isEnterpriseEdition, redirectPath } = state
@@ -69,6 +97,7 @@ export function useLoginViewSession(state: LoginViewState, options: { router: Ro
       isAdminConsoleSpa() && (redirectPath.value === '/' || !redirectPath.value) ? { name: ADMIN_OPERATOR_HOME_ROUTE } : redirectPath.value,
     )
     if (!currentAttempt()) return
+    if (isEnterpriseEdition.value) void installRedeemedPlan(raw, currentAttempt)
     // The login payload does not include effective RBAC permissions.
     void accountProfileStore.refreshFromServer({ keepVisible: true })
 

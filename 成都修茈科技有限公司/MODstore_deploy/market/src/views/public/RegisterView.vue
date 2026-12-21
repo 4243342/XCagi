@@ -5,6 +5,8 @@
       <p class="auth-intro">注册后继续当前购买或免费体验。</p>
       <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
       <form @submit.prevent="doRegister">
+        <button type="button" class="btn" :disabled="loading || !!username || !!password" @click="generate">自动生成账号和初始密码</button>
+        <p v-if="generated">请先保存账号和密码，关闭页面后无法再次查看。登录后可在账户设置中修改。</p>
         <div class="form-group">
           <label for="register-username">用户名</label>
           <input id="register-username" class="input" v-model="username" required minlength="2" maxlength="64" autocomplete="username" />
@@ -44,8 +46,9 @@
         </div>
         <div class="form-group">
           <label for="register-password">密码</label>
-          <input id="register-password" class="input" type="password" v-model="password" required minlength="6" autocomplete="new-password" />
+          <input id="register-password" class="input" :type="reveal ? 'text' : 'password'"  v-model="password" required minlength="6" autocomplete="new-password" />
         </div>
+        <button v-if="generated" type="button" class="btn" @click="reveal = !reveal">{{ reveal ? '隐藏密码' : '查看初始密码' }}</button>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
           {{ loading ? '注册中...' : '注册' }}
         </button>
@@ -61,6 +64,7 @@
 import { ref, computed, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/api'
+import { rememberSignupSecret } from '../../infrastructure/storage/tokenStore'
 import { pickRegistrationNextFromRoute } from '@/authPaths'
 
 const router = useRouter()
@@ -69,6 +73,12 @@ const username = ref('')
 const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
+const generated = ref('')
+const reveal = ref(false)
+function generate() {
+  username.value = 'xc_' + crypto.randomUUID().slice(0, 13).replace('-', '')
+  generated.value = password.value = crypto.randomUUID().replaceAll('-', '')
+}
 const loading = ref(false)
 const sendCodeLoading = ref(false)
 const err = ref('')
@@ -132,7 +142,11 @@ async function doRegister() {
       err.value = '请先点击「获取验证码」，填写邮件中的 6 位验证码'
       return
     }
-    await api.register(username.value, password.value, em, em ? code : '')
+    const result = await api.register(username.value, password.value, em, em ? code : '')
+    if (generated.value && generated.value === password.value) {
+      const account = result as { user?: { id?: number } }
+      rememberSignupSecret(Number(account.user?.id), generated.value)
+    }
     await router.replace(registrationNext.value)
   } catch (e) {
     err.value = (e as Error)?.message || String(e)

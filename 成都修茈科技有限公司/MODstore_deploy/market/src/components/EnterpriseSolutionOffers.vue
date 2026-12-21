@@ -30,6 +30,11 @@
       <button v-if="plan.status === 'authorized'" type="button" :disabled="busy" @click="accept(plan)">确认以上方案并领取企业开通码</button>
       <template v-else-if="plan.status === 'issued'">
         <template v-if="issued?.id === plan.landing_contact_id">
+          <p>桌面登录账号 · {{ auth.user?.username }}</p>
+          <template v-if="signupSecret && signupSecret.owner === auth.user?.id">
+            <label>初始密码 <input readonly :type="showInitial ? 'text' : 'password'" :value="signupSecret.password" /></label>
+            <button type="button" @click="showInitial = !showInitial">{{ showInitial ? '隐藏' : '查看初始密码' }}</button>
+          </template>
           <label>企业开通码 <output>{{ issued.code }}</output></label>
           <p>请保存此码，使用同一企业账号在桌面登录时填写。有效至 {{ expiry(plan.expires_at) }}。</p>
           <QuoteImage v-if="privateQuote" :issued="privateQuote" />
@@ -44,6 +49,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { signupSecret } from '../infrastructure/storage/tokenStore'
 import QuoteImage from './QuoteImage.vue'
 import { get, post } from '../api/http'
 import { useAuthStore } from '../stores/auth'
@@ -62,6 +68,7 @@ type Plan = {
 const statusLabels: Record<string, string> = { awaiting_quote_review: '原报价已变更。顾问重新审批后，请重新确认并领取开通码。', approved: '等待授权领取', expired: '开通码已过期，请联系顾问重新授权。', revoked: '本次开通授权已撤销。', redeemed: '企业开通码已核销，可在桌面小C查看方案。' }
 const auth = useAuthStore()
 const plans = ref<Plan[]>([])
+const showInitial = ref(false)
 const issued = ref<{id: number; code: string} | null>(null)
 const busy = ref(false)
 const error = ref('')
@@ -123,6 +130,7 @@ async function accept(plan: Plan, replaceCode = false) {
     })
     if (version !== generation) return
     if (!result.ok || !result.code || result.plan?.landing_contact_id !== plan.landing_contact_id) throw new Error('未能核对签发回执。请刷新方案状态。')
+    showInitial.value = false
     issued.value = { id: plan.landing_contact_id, code: result.code }
     plans.value = plans.value.map(row => row.landing_contact_id === plan.landing_contact_id ? result.plan : row)
   } catch (cause) {

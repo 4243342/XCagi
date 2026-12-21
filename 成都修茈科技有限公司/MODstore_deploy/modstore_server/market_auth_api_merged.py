@@ -130,7 +130,15 @@ def api_public_contact_submit(
     from modstore_server.market_shared import _CONTACT_EMAIL_RE
 
     email = (body.email or "").strip()
-    if not _CONTACT_EMAIL_RE.match(email):
+    owner = None
+    if not email and body.source == "solutions" and not (body.cs_uid or body.cs_t):
+        from modstore_server.api.deps import get_current_user
+        from modstore_server.db.identity import User
+
+        owner = get_current_user(request.headers.get("authorization"), request)
+        if not isinstance(owner, User) or owner.is_admin or owner.deleted_at:
+            raise _facade().HTTPException(403, "请使用客户账号提交方案")
+    elif not _CONTACT_EMAIL_RE.match(email):
         raise _facade().HTTPException(status_code=400, detail="邮箱格式不正确")
     if not body.privacy_agreed:
         raise _facade().HTTPException(status_code=400, detail="请先阅读并同意用户协议与隐私政策")
@@ -159,6 +167,9 @@ def api_public_contact_submit(
     except ModuleNotFoundError:
         _verify_cs = None
     solution_origin = source == "solutions"
+    if owner is not None:
+        market_user_id = meta["market_user_id"] = owner.id
+        meta["authenticated_solution_owner"] = owner.id
     if body.questionnaire is not None:
         if not solution_origin or not body.message.strip():
             raise _facade().HTTPException(422, "请核对方案原需求和问卷。")
@@ -193,7 +204,10 @@ def api_public_contact_submit(
         excluded = (
             {"request_id"} if body.questionnaire is not None else {"request_id", "questionnaire"}
         )
-        request_digest = _digest(body.model_dump(exclude=excluded))
+        facts = body.model_dump(exclude=excluded)
+        if owner is not None:
+            facts["authenticated_solution_owner"] = owner.id
+        request_digest = _digest(facts)
         if not row.message:
             raise _facade().HTTPException(400, "请填写本次咨询的需求。")
     sf = _facade().get_session_factory()

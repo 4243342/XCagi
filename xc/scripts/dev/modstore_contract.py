@@ -23,8 +23,8 @@ def contract_root() -> Path:
 # The reviewed server and modman package have independent pins.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # #3186 adds OpenAI chat completions streaming, reasoning deltas and long-task timeouts.
-    "modstore_server": "4fb08e2a931991e0297468b1046ce720bb363051",
+    # #3247 enterprise activation and verified solution delivery contract.
+    "modstore_server": "a4fec07529beaba30a0474c6fcbd5c82138c43ef",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

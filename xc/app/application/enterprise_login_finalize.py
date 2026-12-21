@@ -367,6 +367,16 @@ async def finalize_enterprise_login(
                 result["user"]["id"], str(session_id), invitation=invitation_code
             )
             result["enterprise_solution_work_order"] = plans[0]["work_order_no"]
+            if plans[0].get("manifest"):
+                result["enterprise_solution_digest"] = plans[0]["approval_digest"]
+                if sku == "enterprise" and market_token and not local_demo_market:
+                    # Redemption can change the approved account scope after initial sign-in.
+                    granted = await refresh_session_entitlements_from_market(
+                        market_token=market_token, market_user_id=market_user_id,
+                        market_username=username, session_id=str(session_id),
+                    )
+                    persist_entitlements_to_session_row(str(session_id), granted)
+                    result["entitled_mod_ids"] = sorted(granted)
         except _DELIVERY_ERRORS as exc:
             flow.delete_session_quiet(str(session_id))
             message = (

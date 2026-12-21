@@ -905,12 +905,12 @@ async def _semantic_solution_requirements(
     preview: Callable[[str], None] | None = None,
 ) -> tuple[str, tuple[int, ...], dict, tuple]:
     """Reuse public consultation credentials, never give the planner execution tools."""
+    from modstore_server.solution_budget import priced_plan
     from modstore_server.solution_capabilities import (
         public_capability_context,
         public_planning_catalog,
     )
     from modstore_server.solution_manifest import (
-        parse_semantic_plan,
         semantic_planning_messages,
         streaming_workflow_intro,
     )
@@ -921,9 +921,7 @@ async def _semantic_solution_requirements(
     if preview is not None:
         messages[0][
             "content"
-        ] += (
-            "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources、steps，最后列 delivery。"
-        )
+        ] += "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources、steps，最后列 delivery。"
 
     def read_step(parts: list[str], reasoning: str) -> None:
         if preview is None or "}" not in parts[-1]:
@@ -953,27 +951,17 @@ async def _semantic_solution_requirements(
                     read_plan=read_step if preview is not None else None,
                 )
                 try:
-                    from modstore_server.solution_budget import delivery_estimate
-
-                    answer = _public_final_answer(raw)
-                    requirements, summary = parse_semantic_plan(questions, answer)
-                    effort = _facade().json.loads(answer).get("delivery")
-                    delivery = delivery_estimate(db, provider, model, effort)
-                    if delivery is None:
-                        raise ValueError("交付工作量区间无效")
-                    return requirements, summary, catalog[0], delivery
+                    return priced_plan(
+                        db, provider, model, questions, _public_final_answer(raw), catalog[0]
+                    )
                 except (RuntimeError, ValueError):
                     if preview is not None:
                         preview("")
-                    # Retry from the same original requirements.
-                    messages = [
-                        {
-                            **messages[0],
-                            "content": messages[0]["content"]
-                            + "\n上一轮未满足结构或需求覆盖校验，请完整重做并核对 delivery 人天和用量区间。",
-                        },
-                        *messages[1:],
-                    ]
+                    messages[0] = {
+                        **messages[0],
+                        "content": messages[0]["content"]
+                        + "\n上一轮未满足结构或需求覆盖校验，请完整重做并核对 delivery 人天和用量区间。",
+                    }
     except TimeoutError as exc:
         raise _facade().HTTPException(504, "企业方案规划超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:
