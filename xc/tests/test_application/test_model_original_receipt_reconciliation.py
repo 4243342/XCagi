@@ -246,8 +246,16 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
     assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("shell", "{}"),
+        ("mcp__xcmax__request_input", '{"q":1,"q":2}'),
+        ("mcp__xcmax__request_input", "{"),
+    ],
+)
 def test_invalid_reconciled_model_output_fails_once_without_retry_loop(
-    market_gateway, monkeypatch, caplog
+    market_gateway, monkeypatch, caplog, name, args
 ):
     from app.application.market_llm.protocols import Connection
     from app.infrastructure.xiaox.receipt_projection import reconcile_model_receipts
@@ -257,16 +265,9 @@ def test_invalid_reconciled_model_output_fails_once_without_retry_loop(
     assert post(client, model="enterprise/local-agent").status_code == 502
     key, original = next(iter(store.binding.metadata["model_requests"].items()))
     store.run.status = "blocked"
-    bad = copy.deepcopy(response)
-    bad["output"] = [
-        {
-            "type": "function_call",
-            "name": "shell",
-            "arguments": "{}",
-            "call_id": "call_bad",
-        }
-    ]
-    terminal = {**bad, "xcagi": _original_billing_receipt(key, response["usage"])}
+    item = {"type": "function_call", "name": name, "arguments": args, "call_id": "bad"}
+    receipt = _original_billing_receipt(key, response["usage"])
+    terminal = dict(response, output=[item], xcagi=receipt)
     reads = []
     real_client = httpx.Client
 
