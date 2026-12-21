@@ -123,7 +123,7 @@ onBeforeUnmount(() => { generation++; dispose() })
   & :is(section, p):empty { margin: 0; padding: 0; border: none; }
   & :is(.fms-period, .qms-tools, .tms-search, div.wms-tools, .mes-controls, nav) { margin: 18px 0 0; }
   & nav[aria-label] { gap: 4px; border-bottom: 1px solid var(--xc-color-border); padding-bottom: 10px; }
-  & :is(.tms-search, .mes-controls, .wms-tools, .fms-period) > label { display: inline-flex; flex-direction: row; flex-wrap: nowrap; gap: 8px; align-items: center; margin: 0; font-size: 13px; color: var(--xc-color-text-secondary); }
+  & :is(.tms-search, .mes-controls, .wms-tools, .fms-period) > label { display: inline-flex; flex-direction: row; flex-wrap: nowrap; white-space: nowrap; width: auto; gap: 8px; align-items: center; margin: 0; font-size: 13px; color: var(--xc-color-text-secondary); }
   & :is(label,input,select,button) { min-width: 0; max-width: 100%; box-sizing: border-box; }
   & :is(input,select,button) {
     background: var(--xc-color-surface); color: var(--xc-color-text); border: 1px solid var(--xc-color-border-strong);
