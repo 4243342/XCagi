@@ -27,6 +27,7 @@ from app.infrastructure.xiaox.binding import (
     XiaoxGrant,
 )
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_goal_review import official_inventory_requirements
 from tests.test_application.test_xiaox_goal_verifier import goal, response, review
 from tests.test_application.test_xiaox_goal_verifier import verifier as verifier
 from tests.test_application.test_xiaox_runtime import (
@@ -629,6 +630,17 @@ def test_unchanged_resume_does_not_add_a_feedback_obligation():
     assert not goal_answers(run)
 
 
+# Long requests contain background, not a single 5000-character obligation.
+# Explicit original excerpts keep the real inventory batching and review intact.
+_LONG_RECEIPT_TASKS = {
+    "帮我查一下企业客户档案总数。" + "背景材料。" * 1000: "帮我查一下企业客户档案总数",
+    "背景材料。" * 1000
+    + "Look up the total number of enterprise customer records.": (
+        "Look up the total number of enterprise customer records."
+    ),
+}
+
+
 def _receipt_basis_store(message):
     store = Store(goal_kind="reply")
     store.run.message = message
@@ -637,7 +649,14 @@ def _receipt_basis_store(message):
     store.run.metadata.update(
         runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
     )
-    store.declare_goals(kind="reply")
+    source = _LONG_RECEIPT_TASKS.get(message)
+    requirements = None
+    if source is not None:
+        requirements = official_inventory_requirements(store.run, kind="reply")
+        for item in requirements:
+            if item["source_id"] == "request":
+                item.update(source=source, acceptance=source)
+    store.declare_goals(requirements, kind="reply")
     return store
 
 
@@ -679,8 +698,7 @@ def _invoke_receipt_basis(config, store, transport):
 @pytest.mark.parametrize("receipt_after", [1, 2])
 @pytest.mark.parametrize("task", [
     "帮我查一下企业客户档案总数",
-    "帮我查一下企业客户档案总数。" + "背景材料。" * 1000,
-    "背景材料。" * 1000 + "Look up the total number of enterprise customer records.",
+    *_LONG_RECEIPT_TASKS,
 ])
 def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_after, task):
     _, config = setup_runtime
@@ -705,8 +723,7 @@ def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_afte
 @pytest.mark.parametrize("task", [
     "帮我查一下企业客户档案总数", "生成公司经营分析 Word 报告",
     "分析目前公司的整体经营状况", "查询当前员工列表和角色",
-    "帮我查一下企业客户档案总数。" + "背景材料。" * 1000,
-    "背景材料。" * 1000 + "Look up the total number of enterprise customer records.",
+    *_LONG_RECEIPT_TASKS,
 ])
 def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, prior_retries, turns, task):
     _, config = setup_runtime
