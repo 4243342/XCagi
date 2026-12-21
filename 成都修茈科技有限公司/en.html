@@ -30,7 +30,7 @@ p{color:#455e76;max-width:49ch}.hero p{font-size:clamp(18px,1.5vw,22px);max-widt
 svg{position:absolute;width:52%;right:-4%;transform:rotate(-20deg);pointer-events:none}
 path{fill:none;stroke:url(#ink);stroke-width:1.25}
 @media(prefers-reduced-motion:no-preference){svg{animation:drift 12s ease-in-out infinite alternate}@keyframes drift{to{transform:translateY(-2%) rotate(-10deg)}}}
-video{display:block;border-radius:16px;width:100%;background:#102741}
+video{display:block;border-radius:16px;width:100%;background:#102741}video:not(:fullscreen)::cue{font-size:clamp(13px,1.3vw,19px)}
 figure{margin:0}figcaption{color:#536b82;font-size:14px;margin-top:12px}
 .night{background:#091e39;color:white}.night p{color:#c5d5e8}.night small{color:#74cafa}
 details{border-top:1px solid var(--line);padding:20px 0}summary{cursor:pointer;font-weight:600}
@@ -60,10 +60,10 @@ svg{position:relative;right:0;width:min(87%,450px);margin:1% auto 6%}.btn{paddin
 <g id="ribbon"></g></svg>
 </section></div>
 <section id="agents">
-<div><small>Inside the workspace</small><h2>Start with a question.</h2>
-<p>“Do we have enough orange juice for a 1,000-case order?” Give your agent access to inventory, then check the records together. Add production, quality or finance modules as your team grows.</p>
+<div><small>Inside the workspace</small><h2>Follow up on unpaid orders.</h2>
+<p>“Find this week’s unpaid orders and remind the sales team.” Watch the agent check 128 records, find six unpaid orders and send reminders to four sales reps.</p>
 <a class="btn" href="/solutions.html#online-consultation">Plan your setup ↗</a></div>
-<figure><video controls playsinline preload="metadata" poster="assets/xcagi-hero-poster.jpg" aria-label="XCAGI desktop walkthrough in Chinese" src="assets/xcagi-hero-720p.mp4"></video><figcaption>XCAGI product tour · Chinese interface and audio</figcaption></figure>
+<figure><video controls playsinline preload="metadata" poster="assets/xcagi-hero-poster.jpg" aria-label="XCAGI product tour" src="assets/xcagi-hero-720p.mp4"><track default kind="subtitles" srclang="en" label="English" src="assets/xcagi-tour-en.vtt"></video><figcaption>1 min 09 sec · English subtitles · Chinese audio</figcaption></figure>
 </section>
 <div class="night"><section id="market">
 <div><small>Marketplace</small><h2>Built for your team.<br>Useful to others?</h2></div>
