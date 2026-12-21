@@ -243,8 +243,18 @@ def is_honest_unavailable_reply(text: str) -> bool:
     )
 
 
+def _is_word_how_to(value: str) -> bool:
+    return bool(
+        re.match(
+            r"^(?:请问|请介绍|请说明|告诉我)?(?:如何|怎样|怎么|how (?:do|to) )",
+            value.strip(),
+            re.I,
+        )
+    )
+
+
 def requests_word_file(value: str) -> bool:
-    if re.match(r"^(?:请问|请介绍|请说明|告诉我)?(?:如何|怎样|怎么|how (?:do|to) )", value.strip(), re.I):
+    if _is_word_how_to(value):
         return False
     return len(value) <= _MAX_CHAT_INTENT_CHARS and _near(
         value, r"生成|制作|导出|创建|写一份|给我一份|create|generate|export",
@@ -272,15 +282,18 @@ def _long_host_tool_evidence(value: str) -> bool:
         return requires_host_tool_evidence(normalized)
     # Overlap exceeds the existing verb/target proximity and negation lengths.
     step = _MAX_CHAT_INTENT_CHARS - 256
-    for match in re.finditer(r"[^。.!?]+", normalized):
+    for match in re.finditer(r"[^。.!?！？]+", normalized):
         clause = match.group()
+        allow_word_file = not _is_word_how_to(clause)
         found = False
         for start in range(0, len(clause), step):
             window = clause[start : start + _MAX_CHAT_INTENT_CHARS]
             # Keep a same-clause negation even if an overlapping window omits it.
             if _negates_host_tool_evidence(window):
                 break
-            found = found or requires_host_tool_evidence(window)
+            found = found or _requires_host_tool_evidence_window(
+                window.strip(), allow_word_file=allow_word_file
+            )
         else:
             if found:
                 return True
@@ -294,9 +307,13 @@ def requires_host_tool_evidence(message: str) -> bool:
         return False
     if len(value) > _MAX_CHAT_INTENT_CHARS:
         return _long_host_tool_evidence(value)
+    return _requires_host_tool_evidence_window(value)
+
+
+def _requires_host_tool_evidence_window(value: str, *, allow_word_file: bool = True) -> bool:
     if _negates_host_tool_evidence(re.sub(r"\s+", " ", value)):
         return False
-    if requests_word_file(value):
+    if allow_word_file and requests_word_file(value):
         return True
     if _near(value, r"分析|评估", r"经营状况|经营情况|经营数据", left=40, right=40):
         return True

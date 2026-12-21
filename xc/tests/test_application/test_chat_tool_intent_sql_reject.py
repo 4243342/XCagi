@@ -91,3 +91,26 @@ def test_long_live_receipt_intent_keeps_negation_and_reply_only(task, expected):
     from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
 
     assert requires_host_tool_evidence(task) is expected
+
+
+@pytest.mark.parametrize(
+    "task,expected",
+    [
+        ("如何根据以下模板（" + "模板内容" * 1000 + "）生成 Word 报告？", False),
+        ("如何根据以下模板（" + "模板内容" * 1100 + "）生成 Word 报告？", False),
+        ("How to use " + "sample " * 1000 + " to generate a Word report?", False),
+        ("帮我根据以下模板（" + "模板内容" * 1100 + "）生成 Word 报告", True),
+        (
+            "如何根据以下模板（" + "模板内容" * 1100 + "）生成 Word 报告？请生成 Word 文件",
+            True,
+        ),
+        (
+            "如何根据以下模板（" + "模板内容" * 1100 + "）生成 Word 报告，查询企业客户档案总数",
+            True,
+        ),
+    ],
+)
+def test_long_word_how_to_keeps_clause_context(task, expected):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence(task) is expected
