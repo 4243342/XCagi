@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -32,8 +33,6 @@ def test_interrupted_stream_preserves_one_original_request(
     event_timeout = "1" if ending == "inference_deadline" else "0.1"
     monkeypatch.setenv("XCAGI_MODEL_FIRST_EVENT_TIMEOUT_SEC", event_timeout)
     monkeypatch.setenv("XCAGI_MODEL_STREAM_IDLE_TIMEOUT_SEC", event_timeout)
-    if ending == "inference_deadline":
-        monkeypatch.setenv("XCAGI_MODEL_INFERENCE_TIMEOUT_SEC", "0.1")
     drained = []
 
     class Interrupted(httpx.AsyncByteStream):
@@ -73,7 +72,10 @@ def test_interrupted_stream_preserves_one_original_request(
         )
 
     use_model_transport(app, handler)
-    result = post(client, stream=True)
+    with monkeypatch.context() as lease:
+        if ending == "inference_deadline":
+            lease.setitem(store.binding.metadata, "deadline_at", time.time() + 0.25)
+        result = post(client, stream=True)
     assert result.status_code == 200
     assert '"code": "model_stream_interrupted"' in result.text
     assert "private transport detail" not in result.text and "held-call" not in result.text

@@ -486,8 +486,7 @@ def test_market_unused_reservation_retries_same_refund_then_settles_once(gateway
 
     monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "market")
     monkeypatch.setattr(
-        ledger,
-        "_apply_market_wallet_debit",
+        "app.infrastructure.billing.model_usage_ledger._apply_market_wallet_debit",
         lambda **kwargs: (
             "debited",
             {"status": "debited", "hold_no": "H", "amount_yuan": "0.32"},
