@@ -186,7 +186,7 @@ export function resolveWorkspaceTaskMessageSource(
     && summary.task_id === detail.task_id && summary.user_id === detail.user_id
     && summary.tenant_id === detail.tenant_id && summary.attempt === detail.attempt
     && summary.status === detail.status
-    && Boolean(summary.active_run_id && summary.active_run_id === detail.active_run_id)
+    && Boolean(summary.active_run_id && summary.active_run_id === (detail.active_run_id || fallback?.run_id))
   const sameSnapshot = summary && sameIdentity && summary.status === fallback?.status
     && summary.active_run_id === fallback?.run_id
   const rejected = summary?.active_run === null || (summary && detail && sameIdentity && detail.active_run === null

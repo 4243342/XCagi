@@ -260,10 +260,15 @@ describe('workspace message source', () => {
     expect(resolveWorkspaceTaskMessageSource(current, rejected).run).toBeNull()
     expect(resolveWorkspaceTaskMessageSource(detail, rejected).run).toBeNull()
     expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
+    expect(resolveWorkspaceTaskMessageSource(
+      { ...detail, updated_at: '2026-12-21T06:41:00Z' },
+      { ...rejected, updated_at: '2026-12-21T06:40:00Z' },
+    ).run).toBe(detail.active_run)
   })
 
   it('preserves same-run evidence, embedded evidence and detail-only fallback', () => {
     expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
+    expect(resolveWorkspaceTaskMessageSource(current, { ...detail, active_run_id: undefined }).run).toBe(detail.active_run)
     expect(resolveWorkspaceTaskMessageSource(detail, null).run).toBe(detail.active_run)
     expect(resolveWorkspaceTaskMessageSource(null, detail).run).toBe(detail.active_run)
   })
