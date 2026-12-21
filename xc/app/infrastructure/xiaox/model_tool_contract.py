@@ -9,7 +9,6 @@ from fastapi import HTTPException
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.infrastructure.llm.response_completion import strict_json_loads
 
-
 # 0.171 registers these local helper functions even when no business permission
 # was granted to them. Keep the model's catalog limited to the bound MCP bridge.
 # Unknown functions still fail admission; this list is tied to the pinned CLI.
@@ -146,15 +145,12 @@ def _validate_model_output(response: Any) -> None:
 
 def _function_arguments(raw: Any) -> str:
     """Validate the encoded argument object before the SDK can execute it."""
-    if not isinstance(raw, str):
-        raise ModelGatewayContractError(
-            "model_tool_arguments_invalid", "Tool arguments must be JSON text"
-        )
-    parsed = strict_json_loads(raw)
+    try:
+        parsed = strict_json_loads(raw) if isinstance(raw, str) else None
+    except (ValueError, RecursionError):
+        parsed = None
     if not isinstance(parsed, dict):
-        raise ModelGatewayContractError(
-            "model_tool_arguments_invalid", "Tool arguments must be a JSON object"
-        )
+        raise ModelGatewayContractError("model_tool_arguments_invalid", "Expected a JSON object")
     return canonical_digest(parsed)
 
 
