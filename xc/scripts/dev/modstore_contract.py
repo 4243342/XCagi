@@ -22,8 +22,8 @@ def contract_root() -> Path:
 
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # #3247 includes in-memory employee package validation. Keep modman independent.
-    "modstore_server": "da1116be4c6c28b0d4968992e228fc5df8311ccd",
+    # #3247 includes employee package validation and enterprise support guidance. Keep modman independent.
+    "modstore_server": "5562939d8c8eae1f0ddb4e5ceddec8fb2debee7a",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

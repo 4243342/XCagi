@@ -17,6 +17,8 @@ from app.db.models.im import (
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
 
+pytestmark = pytest.mark.asyncio
+
 
 @pytest.fixture()
 def cs_db(tmp_path, monkeypatch: pytest.MonkeyPatch):
@@ -71,7 +73,6 @@ async def _handle_customer_turn(db, conversation_id, message, **kwargs):
     )
 
 
-@pytest.mark.asyncio
 async def test_low_risk_message_gets_ai_reply_in_same_conversation(
     cs_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -134,7 +135,6 @@ async def test_low_risk_message_gets_ai_reply_in_same_conversation(
     }
 
 
-@pytest.mark.asyncio
 async def test_handoff_request_returns_autonomous_options_without_llm(
     cs_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -160,7 +160,6 @@ async def test_handoff_request_returns_autonomous_options_without_llm(
     assert "提供工单号查询进度" in messages[-1]["body"]
 
 
-@pytest.mark.asyncio
 async def test_high_risk_request_does_not_execute_or_wait_for_an_operator(cs_db) -> None:
     svc, _cs_id, conversation_id = _conversation(cs_db)
     customer_message = svc.send_message(
@@ -173,7 +172,6 @@ async def test_high_risk_request_does_not_execute_or_wait_for_an_operator(cs_db)
     assert "无法办理" in result["message"]["body"]
 
 
-@pytest.mark.asyncio
 async def test_model_failure_retains_the_turn_for_retry(
     cs_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -199,7 +197,6 @@ async def test_model_failure_retains_the_turn_for_retry(
     assert state.consecutive_failures == 1
 
 
-@pytest.mark.asyncio
 async def test_two_unsolved_turns_continue_automatic_clarification(
     cs_db, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -258,7 +255,6 @@ async def test_two_unsolved_turns_continue_automatic_clarification(
     assert calls == 2
 
 
-@pytest.mark.asyncio
 async def test_manual_takeover_stops_ai_and_preserves_operator_provenance(
     cs_db,
 ) -> None:
@@ -291,7 +287,6 @@ async def test_manual_takeover_stops_ai_and_preserves_operator_provenance(
     assert manual.operator_user_id == 99
 
 
-@pytest.mark.asyncio
 async def test_unsupported_model_retains_message_and_records_safe_failure(cs_db, monkeypatch):
     import httpx
 
@@ -337,7 +332,6 @@ async def test_unsupported_model_retains_message_and_records_safe_failure(cs_db,
     assert "private-model-secret" not in json.dumps(audits)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mode,outcome,receipt_state,reply_status",
     [
@@ -450,7 +444,6 @@ async def test_explicit_issue_uses_authenticated_idempotent_intake_without_model
     assert len([call for call in calls if call[2].get("method") == "POST"]) == 1
 
 
-@pytest.mark.asyncio
 async def test_bare_issue_request_needs_context_and_bound_identity(cs_db, monkeypatch):
     from app.application import client_product_issue_intake as intake
 
@@ -487,7 +480,6 @@ async def test_bare_issue_request_needs_context_and_bound_identity(cs_db, monkey
     assert result["reason"] == "invalid_customer_message"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "clarification,submit",
     [
@@ -599,7 +591,6 @@ async def test_issue_description_answers_pending_clarification(
         assert not calls
 
 
-@pytest.mark.asyncio
 async def test_same_report_is_owner_scoped_and_rejects_other_customers_message(cs_db, monkeypatch):
     from app.application import client_product_issue_intake as intake
 
@@ -648,7 +639,6 @@ async def test_same_report_is_owner_scoped_and_rejects_other_customers_message(c
     assert len(calls) == 2
 
 
-@pytest.mark.asyncio
 async def test_recovery_from_im_log_uses_original_turn_and_replies_once(cs_db, monkeypatch):
     from datetime import timedelta
 
@@ -707,7 +697,6 @@ async def test_recovery_from_im_log_uses_original_turn_and_replies_once(cs_db, m
     assert state.last_customer_message_id == first["id"]
 
 
-@pytest.mark.asyncio
 async def test_deferred_ticket_waits_for_authenticated_session_without_advancing(
     cs_db, monkeypatch
 ):
@@ -745,7 +734,6 @@ async def test_deferred_ticket_waits_for_authenticated_session_without_advancing
     assert "010066" in svc.list_messages(cid, cs_id)[-1]["body"]
 
 
-@pytest.mark.asyncio
 async def test_authenticated_ticket_follows_a_retrying_turn(cs_db, monkeypatch):
     from datetime import timedelta
 
@@ -814,7 +802,6 @@ async def test_authenticated_ticket_follows_a_retrying_turn(cs_db, monkeypatch):
     assert calls == ["owner-token"]
 
 
-@pytest.mark.asyncio
 async def test_ticket_intake_restart_reads_receipt_without_second_write(cs_db, monkeypatch):
     from app.application import client_product_issue_intake
 
@@ -852,7 +839,6 @@ async def test_ticket_intake_restart_reads_receipt_without_second_write(cs_db, m
     assert "010087" in svc.list_messages(cid, cs_id)[-1]["body"]
 
 
-@pytest.mark.asyncio
 async def test_capacity_rejects_excess_turns_before_database_checkout(monkeypatch):
     import asyncio
     from contextlib import contextmanager
@@ -899,7 +885,6 @@ async def test_capacity_rejects_excess_turns_before_database_checkout(monkeypatc
         await asyncio.gather(*tasks)
 
 
-@pytest.mark.asyncio
 async def test_independent_conversations_do_not_share_customer_turn_lock(monkeypatch):
     import asyncio
     from contextlib import contextmanager
@@ -946,7 +931,6 @@ async def test_independent_conversations_do_not_share_customer_turn_lock(monkeyp
     assert not module._customer_pending
 
 
-@pytest.mark.asyncio
 async def test_customer_turn_queue_is_bounded_and_released(monkeypatch):
     import asyncio
     from contextlib import contextmanager
@@ -994,7 +978,6 @@ async def test_customer_turn_queue_is_bounded_and_released(monkeypatch):
     assert not module._customer_pending
 
 
-@pytest.mark.asyncio
 async def test_company_reply_and_receipt_followup(cs_db, monkeypatch):
     from unittest.mock import AsyncMock
 
