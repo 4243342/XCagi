@@ -253,13 +253,19 @@ def _is_word_how_to(value: str) -> bool:
     )
 
 
-def requests_word_file(value: str) -> bool:
-    if _is_word_how_to(value):
-        return False
+def _mentions_word_file_action(value: str) -> bool:
     return len(value) <= _MAX_CHAT_INTENT_CHARS and _near(
         value, r"生成|制作|导出|创建|写一份|给我一份|create|generate|export",
         r"(?<![a-z])word(?![a-z])|docx", left=80, right=40,
-    ) and not is_negated_action_request(value)
+    )
+
+
+def requests_word_file(value: str) -> bool:
+    return (
+        not _is_word_how_to(value)
+        and _mentions_word_file_action(value)
+        and not is_negated_action_request(value)
+    )
 
 
 def _negates_host_tool_evidence(value: str) -> bool:
@@ -279,18 +285,46 @@ def _long_host_tool_evidence(value: str) -> bool:
     # Scan whole clauses so a negation in unrelated background does not hide a lookup.
     # An explicit new-line creation request starts a new obligation. Ordinary
     # line wrapping remains whitespace, including breaks between verb and target.
+    zh_action = r"(?:生成|制作|导出|创建|写一份|给我一份)"
+    en_action = r"(?:create|generate|export)\b"
+    zh_directive = r"(?:(?:根据|按照|基于|参照|使用|用)[^。.!?！？;；\r\n]{0,160}?)?"
+    en_directive = r"(?:(?:based on|using|use|following|according to)[ \t]+[^。.!?！？;；\r\n]{0,160}?)?"
+    zh_transition = r"(?:(?:现在|接下来|然后)[ \t]*)?"
+    en_transition = r"(?:(?:now|then|next)[ \t]+)?"
     creation_prefix = re.compile(
-        r"(?:(?:现在|接下来|然后)[ \t]*)?(?:请(?:帮我)?|帮我)[ \t]*(?:生成|制作|导出|创建)|"
-        r"(?:(?:now|then|next)[ \t]+)?please[ \t]+(?:create|generate|export)\b",
+        zh_transition + r"(?:请(?:帮我)?|帮我)[ \t]*" + zh_directive + zh_action
+        + "|" + en_transition + r"please[ \t]+" + en_directive + en_action,
         re.I,
     )
-    # Consume each newline/indentation run once, then check only its end.
-    # Do not retry an unbounded whitespace lookahead at every character.
-    value = re.sub(
-        r"[\r\n]+[ \t]*",
-        lambda match: "。" if creation_prefix.match(value, match.end()) else match.group(),
-        value,
+    bare_prefix = re.compile(
+        zh_transition + zh_directive + zh_action + "|" + en_transition + en_directive + en_action,
+        re.I,
     )
+
+    explanation_or_negation = re.compile(
+        r"(?:解释|介绍|说明|讲解|描述|不要|不用|无需|不必|别)(?:一下)?(?:如何|怎样|怎么)?[ \t]*"
+        + zh_action + r"$|(?:如何|怎样|怎么)[ \t]*" + zh_action
+        + r"$|\b(?:explain|describe|teach|show|tell|how|not|never)"
+        r"(?:[ \t]+(?:me|us|how|to|about))*[ \t]+" + en_action + r"$",
+        re.I,
+    )
+
+    def split_creation_line(match: re.Match[str]) -> str:
+        following = value[match.end() : match.end() + _MAX_CHAT_INTENT_CHARS]
+        explicit = creation_prefix.match(following)
+        if explicit and not explanation_or_negation.search(explicit.group()):
+            return "。"
+        bare = bare_prefix.match(following)
+        if bare and not explanation_or_negation.search(bare.group()):
+            # A bare verb may be an ordinary line wrap. Only separate it when
+            # the preceding line already contains a complete Word action.
+            previous = value[max(0, match.start() - _MAX_CHAT_INTENT_CHARS) : match.start()]
+            if _mentions_word_file_action(previous):
+                return "。"
+        return match.group()
+
+    # Consume each newline/indentation run once; all prefix work is bounded.
+    value = re.sub(r"[\r\n]+[ \t]*", split_creation_line, value)
     normalized = re.sub(r"\s+", " ", value)
     # Overlap exceeds the existing verb/target proximity and negation lengths.
     step = _MAX_CHAT_INTENT_CHARS - 256

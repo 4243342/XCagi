@@ -141,3 +141,44 @@ def test_long_word_how_to_keeps_clause_context(task, expected):
     from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
 
     assert requires_host_tool_evidence(task) is expected
+
+
+@pytest.mark.parametrize(
+    "prefix,suffix,expected",
+    [
+        ("zh", "\n请根据上述模板生成 Word 文件", True),
+        ("zh", "\n请按照模板要求制作 Word 文件", True),
+        ("zh", "\n生成 Word 文件", True),
+        ("zh", "\n根据上述模板导出 Word 文件", True),
+        ("en", "\nPlease use the template to generate a Word file", True),
+        ("en", "\nGenerate a Word file", True),
+        ("en", "\nBased on the template, create a Word file", True),
+        ("zh_sparse", "\n生成 Word 文件", True),
+        ("en_sparse", "\nPlease use the template to export a Word file", True),
+        ("zh_wrap", "\n生成 Word 报告？", False),
+        ("en_wrap", "\ngenerate a Word report?", False),
+        ("zh", "\n请说明如何生成 Word 文件", False),
+        ("en", "\nPlease explain how to generate a Word file", False),
+        ("zh", "\n请不要生成 Word 文件", False),
+        ("en", "\nPlease do not create a Word file", False),
+        ("zh", "\n请根据上述模板解释生成 Word 的步骤", False),
+        ("zh", "\n请生成\nWord 文件", True),
+        ("en", "\nPlease use the template to explain how to generate a Word file", False),
+        ("en", "\nPlease use the template to not generate a Word file", False),
+        ("zh", "\n请根据模板解释一下如何生成 Word 文件", False),
+        ("zh", "\n请根据模板不要生成 Word 文件", False),
+        ("zh", "\n请根据上述模板生成 Word 文件，另外核对客户档案总数", True),
+    ],
+)
+def test_long_word_how_to_independent_creation_line(prefix, suffix, expected):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    prefixes = {
+        "zh": "如何根据以下模板（" + "模板内容" * 1100 + "）生成 Word 报告",
+        "en": "How to use " + "sample " * 1000 + " to generate a Word report",
+        "zh_sparse": "如何根据以下模板（" + " " * 5000 + "）生成 Word 报告",
+        "en_sparse": "How to use " + " " * 5000 + " to generate a Word report",
+        "zh_wrap": "如何根据以下模板（" + "模板内容" * 1100 + "）",
+        "en_wrap": "How to use " + "sample " * 1000 + " to",
+    }
+    assert requires_host_tool_evidence(prefixes[prefix] + suffix) is expected
