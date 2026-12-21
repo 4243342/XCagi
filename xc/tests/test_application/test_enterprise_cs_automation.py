@@ -453,6 +453,7 @@ async def test_explicit_issue_uses_authenticated_idempotent_intake_without_model
         market_token="fixture-customer-token",
     )
     assert resumed["intake"]["owner_ticket_no"] == "CS-fixture"
+    assert "CS-fixture" in resumed["message"]["body"]
     if mode == "human":
         assert resumed["cs_status"] == "human_active"
     assert len([call for call in calls if call[2].get("method") == "POST"]) == 1
@@ -996,3 +997,55 @@ async def test_customer_turn_queue_is_bounded_and_released(monkeypatch):
     assert not module._turn_locks
     assert not module._turn_pending
     assert not module._customer_pending
+
+
+@pytest.mark.asyncio
+async def test_company_reply_and_receipt_followup(cs_db, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.application import client_product_issue_intake as intake
+    from app.application import market_account
+
+    monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "test-bridge")
+    ai = AsyncMock(
+        return_value={
+            "content": json.dumps(
+                {
+                    "action": "clarify",
+                    "risk_level": "low",
+                    "confidence": 0.94,
+                    "reply": "是哪个页面？",
+                }
+            )
+        }
+    )
+    monkeypatch.setattr(market_account, "_proxy_json", ai)
+    svc, cs, cid = _conversation(cs_db)
+    auto = EnterpriseCsAutomationService(cs_db)
+
+    async def ask(text):
+        row = svc.send_message(cid, 7, text, origin="customer")["message"]
+        result = await auto.handle_customer_message(
+            conversation_id=cid,
+            customer_user_id=7,
+            message_id=row["id"],
+            body=text,
+            market_token="demo",
+        )
+        return result["message"]["body"]
+
+    assert await ask("我这个软件有问题，怎么办？") == "是哪个页面？"
+    assert ai.await_args.args == ("POST", "/api/internal/cs-intake/enterprise-reply")
+    assert ai.await_args.kwargs["sensitive"] and ai.await_args.kwargs["retries"] == 1
+    num = "CI" + "ac" * 24
+    ticket = {"ticket_no": num, "user_id": 501, "lifecycle_label": "处理中"}
+    lookup = AsyncMock(return_value={"items": [ticket]})
+    monkeypatch.setattr(intake, "custom_delivery_remote_json", lookup)
+    svc.cs_reply(cid, f"已登记原始反馈，市场工单 {num}。处理范围待管理员核实。", origin="system")
+    assert "处理中" in await ask("我的工单处理得怎么样了？")
+    ticket["user_id"] = 999
+    assert "未查到" in await ask("我刚才那个问题修好了吗？")
+    svc.cs_reply(cid, "工单已受理，编号：010066。", origin="system")
+    assert "完整工单编号" in await ask("我的工单处理得怎么样了？")
+    assert lookup.await_count == 2
+    ai.assert_awaited_once()
