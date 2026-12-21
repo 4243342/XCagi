@@ -203,6 +203,7 @@ async def finalize_enterprise_login(
             )
             result["account_kind"] = account_kind
             result["company_brand"] = company_brand
+            result["market_user_id"] = market_user_id
             result["market_is_admin"] = market_is_admin
             result["market_is_enterprise"] = market_is_enterprise
             if market_token and not local_demo_market:
@@ -278,15 +279,9 @@ async def finalize_enterprise_login(
                 reload_enterprise_mods_after_login,
             )
 
-            market_user_id = None
-            raw_login = market_result.get("raw")
-            if isinstance(raw_login, dict):
-                raw_user = raw_login.get("user")
-                if isinstance(raw_user, dict) and raw_user.get("id") is not None:
-                    market_user_id = int(raw_user["id"])
             client_ids = await refresh_session_entitlements_from_market(
                 market_token=market_token,
-                market_user_id=market_user_id,
+                market_user_id=result.get("market_user_id"),
                 market_username=username,
                 session_id=str(session_id),
             )

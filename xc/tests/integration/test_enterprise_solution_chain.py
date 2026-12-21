@@ -422,6 +422,7 @@ def test_one_original_order_from_contact_to_desktop(
             if not result.get("success"):
                 raise AssertionError(str(result.get("message") or (result.get("error") or {}).get("code")))
             assert result["enterprise_solution_work_order"] == order
+            assert result["market_user_id"] == customer_id
             assert result["enterprise_solution_digest"] == offer["approval_digest"]
             session_id = result["session_id"]
             uid = result["user"]["id"]
@@ -537,6 +538,7 @@ def test_one_original_order_from_contact_to_desktop(
             }))
             assert second.get("success"), second.get("message")
             assert second["user"]["id"] == uid
+            assert second["market_user_id"] == customer_id
             from app.utils.security.password_hash import check_password_hash
             with state.actor.factory() as db:
                 owner = db.get(User, uid)
