@@ -415,8 +415,9 @@ html[data-workbench-theme='light'] .drawer-json { color: #515154; background: rg
     padding: 6px 10px;
   }
   .wb-topbar-left { max-width: 100%; gap: 4px; flex-wrap: wrap; }
-  .wb-topbar-center { order: -1; width: 100%; justify-content: flex-start; padding: 2px 0; }
+  .wb-topbar-center { order: -1; flex: 1 1 100%; min-height: 40px; padding-left: 44px; justify-content: flex-start; }
   .wb-target-name { font-size: 13px; max-width: 180px; }
+  .wb-target-id { max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wb-topbar-right { gap: 4px; flex-wrap: wrap; }
   .wb-btn { padding: 4px 8px; font-size: 10px; }
   .wb-target-tabs { gap: 1px; flex-wrap: wrap; }
