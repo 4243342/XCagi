@@ -17,7 +17,8 @@
     "xcagi-planner-excel-tools",
     "lan-gate-ai-employee",
     "attendance-industry",
-    "kellai"
+    "kellai",
+    "x-live-studio"
   ],
   "sku_bundled_mod_ids": [
     "xcagi-planner-bridge",
@@ -32,6 +33,7 @@
     "xcagi-customer-service-bridge",
     "xcagi-planner-excel-tools",
     "lan-gate-ai-employee",
-    "kellai"
+    "kellai",
+    "x-live-studio"
   ]
 }

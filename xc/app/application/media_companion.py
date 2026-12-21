@@ -16,7 +16,10 @@ from app.utils.path_io.path_utils import get_app_data_dir
 _IMAGE_DATA = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,(.+)$", re.S)
 _VIDEO_DATA = re.compile(r"^data:video/(mp4|webm|quicktime);base64,(.+)$", re.S)
 _IMAGE_SAVE = re.compile(r"(?:存|保存|收藏|收下|留着).{0,10}(?:表情包?|表情|图片?|图|照片)")
-_VIDEO_SAVE = re.compile(r"(?:存|保存|收藏|收下|留着).{0,10}(?:视频|短片|影片)")
+_VIDEO_SAVE = re.compile(
+    r"(?:请|麻烦|帮我|给我|你){0,3}(?:存|保存|收藏|收下|留着)(?:一下|这|个|段|条|发来的|我的|我发的){0,3}"
+    r"(?:视频|短片|影片)(?:吧|呀|啊|呗|[。！？!?\s])*"
+)
 _IMAGE_GENERATE = re.compile(
     r"(?:帮我|请|麻烦)?(?:生成|画|绘制|制作|做(?:一|1)?[张幅个份]?|来(?:一|1)?[张幅个]|整(?:一|1)?[张幅个])"
     r"[^。！？?!]{0,60}(?:图片|图|插画|头像|海报|表情包|表情)"
@@ -27,7 +30,10 @@ _VIDEO_GENERATE = re.compile(
     r"[^。！？?!]{0,60}(?:视频|短片|影片)"
 )
 _IMAGE_SEND = re.compile(r"(?:发|来|丢|整|给|要).{0,6}(?:表情包?|表情|图片?|图|照片)")
-_VIDEO_SEND = re.compile(r"(?:发|来|丢|整|给|要|播放|放).{0,8}(?:视频|短片|影片)")
+_VIDEO_SEND = re.compile(
+    r"^(?:麻烦|请|帮我|给我|你|我想|我要){0,3}(?:发|来|丢|整|给|要|播放|放)(?:我|给我|一下|一个|一段|一条|个|段|条|保存的|收藏的|之前的|这|一){0,5}"
+    r"(?:视频|短片|影片)(?:给我|吧|呀|啊|呗|看看|看一下|[。！？!?\s])*$"
+)
 _MAX_STICKER_BYTES = 8 * 1024 * 1024
 _MAX_STICKERS = 200
 _MAX_VIDEO_BYTES = 12 * 1024 * 1024
@@ -66,9 +72,15 @@ def detect_media_intent(
     text = str(message or "").strip()
     if not text:
         return None
+    # A video question can contain “我发的视频” or “画面”. Never turn it into an outbox action.
+    if has_video:
+        command = text.replace("[视频]", "").strip()
+        if _VIDEO_SAVE.fullmatch(command):
+            return "save_video"
+        return "send_video" if _VIDEO_SEND.fullmatch(command) else None
     if _IMAGE_SAVE.search(text):
         return "save_sticker"
-    if _VIDEO_SAVE.search(text):
+    if _VIDEO_SAVE.fullmatch(text):
         return "save_video"
     if _IMAGE_GENERATE.search(text):
         return "generate_image"
@@ -76,7 +88,7 @@ def detect_media_intent(
         return "generate_video"
     if _IMAGE_SEND.search(text):
         return "send_sticker"
-    if _VIDEO_SEND.search(text):
+    if _VIDEO_SEND.fullmatch(text):
         return "send_video"
     return None
 

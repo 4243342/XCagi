@@ -90,13 +90,16 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   // Hold only the most recent inline media in memory. Retries never consume the next draft.
   let latestMedia: { batch: TurnArtifactBatch; rows: unknown[] } | undefined
   function applyMedia(context: Record<string, unknown>, parts: string[], batch: TurnArtifactBatch, draft: boolean) {
-    if (!draft) {
-      if (latestMedia?.batch === batch) context.multimodal_attachments = latestMedia.rows
-      return
-    }
-    consumeMultimodalIntoPlannerContext(context, parts)
+    if (draft) consumeMultimodalIntoPlannerContext(context, parts)
+    else if (latestMedia?.batch === batch) context.multimodal_attachments = latestMedia.rows
     const rows = context.multimodal_attachments
-    if (Array.isArray(rows) && rows.some(r => r.kind === 'video' || r.kind === 'image')) latestMedia = { batch, rows }
+    if (Array.isArray(rows) && rows.some(r => r.kind === 'video' || r.kind === 'image')) {
+      // Caller history (even the attachment notice) excludes scoped accounts from vision.
+      // Only the server may supply conversation history for visual turns.
+      delete context.recent_messages
+      parts.shift()
+      if (draft) latestMedia = { batch, rows }
+    }
   }
   function artifactsForTurn(session: string, turn: string, options?: PlannerChatOptions, scope?: ChatRequestScope) {
     const retryOf = options?.retryOf
@@ -165,7 +168,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     const { batch: artifactBatch, includeDraft } = artifactsForTurn(scopedSessionId, turnId, plannerOpts, scope)
     const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch, includeDraft)
     applyMedia(contextPayload, contextParts, artifactBatch, includeDraft)
-    const linkedCount = compactHistory.length + (hasExcelContext ? 1 : 0)
+    const linkedCount = (contextPayload.recent_messages ? compactHistory.length : 1) + Number(hasExcelContext)
     if (isActive) lastRequestContextSummary.value = `已关联上下文：${contextParts.join(' + ')}（共 ${linkedCount}）`
     return {
       completeArtifacts: artifactBatch.complete,
@@ -256,7 +259,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
     const { batch: artifactBatch, includeDraft } = artifactsForTurn(scopedSessionId, turnId, undefined, scope)
     const hasExcelContext = applyArtifactContext(contextPayload, contextParts, artifactBatch, includeDraft)
     applyMedia(contextPayload, contextParts, artifactBatch, includeDraft)
-    const linkedCount = compactHistory.length + (hasExcelContext ? 1 : 0)
+    const linkedCount = (contextPayload.recent_messages ? compactHistory.length : 1) + Number(hasExcelContext)
     lastRequestContextSummary.value = `已关联上下文：${contextParts.join(' + ')}（共 ${linkedCount}）`
     const reqOpts = { signal: fetchOptions.signal }
     const batchBody = {

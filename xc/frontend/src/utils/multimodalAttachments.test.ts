@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { filesToMultimodalRows } from './multimodalAttachments'
 
 function makeFile(name: string, type: string, content = 'x'): File {
@@ -65,4 +65,23 @@ it('normalizes movie MIME even when the file picker reports none', async () => {
   expect(result).toMatchObject({ ok: true, rows: [
     { kind: 'video', mime_type: 'video/quicktime', data_url: expect.stringMatching(/^data:video\/quicktime;/) },
   ] })
+})
+
+it('samples oversized videos before reading data URLs and preserves the original label', async () => {
+  const file = makeFile('讲解.mp4', 'video/mp4')
+  Object.defineProperties(file, { size: { value: 30_000_000 }, webkitRelativePath: { value: '产品/讲解.mp4' } })
+  const sample = vi.fn().mockResolvedValue(new Blob(['frames'], { type: 'video/webm' }))
+  vi.doMock('./videoSamples', () => ({ videoSamples: sample }))
+  try {
+    const signal = new AbortController().signal
+    const result = await filesToMultimodalRows([file, makeFile('对照.png', 'image/png')], { signal })
+    expect(sample).toHaveBeenCalledWith(file, signal)
+    expect(result).toMatchObject({ ok: true, rows: [
+      { kind: 'video', filename: '产品/讲解.mp4', analysis_only: true, mime_type: 'video/webm', data_url: 'data:video/webm;base64,ZnJhbWVz' },
+      { kind: 'image' },
+    ] })
+    sample.mockRejectedValueOnce(new Error('broken'))
+    expect(await filesToMultimodalRows([file])).toMatchObject({ ok: false, error: expect.stringContaining('抽帧') })
+    await expect(filesToMultimodalRows([file], { signal: AbortSignal.abort() })).rejects.toMatchObject({ name: 'AbortError' })
+  } finally { vi.doUnmock('./videoSamples') }
 })
