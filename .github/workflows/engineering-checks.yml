@@ -59,6 +59,7 @@ jobs:
           tests/test_application/test_write_approval_flow.py
           tests/test_application/test_approval_transaction.py
           tests/application/test_employee_runtime.py
+          tests/application/test_employee_memory_isolation.py::test_invalid_execution_status_isolates_only_its_sql_memory_row
           tests/application/test_employee_runtime_write_approval.py
           tests/application/test_employee_plan_timezones.py
           tests/application/test_employee_monthly_admission.py
