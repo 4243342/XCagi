@@ -277,12 +277,22 @@ def _negates_host_tool_evidence(value: str) -> bool:
 def _long_host_tool_evidence(value: str) -> bool:
     # Normalize once, then bound every intent regex to the original limit.
     # Scan whole clauses so a negation in unrelated background does not hide a lookup.
+    # An explicit new-line creation request starts a new obligation. Ordinary
+    # line wrapping remains whitespace, including breaks between verb and target.
+    value = re.sub(
+        r"(?<![\r\n])[\r\n]+[ \t]*(?="
+        r"(?:请(?:帮我)?|帮我)[ \t]*(?:生成|制作|导出|创建)|"
+        r"please[ \t]+(?:create|generate|export)\b)",
+        "。",
+        value,
+        flags=re.I,
+    )
     normalized = re.sub(r"\s+", " ", value)
     if len(normalized) <= _MAX_CHAT_INTENT_CHARS:
         return requires_host_tool_evidence(normalized)
     # Overlap exceeds the existing verb/target proximity and negation lengths.
     step = _MAX_CHAT_INTENT_CHARS - 256
-    for match in re.finditer(r"[^。.!?！？]+", normalized):
+    for match in re.finditer(r"[^。.!?！？;；]+", normalized):
         clause = match.group()
         allow_word_file = not _is_word_how_to(clause)
         found = False
