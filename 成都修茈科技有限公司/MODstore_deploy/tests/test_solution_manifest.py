@@ -648,7 +648,12 @@ async def test_food_factory_summary_keeps_quote_and_all_steps(catalogue, monkeyp
         }
         for i, action in enumerate(actions)
     ]
-    response = {"delivery": STANDARD, "steps": steps, "context_sources": [1, 2], "summary_steps": [12, 12, 14]}
+    response = {
+        "delivery": STANDARD,
+        "steps": steps,
+        "context_sources": [1, 2],
+        "summary_steps": [12, 12, 14],
+    }
     monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
     monkeypatch.setattr(
@@ -789,7 +794,13 @@ async def test_enterprise_body_progresses_during_private_planning(catalogue, mon
         await allow_second.wait()
         yield {"type": "delta", "delta": json.dumps(steps[1], ensure_ascii=False) + ","}
         await allow_finish.wait()
-        yield {"type": "delta", "delta": json.dumps(steps[2], ensure_ascii=False) + '],"delivery":' + json.dumps(STANDARD) + "}"}
+        yield {
+            "type": "delta",
+            "delta": json.dumps(steps[2], ensure_ascii=False)
+            + '],"delivery":'
+            + json.dumps(STANDARD)
+            + "}",
+        }
         yield {"type": "finish", "finish_reason": "stop"}
 
     monkeypatch.setattr(facade, "chat_dispatch_stream", planning_stream)

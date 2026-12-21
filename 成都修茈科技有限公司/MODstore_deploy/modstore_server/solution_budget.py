@@ -112,11 +112,7 @@ def delivery_estimate(db, provider, model, effort):
         return (Decimal(0), Decimal(0)) if not any(inputs + outputs) else None
     if days[0] == days[1]:
         return None
-    row = (
-        db.query(AiModelPrice)
-        .filter_by(provider=provider, model=model, enabled=True)
-        .first()
-    )
+    row = db.query(AiModelPrice).filter_by(provider=provider, model=model, enabled=True).first()
     if (
         row
         and row.official_input_price_per_1k is not None
@@ -129,9 +125,9 @@ def delivery_estimate(db, provider, model, effort):
     if not all(x.is_finite() and x >= 0 for x in (incoming, outgoing)):
         return None
     return tuple(
-        (
-            (_DAY_COST * day + incoming * sent + outgoing * received) * _COST_FACTOR
-        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        ((_DAY_COST * day + incoming * sent + outgoing * received) * _COST_FACTOR).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         for day, sent, received in zip(days, inputs, outputs)
     )
 
@@ -216,7 +212,9 @@ def _public_manifest_costs(
         minimum += low
         scope = "项目预估总价" if selected else "软件与交付预估小计"
         lines.insert(2, f"- {scope}（新购）约 {_range(minimum, known + high)}。")
-        lines.append(f"- 定制交付预估 {_range(low, high)}。已有买断授权，扣除软件费后约 {_range(subtotal + low, subtotal + high)}。")
+        lines.append(
+            f"- 定制交付预估 {_range(low, high)}。已有买断授权，扣除软件费后约 {_range(subtotal + low, subtotal + high)}。"
+        )
     else:
         lines.append("- 交付工作量待核实，暂不估算项目总价。")
     budget = _budget_amount(requirements)

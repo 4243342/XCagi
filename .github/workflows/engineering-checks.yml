@@ -1423,7 +1423,7 @@ jobs:
         run: >-
           python -m pytest -q --tb=short tests/test_agent_butler_api.py tests/test_solution_advisor_catalog.py
           tests/test_solution_advisor_image.py tests/test_solution_advisor_checkout.py
-          tests/test_solution_delivery_budget.py
+          tests/test_solution_manifest.py tests/test_solution_delivery_budget.py
           tests/test_public_reception_business_first.py
           tests/test_xiaoc_cs_ssot.py tests/test_public_contact_privacy.py
           tests/test_site_backend_update_receipts.py

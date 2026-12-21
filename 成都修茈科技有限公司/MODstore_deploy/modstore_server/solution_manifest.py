@@ -749,7 +749,8 @@ def workflow_reply(
     requirements: str = "",
     summary_steps: tuple[int, ...] = (),
     commercial_terms: str = "",
-    candidates=None, delivery=None,
+    candidates=None,
+    delivery=None,
 ) -> str:
     steps = manifest["steps"]
     business_steps = [_customer_step(step["action"]) for step in steps]

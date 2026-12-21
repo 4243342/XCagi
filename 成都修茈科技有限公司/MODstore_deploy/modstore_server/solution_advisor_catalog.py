@@ -621,7 +621,8 @@ def _render_public_solution(
     candidates: dict,
     *,
     include_terms: bool,
-    question: str, delivery=None,
+    question: str,
+    delivery=None,
 ) -> dict:
     from modstore_server.agent_butler_api import HTTPException
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, workflow_reply
@@ -640,7 +641,8 @@ def _render_public_solution(
         draft,
         db=db,
         requirements=requirements,
-        summary_steps=summary_steps, delivery=delivery,
+        summary_steps=summary_steps,
+        delivery=delivery,
         commercial_terms=terms,
         candidates=candidates,
     )

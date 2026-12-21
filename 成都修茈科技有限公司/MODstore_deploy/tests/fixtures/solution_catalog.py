@@ -19,6 +19,7 @@ def catalogue(tmp_path, monkeypatch, signing_key):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
     engine = create_engine("sqlite://")
     from modstore_server.models import AiModelPrice, LlmBillingSettings
+
     AiModelPrice.__table__.create(engine)
     LlmBillingSettings.__table__.create(engine)
     User.__table__.create(engine)

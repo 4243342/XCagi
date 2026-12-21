@@ -909,7 +909,11 @@ async def _semantic_solution_requirements(
         public_capability_context,
         public_planning_catalog,
     )
-    from modstore_server.solution_budget import DELIVERY_PREVIEW, DELIVERY_RETRY, parse_delivery_plan
+    from modstore_server.solution_budget import (
+        DELIVERY_PREVIEW,
+        DELIVERY_RETRY,
+        parse_delivery_plan,
+    )
     from modstore_server.solution_manifest import (
         semantic_planning_messages,
         streaming_workflow_intro,
