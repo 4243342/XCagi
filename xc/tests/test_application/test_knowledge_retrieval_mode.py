@@ -302,3 +302,174 @@ def test_disabled_dense_lane_preserves_authorized_keyword_budget(
         assert [chunk["text"] for chunk in result["chunks"]] == ["visible passage"] * 5
     assert service.query_gaps(**gap_options) == before_gaps
     assert (gap_path.read_bytes() if gap_path.exists() else None) == before_gap_bytes
+
+
+@pytest.mark.parametrize("backend", ["none", "sqlite"])
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+def test_embedding_outage_is_not_a_knowledge_gap(tmp_path, monkeypatch, backend, failure):
+    available = True
+
+    def embedder(text: str) -> list[float]:
+        if text == "refund":
+            if not available:
+                if failure == "exception":
+                    raise OSError("synthetic embedding unavailable")
+                return []
+            return [1.0, 0.0]
+        if text == "unrelated":
+            return [0.0, 1.0]
+        return [1.0, 0.0]
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        vector_index_path=tmp_path / "vectors.sqlite",
+        vector_index_backend_name=backend,
+        embedder=embedder,
+        rebuild_workers_enabled=False,
+    )
+    monkeypatch.setattr(
+        "app.application.dataset_rag.retrieval._auto_rerank_available", lambda: False
+    )
+    assert service.ingest_document(
+        dataset_id="kb",
+        source="policy.md",
+        text="refund policy",
+        tenant_id="t1",
+        access_context=_ctx(),
+        chunk_strategy="fixed",
+    )["success"]
+    options = {"dataset_id": "kb", "tenant_id": "t1", "access_context": _ctx()}
+    gap_path = tmp_path / "dataset_query_gaps.json"
+    before = gap_path.read_bytes() if gap_path.exists() else None
+
+    def query(text: str, mode: str = "vector") -> dict:
+        return service.query(**options, query=text, retrieval_mode=mode, mmr_lambda=0.0)
+
+    assert query("refund")["chunks"]
+    available = False
+    for _ in range(2):
+        result = query("refund")
+        assert not result["success"] and not result["chunks"]
+        assert result["error_code"] == "vector_retrieval_unavailable"
+        assert result["index"]["vector_retrieval_incomplete"] is True
+    hybrid = query("refund", "hybrid")
+    assert hybrid["success"] and hybrid["chunks"]
+    assert hybrid["index"]["vector_retrieval_incomplete"] is True
+    keyword = query("refund", "keyword")
+    assert keyword["success"] and keyword["chunks"]
+    assert not keyword["index"].get("vector_retrieval_incomplete")
+    assert service.query_gaps(**options)["gaps"] == []
+    assert (gap_path.read_bytes() if gap_path.exists() else None) == before
+
+    available = True
+    assert query("refund")["chunks"]
+    miss = query("unrelated")
+    assert miss["success"] and not miss["chunks"]
+    gaps = service.query_gaps(**options)["gaps"]
+    assert [(gap["query"], gap["count"]) for gap in gaps] == [("unrelated", 1)]
+
+
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_multi_pool_embedding_outage_is_not_a_knowledge_gap(tmp_path, monkeypatch, failure, mode):
+    pooling = False
+    unavailable = False
+
+    def embedder(text):
+        if pooling and unavailable and text == "refund":
+            if failure == "exception":
+                raise OSError("synthetic fusion embedding unavailable")
+            return []
+        return [1.0, 0.0]
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        embedder=embedder,
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    monkeypatch.setattr(
+        "app.application.dataset_rag.retrieval._auto_rerank_available", lambda: False
+    )
+    for key in ("a", "b"):
+        assert service.ingest_document(
+            dataset_id=key,
+            source="policy.md",
+            text="refund policy",
+            tenant_id="t1",
+            access_context=_ctx(),
+            chunk_strategy="fixed",
+        )["success"]
+
+    rank = service._answers._pool_retrieve
+
+    def rank_in_pool(*args, **kwargs):
+        nonlocal pooling
+        assert args[0]
+        pooling = True
+        try:
+            return rank(*args, **kwargs)
+        finally:
+            pooling = False
+
+    monkeypatch.setattr(service._answers, "_pool_retrieve", rank_in_pool)
+    options = dict(
+        dataset_ids=["a", "b"],
+        query="refund",
+        tenant_id="t1",
+        access_context=_ctx(),
+        retrieval_mode=mode,
+        mmr_lambda=0.0,
+    )
+    assert service.multi_query(**options)["chunks"]
+    gap_path = tmp_path / "dataset_query_gaps.json"
+    before = gap_path.read_bytes() if gap_path.exists() else None
+    unavailable = True
+    result = service.multi_query(**options)
+    assert len(result["datasets"]) == 2
+    assert result["index"]["vector_retrieval_incomplete"] is True
+    if mode == "vector":
+        assert not result["success"] and not result["chunks"]
+        assert result["error_code"] == "vector_retrieval_unavailable"
+    else:
+        assert result["success"] and result["chunks"]
+        assert {row["dataset_id"] for row in result["chunks"]} <= {"a", "b"}
+    assert (gap_path.read_bytes() if gap_path.exists() else None) == before
+    unavailable = False
+    recovered = service.multi_query(**options)
+    assert recovered["success"] and recovered["chunks"]
+    assert not (recovered.get("index") or {}).get("vector_retrieval_incomplete")
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_low_relevance_refusal_distinguishes_vector_outage(tmp_path, monkeypatch, incomplete):
+    import asyncio
+
+    service = _service(tmp_path)
+    answers = service._answers
+    payload = {
+        "success": True,
+        "chunks": [{"source": "policy.md", "text": "partial evidence"}],
+        "answer_grounded": False,
+        "index": {"vector_retrieval_incomplete": incomplete},
+    }
+    monkeypatch.setattr(answers, "_query", lambda **kwargs: dict(payload))
+    gaps = []
+    monkeypatch.setattr(answers, "_record_query_gap", lambda *args: gaps.append(args))
+    result = answers.answer(dataset_id="kb", query="refund", tenant_id="t1")
+    assert result["no_answer"] is True
+
+    async def collect():
+        return [
+            event
+            async for event in answers.stream_answer(dataset_id="kb", query="refund", tenant_id="t1")
+        ]
+
+    meta, delta, done = asyncio.run(collect())
+    assert meta["event"] == "meta"
+    assert meta["data"].get("vector_retrieval_incomplete", False) is incomplete
+    assert done["event"] == "done" and done["data"]["no_answer"] is True
+    assert delta["data"]["text"] == done["data"]["answer"] == result["answer"]
+    assert ("暂无法确认" in result["answer"]) is incomplete
+    assert ("请补充资料" in result["answer"]) is not incomplete
+    assert len(gaps) == (0 if incomplete else 2)

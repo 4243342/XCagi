@@ -321,6 +321,8 @@ export interface KnowledgeBaseQueryResponse {
   version?: string
   metadata_filter?: Record<string, unknown>
   vector_backend_used?: boolean
+  /** SSE meta publishes this at the top level; synchronous queries use index. */
+  vector_retrieval_incomplete?: boolean
   index?: Record<string, unknown>
   grounding?: number
   min_relevance?: number
