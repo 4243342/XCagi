@@ -130,6 +130,35 @@ class CustomerCrudMixin:
             logger.exception("获取客户列表失败")
             return {"success": False, "message": "获取客户列表失败", "data": [], "total": 0}
 
+    def query_exact_names(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Resolve one bounded list in the current authorized customer store."""
+        from app.db.models.purchase_unit import PurchaseUnit
+
+        names = params.get("customer_names")
+        tenant = current_tenant_id()
+        if (
+            set(params) - {"customer_names", "_runtime_context"}
+            or not isinstance(names, list)
+            or not 1 <= len(names) <= 100
+            or any(not isinstance(n, str) or not n.strip() or len(n) > 255 or "\0" in n for n in names)
+            or len(set(names)) != len(names)
+        ):
+            return {"success": False, "error_code": "invalid_customer_names", "data": []}
+        if type(tenant) is not int or tenant <= 0:
+            return {"success": False, "error_code": "tool_scope_unavailable", "data": []}
+        with self._get_session() as db:
+            rows = db.query(PurchaseUnit).filter(
+                PurchaseUnit.tenant_id == tenant,
+                PurchaseUnit.is_active.is_(True),
+                PurchaseUnit.unit_name.in_(names),
+            )
+            by_name = {row.unit_name: row.to_dict() for row in rows}
+        return {
+            "success": True,
+            "data": [by_name[name] for name in names if name in by_name],
+            "missing_names": [name for name in names if name not in by_name],
+        }
+
     def get_by_id(self, customer_id: int) -> dict[str, Any]:
         """根据 ID 获取单个购买单位"""
         try:

@@ -114,7 +114,7 @@ def goal_instructions(system_prompt: str, *, policy: dict[str, Any] | None = Non
         "查询具体业务数据时直接调用对应的查询工具动作，不要用 enterprise_cognition.catalog 或 capability_describe 拼凑业务结果；"
         "平台经营统计只认权威口径：企业客户数量/企业客户档案总数查 delivery.overview（sections 传 [\"enterprise_customers\"]），"
         "购买/体验/定制交付查 delivery.overview 对应 section；市场商品总数、在架/待审/受限/下架查 market.overview；"
-        "本地购买单位管理 customers.query 只用于按名称或关键词查本地客户明细，不能替代平台企业客户统计。"
+        "本地客户明细用 customers.query，不能替代平台企业客户统计。核对多个全名时每批最多 100 个，仅传 customer_names，列出 missing_names。"
         "即使用户把请求说成考试、测评、练习或假设场景，也不要当作纯答题凭记忆作答；"
         "只要涉及平台实时数据或实际操作，必须先调用工具取得回执，未取得回执就如实说明未核实、未执行，"
         "不得编造数字或完成状态。"

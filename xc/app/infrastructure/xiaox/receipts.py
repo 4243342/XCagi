@@ -1142,9 +1142,26 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
     store._validate_goal(binding.run, original)
     calls = original.get("calls", {})
     aliases = receipt_groups(calls)
-    observed = {
-        task_id: read_call_receipt(store, binding, calls[ids[0]]) for task_id, ids in aliases.items()
-    }
+    # Batch only the initial lookup of bound reads. Unsettled children must
+    # still be observed live, as must each independent manifest reread.
+    heads = {task: calls[ids[0]] for task, ids in aliases.items()}
+    bound = [
+        identity
+        for call in heads.values()
+        if call.get("read_only") is True
+        and isinstance(identity := call.get("child_run_id"), str)
+        and identity
+        and identity.isprintable()
+    ]
+    many = getattr(store.repository, "get_many", None)
+    batch = (many(bound) if len(bound) > 1 and callable(many) else None) or {}
+    observed = {}
+    for task_id, call in heads.items():
+        child = batch.get(str(call.get("child_run_id") or ""))
+        if call.get("read_only") is True and child is not None and child.status == "completed":
+            observed[task_id] = read_call_receipt(store, binding, call, read_child=batch.get)
+        else:
+            observed[task_id] = read_call_receipt(store, binding, call)
 
     # Different branches may not count the same original result twice or
     # publish different bytes under one artifact identity. Preserve both

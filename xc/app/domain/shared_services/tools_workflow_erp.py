@@ -65,6 +65,8 @@ def _registered_router_customers(
             or {}
         )
     if action == "query":
+        if "customer_names" in params or any(isinstance(v, list) for v in params.values()):
+            return svc.query_exact_names(params)
         if "id" in params or "customer_id" in params:
             raw_id = params.get("id") if params.get("id") is not None else params.get("customer_id")
             text_id = str(raw_id).strip()

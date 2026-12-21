@@ -12,6 +12,7 @@ from app.domain.enterprise_cognition.contracts import ENTERPRISE_INPUT_SCHEMAS
 from app.domain.excel import EXCEL_HEADER_ROW
 from app.domain.office_draft import DRAFT, DRAFT_SCHEMA
 from app.domain.shared_services.kellai_tool_contract import KELLAI_INPUT_SCHEMAS
+from app.domain.shared_services.tools_workflow_business_db import BUSINESS_READ_ID_LIMIT
 from app.domain.task_lifecycle.subtask_contract import EmployeeAssignment
 
 from .report_input_schemas import REPORT_INPUT_SCHEMAS
@@ -199,18 +200,25 @@ _SPECIAL_INPUT_SCHEMAS: dict[tuple[str, str], dict[str, Any]] = {
             },
         },
     },
-    ("business_db", "read"): _object_schema(
-        ["entity"],
-        {
-            "entity": {
-                "type": "string",
-                "enum": ["customers", "products", "materials", "shipment_records"],
+    ("business_db", "read"): {
+        "type": "object",
+        "required": ["entity"],
+        "additionalProperties": {"not": {"type": "array"}},
+        "dependentSchemas": {"ids": {"maxProperties": 2}},
+        "not": {"required": ["customer_names"]},
+        "properties": {
+            "entity": {"type": "string", "enum": _BUSINESS_ENTITIES},
+            "ids": {
+                "type": "array", "minItems": 1, "maxItems": BUSINESS_READ_ID_LIMIT,
+                "items": {"type": "integer", "minimum": 1, "maximum": 2**63 - 1},
+                "uniqueItems": True,
+                "description": "仅与 entity 一起使用。按输入顺序读取指定 ID，未命中的记录省略。",
             },
             "id": {"type": "integer", "minimum": 1},
             "keyword": {"type": "string"},
             "query": {"type": "string"},
         },
-    ),
+    },
     ("business_db", "write"): _object_schema(
         ["entity", "operation", "payload"],
         {

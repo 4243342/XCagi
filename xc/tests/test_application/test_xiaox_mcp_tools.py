@@ -7,12 +7,15 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
+from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_xiaox_tools import (
@@ -94,45 +97,16 @@ def test_employee_mcp_action_uses_canonical_nested_contract():
         "properties": {**generic.input_schema["properties"], "params": spec.input_schema},
     })
     base = {"tool_id": "employee", "action": "execute", "call_id": "one", "schema_digest": "a" * 64}
-    assert any(
-        error.validator == "type"
-        for error in validator.iter_errors(
-            {
-                **base,
-                "params": {
-                    "employee_id": "excel-template-write-employee",
-                    "task": "写入工作簿",
-                    "input": '{"plan":{}}',
-                },
-            }
-        )
-    )
-    assert not list(
-        validator.iter_errors(
-            {
-                **base,
-                "params": {
-                    "employee_id": "quote-agent",
-                    "task": "Prepare a quote",
-                    "input": {"customer": "Acme Trading"},
-                },
-            }
-        )
-    )
-    reader = {
-        "employee_id": "excel-full-read-employee",
-        "task": "读取工作簿",
-        "input": {"user_request": "读取原卷"},
-    }
-    assert list(validator.iter_errors({**base, "params": reader}))
-    assert not list(
-        validator.iter_errors(
-            {
-                **base,
-                "params": {**reader, "input": {"upload_id": "owned-upload-id"}},
-            }
-        )
-    )
+
+    def errors(employee_id, task, payload):
+        params = {"employee_id": employee_id, "task": task, "input": payload}
+        return list(validator.iter_errors({**base, "params": params}))
+
+    invalid = errors("excel-template-write-employee", "写入工作簿", '{"plan":{}}')
+    assert any(error.validator == "type" for error in invalid)
+    assert not errors("quote-agent", "Prepare a quote", {"customer": "Acme Trading"})
+    assert errors("excel-full-read-employee", "读取工作簿", {"user_request": "读取原卷"})
+    assert not errors("excel-full-read-employee", "读取工作簿", {"upload_id": "owned-upload-id"})
 
 
 def test_projected_workbook_reader_exposes_required_source_to_model():
@@ -154,6 +128,20 @@ def test_projected_workbook_reader_exposes_required_source_to_model():
     assert not list(validator.iter_errors({**envelope, "params": {"file_path": "owned-upload-id"}}))
 
 
+def _mcp_app(setup, run_id=None, token=None):
+    app = FastAPI()
+    app.include_router(router)
+    bridge = XiaoxToolBridge(setup.store, run_id=run_id) if run_id else setup.bridge
+    bridge.run_id = run_id or setup.run.run_id
+    app.state.xiaox_binding_store = setup.store
+    app.state.xiaox_tool_bridge = bridge
+    app.state.xiaox_run_id = bridge.run_id
+    return app, {
+        "Authorization": f"Bearer {token or setup.grant.mcp_token}",
+        "Accept": "application/json, text/event-stream",
+    }
+
+
 def _initialize_mcp(client, path, headers):
     response = client.post(
         path, headers=headers,
@@ -170,25 +158,56 @@ def _initialize_mcp(client, path, headers):
     return session_id
 
 
-def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge_setup):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
+def _tool_call(client, headers, request_id, name, *, private=(), **arguments):
+    response = client.post(MCP_PATH, headers=headers, json={
+        "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    })
+    assert response.status_code == 200, response.text
+    assert all(value not in response.text for value in private)
+    payload = response.json()
+    assert payload["id"] == request_id
+    result = payload["result"]
+    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    return result
 
-    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
+
+def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
+    setup = bridge_setup
+    app, headers = _mcp_app(setup)
+    names = [f"客户-{i}" for i in range(95)] + ["甲_厂", "甲%厂", "未建档", "停用", "外部"]
+    from app.db.models.purchase_unit import PurchaseUnit
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    with tenant_scope(setup.actor.tenant_id), setup.actor.factory.begin() as db:
+        db.add_all(PurchaseUnit(unit_name=n, tenant_id=setup.actor.tenant_id) for n in names[:97] + ["甲乙厂"])
+        db.add(PurchaseUnit(unit_name="停用", tenant_id=setup.actor.tenant_id, is_active=False))
+    with tenant_scope(setup.actor.tenant_id + 1), setup.actor.factory.begin() as db:
+        db.add(PurchaseUnit(unit_name="外部", tenant_id=setup.actor.tenant_id + 1))
+    with TestClient(app) as client:
+        _initialize_mcp(client, MCP_PATH, headers)
+
+        def call(i, name, **fields):
+            args = {"tool_id": "customers", "action": "query", **fields}
+            return _tool_call(client, headers, i, name, **args)["structuredContent"]
+
+        spec = call(1, "capability_describe")["capability"]
+        assert spec["input_schema"]["properties"]["customer_names"]["maxItems"] == 100
+        result = call(2, "execute_action", schema_digest=spec["schema_digest"], params={"customer_names": names})
+        assert result["verified"] and result["success"]
+        data = result["tool_calls"][0]["output"]
+        assert [row["customer_name"] for row in data["data"]] == names[:97]
+        assert data["missing_names"] == names[97:]
+    snapshot = setup.store.receipt_snapshot(setup.run.run_id)
+    assert len(snapshot) == 1 and snapshot[0]["receipt"]["verified"]
+
+
+def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge_setup):
     from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 
     setup = bridge_setup
-    app = FastAPI()
-    app.state.xiaox_binding_store = setup.store
-    app.state.xiaox_tool_bridge = setup.bridge
-    app.state.xiaox_run_id = setup.run.run_id
-    setup.bridge.run_id = setup.run.run_id
-    app.include_router(router)
-    headers = {
-        "Authorization": f"Bearer {setup.grant.mcp_token}",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-06-18",
-    }
+    app, headers = _mcp_app(setup)
+    headers["MCP-Protocol-Version"] = "2025-06-18"
     with TestClient(app) as client:
         denied = client.post(
             MCP_PATH,
@@ -208,122 +227,50 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
         assert not advertised.intersection({"execute_market_overview", "execute_delivery_overview"})
         # MCP SDK v2 removed automatic lowlevel tool-schema validation.
         # Extra model-supplied authority fields must fail before the business bridge.
-        malformed = client.post(
-            MCP_PATH,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_action",
-                    "arguments": {
-                        "tool_id": "customers",
-                        "action": "create",
-                        "call_id": "tampered",
-                        "params": {"unit_name": "fixture"},
-                        "approved": True,
-                    },
-                },
-            },
+        action = {"tool_id": "customers", "action": "create"}
+        args = {**action, "call_id": "tampered", "params": {"unit_name": "fixture"}}
+        tool_error = _tool_call(
+            client, headers, 4, "execute_action", **args, approved=True, private=("fixture", "tampered")
         )
-        assert malformed.status_code == 200
-        tool_error = malformed.json()["result"]
         assert tool_error["isError"] is True
         assert tool_error["structuredContent"] == {
             "success": False,
             "verified": False,
             "status": "not_started",
             "error_code": "invalid_arguments",
-            "message": "工具参数不满足已发布的能力契约",
+            "message": (
+                "未执行。请按已查到的契约传入 tool_id、action 和 params 对象，"
+                "将业务必填字段放在 params 内，不要重复提交空对象。没有回执不得声称已生成或待审批。"
+            ),
             "schema_violation": {
                 "path": "$",
                 "validator": "additionalProperties",
                 "allowed": ["tool_id", "action", "call_id", "goal_node_id", "schema_digest", "params"],
             },
         }
-        assert json.loads(tool_error["content"][0]["text"]) == tool_error["structuredContent"]
-        assert "fixture" not in malformed.text and "tampered" not in malformed.text
         assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
-        action = {"tool_id": "customers", "action": "create"}
         spec = setup.bridge.invoke(setup.grant.mcp_token, "capability_describe", action)[
             "capability"
         ]
-        repaired = client.post(
-            MCP_PATH,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute_action",
-                    "arguments": {
-                        **action,
-                        "call_id": "tampered",
-                        "params": {"unit_name": "fixture"},
-                        "schema_digest": spec["schema_digest"],
-                    },
-                },
-            },
-        ).json()["result"]["structuredContent"]
+        repaired = _tool_call(
+            client, headers, 5, "execute_action", **args, schema_digest=spec["schema_digest"]
+        )["structuredContent"]
         assert repaired["pending_approval"] is True and repaired["verified"] is False
         assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1
-        result = client.post(
-            MCP_PATH,
-            headers=headers,
-            json={
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {"name": "request_input", "arguments": {"question": "请提供日期"}},
-            },
-        )
-        assert result.status_code == 200, result.text
-        assert result.json()["result"]["structuredContent"]["needs_user_input"] is True
+        result = _tool_call(client, headers, 3, "request_input", question="请提供日期")
+        assert result["structuredContent"]["needs_user_input"] is True
 
 
 def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
-
     setup = bridge_setup
-    app = FastAPI()
-    app.include_router(router)
-    app.state.xiaox_binding_store = setup.store
-    app.state.xiaox_tool_bridge = setup.bridge
-    app.state.xiaox_run_id = setup.run.run_id
-    setup.bridge.run_id = setup.run.run_id
-    headers = {
-        "Authorization": f"Bearer {setup.grant.mcp_token}",
-        "Accept": "application/json, text/event-stream",
-    }
+    app, headers = _mcp_app(setup)
     with TestClient(app) as client:
         _initialize_mcp(client, MCP_PATH, headers)
         for index in range(12):
-            response = client.post(
-                MCP_PATH,
-                headers=headers,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": index + 10,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "execute_action",
-                        "arguments": {
-                            "tool_id": "customers",
-                            "action": "create",
-                            "call_id": f"invalid-{index}",
-                            "params": {},
-                            "approved": True,
-                        },
-                    },
-                },
-            )
-            assert response.status_code == 200, response.text
-            result = response.json()["result"]["structuredContent"]
+            result = _tool_call(
+                client, headers, index + 10, "execute_action", tool_id="customers", action="create",
+                call_id=f"invalid-{index}", params={}, approved=True,
+            )["structuredContent"]
             assert result["status"] == "not_started"
             if result["error_code"] == "tool_loop_detected":
                 break
@@ -337,11 +284,8 @@ def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
 
 @pytest.mark.parametrize("allowed_actions", [["customers.query"], []])
 def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup, allowed_actions):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from jsonschema import Draft202012Validator
 
-    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
 
     setup = bridge_setup
     run = AgentRun(user_id=setup.run.user_id, message="列出可用能力", status="running")
@@ -349,15 +293,7 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
     _bind_goal(run)
     setup.store.repository.save(run)
     grant = setup.store.create(run.run_id, allowed_actions=allowed_actions)
-    app = FastAPI()
-    app.include_router(router)
-    app.state.xiaox_binding_store = setup.store
-    app.state.xiaox_tool_bridge = XiaoxToolBridge(setup.store, run_id=run.run_id)
-    app.state.xiaox_run_id = run.run_id
-    headers = {
-        "Authorization": f"Bearer {grant.mcp_token}",
-        "Accept": "application/json, text/event-stream",
-    }
+    app, headers = _mcp_app(setup, run.run_id, grant.mcp_token)
     with TestClient(app) as client:
         _initialize_mcp(client, MCP_PATH, headers)
 
@@ -424,23 +360,13 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
 
 
 def test_private_mcp_initialize_and_list_cannot_borrow_another_run_token(bridge_setup):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
-
     setup = bridge_setup
     other = AgentRun(user_id=setup.run.user_id, message="another task", status="running")
     other.metadata["runtime_context"] = setup.actor.context
     _bind_goal(other)
     setup.store.repository.save(other)
     token = setup.store.create(other.run_id).mcp_token
-    app = FastAPI()
-    app.state.xiaox_binding_store = setup.store
-    app.state.xiaox_tool_bridge = XiaoxToolBridge(setup.store, run_id=setup.run.run_id)
-    app.state.xiaox_run_id = setup.run.run_id
-    app.include_router(router)
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+    app, headers = _mcp_app(setup, setup.run.run_id, token)
     with TestClient(app) as client:
         for method in ("initialize", "tools/list"):
             response = client.post(
@@ -458,19 +384,10 @@ def test_private_mcp_initialize_and_list_cannot_borrow_another_run_token(bridge_
 def test_mcp_session_survives_concurrent_posts_and_rejects_foreign_session(bridge_setup):
     from concurrent.futures import ThreadPoolExecutor
 
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
 
-    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
 
     setup = bridge_setup
-    app = FastAPI()
-    app.state.xiaox_binding_store = setup.store
-    app.state.xiaox_tool_bridge = setup.bridge
-    app.state.xiaox_run_id = setup.run.run_id
-    setup.bridge.run_id = setup.run.run_id
-    app.include_router(router)
-    headers = {"Authorization": f"Bearer {setup.grant.mcp_token}", "Accept": "application/json, text/event-stream"}
+    app, headers = _mcp_app(setup)
     with TestClient(app) as client:
         manager = app.state.xiaox_mcp_manager
         session_id = _initialize_mcp(client, MCP_PATH, headers)
@@ -494,43 +411,15 @@ def test_mcp_concurrent_initialization_and_tool_calls_keep_sessions_isolated(bri
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
-
     setup = bridge_setup
-    app = FastAPI()
-    app.state.xiaox_binding_store = setup.store
-    app.state.xiaox_tool_bridge = setup.bridge
-    app.state.xiaox_run_id = setup.run.run_id
-    setup.bridge.run_id = setup.run.run_id
-    app.include_router(router)
-    base_headers = {
-        "Authorization": f"Bearer {setup.grant.mcp_token}",
-        "Accept": "application/json, text/event-stream",
-    }
-
+    app, base_headers = _mcp_app(setup)
     with TestClient(app) as client:
         manager = app.state.xiaox_mcp_manager
         original = dict(base_headers)
         original_id = _initialize_mcp(client, MCP_PATH, original)
 
         def call(headers, request_id, name, arguments):
-            response = client.post(
-                MCP_PATH,
-                headers=headers,
-                json={
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments},
-                },
-            )
-            assert response.status_code == 200, response.text
-            payload = response.json()
-            assert payload["id"] == request_id
-            result = payload["result"]["structuredContent"]
+            result = _tool_call(client, headers, request_id, name, **arguments)["structuredContent"]
             assert result["success"] is True, result.get("error_code")
             return result
 

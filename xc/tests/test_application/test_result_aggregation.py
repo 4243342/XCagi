@@ -11,16 +11,23 @@ import pytest
 from app.application.agent_orchestrator.run_audit_scope import collect_result_manifest
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
+from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+from app.db.models.product import Product
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
 from app.domain.task_lifecycle.results import ResultManifest
+from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
+from app.infrastructure.tenant_scope import owned_tenant_scope
+from app.infrastructure.xiaox import receipts
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
+from app.utils.json_safe import json_safe
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.result_verification import _adapter, _passed
 from tests.fixtures.result_verification import result_source as _source
 from tests.fixtures.xiaox_goal_review import goal, response, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.test_application.test_xiaox_binding import make_binding
+from tests.test_application.test_xiaox_hierarchy_binding import claim, node, revise, revision
 
 
 @pytest.fixture(autouse=True)
@@ -181,31 +188,34 @@ def test_original_sql_restart_restores_same_tree_without_business_replay(
     assert len(reopened.get(child.run_id).tool_calls) == 1
 
 
+def _claim_read(store, run, grant, identity, tool, action, params):
+    call, _ = store.claim_call(
+        run.run_id,
+        identity,
+        tool_id=tool,
+        action=action,
+        params=params,
+        read_only=True,
+        generation=grant.binding.metadata["generation"],
+    )
+    return call
+
+
 def test_native_receipt_distinguishes_contract_control_from_independent_facts(
     monkeypatch, trusted_actor
 ):
-    from app.infrastructure.xiaox.receipts import read_call_receipt
-
     actor = trusted_actor()
     store, parent, grant = make_binding(actor)
     _adapter(
         monkeypatch,
         lambda **_: {"status": "inconclusive", "code": "result_verifier_unavailable", "checks": []},
     )
-    call, _ = store.claim_call(
-        parent.run_id,
-        "control",
-        tool_id="result_fixture",
-        action="read",
-        params={"index": 44},
-        read_only=True,
-        generation=grant.binding.metadata["generation"],
-    )
+    call = _claim_read(store, parent, grant, "control", "result_fixture", "read", {"index": 44})
     child = _source(44, parent, context=actor.context, control=True, task_id=call["child_task_id"])
     store.repository.save(child)
     store.record_call(parent.run_id, "control", child_run_id=child.run_id)
     binding = store.get(parent.run_id)
-    observed = read_call_receipt(store, binding, binding.metadata["calls"]["control"])
+    observed = receipts.read_call_receipt(store, binding, binding.metadata["calls"]["control"])
     assert observed["status"] == "completed" and observed["success"] is True, observed
     assert observed["contract_checked"] is True and observed["verified"] is False
     assert observed["result_manifest"]["sources"][0]["verification_status"] == "contract_checked"
@@ -226,22 +236,13 @@ def test_authorized_personal_receipt_collects_empty_tenant_subtree_without_relax
         attach_child_result,
         project_child_results,
     )
-    from app.infrastructure.xiaox.receipts import read_call_receipt
 
     actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
     store, parent, grant = make_binding(actor)
     _adapter(monkeypatch, lambda **_: _passed())
-    call, _ = store.claim_call(
-        parent.run_id,
-        "personal-read",
-        tool_id="result_fixture",
-        action="read",
-        params={"index": 44},
-        read_only=True,
-        generation=grant.binding.metadata["generation"],
+    call = _claim_read(
+        store, parent, grant, "personal-read", "result_fixture", "read", {"index": 44}
     )
-    from app.db.models.agent import AgentRunRecord
-    from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
     context = {**actor.context, "tenant_id": ""}
     child = _source(44, parent, context=context, task_id=call["child_task_id"])
@@ -263,7 +264,9 @@ def test_authorized_personal_receipt_collects_empty_tenant_subtree_without_relax
         record.payload_json = json.dumps(payload, ensure_ascii=False)
     store.record_call(parent.run_id, "personal-read", child_run_id=child.run_id)
     with store.scope(grant.mcp_token) as binding:
-        observed = read_call_receipt(store, binding, binding.metadata["calls"]["personal-read"])
+        observed = receipts.read_call_receipt(
+            store, binding, binding.metadata["calls"]["personal-read"]
+        )
     assert observed["success"] is True and observed["verified"] is True, observed
     manifest = observed["result_manifest"]
     assert manifest["complete"] is True and manifest["tenant_id"] == ""
@@ -297,8 +300,6 @@ def test_personal_result_scope_rejects_foreign_owner_and_empty_tenant_crossing(
 
 
 def test_snapshot_deduplicates_thousand_calls_and_commits_one_cas(monkeypatch, trusted_actor):
-    from app.infrastructure.xiaox import receipts
-
     store, run, _ = make_binding(trusted_actor())
 
     def seed(_run, metadata):
@@ -324,7 +325,7 @@ def test_snapshot_deduplicates_thousand_calls_and_commits_one_cas(monkeypatch, t
 
     store.update(run.run_id, seed)
     observed = Mock(
-        side_effect=lambda _store, _binding, call: {
+        side_effect=lambda _store, _binding, call, **_: {
             "run_id": call["child_run_id"],
             "task_id": call["child_task_id"],
             "status": "completed",
@@ -351,8 +352,6 @@ def test_hierarchy_thousand_call_aliases_share_one_original_readback_and_budget(
     monkeypatch, trusted_actor
 ):
     from app.domain.task_lifecycle.hierarchy import hierarchy_snapshot
-    from app.infrastructure.xiaox import receipts
-    from tests.test_application.test_xiaox_hierarchy_binding import claim, node, revise, revision
 
     actor = trusted_actor()
     store, run, grant = make_binding(actor)
@@ -410,11 +409,15 @@ def test_hierarchy_thousand_call_aliases_share_one_original_readback_and_budget(
     assert store.get(run.run_id).run.metadata["ai_cost_units_total"] == 1
 
 
+def _product_rows(rows):
+    return [
+        json_safe({column.name: getattr(row, column.name) for column in Product.__table__.columns})
+        for row in rows
+    ]
+
+
 def _real_sql_receipt_batch(actor, count, *, no_effect=False):
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-    from app.db.models.product import Product
-    from app.infrastructure.tenant_scope import owned_tenant_scope
-    from app.utils.json_safe import json_safe
 
     store, parent, grant = make_binding(actor)
     store.update(
@@ -427,12 +430,7 @@ def _real_sql_receipt_batch(actor, count, *, no_effect=False):
         ]
         db.add_all(products)
         db.flush()
-        originals = [
-            json_safe(
-                {column.name: getattr(row, column.name) for column in Product.__table__.columns}
-            )
-            for row in products
-        ]
+        originals = _product_rows(products)
     calls, children = {}, []
     spec = get_tool_action_spec("business_db", "read")
     assert spec is not None and spec.read_only
@@ -521,11 +519,6 @@ def _bound_parent_metadata_copies(monkeypatch, parent_id, call_count):
 
 
 def test_real_sql_thousand_distinct_receipts_bound_parent_copy_work(monkeypatch, trusted_actor):
-    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
-    from app.db.models.product import Product
-    from app.infrastructure.tenant_scope import owned_tenant_scope
-    from app.utils.json_safe import json_safe
-
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     actor = trusted_actor(role="admin")
     store, parent, original_calls, original_products = _real_sql_receipt_batch(actor, 1000)
@@ -584,12 +577,7 @@ def test_real_sql_thousand_distinct_receipts_bound_parent_copy_work(monkeypatch,
     assert reopened.receipt_snapshot(parent.run_id) == rows
     assert commits == [] and reopened.repository.get(parent.run_id).to_dict() == before_reopen
     with owned_tenant_scope(actor.tenant_id), actor.factory() as db:
-        observed = [
-            json_safe(
-                {column.name: getattr(row, column.name) for column in Product.__table__.columns}
-            )
-            for row in db.query(Product).order_by(Product.id)
-        ]
+        observed = _product_rows(db.query(Product).order_by(Product.id))
     assert observed == original_products  # receipt collection cannot replay a business write
 
 
@@ -611,16 +599,14 @@ def test_real_sql_resume_failures_bound_parent_copy_work(monkeypatch, trusted_ac
 def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
     monkeypatch, trusted_actor
 ):
-    from app.infrastructure.xiaox.receipts import read_call_receipt
-
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     store, parent, _, _ = _real_sql_receipt_batch(trusted_actor(role="admin"), 2)
-    store.receipt_snapshot(parent.run_id)
+    original = store.receipt_snapshot(parent.run_id)
     binding = store.get(parent.run_id)
     call = binding.run.metadata["xiaox_runtime"]["calls"]["c0000"]
     before = copy.deepcopy(binding.run.to_dict())
     child_before = copy.deepcopy(store.repository.get(call["child_run_id"]).to_dict())
-    receipt = read_call_receipt(store, binding, call)
+    receipt = receipts.read_call_receipt(store, binding, call)
     assert receipt["verified"] is True
     assert binding.run.to_dict() == before
     # A consumer may edit its returned representation without changing the
@@ -632,6 +618,27 @@ def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
     assert binding.run.to_dict() == before
     assert store.repository.get(parent.run_id).to_dict() == before
     assert store.repository.get(call["child_run_id"]).to_dict() == child_before
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(store.repository, "get_many", None)
+        assert store.receipt_snapshot(parent.run_id) == original
+    many = store.repository.get_many
+
+    def change_after_read(ids):
+        children = many(ids)
+        assert len(children) == len(ids) == 2
+        with store.repository.transaction() as db:
+            db.delete(db.get(AgentRunRecord, call["child_run_id"]))
+        return children
+
+    monkeypatch.setattr(store.repository, "get_many", change_after_read)
+    rows = store.receipt_snapshot(parent.run_id)
+    assert len(rows) == len(original) == 3
+    for row in rows:
+        if row["child_run_id"] == call["child_run_id"]:
+            assert row["receipt"]["status"] == "unknown" and not row["receipt"]["verified"]
+        else:
+            assert row["receipt"]["verified"]
 
 
 @pytest.mark.parametrize(
@@ -647,8 +654,6 @@ def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
 def test_snapshot_rejects_hierarchy_identity_changed_before_cas(
     monkeypatch, trusted_actor, field, changed
 ):
-    from app.infrastructure.xiaox import receipts
-    from tests.test_application.test_xiaox_hierarchy_binding import claim, node, revise, revision
 
     store, run, grant = make_binding(trusted_actor())
     revise(store, run, grant, revision(node()))
@@ -691,18 +696,8 @@ def test_snapshot_rejects_hierarchy_identity_changed_before_cas(
 def test_snapshot_never_overwrites_concurrent_registration_or_newer_result(
     monkeypatch, trusted_actor, race
 ):
-    from app.infrastructure.xiaox import receipts
-
     store, run, grant = make_binding(trusted_actor())
-    call, _ = store.claim_call(
-        run.run_id,
-        "original",
-        tool_id="read",
-        action="query",
-        params={},
-        read_only=True,
-        generation=grant.binding.metadata["generation"],
-    )
+    call = _claim_read(store, run, grant, "original", "read", "query", {})
     store.record_call(run.run_id, "original", child_run_id="child")
     original = {
         "run_id": "child",
@@ -724,15 +719,7 @@ def test_snapshot_never_overwrites_concurrent_registration_or_newer_result(
                 lambda _run, metadata: metadata.update(generation=metadata["generation"] + 1),
             )
         else:
-            store.claim_call(
-                run.run_id,
-                "new",
-                tool_id="read",
-                action="query",
-                params={"new": True},
-                read_only=True,
-                generation=grant.binding.metadata["generation"],
-            )
+            _claim_read(store, run, grant, "new", "read", "query", {"new": True})
         return original
 
     monkeypatch.setattr(receipts, "read_call_receipt", read)
@@ -860,17 +847,8 @@ def test_native_employee_and_sql_leaf_share_original_goal_gate(
 
 
 def test_late_descendant_snapshot_cannot_erase_newer_verified_version(monkeypatch, trusted_actor):
-
     store, run, grant = make_binding(trusted_actor())
-    call, _ = store.claim_call(
-        run.run_id,
-        "original",
-        tool_id="read",
-        action="query",
-        params={},
-        read_only=True,
-        generation=grant.binding.metadata["generation"],
-    )
+    call = _claim_read(store, run, grant, "original", "read", "query", {})
 
     def receipt(version):
         return {

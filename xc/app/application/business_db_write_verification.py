@@ -17,9 +17,9 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     omitted record or fabricated empty answer cannot pass merely by validating
     individual returned IDs. A changed database needs a fresh observation.
     """
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.auth.business_scope_gate import check_owned_business_permission
     from app.infrastructure.tenant_scope import tenant_scope
@@ -53,34 +53,34 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     if str(tenant) != str(context.get("tenant_id") or ""):
         return _report("failed", "result_scope_mismatch", "task_scope")
     with tenant_scope(tenant):
-        if step.tool_id == "business_db" and params.get("id") is not None:
+        if step.tool_id == "business_db" and (
+            "customer_names" in params or any(k != "ids" and isinstance(v, list) for k, v in params.items())
+        ):
+            return _report("failed", "result_read_query_invalid", "business_readback")
+        if step.tool_id == "business_db" and ("id" in params or "ids" in params):
+            from sqlalchemy import select
+
             from app.db.session import get_db
+            from app.domain.shared_services.tools_workflow_business_db import business_read_ids
+            from app.infrastructure.auth.agent_mod_scope import agent_mod_execution_scope
 
             model, _, _ = _model_config(entity)
-            if type(params["id"]) is not int or params["id"] <= 0:
+            ids = business_read_ids(params)
+            if not ids:
                 return _report("failed", "result_read_query_invalid", "business_readback")
-            with get_db() as db:
-                record = (
-                    db.query(model)
-                    .filter(model.tenant_id == tenant, model.id == params["id"])
-                    .first()
-                )
-                data = (
-                    [
-                        {
-                            column.name: getattr(record, column.name)
-                            for column in model.__table__.columns
-                        }
-                    ]
-                    if record
-                    else []
-                )
-            expected = {"success": True, "data": json_safe(data)}
+            table = model.__table__
+            query = select(table).where(table.c.tenant_id == tenant, table.c.id.in_(ids))
+            with agent_mod_execution_scope(context.get("_mod_authorization")), get_db() as db:
+                rows = [dict(row) for row in db.execute(query).mappings()]
+            order = {value: index for index, value in enumerate(ids)}
+            expected = {"success": True, "data": sorted(rows, key=lambda row: order[row["id"]])}
         elif entity == "customers":
             from app.application import get_customer_app_service
 
             service = get_customer_app_service()
-            if "id" in params or "customer_id" in params:
+            if "customer_names" in params or any(isinstance(v, list) for v in params.values()):
+                expected = service.query_exact_names(params)
+            elif "id" in params or "customer_id" in params:
                 value = str(
                     params.get("id")
                     if params.get("id") is not None
@@ -182,30 +182,16 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     expected = json_safe(expected)
     if expected.get("success") is not True:
         return _report("inconclusive", "result_source_unavailable", "business_readback")
-    # A receipt is consumed as a complete evidence object by the goal verifier.
-    # Checking only its data rows would let an executor attach an unobserved
-    # summary/facts field and borrow the rows' independent verification status.
-    # The official read ports may also echo a service envelope as "raw"; that
-    # envelope is not a business fact. Its absence cannot invent records, but
-    # a present envelope must match the independent source, and any other
-    # executor-authored field is still rejected.
+    # Optional port metadata may be omitted. Every supplied field, including
+    # the ordered hits and misses, must exactly match the reopened source.
     observed = json_safe(output)
-    # success+data are the published read contract. Official ports may also
-    # echo total/raw; when the tool includes those fields they must match the
-    # independent source, but omitting them cannot invent or drop rows because
-    # the complete data list is still compared.
-    required_keys = ("success", "data")
-    unexpected = sorted(set(observed) - set(expected))
-    required_match = all(key in observed for key in required_keys) and canonical_hash(
-        {key: observed[key] for key in required_keys}
-    ) == canonical_hash({key: expected[key] for key in required_keys})
-    optional_mismatch = any(
-        key in observed and observed[key] != expected.get(key)
-        for key in expected
-        if key not in required_keys
+    required = {"success", "data"} | ({"missing_names"} & expected.keys())
+    unexpected = sorted(observed.keys() - expected.keys())
+    observed_hash, current_hash = canonical_hash(observed), canonical_hash(expected)
+    full_match = observed_hash == current_hash
+    matches = required <= observed.keys() and not unexpected and (
+        full_match or observed_hash == canonical_hash({key: expected[key] for key in observed})
     )
-    full_match = canonical_hash(observed) == canonical_hash(expected)
-    matches = required_match and not optional_mismatch and not unexpected
     return _report(
         "verified" if matches else "inconclusive",
         "result_verified"
@@ -217,11 +203,11 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
         tenant_id=str(tenant),
         entity=entity,
         query_sha256=canonical_hash(step.params),
-        observed_sha256=canonical_hash(observed),
-        current_sha256=canonical_hash(expected),
+        observed_sha256=observed_hash,
+        current_sha256=current_hash,
         verification_scope="complete_returned_result",
         verified_fields=(
-            sorted(expected) if full_match and matches else sorted(required_keys) if matches else []
+            sorted(expected) if full_match and matches else sorted(required) if matches else []
         ),
         unexpected_fields=unexpected,
         business_fact_verified=matches,
@@ -529,7 +515,6 @@ def _verify_independent_write(
     *,
     verify_empty_fields: bool = False,
 ) -> dict[str, Any]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _ENTITY_READ_PERMISSIONS,
         _fingerprint,
@@ -538,6 +523,7 @@ def _verify_independent_write(
     )
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_mod_execution_scope
     from app.infrastructure.tenant_scope import tenant_scope
     from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id

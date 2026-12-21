@@ -134,17 +134,20 @@ def attach_child_result(parent: Any, child: Any) -> bool:
     return True
 
 
-def _step_results(run, rows):
+def _step_results(run, rows=None):
+    """Give each host-bound node its own receipt budget, never an arbitrary tool list."""
     from app.domain.task_lifecycle.results import StepOutputs
 
-    final = run.final_output
-    projected = final.get("node_outputs")
+    final = getattr(run, "final_output", None)
+    projected = final.get("node_outputs") if isinstance(final, dict) else None
     outputs = StepOutputs()
     if isinstance(projected, dict) and projected.keys() <= {step.node_id for step in run.steps}:
         # Check the host's projected values as well as the original receipts.
         final = dict(final)
         outputs.extend(final.pop("node_outputs").values())
-    outputs.extend(rows)
+    elif rows is None:
+        return final
+    outputs.extend(rows or ())
     return {"final_output": final, "outputs": outputs}
 
 

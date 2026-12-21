@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from app.application.agent_orchestrator.run_audit_scope import _step_results
 from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.task_context import task_context_of, task_id_of_run
@@ -225,15 +226,11 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
     )
     # A verified reply has no business write to complete; its business summary
     # must not turn a successful read-only answer into an unknown task outcome.
-    outcome = reply_result if verified_reply else run.final_output
+    outcome = reply_result if verified_reply else _step_results(run)
     return any(
         execution_result_outcome_unknown(output)
-        or (
-            run.status == "completed"
-            and bool(
-                execution_result_error(output)
-                or execution_result_requires_reconciliation(output)
-            )
+        or run.status == "completed" and (
+            execution_result_error(output) or execution_result_requires_reconciliation(output)
         )
         for output in [outcome, *(step.output for step in run.steps)]
     )

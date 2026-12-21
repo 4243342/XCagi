@@ -173,6 +173,7 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
             _result_summary,
             harness_event_context,
         )
+        from app.application.agent_orchestrator.run_audit_scope import _step_results
         from app.application.agent_orchestrator.run_models import RunContextScope
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.task_execution_models import dispatched_run_state
@@ -196,8 +197,7 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
             "execution_state": run.status
             if run.status in {"queued", "planning", "running", "retrying"}
             else dispatched_run_state(run)[0],
-            "final_output": run.final_output,
-            "outputs": outputs,
+            **_step_results(run, outputs),
         }
         if (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required":
             payload["requires_reconciliation"] = True

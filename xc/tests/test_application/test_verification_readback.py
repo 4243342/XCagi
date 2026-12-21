@@ -105,9 +105,10 @@ def verify(case, output=None):
 @pytest.mark.parametrize(
     "fault", ["none", "omit", "change", "wrong_tenant", "revoke", "summary", "facts"]
 )
-def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, monkeypatch, fault):
+@pytest.mark.parametrize("batch", [True, False])
+def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, monkeypatch, fault, batch):
     from app.db.models.user import User
-    from app.domain.shared_services import tools_workflow_business_db
+    from app.domain.shared_services import tools_workflow_business_db, tools_workflow_erp
 
     with owner.factory.begin() as db:
         db.add_all(
@@ -116,16 +117,20 @@ def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, 
                 PurchaseUnit(unit_name="Foreign customer", tenant_id=owner.tenant_id + 1),
             ]
         )
-    case = invocation(owner, "business_db", "read", {"entity": "customers"})
+    if batch:
+        port, router = tools_workflow_erp, "_registered_router_customers"
+        case = invocation(owner, "customers", "query", {"customer_names": ["Original customer", "Foreign customer"]})
+    else:
+        port, router = tools_workflow_business_db, "_registered_router_business_db"
+        case = invocation(owner, "business_db", "read", {"entity": "customers"})
     with tenant_scope(owner.tenant_id):
-        output = tools_workflow_business_db._registered_router_business_db(
-            "read", case.step.params, owner.context, "admin", ""
-        )
+        output = getattr(port, router)(case.step.action, case.step.params, owner.context, "admin", "")
     assert output["success"] is True
     assert [row["customer_name"] for row in output["data"]] == ["Original customer"]
+    if batch:
+        assert output["missing_names"] == ["Foreign customer"]
     monkeypatch.setattr(
-        tools_workflow_business_db,
-        "_registered_router_business_db",
+        port, router,
         lambda *args, **kwargs: pytest.fail("verification redispatched its producer"),
     )
     if fault == "omit":
@@ -158,6 +163,10 @@ def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, 
             assert report["checks"][0]["evidence"]["verified_fields"] == []
         elif fault == "none":
             assert report["checks"][0]["evidence"]["verified_fields"] == sorted(output)
+            if batch:
+                assert verify(case, {**output, "missing_names": []})["status"] != "verified"
+                del output["missing_names"]
+                assert verify(case, output)["status"] != "verified"
         assert writes == []
     finally:
         event.remove(engine, "before_cursor_execute", observe)

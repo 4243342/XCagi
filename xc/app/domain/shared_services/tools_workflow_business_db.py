@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
-
 from app.domain.shared_services.tools_workflow_common import (
     _DEFAULT_PREPARE_BUSINESS_DB_WRITE_TARGET,
     _business_db_payload_contains_key,
@@ -13,6 +11,22 @@ from app.domain.shared_services.tools_workflow_common import (
 )
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+BUSINESS_READ_ID_LIMIT = 100
+
+
+def business_read_ids(params: dict) -> list[int]:
+    """A batch names one entity and exact distinct IDs, with no secondary selector."""
+    ids = params.get("ids", [params.get("id")])
+    if (
+        ("ids" in params and params.keys() != {"entity", "ids"})
+        or not isinstance(ids, list)
+        or not 1 <= len(ids) <= BUSINESS_READ_ID_LIMIT
+        or any(type(i) is not int or not 0 < i < 2**63 for i in ids)
+        or len(set(ids)) != len(ids)
+    ):
+        return []
+    return ids
 
 
 def _facade():
@@ -38,62 +52,43 @@ def _registered_router_business_db(
             "message": "business_db 不接受任意 SQL，请使用 entity/operation/payload。",
         }
     if action in ("read", "query", "list"):
-        if params.get("id") is not None:
+        if "customer_names" in params or any(k != "ids" and isinstance(v, list) for k, v in params.items()):
+            return {"success": False, "message": "批量读取请用 ids，批量客户全名请用 customers.query"}
+        if "id" in params or "ids" in params:
+            from app.application.agent_orchestrator.tool_permission import actor_tool_denial
             from app.application.business_db_write_verification import _model_config
             from app.db.session import get_db
-            from app.infrastructure.tenant_scope import tenant_id_for_write
+            from app.infrastructure.tenant_scope import owned_tenant_id, tenant_id_for_write
 
-            record_id = params["id"]
-            if isinstance(record_id, bool) or not isinstance(record_id, int) or record_id <= 0:
-                return {"success": False, "data": [], "message": "id 必须为正整数"}
+            ids = business_read_ids(params)
+            if not ids or ("ids" in params and params["entity"] != entity):
+                return {"success": False, "data": [], "message": "请单独指定 id 或不重复的正整数 ids"}
+            if "ids" in params:
+                tenant = owned_tenant_id()
+                if (
+                    tenant is None
+                    or str(tenant) != str(runtime_context.get("tenant_id"))
+                    or not isinstance(runtime_context.get("_actor_authorization"), dict)
+                ):
+                    return {"success": False, "error_code": "tool_identity_required"}
+                if denied := actor_tool_denial("business_db", "read", runtime_context, params):
+                    return denied
+            else:
+                tenant = tenant_id_for_write()
             model, _, _ = _model_config(entity)
             with get_db() as db:
-                record = (
-                    db.query(model)
-                    .filter(model.tenant_id == tenant_id_for_write(), model.id == record_id)
-                    .first()
-                )
-                data = (
-                    [
-                        {
-                            column.name: getattr(record, column.name)
-                            for column in model.__table__.columns
-                        }
-                    ]
-                    if record is not None
-                    else []
-                )
-            return {"success": True, "data": json_safe(data)}
+                rows = db.query(model).filter(model.tenant_id == tenant, model.id.in_(ids))
+                indexed = {
+                    row.id: {c.name: getattr(row, c.name) for c in model.__table__.columns}
+                    for row in rows
+                }
+            return {"success": True, "data": json_safe([indexed[i] for i in ids if i in indexed])}
         read_params = dict(params)
         read_params.setdefault("keyword", params.get("keyword") or params.get("query") or "")
-        if entity == "customers":
-            return cast(
-                dict[Any, Any],
-                _facade()._registered_router_customers(
-                    "query", read_params, runtime_context, profile, user_message
-                ),
-            )
+        router = getattr(_facade(), f"_registered_router_{entity}")
         if entity == "products":
-            return cast(
-                dict[Any, Any],
-                _facade()._registered_router_products(
-                    "query", read_params, runtime_context, "admin", user_message
-                ),
-            )
-        if entity == "materials":
-            return cast(
-                dict[Any, Any],
-                _facade()._registered_router_materials(
-                    "query", read_params, runtime_context, profile, user_message
-                ),
-            )
-        if entity == "shipment_records":
-            return cast(
-                dict[Any, Any],
-                _facade()._registered_router_shipment_records(
-                    "query", read_params, runtime_context, profile, user_message
-                ),
-            )
+            profile = "admin"
+        return router("query", read_params, runtime_context, profile, user_message)
     if action != "write":
         return {"success": False, "message": f"未注册的 business_db 动作: {action}"}
     operation = str(params.get("operation") or params.get("op") or "create").strip().lower()
