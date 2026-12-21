@@ -279,17 +279,19 @@ def _long_host_tool_evidence(value: str) -> bool:
     # Scan whole clauses so a negation in unrelated background does not hide a lookup.
     # An explicit new-line creation request starts a new obligation. Ordinary
     # line wrapping remains whitespace, including breaks between verb and target.
-    value = re.sub(
-        r"(?<![\r\n])[\r\n]+[ \t]*(?="
+    creation_prefix = re.compile(
         r"(?:请(?:帮我)?|帮我)[ \t]*(?:生成|制作|导出|创建)|"
-        r"please[ \t]+(?:create|generate|export)\b)",
-        "。",
+        r"please[ \t]+(?:create|generate|export)\b",
+        re.I,
+    )
+    # Consume each newline/indentation run once, then check only its end.
+    # Do not retry an unbounded whitespace lookahead at every character.
+    value = re.sub(
+        r"[\r\n]+[ \t]*",
+        lambda match: "。" if creation_prefix.match(value, match.end()) else match.group(),
         value,
-        flags=re.I,
     )
     normalized = re.sub(r"\s+", " ", value)
-    if len(normalized) <= _MAX_CHAT_INTENT_CHARS:
-        return requires_host_tool_evidence(normalized)
     # Overlap exceeds the existing verb/target proximity and negation lengths.
     step = _MAX_CHAT_INTENT_CHARS - 256
     for match in re.finditer(r"[^。.!?！？;；]+", normalized):

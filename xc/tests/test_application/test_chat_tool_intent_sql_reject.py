@@ -116,6 +116,15 @@ def test_long_live_receipt_intent_keeps_negation_and_reply_only(task, expected):
         ("如何根据以下模板（" + "模板内容" * 1100 + "）生成 Word 报告\n不要生成 Word 文件", False),
         ("如何根据以下模板（" + "模板内容\n" * 1100 + "）生成 Word 报告", False),
         ("帮我查一下" + "\n" * 5000 + "企业客户档案总数", True),
+        ("如何根据以下模板（" + " " * 5000 + "）生成 Word 报告；请生成 Word 文件", True),
+        ("How to use " + " " * 5000 + " to generate a Word report; please generate a Word file", True),
+        ("如何根据以下模板（" + " " * 5000 + "）生成 Word 报告\n请生成 Word 文件", True),
+        ("How to use " + " " * 5000 + " to generate a Word report\r\nPlease generate a Word file", True),
+        ("如何根据以下模板（" + " " * 5000 + "）生成 Word 报告？", False),
+        ("如何根据以下模板（" + " " * 5000 + "）生成 Word 报告；不要生成 Word 文件", False),
+        ("如何根据以下模板（" + " " * 5000 + "）生成 Word 报告，查询企业客户档案总数", True),
+        ("帮我查一下" + "\n" * 50000 + " \t" * 50000 + "企业客户档案总数", True),
+        ("如何生成 Word 报告？" + "\r\n" * 50000 + " \t" * 50000 + "背景材料", False),
     ],
 )
 def test_long_word_how_to_keeps_clause_context(task, expected):
