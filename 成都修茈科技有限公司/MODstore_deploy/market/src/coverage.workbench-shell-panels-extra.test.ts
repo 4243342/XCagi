@@ -686,8 +686,13 @@ describe('workbench right rail coverage', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(vm.auditAnimPhase).toBe('done')
 
+    vm.listingPrice = '12.345'
     await vm.publishEmployee()
-    expect(apiMock.employeePublish).toHaveBeenCalledWith('emp_1')
+    expect(apiMock.employeePublish).not.toHaveBeenCalled()
+    vm.listingPrice = '99.90'
+    apiMock.employeePublish.mockResolvedValueOnce({ ok: true, price: 99.9 })
+    await vm.publishEmployee()
+    expect(apiMock.employeePublish).toHaveBeenCalledWith('emp_1', { price: 99.9 })
     expect(vm.publishState).toBe('published')
 
     await vm.downloadPack(false)

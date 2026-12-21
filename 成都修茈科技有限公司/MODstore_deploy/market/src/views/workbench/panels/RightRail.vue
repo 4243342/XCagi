@@ -56,7 +56,7 @@ const {
 } = llm
 const { refinePrompt, refineResult, applyRefine, researchBrief, fetchResearch, previewTts } = actions
 const {
-  publishState, publishError, benchResult, auditAnimPhase,
+  listingPrice, publishState, publishError, benchResult, auditAnimPhase,
   startBenchTest, publishEmployee, downloadPack,
   syncState, syncError, syncCurrentStep, syncElapsedSec, syncStepMeta,
   syncStepFromElapsed, syncRoughOverallPct, startSyncTest,

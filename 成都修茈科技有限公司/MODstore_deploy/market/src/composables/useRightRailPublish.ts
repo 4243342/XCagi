@@ -49,6 +49,7 @@ export function useRightRailPublish(deps: {
 }) {
   const { store, runResult } = deps
 
+  const listingPrice = ref('')
   const publishState = ref<PublishState>('idle')
   const publishError = ref<string | null>(null)
 
@@ -111,6 +112,7 @@ export function useRightRailPublish(deps: {
 
     try {
       const res = await api.employeeBenchTest(eid) as BenchResult & { ok: boolean; error?: string }
+      if (store.target.id !== eid) return
       if (!res.ok) throw new Error(res.error || '测试失败')
       benchResult.value = res
       publishState.value = 'done'
@@ -120,6 +122,7 @@ export function useRightRailPublish(deps: {
         _animateAuditScores(dims)
       }
     } catch (e: unknown) {
+      if (store.target.id !== eid) return
       publishError.value = (e as Error)?.message || String(e)
       publishState.value = 'error'
     }
@@ -127,14 +130,24 @@ export function useRightRailPublish(deps: {
 
   async function publishEmployee() {
     const eid = store.target.id as string | undefined
-    if (!eid || !benchResult.value?.passed) return
+    if (!eid || !benchResult.value?.passed || publishState.value === 'publishing') return
+    const amount = listingPrice.value.trim()
+    if (amount && !/^\d{1,10}(?:\.\d{1,2})?$/.test(amount)) {
+      publishError.value = '请输入不小于零的售价，最多保留两位小数。'
+      publishState.value = 'error'
+      return
+    }
     publishState.value = 'publishing'
     publishError.value = null
     try {
-      const res = await api.employeePublish(eid) as { ok: boolean; error?: string; pkg_id?: string }
+      const res = await (amount ? api.employeePublish(eid, { price: Number(amount) }) : api.employeePublish(eid)) as { ok: boolean; error?: string; price?: number }
+      if (store.target.id !== eid) return
       if (!res.ok) throw new Error(res.error || '上架失败')
+      if (amount && res.price !== Number(amount)) throw new Error('售价未核实，请先核对目录。')
+      if (typeof res.price === 'number') listingPrice.value = res.price.toFixed(2)
       publishState.value = 'published'
     } catch (e: unknown) {
+      if (store.target.id !== eid) return
       publishError.value = (e as Error)?.message || String(e)
       publishState.value = 'error'
     }
@@ -281,7 +294,13 @@ export function useRightRailPublish(deps: {
     }
   }
 
-  // Watch for run mode from store
+  watch(() => store.target.id, () => {
+    listingPrice.value = ''
+    benchResult.value = null
+    publishError.value = null
+    publishState.value = 'idle'
+  })
+
   watch(() => store.inspectorMode, (m) => {
     if (m === 'run') runResult.value = null
     if (m === 'publish') {
@@ -292,7 +311,7 @@ export function useRightRailPublish(deps: {
   })
 
   return {
-    publishState,
+    listingPrice, publishState,
     publishError,
     benchResult,
     auditAnimPhase,

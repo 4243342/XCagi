@@ -14,7 +14,7 @@ const props = defineProps<{
 }>()
 
 const {
-  publishState,
+  listingPrice, publishState,
   publishError,
   benchResult,
   auditAnimPhase,
@@ -240,15 +240,20 @@ const {
     <!-- ③ 上架区（仅测试通过后显示） -->
     <section v-if="benchResult?.passed" class="pub-section pub-section--publish">
       <h4 class="pub-section-title">提交上架</h4>
+      <label class="pub-hint">售价（元）
+        <input v-model="listingPrice" class="field-input" inputmode="decimal" maxlength="13"
+          placeholder="保留原价，新员工默认免费" :disabled="publishState === 'publishing' || publishState === 'published'">
+      </label>
+      <p class="pub-hint">填 0 免费发布。仅提交您有发布权的员工，审核通过后按实际付费订单和协议分成。</p>
       <button
         class="pub-btn pub-btn--primary"
         :disabled="publishState === 'publishing' || publishState === 'published'"
         @click="publishEmployee"
       >
         <span v-if="publishState === 'publishing'" class="pub-spinner" />
-        {{ publishState === 'published' ? '✓ 已上架' : publishState === 'publishing' ? '上架中…' : '提交上架到目录' }}
+        {{ publishState === 'published' ? '✓ 已提交' : publishState === 'publishing' ? '上架中…' : '提交上架到目录' }}
       </button>
-      <p v-if="publishState === 'published'" class="pub-ok">员工包已写入商店目录，可在「员工制作」页查看和分发。</p>
+      <p v-if="publishState === 'published'" class="pub-ok">员工包已写入目录，公开上架以审核结果为准。</p>
       <p v-if="publishState === 'error' && publishError" class="pub-error">{{ publishError }}</p>
     </section>
 
