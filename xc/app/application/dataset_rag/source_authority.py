@@ -547,6 +547,10 @@ def rollback_document_version_impl(
         rollback_metadata = {
             **target_doc["metadata"],
             **supplied_metadata,
+            # Preserve the actual fixed-window rollback operation, not caller overrides.
+            "chunk_strategy": "fixed",
+            "chunk_size": 500,
+            "chunk_overlap": 50,
             "rollback": True,
             "rollback_from_version": target_doc["version"],
             "rollback_from_document_id": target_doc["document_id"],
@@ -572,6 +576,8 @@ def rollback_document_version_impl(
         tenant_id=tenant_key,
         metadata=rollback_metadata,
         chunk_strategy="fixed",
+        chunk_size=500,
+        chunk_overlap=50,
         # An explicit rollback must restore this source, not reuse a different document.
         allow_duplicate=True,
         access_context=access_context,

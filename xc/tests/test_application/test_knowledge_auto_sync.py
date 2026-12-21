@@ -540,3 +540,149 @@ def test_malformed_source_authority_does_not_block_healthy_tenant(tmp_path, trus
         metadata = reopened._repository.datasets["a-bad"].documents[bad_doc].metadata
         assert metadata[AUTHORITY_KEY] == event_id
         assert "last_source_sync_at" not in metadata
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {},
+        {"chunk_overlap": 20},
+        {"chunk_size": {"bad": 1}},
+        {"chunk_size": [120]},
+        {"chunk_overlap": []},
+        {"chunk_overlap": {}},
+        {"chunk_size": "bad"},
+    ],
+)
+def test_rollback_source_chunk_config_matches_ingest(tmp_path, override) -> None:
+    service = _service(tmp_path)
+    args = dict(dataset_id="kb", source="rollback", tenant_id="t1", access_context=_ctx())
+    metadata = {
+        "source_kind": "url",
+        "source_ref": "https://docs.example.com/rollback",
+        "chunk_size": {"untrusted": True},
+    }
+    original = service.ingest_document(
+        **args,
+        text=_ORIGINAL,
+        metadata=metadata,
+        chunk_strategy="fixed",
+        chunk_size=120,
+        chunk_overlap=0,
+    )
+    assert original["success"]
+    assert original["document"]["metadata"]["chunk_size"] == 120
+    assert original["document"]["metadata"]["chunk_overlap"] == 0
+    assert service.ingest_document(**args, text="replacement", metadata=metadata)["success"]
+    restored = service.rollback_document_version(**args, target_version=1, metadata=override)
+    assert restored["success"] and restored["document_persisted"]
+    doc = restored["document"]
+    assert doc["version"] == 3
+    assert doc["metadata"]["document_content_hash"] == (
+        original["document"]["metadata"]["document_content_hash"]
+    )
+    assert {
+        key: doc["metadata"][key] for key in ("chunk_strategy", "chunk_size", "chunk_overlap")
+    } == {"chunk_strategy": "fixed", "chunk_size": 500, "chunk_overlap": 50}
+    reloaded = _service(tmp_path)
+    with patch(
+        "app.application.dataset_rag.source_refresh.fetch_source_text",
+        return_value=("new source text", "rollback", {}),
+    ):
+        refreshed = reloaded.refresh_document(
+            "kb", doc["document_id"], tenant_id="t1", access_context=_ctx()
+        )
+    assert refreshed["success"] and refreshed["changed"]
+    assert refreshed["document"]["metadata"]["chunk_size"] == 500
+
+
+@pytest.mark.parametrize(
+    "bad_config",
+    [
+        {"chunk_size": {"bad": 1}},
+        {"chunk_size": [120]},
+        {"chunk_overlap": []},
+        {"chunk_overlap": {}},
+        {"chunk_size": "bad"},
+        {"chunk_size": True},
+        {"chunk_strategy": []},
+    ],
+)
+def test_historical_bad_chunk_config_does_not_abort_refresh_batch(tmp_path, bad_config) -> None:
+    service = _service(tmp_path)
+    for doc_id in ("a-bad", "z-good"):
+        result = service.ingest_document(
+            dataset_id="kb",
+            source=doc_id,
+            document_id=doc_id,
+            text=f"original {doc_id}",
+            tenant_id="t1",
+            access_context=_ctx(),
+            chunk_strategy="fixed",
+            chunk_size=120,
+            chunk_overlap=0,
+            metadata={"source_kind": "url", "source_ref": f"https://docs.example.com/{doc_id}"},
+        )
+        assert result["success"]
+    # Simulate a historical persisted row without going through today's write boundary.
+    with service._repository.lock:
+        doc = service._repository.datasets["kb"].documents["a-bad"]
+        doc.metadata.update(bad_config)
+        original_bad = doc.to_dict()
+        service._repository._persist_locked()
+    reloaded = _service(tmp_path)
+
+    def source_text(kind, ref):
+        return f"updated {ref}", ref, {}
+
+    with patch(
+        "app.application.dataset_rag.source_refresh.fetch_source_text", side_effect=source_text
+    ):
+        result = reloaded.refresh_documents("kb", tenant_id="t1", access_context=_ctx())
+    assert result["success"] and result["processed"] == 2
+    assert result["failed"] == 1 and result["changed"] == 1
+    assert result["documents"][0]["document_id"] == "a-bad"
+    assert result["documents"][0]["error_code"] == "dataset_refresh_invalid_chunk_config"
+    assert result["documents"][1]["document_id"] == "z-good"
+    assert result["documents"][1]["status"] == "changed"
+    with reloaded._repository.lock:
+        docs = reloaded._repository.datasets["kb"].documents
+        assert docs["a-bad"].to_dict() == original_bad
+        assert docs["z-good"].metadata["chunk_overlap"] == 0
+
+
+@pytest.mark.parametrize(
+    "legacy,expected",
+    [
+        ({"chunk_size": 50}, (50, 49)),
+        ({"chunk_size": 120, "chunk_overlap": 120}, (120, 119)),
+        ({"chunk_size": 40, "chunk_overlap": 0}, (50, 0)),
+        ({"chunk_size": 120, "chunk_overlap": -1}, (120, 0)),
+        ({"chunk_size": 0, "chunk_overlap": 0}, (500, 0)),
+        ({"chunk_size": "120", "chunk_overlap": "20"}, (120, 20)),
+    ],
+)
+def test_legacy_numeric_chunk_config_preserves_refresh_bounds(tmp_path, legacy, expected) -> None:
+    service = _service(tmp_path)
+    result = service.ingest_document(
+        dataset_id="kb", source="legacy", document_id="legacy", text=_ORIGINAL,
+        tenant_id="t1", access_context=_ctx(), chunk_strategy="fixed",
+        metadata={"source_kind": "url", "source_ref": "https://docs.example.com/legacy"},
+    )
+    assert result["success"]
+    with service._repository.lock:
+        metadata = service._repository.datasets["kb"].documents["legacy"].metadata
+        metadata.pop("chunk_size", None)
+        metadata.pop("chunk_overlap", None)
+        metadata.update(legacy)
+        service._repository._persist_locked()
+    reloaded = _service(tmp_path)
+    with patch(
+        "app.application.dataset_rag.source_refresh.fetch_source_text",
+        return_value=("new legacy source text", "legacy", {}),
+    ):
+        refreshed = reloaded.refresh_document("kb", "legacy", tenant_id="t1", access_context=_ctx())
+    assert refreshed["success"] and refreshed["changed"]
+    config = refreshed["document"]["metadata"]
+    assert (config["chunk_size"], config["chunk_overlap"]) == expected
+    assert config["chunk_strategy"] == "fixed"
