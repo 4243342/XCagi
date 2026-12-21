@@ -677,9 +677,14 @@ def _invoke_receipt_basis(config, store, transport):
 
 
 @pytest.mark.parametrize("receipt_after", [1, 2])
-def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_after):
+@pytest.mark.parametrize("task", [
+    "帮我查一下企业客户档案总数",
+    "帮我查一下企业客户档案总数。" + "背景材料。" * 1000,
+    "背景材料。" * 1000 + "Look up the total number of enterprise customer records.",
+])
+def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_after, task):
     _, config = setup_runtime
-    store = _receipt_basis_store("帮我查一下企业客户档案总数")
+    store = _receipt_basis_store(task)
     transport = _EvidenceTransport(store, receipt_after=receipt_after)
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
     assert len(transport.inputs) == receipt_after + 1
@@ -697,8 +702,12 @@ def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_afte
     "prior_retries,turns",
     [({}, 3), ({"tool_evidence_retry_used": True}, 2), ({"tool_evidence_retry_count": 2}, 1)],
 )
-@pytest.mark.parametrize("task", ["帮我查一下企业客户档案总数", "生成公司经营分析 Word 报告",
-                                  "分析目前公司的整体经营状况", "查询当前员工列表和角色"])
+@pytest.mark.parametrize("task", [
+    "帮我查一下企业客户档案总数", "生成公司经营分析 Word 报告",
+    "分析目前公司的整体经营状况", "查询当前员工列表和角色",
+    "帮我查一下企业客户档案总数。" + "背景材料。" * 1000,
+    "背景材料。" * 1000 + "Look up the total number of enterprise customer records.",
+])
 def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, prior_retries, turns, task):
     _, config = setup_runtime
     store = _receipt_basis_store(task)
