@@ -130,7 +130,7 @@ onBeforeUnmount(() => { generation++; dispose() })
     border-radius: var(--xc-radius-md); padding: 6px 12px; min-height: 36px; margin: 0;
     font: inherit; font-size: 14px; line-height: 20px;
   }
-  & :is(input,select) { min-width: min(140px, 100%); }
+  & .qms-tools > select, & :is(.mes-controls,.wms-tools,.tms-search) > label > select { width: 150px; }
   & button { cursor: pointer; font-weight: 500; white-space: normal; }
   & :is(header > button, .primary, form > button:first-of-type, div.wms-tools > button:first-of-type, .mes-controls > button:first-of-type) {
     background: var(--xc-color-primary); border-color: var(--xc-color-primary); color: white;
