@@ -12,6 +12,7 @@ from modstore_server.solution_advisor_catalog import (
     build_solution_manifest,
 )
 from modstore_server.solution_manifest import WorkflowTooLarge, requests_workflow, workflow_actions
+from tests.fixtures.solution_catalog import STANDARD
 from tests.fixtures.solution_catalog import CUSTOMER_QUESTION as CUSTOMER_QUESTION
 from tests.fixtures.solution_catalog import _semantic_fixture as _semantic_fixture
 from tests.fixtures.solution_catalog import catalogue as catalogue
@@ -109,6 +110,7 @@ async def test_public_goal_and_followup_use_semantic_planner_without_issuing_cod
         ["每天做订单对账并找出少收的款项", "请给我流程设计和模块清单"],
     ):
         plan = {
+            "delivery": STANDARD,
             "context_sources": list(range(1, len(planning_sources(turns)) + 1)),
             "steps": [
                 {
@@ -646,7 +648,7 @@ async def test_food_factory_summary_keeps_quote_and_all_steps(catalogue, monkeyp
         }
         for i, action in enumerate(actions)
     ]
-    response = {"steps": steps, "context_sources": [1, 2], "summary_steps": [12, 12, 14]}
+    response = {"delivery": STANDARD, "steps": steps, "context_sources": [1, 2], "summary_steps": [12, 12, 14]}
     monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
     monkeypatch.setattr(
@@ -671,7 +673,7 @@ async def test_food_factory_summary_keeps_quote_and_all_steps(catalogue, monkeyp
         steps[11]["acceptance"],
         "20,000 元",
         "3,000 元",
-        "999 元起",
+        "软件与交付预估小计",
         "商品费用待核实",
         "正式报价",
         "AI 使用费另计",
@@ -721,6 +723,99 @@ def test_real_zero_price_is_distinct_from_empty_match(catalogue):
     assert "商品标价合计 0 元，共 1 件" in summary and "商品费用待核实" not in summary
     assert "您的预算" not in summary and "/market/catalog/" not in summary
     assert details.count("/market/catalog/") == 1
+
+
+@pytest.mark.asyncio
+async def test_wholesale_advisor_estimates_without_budget_and_keeps_costs_private(
+    catalogue, monkeypatch
+):
+    from modstore_server import agent_butler_api as facade
+    from modstore_server.models import AiModelPrice
+
+    question = "我是饮料批发商，门店用微信改数量，仓库还按旧单发货。保留Excel，帮我设计一套企业解决方案。"
+    plan = _semantic_fixture([question])
+    plan["steps"] = [
+        dict(
+            plan["steps"][0],
+            action="跟单员核对门店改单并更新出库清单",
+            search_terms=["对账专员"],
+        )
+    ]
+    plan["delivery"] = dict(
+        scope="light", days=[3, 7], input_k=[1000, 2000], output_k=[500, 1000]
+    )
+    catalogue.add(
+        AiModelPrice(
+            provider="demo",
+            model="test",
+            enabled=True,
+            official_input_price_per_1k=0.01,
+            official_output_price_per_1k=0.02,
+        )
+    )
+    catalogue.commit()
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(
+        facade, "_resolve_corp_credentials", lambda *_: ("demo", "test", "", None)
+    )
+    missing = {key: value for key, value in plan.items() if key != "delivery"}
+    dispatch = AsyncMock(
+        side_effect=[
+            {"ok": True, "finish_reason": "stop", "content": json.dumps(data)}
+            for data in (missing, plan)
+        ]
+    )
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(
+        page_id="solutions", messages=[ButlerMessageDTO(role="user", content=question)]
+    )
+    result = await butler_corp_chat(
+        SimpleNamespace(), request, db=catalogue, authorization=None
+    )
+    assert dispatch.await_count == 2
+    assert "项目预估总价（新购）约 7,530 元–13,560 元" in result["content"]
+    assert "扣除软件费后约 4,530 元–10,560 元" in result["content"]
+    assert "input_k" not in str(result) and "output_k" not in str(result)
+    assert (
+        build_solution_manifest(catalogue, result["manifest_requirements"])
+        == result["manifest_draft"]
+    )
+
+
+def test_delivery_cost_bounds_and_markup(catalogue, monkeypatch):
+    from decimal import Decimal
+    from modstore_server import llm_billing
+    from modstore_server.solution_budget import delivery_estimate
+
+    monkeypatch.setattr(
+        llm_billing,
+        "default_model_prices",
+        lambda db: (Decimal("0.01"), Decimal("0.02"), Decimal(0)),
+    )
+
+    def estimate(**updates):
+        effort = dict(
+            scope="complex", days=[7, 30], input_k=[100, 200], output_k=[50, 100]
+        )
+        return delivery_estimate(catalogue, "demo", "test", effort | updates)
+
+    assert estimate() == (Decimal("10503.00"), Decimal("45006.00"))
+    assert estimate(scope="standard", days=[0, 0], input_k=[0, 0], output_k=[0, 0]) == (
+        0,
+        0,
+    )
+    for invalid in [
+        dict(scope="light"),
+        dict(days=[30, 7]),
+        dict(days=[7, 7]),
+        dict(days=[7, 31]),
+        dict(input_k=[True, 2]),
+        dict(output_k=[-1, 2]),
+        dict(price=99),
+        dict(scope=[]),
+    ]:
+        assert estimate(**invalid) is None
 
 
 def test_customer_view_preserves_batch_codes_and_service_terms(catalogue):
@@ -787,7 +882,7 @@ async def test_enterprise_body_progresses_during_private_planning(catalogue, mon
         await allow_second.wait()
         yield {"type": "delta", "delta": json.dumps(steps[1], ensure_ascii=False) + ","}
         await allow_finish.wait()
-        yield {"type": "delta", "delta": json.dumps(steps[2], ensure_ascii=False) + "]}"}
+        yield {"type": "delta", "delta": json.dumps(steps[2], ensure_ascii=False) + '],"delivery":' + json.dumps(STANDARD) + "}"}
         yield {"type": "finish", "finish_reason": "stop"}
 
     monkeypatch.setattr(facade, "chat_dispatch_stream", planning_stream)
@@ -905,7 +1000,7 @@ async def test_planner_starts_with_enough_output_budget_for_complete_json(catalo
 
     monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "model", "", None))
     monkeypatch.setattr(facade, "chat_dispatch_stream", planning_stream)
-    requirements, summary, _ = await routes._semantic_solution_requirements(
+    requirements, summary, _, _ = await routes._semantic_solution_requirements(
         catalogue, [question], preview=lambda _summary: None
     )
     assert requested == [8192]

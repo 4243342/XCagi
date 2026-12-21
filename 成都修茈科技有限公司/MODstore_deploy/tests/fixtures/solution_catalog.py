@@ -18,6 +18,9 @@ def catalogue(tmp_path, monkeypatch, signing_key):
 
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path))
     engine = create_engine("sqlite://")
+    from modstore_server.models import AiModelPrice, LlmBillingSettings
+    AiModelPrice.__table__.create(engine)
+    LlmBillingSettings.__table__.create(engine)
     User.__table__.create(engine)
     CatalogItem.__table__.create(engine)
     root = tmp_path / "files"
@@ -104,6 +107,9 @@ CUSTOMER_QUESTION = (
 )
 
 
+STANDARD = dict(scope="standard", days=[0, 0], input_k=[0, 0], output_k=[0, 0])
+
+
 def _semantic_fixture(questions):
     from modstore_server.solution_manifest import planning_sources
 
@@ -133,4 +139,4 @@ def _semantic_fixture(questions):
                 "requires": [index - 1] if index > 1 else [],
             }
         )
-    return {"steps": steps, "context_sources": list(range(1, count + 1))}
+    return {"steps": steps, "context_sources": list(range(1, count + 1)), "delivery": STANDARD}
