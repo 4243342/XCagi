@@ -61,12 +61,9 @@ def test_spawned_elt_checkpoint_transfers_only_the_exact_approved_claim(
         "import",
         "elt_import",
         "execute",
-        {
-            "file_paths": [
-                "648777a2-83cb-4b1d-b20f-8370b498032b",
-                "648777a2-83cb-4b1d-b20f-8370b498032c",
-            ]
-        },
+        {"file_paths": [
+            "648777a2-83cb-4b1d-b20f-8370b498032b", "648777a2-83cb-4b1d-b20f-8370b498032c",
+        ]},
         risk="high",
     )
     plan = PlanGraph(
@@ -134,25 +131,24 @@ def test_spawned_elt_checkpoint_transfers_only_the_exact_approved_claim(
 
     monkeypatch.setattr(tool_process._OwnedWorker, "close", inspect_fixture_exit)
     dispatcher._execute_claim(old, "old")
-    assert observed_exits == [True]
+    # Only the Linux supervisor can prove orphan adoption after os._exit.
+    adopts_orphans = sys.platform == "linux"
+    assert observed_exits == [adopts_orphans]
     stored = repository.get(run.run_id)
-    if not cleanup_verified:
-        assert stored.status == "blocked", stored.steps[0].output
-        assert stored.steps[0].output["error_code"] == "tool_worker_exited"
-        assert stored.steps[0].output["reconciliation_evidence"]["cleanup_unresolved"] is True
-        assert stored.steps[0].output["reconciliation_required"] is True
-        assert stored.steps[0].output == stored.tool_calls[0].output
-        assert stored.steps[0].output["outcome"] == "unknown"
-        assert stored.steps[0].output["retryable"] is False
-        assert queue.get(run.run_id).state == "unknown"
-        assert not queue.get(run.run_id).finished_at
+    if not (adopts_orphans and cleanup_verified):
+        output = stored.steps[0].output
+        assert stored.status == "blocked", output
+        assert output["error_code"] == "tool_worker_exited"
+        assert output["reconciliation_evidence"]["cleanup_unresolved"] is True
+        assert output["reconciliation_required"] is True
+        assert output == stored.tool_calls[0].output
+        assert output["outcome"] == "unknown" and output["retryable"] is False
+        execution = queue.get(run.run_id)
+        assert execution.state == "unknown" and not execution.finished_at
         assert queue.claim("replacement", lease_seconds=60) is None
-        service = AgentOrchestrator(
-            repository=repository, tool_executor=_ExitingCheckpointExecutor()
-        )
-        assert (
-            service.execute_dispatched_run(run.run_id, recovered=True).to_dict() == stored.to_dict()
-        )
+        service = AgentOrchestrator(repository=repository, tool_executor=_ExitingCheckpointExecutor())
+        recovered = service.execute_dispatched_run(run.run_id, recovered=True)
+        assert recovered.to_dict() == stored.to_dict()
         with sqlite3.connect(fixture) as db:
             assert db.execute("select file from elt_checkpoint_test").fetchall() == [(1,)]
         return

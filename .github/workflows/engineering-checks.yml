@@ -167,6 +167,7 @@ jobs:
           tests/test_application/test_goal_verification_budget.py::test_phase_deadline_uses_original_finite_time_authority
           tests/test_application/test_goal_verification_budget.py::test_phase_deadline_keeps_original_fallback_and_verifier_identity
           tests/test_application/test_tool_process_cleanup.py::test_supervisor_continues_cleanup_after_connection_close_failure
+          tests/test_application/test_native_task_recovery_receipts.py::test_spawned_elt_checkpoint_transfers_only_the_exact_approved_claim
           tests/test_routes/test_mobile_component_boundaries.py
           tests/test_routes/test_mobile_api_extensions_ext3.py
           tests/test_routes/test_mobile_api_extensions_ext2.py
@@ -182,6 +183,7 @@ jobs:
           cases = [case for suite in suites for case in suite.findall("testcase")]
           assert sum(case.get("name", "").startswith("test_corrupt_payload_cannot_be_hidden_by_terminal[") for case in cases) == 12
           assert sum(case.get("name", "").startswith("test_supervisor_continues_cleanup_after_connection_close_failure[") for case in cases) == 12
+          assert sum(case.get("name", "").startswith("test_spawned_elt_checkpoint_transfers_only_the_exact_approved_claim[") for case in cases) == 2
           deadline_names = [case.get("name", "") for case in cases
                             if case.get("classname", "").endswith(".test_goal_verification_budget")
                             and case.get("name", "").startswith("test_phase_deadline_")]
