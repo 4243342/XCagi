@@ -19,6 +19,7 @@ from app.application.agent_orchestrator import (
     SQLAlchemyAgentRunRepository,
     ToolCall,
 )
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 def test_retry_reuses_saved_chat_plan_without_another_model_request(monkeypatch):
@@ -602,23 +603,27 @@ def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(
     assert any(RECOVERY_INDEX in row[3] for row in plans[2]), plans[2]
 
 
-def test_save_updates_one_locked_task_from_current_run_facts(scope_book):
+def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions):
     from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
 
-    repo, factory = scope_book
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    engine = admission_sessions.kw["bind"]
     run = AgentRun(user_id="owner", message="query", status="running")
     run.metadata["runtime_context"] = {"tenant_id": "t1", "task_id": "shared"}
     run = repo.save(run)
     run.metadata["state_dimensions"] = {"verification_status": "passed"}
     statements = []
 
-    @event.listens_for(factory.kw["bind"], "before_cursor_execute")
+    @event.listens_for(engine, "before_cursor_execute")
     def capture(conn, cursor, statement, parameters, context, many):
-        if "agent_tasks" in statement:
-            statements.append(statement.split()[0])
+        statements.append(statement)
 
     saved = repo.save(run)
-    assert statements.count("SELECT") == 1 and "INSERT" not in statements
+    tasks = [sql.split()[0] for sql in statements if "agent_tasks" in sql]
+    assert tasks.count("SELECT") == 1 and "INSERT" not in tasks
+    if engine.dialect.name == "postgresql":
+        assert sum("FOR NO KEY UPDATE" in sql for sql in statements) == 2
+        assert not any("SET status=agent_runs.status" in sql for sql in statements)
     task = repo.get_task(tenant_id="t1", user_id="owner", task_id="shared")
     assert task.metadata["state_dimensions"] == run_state_dimensions(saved)
     assert task.metadata["state_dimensions"]["verification_status"] != "passed"

@@ -59,6 +59,20 @@ def bind_official_customers(actor, monkeypatch, names):
             db.add(PurchaseUnit(unit_name=name, tenant_id=actor.tenant_id, is_active=True))
 
 
+def _original_customer_request(setup):
+    return _invoke(
+        setup.bridge,
+        setup.grant.mcp_token,
+        "execute_action",
+        {
+            "call_id": "original",
+            "tool_id": "customers",
+            "action": "create",
+            "params": {"unit_name": "fixture"},
+        },
+    )
+
+
 def _bind_goal(run, *, kind="write", requirements=None):
     from tests.fixtures.xiaox_goal_review import freeze_inventory, official_inventory_requirements
 
@@ -726,17 +740,7 @@ def test_original_child_receipt_never_follows_a_replacement_attempt(bridge_setup
     from app.infrastructure.xiaox.receipts import read_call_receipt
 
     setup = bridge_setup
-    receipt = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "original",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    receipt = _original_customer_request(setup)
     original = setup.store.repository.get(receipt["run_id"])
     replacement = copy.deepcopy(original)
     replacement.run_id = AgentRun(user_id=original.user_id, message="replacement").run_id
@@ -806,17 +810,7 @@ def test_receipt_identity_mismatch_cannot_release_original_reservation(
             ai_cost_budget_units=10 + parent.metadata.get("ai_cost_units_total", 0)
         ),
     )
-    receipt = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "original",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    receipt = _original_customer_request(setup)
     before = setup.store.get(setup.run.run_id)
     assert before.run.metadata["reserved_cost_units"] == 10
     foreign = {**receipt, "status": "completed", "ai_cost_units_total": 4}
@@ -903,17 +897,7 @@ def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_syn
 
 def test_lost_child_binding_ack_recovers_only_original_sql_admission(bridge_setup):
     setup = bridge_setup
-    original = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "original",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    original = _original_customer_request(setup)
     setup.store.update(
         setup.run.run_id,
         lambda _run, metadata: metadata["calls"]["original"].update(child_run_id=""),
@@ -939,17 +923,7 @@ def test_evidence_consumers_reject_an_unsupported_parent_binding(
     )
 
     setup = bridge_setup
-    original = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "original",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    original = _original_customer_request(setup)
     child = setup.store.repository.get(original["run_id"])
     context = {**child.metadata["runtime_context"], "run_id": child.run_id}
     monkeypatch.setattr(

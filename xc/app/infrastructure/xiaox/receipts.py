@@ -6,7 +6,7 @@ import copy
 import hashlib
 import re
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -413,7 +413,11 @@ def _child_cost_units(child: AgentRun) -> int | None:
 
 
 def read_call_receipt(
-    store: XiaoxBindingStore, binding: XiaoxBinding, call: dict[str, Any]
+    store: XiaoxBindingStore,
+    binding: XiaoxBinding,
+    call: dict[str, Any],
+    *,
+    read_child: Callable[[str], AgentRun | None] | None = None,
 ) -> dict[str, Any]:
     """Read business truth, never turn completion or MCP transport success."""
     metadata = binding.run.metadata["xiaox_runtime"]
@@ -421,7 +425,9 @@ def read_call_receipt(
     if (call.get("tool_id"), call.get("action")) == ("xcmax_workflow", "execute"):
         return {**_unknown(call), "error_code": "retired_runtime_contract"}
     child_run_id = str(call.get("child_run_id") or "")
-    child = store.repository.get(child_run_id) if child_run_id else None
+    # Only the initial bound lookup may share a sibling read. Lost ACKs,
+    # independent verification and manifest rechecks always use live SQL.
+    child = (read_child or store.repository.get)(child_run_id) if child_run_id else None
     if child is None and not child_run_id:
         task = store.repository.get_task(
             user_id=binding.run.user_id,

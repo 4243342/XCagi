@@ -817,6 +817,13 @@ def publication_error_in_session(
     return None
 
 
+def _child_reader(repository: Any, ids: list[str]):
+    """One fresh read per observation boundary, including each CAS retry."""
+    many = getattr(repository, "get_many", None)
+    rows = many(ids) if len(ids) > 1 and callable(many) else None
+    return rows.get if rows is not None else repository.get
+
+
 def claim_call_in_store(
     store: Any,
     run_id: str,
@@ -839,6 +846,7 @@ def claim_call_in_store(
     from app.application.tenant_workspace_prefs import workspace_execution_level
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
+    from app.domain.task_lifecycle.subtask_contract import schema_check_scope
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
     if not isinstance(call_id, str) or not call_id.strip() or len(call_id) > 160:
@@ -860,6 +868,7 @@ def claim_call_in_store(
     renamed_task_id = f"xiaox_{operation[:40]}"
     created = False
 
+    @schema_check_scope()
     def claim(run: Any, metadata: dict[str, Any]) -> None:
         nonlocal created
         created = False
@@ -892,6 +901,7 @@ def claim_call_in_store(
                     "hierarchy_capability_mismatch",
                     "动作契约与目标计划不一致，请读取原任务回执",
                 )
+        siblings = []
         if plan and existing is None:
             from app.domain.task_lifecycle.hierarchy import (
                 HierarchyError,
@@ -910,13 +920,36 @@ def claim_call_in_store(
                     raise XiaoxBindingError("call_limit", "原回执别名已达到上限")
                 calls[call_id] = copy.deepcopy(issued[0])
                 return
+            groups = receipt_groups(calls)
+            # Only independent reads may observe settled siblings together.
+            dependencies = plan.get("execution_dependencies")
+            if (
+                read_only
+                and not plan.get("replacements")
+                and isinstance(dependencies, dict)
+                and dependencies.get(goal_node_id) == []
+                and all(
+                    row.get("read_only") is True
+                    and row.get("state") == "completed"
+                    and row.get("goal_node_id")
+                    and isinstance(row.get("child_run_id"), str)
+                    and row["child_run_id"]
+                    for row in calls.values()
+                )
+            ):
+                siblings = [calls[ids[0]]["child_run_id"] for ids in groups.values()]
+            read_child = _child_reader(store.repository, siblings)
             evidence = {}
-            for ids in receipt_groups(calls).values():
+            for ids in groups.values():
                 row = calls[ids[0]]
                 if row.get("goal_node_id"):
-                    receipt = read_call_receipt(store, XiaoxBinding(run), row)
+                    receipt = read_call_receipt(
+                        store, XiaoxBinding(run), row, read_child=read_child
+                    )
                     for identity in ids:
-                        evidence[identity] = dict(calls[identity], receipt=receipt, state=receipt["status"])
+                        evidence[identity] = dict(
+                            calls[identity], receipt=receipt, state=receipt["status"]
+                        )
             try:
                 node = validate_hierarchy_call(
                     plan,
@@ -1059,7 +1092,10 @@ def claim_call_in_store(
         _, verification_cost = verification_reserve(metadata)
         try:
             reserved = recorded_budget_units(run.metadata, "reserved_cost_units")
-            child_commitments = unaccounted_child_budget(run, store.repository.get)
+            # Cost may change during verification. Re-read at the budget fence.
+            if siblings and set(siblings) != set(run.metadata.get("child_results") or {}):
+                siblings = []
+            child_commitments = unaccounted_child_budget(run, _child_reader(store.repository, siblings))
         except SubtaskContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         if budget_exceeded_payload(

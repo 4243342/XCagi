@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.infrastructure.billing import model_usage as ledger
+from app.infrastructure.xiaox import model_gateway
 from app.infrastructure.xiaox.model_gateway import (
     MODEL_PATH,
     ModelRequestTimeout,
@@ -501,8 +502,6 @@ async def test_disconnect_during_backoff_stops_the_original_request():
 
 @pytest.fixture
 def immediate_model_retry(monkeypatch):
-    from app.infrastructure.xiaox import model_gateway
-
     async def no_wait(*args):
         return True
 
@@ -524,11 +523,11 @@ def authorize_backup(app, store):
 
 @pytest.mark.parametrize("failure", ["connect", "rate_limit"])
 def test_authorized_fallback_preserves_payload_budget_and_sticks_to_effective_route(
-    gateway, immediate_model_retry, failure
+    gateway, immediate_model_retry, failure, mocker
 ):
     client, store, calls, response, app = gateway
     primary, backup = authorize_backup(app, store)
-
+    prepare = mocker.spy(model_gateway, "_prepare_body")
     history = [
         {"role": "user", "content": "continue original task; do not repeat its completed tool"}
     ]
@@ -545,8 +544,9 @@ def test_authorized_fallback_preserves_payload_budget_and_sticks_to_effective_ro
     use_model_transport(app, respond)
     assert post(client, input=history).status_code == 200
     assert [item["model"] for item in calls] == [primary.model, backup.model]
-    assert calls[0]["input"] == calls[1]["input"] == history
-    assert calls[0]["tools"] == calls[1]["tools"]
+    assert calls[0]["input"] == history and calls[0]["tools"] == []
+    assert calls[1] == {**calls[0], "model": backup.model}
+    assert prepare.call_count == 2
     attempts = list(store.binding.metadata["model_requests"].values())
     assert len({item["request_group"] for item in attempts}) == 1
     assert [item["state"] for item in attempts] == ["failed", "completed"]
@@ -556,6 +556,7 @@ def test_authorized_fallback_preserves_payload_budget_and_sticks_to_effective_ro
     # New provider-bound context stays on the selected route on later requests.
     opaque = [{"type": "reasoning", "encrypted_content": "backup-private-state", "summary": []}]
     assert post(client, input=opaque).status_code == 200
+    assert [call.args[1] for call in prepare.call_args_list] == [primary, backup] * 2
     assert [item["model"] for item in calls] == [primary.model, backup.model, backup.model]
     assert calls[-1]["input"] == opaque
     assert store.binding.metadata["runtime_config"]["model"] == primary.model
@@ -754,8 +755,6 @@ def test_verification_fallback_keeps_job_receipt_and_actual_route_observation(
 def test_effective_route_change_during_backoff_cannot_move_another_requests_context(
     gateway, monkeypatch
 ):
-    from app.infrastructure.xiaox import model_gateway
-
     client, store, calls, _, app = gateway
     _, backup = authorize_backup(app, store)
 

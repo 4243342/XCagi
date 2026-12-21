@@ -9,6 +9,8 @@ from __future__ import annotations
 import copy
 import json
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Any, Literal, Self
@@ -38,7 +40,22 @@ class SubtaskContractError(ValueError):
         self.code = code
 
 
-def _bounded_json(value: Any) -> None:
+_checked_schemas: ContextVar[set[bytes] | None] = ContextVar("subtask_schemas", default=None)
+
+
+@contextmanager
+def schema_check_scope():
+    """Reuse successful meta-schema checks only within one synchronous claim."""
+    checked: set[bytes] = set()
+    token = _checked_schemas.set(checked)
+    try:
+        yield
+    finally:
+        _checked_schemas.reset(token)
+        checked.clear()
+
+
+def _bounded_json(value: Any) -> bytes:
     """Check shape before recursive libraries, including cycles and nonfinite numbers."""
     pending = [(value, 0)]
     count = 0
@@ -74,17 +91,22 @@ def _bounded_json(value: Any) -> None:
         elif item is not None and type(item) not in (bool, int):
             raise SubtaskContractError("contract_json_invalid", "合同必须使用 JSON 原生类型")
     try:
-        size = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise SubtaskContractError("contract_json_invalid", "合同 JSON 无法持久化") from exc
-    if size > _MAX_JSON_BYTES:
+    if len(encoded) > _MAX_JSON_BYTES:
         raise SubtaskContractError("contract_json_limit", "合同 JSON 字节数超限")
+    return encoded
 
 
 def _schema(schema: dict[str, Any]) -> Draft202012Validator:
-    _bounded_json(schema)
+    encoded = _bounded_json(schema)
+    checked = _checked_schemas.get()
     try:
-        Draft202012Validator.check_schema(schema)
+        if checked is None or encoded not in checked:
+            Draft202012Validator.check_schema(schema)
+            if checked is not None and len(checked) < 32 and len(encoded) <= 16384:
+                checked.add(encoded)
         resource = Resource.from_contents(schema, default_specification=DRAFT202012)
         root = resource.id() or "urn:xcmax:subtask-schema"
         registry = Registry().with_resource(root, resource).crawl()

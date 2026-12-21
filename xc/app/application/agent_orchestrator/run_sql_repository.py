@@ -2128,13 +2128,20 @@ class SQLAlchemyAgentRunRepository:
         return cast(CursorResult, db.execute(statement)).rowcount == 1
 
     @staticmethod
-    def _lock_run_record(db: Session, run_id: str):
+    def _locked_query(query, column):
+        # PostgreSQL NO KEY UPDATE holds the original writer lock without writing
+        # a redundant row version. SQLite still needs a physical write first.
+        if query.session.get_bind().dialect.name == "postgresql":
+            return query.with_for_update(key_share=True).populate_existing()
+        query.update({column: column}, synchronize_session=False)
+        return query.populate_existing()
+
+    @classmethod
+    def _lock_run_record(cls, db: Session, run_id: str):
         from app.db.models.agent import AgentRunRecord
 
-        db.query(AgentRunRecord).filter_by(run_id=run_id).update(
-            {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
-        )
-        return db.get(AgentRunRecord, run_id, populate_existing=True)
+        query = db.query(AgentRunRecord).filter_by(run_id=run_id)
+        return cls._locked_query(query, AgentRunRecord.status).one_or_none()
 
     @staticmethod
     def _task_query(db, task):
@@ -2149,14 +2156,14 @@ class SQLAlchemyAgentRunRepository:
         from app.db.models.agent import AgentTaskRecord
 
         query = cls._task_query(db, task)
-        lock = {AgentTaskRecord.updated_at: AgentTaskRecord.updated_at}
-        if query.update(lock, synchronize_session=False) != 1:
-            if not create:
-                raise ValueError("任务账本缺少执行记录")
-            # On first admission a concurrent insert may win. Lock its actual row too.
-            cls._insert_task_record(db, task)
-            query.update(lock, synchronize_session=False)
-        return query.populate_existing().one()
+        record = cls._locked_query(query, AgentTaskRecord.updated_at).one_or_none()
+        if record is not None:
+            return record
+        if not create:
+            raise ValueError("任务账本缺少执行记录")
+        # On first admission a concurrent insert may win. Lock its actual row too.
+        cls._insert_task_record(db, task)
+        return cls._locked_query(query, AgentTaskRecord.updated_at).one()
 
     @classmethod
     def _save_task_record(cls, record, task: AgentTask) -> None:

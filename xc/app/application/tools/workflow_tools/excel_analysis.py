@@ -21,7 +21,7 @@ import pandas as pd
 from app.application import excel_export_limits
 from app.application.tools.workflow_tools.contracts import ExcelIO, Payload
 from app.infrastructure.excel.date_norm import cn_date, date_like_columns, to_number
-from app.infrastructure.excel.schema_service import dataframe_schema_snapshot
+from app.infrastructure.excel.schema_service import dataframe_schema_snapshot, suspected_total_rows
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -30,7 +30,6 @@ _EXCEL_ANALYSIS_MAX_PAGE_ROWS = 5000
 _EXCEL_ANALYSIS_MAX_DENSE_CELLS = 500_000
 # 依赖列语义的动作和自然语言问题需要确认表头；原始读取和显式筛选沿用指定表头。
 _AUTO_HEADER_ACTIONS = frozenset({"statistics", "structure", "aggregate"})
-_TOTAL_ROW_MARKERS = ("合计", "总计", "小计", "累计")
 
 
 def _env_positive_int(name: str, default: int) -> int:
@@ -184,23 +183,6 @@ def auto_header_row(path: Path, sheet_name: str | None) -> int | None:
     from app.infrastructure.excel.header_detection import detect_header_row_1based
 
     return detect_header_row_1based(path, sheet_name)
-
-
-def _suspected_total_rows(df: pd.DataFrame, limit: int = 20) -> list[int]:
-    """标出疑似合计行（0-based 位置），供上层决定是否剔除，避免直接改动数据。"""
-    text_columns = [name for name in df.columns if df[name].dtype.kind in "OUS"]
-    rows: list[int] = []
-    for position, (_, row) in enumerate(df.iterrows()):
-        if position >= limit:
-            break
-        for name in text_columns:
-            value = row[name]
-            if pd.isna(value):
-                continue
-            if any(marker in str(value) for marker in _TOTAL_ROW_MARKERS):
-                rows.append(position)
-                break
-    return rows
 
 
 def workbook_sheet_names(path: Path) -> list[str]:
@@ -699,7 +681,7 @@ class ExcelAnalysis:
                     str(name) for name in df.select_dtypes(include="number").columns
                 ],
                 "date_like_columns": date_like_columns(df),
-                "suspected_total_rows": _suspected_total_rows(df),
+                "suspected_total_rows": suspected_total_rows(df),
             }
         if action == "read":
             out = {

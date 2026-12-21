@@ -356,6 +356,26 @@ def test_sibling_budget_is_additive_and_missing_caps_never_become_unlimited():
     assert missing.value.code == "contract_budget_missing"
 
 
+def test_unchanged_schema_reuses_only_meta_check_within_one_claim(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.domain.task_lifecycle import subtask_contract as protocol
+
+    check = Mock(wraps=Draft202012Validator.check_schema)
+    monkeypatch.setattr(Draft202012Validator, "check_schema", check)
+    schema = {"type": "integer"}
+    with protocol.schema_check_scope():
+        protocol._validate_data(schema, 1, "input")
+        with pytest.raises(SubtaskContractError, match="不符合"):
+            protocol._validate_data(dict(schema), True, "input")
+        assert check.call_count == 1
+        schema["type"] = "invalid"
+        with pytest.raises(SubtaskContractError, match="Schema 无效"):
+            protocol._schema(schema)
+    protocol._schema({"type": "integer"})
+    assert check.call_count == 3
+
+
 def test_input_schema_is_compiled_once_per_read_and_rechecked_on_next_read(monkeypatch):
     from app.domain.task_lifecycle import subtask_contract as protocol
 

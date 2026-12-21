@@ -15,7 +15,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_agent_task_admission import (
     admission_sessions as admission_sessions,
 )
-from tests.test_application.test_xiaox_binding import make_binding
+from tests.test_application.test_xiaox_binding import binding_error, make_binding
 
 SCHEMA = "a" * 64
 
@@ -118,9 +118,9 @@ def claim(store, run, grant, *, call_id="model-one", goal_node_id="query", **cha
     )
 
 
-def revise(store, run, grant, proposal):
+def revise(store, run, grant, proposal, *, validator=None):
     return store.revise_hierarchy(
-        run.run_id, proposal, generation=grant.binding.metadata["generation"]
+        run.run_id, proposal, generation=grant.binding.metadata["generation"], validator=validator
     )
 
 
@@ -229,12 +229,10 @@ def test_issued_goal_cannot_change_and_alias_does_not_execute_read_again(hierarc
     assert created is False and alias == original
     assert original["hierarchy_plan_version"] == 1
     assert original["hierarchy_parent_node_id"] == "root"
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_call_conflict"):
         claim(store, run, grant, call_id="different", params={"period": "2026-12"})
-    assert error.value.code == "hierarchy_call_conflict"
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_started_node"):
         revise(store, run, grant, revision(node(goal="删除原业务后重新解释"), version=1))
-    assert error.value.code == "hierarchy_started_node"
     with pytest.raises(ValueError, match="issued hierarchy"):
         store.update(
             run.run_id, lambda _run, metadata: metadata["calls"]["model-one"].pop("goal_node_id")
@@ -253,6 +251,13 @@ def test_replay_cannot_change_original_goal_or_schema(hierarchy_actor, new_node,
     assert len(store.get(run.run_id).metadata["calls"]) == 1
 
 
+def _forged_receipt(call, run_id):
+    return {
+        "run_id": run_id, "task_id": call["child_task_id"],
+        "status": "completed", "success": True, "verified": True,
+    }
+
+
 def test_unverified_dependency_cannot_be_skipped_or_forged_by_success_flags(hierarchy_actor, monkeypatch):
     from unittest.mock import Mock
 
@@ -265,23 +270,11 @@ def test_unverified_dependency_cannot_be_skipped_or_forged_by_success_flags(hier
     read = Mock(wraps=receipts.read_call_receipt)
     monkeypatch.setattr(receipts, "read_call_receipt", read)
     for expected in (1, 2):
-        with pytest.raises(XiaoxBindingError) as error:
+        with binding_error("hierarchy_dependency_pending"):
             claim(store, run, grant, call_id="second", goal_node_id="report")
-        assert error.value.code == "hierarchy_dependency_pending"
         assert read.call_count == expected
-    with pytest.raises(XiaoxBindingError) as error:
-        store.record_call(
-            run.run_id,
-            "model-one",
-            receipt={
-                "run_id": "",
-                "task_id": first["child_task_id"],
-                "status": "completed",
-                "success": True,
-                "verified": True,
-            },
-        )
-    assert error.value.code == "evidence_mismatch"
+    with binding_error("evidence_mismatch"):
+        store.record_call(run.run_id, "model-one", receipt=_forged_receipt(first, ""))
     assert store.get(run.run_id).metadata["calls"]["model-one"]["state"] == "claimed"
 
 
@@ -292,34 +285,24 @@ def test_dependency_rechecks_sql_even_when_stored_projection_claims_success(hier
 
     def corrupt_projection(_run, metadata):
         metadata["calls"]["model-one"].update(
-            state="completed",
-            receipt={
-                "status": "completed",
-                "success": True,
-                "verified": True,
-                "task_id": first["child_task_id"],
-                "run_id": "missing-child",
-            },
+            state="completed", receipt=_forged_receipt(first, "missing-child")
         )
 
     store.update(run.run_id, corrupt_projection)
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_dependency_pending"):
         claim(store, run, grant, call_id="second", goal_node_id="report")
-    assert error.value.code == "hierarchy_dependency_pending"
 
 
 def test_leaf_budget_caps_existing_root_reservation_and_keeps_global_concurrency(hierarchy_actor):
     store, run, grant = make_binding(hierarchy_actor)
     store.update(run.run_id, lambda run, _metadata: run.metadata.update(ai_cost_budget_units=10))
     revise(store, run, grant, revision(node(budget_units=3), node("report", budget_units=2)))
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("budget_exceeded"):
         claim(store, run, grant, cost_units=4)
-    assert error.value.code == "budget_exceeded"
     first, _ = claim(store, run, grant, cost_units=2)
     assert first["budget_units"] == first["reservation_units"] == 3
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("call_in_progress"):
         claim(store, run, grant, call_id="second", goal_node_id="report", cost_units=1)
-    assert error.value.code == "call_in_progress"
     assert store.get(run.run_id).run.metadata["reserved_cost_units"] == 3
 
 
@@ -331,14 +314,8 @@ def test_fresh_validator_rejects_refinement_without_committing_any_version(hiera
         assert binding.run_id == run.run_id and plan["version"] == 1
         raise XiaoxBindingError("permission_denied", "已撤销能力")
 
-    with pytest.raises(XiaoxBindingError) as error:
-        store.revise_hierarchy(
-            run.run_id,
-            revision(node()),
-            generation=grant.binding.metadata["generation"],
-            validator=deny,
-        )
-    assert error.value.code == "permission_denied"
+    with binding_error("permission_denied"):
+        revise(store, run, grant, revision(node()), validator=deny)
     assert store.get(run.run_id).run.to_dict() == before
 
 
@@ -356,14 +333,13 @@ def test_plan_read_after_tool_stop_is_readonly_but_revision_remains_blocked(hier
         run.run_id, "task_plan_read", {}, generation=grant.binding.metadata["generation"]
     )
     assert store.get(run.run_id).metadata == before
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("tool_call_budget_exhausted"):
         store.admit_tool_invocation(
             run.run_id,
             "task_plan_revise",
             revision(node("other"), version=1),
             generation=grant.binding.metadata["generation"],
         )
-    assert error.value.code == "tool_call_budget_exhausted"
 
 
 def test_employee_descendant_cannot_create_a_second_root_hierarchy(hierarchy_actor):
@@ -371,9 +347,8 @@ def test_employee_descendant_cannot_create_a_second_root_hierarchy(hierarchy_act
     store, root, root_grant = make_binding(actor)
     revise(store, root, root_grant, revision(node()))
     child_store, child, child_grant = native_descendant(actor, root)
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_owned_by_ancestor"):
         revise(child_store, child, child_grant, revision(node("subtree")))
-    assert error.value.code == "hierarchy_owned_by_ancestor"
     assert "runtime_hierarchy" not in child_store.get(child.run_id).run.metadata
     assert store.get(root.run_id).run.metadata["runtime_hierarchy_owner_run_id"] == root.run_id
 
@@ -393,9 +368,8 @@ def test_descendant_without_declared_root_cannot_publish_or_claim_root(hierarchy
         db.get(AgentRunRecord, child.run_id).payload_json = json.dumps(corrupted.to_dict())
     before_root = store.get(root.run_id).run.to_dict()
     before_child = child_store.get(child.run_id).run.to_dict()
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("subtask_binding_changed"):
         revise(child_store, child, child_grant, revision(node("subtree")))
-    assert error.value.code == "subtask_binding_changed"
     assert store.get(root.run_id).run.to_dict() == before_root
     assert child_store.get(child.run_id).run.to_dict() == before_child
     assert "runtime_hierarchy_owner_run_id" not in store.get(root.run_id).run.metadata
@@ -414,13 +388,11 @@ def test_nested_plan_ownership_is_atomic_and_not_reusable_by_sibling(hierarchy_a
     assert store.get(root.run_id).run.metadata["runtime_hierarchy_owner_run_id"] == child.run_id
     store.repository.save(before)
     assert store.get(root.run_id).run.metadata["runtime_hierarchy_owner_run_id"] == child.run_id
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_owned_by_ancestor"):
         revise(store, root, root_grant, revision(node("competing")))
-    assert error.value.code == "hierarchy_owned_by_ancestor"
     sibling_store, sibling, sibling_grant = native_descendant(actor, root)
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_owned_by_ancestor"):
         revise(sibling_store, sibling, sibling_grant, revision(node("another")))
-    assert error.value.code == "hierarchy_owned_by_ancestor"
 
 
 def test_concurrent_descendant_plans_share_the_original_root_fence(hierarchy_actor):
@@ -447,9 +419,8 @@ def test_concurrent_descendant_plans_share_the_original_root_fence(hierarchy_act
     }
     assert sum("runtime_hierarchy" in s.get(r.run_id).run.metadata for s, r, _g in children) == 1
     loser = next(child for child in children if child[1].run_id != owner)
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("hierarchy_owned_by_ancestor"):
         revise(*loser, revision(node()))
-    assert error.value.code == "hierarchy_owned_by_ancestor"
 
 
 def test_composite_budget_subtracts_original_cost_once_across_call_aliases(hierarchy_actor):
@@ -473,9 +444,8 @@ def test_composite_budget_subtracts_original_cost_once_across_call_aliases(hiera
         parent.metadata.update(ai_cost_units_total=4, reserved_cost_units=0)
 
     store.update(run.run_id, settled_cost)
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("budget_exceeded"):
         claim(store, run, grant, goal_node_id="report", call_id="next", cost_units=2)
-    assert error.value.code == "budget_exceeded"
     next_call, created = claim(
         store, run, grant, goal_node_id="report", call_id="next", cost_units=1
     )
@@ -519,9 +489,8 @@ def test_file_backed_key_plan_revision_reuses_publication_authority(
 
     if revoked:
         assert issuer.revoke(issued["key"])
-        with pytest.raises(XiaoxBindingError) as failure:
+        with binding_error("owner_changed"):
             revise(store, run, grant, proposal)
-        assert failure.value.code == "owner_changed"
         assert store.repository.get(run.run_id).to_dict() == before
     else:
         revised = revise(store, run, grant, proposal)
