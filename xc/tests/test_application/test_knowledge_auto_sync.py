@@ -649,3 +649,40 @@ def test_historical_bad_chunk_config_does_not_abort_refresh_batch(tmp_path, bad_
         docs = reloaded._repository.datasets["kb"].documents
         assert docs["a-bad"].to_dict() == original_bad
         assert docs["z-good"].metadata["chunk_overlap"] == 0
+
+
+@pytest.mark.parametrize(
+    "legacy,expected",
+    [
+        ({"chunk_size": 50}, (50, 49)),
+        ({"chunk_size": 120, "chunk_overlap": 120}, (120, 119)),
+        ({"chunk_size": 40, "chunk_overlap": 0}, (50, 0)),
+        ({"chunk_size": 120, "chunk_overlap": -1}, (120, 0)),
+        ({"chunk_size": 0, "chunk_overlap": 0}, (500, 0)),
+        ({"chunk_size": "120", "chunk_overlap": "20"}, (120, 20)),
+    ],
+)
+def test_legacy_numeric_chunk_config_preserves_refresh_bounds(tmp_path, legacy, expected) -> None:
+    service = _service(tmp_path)
+    result = service.ingest_document(
+        dataset_id="kb", source="legacy", document_id="legacy", text=_ORIGINAL,
+        tenant_id="t1", access_context=_ctx(), chunk_strategy="fixed",
+        metadata={"source_kind": "url", "source_ref": "https://docs.example.com/legacy"},
+    )
+    assert result["success"]
+    with service._repository.lock:
+        metadata = service._repository.datasets["kb"].documents["legacy"].metadata
+        metadata.pop("chunk_size", None)
+        metadata.pop("chunk_overlap", None)
+        metadata.update(legacy)
+        service._repository._persist_locked()
+    reloaded = _service(tmp_path)
+    with patch(
+        "app.application.dataset_rag.source_refresh.fetch_source_text",
+        return_value=("new legacy source text", "legacy", {}),
+    ):
+        refreshed = reloaded.refresh_document("kb", "legacy", tenant_id="t1", access_context=_ctx())
+    assert refreshed["success"] and refreshed["changed"]
+    config = refreshed["document"]["metadata"]
+    assert (config["chunk_size"], config["chunk_overlap"]) == expected
+    assert config["chunk_strategy"] == "fixed"

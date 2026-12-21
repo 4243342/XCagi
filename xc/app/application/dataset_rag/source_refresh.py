@@ -16,6 +16,7 @@ from app.application.dataset_rag.access_policy import (
     _resolve_tenant_for_access,
 )
 from app.application.dataset_rag.document_lifecycle import DocumentLifecycle
+from app.application.dataset_rag.document_parser import normalize_chunk_config
 from app.application.dataset_rag.models import (
     DatasetAccessContext,
     _clean_key,
@@ -33,7 +34,8 @@ def _refresh_chunk_config(metadata: dict[str, Any]) -> tuple[str, int, int]:
             return default
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             raise ValueError("invalid source chunk configuration")
-        return int(value)
+        # Older refresh treated numeric zero size as the default; keep that behavior.
+        return default if key == "chunk_size" and value == 0 else int(value)
 
     strategy = metadata.get("chunk_strategy")
     if strategy is None or strategy == "":
@@ -42,11 +44,7 @@ def _refresh_chunk_config(metadata: dict[str, Any]) -> tuple[str, int, int]:
         raise ValueError("invalid source chunk configuration")
     size = integer("chunk_size", 500)
     overlap = integer("chunk_overlap", 50)
-    if not 50 <= size <= 5000 or not 0 <= overlap <= 500:
-        raise ValueError("invalid source chunk configuration")
-    if strategy == "fixed" and overlap >= size:
-        raise ValueError("invalid source chunk configuration")
-    return strategy, size, overlap
+    return normalize_chunk_config(strategy, size, overlap)
 
 
 def _manual_refresh_access_valid(
