@@ -280,8 +280,8 @@ def _long_host_tool_evidence(value: str) -> bool:
     # An explicit new-line creation request starts a new obligation. Ordinary
     # line wrapping remains whitespace, including breaks between verb and target.
     creation_prefix = re.compile(
-        r"(?:请(?:帮我)?|帮我)[ \t]*(?:生成|制作|导出|创建)|"
-        r"please[ \t]+(?:create|generate|export)\b",
+        r"(?:(?:现在|接下来|然后)[ \t]*)?(?:请(?:帮我)?|帮我)[ \t]*(?:生成|制作|导出|创建)|"
+        r"(?:(?:now|then|next)[ \t]+)?please[ \t]+(?:create|generate|export)\b",
         re.I,
     )
     # Consume each newline/indentation run once, then check only its end.
