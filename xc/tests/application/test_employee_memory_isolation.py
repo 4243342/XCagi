@@ -357,6 +357,86 @@ def test_recent_sql_window_uses_latest_messages_and_enforces_owner_and_provenanc
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "status, accepted",
+    [
+        ([], False),
+        ({}, False),
+        (["completed"], False),
+        ({"status": "completed"}, False),
+        (None, False),
+        ("unknown", False),
+        (True, False),
+        (1, False),
+        ("completed", True),
+        ("failed", True),
+    ],
+)
+def test_invalid_execution_status_isolates_only_its_sql_memory_row(
+    tmp_path, monkeypatch, status, accepted
+):
+    from app.db.models import AIConversation, AIConversationSession, User
+    from app.domain.shared_services import conversation_service
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'status-shape.sqlite'}")
+    try:
+        for model in (User, AIConversationSession, AIConversation):
+            model.__table__.create(engine)
+
+        @contextmanager
+        def database():
+            with Session(engine) as db:
+                yield db
+
+        monkeypatch.setattr(conversation_service, "get_db", database)
+        manager = EmployeeMemoryManager(
+            MemoryScope("same-worker", tenant_id=1, long_term_enabled=False),
+            provenance={"run_id": "fixture-execution"},
+        )
+        meta = {**manager._metadata(41), "execution_status": "completed"}
+        with Session(engine) as db:
+            db.add(User(id=41, username="owner", password="unused", tenant_id=1))
+            db.add(User(id=42, username="other", password="unused", tenant_id=2))
+            db.add(AIConversationSession(session_id="private", user_id=41))
+            db.flush()
+            rows = [
+                ("before", meta),
+                ("candidate", {**meta, "execution_status": status}),
+                ("after", {**meta, "execution_status": "failed"}),
+                ("other-tenant", {**meta, "tenant_id": "2"}),
+                ("other-user", {**meta, "user_id": "42"}),
+                ("other-employee", {**meta, "employee_id": "different-worker"}),
+            ]
+            for i, (content, row_meta) in enumerate(rows):
+                db.add(
+                    AIConversation(
+                        session_id="private",
+                        user_id=row_meta["user_id"],
+                        role="assistant",
+                        content=content,
+                        conversation_metadata=json.dumps(row_meta),
+                        created_at=datetime(2026, 1, 1) + timedelta(seconds=i),
+                    )
+                )
+            db.commit()
+
+        # The malformed status passes SQL scope filtering: only the existing
+        # memory predicate should exclude it, not the healthy adjacent rows.
+        scoped = conversation_service.ConversationService().get_employee_memory(
+            "private", limit=50, user_id="41", tenant_id="1", employee_id="same-worker"
+        )
+        assert [row[4] for row in scoped] == ["before", "candidate", "after"]
+        recalled = manager.recall("task", user_id=41, session_id="private")
+        expected = ["before", "candidate", "after"] if accepted else ["before", "after"]
+        assert [row["content"] for row in recalled.short_term_messages] == expected
+        # The long-term observation path uses the same predicate.
+        assert manager._meta_matches_employee(
+            {**meta, "execution_status": status}, user_id=41, allow_shared=True
+        ) is accepted
+    finally:
+        engine.dispose()
+
+
 def test_employee_memory_does_not_become_public_history(tmp_path, monkeypatch):
     from app.application import task_conversation_store as history
     from app.application.ai_chat import chat_evidence, dialogue_memory
