@@ -164,7 +164,14 @@ class XiaoxBinding:
 
     @property
     def thread_id(self) -> str:
-        return str(self.metadata.get("thread_id") or "")
+        return str(self.run.metadata[_KEY].get("thread_id") or "")
+
+    @property
+    def generation(self) -> int:
+        return self.run.metadata[_KEY]["generation"]
+
+    def call_snapshot(self, call_id: str) -> dict[str, Any]:
+        return copy.deepcopy(self.run.metadata[_KEY]["calls"][call_id])
 
 
 @dataclass(frozen=True)
@@ -250,7 +257,9 @@ class XiaoxBindingStore:
                             skip_unchanged=skip_unchanged,
                         )
                     else:
-                        from app.application.aiopen.service import api_key_execution_publication_scope
+                        from app.application.aiopen.service import (
+                            api_key_execution_publication_scope,
+                        )
                         from app.db.models.agent import AgentRunRecord
 
                         # Hold the credential fence through commit. No external I/O in callbacks.
@@ -519,11 +528,11 @@ class XiaoxBindingStore:
         return self._checked(self.get(run_id), generation, check_budget)
 
     def _checked(self, binding: XiaoxBinding, generation: int | None, check_budget: bool) -> XiaoxBinding:
-        metadata = binding.metadata
+        metadata = binding.run.metadata[_KEY]
         if any(row.get("child_run_id") for row in (metadata.get("calls") or {}).values()):
             self._validate_current(binding.run, metadata, generation, check_budget=False)
             binding = self.reconcile_active_time(binding.run_id)
-            metadata = binding.metadata
+            metadata = binding.run.metadata[_KEY]
         self._validate_current(binding.run, metadata, generation, check_budget=check_budget)
         return binding
 
@@ -568,7 +577,7 @@ class XiaoxBindingStore:
         if not separator or len(secret) < 32:
             raise XiaoxBindingError("token_invalid", "运行凭据无效")
         binding = self.get(run_id)
-        expected = str((binding.metadata.get("token_hashes") or {}).get(audience) or "")
+        expected = str((binding.run.metadata[_KEY].get("token_hashes") or {}).get(audience) or "")
         actual = hashlib.sha256(token.encode()).hexdigest()
         if not expected or not hmac.compare_digest(expected, actual):
             raise XiaoxBindingError("token_invalid", "运行凭据不属于此调用通道")
@@ -593,7 +602,7 @@ class XiaoxBindingStore:
     def authenticate(self, token: str, audience: str = "mcp") -> XiaoxBinding:
         original = self._token_binding(token, audience)
         binding = self._checked(original, original.run.metadata[_KEY].get("generation"), True)
-        if audience == "mcp" and binding.metadata.get("active_phase") == "verification":
+        if audience == "mcp" and binding.run.metadata[_KEY].get("active_phase") == "verification":
             raise XiaoxBindingError("verification_only", "独立核验阶段不能调用业务执行通道")
         if audience == "model":
             self._check_model_stop(binding.run.metadata[_KEY])
@@ -967,7 +976,7 @@ class XiaoxBindingStore:
         if binding is not None and (receipt is not None or child_run_id):
             from app.infrastructure.xiaox.receipts import sync_child_artifacts
 
-            calls = binding.metadata.get("calls") or {}
+            calls = binding.run.metadata[_KEY].get("calls") or {}
             observed = calls.get(call_id) or {}
             original_child = observed.get("child_run_id") or child_run_id
             # Only receipts with artifact candidates trigger the fresh CAS.
@@ -980,9 +989,11 @@ class XiaoxBindingStore:
         return binding
 
     def receipt_snapshot(self, run_id: str) -> list[dict[str, Any]]:
+        from app.domain.task_lifecycle.subtask_contract import schema_check_scope
         from app.infrastructure.xiaox.receipts import refresh_receipt_snapshot
 
-        return refresh_receipt_snapshot(self, run_id)
+        with schema_check_scope():
+            return refresh_receipt_snapshot(self, run_id)
 
     def close(
         self,

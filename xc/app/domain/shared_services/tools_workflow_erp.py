@@ -288,6 +288,7 @@ def _registered_router_inventory(
         return cast(
             "dict[Any, Any]",
             svc.inventory_transfer(
+                execution_key=runtime_context.get("idempotency_key"),
                 product_id=params.get("product_id"),
                 from_warehouse_id=params.get("from_warehouse_id"),
                 to_warehouse_id=params.get("to_warehouse_id"),

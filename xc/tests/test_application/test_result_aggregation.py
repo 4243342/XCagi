@@ -81,7 +81,10 @@ def test_thousand_original_results_reduce_ten_levels_independent_of_arrival_orde
 
 @pytest.mark.parametrize(
     "failure",
-    ["missing", "owner", "tenant", "mod", "parent", "cycle", "corrupt_call", "changed_read"],
+    [
+        "missing", "owner", "tenant", "mod", "parent", "cycle",
+        "corrupt_call", "changed_read", "changed_registration",
+    ],
 )
 def test_invalid_descendant_never_hides_behind_successful_parent(monkeypatch, failure):
     root, runs = _tree(monkeypatch, count=3, depth=2)
@@ -102,6 +105,11 @@ def test_invalid_descendant_never_hides_behind_successful_parent(monkeypatch, fa
 
     def read(identity):
         reads[identity] = reads.get(identity, 0) + 1
+        if failure == "changed_registration" and identity == target.run_id:
+            target.metadata.setdefault("child_results", {})
+            if reads[identity] > 1:
+                target.metadata["child_results"]["late"] = {}
+            return target  # Same instance. The first observation must stay frozen.
         value = copy.deepcopy(runs.get(identity))
         if failure == "changed_read" and identity == target.run_id and reads[identity] > 1:
             value.final_output["private"] = "late mutation"
@@ -926,3 +934,10 @@ def test_old_failed_attempt_keeps_reference_but_loses_factual_qualification(monk
     assert evidence["old-attempt"]["current_attempt"] is False
     assert evidence["old-attempt"]["verification_status"] == "unverified"
     assert evidence[root.tool_calls[-1].call_id]["verification_status"] == "verified"
+    root.tool_calls.reverse()
+    retry = collect_result_manifest(root, lambda _: copy.deepcopy(root))
+    assert not retry["complete"]
+    attempts = {row["call_id"]: row for row in retry["sources"][0]["evidence"]}
+    assert attempts["old-attempt"]["current_attempt"]
+    assert not attempts[root.tool_calls[0].call_id]["current_attempt"]
+    assert all(row["verification_status"] == "unverified" for row in attempts.values())

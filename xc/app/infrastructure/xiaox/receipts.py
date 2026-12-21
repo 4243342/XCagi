@@ -825,7 +825,7 @@ def call_feedback(binding: XiaoxBinding, call_id: str) -> dict[str, Any]:
     This view grants no authority. Discovery and every proposed replacement
     still pass the ordinary live capability, budget and approval checks.
     """
-    call = binding.metadata["calls"][call_id]
+    call = binding.call_snapshot(call_id)
     task = binding.run.metadata.get("task_context") or {}
     return {
         "parent_run_id": binding.run_id,
@@ -871,11 +871,10 @@ def action_parent(context: dict[str, Any]) -> tuple[XiaoxBindingStore, XiaoxBind
     ):
         raise PermissionError("当前动作不属于原账号、租户与 Mod 任务")
     binding = XiaoxBinding(parent)
-    if binding.metadata.get("goal_digest") != XiaoxBindingStore._validate_goal(
-        parent, binding.metadata
-    ):
+    metadata = binding.metadata
+    if metadata.get("goal_digest") != XiaoxBindingStore._validate_goal(parent, metadata):
         raise PermissionError("原任务目标绑定已变化")
-    calls = list((binding.metadata.get("calls") or {}).values())
+    calls = list((metadata.get("calls") or {}).values())
     if not any(
         call.get("child_run_id") == current.run_id
         and call.get("child_task_id") == (current.metadata.get("task_context") or {}).get("task_id")

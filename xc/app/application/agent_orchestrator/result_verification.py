@@ -661,7 +661,10 @@ def verified_enterprise_admission(run: AgentRun, step: AgentStep) -> bool:
 
 def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
     """Project current evidence without rewriting the original execution receipt."""
-    call = latest_step_call(run, step)
+    return _verified_output_for_call(run, step, latest_step_call(run, step))
+
+
+def _verified_output_for_call(run: AgentRun, step: AgentStep, call: ToolCall | None) -> dict[str, Any]:
     from app.application.super_employee.para_recovery import verified_original
 
     if _step_blocked(run, step, call):
@@ -783,7 +786,10 @@ def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
 
 def verified_effect_receipt(run: AgentRun, step: AgentStep) -> bool:
     """Settle an open effect only with its original independently verified receipt."""
-    call = latest_step_call(run, step)
+    return _verified_effect_for_call(run, step, latest_step_call(run, step))
+
+
+def _verified_effect_for_call(run: AgentRun, step: AgentStep, call: ToolCall | None) -> bool:
     return bool(
         step.status == "completed"
         and call is not None
@@ -791,7 +797,7 @@ def verified_effect_receipt(run: AgentRun, step: AgentStep) -> bool:
         and (call.metadata.get("verification") or {}).get("status") == "verified"
         and _accepted_report_valid(run, step, call)
         and not execution_result_outcome_unknown(call.output, include_execution=True)
-        and verified_step_output(run, step).get("success") is True
+        and _verified_output_for_call(run, step, call).get("success") is True
     )
 
 

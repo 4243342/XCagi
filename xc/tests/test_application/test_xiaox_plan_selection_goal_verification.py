@@ -25,6 +25,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import cite_review_sources, goal, response, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
@@ -152,7 +153,9 @@ def test_selected_plan_version_must_match_the_actual_host_receipt(verifier):
     assert verifier.requests == []
 
 
-def test_sql_finish_rejects_rehashed_accepted_omission_before_publication(dynamic_chat_runtime):
+def test_sql_finish_rejects_rehashed_accepted_omission_before_publication(
+    dynamic_chat_runtime, pre_receipt
+):
     from app.application.agent_orchestrator.plan_revision import goal_digest
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.domain.task_lifecycle.plan_selection import (
@@ -273,7 +276,10 @@ def test_sql_finish_rejects_rehashed_accepted_omission_before_publication(dynami
             before.metadata["runtime_goal_contract"], rows, output, [], forged
         )
         assert coverage["completed"] is False
-        assert f"selection_obligation_unverified:{child.run_id}:second" in coverage["errors"]
+        if pre_receipt:
+            assert f"selection_obligation_unverified:{child.run_id}:second" in coverage["errors"]
+        else:
+            assert coverage["basis"] == "receipts" and coverage["verified"] == 2
         with pytest.raises(XiaoxBindingError) as rejected:
             checkpoint.finish_verification(
                 store,
@@ -313,5 +319,9 @@ def test_sql_finish_rejects_rehashed_accepted_omission_before_publication(dynami
     assert observed == {"rejected_before_publication": True}
     assert result["business_completed"] is True, result
     saved = state.repository.get(result["run_id"])
-    assert len(saved.metadata["runtime_goal_verification"]["review"]["goals"]) == 2
+    report = saved.metadata["runtime_goal_verification"]
+    if pre_receipt:
+        assert len(report["review"]["goals"]) == 2
+    else:
+        assert report["status"] == "not_required" and not report.get("review")
     assert len(state.receipts) == 2, "rejected review must not replay a business action"

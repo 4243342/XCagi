@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 import app.db as db_mod
 from app.application.agent_orchestrator.run_models import AgentStep
+from app.application.agent_orchestrator.task_background import task_execution_context
 from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.db.db_base import Base
 from app.db.models import InventoryLedger, InventoryTransaction, Product, Warehouse
@@ -150,6 +151,7 @@ def _inventory_scope(tmp_path, monkeypatch):
                     for code in (
                         "tool.inventory.stock_in",
                         "tool.inventory.stock_out",
+                        "tool.inventory.transfer",
                         "tool.inventory.query_transactions",
                         "approval.workflow",
                     )
@@ -356,59 +358,51 @@ def test_real_inventory_writes_only_authorized_mod_and_rechecks_revocation(
             engine.dispose()
 
 
-@pytest.fixture(params=["stock_in", "stock_out"])
+@pytest.fixture(params=["stock_in", "stock_out", "transfer"])
 def verified_inventory(tmp_path, monkeypatch, request):
     from types import SimpleNamespace
 
     from app.application.agent_orchestrator import AgentOrchestrator
-    from app.application.agent_orchestrator.run_repository import (
-        InMemoryAgentRunRepository,
-    )
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
     from app.application.inventory_app_service import InventoryAppService
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
     engines, factories, context = _inventory_scope(tmp_path, monkeypatch)
-    if request.param == "stock_out":
-        with tenant_scope(1), factories["host"].begin() as db:
-            db.add(
-                InventoryLedger(
-                    product_id=1,
-                    warehouse_id=1,
-                    quantity=10,
-                    available_quantity=10,
-                    reserved_quantity=0,
-                )
-            )
-    params = {
-        "product_id": 1,
-        "warehouse_id": 1,
-        "quantity": 2.5,
-        "reference_type": "verification-test",
-        "reference_id": 9,
-        "operator": "owner",
-        "remark": "original approved movement",
-    }
-    if request.param == "stock_in":
-        params["unit_price"] = 4
     orchestrator = AgentOrchestrator(
         repository=InMemoryAgentRunRepository(),
         tool_executor=SimpleNamespace(execute=AgentToolExecutor().execute),
     )
-    try:
+
+    def approved(action, **params):
+        node = WorkflowNode("stock", "inventory", action, params={"product_id": 1, **params})
         run = orchestrator.start_run_from_plan(
             user_id="1",
             message="Original inventory movement",
             runtime_context=context,
-            plan=PlanGraph(
-                plan_id="inventory-proof",
-                intent="inventory",
-                nodes=[WorkflowNode("stock", "inventory", request.param, params=params)],
-            ),
+            plan=PlanGraph(plan_id="inventory-proof", intent="inventory", nodes=[node]),
         )
         assert run.status == "waiting_user" and not run.tool_calls
         run = orchestrator.continue_run(run.run_id, approved_by="1")
-        assert run.status == "completed", run.to_dict()
-        for action in ("inventory_in", "inventory_out"):
+        assert run.status == "completed", run.tool_calls[0].metadata["verification"]
+        return run
+
+    try:
+        if request.param == "transfer":
+            with tenant_scope(1), factories["host"].begin() as db:
+                db.add(Warehouse(code="SECOND", name="other warehouse", status="active"))
+            approved("stock_in", warehouse_id=1, quantity=6.5, batch_no="A")
+            run = approved("transfer", from_warehouse_id=1, to_warehouse_id=2,
+                           quantity=2.5, operator="owner", remark="allocated")
+        else:
+            if request.param == "stock_out":
+                with tenant_scope(1), factories["host"].begin() as db:
+                    db.add(InventoryLedger(product_id=1, warehouse_id=1, quantity=10,
+                                           available_quantity=10, reserved_quantity=0))
+            run = approved(request.param, warehouse_id=1, quantity=2.5, reference_id=9,
+                           reference_type="verification-test", operator="owner",
+                           remark="original approved movement",
+                           **({"unit_price": 4} if request.param == "stock_in" else {}))
+        for action in ("inventory_in", "inventory_out", "inventory_transfer"):
             monkeypatch.setattr(
                 InventoryAppService,
                 action,
@@ -418,6 +412,66 @@ def verified_inventory(tmp_path, monkeypatch, request):
     finally:
         for engine in engines.values():
             engine.dispose()
+
+
+def _proof_context(run):
+    step = run.steps[0]
+    return {
+        **run.metadata["runtime_context"], "run_id": run.run_id,
+        "step_id": step.step_id, **task_execution_context(run, step),
+    }
+
+
+@pytest.mark.parametrize("verified_inventory", ["transfer"], indirect=True)
+def test_transfer_readback_requires_live_transfer_permission(verified_inventory):
+    from app.application.agent_orchestrator.result_verification import verify_step_result
+
+    _, factories, run = verified_inventory
+    with factories["host"].begin() as db:
+        role = db.query(Role).filter_by(name="inventory-owner").one()
+        role.permissions = [p for p in role.permissions if p.code != "tool.inventory.transfer"]
+        assert "tool.inventory.query_transactions" in {p.code for p in role.permissions}
+    report = verify_step_result(
+        run=run, step=run.steps[0], call=run.tool_calls[0], context=_proof_context(run)
+    )
+    assert not report["accepted"] and report["code"] == "result_read_permission_unavailable", report
+
+
+@pytest.mark.parametrize("verified_inventory", ["transfer"], indirect=True)
+@pytest.mark.parametrize("later", ["manual", "other_step", "duplicate", "changed_remark"])
+def test_transfer_replay_and_original_movement_history(verified_inventory, later):
+    from app.application.agent_orchestrator.result_verification import verify_step_result
+    from app.domain.shared_services.inventory_service import InventoryService
+
+    _, factories, run = verified_inventory
+    step, call = run.steps[0], run.tool_calls[0]
+    context = _proof_context(run)
+    replay = AgentToolExecutor().execute(step, runtime_context=context)
+    assert replay["success"] and replay["data"] == call.output["data"]
+    with tenant_scope(1), factories["host"]() as db:
+        assert db.query(InventoryTransaction).count() == 3
+        assert {row.warehouse_id: row.quantity for row in db.query(InventoryLedger)} == {1: 4, 2: 2.5}
+    params = dict(step.params)
+    if later != "manual":
+        params["execution_key"] = context["idempotency_key"] if later != "other_step" else "other"
+    if later == "changed_remark":
+        params["remark"] = "changed"
+    with tenant_scope(1):
+        second = InventoryService().inventory_transfer(**params)
+        assert second["success"], second
+    evidence = {"run": run, "step": step, "call": call, "context": context}
+    report = verify_step_result(**evidence)
+    if later in {"duplicate", "changed_remark"}:
+        assert not report["accepted"] and report["code"] == "result_inventory_state_mismatch", report
+        return
+    assert report["accepted"]
+    proof = report["checks"][0]["evidence"]
+    for side in ("from", "to"):
+        assert proof[f"{side}_movement_id"] == call.output["data"][f"{side}_movement_id"]
+    with tenant_scope(1), factories["host"].begin() as db:
+        original = db.get(InventoryTransaction, call.output["data"]["from_movement_id"])
+        original.remark = db.get(InventoryTransaction, second["data"]["from_movement_id"]).remark
+    assert not verify_step_result(**evidence)["accepted"]
 
 
 @pytest.mark.parametrize(
@@ -444,9 +498,6 @@ def test_inventory_readback_binds_original_receipt_and_live_mod_stock(verified_i
     from app.application.agent_orchestrator.result_verification import (
         verify_step_result,
     )
-    from app.application.agent_orchestrator.task_background import (
-        task_execution_context,
-    )
     from app.application.agent_orchestrator.tool_permission import _idempotency_path
 
     engines, factories, run = verified_inventory
@@ -470,7 +521,9 @@ def test_inventory_readback_binds_original_receipt_and_live_mod_stock(verified_i
                 ]
     elif change is not None:
         with tenant_scope(1), factories["host"].begin() as db:
-            ledger = db.query(InventoryLedger).one()
+            data = original["data"]
+            side = "to" if change in {"available", "tenant", "movement_reference"} else "from"
+            ledger = db.get(InventoryLedger, data.get(f"{side}_ledger_id") or data["ledger_id"])
             if change == "tenant":
                 ledger.tenant_id = 2
             elif change == "quantity":
@@ -478,9 +531,11 @@ def test_inventory_readback_binds_original_receipt_and_live_mod_stock(verified_i
             elif change == "available":
                 ledger.available_quantity = 0
             elif change == "movement":
-                db.delete(db.query(InventoryTransaction).one())
+                db.delete(db.query(InventoryTransaction).filter_by(ledger_id=ledger.id,
+                    transaction_type="transfer_out" if step.action == "transfer" else
+                    step.action.removeprefix("stock_")).one())
             elif change == "movement_reference":
-                db.query(InventoryTransaction).one().reference_id = 10
+                db.query(InventoryTransaction).filter_by(ledger_id=ledger.id).one().reference_id = 10
     writes = []
 
     def observe(_connection, _cursor, statement, _params, _context, _many):
@@ -491,17 +546,7 @@ def test_inventory_readback_binds_original_receipt_and_live_mod_stock(verified_i
         event.listen(engine, "before_cursor_execute", observe)
     try:
         for _ in range(2):
-            report = verify_step_result(
-                run=run,
-                step=step,
-                call=call,
-                context={
-                    **run.metadata["runtime_context"],
-                    "run_id": run.run_id,
-                    "step_id": step.step_id,
-                    **task_execution_context(run, step),
-                },
-            )
+            report = verify_step_result(run=run, step=step, call=call, context=_proof_context(run))
             assert report["accepted"] is (change is None), report
             assert report["code"] != "verification_binding_invalid"
             if change is None:
@@ -536,20 +581,19 @@ def test_inventory_claimed_verified_cannot_borrow_another_call_or_ledger(
         verify(case, {**copy.deepcopy(run.tool_calls[0].output), "verified": True})["code"]
         == "result_receipt_unavailable"
     )
+    if case.step.action == "transfer":
+        case.run.run_id = case.context["run_id"] = run.run_id
+        case.context["idempotency_key"] = case.call.metadata["idempotency_key"] = (
+            run.tool_calls[0].metadata["idempotency_key"]
+        )
+        assert verify(case, run.tool_calls[0].output)["code"] == "result_scope_mismatch"
     case.run, case.step, case.call = run, run.steps[0], run.tool_calls[0]
-    from app.application.agent_orchestrator.task_background import (
-        task_execution_context,
-    )
 
-    case.context = {
-        **actor.context,
-        "run_id": run.run_id,
-        "step_id": case.step.step_id,
-        **task_execution_context(run, case.step),
-    }
+    case.context = _proof_context(run)
+    identity = "from_movement_id" if case.step.action == "transfer" else "ledger_id"
     for override in (
         {"verified": True},
-        {"data": {**case.call.output["data"], "ledger_id": 999}},
+        {"data": {**case.call.output["data"], identity: 999}},
     ):
         assert (
             verify(case, {**copy.deepcopy(case.call.output), **override})["code"]

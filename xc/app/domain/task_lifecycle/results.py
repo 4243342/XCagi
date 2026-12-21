@@ -583,6 +583,10 @@ _EMPLOYEE_RECEIPT_KEYS = (_EXECUTION_ENVELOPE_KEYS - {"ok", "success", "error"})
 }
 
 
+class StepOutputs(list[dict[str, Any]]):
+    """Host-assembled step receipts. A serialized tool response cannot opt in."""
+
+
 def execution_result_envelopes(
     data: dict[str, Any], *, include_execution: bool = False
 ) -> Iterator[dict[str, Any]]:
@@ -594,11 +598,14 @@ def execution_result_envelopes(
     pending: list[tuple[dict[str, Any], dict[str, Any] | None, str]] = [(data, None, "")]
     seen: set[int] = set()
     read_only_verdict = False
+    start = 0
     while pending:
         current, parent, location = pending.pop()
+        if location == "host_step":
+            start = len(seen)  # Keep cycle detection across host steps.
         if id(current) in seen:
             continue
-        if len(seen) >= 256:
+        if len(seen) - start >= 256:
             yield {"error": "任务结果层级超限，需核对原结果", "requires_reconciliation": True}
             return
         seen.add(id(current))
@@ -665,7 +672,10 @@ def execution_result_envelopes(
                 children.extend((value, None, "") for value in outputs.values())
             elif isinstance(outputs, list):
                 handler = key == "outputs" and current.get("handlers") == ["direct_python"]
-                children.extend((value, None, "handler" if handler else "") for value in outputs)
+                kind = "handler" if handler else ""
+                if current is data and isinstance(outputs, StepOutputs):
+                    kind = "host_step"
+                children.extend((value, None, kind) for value in outputs)
         for key in ("tool_records", "legacy_tool_records", "_tool_records"):
             records = current.get(key)
             if isinstance(records, list):

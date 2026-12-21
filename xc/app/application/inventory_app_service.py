@@ -17,15 +17,15 @@ class InventoryAppService:
 
     def review_committed_replenishment(self, params: dict, runtime_context: dict) -> dict:
         from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+        from app.db.session import get_db
+        from app.domain.shared_services.replenishment_service import suggest_replenishment
         from app.infrastructure.auth.agent_mod_scope import (
             AgentModAuthorizationError,
             _bound_actor,
             agent_mod_execution_scope,
         )
-        from app.db.session import get_db
-        from app.domain.shared_services.replenishment_service import suggest_replenishment
-        from app.infrastructure.enterprise_cognition_events import verified_inventory_source
         from app.infrastructure.auth.enterprise_scope import SourceScope
+        from app.infrastructure.enterprise_cognition_events import verified_inventory_source
         from app.infrastructure.tenant_scope import owned_tenant_scope
 
         if type(params["source_event_log_id"]) is not int or set(params) != {
@@ -169,7 +169,6 @@ def verify_agent_stock_movement(
     """Read the original claim and current stock; never post another movement."""
     from decimal import Decimal
 
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
@@ -188,14 +187,16 @@ def verify_agent_stock_movement(
         Warehouse,
     )
     from app.domain.shared_services.inventory_movements import _positive_id, _stock_out_warehouse_id
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     source, params, data = "inventory_sql", step.params, output.get("data")
     inbound = step.action == "stock_in"
-    if (
-        not isinstance(data, dict)
-        or type(data.get("ledger_id")) is not int
-        or data["ledger_id"] <= 0
-    ):
+    transfer = step.action == "transfer"
+    ids = (
+        ("from_ledger_id", "to_ledger_id", "from_movement_id", "to_movement_id")
+        if transfer else ("ledger_id",)
+    )
+    if not isinstance(data, dict) or any(type(data.get(k)) is not int or data[k] <= 0 for k in ids):
         return _report("inconclusive", "result_inventory_identity_missing", source)
     if not inbound and data.get("already_posted"):
         return _report("inconclusive", "result_inventory_movement_unavailable", source)
@@ -210,16 +211,25 @@ def verify_agent_stock_movement(
     if step.action == "inventory_count":
         return _verify_count_snapshot(params, output, context)
     quantity = _decimal(params.get("quantity"))
-    total = _decimal(data.get("total_quantity" if inbound else "remaining_quantity")).quantize(
-        Decimal("0.0001")
-    )
     if quantity <= 0 or _decimal(data.get("quantity")) != quantity:
         return _report("failed", "result_inventory_state_mismatch", source)
-    signed_quantity = quantity if inbound else -quantity
-    with _transaction_read_scope(context, {"tool.inventory.query_transactions"}, "inventory") as (
-        db,
-        tenant,
-    ):
+    required = {"tool.inventory.query_transactions"}
+    if transfer:
+        required.add("tool.inventory.transfer")
+    with _transaction_read_scope(context, required, "inventory") as (db, tenant):
+        if transfer:
+            if not _transfer_matches(db, tenant, params, data, quantity, context):
+                return _report("failed", "result_inventory_state_mismatch", source)
+            return _report(
+                "verified", "result_verified", source, tenant_id=str(tenant),
+                **{k: data[k] for k in ids}, quantity=str(quantity),
+                scope="current_inventory_state", receipt_sha256=canonical_hash(output),
+                receipt_key_sha256=canonical_hash(key),
+            )
+        signed_quantity = quantity if inbound else -quantity
+        total = _decimal(data.get("total_quantity" if inbound else "remaining_quantity")).quantize(
+            Decimal("0.0001")
+        )
         ledger = (
             db.query(InventoryLedger)
             .filter_by(id=data["ledger_id"], tenant_id=tenant)
@@ -326,6 +336,62 @@ def verify_agent_stock_movement(
             receipt_sha256=canonical_hash(receipt["output"]),
             receipt_key_sha256=canonical_hash(key),
         )
+
+
+def _transfer_matches(db, tenant, params, data, quantity, context) -> bool:
+    from app.application.agent_orchestrator.verification_transactions import _decimal
+    from app.application.sales.verification import inventory_movements_match
+    from app.db.models import InventoryTransaction, Product, Warehouse
+    from app.domain.shared_services.inventory_movements import _positive_id, transfer_notes
+
+    source = _positive_id(params["from_warehouse_id"])
+    target = _positive_id(params["to_warehouse_id"])
+    product = _positive_id(params["product_id"])
+    key = context.get("idempotency_key")
+    warehouses = db.query(Warehouse.id).filter_by(tenant_id=tenant, status="active")
+    destination = _positive_id(params.get("to_location_id"))
+    if (
+        not key or not source or not target or source == target or not product
+        or data["from_ledger_id"] == data["to_ledger_id"]
+        or (params.get("batch_no") is not None and params["batch_no"] != data["batch_no"])
+        or (params.get("to_location_id") is not None and not destination)
+        or (
+            params.get("from_location_id") is not None
+            and _positive_id(params["from_location_id"]) != data["from_location_id"]
+        )
+        or not db.query(Product.id).filter_by(id=product, tenant_id=tenant).first()
+        or warehouses.filter(Warehouse.id.in_((source, target))).count() != 2
+    ):
+        return False
+    marker, out_note, in_note = transfer_notes(source, target, key, params.get("remark"))
+    # Select by the original step, not its claimed row IDs. A third row is a duplicate.
+    moves = (
+        db.query(InventoryTransaction)
+        .filter_by(tenant_id=tenant, reference_type="transfer")
+        .filter(InventoryTransaction.remark.contains(marker))
+        .limit(3).all()
+    )
+    by_id = {m.id: m for m in moves}
+    if len(moves) != 2 or set(by_id) != {data["from_movement_id"], data["to_movement_id"]}:
+        return False
+    if moves[0].transaction_date != moves[1].transaction_date:
+        return False
+    for side, kind, warehouse, delta, location, note in (
+        ("from", "transfer_out", source, -quantity, data["from_location_id"], out_note),
+        ("to", "transfer_in", target, quantity, destination, in_note),
+    ):
+        move = by_id[data[f"{side}_movement_id"]]
+        if (
+            move.product_id != product or move.operator != params.get("operator")
+            or move.reference_id is not None or move.document_posting
+            or move.batch_no != data["batch_no"]
+            or move.ledger_id != data[f"{side}_ledger_id"] or move.warehouse_id != warehouse
+            or move.location_id != location or move.transaction_type != kind
+            or move.quantity != delta or move.before_quantity != _decimal(data[f"{side}_before"])
+            or move.remark != note
+        ):
+            return False
+    return inventory_movements_match(db, tenant, moves)
 
 
 def _verify_count_snapshot(params: dict, output: dict, context: dict) -> dict:

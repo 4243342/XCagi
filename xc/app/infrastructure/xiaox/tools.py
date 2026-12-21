@@ -262,7 +262,7 @@ class XiaoxToolBridge:
     ) -> None:
         if not specs and not task_projection:
             return
-        generation = binding.metadata["generation"]
+        generation = binding.generation
         published = {self._contract_key(spec): spec.schema_digest for spec in specs}
 
         def remember(_run: Any, metadata: dict[str, Any]) -> None:
@@ -347,7 +347,7 @@ class XiaoxToolBridge:
         except GoalBindingError as exc:
             raise XiaoxBindingError("goal_scope_denied", str(exc)) from exc
         if self.gate is None:
-            if (binding.metadata.get("runtime_config") or {}).get("gate_required"):
+            if (binding.run.metadata["xiaox_runtime"].get("runtime_config") or {}).get("gate_required"):
                 raise XiaoxBindingError("gate_required", "原员工工作空间授权必须恢复后才能执行")
             return
         from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -721,7 +721,7 @@ class XiaoxToolBridge:
         """Count protocol-level rejections without dispatching or recording raw inputs."""
         try:
             with self._scope(token) as binding:
-                generation = binding.metadata["generation"]
+                generation = binding.generation
                 self.store.admit_tool_invocation(
                     binding.run_id, name, {}, generation=generation
                 )
@@ -742,9 +742,10 @@ class XiaoxToolBridge:
             raise XiaoxBindingError("invalid_arguments", "工具参数必须是有效的 JSON 对象") from exc
         if size > 256_000:
             raise XiaoxBindingError("invalid_arguments", "业务参数过大，请使用已归档文件引用")
-        # Canonicalize a private envelope, not caller-owned input.
+        from app.domain.task_lifecycle.subtask_contract import schema_check_scope
+
         arguments = dict(arguments)
-        with self._scope(token) as binding:
+        with self._scope(token) as binding, schema_check_scope():
             if name not in XIAOX_TOOL_NAMES:
                 error = XiaoxBindingError(
                     "unknown_tool", "工具不属于当前运行接口；已提交动作请通过原 call_id 读取 task_evidence，不得重复执行。"
@@ -782,7 +783,7 @@ class XiaoxToolBridge:
                         calls = (binding.metadata.get("calls") or {}).values()
                         changes = [
                             call for call in calls
-                            if call.get("generation") == binding.metadata["generation"]
+                            if call.get("generation") == binding.generation
                             and call.get("tool_id") == "desktop_automation"
                             and (stale_desktop_read(call.get("receipt") or {}) or (
                                 call.get("action") == "computer_execute" and call.get("state") == "completed"
@@ -807,7 +808,7 @@ class XiaoxToolBridge:
 
                 binding = resume_pending_plan_migration(self, binding)
             binding = self.store.admit_tool_invocation(
-                binding.run_id, name, arguments, generation=binding.metadata["generation"]
+                binding.run_id, name, arguments, generation=binding.generation
             )
             # Preserve the original envelope before normalizing its action name.
             host_read = name == "execute_read"
@@ -834,7 +835,7 @@ class XiaoxToolBridge:
                         self._guide_discovered_read(binding, arguments, result)
                     self.store.observe_tool_result(
                         binding.run_id, "execute_read", arguments, result,
-                        generation=binding.metadata["generation"],
+                        generation=binding.generation,
                     )
                     return result
             try:
@@ -852,7 +853,7 @@ class XiaoxToolBridge:
                     self.store.observe_tool_result(
                         binding.run_id, name, arguments,
                         {"success": False, "status": "not_started", "error_code": exc.code},
-                        generation=binding.metadata["generation"],
+                        generation=binding.generation,
                     )
                 raise
             self.store.observe_tool_result(
@@ -860,7 +861,7 @@ class XiaoxToolBridge:
                 name,
                 arguments,
                 result,
-                generation=binding.metadata["generation"],
+                generation=binding.generation,
             )
             from app.application.agent_runtime.task_complexity import observe_complexity
 
@@ -967,7 +968,7 @@ class XiaoxToolBridge:
                 lambda run, metadata: metadata.update(
                     waiting_input={"question": question.strip(), "created_at": utc_now_iso()}
                 ),
-                generation=binding.metadata["generation"],
+                generation=binding.generation,
             )
             return {
                 "success": False,
@@ -1004,13 +1005,13 @@ class XiaoxToolBridge:
             # The MCP server thread predates begin_active. Restore its
             # current SQL budget instead of inheriting stale thread state
             # or accepting a model-supplied deadline field.
-            active = binding.metadata.get("active_started_at") is not None
+            runtime = binding.run.metadata["xiaox_runtime"]
             budget = (
                 invocation_deadline(
                     time.monotonic()
-                    + max(0.0, float(binding.metadata["deadline_at"]) - time.time())
+                    + max(0.0, float(runtime["deadline_at"]) - time.time())
                 )
-                if active
+                if runtime.get("active_started_at") is not None
                 else nullcontext()
             )
             with budget:
@@ -1057,9 +1058,9 @@ class XiaoxToolBridge:
         self, binding: XiaoxBinding, call_id: str, *, dispatched: bool = False
     ) -> dict[str, Any]:
         binding = self.store.check_current(
-            binding.run_id, generation=binding.metadata["generation"], check_budget=not dispatched
+            binding.run_id, generation=binding.generation, check_budget=not dispatched
         )
-        call = binding.metadata.get("calls", {}).get(call_id)
+        call = copy.deepcopy(binding.run.metadata["xiaox_runtime"].get("calls", {}).get(call_id))
         if call is None:
             raise XiaoxBindingError("call_missing", "本次运行没有该工具调用")
         if (call.get("tool_id"), call.get("action")) != ("xcmax_workflow", "execute"):
@@ -1071,7 +1072,7 @@ class XiaoxToolBridge:
         from app.domain.autonomy.computer_use_policy import desktop_progress
         from app.infrastructure.xiaox.receipts import call_feedback
 
-        receipt = saved.metadata["calls"][call_id]["receipt"]
+        receipt = saved.call_snapshot(call_id)["receipt"]
         guidance = {}
         if desktop_progress(receipt):
             guidance["next_step"] = (
@@ -1332,16 +1333,22 @@ class XiaoxToolBridge:
                         f"{json.dumps(change['after'][1], ensure_ascii=False, default=str)}"
                         for change in changes
                     )
-        if safe_read:
+        # A matching query alone cannot prove a plan dependency or rebind an existing call.
+        planned = "goal_node_id" in args or binding.run.metadata.get("runtime_hierarchy")
+        if safe_read and not planned:
+            runtime = binding.run.metadata["xiaox_runtime"]
+            calls = runtime.get("calls", {})
             fingerprint = canonical_digest(
                 {"tool_id": spec.tool_id, "action": spec.action, "params": params}
             )
-            generation = binding.metadata.get("generation")
-            for existing_id, existing in reversed(binding.metadata.get("calls", {}).items()):
+            generation = runtime.get("generation")
+            for existing_id, existing in reversed(calls.items()):
                 if existing.get("generation") != generation or existing.get("read_only") is not True:
                     break
                 if existing.get("fingerprint") != fingerprint:
                     continue
+                if existing.get("goal_node_id") or (call_id != existing_id and call_id in calls):
+                    break
                 receipt = existing.get("receipt") or {}
                 if existing.get("state") == "completed" and receipt.get("success") is True:
                     return {
@@ -1357,7 +1364,7 @@ class XiaoxToolBridge:
             action=spec.action,
             params=params,
             read_only=safe_read,
-            generation=binding.metadata["generation"],
+            generation=binding.generation,
             cost_units=spec.cost_units,
             isolated_artifact=isolated_artifact,
             # employee.context is read-only but runs an employee model and its verifier.
@@ -1386,7 +1393,7 @@ class XiaoxToolBridge:
         # objective remains immutable on the parent; it is not this child's
         # completion criterion (a read may precede a requested business write).
         action_message = f"执行已登记能力 {spec.tool_id}.{spec.action}"
-        self.store.check_current(binding.run_id, generation=binding.metadata["generation"])
+        self.store.check_current(binding.run_id, generation=binding.generation)
         if safe_read:
             from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
@@ -1430,7 +1437,7 @@ class XiaoxToolBridge:
         # Persist before dispatch so a lost response cannot mint another approved action.
         self.store.record_call(binding.run_id, call_id, child_run_id=child.run_id)
         try:
-            self.store.check_current(binding.run_id, generation=binding.metadata["generation"])
+            self.store.check_current(binding.run_id, generation=binding.generation)
             self._check_schema(self.authorized_action_spec(binding, args), args)
             self._check_gate(binding, spec, params)
         except XiaoxBindingError:

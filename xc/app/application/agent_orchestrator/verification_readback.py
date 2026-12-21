@@ -571,7 +571,7 @@ def verify_independent_result(
     # 走 artifact 完整性核验，而不是落入「无核验器」被判 blocked。
     shipment_generate = action == ("shipment_orders", "generate")
     inventory_action = step.tool_id == "inventory" and step.action in {
-        "stock_in", "stock_out", "setup_warehouse", "inventory_count"
+        "stock_in", "stock_out", "transfer", "setup_warehouse", "inventory_count"
     }
     dataset_ingest = action in {
         ("dataset_rag", "ingest_document"),
@@ -770,8 +770,13 @@ def verify_independent_result(
 
             return verify_warehouse_setup(step, output, context)
         if inventory_action:
+            from app.application.agent_orchestrator.task_background import task_execution_context
             from app.application.inventory_app_service import verify_agent_stock_movement
 
+            if step.action == "transfer" and call.metadata.get("idempotency_key") != (
+                task_execution_context(run, step)["idempotency_key"]
+            ):
+                return _report("failed", "result_scope_mismatch", "task_scope")
             return verify_agent_stock_movement(step, output, context)
         if sales_closed_loop:
             from app.application.sales.verification import (

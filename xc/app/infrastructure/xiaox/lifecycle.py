@@ -1209,4 +1209,4 @@ def claim_call_in_store(
         created = True
 
     binding = store.update(run_id, claim, generation=generation)
-    return binding.metadata["calls"][call_id], created
+    return binding.call_snapshot(call_id), created

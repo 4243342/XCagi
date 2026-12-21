@@ -165,20 +165,24 @@ def fence_time_observations(db, run) -> bool:
             != 1
         ):
             return False
-    for identity, expected in sorted(reads["children"].items()):
-        row = db.get(AgentRunRecord, identity, populate_existing=True)
-        child = _record_to_run(row) if row is not None else None
-        if child is None or child.to_dict() != expected:
+    # Acquire the writer fence before comparing fresh payloads. Queue locks
+    # precede child locks, which precede the parent CAS in this transaction.
+    children = reads["children"]
+    ordered = sorted(children)
+    for start in range(0, len(ordered), 200):
+        ids = ordered[start : start + 200]
+        rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(ids))
+        if db.get_bind().dialect.name == "postgresql":
+            rows = rows.order_by(AgentRunRecord.run_id.collate("C")).with_for_update(key_share=True)
+        elif rows.update(
+            {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
+        ) != len(ids):
             return False
-        if (
-            db.query(AgentRunRecord)
-            .filter(
-                AgentRunRecord.run_id == identity, AgentRunRecord.payload_json == row.payload_json
-            )
-            .update({AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False)
-            != 1
-        ):
-            return False
+        locked = {row.run_id: row for row in rows.populate_existing()}
+        for identity in ids:
+            child = _record_to_run(locked[identity]) if identity in locked else None
+            if child is None or child.to_dict() != children[identity]:
+                return False
     return True
 
 
@@ -510,7 +514,7 @@ def prepare_child_time(repository, run):
     durable = getattr(repository, "_repository", repository)
     store = XiaoxBindingStore(durable)
     binding = store.reconcile_active_time(parent_id)
-    metadata = binding.metadata
+    metadata = binding.run.metadata["xiaox_runtime"]
     if "max_active_seconds" not in (metadata.get("runtime_config") or {}):
         return None
     store._validate_control(binding.run)

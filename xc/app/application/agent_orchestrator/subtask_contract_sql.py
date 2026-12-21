@@ -102,10 +102,14 @@ def bind_new_subtask(db: Any, repository: Any, run: Any, *, migrating: bool = Fa
     lock_subtask_parent(db, run)
     parent = None
 
-    def read(run_id: str) -> Any:
+    def read(run_id: str, records: dict[str, Any] | None = None) -> Any:
         if parent is not None and run_id == parent.run_id:
             return parent
-        record = db.get(AgentRunRecord, run_id, populate_existing=True)
+        record = (
+            db.get(AgentRunRecord, run_id, populate_existing=True)
+            if records is None
+            else records.get(run_id)
+        )
         return repository._record_to_run(record) if record is not None else None
 
     parent = read(parent_id)
@@ -143,12 +147,23 @@ def bind_new_subtask(db: Any, repository: Any, run: Any, *, migrating: bool = Fa
     children = parent.metadata.get("child_results") or {}
     if len(children) >= 256 and run.run_id not in children:
         raise SubtaskContractError("subtask_capacity_exceeded", "原父任务的子任务登记容量已满")
-    for child_id, entry in children.items():
-        if isinstance(entry, dict) and not entry.get("contract_digest"):
-            # Projection-only links (legacy or imported child maps) carry no
-            # admitted contract identity, so they cannot conflict or reconcile.
-            continue
-        child = read(child_id)
+    # Legacy projections have no admitted identity. Decode actual receipts in
+    # parent order, using this transaction only for the sibling identity check.
+    siblings = [
+        key
+        for key, entry in children.items()
+        if not isinstance(entry, dict) or entry.get("contract_digest")
+    ]
+    records = None
+    if (
+        contract.relation != "handoff"
+        and 1 < len(siblings) <= 256
+        and all(isinstance(key, str) and key.isprintable() for key in siblings)
+    ):
+        rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(siblings))
+        records = {row.run_id: row for row in rows.populate_existing()}
+    for child_id in siblings:
+        child = read(child_id, records)
         if child is None:
             raise SubtaskContractError("subtask_receipt_unavailable", "已登记子任务缺少原始回执")
         old = child.metadata.get(CONTRACT_KEY)
@@ -237,10 +252,6 @@ def preserve_subtask_contract(run: Any, previous: Any, *, allow_revision: bool =
             )
         return False
     validate_contract(original)
-    from app.application.agent_orchestrator.subtask_contract_sql import (
-        validate_contract_revision,
-    )
-
     revised = validate_contract_revision(run, previous) if allow_revision else False
     if (incoming != original and not revised) or (
         not allow_revision

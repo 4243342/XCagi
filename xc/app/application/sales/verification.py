@@ -13,15 +13,11 @@ from app.application.sales.validation import finite_decimal
 
 def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, key: str) -> bool:
     """Reconcile each original stock move through later moves to its physical ledger."""
-    from app.db.models import InventoryLedger, InventoryTransaction, StorageLocation
-
     if len(rows) != len(outs):
         return False
     by_item = {movement.sales_order_item_id: movement for movement in outs}
     if len(by_item) != len(rows):
         return False
-    ledgers: dict[int, InventoryTransaction] = {}
-    original_movement_ids = {movement.id for movement in outs}
     for index, (item, quantity) in enumerate(zip(rows, shipped, strict=True)):
         movement = by_item.get(item.id)
         if movement is None:
@@ -41,15 +37,21 @@ def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, k
             or movement.ledger_id is None
         ):
             return False
+    return inventory_movements_match(db, tenant_id, outs)
+
+
+def inventory_movements_match(db, tenant_id: int, originals) -> bool:
+    """Reconcile the original movements and all subsequent postings to the live balance."""
+    from app.db.models import InventoryLedger, InventoryTransaction, StorageLocation
+
+    ledgers: dict[int, InventoryTransaction] = {}
+    original_movement_ids = {movement.id for movement in originals}
+    for movement in originals:
         previous = ledgers.get(movement.ledger_id)
         if previous is None or movement.id < previous.id:
             ledgers[movement.ledger_id] = movement
     for ledger_id, first in ledgers.items():
-        ledger = (
-            db.query(InventoryLedger)
-            .filter(InventoryLedger.id == ledger_id, InventoryLedger.tenant_id == tenant_id)
-            .one_or_none()
-        )
+        ledger = db.query(InventoryLedger).filter_by(id=ledger_id, tenant_id=tenant_id).one_or_none()
         if ledger is None:
             return False
         quantity = finite_decimal(ledger.quantity)
@@ -117,10 +119,11 @@ def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, k
                 or before + delta != after
             ):
                 return False
+            original_movement_ids.discard(movement.id)
             running = after
         if running != quantity or location_id != ledger.location_id:
             return False
-    return True
+    return not original_movement_ids
 
 
 def verify_closed_loop(payload: dict[str, Any], *, db: Session | None = None) -> dict[str, Any]:
@@ -316,9 +319,9 @@ def verify_agent_closed_loop_read(
     step: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict:
     """Independently re-read the complete sales observation, without replaying a command."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.utils.json_safe import json_safe
 
     source = "sales_closed_loop_sql"
@@ -358,7 +361,6 @@ def verify_agent_closed_loop(
     step: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Bind the original sales transaction receipt to current, read-only ledger evidence."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
@@ -372,6 +374,7 @@ def verify_agent_closed_loop(
     )
     from app.application.sales.idempotency import closed_loop_payment_key
     from app.db.models import InventoryTransaction, ReceivableAllocation, SalesOrder
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     source = "sales_closed_loop_sql"
     payload, data = step.params.get("payload"), output.get("data")

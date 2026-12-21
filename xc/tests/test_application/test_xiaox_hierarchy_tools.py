@@ -60,14 +60,18 @@ def test_live_scope_before_plan_commit(bridge_setup, monkeypatch):
     assert result["hierarchy"]["version"] == 1 and not result["hierarchy"]["completed"]
 
 
-def test_sibling_reads_keep_live_dependency_and_budget_checks(bridge_setup, monkeypatch):
-    store, grant = bridge_setup.store, bridge_setup.grant
+@pytest.fixture
+def sibling_reads(bridge_setup):
     names = ("lookup", "refine", "finish", "later")
     proposal = _proposal(bridge_setup, names)
     proposal["nodes"][-1]["depends_on"] = ["refine"]
-    bridge_setup.bridge.invoke(grant.mcp_token, "task_plan_revise", proposal)
+    bridge_setup.bridge.invoke(bridge_setup.grant.mcp_token, "task_plan_revise", proposal)
     capability = proposal["nodes"][0]["capability"]
-    args = {k: dict(capability, params={"keyword": k}, goal_node_id=k) for k in names}
+    return {k: dict(capability, params={"keyword": k}, goal_node_id=k) for k in names}
+
+
+def test_sibling_reads_keep_live_dependency_and_budget_checks(bridge_setup, monkeypatch, sibling_reads):
+    store, grant, args = bridge_setup.store, bridge_setup.grant, sibling_reads
     generation = grant.binding.metadata["generation"]
 
     def claim(name):
@@ -104,6 +108,52 @@ def test_sibling_reads_keep_live_dependency_and_budget_checks(bridge_setup, monk
     assert batches == [sorted(ids)] * 3
     monkeypatch.setattr(store.repository, "get_many", None)
     assert claim("finish")[1]
+
+
+@pytest.mark.parametrize(
+    "node, error",
+    [
+        ("refine", None),
+        ("missing", "hierarchy_capability_mismatch"),
+        ("later", "hierarchy_dependency_pending"),
+    ],
+)
+def test_repeated_customer_query_respects_goal_binding(bridge_setup, sibling_reads, node, error):
+    setup = bridge_setup
+
+    def read(goal, identity):
+        args = dict(sibling_reads["lookup"], goal_node_id=goal, call_id=identity)
+        return setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+
+    first = read("lookup", "a")
+    assert first["verified"]
+    if error:
+        with binding_error(error):
+            read(node, "b")
+        assert set(setup.store.get(setup.run.run_id).metadata["calls"]) == {"a"}
+        return
+    second = read(node, "b")
+    assert second["call_id"] == "b" and second["verified"] and second["run_id"] != first["run_id"]
+    assert setup.store.get(setup.run.run_id).metadata["calls"]["b"]["goal_node_id"] == node
+    assert read(node, "b")["run_id"] == second["run_id"]
+    with binding_error("hierarchy_call_conflict"):
+        read(node, "a")
+    assert len(setup.store.repository.list_recent()) == 3
+
+
+def test_repeated_customer_query_cannot_rebind_an_occupied_id(bridge_setup):
+    setup = bridge_setup
+    capability = _proposal(setup)["nodes"][0]["capability"]
+
+    def read(keyword, identity):
+        args = dict(capability, params={"keyword": keyword}, call_id=identity)
+        return setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+
+    assert read("lookup", "a")["verified"]
+    assert read("refine", "b")["verified"]
+    assert read("lookup", "a")["duplicate_suppressed"]
+    with binding_error("call_conflict"):
+        read("lookup", "b")
 
 
 def test_original_obligations_are_read_back_before_declaring_local_acceptance(bridge_setup):

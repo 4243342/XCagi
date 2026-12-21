@@ -22,6 +22,18 @@ def _facade():
     return importlib.import_module("app.domain.shared_services.inventory_service")
 
 
+def _active_location(db, warehouse_id, location_id):
+    return location_id is None or db.query(_facade().StorageLocation).filter_by(
+        id=location_id, warehouse_id=warehouse_id, status="active"
+    ).first() is not None
+
+
+def _physical_ledgers(db, product_id, warehouse_id, batch_no, location_id):
+    return db.query(_facade().InventoryLedger).filter_by(
+        product_id=product_id, warehouse_id=warehouse_id, batch_no=batch_no, location_id=location_id
+    ).limit(2).all()
+
+
 def _posted_stock_out(db, model, product_id, reference_type, reference_id):
     query = db.query(model).filter(
         model.product_id == product_id,
@@ -107,6 +119,15 @@ def _move_available(
         return False
     db.refresh(ledger)
     return True
+
+
+def transfer_notes(source, target, execution_key, remark):
+    """Preserve the original transfer labels and bind agent postings to their host step."""
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+    marker = f" | transfer:{canonical_digest(execution_key)}:" if execution_key else ""
+    suffix = marker + canonical_digest(remark) if marker else ""
+    return marker, f"调出至仓库{target}{suffix}", f"从仓库{source}调入{suffix}"
 
 
 def _positive_movement_quantity(value: Any) -> float:
@@ -231,29 +252,9 @@ class InventoryMovementsMixin:
                 if warehouse_name and warehouse.name != warehouse_name:
                     return {"success": False, "message": "仓库编号与名称不符"}
                 product_id, warehouse_id = product.id, warehouse.id
-                if location_id is not None:
-                    location = (
-                        db.query(facade.StorageLocation)
-                        .filter(
-                            facade.StorageLocation.id == location_id,
-                            facade.StorageLocation.warehouse_id == warehouse_id,
-                            facade.StorageLocation.status == "active",
-                        )
-                        .first()
-                    )
-                    if location is None:
-                        return {"success": False, "message": "入库库位不属于当前仓库或未启用"}
-                rows = (
-                    db.query(facade.InventoryLedger)
-                    .filter(
-                        facade.InventoryLedger.product_id == product_id,
-                        facade.InventoryLedger.warehouse_id == warehouse_id,
-                        facade.InventoryLedger.batch_no == batch_no,
-                        facade.InventoryLedger.location_id == location_id,
-                    )
-                    .limit(2)
-                    .all()
-                )
+                if not _active_location(db, warehouse_id, location_id):
+                    return {"success": False, "message": "入库库位不属于当前仓库或未启用"}
+                rows = _physical_ledgers(db, product_id, warehouse_id, batch_no, location_id)
                 if len(rows) > 1:
                     return {
                         "success": False,
@@ -540,6 +541,8 @@ class InventoryMovementsMixin:
         batch_no: str | None = None,
         operator: str | None = None,
         remark: str | None = None,
+        *,
+        execution_key: str | None = None,
     ) -> dict[str, Any]:
         try:
             quantity = _positive_movement_quantity(quantity)
@@ -560,18 +563,8 @@ class InventoryMovementsMixin:
                 )
                 if {w.id for w in warehouses} != {from_warehouse_id, to_warehouse_id}:
                     return {"success": False, "message": "调拨仓库不存在或未启用"}
-                if to_location_id is not None:
-                    location = (
-                        db.query(facade.StorageLocation)
-                        .filter(
-                            facade.StorageLocation.id == to_location_id,
-                            facade.StorageLocation.warehouse_id == to_warehouse_id,
-                            facade.StorageLocation.status == "active",
-                        )
-                        .first()
-                    )
-                    if location is None:
-                        return {"success": False, "message": "目标库位不属于目标仓库或未启用"}
+                if not _active_location(db, to_warehouse_id, to_location_id):
+                    return {"success": False, "message": "目标库位不属于目标仓库或未启用"}
                 source = db.query(facade.InventoryLedger).filter(
                     facade.InventoryLedger.product_id == product_id,
                     facade.InventoryLedger.warehouse_id == from_warehouse_id,
@@ -599,33 +592,8 @@ class InventoryMovementsMixin:
                         "error_code": "inventory_concurrent_change",
                         "message": "源仓库存已被并发修改或账实不一致，未调拨",
                     }
-                out_transaction = facade.InventoryTransaction(
-                    ledger_id=from_ledger.id,
-                    transaction_type="transfer_out",
-                    product_id=product_id,
-                    warehouse_id=from_warehouse_id,
-                    location_id=from_ledger.location_id,
-                    batch_no=from_ledger.batch_no,
-                    quantity=-quantity,
-                    before_quantity=source_before,
-                    after_quantity=Decimal(str(from_ledger.quantity)),
-                    reference_type="transfer",
-                    transaction_date=now,
-                    operator=operator,
-                    remark=f"调出至仓库{to_warehouse_id}",
-                    created_at=now,
-                )
-                db.add(out_transaction)
-                target_rows = (
-                    db.query(facade.InventoryLedger)
-                    .filter(
-                        facade.InventoryLedger.product_id == product_id,
-                        facade.InventoryLedger.warehouse_id == to_warehouse_id,
-                        facade.InventoryLedger.batch_no == from_ledger.batch_no,
-                        facade.InventoryLedger.location_id == to_location_id,
-                    )
-                    .limit(2)
-                    .all()
+                target_rows = _physical_ledgers(
+                    db, product_id, to_warehouse_id, from_ledger.batch_no, to_location_id
                 )
                 if len(target_rows) > 1:
                     db.rollback()
@@ -660,33 +628,46 @@ class InventoryMovementsMixin:
                     )
                     db.add(to_ledger)
                 db.flush()
-                in_transaction = facade.InventoryTransaction(
-                    ledger_id=to_ledger.id,
-                    transaction_type="transfer_in",
-                    product_id=product_id,
-                    warehouse_id=to_warehouse_id,
-                    location_id=to_location_id,
-                    batch_no=from_ledger.batch_no,
-                    quantity=quantity,
-                    before_quantity=target_before,
-                    after_quantity=Decimal(str(to_ledger.quantity)),
-                    reference_type="transfer",
-                    transaction_date=now,
-                    operator=operator,
-                    remark=f"从仓库{from_warehouse_id}调入",
-                    created_at=now,
+                _, out_note, in_note = transfer_notes(
+                    from_warehouse_id, to_warehouse_id, execution_key, remark
                 )
-                db.add(in_transaction)
-                db.commit()
-                return {
-                    "success": True,
-                    "message": "调拨成功",
-                    "data": {
-                        "from_ledger_id": from_ledger.id,
-                        "to_ledger_id": to_ledger.id,
-                        "quantity": quantity,
-                    },
+                moves = [
+                    facade.InventoryTransaction(
+                        ledger_id=row.id,
+                        transaction_type=kind,
+                        product_id=product_id,
+                        warehouse_id=row.warehouse_id,
+                        location_id=row.location_id,
+                        batch_no=row.batch_no,
+                        quantity=delta,
+                        before_quantity=before,
+                        after_quantity=row.quantity,
+                        reference_type="transfer",
+                        transaction_date=now,
+                        operator=operator,
+                        remark=note,
+                        created_at=now,
+                    )
+                    for row, kind, delta, before, note in (
+                        (from_ledger, "transfer_out", -quantity, source_before, out_note),
+                        (to_ledger, "transfer_in", quantity, target_before, in_note),
+                    )
+                ]
+                db.add_all(moves)
+                db.flush()
+                data = {
+                    "from_ledger_id": from_ledger.id,
+                    "to_ledger_id": to_ledger.id,
+                    "from_movement_id": moves[0].id,
+                    "to_movement_id": moves[1].id,
+                    "from_before": str(source_before),
+                    "to_before": str(target_before),
+                    "batch_no": from_ledger.batch_no,
+                    "from_location_id": from_ledger.location_id,
+                    "quantity": quantity,
                 }
+                db.commit()
+                return {"success": True, "message": "调拨成功", "data": data}
             except RECOVERABLE_ERRORS as e:
                 db.rollback()
                 facade.logger.error("调拨失败: %s", e)

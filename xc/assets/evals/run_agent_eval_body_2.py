@@ -1,6 +1,4 @@
 def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.business_api import router
     from app.infrastructure.persistence.shipment_creation_receipt import SHIPMENT_EVENT_ID
 
@@ -43,26 +41,13 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
     print_domain.emit_job_submitted.return_value = bool(task.get("mock_publish_result", True))
     inventory_domain = Mock()
     inventory_domain.emit_stock_changed.return_value = bool(task.get("mock_publish_result", True))
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "FHD_BUSINESS_API_KEY": "",
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, FHD_BUSINESS_API_KEY="")
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(
                 patch(
                     "app.neuro_bus.domains.print_domain.get_print_domain", return_value=print_domain
@@ -126,8 +111,6 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
 
 
 def _run_system_maintenance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
 
     expected = dict(task.get("expected") or {})
@@ -187,25 +170,11 @@ def _run_system_maintenance_route_agent_task(task: dict[str, Any]) -> dict[str, 
     optimizer.redis_cache.clear_local_cache.return_value = None
     optimizer.redis_cache.delete.return_value = 1
     optimizer.get_status.return_value = {"status": "ok"}
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo, role_name="admin"))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.application.facades.session_facade.get_system_service",
@@ -261,8 +230,6 @@ def _run_system_maintenance_route_agent_task(task: dict[str, Any]) -> dict[str, 
 
 
 def _run_dataset_rag_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.knowledge_v1 import router
 
     expected = dict(task.get("expected") or {})
@@ -348,29 +315,15 @@ def _run_dataset_rag_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         "document_id": "doc_1",
         "deleted_chunks": 1,
     }
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         headers = {
             "X-Dataset-Tenant-ID": "7",
             "X-Dataset-Permissions": "dataset.read,dataset.write",
         }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo, role_name="admin"))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
@@ -395,8 +348,6 @@ def _run_dataset_rag_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.application.agent_task_context import scoped_personal_memory_id
     from app.fastapi_routes.domains.misc.misc_routes import router
 
@@ -407,29 +358,17 @@ def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     path = "/memory/v2/candidates"
 
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
         tmp_path = Path(tmp_dir)
         memory_dir = tmp_path / "memory"
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(tmp_path / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_path)
         with ExitStack() as stack:
             user_id = str(stack.enter_context(_route_auth_fixture(client, repo)))
             memory_owner = scoped_personal_memory_id({"actor_id": user_id, "tenant_id": "7"})
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             memory_mod = stack.enter_context(_isolated_memory_store(memory_dir))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             if action == "propose_candidate":
                 body.setdefault("user_id", user_id)
                 body.setdefault("memory_type", "preference")
@@ -561,8 +500,6 @@ def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import materials as materials_routes
 
     expected = dict(task.get("expected") or {})
@@ -575,9 +512,7 @@ def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     service.delete_material.return_value = None
     service.batch_delete_materials.return_value = None
 
-    app = FastAPI()
-    app.include_router(materials_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, materials_routes.router)
     method = "POST"
     path = "/api/materials"
     if action == "create":
@@ -597,20 +532,8 @@ def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         return _failed(task, f"unsupported materials route action: {action}")
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch.object(
                     materials_routes,
@@ -652,8 +575,6 @@ def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import inventory as inventory_routes
 
     expected = dict(task.get("expected") or {})
@@ -711,16 +632,10 @@ def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported inventory route action: {action}")
 
-    app = FastAPI()
-    app.include_router(inventory_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, inventory_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         with ExitStack() as stack:
             stack.enter_context(
                 _route_auth_fixture(
@@ -733,12 +648,6 @@ def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(inventory_routes, "_svc", lambda: service))
             stack.enter_context(
                 patch(
@@ -778,8 +687,6 @@ def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     from datetime import date
-
-    from fastapi import FastAPI
 
     from app import db as host_db
     from app.db.models import Product, PurchaseOrder, PurchaseOrderItem, Supplier, Warehouse
@@ -839,17 +746,10 @@ def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported purchase route action: {action}")
 
-    app = FastAPI()
-    app.include_router(purchase_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, purchase_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "XCAGI_PRODUCT_SKU": "enterprise",
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, XCAGI_PRODUCT_SKU="enterprise")
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
@@ -905,12 +805,6 @@ def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                                 status="pending",
                             )
                         )
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(purchase_routes, "_svc", lambda: service))
             stack.enter_context(
                 patch(
@@ -952,8 +846,6 @@ def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_finance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import finance as finance_routes
 
     expected = dict(task.get("expected") or {})
@@ -984,25 +876,11 @@ def _run_finance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported finance route action: {action}")
 
-    app = FastAPI()
-    app.include_router(finance_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, finance_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch("app.application.finance_app_service.FinanceAppService", return_value=service)
             )
@@ -1039,8 +917,6 @@ def _run_finance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.product import routes as product_routes
 
     expected = dict(task.get("expected") or {})
@@ -1067,25 +943,11 @@ def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported products route action: {action}")
 
-    app = FastAPI()
-    app.include_router(product_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, product_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(patch.object(product_routes, "_svc", lambda: service))
             headers = {}
             if method == "DELETE":
@@ -1113,8 +975,6 @@ def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.product import catalog_routes as product_compat_routes
 
     expected = dict(task.get("expected") or {})
@@ -1140,28 +1000,10 @@ def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any
     else:
         return _failed(task, f"unsupported products compat route action: {action}")
 
-    app = FastAPI()
-    app.include_router(product_compat_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, product_compat_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir, ExitStack() as stack:
-        stack.enter_context(_route_auth_fixture(client, repo))
-        stack.enter_context(
-            patch.dict(
-                os.environ,
-                {
-                    "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-                    "MODEL_USAGE_WALLET_BACKEND": "audit",
-                    "MODEL_USAGE_WALLET_REQUIRED": "",
-                },
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            )
-        )
+        stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
         # The retired direct SQL functions no longer exist. Retain all four
         # original compatibility endpoints and observe canonical dispatch only.
         execute = stack.enter_context(
@@ -1187,8 +1029,6 @@ def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any
 
 
 def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.application.customer_app_service import CustomerApplicationService
     from app.db.models.purchase_unit import PurchaseUnit
     from app.fastapi_routes.domains.customer import routes as customer_routes
@@ -1217,22 +1057,14 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported customers route action: {action}")
 
-    app = FastAPI()
-    app.include_router(customer_routes.router)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir, ExitStack() as stack:
         # Signed ERP approval, user, task and queue must share the original transaction.
         queue = stack.enter_context(_isolated_task_execution_queue(Path(tmp_dir)))
         customer_sessions = queue._session_factory
         repo = _fixture_run_repository()
-        client = _route_contract_client(app, task, repo)
+        client = _route_contract_client(task, repo, customer_routes.router)
         stack.enter_context(
-            patch.dict(
-                os.environ,
-                MODEL_USAGE_LEDGER_PATH=str(Path(tmp_dir) / "usage.json"),
-                MODEL_USAGE_WALLET_BACKEND="audit",
-                MODEL_USAGE_WALLET_REQUIRED="",
-                XCAGI_PRODUCT_SKU="enterprise",
-            )
+            patch.dict(os.environ, _route_wallet(tmp_dir, XCAGI_PRODUCT_SKU="enterprise"))
         )
         stack.enter_context(_route_auth_fixture(client, repo, factory=customer_sessions))
         if action != "create":
@@ -1251,12 +1083,6 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
             )
         )
         stack.enter_context(patch("app.application.get_customer_app_service", return_value=service))
-        stack.enter_context(
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            )
-        )
         stack.enter_context(
             patch(
                 "app.mod_sdk.erp_customers_facade.is_erp_customers_via_service_enabled",
@@ -1331,8 +1157,6 @@ def _route_agent_checks(response, expected, repo, *, check_agent_status=True, ch
 
 
 def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app import db as host_db
     from app.db.models.shipment import ShipmentRecord
     from app.fastapi_routes import shipment_orders
@@ -1361,16 +1185,10 @@ def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, An
     elif action != "create":
         return _failed(task, f"unsupported shipment records route action: {action}")
 
-    app = FastAPI()
-    app.include_router(shipment_orders.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, shipment_orders.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             if action in {"update", "delete"}:
@@ -1398,12 +1216,6 @@ def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, An
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
                 patch("app.bootstrap.get_shipment_application_service_core", return_value=service)
-            )
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
             )
             stack.enter_context(patch.object(shipment_orders, "_svc", lambda: service))
             stack.enter_context(
@@ -1449,8 +1261,6 @@ def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, An
 
 
 def _run_shipment_orders_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import shipment_orders
 
     expected = dict(task.get("expected") or {})
@@ -1513,26 +1323,13 @@ def _run_shipment_orders_route_agent_task(task: dict[str, Any]) -> dict[str, Any
         else:
             return _failed(task, f"unsupported shipment orders route action: {action}")
 
-        app = FastAPI()
-        app.include_router(shipment_orders.router)
-        client = _route_contract_client(app, task, repo)
+        client = _route_contract_client(task, repo, shipment_orders.router)
 
-        env_patch = {
-            "XCAGI_DATA_DIR": str(Path(tmp_dir)),
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, XCAGI_DATA_DIR=str(Path(tmp_dir)))
         with ExitStack() as stack:
             # Exercise the current owned enterprise route with its real login scope.
             stack.enter_context(_route_auth_fixture(client, repo, tenant_id=7))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(shipment_orders, "_svc", lambda: service))
             headers = {}
             response = client.request(method, path, json=body, headers=headers)
@@ -1559,8 +1356,6 @@ def _run_shipment_orders_route_agent_task(task: dict[str, Any]) -> dict[str, Any
 
 
 def _run_print_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import print_routes
 
     expected = dict(task.get("expected") or {})
@@ -1630,25 +1425,12 @@ def _run_print_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         else:
             return _failed(task, f"unsupported print route action: {action}")
 
-        app = FastAPI()
-        app.include_router(print_routes.router)
-        client = _route_contract_client(app, task, repo)
+        client = _route_contract_client(task, repo, print_routes.router)
 
-        env_patch = {
-            "XCAGI_PRINT_ALLOWED_ROOTS": str(Path(tmp_dir)),
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, XCAGI_PRINT_ALLOWED_ROOTS=str(Path(tmp_dir)))
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(print_routes, "_svc", lambda: service))
             stack.enter_context(patch("app.services.get_printer_service", return_value=service))
             stack.enter_context(
@@ -1685,8 +1467,6 @@ def _run_print_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_tools_execute_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
     from app.fastapi_routes.tools_execute import router as tools_execute_router
 
@@ -1694,27 +1474,12 @@ def _run_tools_execute_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     repo = _fixture_run_repository()
     ocr_domain = Mock()
     ocr_domain.emit_ocr_requested.return_value = bool(task.get("mock_publish_result", True))
-    app = FastAPI()
-    app.include_router(router)
     # tools/execute 已从 system routes 拆出；eval 需单独挂载 always-on 路由。
-    app.include_router(tools_execute_router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router, tools_execute_router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch("app.neuro_bus.domains.ocr_domain.get_ocr_domain", return_value=ocr_domain)
             )
@@ -1749,32 +1514,16 @@ def _run_tools_execute_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_templates_analyze_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
     filename = str(task.get("filename") or "shipment-template.xlsx")
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.services.document_templates_service._extract_structured_excel_preview",
@@ -1850,16 +1599,13 @@ def _run_templates_analyze_route_agent_task(task: dict[str, Any]) -> dict[str, A
 
 
 def _run_excel_skill_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
     from openpyxl import Workbook
 
     from app.fastapi_routes.domains.excel.excel_routes import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
     route_path = str(task.get("path") or "/api/skills/analyze/excel")
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
@@ -1875,18 +1621,10 @@ def _run_excel_skill_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         body.setdefault("file_path", str(xlsx_path))
         body.setdefault("sheet_name", ws.title)
 
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         with (
             _route_auth_fixture(client, repo),
             patch.dict(os.environ, env_patch, clear=False),
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            ),
         ):
             response = client.post(
                 route_path,
@@ -1906,22 +1644,13 @@ def _run_excel_skill_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_label_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.excel.excel_routes import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         body = dict(
             task.get("body")
             or {
@@ -1931,14 +1660,7 @@ def _run_label_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
             }
         )
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.services.skills.label_template_generator.label_template_generator.analyze_image",
@@ -1983,8 +1705,6 @@ def _run_label_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
 
 
 def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
 
     expected = dict(task.get("expected") or {})
@@ -1996,16 +1716,10 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
     else:
         path = "/api/templates/create"
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         body = dict(task.get("body") or {})
         if action == "update":
             body.setdefault("id", "db:1")
@@ -2046,10 +1760,6 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
         with (
             _route_auth_fixture(client, repo),
             patch.dict(os.environ, env_patch, clear=False),
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            ),
             patch(patch_target, return_value=(mocked_response, mocked_status)),
         ):
             response = client.post(

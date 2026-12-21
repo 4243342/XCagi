@@ -45,7 +45,7 @@ _checked_schemas: ContextVar[set[bytes] | None] = ContextVar("subtask_schemas", 
 
 @contextmanager
 def schema_check_scope():
-    """Reuse successful meta-schema checks only within one synchronous claim."""
+    """Reuse successful meta-schema checks only within one synchronous operation."""
     checked: set[bytes] = set()
     token = _checked_schemas.set(checked)
     try:

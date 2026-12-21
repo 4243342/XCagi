@@ -132,6 +132,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -v --tb=short
           tests/test_application/test_catalog_product_edits.py::test_real_http_approval_effect_receipt_and_no_replay
+          tests/test_application/test_verification_readback.py::test_real_catalog_readback_preserves_host_and_source_without_dispatch
           tests/test_application/test_catalog_product_edits.py::test_missing_or_stale_worker_cannot_even_claim_fresh_action
           tests/test_application/test_catalog_preclaim_reconciliation.py::test_explicit_preclaim_resolution_is_physical_no_effect_and_idempotent
           tests/test_application/test_catalog_preclaim_reconciliation.py::test_late_worker_and_direct_ledger_call_cannot_pass_resolution_fence

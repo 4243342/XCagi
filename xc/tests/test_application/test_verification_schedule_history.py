@@ -269,3 +269,42 @@ def test_invalid_review_progress_cannot_admit_a_new_attempt(review_task, field, 
     assert checkpoint.resumable_verification(run, [])
     job[field] = value
     assert not checkpoint.resumable_verification(run, [], respect_backoff=False)
+
+
+def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions):
+    from sqlalchemy import event, update
+
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_runtime import verification_budget as budget
+
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    parent = AgentRun(user_id="owner", message="parent")
+    children = [repo.save(AgentRun(user_id="owner", message=str(i))) for i in range(3)]
+    snapshots = {child.run_id: child.to_dict() for child in reversed(children)}
+    with budget.time_budget_write(parent.run_id), admission_sessions() as db:
+        budget._time_reads(parent.run_id)["children"].update(snapshots)
+        last = db.get(AgentRunRecord, children[-1].run_id)
+        statements = []
+
+        @event.listens_for(db.connection(), "before_cursor_execute")
+        def record(_conn, _cursor, statement, *_args):
+            if "agent_runs" in statement:
+                statements.append(statement)
+
+        assert budget.fence_time_observations(db, parent)
+        assert sum(sql.startswith("SELECT") for sql in statements) == 1
+        if db.get_bind().dialect.name == "postgresql":
+            assert "FOR NO KEY UPDATE" in statements[0]
+        else:
+            assert statements[0].startswith("UPDATE")
+        db.execute(
+            update(AgentRunRecord)
+            .where(AgentRunRecord.run_id == last.run_id)
+            .values(payload_json="{}")
+            .execution_options(synchronize_session=False)
+        )
+        assert last.payload_json != "{}"
+        assert not budget.fence_time_observations(db, parent)
+        db.delete(last)
+        db.flush()
+        assert not budget.fence_time_observations(db, parent)

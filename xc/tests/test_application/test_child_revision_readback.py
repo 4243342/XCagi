@@ -119,3 +119,35 @@ def test_detail_can_be_read_directly_when_history_is_damaged(damage, runtime_typ
         assert envelope["capabilities"]["resume"] is False
         assert envelope["capabilities"]["evidence"] is True
         assert requires_retry_reconciliation(run)
+
+
+def test_wide_plan_checks_every_original_step_and_projected_output():
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.domain.task_lifecycle.results import execution_result_pending_state
+
+    run = _run("核对各步回执")
+    run.steps = [
+        AgentStep(
+            node_id=str(i),
+            tool_id="customers",
+            action="query",
+            status="completed",
+            params={},
+            output={"success": True, "data": {"status": "cancelled"}},
+        )
+        for i in range(300)
+    ]
+    nodes = {step.node_id: copy.deepcopy(step.output) for step in run.steps}
+    run.final_output["node_outputs"] = nodes
+    assert child_result_state(run) == "completed"
+    nodes["299"]["pending_approval"] = True
+    assert child_result_state(run) == "waiting_approval"
+    run.steps[-1].output["outcome_unknown"] = True
+    assert child_result_state(run) == "unknown"
+    oversized = {"outputs": [{"success": True} for _ in range(256)]}
+    assert execution_result_pending_state(oversized) == "unknown"
+    run.steps[-1].output = oversized
+    assert child_result_state(run) == "unknown"
+    run.steps[-1].output = {"success": True}
+    nodes["299"] = oversized
+    assert child_result_state(run) == "unknown"
