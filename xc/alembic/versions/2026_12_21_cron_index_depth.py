@@ -19,7 +19,14 @@ def upgrade() -> None:
     # transaction; do not rewrite the run ledger or let writes interleave.
     # This intentionally requires a maintenance window on a large live table.
     bind.exec_driver_sql("LOCK TABLE agent_runs IN SHARE MODE")
-    if installed(bind):
+    # An interrupted online build can leave an invalid index. It still exists
+    # and IF NOT EXISTS cannot repair it. Rebuild only the exact managed index
+    # belonging to the current agent_runs table, regardless of validity.
+    exists = bind.scalar(sa.text("""
+        SELECT 1 FROM pg_index
+        WHERE indrelid=to_regclass('agent_runs') AND indexrelid=to_regclass(:name)
+    """), {"name": INDEX}) == 1
+    if exists:
         bind.exec_driver_sql(_POSTGRES_FUNCTION)
         bind.exec_driver_sql(f"REINDEX INDEX {INDEX}")
     else:

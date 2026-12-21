@@ -10,7 +10,10 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
 from app.db.cron_discovery_index import (
+    INDEX,
+    FUNCTION,
     _POSTGRES_FUNCTION,
+    create_index,
     indexed_due_candidates,
     install,
     installed,
@@ -88,3 +91,45 @@ def test_cron_depth_repair_preserves_raw_runs_and_existing_index(admission_sessi
         bind.execute(update, {"value": payload("second")})
         assert set(indexed_due_candidates(db, keys)) == {(1, "first"), (2, "second")}
         assert bind.scalar(sa.text("SELECT count(*) FROM agent_runs")) == 3
+
+        if postgres:
+            # Missing index: reuse the same canonical install path.
+            bind.exec_driver_sql(f"DROP INDEX {INDEX}")
+            assert not installed(bind)
+            migration.upgrade()
+            assert installed(bind)
+
+            # Simulate an interrupted online deployment in this isolated schema:
+            # commit a deep row while no derived index exists, then build the
+            # old throwing expression concurrently. A failed concurrent build
+            # leaves an actual invalid catalog entry, not a mocked status.
+            bind.exec_driver_sql(f"DROP INDEX {INDEX}")
+            bind.exec_driver_sql(old)
+            bind.execute(update, {"value": deep})
+            engine = db.get_bind()
+            db.commit()
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as online:
+                with pytest.raises(sa.exc.OperationalError) as error:
+                    create_index(
+                        online, INDEX, "agent_runs",
+                        f"({FUNCTION}(payload_json)), run_id", online=True,
+                    )
+                assert error.value.orig.sqlstate == "54001"
+
+            bind = db.connection()
+            invalid = bind.scalar(sa.text("""
+                SELECT NOT indisvalid FROM pg_index
+                WHERE indrelid=to_regclass('agent_runs') AND indexrelid=to_regclass(:name)
+            """), {"name": INDEX})
+            assert invalid is True
+            assert not installed(bind)
+            monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(bind)))
+            migration.upgrade()
+            assert installed(bind)
+            assert set(indexed_due_candidates(db, keys)) == {(1, "first"), (2, None)}
+            assert bind.scalar(sa.text(
+                "SELECT payload_json FROM agent_runs WHERE run_id='damaged'"
+            )) == deep
+            assert bind.scalar(sa.text("SELECT count(*) FROM agent_runs")) == 3
+            bind.execute(update, {"value": payload("second")})
+            assert set(indexed_due_candidates(db, keys)) == {(1, "first"), (2, "second")}
