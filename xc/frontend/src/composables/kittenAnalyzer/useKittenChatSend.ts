@@ -1,4 +1,7 @@
 /** Kitten 对话发送：冻结单轮请求，断流只读回原任务，不重放业务。 */
+import { waitForAgentRunTerminal } from '../useAgentRunEvents'
+import { resolveChatIdentity } from '@/utils/chatStorageKeys'
+import { workbookContext } from './useKittenDataset'
 import { type Ref } from 'vue'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { safeJsonRequest } from '@/utils/safeJsonRequest'
@@ -119,6 +122,7 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     kittenSourceNote.value = ''
     lastWebSearchHits.value = []
     const ds = datasetSummary.value
+    const workbook = ds && /\.xls[xm]?$/i.test(ds.name)
     const fields = Array.isArray(ds?.fieldNames) ? ds.fieldNames.map(String) : []
     // Construct once before the assistant placeholder, including a detached dataset/history snapshot.
     const payload = {
@@ -145,7 +149,7 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
               columns: ds.columns,
               fields,
               field_names: [...fields],
-              preview_text: ds.previewText || '',
+              ...(!workbook && { preview_text: ds.previewText }),
             }
           : null,
         recent_messages: messages.value.slice(-6).map((m) => ({ role: m.role, content: plainTextFromChatHtml(m.content).slice(0, 500) })),
@@ -156,7 +160,8 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     isChatLoading.value = true
     isKittenStreaming.value = false
     kittenPhase.value = KITTEN_PHASE.analyzing
-    const current = () => kittenSessionUserId.value === sessionId
+    const owner = resolveChatIdentity()
+    const current = () => kittenSessionUserId.value === sessionId && owner === resolveChatIdentity()
     let streamMessage: KittenChatMessage | null = null
     let streamPlain = ''
     const remember = (row: unknown) => rememberKittenExecution(receipt, row)
@@ -201,10 +206,12 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       else if (result.reason && !text.includes(result.reason)) text += `\n${result.reason}`
       show(text, envelope, result.phase, result.title)
     }
-    const reconcile = async (): Promise<boolean> => {
+    const reconcile = async (follow = false): Promise<boolean> => {
       if (!receipt.run_id) return false
       try {
-        const result = await readWithDeadline(
+        const result = follow
+          ? { success: true, data: await waitForAgentRunTerminal(receipt.run_id, current, KITTEN_CHAT_TIMEOUT_MS) }
+          : await readWithDeadline(
           signal => agentRunsApi.getRun(receipt.run_id, signal),
           30_000,
           '原任务查询超时',
@@ -214,14 +221,15 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
         const savedTurn = asString(asRecord(run.metadata?.task_context).turn_id)
         if (savedTurn && savedTurn !== receipt.turn_id) return false
         const saved = asRecord(run.final_output?.chat_payload)
+        const answer = asString(asRecord(run.final_output?.xiaox_result).output).trim()
         const recovered = {
           run_id: run.run_id,
           execution_state: run.status,
-          result: saved,
+          result: answer ? { ...saved, response: answer } : saved,
           outputs: [run.final_output, ...(run.steps || []).map((step) => step.output)],
         }
         if (runHasUncertainReceipt(run) || inspectKittenExecution(recovered).phase === KITTEN_PHASE.unknown) return false
-        if (['completed', 'success', 'succeeded'].includes(run.status) && !Object.keys(saved).length) return false
+        if (['completed', 'success', 'succeeded'].includes(run.status) && !answer && !Object.keys(saved).length) return false
         settle(recovered, streamPlain || run.error || '')
         return true
       } catch {
@@ -231,6 +239,16 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     const controller = new AbortController()
     // Use one deadline across headers, body decoding and stream events.
     const receive = async (signal: AbortSignal): Promise<[Record<string, unknown>, string] | undefined> => {
+      if (ds && workbook) {
+        const refs = await workbookContext(ds, () => current() && ds === datasetSummary.value, signal)
+        if (!current() || signal.aborted) return
+        if (!refs) {
+          receipt.status = 'failed'
+          show('未取得当前 Excel 原件回执，未开始分析。请重新选择文件再试。', {}, KITTEN_PHASE.error, '附件未就绪')
+          return
+        }
+        Object.assign(payload.context, refs)
+      }
       if (isChatStreamEnabled()) {
         isKittenStreaming.value = true
         pushBounded(
@@ -298,7 +316,15 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     }
     try {
       const reply = await readWithDeadline(receive, KITTEN_CHAT_TIMEOUT_MS, '请求超时或连接已中断。', controller)
-      if (current() && reply) settle(...reply)
+      if (!current() || !reply) return
+      remember(reply[0])
+      if (workbook && receipt.run_id && inspectKittenExecution(reply[0]).phase === KITTEN_PHASE.analyzing) {
+        if (await reconcile(true) || !current()) return
+        receipt.status = 'unknown'
+        show(KITTEN_UNCONFIRMED_REASON, reply[0], KITTEN_PHASE.unknown, '结果待核对')
+        return
+      }
+      settle(...reply)
     } catch (err) {
       if (!current() || (await reconcile())) return
       const reason =
@@ -307,7 +333,7 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       receipt.reason = reason
       show([streamPlain, `${reason}\n${KITTEN_UNCONFIRMED_REASON}`].filter(Boolean).join('\n'), {}, KITTEN_PHASE.unknown, '结果待核对')
     } finally {
-      if (current()) {
+      if (kittenSessionUserId.value === sessionId) {
         isChatLoading.value = false
         isKittenStreaming.value = false
         scrollChatToBottom()

@@ -19,6 +19,11 @@ import { useKittenAnalyzer, extractKittenDocumentPickupUrl } from './useKittenAn
 
 // ── Mock 配置 ──────────────────────────────────────────────────────────
 
+import { waitForAgentRunTerminal } from './useAgentRunEvents'
+vi.mock('./useAgentRunEvents', () => ({ waitForAgentRunTerminal: vi.fn() }))
+import { uploadChatArtifactsDetailed } from '@/utils/chatArtifactContext'
+vi.mock('@/utils/chatArtifactContext', () => ({ uploadChatArtifactsDetailed: vi.fn() }))
+
 vi.mock('@/api/core', () => ({
   buildFullApiUrl: (path: string) => `http://localhost:5000${path}`,
 }))
@@ -919,6 +924,44 @@ describe('useKittenAnalyzer - coverage ramp', () => {
       const aiMsg = analyzer.messages.value.find((m) => m.role === 'ai' && m.content.includes('请求失败'))
       expect(aiMsg).toBeDefined()
       expect(analyzer.kittenPhase.value).toBe('error')
+    })
+
+    it('follows the same queued workbook run until the original answer arrives', async () => {
+      const file = new File(['source'], 'ledger.xlsx')
+      await analyzer.handleFileSelect({ target: { files: [file] } } as unknown as Event)
+      vi.mocked(uploadChatArtifactsDetailed).mockResolvedValueOnce([{ id: 'a', uploadId: 'u', name: file.name }])
+      vi.mocked(safeJsonRequest).mockResolvedValueOnce({
+        ok: true, status: 200, message: '', data: { execution_state: 'queued', run_id: 'r1' },
+      })
+      vi.mocked(waitForAgentRunTerminal).mockResolvedValueOnce({
+        run_id: 'r1', status: 'completed', final_output: { xiaox_result: { output: 'verified-row-7' } },
+      } as never)
+      analyzer.inputText.value = '对账'
+      await analyzer.sendMessage()
+      expect(vi.mocked(waitForAgentRunTerminal).mock.calls[0][0]).toBe('r1')
+      expect(analyzer.messages.value.at(-1)?.content).toContain('verified-row-7')
+      expect(safeJsonRequest).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([true, false])('Excel uses original upload, not three-row preview (stream=%s)', async stream => {
+      const file = new File(['original'], 'ledger.XLSX')
+      const select = () => analyzer.handleFileSelect({ target: { files: [file] } } as unknown as Event)
+      await select()
+      vi.mocked(isChatStreamEnabled).mockReturnValue(stream)
+      vi.mocked(uploadChatArtifactsDetailed).mockResolvedValueOnce([{ name: file.name, id: 'a', uploadId: 'u' }])
+      analyzer.inputText.value = '核对到账'
+      await analyzer.sendMessage()
+      expect(vi.mocked(uploadChatArtifactsDetailed).mock.calls[0][0][0]).toBe(file)
+      const payload = stream ? vi.mocked(chatApi.sendChatStream).mock.calls[0][0]
+        : JSON.parse(vi.mocked(safeJsonRequest).mock.calls[0][1].body as string)
+      expect(payload.context).toMatchObject({ artifact_ids: ['a'], attachment_upload_ids: ['u'] })
+      expect(payload.context.kitten_dataset).not.toHaveProperty('preview_text')
+      await select()
+      vi.mocked(uploadChatArtifactsDetailed).mockResolvedValueOnce([{ name: file.name, id: 'b' }])
+      analyzer.inputText.value = '再核对'
+      await analyzer.sendMessage()
+      expect(analyzer.currentResult.value?.type).toBe('error')
+      expect(vi.mocked(chatApi.sendChatStream).mock.calls.length + vi.mocked(safeJsonRequest).mock.calls.length).toBe(1)
     })
 
     it('带数据集时 payload 包含 has_dataset=true', async () => {

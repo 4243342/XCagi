@@ -38,7 +38,7 @@
 
     <div v-if="activeTab === 'chat' && datasetSummary" class="kitten-dataset-bar">
       <span class="kitten-dataset-name">{{ datasetSummary.name }}</span>
-      <span class="kitten-dataset-meta">{{ datasetSummary.rows }} 行 · {{ datasetSummary.columns }} 列</span>
+      <span class="kitten-dataset-meta">{{ datasetSummary.rows }} 行 · {{ datasetSummary.columns }} 列<span v-if="/\.xlsx?$/i.test(datasetSummary.name)"> · 提问时上传原件</span></span>
     </div>
 
     <div v-show="activeTab === 'chat'" class="chat-container">
@@ -193,7 +193,7 @@
     <div v-show="activeTab === 'chat'" class="input-area">
       <input ref="fileInput" type="file" accept=".xlsx,.xls,.csv,.txt,.json" class="kitten-file-input" @change="handleFileSelect" />
       <div class="input-wrapper">
-        <button type="button" class="attach-btn" title="上传 Excel / CSV / JSON" :disabled="isDatasetParsing" @click="triggerFileUpload">
+        <button type="button" class="attach-btn" title="上传 Excel / CSV / JSON" :disabled="isDatasetParsing || isChatLoading" @click="triggerFileUpload">
           <span class="attach-icon" aria-hidden="true">&#128206;</span>
           <span class="sr-only">上传文件</span>
         </button>
