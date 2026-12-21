@@ -6,11 +6,11 @@
 <title>XCAGI — AI agents for daily operations</title>
 <meta name="description" content="Bring AI agents into your team's workspace. Check stock, trace a shipment, and get help from a dedicated support agent.">
 <link rel="canonical" href="https://xiu-ci.com/en.html">
-<link rel="alternate" hreflang="zh-CN" href="https://xiu-ci.com/">
+<link rel="alternate" hreflang="en" href="https://xiu-ci.com/en.html"><link rel="alternate" hreflang="zh-CN" href="https://xiu-ci.com/">
 <style>
 *{box-sizing:border-box}
 body{margin:0;color:#0b203d;font:17px/1.55 system-ui,sans-serif;--blue:#065cd6;--line:#cee0f0}
-a{color:inherit;text-decoration:none}a:hover,summary:hover{color:var(--blue)}
+a{color:inherit;text-decoration:none}a:hover,summary:hover{color:var(--blue)}.night :is(a:not(.btn),summary):hover{color:#74cafa}
 :focus-visible{outline:3px solid #2791ff;outline-offset:5px}
 header,nav,.actions,footer,.brand{display:flex;align-items:center;gap:30px}
 header,footer,section{width:min(88%,1240px);margin:auto}
@@ -33,7 +33,7 @@ path{fill:none;stroke:url(#ink);stroke-width:1.25}
 video{display:block;border-radius:16px;width:100%;background:#102741}video:not(:fullscreen)::cue{font-size:clamp(13px,1.3vw,19px)}
 figure{margin:0}figcaption{color:#536b82;font-size:14px;margin-top:12px}
 .night{background:#091e39;color:white}.night p{color:#c5d5e8}.night small{color:#74cafa}
-details{border-top:1px solid var(--line);padding:20px 0}summary{cursor:pointer;font-weight:600}
+details{border-top:1px solid var(--line);padding:20px 0}summary{cursor:pointer;font-weight:600}.night details{border-color:#38506d;margin-top:26px;padding-bottom:0}:is(details,#start) a{text-decoration:underline;text-underline-offset:.2em}#start{scroll-margin-top:22px}
 footer{border-top:1px solid var(--line);flex-wrap:wrap}footer span{color:#51667a}
 @media(max-width:850px){
 nav{display:none}header,footer,.actions{gap:14px}section,.hero{grid-template-columns:1fr;gap:26px;padding:52px 0}
@@ -47,14 +47,14 @@ svg{position:relative;right:0;width:min(87%,450px);margin:1% auto 6%}.btn{paddin
 <header>
 <a class="brand" href="/en.html"><img src="assets/xiu-ci-logo.png" alt="">XCAGI</a>
 <nav><a href="#agents">Agents</a><a href="#market">Marketplace</a><a href="#support">Support</a></nav>
-<div class="brand-links"><a href="/" lang="zh-CN">中文</a>　<a class="btn" href="/download">Download ↗</a></div>
+<div class="brand-links"><a href="/" lang="zh-CN">中文</a>　<a class="btn" href="#start">Get started</a></div>
 </header>
 <main>
 <div class="sky"><section class="hero">
 <div><small>XiuCi　/　Enterprise AI</small>
 <h1>AI agents for<br>the work that<br><span>runs your day.</span></h1>
 <p>Ask what’s in stock, follow an order or check a shipment. Your agents work in the same software as your team.</p>
-<div class="actions"><a class="btn" href="/download">Get XCAGI <span>↗</span></a><a href="#agents">See it in action ↓</a></div></div>
+<div class="actions"><a class="btn" href="#start">Get XCAGI <span>↓</span></a><a href="#agents">See it in action ↓</a></div></div>
 <svg viewBox="-350 -330 700 660" aria-hidden="true">
 <defs><linearGradient id="ink" x2=".85" y2=".7"><stop stop-color="#64ddff"/><stop offset=".42" stop-color="#0672f6"/><stop offset=".84" stop-color="#0737a0"/><stop offset="1" stop-color="#14afea"/></linearGradient></defs>
 <g id="ribbon"></g></svg>
@@ -62,23 +62,21 @@ svg{position:relative;right:0;width:min(87%,450px);margin:1% auto 6%}.btn{paddin
 <section id="agents">
 <div><small>Inside the workspace</small><h2>Follow up on unpaid orders.</h2>
 <p>“Find this week’s unpaid orders and remind the sales team.” Watch the agent check 128 records, find six unpaid orders and send reminders to four sales reps.</p>
-<a class="btn" href="/solutions.html#online-consultation">Plan your setup ↗</a></div>
+<a class="btn" href="/solutions.html#online-consultation">Ask about your setup (in Chinese) ↗</a></div>
 <figure><video controls playsinline preload="metadata" poster="assets/xcagi-hero-poster.jpg" aria-label="XCAGI product tour" src="assets/xcagi-hero-720p.mp4"><track default kind="subtitles" srclang="en" label="English" src="assets/xcagi-tour-en.vtt"></video><figcaption>1 min 09 sec · English subtitles · Chinese audio</figcaption></figure>
 </section>
-<div class="night"><section id="market">
-<div><small>Marketplace</small><h2>Built for your team.<br>Useful to others?</h2></div>
-<div><p>Keep custom modules and AI agents private, or submit them for review if you hold publishing rights. Approved listings can earn a share of paid sales under your publishing agreement.</p>
-<div class="actions"><a class="btn" href="/market/ai-store">Explore agents ↗</a><a href="/developer.html#publish">How to publish ↗</a></div></div>
+<div class="night"><section id="market"><div><small>Marketplace</small><h2>Built for your team.<br>Useful to others?</h2></div>
+<div><p>Keep custom modules and AI agents private, or submit them for review if you hold publishing rights. Earn a share of paid sales under your publishing agreement once your listing is approved. The marketplace and publisher guide are in Chinese.</p>
+<div class="actions"><a class="btn" href="/market/ai-store">Explore agents ↗</a><a href="/developer.html#publish">Publisher guide ↗</a></div>
+<details><summary>How do I earn from an AI agent?</summary><p>Sign in to <a href="/market/workbench/employees">My agents (我的员工)</a>, select your agent and choose Edit (进入制作). Run the listing tests. Once it passes, set a price and submit it for review.</p><p>After a paid sale, open <a href="/market/wallet">Wallet</a> with your publisher account and choose Earnings (上架分成). Check the sale amount and your share. Pending earnings have not yet settled.</p></details></div>
 </section></div>
 <section id="support">
-<div><small>Dedicated AI support</small><h2>Help where you work.</h2><p>Open Messages and choose Enterprise Support. Tell the assistant what you clicked and what went wrong. Include the error text, with personal details removed.</p></div>
-<div>
-<details open><summary>What if I need a software fix?</summary><p>Ask the assistant to file a ticket. Keep the ticket number and send it in the same chat to check progress.</p></details>
-<details><summary>How do I activate my workspace?</summary><p>Download the desktop app. Sign in with the account linked to your company plan and enter the activation code. Check your licensed modules in the workspace.</p></details>
-<details><summary>Can I use XCAGI in my region?</summary><p>Product downloads, consultation and marketplace pages are in Chinese. <a href="/contact.html"><u>Contact XiuCi</u></a> to confirm language, billing and regional availability before purchasing.</p></details>
+<div><small>Dedicated AI support</small><h2>Help where you work.</h2><p>Your company plan includes an AI assistant. In Messages (信息), select Enterprise Support (企业专属客服). Describe what went wrong and paste the error without personal details.</p></div>
+<div id="start"><strong>How do I get started?</strong><p>Check regional availability and billing with <a href="/solutions.html#online-consultation">XiuCi (在线咨询)</a> before you buy. The store and installer pages are in Chinese.</p><p><a href="/download#platforms">Choose your installer (全部平台)</a>. Sign in with the account linked to your company plan, enter the activation code and check your modules in the workspace.</p>
+<details><summary>What if the suggested fix doesn’t work?</summary><p>Ask the assistant to file a ticket. Use the ticket number to check progress. After testing the fix, confirm it worked (已解决) or describe what still fails and reopen the same ticket (仍未解决，重新打开).</p></details>
 </div></section>
 </main>
-<footer><span>© XiuCi Technology</span><a href="/contact.html">Contact ↗</a><a href="/" lang="zh-CN">中文官网 ↗</a></footer>
+<footer><span>© XiuCi Technology</span><a href="/solutions.html#online-consultation">Contact (in Chinese) ↗</a><a href="/" lang="zh-CN">中文官网 ↗</a></footer>
 <script>
 const ribbon = document.getElementById('ribbon')
 for(let i=0;i<112;i++){
