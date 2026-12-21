@@ -367,3 +367,75 @@ def test_embedding_outage_is_not_a_knowledge_gap(tmp_path, monkeypatch, backend,
     assert miss["success"] and not miss["chunks"]
     gaps = service.query_gaps(**options)["gaps"]
     assert [(gap["query"], gap["count"]) for gap in gaps] == [("unrelated", 1)]
+
+
+@pytest.mark.parametrize("failure", ["empty", "exception"])
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_multi_pool_embedding_outage_is_not_a_knowledge_gap(tmp_path, monkeypatch, failure, mode):
+    pooling = False
+    unavailable = False
+
+    def embedder(text):
+        if pooling and unavailable and text == "refund":
+            if failure == "exception":
+                raise OSError("synthetic fusion embedding unavailable")
+            return []
+        return [1.0, 0.0]
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        embedder=embedder,
+        rebuild_workers_enabled=False,
+        vector_index_backend_name="none",
+    )
+    monkeypatch.setattr(
+        "app.application.dataset_rag.retrieval._auto_rerank_available", lambda: False
+    )
+    for key in ("a", "b"):
+        assert service.ingest_document(
+            dataset_id=key,
+            source="policy.md",
+            text="refund policy",
+            tenant_id="t1",
+            access_context=_ctx(),
+            chunk_strategy="fixed",
+        )["success"]
+
+    rank = service._answers._pool_retrieve
+
+    def rank_in_pool(*args, **kwargs):
+        nonlocal pooling
+        assert args[0]
+        pooling = True
+        try:
+            return rank(*args, **kwargs)
+        finally:
+            pooling = False
+
+    monkeypatch.setattr(service._answers, "_pool_retrieve", rank_in_pool)
+    options = dict(
+        dataset_ids=["a", "b"],
+        query="refund",
+        tenant_id="t1",
+        access_context=_ctx(),
+        retrieval_mode=mode,
+        mmr_lambda=0.0,
+    )
+    assert service.multi_query(**options)["chunks"]
+    gap_path = tmp_path / "dataset_query_gaps.json"
+    before = gap_path.read_bytes() if gap_path.exists() else None
+    unavailable = True
+    result = service.multi_query(**options)
+    assert len(result["datasets"]) == 2
+    assert result["index"]["vector_retrieval_incomplete"] is True
+    if mode == "vector":
+        assert not result["success"] and not result["chunks"]
+        assert result["error_code"] == "vector_retrieval_unavailable"
+    else:
+        assert result["success"] and result["chunks"]
+        assert {row["dataset_id"] for row in result["chunks"]} <= {"a", "b"}
+    assert (gap_path.read_bytes() if gap_path.exists() else None) == before
+    unavailable = False
+    recovered = service.multi_query(**options)
+    assert recovered["success"] and recovered["chunks"]
+    assert not (recovered.get("index") or {}).get("vector_retrieval_incomplete")
