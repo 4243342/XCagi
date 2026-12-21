@@ -60,14 +60,17 @@ it('waits for a break, prioritizes price, resumes after the bridge and stops wit
 it('uses only played answers from this viewer for live follow-ups and never substitutes clips', async()=>{
   const played=vi.fn().mockResolvedValue('ended')
   const calls:{question:string;history:string[][]}[]=[]
+  const tokens:string[]=[]
+  const get=vi.fn().mockResolvedValueOnce([{value:'test-first'}]).mockResolvedValue([{value:'test-next'}])
   const fetch=vi.fn(async(_url:string,options:RequestInit)=>{
     calls.push(JSON.parse(String(options.body)))
+    tokens.push(new Headers(options.headers).get('X-CSRF-Token') || '')
     return Response.json({reply:'请核对数量。',sources:['办公助手']})
   })
   const voice=vi.fn().mockResolvedValue('data:audio/wav;base64,AQ==')
   const ctl=new AbortController()
   const chat=liveChat({webContents:{executeJavaScript:played}} as unknown as BrowserWindow,
-    {fetch},ctl.signal,voice,42422)
+    {fetch,cookies:{get}},ctl.signal,voice,42422)
   chat.submit('手写单呢','a')
   expect(chat.submit('手写单呢','a')).toContain('合并')
   chat.submit('怎么看不清','a')
@@ -75,6 +78,8 @@ it('uses only played answers from this viewer for live follow-ups and never subs
   await vi.waitFor(()=>expect(played).toHaveBeenCalledTimes(3))
   expect(chat.status()).toContain('已回答，继续讲解 · 办公助手')
   expect(calls.map(x=>x.history)).toEqual([[],[['手写单呢','请核对数量。']],[]])
+  expect(tokens).toEqual(['test-first','test-next','test-next'])
+  expect(get).toHaveBeenCalledWith({url:'http://127.0.0.1:42422/api/desktop/automation/live-answer',name:'csrf_token'})
   played.mockResolvedValueOnce('stopped')
   chat.submit('帮我看一下','c')
   chat.submit('刚才说了什么','c')
@@ -103,4 +108,18 @@ it('carries a question across the last opening pause into the platform chapter',
   main.currentTime=299
   expect(q.question('trial')).toContain('即将结束')
   q.stop()
+})
+
+
+it.each([{cookies:[]},{cookies:[{value:''}]},{cookies:[{value:'test-first'},{value:'test-next'}]}])('does not send a live question without one usable CSRF cookie ($cookies)', async({cookies})=>{
+  const fetch=vi.fn(), voice=vi.fn(), played=vi.fn()
+  const ctl=new AbortController()
+  const chat=liveChat({webContents:{executeJavaScript:played}} as unknown as BrowserWindow,
+    {fetch,cookies:{get:vi.fn().mockResolvedValue(cookies)}},ctl.signal,voice,42422)
+  chat.submit('手写单呢','a')
+  await vi.waitFor(()=>expect(chat.status()).toContain('未发送'))
+  expect(fetch).not.toHaveBeenCalled()
+  expect(voice).not.toHaveBeenCalled()
+  expect(played).not.toHaveBeenCalled()
+  ctl.abort()
 })

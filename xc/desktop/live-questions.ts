@@ -58,7 +58,8 @@ export function readChat() {
   return result.slice(-24)
 }
 
-type Session=Pick<Electron.Session,'fetch'>
+export type LiveQuestionSession=Pick<Electron.Session,'fetch'> & {cookies:Pick<Electron.Session['cookies'],'get'>}
+type Session=LiveQuestionSession
 type Pair=[string,string]
 export function liveChat(stage:BrowserWindow, session:Session, signal:AbortSignal,
   synthesize:(session:Session,text:string,signal:AbortSignal)=>Promise<string>, port:number) {
@@ -85,9 +86,13 @@ export function liveChat(stage:BrowserWindow, session:Session, signal:AbortSigna
       try {
         if(Date.now()-time>45000){status='问题已过期';continue}
         status='小X正在查产品资料'
-        const response=await session.fetch('http://127.0.0.1:'+port+'/api/desktop/automation/live-answer',{
+        const url='http://127.0.0.1:'+port+'/api/desktop/automation/live-answer'
+        const cookies=await session.cookies.get({url,name:'csrf_token'})
+        active.throwIfAborted()
+        if(cookies.length!==1 || !cookies[0].value){status='请重新登录桌面端，实时问答未发送';continue}
+        const response=await session.fetch(url,{
           method:'POST',credentials:'include',redirect:'error',cache:'no-store',
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({question:text,history}),
+          headers:{'Content-Type':'application/json','X-CSRF-Token':cookies[0].value},body:JSON.stringify({question:text,history}),
           signal:AbortSignal.any([active,AbortSignal.timeout(22000)])
         })
         active.throwIfAborted()

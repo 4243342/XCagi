@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron'
-import { audience, liveChat } from './live-questions'
+import { audience, liveChat, type LiveQuestionSession } from './live-questions'
 import { join } from 'node:path'
 import { DEFAULT_PORT } from './desktop-config'
 
@@ -37,7 +37,7 @@ let speech: AbortController | undefined
 let listeners: ReturnType<typeof audience> | undefined
 let opening: Promise<void> | undefined
 
-export async function liveStage(action: unknown, input?: unknown, session?: Pick<Electron.Session, 'fetch'>) {
+export async function liveStage(action: unknown, input?: unknown, session?: LiveQuestionSession) {
   if (opening) await opening
   if (action === 'demo' && (!stage || stage.isDestroyed())) await liveStage('show')
   if (action === 'stop') {

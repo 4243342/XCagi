@@ -56,8 +56,10 @@ def test_desktop_route_is_local_and_bounds_viewer_history(monkeypatch):
     from fastapi import FastAPI
 
     from app.fastapi_routes import desktop_automation as routes
+    from app.middleware.csrf import CSRFMiddleware
 
     api = FastAPI()
+    api.add_middleware(CSRFMiddleware)
     api.include_router(routes.router)
     api.dependency_overrides[routes.get_logged_in_user] = lambda: {"id": 7}
     monkeypatch.setattr(routes, "request_runtime_context", lambda _: {"tenant_id": 9})
@@ -69,15 +71,19 @@ def test_desktop_route_is_local_and_bounds_viewer_history(monkeypatch):
 
     monkeypatch.setattr(live, "live_answer", answer)
 
-    async def post(ip, history):
+    async def post(ip, history, token="test-csrf"):
         transport = httpx.ASGITransport(app=api, client=(ip, 4321))
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             return await client.post(
                 "/api/desktop/automation/live-answer",
                 json={"question": "看不清呢", "history": history},
+                headers={"X-CSRF-Token": token} if token is not None else {},
+                cookies={"csrf_token": "test-csrf"},
             )
 
     turns = [["手写单", "核对"]]
+    assert asyncio.run(post("127.0.0.1", turns, None)).status_code == 403
+    assert asyncio.run(post("127.0.0.1", turns, "wrong")).status_code == 403
     assert asyncio.run(post("192.0.2.1", turns)).status_code == 403
     assert asyncio.run(post("127.0.0.1", turns * 3)).status_code == 422
     assert asyncio.run(post("127.0.0.1", turns)).json()["sources"] == ["办公助手"]

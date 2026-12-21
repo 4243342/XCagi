@@ -20,7 +20,7 @@ vi.mock('./desktop-config', () => ({ DEFAULT_PORT: 17500 }))
 const uri = 'data:audio/mpeg;base64,YQ=='
 const response = (provider = 'mimo', mime = 'audio/mpeg') =>
   new Response('a', {headers:{'x-tts-provider':provider,'content-type':mime}})
-const session = { fetch: vi.fn(() => Promise.resolve(response())) }
+const session = { fetch: vi.fn(() => Promise.resolve(response())), cookies: {get: vi.fn().mockResolvedValue([])} }
 
 it('uses one stage, bounds speech and only reports playback after the renderer ends', async () => {
   expect(await liveStage('speak', '你好')).toContain('请先打开')
