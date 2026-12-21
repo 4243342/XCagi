@@ -938,7 +938,7 @@ describe('ChatView interactions', () => {
     await dropFiles(wrapper, { items: [], files: [new File(['a'], 'setup.exe')] })
     expect(mockChatViewApi.onAttachmentFileChange).not.toHaveBeenCalled()
     expect(mockChatViewApi.addAndSaveMessage).toHaveBeenCalledWith(
-      '[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、PDF 或包含它们的文件夹', 'ai')
+      '[附件] 不支持的文件类型，请拖入 Excel、Word（.docx）、图片、视频、PDF 或包含它们的文件夹', 'ai')
   })
 
   it('直接拖到输入文字区域仍走原附件上传入口', async () => {
@@ -1371,7 +1371,9 @@ describe('ChatView interactions', () => {
     expect(mockChatViewApi.sendMessage).not.toHaveBeenCalled()
   })
 
-  it('输入后立即回车仍发送最新原文并清空原草稿', async () => {
+  it('输入后立即回车仍发送最新原文并清空原草稿', async ({ onTestFinished }) => {
+    const desktopUA = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')
+    onTestFinished(() => { desktopUA.mockRestore() })
     const wrapper = await mountChatView()
     await fillChatComposer(wrapper, '旧内容')
     const input = wrapper.get('#messageInput')
