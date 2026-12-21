@@ -23,10 +23,7 @@ export type ModsInitializeOptions = {
  */
 export const CLIENT_MODS_UI_OFF_KEY = 'xcagi_client_mods_ui_off'
 
-export interface ModRoute {
-  mod_id: string
-  routes_path: string
-}
+export type ModRoute = import('@/router/registerModRoutes').ModRouteApiEntry
 
 export function readClientModsUiOff(): boolean {
   try {

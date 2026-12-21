@@ -160,7 +160,7 @@ export const useModsStore = defineStore('mods', () => {
     return filterWorkflowRegistrySourceMods(mods.value) as ModInfo[]
   })
 
-  const menu = useModsSidebarMenu({ mods, modsForUi, activeModId, findClientPrimaryErpMod })
+  const menu = useModsSidebarMenu({ mods, modsForUi, activeModId, findClientPrimaryErpMod, modRoutes })
 
   /** 启动页 loading-status 先写入，侧栏可立刻显示名称；完整列表仍靠 initialize */
   function applyLoadingStatusPreview(rows: Array<{ id: string; name?: string; version?: string }> | null | undefined) {

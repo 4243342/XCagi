@@ -398,7 +398,8 @@ def test_one_original_order_from_contact_to_desktop(
         rights_path = "/api/enterprise/entitled-mod-ids"
         assert _ok(market.get(rights_path, headers=customer))["mod_ids"] == []
         monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-        monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: True)
+        monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
+        monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
         from app.fastapi_routes.domains.auth import routes
         # WMS uses the ERP bridge shipped with the standard host.
         bridges = ("xcagi-erp-domain-bridge", "xcagi-neuro-bus-bridge", "xcagi-planner-bridge")

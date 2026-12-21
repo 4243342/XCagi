@@ -1,12 +1,12 @@
 <template>
-  <div class="auth-page">
+  <div class="auth-page signup-page">
     <div class="auth-card">
       <h2>创建 XCAGI 账号</h2>
       <p class="auth-intro">注册后继续当前购买或免费体验。</p>
       <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
       <form @submit.prevent="doRegister">
-        <button type="button" class="btn" :disabled="loading || !!username || !!password" @click="generate">自动生成账号和初始密码</button>
-        <p v-if="generated">请先保存账号和密码，关闭页面后无法再次查看。登录后可在账户设置中修改。</p>
+        <button v-if="!generated" type="button" class="btn generate" :disabled="loading || !!username || !!password" @click="generate">自动生成账号和初始密码</button>
+        <p v-else class="generated-note" role="status">请先保存账号和初始密码，关闭页面后不再显示。</p>
         <div class="form-group">
           <label for="register-username">用户名</label>
           <input id="register-username" class="input" v-model="username" required minlength="2" maxlength="64" autocomplete="username" />
@@ -45,10 +45,9 @@
           </div>
         </div>
         <div class="form-group">
-          <label for="register-password">密码</label>
+          <div class="password-label"><label for="register-password">密码</label><button v-if="generated" type="button" class="link reveal" @click="reveal = !reveal">{{ reveal ? '隐藏密码' : '查看初始密码' }}</button></div>
           <input id="register-password" class="input" :type="reveal ? 'text' : 'password'"  v-model="password" required minlength="6" autocomplete="new-password" />
         </div>
-        <button v-if="generated" type="button" class="btn" @click="reveal = !reveal">{{ reveal ? '隐藏密码' : '查看初始密码' }}</button>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
           {{ loading ? '注册中...' : '注册' }}
         </button>
@@ -157,6 +156,13 @@ async function doRegister() {
 </script>
 
 <style scoped>
+.signup-page { padding-block:clamp(12px, 3vh, 32px); }
+.signup-page .auth-card { width:min(440px,100%); padding:clamp(18px,3.5vh,32px); }
+.generate,.generated-note { width:100%; margin:0 0 16px; padding:10px; line-height:1.5; font-size:14px; border-radius:10px; color:var(--wb-accent-primary); background:color-mix(in srgb,currentColor 7%,transparent); }
+.password-label { display:flex; justify-content:space-between; align-items:baseline; }
+.reveal { padding:0; background:none; border:0; font-size:13px; cursor:pointer; }
+.signup-page .auth-footer { margin:14px 0 0; }
+
 .auth-intro {
   margin: -10px 0 22px;
   color: var(--wb-text-muted, #6e6e73);
