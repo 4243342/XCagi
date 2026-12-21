@@ -61,6 +61,16 @@ def _conversation(cs_db):
     return svc, int(cs.id), int(conv["id"])
 
 
+async def _handle_customer_turn(db, conversation_id, message, **kwargs):
+    return await EnterpriseCsAutomationService(db).handle_customer_message(
+        conversation_id=conversation_id,
+        customer_user_id=7,
+        message_id=int(message["id"]),
+        body=message["body"],
+        **kwargs,
+    )
+
+
 @pytest.mark.asyncio
 async def test_low_risk_message_gets_ai_reply_in_same_conversation(
     cs_db, monkeypatch: pytest.MonkeyPatch
@@ -100,12 +110,7 @@ async def test_low_risk_message_gets_ai_reply_in_same_conversation(
     monkeypatch.setattr(
         "app.infrastructure.llm.invoke.chat_completion_openai_format", fake_completion
     )
-    result = await EnterpriseCsAutomationService(cs_db).handle_customer_message(
-        conversation_id=conversation_id,
-        customer_user_id=7,
-        message_id=int(customer_message["id"]),
-        body=customer_message["body"],
-    )
+    result = await _handle_customer_turn(cs_db, conversation_id, customer_message)
 
     assert result["action"] == "reply"
     messages = svc.list_messages(conversation_id, cs_id, limit=20)
@@ -145,12 +150,7 @@ async def test_handoff_request_returns_autonomous_options_without_llm(
         "app.infrastructure.llm.invoke.chat_completion_openai_format",
         forbidden_completion,
     )
-    result = await EnterpriseCsAutomationService(cs_db).handle_customer_message(
-        conversation_id=conversation_id,
-        customer_user_id=7,
-        message_id=int(customer_message["id"]),
-        body=customer_message["body"],
-    )
+    result = await _handle_customer_turn(cs_db, conversation_id, customer_message)
 
     assert result["action"] == "unresolved"
     assert result["cs_status"] == "ai_unresolved"
@@ -166,12 +166,7 @@ async def test_high_risk_request_does_not_execute_or_wait_for_an_operator(cs_db)
     customer_message = svc.send_message(
         conversation_id, 7, "我要退款并修改永久套餐权益", origin="customer"
     )["message"]
-    result = await EnterpriseCsAutomationService(cs_db).handle_customer_message(
-        conversation_id=conversation_id,
-        customer_user_id=7,
-        message_id=int(customer_message["id"]),
-        body=customer_message["body"],
-    )
+    result = await _handle_customer_turn(cs_db, conversation_id, customer_message)
 
     assert result["action"] == "unresolved"
     assert result["cs_mode"] == "ai"
@@ -194,12 +189,7 @@ async def test_model_failure_retains_the_turn_for_retry(
         "app.infrastructure.llm.invoke.chat_completion_openai_format",
         unavailable_completion,
     )
-    result = await EnterpriseCsAutomationService(cs_db).handle_customer_message(
-        conversation_id=conversation_id,
-        customer_user_id=7,
-        message_id=int(customer_message["id"]),
-        body=customer_message["body"],
-    )
+    result = await _handle_customer_turn(cs_db, conversation_id, customer_message)
 
     assert result["action"] == "retry"
     assert result["cs_status"] == "ai_retrying"
@@ -1020,18 +1010,11 @@ async def test_company_reply_and_receipt_followup(cs_db, monkeypatch):
         }
     )
     monkeypatch.setattr(market_account, "_proxy_json", ai)
-    svc, cs, cid = _conversation(cs_db)
-    auto = EnterpriseCsAutomationService(cs_db)
+    svc, _, cid = _conversation(cs_db)
 
     async def ask(text):
         row = svc.send_message(cid, 7, text, origin="customer")["message"]
-        result = await auto.handle_customer_message(
-            conversation_id=cid,
-            customer_user_id=7,
-            message_id=row["id"],
-            body=text,
-            market_token="demo",
-        )
+        result = await _handle_customer_turn(cs_db, cid, row, market_token="demo")
         return result["message"]["body"]
 
     assert await ask("我这个软件有问题，怎么办？") == "是哪个页面？"
