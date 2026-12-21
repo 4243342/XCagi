@@ -94,6 +94,12 @@ function mergeListSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary 
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary): AgentTaskSummary {
+  // Do not promote a prior snapshot's output or run history into the current
+  // summary. Task and run status can legitimately differ in one server reply.
+  const runId = controlRunId(summary)
+  if (detail.task_id !== summary.task_id || detail.user_id !== summary.user_id || detail.tenant_id !== summary.tenant_id
+      || detail.attempt !== summary.attempt || detail.status !== summary.status || !runId || controlRunId(detail) !== runId
+      || (detail.active_run && summary.active_run && detail.active_run.status !== summary.active_run.status)) return summary
   return {
     ...detail,
     ...summary,

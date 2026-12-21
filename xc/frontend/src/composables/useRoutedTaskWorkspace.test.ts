@@ -244,6 +244,13 @@ describe('workspace message source', () => {
     expect(resolveWorkspaceTaskMessageSource({ ...current, ...change }, detail).run).toBeNull()
   })
 
+  it('does not substitute historical runs for an unbound current run', () => {
+    const history = { ...detail, active_run_id: undefined, active_run: undefined, runs: [detail.active_run!] }
+    expect(resolveWorkspaceTaskMessageSource(history, null).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource(null, history).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource({ ...history, active_run: detail.active_run }, null).run).toBe(detail.active_run)
+  })
+
   it('preserves same-run evidence, embedded evidence and detail-only fallback', () => {
     expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
     expect(resolveWorkspaceTaskMessageSource(detail, null).run).toBe(detail.active_run)

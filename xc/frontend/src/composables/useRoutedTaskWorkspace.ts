@@ -176,7 +176,8 @@ export function resolveWorkspaceTaskMessageSource(
   const selectRun = (source: AgentTaskSummary | null) => {
     const runs = [source?.active_run, ...(source?.runs || [])]
     const id = source?.active_run_id
-    return runs.find(run => run && (!id || run.run_id === id)) || null
+    if (!id) return source?.active_run || null
+    return runs.find(run => run && run.run_id === id) || null
   }
   const embedded = selectRun(summary)
   const fallback = selectRun(detail)
