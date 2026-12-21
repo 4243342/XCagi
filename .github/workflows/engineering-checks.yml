@@ -1499,7 +1499,7 @@ jobs:
           src/components/DutyFlowGraph.admin-console.test.ts tests/dutyRosterLayoutReadability.test.ts
           src/stores/kellai.test.ts src/components/im/KellaiCustomerInbox.test.ts
           src/views/KellaiModule.test.ts src/api/kellaiBinding.test.ts
-          src/stores/agentTaskCenter.test.ts
+          src/stores/agentTaskCenter.test.ts src/composables/useRoutedTaskWorkspace.test.ts
           src/composables/chatWorkflowPanel/usePhoneAgentPolling.test.ts src/components/task-center/NotificationInbox.test.ts --maxWorkers=2
       - name: Verify furniture receipt timeouts and original acknowledgement recovery
         run: npm test -- src/components/industry/FurnitureInstallationReceipt.test.js src/components/industry/FurnitureInstallationReceipt.lifecycle.test.js --maxWorkers=2
