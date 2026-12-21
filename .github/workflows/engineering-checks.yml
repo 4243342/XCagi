@@ -1149,6 +1149,8 @@ jobs:
           tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
           tests/test_application/test_dataset_rag_app_service.py::test_dataset_status_projects_queue_positions_once
           tests/test_application/test_dataset_rag_app_service.py::test_queue_positions_skip_history_scan_without_queued_receipts
+          tests/test_application/test_knowledge_auto_sync.py::test_rollback_source_chunk_config_matches_ingest
+          tests/test_application/test_knowledge_auto_sync.py::test_historical_bad_chunk_config_does_not_abort_refresh_batch
           tests/test_application/test_dataset_rag_component_boundaries.py::test_agent_rebuild_consumes_the_configured_foreground_store
           tests/test_application/test_dataset_rag_component_boundaries.py::test_vector_source_digest_matches_persisted_json_bytes
           tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary

@@ -26,6 +26,29 @@ from app.application.dataset_rag.repository import DatasetRepository
 from app.application.document_parsing.source_refresh import fetch_source_text, source_coordinates
 
 
+def _refresh_chunk_config(metadata: dict[str, Any]) -> tuple[str, int, int]:
+    def integer(key: str, default: int) -> int:
+        value = metadata.get(key)
+        if value is None or value == "":
+            return default
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise ValueError("invalid source chunk configuration")
+        return int(value)
+
+    strategy = metadata.get("chunk_strategy")
+    if strategy is None or strategy == "":
+        strategy = "semantic"
+    if strategy not in ("semantic", "fixed"):
+        raise ValueError("invalid source chunk configuration")
+    size = integer("chunk_size", 500)
+    overlap = integer("chunk_overlap", 50)
+    if not 50 <= size <= 5000 or not 0 <= overlap <= 500:
+        raise ValueError("invalid source chunk configuration")
+    if strategy == "fixed" and overlap >= size:
+        raise ValueError("invalid source chunk configuration")
+    return strategy, size, overlap
+
+
 def _manual_refresh_access_valid(
     context: DatasetAccessContext | None,
     refresh_access: Callable[[], DatasetAccessContext | None] | None,
@@ -208,10 +231,17 @@ class DatasetSourceRefresh:
                 "document": snapshot,
                 "last_source_sync_at": synced_at,
             }
-        chunk_strategy = str(metadata.pop("chunk_strategy", "") or "semantic")
-        chunk_size = int(metadata.pop("chunk_size", 500) or 500)
-        raw_overlap = metadata.pop("chunk_overlap", 50)
-        chunk_overlap = int(50 if raw_overlap is None or raw_overlap == "" else raw_overlap)
+        try:
+            chunk_strategy, chunk_size, chunk_overlap = _refresh_chunk_config(metadata)
+        except ValueError:
+            # A corrupt historical document must not abort the rest of the batch.
+            return {
+                "success": False,
+                "dataset_id": dataset_key,
+                "document_id": doc_key,
+                "error_code": "dataset_refresh_invalid_chunk_config",
+                "message": "来源分块配置无效，请修复原文档配置后重试",
+            }
         for key in (
             "document_content_hash",
             "document_version",

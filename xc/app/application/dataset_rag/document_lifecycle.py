@@ -252,6 +252,21 @@ class DocumentLifecycle:
                 base_metadata["ingest_fingerprint"] = fingerprint
             # Keep the pre-hash fingerprint contract for durable idempotency receipts.
             base_metadata["document_content_hash"] = document_content_hash
+            from app.application.document_parsing.source_refresh import source_coordinates
+
+            # Persist refresh settings from actual ingest parameters, not arbitrary
+            # metadata. Keep the original idempotency fingerprint above unchanged.
+            if source_coordinates(base_metadata) or any(
+                key in base_metadata for key in ("chunk_strategy", "chunk_size", "chunk_overlap")
+            ):
+                strategy = "semantic" if chunk_strategy == "semantic" else "fixed"
+                size = max(50, min(int(chunk_size), 5000))
+                overlap = max(0, min(int(chunk_overlap), 500))
+                if strategy == "fixed":
+                    overlap = min(overlap, size - 1)
+                base_metadata.update(
+                    chunk_strategy=strategy, chunk_size=size, chunk_overlap=overlap
+                )
             if scan_receipt:
                 base_metadata["file_scan"] = scan_receipt
             with self._repository.lock:
