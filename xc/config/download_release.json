@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.2.1",
-  "marketing_version": "1.0.2.1",
-  "download_version": "1.0.2.1",
+  "version_lock": "1.0.2.2",
+  "marketing_version": "1.0.2.2",
+  "download_version": "1.0.2.2",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.2.1-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.2.1-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.2.1-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.2.2-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.2.2-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.2.2-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,34 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.2.2",
+      "date": "2026-12-22",
+      "title": "每日候选 1.0.2.2",
+      "channel": "候选构建",
+      "notes": [
+        "修复：会话历史出现损坏记录时保留原正文及其他正常历史，减少追问时的上下文丢失。",
+        "修复：知识检索带标签或其他筛选条件时改善合法资料的召回，保留原数据访问权限。",
+        "修复：员工记忆中的异常执行状态不再阻断其他正常记忆读取。",
+        "修复：长期记忆关系中的异常角色信息可被隔离，保留正常关系和历史记录。",
+        "修复：知识库回滚与来源刷新统一文档切分设置，单条异常记录不再阻断其他资料刷新。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "d430f09f854dda34b9e0e7da754b93d0f7be9218"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",
