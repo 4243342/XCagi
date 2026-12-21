@@ -255,8 +255,10 @@ describe('workspace message source', () => {
     // The server can return null for active_run while retaining history.
     const rejected = { ...current, active_run: null, runs: [detail.active_run!] } as unknown as AgentTaskSummary
     expect(resolveWorkspaceTaskMessageSource(rejected, null).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource(rejected, detail).run).toBeNull()
     expect(resolveWorkspaceTaskMessageSource(null, rejected).run).toBeNull()
     expect(resolveWorkspaceTaskMessageSource(current, rejected).run).toBeNull()
+    expect(resolveWorkspaceTaskMessageSource(detail, rejected).run).toBeNull()
     expect(resolveWorkspaceTaskMessageSource(current, detail).run).toBe(detail.active_run)
   })
 

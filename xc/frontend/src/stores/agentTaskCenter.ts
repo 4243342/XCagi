@@ -90,7 +90,17 @@ function mergeListSnapshot(incoming: AgentTaskSummary, known?: AgentTaskSummary 
   // A reconnect may replay the last progress tick after the terminal event.
   // Explicit reconciliation evidence must still reach the task controls.
   if (known && taskStatusBehind(incoming, known) && !taskHasUncertainReceipt(incoming)) return known
-  return mergeTaskSnapshot(incoming, known)
+  const merged = mergeTaskSnapshot(incoming, known)
+  // An explicit rejection is not a compact omission. A replay without a
+  // newer timestamp cannot reattach that run to the same task/attempt.
+  if (known?.active_run === null && merged.task_id === known.task_id
+      && merged.user_id === known.user_id && merged.tenant_id === known.tenant_id
+      && merged.attempt === known.attempt && merged.status === known.status
+      && controlRunId(merged) === controlRunId(known)
+      && !(Date.parse(merged.updated_at || '') > Date.parse(known.updated_at || ''))) {
+    return { ...merged, active_run: null, runs: known.runs ?? merged.runs, capabilities: known.capabilities }
+  }
+  return merged
 }
 
 function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSummary, confirmedSummary = false): AgentTaskSummary {
@@ -103,15 +113,15 @@ function mergeDetailWithSummary(detail: AgentTaskSummary, summary: AgentTaskSumm
   return {
     ...detail,
     ...summary,
-    runs: detail.runs ?? summary.runs,
-    // A confirmed full response may explicitly reject a linked run. Unlike
-    // a lightweight list/SSE omission, that must not inherit the old output.
-    active_run: confirmedSummary && summary.active_run === null
-      ? undefined
+    runs: confirmedSummary ? summary.runs ?? detail.runs : detail.runs ?? summary.runs,
+    // Preserve the server's explicit rejection; undefined is a lightweight omission.
+    active_run: summary.active_run === null
+      ? null
       : detail.active_run && summary.active_run
         ? { ...detail.active_run, ...summary.active_run }
         : summary.active_run ?? detail.active_run,
-    capabilities: Object.keys(summary.capabilities || {}).length ? summary.capabilities : detail.capabilities,
+    capabilities: summary.active_run === null ? summary.capabilities
+      : Object.keys(summary.capabilities || {}).length ? summary.capabilities : detail.capabilities,
   }
 }
 

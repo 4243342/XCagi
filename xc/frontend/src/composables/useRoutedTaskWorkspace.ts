@@ -182,12 +182,16 @@ export function resolveWorkspaceTaskMessageSource(
   }
   const embedded = selectRun(summary)
   const fallback = selectRun(detail)
-  const sameSnapshot = summary && detail
+  const sameIdentity = summary && detail
     && summary.task_id === detail.task_id && summary.user_id === detail.user_id
     && summary.tenant_id === detail.tenant_id && summary.attempt === detail.attempt
-    && summary.status === detail.status && summary.status === fallback?.status
-    && Boolean(summary.active_run_id && summary.active_run_id === fallback?.run_id)
-  const run = embedded || (!summary || sameSnapshot ? fallback : null)
+    && summary.status === detail.status
+    && Boolean(summary.active_run_id && summary.active_run_id === detail.active_run_id)
+  const sameSnapshot = summary && sameIdentity && summary.status === fallback?.status
+    && summary.active_run_id === fallback?.run_id
+  const rejected = summary?.active_run === null || (summary && detail && sameIdentity && detail.active_run === null
+    && !(Date.parse(summary.updated_at || '') > Date.parse(detail.updated_at || '')))
+  const run = rejected ? null : embedded || (!summary || sameSnapshot ? fallback : null)
   return { summary: task, run, status: String(task?.status || run?.status || '').trim() }
 }
 
