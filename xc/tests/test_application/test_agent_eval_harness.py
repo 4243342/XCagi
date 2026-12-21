@@ -38,13 +38,34 @@ def test_market_eval_rejects_an_unrelated_settlement_receipt(monkeypatch):
     assert failed["llm_calls[0].metadata.wallet_debit.status"] == "market_debit_failed"
 
 
-def test_agent_eval_harness_baseline_passes(monkeypatch) -> None:
+def test_agent_eval_harness_baseline_passes(monkeypatch, tmp_path) -> None:
     from app.application.agent_orchestrator import orchestrator
+    from app.domain.shared_services import user_memory_service as memory
+    from app.infrastructure.memory import mem0_backend
 
+    path = tmp_path / "outer.json"
+    path.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("XCAGI_USER_MEMORY_DIR", str(tmp_path))
+    monkeypatch.setenv("XCAGI_USER_MEMORY_JSON_PATH", str(path))
+    monkeypatch.setattr(memory, "_user_memory_service", None)
+    monkeypatch.setattr(memory.UserMemoryService, "_instance", None)
+    monkeypatch.setattr(memory.UserMemoryStore, "_instance", None)
+    caller = memory.get_user_memory_service()
+    store = memory.UserMemoryStore._instance
+    long_term = mem0_backend.Mem0LongTermMemory()
+    monkeypatch.setattr(mem0_backend, "_service", long_term)
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_DIR", str(tmp_path / "long-term"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     original_executor = orchestrator.AgentToolExecutor
     result = run_eval(DEFAULT_TASKS_PATH)
 
+    assert memory.configured_memory_path() == path
+    assert path.read_text(encoding="utf-8") == "{}"
+    assert not (tmp_path / "memory_store.json").exists()
+    assert memory.get_user_memory_service() is memory.UserMemoryService._instance is caller
+    assert memory.UserMemoryStore._instance is store
+    assert mem0_backend.get_long_term_memory() is long_term
+    assert not (tmp_path / "long-term").exists()
     assert orchestrator.AgentToolExecutor is original_executor
     assert result["execution_mode"] == "fixture_local"
     failures = [
@@ -466,8 +487,12 @@ def test_eval_isolates_vector_sql_and_restores_caller_caches(
     from pathlib import Path
 
     from app.application import user_memory_vector_app_service as memory_vector
+    from app.infrastructure.memory import mem0_backend
     from app.infrastructure.persistence import user_memory_vector_store as memory_store
 
+    backend = mem0_backend.Mem0LongTermMemory()
+    monkeypatch.setattr(mem0_backend, "_service", backend)
+    monkeypatch.setenv("XCAGI_LONG_TERM_MEMORY_BACKEND", "mem0")
     caller_path = tmp_path / "caller-vectors.sqlite"
     caller = memory_store.SQLiteUserMemoryVectorStore(str(caller_path))
     caller.create_or_update_index(index_id="caller", user_id="caller")
@@ -487,6 +512,8 @@ def test_eval_isolates_vector_sql_and_restores_caller_caches(
     failure = RuntimeError("fixture interrupted after memory write")
 
     def run_task(_task):
+        assert mem0_backend.get_long_term_memory() is not backend
+        assert not mem0_backend.get_long_term_memory().enabled
         store = memory_store.get_user_memory_vector_store()
         ingest = memory_vector.get_user_memory_vector_ingest_app_service()
         rag = memory_vector.get_user_memory_rag_app_service()
@@ -518,6 +545,8 @@ def test_eval_isolates_vector_sql_and_restores_caller_caches(
             assert raised.value is failure
         else:
             assert run_eval()["passed"] == 1
+        assert mem0_backend.get_long_term_memory() is backend
+        assert os.environ["XCAGI_LONG_TERM_MEMORY_BACKEND"] == "mem0"
         assert memory_store._user_memory_vector_store_instance is caller
         assert memory_store._user_memory_sqlite_vector_store_instance is caller
         assert memory_vector._user_memory_vector_ingest_service is caller_ingest

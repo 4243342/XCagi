@@ -380,7 +380,6 @@ def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
     from app.application.agent_task_context import scoped_personal_memory_id
     from app.fastapi_routes.domains.misc.misc_routes import router
-    from app.services import user_memory_service as memory_mod
 
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "propose_candidate").strip().lower()
@@ -400,77 +399,68 @@ def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
             "MODEL_USAGE_LEDGER_PATH": str(tmp_path / "usage.json"),
             "MODEL_USAGE_WALLET_BACKEND": "audit",
             "MODEL_USAGE_WALLET_REQUIRED": "",
-            "XCAGI_USER_MEMORY_DIR": str(memory_dir),
-            "XCAGI_USER_MEMORY_JSON_PATH": str(memory_dir / "memory_store.json"),
         }
         with ExitStack() as stack:
             user_id = str(stack.enter_context(_route_auth_fixture(client, repo)))
             memory_owner = scoped_personal_memory_id({"actor_id": user_id, "tenant_id": "7"})
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(patch.object(memory_mod, "MEMORY_DIR", str(memory_dir)))
-            stack.enter_context(
-                patch.object(memory_mod, "JSON_MEMORY_PATH", str(memory_dir / "memory_store.json"))
-            )
+            memory_mod = stack.enter_context(_isolated_memory_store(memory_dir))
             stack.enter_context(
                 patch(
                     "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
                     return_value=repo,
                 )
             )
-            memory_mod.reset_user_memory_service()
-            try:
-                if action == "propose_candidate":
-                    body.setdefault("user_id", user_id)
-                    body.setdefault("memory_type", "preference")
-                    body.setdefault("key", "favorite_customer")
-                    body.setdefault("value", "ACME Trading")
-                    body.setdefault("source", "settings_ui")
-                    body.setdefault("confidence", 0.9)
+            if action == "propose_candidate":
+                body.setdefault("user_id", user_id)
+                body.setdefault("memory_type", "preference")
+                body.setdefault("key", "favorite_customer")
+                body.setdefault("value", "ACME Trading")
+                body.setdefault("source", "settings_ui")
+                body.setdefault("confidence", 0.9)
+            else:
+                service = memory_mod.get_user_memory_service()
+                seed = service.propose_memory_candidate(
+                    memory_owner,
+                    "preference",
+                    "favorite_customer",
+                    "ACME Trading",
+                    source="settings_ui",
+                    confidence=0.9,
+                )
+                memory_id = str((seed.get("candidate") or {}).get("memory_id") or "")
+                if action in {"correct", "delete"}:
+                    service.confirm_memory_candidate(memory_owner, memory_id)
+                body.setdefault("user_id", user_id)
+                if action == "confirm":
+                    path = f"/memory/v2/{memory_id}/confirm"
+                elif action == "reject":
+                    path = f"/memory/v2/{memory_id}/reject"
+                    body.setdefault("reason", "not useful")
+                elif action == "correct":
+                    method = "PATCH"
+                    path = f"/memory/v2/{memory_id}"
+                    body.setdefault("value", "ACME Trading Ltd.")
+                    body.setdefault("reason", "user corrected value")
+                elif action == "delete":
+                    method = "DELETE"
+                    path = f"/memory/v2/{memory_id}"
                 else:
-                    service = memory_mod.get_user_memory_service()
-                    seed = service.propose_memory_candidate(
-                        memory_owner,
-                        "preference",
-                        "favorite_customer",
-                        "ACME Trading",
-                        source="settings_ui",
-                        confidence=0.9,
-                    )
-                    memory_id = str((seed.get("candidate") or {}).get("memory_id") or "")
-                    if action in {"correct", "delete"}:
-                        service.confirm_memory_candidate(memory_owner, memory_id)
-                    body.setdefault("user_id", user_id)
-                    if action == "confirm":
-                        path = f"/memory/v2/{memory_id}/confirm"
-                    elif action == "reject":
-                        path = f"/memory/v2/{memory_id}/reject"
-                        body.setdefault("reason", "not useful")
-                    elif action == "correct":
-                        method = "PATCH"
-                        path = f"/memory/v2/{memory_id}"
-                        body.setdefault("value", "ACME Trading Ltd.")
-                        body.setdefault("reason", "user corrected value")
-                    elif action == "delete":
-                        method = "DELETE"
-                        path = f"/memory/v2/{memory_id}"
-                    else:
-                        path = f"/memory/v2/{memory_id}/confirm"
+                    path = f"/memory/v2/{memory_id}/confirm"
 
-                if method == "DELETE":
-                    response = client.delete(
-                        path,
-                        params={
-                            "user_id": user_id,
-                            "reason": str(body.get("reason") or "user removed memory"),
-                        },
-                    )
-                else:
-                    response = client.request(method, path, json=body)
-                # Read the real local authority before teardown, independently
-                # of the service cache and the returned tool receipt.
-                memory_snapshot = json.loads(memory_mod.configured_memory_path().read_text())
-            finally:
-                memory_mod.reset_user_memory_service()
+            if method == "DELETE":
+                response = client.delete(
+                    path,
+                    params={
+                        "user_id": user_id,
+                        "reason": str(body.get("reason") or "user removed memory"),
+                    },
+                )
+            else:
+                response = client.request(method, path, json=body)
+            # Read the real local authority before teardown, independently
+            # of the service cache and the returned tool receipt.
+            memory_snapshot = json.loads(memory_mod.configured_memory_path().read_text())
 
     payload = response.json()
     run = repo.get(str(payload.get("run_id") or payload.get("agent_run_id") or ""))
@@ -2137,12 +2127,6 @@ def _run_agent_run_memory_trace_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_memory_v2_lifecycle_task(task: dict[str, Any]) -> dict[str, Any]:
-    from app.domain.shared_services.user_memory_service import (
-        UserMemoryService,
-        reset_user_memory_service,
-    )
-    from app.services import user_memory_service as memory_module
-
     expected = dict(task.get("expected") or {})
     checks: list[dict[str, Any]] = []
     user_id = str(task.get("user_id") or "eval-user")
@@ -2152,53 +2136,47 @@ def _run_memory_v2_lifecycle_task(task: dict[str, Any]) -> dict[str, Any]:
     entity_key = str(task.get("entity_key") or "customer_alias:acme")
     entity_value = task.get("entity_value", corrected_value)
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        memory_path = Path(tmp_dir) / "memory_store.json"
-        with (
-            patch.object(memory_module, "MEMORY_DIR", tmp_dir),
-            patch.object(memory_module, "JSON_MEMORY_PATH", str(memory_path)),
-        ):
-            reset_user_memory_service()
-            memory_module.UserMemoryStore._instance = None
-            svc = UserMemoryService(storage_type="json")
+    with tempfile.TemporaryDirectory() as tmp_dir, _isolated_memory_store(Path(tmp_dir)) as memory:
+        svc = memory.UserMemoryService(storage_type="json")
 
-            proposed = svc.propose_memory_candidate(
-                user_id,
-                "preference",
-                key,
-                value,
-                confidence=float(task.get("confidence") or 0.8),
-                evidence=[{"source": "agent_eval"}],
-            )
-            duplicate = svc.propose_memory_candidate(user_id, "preference", key, value)
-            preference_before = svc.get_preference(user_id, key)
-            candidate = dict(proposed.get("candidate") or {})
-            confirmed = svc.confirm_memory_candidate(user_id, str(candidate.get("memory_id") or ""))
-            corrected = svc.correct_memory(
-                user_id,
-                str(candidate.get("memory_id") or ""),
-                value=corrected_value,
-                reason="eval correction",
-            )
+        proposed = svc.propose_memory_candidate(
+            user_id,
+            "preference",
+            key,
+            value,
+            confidence=float(task.get("confidence") or 0.8),
+            evidence=[{"source": "agent_eval"}],
+        )
+        duplicate = svc.propose_memory_candidate(user_id, "preference", key, value)
+        preference_before = svc.get_preference(user_id, key)
+        candidate = dict(proposed.get("candidate") or {})
+        confirmed = svc.confirm_memory_candidate(user_id, str(candidate.get("memory_id") or ""))
+        corrected = svc.correct_memory(
+            user_id,
+            str(candidate.get("memory_id") or ""),
+            value=corrected_value,
+            reason="eval correction",
+        )
 
-            entity = svc.propose_memory_candidate(user_id, "entity", entity_key, entity_value)
-            entity_candidate = dict(entity.get("candidate") or {})
-            svc.confirm_memory_candidate(user_id, str(entity_candidate.get("memory_id") or ""))
-            deleted = svc.delete_memory(
-                user_id,
-                str(entity_candidate.get("memory_id") or ""),
-                reason="eval cleanup",
-            )
+        entity = svc.propose_memory_candidate(user_id, "entity", entity_key, entity_value)
+        entity_candidate = dict(entity.get("candidate") or {})
+        svc.confirm_memory_candidate(user_id, str(entity_candidate.get("memory_id") or ""))
+        deleted = svc.delete_memory(
+            user_id,
+            str(entity_candidate.get("memory_id") or ""),
+            reason="eval cleanup",
+        )
 
-            summary = svc.get_memory_v2_summary(user_id)
-            memory_summary = svc.get_memory_summary(user_id)
-            active_records = svc.list_memories(user_id, status="active")
-            deleted_records = svc.list_memories(user_id, status="deleted")
-            preference_after_correct = svc.get_preference(user_id, key)
-            persisted = memory_path.exists()
-
-            reset_user_memory_service()
-            memory_module.UserMemoryStore._instance = None
+        summary = svc.get_memory_v2_summary(user_id)
+        memory_summary = svc.get_memory_summary(user_id)
+        active_records = svc.list_memories(user_id, status="active")
+        deleted_records = svc.list_memories(user_id, status="deleted")
+        preference_after_correct = svc.get_preference(user_id, key)
+        memory.reset_user_memory_service()
+        persisted = (
+            memory.configured_memory_path().is_file()
+            and memory.get_user_memory_service().get_preference(user_id, key) == corrected_value
+        )
 
     _check_equal(checks, "candidate_created", proposed.get("created"), True)
     _check_equal(checks, "duplicate_created", duplicate.get("created"), False)
@@ -2273,7 +2251,6 @@ def _run_memory_v2_planner_context_task(task: dict[str, Any]) -> dict[str, Any]:
     from starlette.requests import Request
 
     from app.application.agent_task_context import scoped_personal_memory_id
-    from app.domain.shared_services.user_memory_service import UserMemoryService, UserMemoryStore
     from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
     from app.infrastructure.auth.agent_principal import require_agent_principal
 
@@ -2287,9 +2264,7 @@ def _run_memory_v2_planner_context_task(task: dict[str, Any]) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as root, ExitStack() as stack:
         stack.enter_context(_authenticated_route_fixture(client))
-        stack.enter_context(patch.object(UserMemoryService, "_instance", None))
-        stack.enter_context(patch.object(UserMemoryStore, "_instance", None))
-        stack.enter_context(patch.dict(os.environ, {"XCAGI_LONG_TERM_MEMORY_BACKEND": "legacy"}))
+        memory = stack.enter_context(_isolated_memory_store(Path(root)))
         from app.application.user_memory_vector_app_service import (
             UserMemoryRagApplicationService,
             UserMemoryVectorIngestApplicationService,
@@ -2313,13 +2288,8 @@ def _run_memory_v2_planner_context_task(task: dict[str, Any]) -> dict[str, Any]:
                 return_value=ingest,
             )
         )
-        memory_service = UserMemoryService(storage_type="memory")
-        stack.enter_context(
-            patch(
-                "app.domain.shared_services.user_memory_service.get_user_memory_service",
-                return_value=memory_service,
-            )
-        )
+        memory_service = memory.UserMemoryService(storage_type="memory")
+        stack.enter_context(patch.object(memory, "_user_memory_service", memory_service))
         recalled = stack.enter_context(
             patch.object(
                 memory_service,
