@@ -358,3 +358,54 @@ def test_persy_recall_preserves_document_chunks_and_namespaces() -> None:
     assert result["chunks"] == payload["chunks"]
     assert result["persy_memory"]["error_code"] == "dataset_permission_denied"
     assert len(result["chunks"]) <= params["top_k"] * 2
+
+
+def test_persy_invalid_entity_roles_do_not_change_memory_revision(trusted_actor) -> None:
+    client = _client(
+        trusted_actor(user_id=7, tenant_id=2, permissions=["dataset.read", "dataset.write"])
+    )
+    memories = _memory_service()
+    captured = memories.capture_conversation_turn(
+        access_context=_access(),
+        user_message="客户北辰科技的负责人是李明",
+        session_id="route-invalid-entity-role",
+    )
+    original = captured["candidates"][0]
+    memory_id = original["memory_id"]
+    base = "/api/knowledge/v1/datasets/persy-knowledge/memories"
+    url = f"{base}/{memory_id}"
+
+    def malformed(role):
+        return {
+            "value": {
+                "statement": "OtherOrg",
+                "entities": [{"name": "OtherOrg", "type": "organization", "role": role}],
+            }
+        }
+
+    def assert_unchanged(status, expected):
+        response = client.get(f"{base}?status={status}")
+        assert response.status_code == 200, response.text
+        row = next(item for item in response.json()["memories"] if item["memory_id"] == memory_id)
+        assert row["revision"] == expected["revision"]
+        assert row["value"] == expected["value"]
+
+    with patch("app.fastapi_routes.knowledge_v1._persy_memory_service", return_value=memories):
+        for role in ([], {}, ["subject"]):
+            rejected = client.post(f"{url}/confirm", json=malformed(role))
+            assert rejected.status_code == 400, rejected.text
+            assert rejected.json()["error_code"] == "memory_invalid_entity_role"
+            assert_unchanged("pending", original)
+
+        confirmed = client.post(f"{url}/confirm", json={})
+        assert confirmed.status_code == 200, confirmed.text
+        active = confirmed.json()["memory"]
+        for role in ([], {}, ["subject"]):
+            rejected = client.patch(url, json=malformed(role))
+            assert rejected.status_code == 400, rejected.text
+            assert rejected.json()["error_code"] == "memory_invalid_entity_role"
+            assert_unchanged("active", active)
+
+        query = client.post(f"{base}/query", json={"query": "北辰科技", "reinforce": False})
+        assert query.status_code == 200, query.text
+        assert memory_id in {chunk["metadata"]["memory_id"] for chunk in query.json()["chunks"]}
