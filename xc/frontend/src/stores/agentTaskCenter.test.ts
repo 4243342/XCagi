@@ -27,6 +27,7 @@ vi.mock('@/api/agentRuns', () => ({ default: apiMock }))
 vi.mock('@/api/core', () => ({ buildFullApiUrl: (path: string) => path }))
 
 import { useAgentTaskCenterStore } from './agentTaskCenter'
+import { resolveWorkspaceTaskMessageSource } from '@/composables/useRoutedTaskWorkspace'
 import { APPROVAL_GRANT_MISSING_MESSAGE } from '@/api/agentRunApproval'
 import type { AgentTaskProgress } from '@/api/agentRuns'
 
@@ -560,6 +561,58 @@ describe('agent task center store', () => {
     await store.refreshDetail()
     expect(store.selectedDetailRead.status).toBe('ready')
     expect(store.selectedTask?.active_run?.run_id).toBe('run-2')
+  })
+
+  it('does not promote an old run into a confirmed task summary without current evidence', async () => {
+    const store = useAgentTaskCenterStore()
+    const run = { ...task.active_run, status: 'running', final_output: { output: 'old result' } }
+    const old = { ...task, status: 'running', active_run: run, runs: [run] }
+    const confirmed = { ...task, status: 'completed', active_run: undefined, runs: [] }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: confirmed })
+    await store.openTask(task.task_id)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [old] })
+    await store.refresh(true, true, store.selectedTask!)
+    const current = store.tasks[0]
+    expect(current.status).toBe('completed')
+    expect(current.active_run).toBeUndefined()
+    expect(current.runs).toEqual([])
+    expect(resolveWorkspaceTaskMessageSource(current, old).run).toBeNull()
+  })
+
+  it('does not reattach a rejected active run from a replayed list after a confirmed read', async () => {
+    const store = useAgentTaskCenterStore()
+    const run = { ...task.active_run, final_output: { output: 'old result' } }
+    const old = { ...task, active_run: run, runs: [run], updated_at: '2026-12-21T06:40:00Z' }
+    const confirmed = { ...task, active_run: null, runs: [run], updated_at: old.updated_at }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: confirmed })
+    await store.openTask(task.task_id)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [old] })
+    await store.refresh(true, true, store.selectedTask!)
+    expect(store.tasks[0].active_run).toBeNull()
+    expect(store.tasks[0].runs).toEqual([run])
+    expect(resolveWorkspaceTaskMessageSource(store.tasks[0], old).run).toBeNull()
+    // Ordinary refresh also uses the confirmed snapshot, without a command token.
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [old] })
+    await store.refresh()
+    expect(store.tasks[0].active_run).toBeNull()
+    // A strictly newer valid snapshot can restore the original current run.
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...old, updated_at: '2026-12-21T06:41:00Z' }] })
+    await store.refresh()
+    expect(store.tasks[0].active_run).toEqual(run)
+  })
+
+  it('does not retain selected run output across a newer same-run task status', async () => {
+    const store = useAgentTaskCenterStore()
+    const run = { ...task.active_run, status: 'running', final_output: { output: 'old result' } }
+    const old = { ...task, status: 'running', active_run: run, runs: [run], updated_at: '2026-12-08T01:00:00Z' }
+    const current = { ...task, status: 'completed', active_run: undefined, runs: [], updated_at: '2026-12-08T01:00:01Z' }
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: old })
+    await store.openTask(task.task_id)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [current] })
+    await store.refresh()
+    expect(store.selectedTask?.status).toBe('completed')
+    expect(store.selectedTask?.active_run).toBeUndefined()
+    expect(resolveWorkspaceTaskMessageSource(store.tasks[0], store.selectedTask).run).toBeNull()
   })
 
   it('retains fetched run history alongside a newer same-run summary', async () => {

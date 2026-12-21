@@ -26,7 +26,7 @@ from app.application.dataset_rag.document_acl import (
     document_visible_to,
     normalize_document_acl,
 )
-from app.application.dataset_rag.document_parser import DocumentParser
+from app.application.dataset_rag.document_parser import DocumentParser, persist_chunk_config
 from app.application.dataset_rag.document_readback import (
     agent_ingest_read_repository as agent_ingest_read_repository,
 )
@@ -252,6 +252,7 @@ class DocumentLifecycle:
                 base_metadata["ingest_fingerprint"] = fingerprint
             # Keep the pre-hash fingerprint contract for durable idempotency receipts.
             base_metadata["document_content_hash"] = document_content_hash
+            persist_chunk_config(base_metadata, chunk_strategy, chunk_size, chunk_overlap)
             if scan_receipt:
                 base_metadata["file_scan"] = scan_receipt
             with self._repository.lock:

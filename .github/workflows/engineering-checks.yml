@@ -559,6 +559,7 @@ jobs:
           tests/test_application/test_conversation_turn_boundaries.py
           tests/test_application/test_conversation_stream_settlement.py
           tests/test_application/test_xiaox_delivery_continuation.py
+          tests/test_application/test_chat_tool_intent_sql_reject.py
           tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_stops_nudging_on_receipt
           tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_withholds_fabricated_answer_at_limit
           tests/test_application/test_xiaox_runtime_completion.py::test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges
@@ -1149,6 +1150,9 @@ jobs:
           tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
           tests/test_application/test_dataset_rag_app_service.py::test_dataset_status_projects_queue_positions_once
           tests/test_application/test_dataset_rag_app_service.py::test_queue_positions_skip_history_scan_without_queued_receipts
+          tests/test_application/test_knowledge_auto_sync.py::test_rollback_source_chunk_config_matches_ingest
+          tests/test_application/test_knowledge_auto_sync.py::test_historical_bad_chunk_config_does_not_abort_refresh_batch
+          tests/test_application/test_knowledge_auto_sync.py::test_legacy_numeric_chunk_config_preserves_refresh_bounds
           tests/test_application/test_dataset_rag_component_boundaries.py::test_agent_rebuild_consumes_the_configured_foreground_store
           tests/test_application/test_dataset_rag_component_boundaries.py::test_vector_source_digest_matches_persisted_json_bytes
           tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
@@ -1167,6 +1171,7 @@ jobs:
           tests/test_attendance/test_upgrade_owner_constraints.py
           tests/test_routes/test_attendance_industry_management.py
           tests/test_scripts/test_structure_gates.py
+          tests/test_application/test_no_app_service_v2_files.py
           tests/test_scripts/test_electron_install_network_retry.py
           tests/test_scripts/test_macos_legacy_recovery_download.py
           tests/test_scripts/test_task_benchmark_execution.py::test_greetings_reject_planned_and_executed_product_reads
@@ -1494,7 +1499,7 @@ jobs:
           src/components/DutyFlowGraph.admin-console.test.ts tests/dutyRosterLayoutReadability.test.ts
           src/stores/kellai.test.ts src/components/im/KellaiCustomerInbox.test.ts
           src/views/KellaiModule.test.ts src/api/kellaiBinding.test.ts
-          src/stores/agentTaskCenter.test.ts
+          src/stores/agentTaskCenter.test.ts src/composables/useRoutedTaskWorkspace.test.ts
           src/composables/chatWorkflowPanel/usePhoneAgentPolling.test.ts src/components/task-center/NotificationInbox.test.ts --maxWorkers=2
       - name: Verify Persy recall and vector degradation projection
         working-directory: xc/frontend

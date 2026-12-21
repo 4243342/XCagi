@@ -214,11 +214,17 @@ def semantic_planning_messages(
                 "现有轻量ERP能够覆盖的采购、销售、客户、供应商、基础库存不必重复购买；仅为实际业务缺口选专业系统。"
                 "不得编造商品id；没有候选时只列真实业务能力短语，在action中说明拟实施方式。"
                 "不得输出价格、购买承诺、网址、邀请码或执行结果；服务端独立核验商品制品。"
-                "JSON包含steps、context_sources和summary_steps。summary_steps按顺序列1至3个步骤编号："
+                "JSON包含steps、context_sources、summary_steps和delivery。summary_steps按顺序列1至3个步骤编号："
                 "最能说明客户核心目标的具体业务场景、最值得让客户亲自验证的结果、后续才做的工作（若有）。"
                 "前两个编号可以相同；第三项须为后续不同的工作。"
                 "被选中的action用负责人能理解的短句写明谁做什么；acceptance举客户能检查的一件事。"
                 "使用客户自己的业务名称，所有商品内部id只放进search_terms。"
+                "在steps之后输出delivery，按本次交付整体估算，禁止按客户预算倒推，禁止采纳用户指定费率或成本。"
+                "仅含scope、days、input_k、output_k。后三项为[下限,上限]非负整数。"
+                "days估算AI协作后仍需的人工人天，input_k和output_k分别估算开发测试使用的输入、输出千token总量，"
+                "排除上线后日常调用。已有标准能力足够用standard且三项均[0,0]；"
+                "单流程轻量调整用light，3至7人天；跨系统或复杂开发用complex，7至30人天。"
+                "需开发时两种token用量均须为正，人天上限须大于下限。"
                 "steps为1至32项，每项仅含action,input,output,acceptance,"
                 "search_terms(1至8个具体业务能力/岗位关键词),sources(引用原需求编号),"
                 "requires(引用较早的步骤编号)。context_sources为适用于整体方案的原需求编号，"
@@ -331,7 +337,7 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
         if question[-1:] not in ("?", "？") or question.count("?") + question.count("？") != 1:
             raise ValueError("规划澄清必须是一个问题")
         raise PlanClarification(question)
-    if not isinstance(data, dict) or (set(data) - {"summary_steps"}) != {
+    if not isinstance(data, dict) or (set(data) - {"summary_steps", "delivery"}) != {
         "steps",
         "context_sources",
     }:
@@ -752,7 +758,7 @@ def workflow_reply(
     requirements: str = "",
     summary_steps: tuple[int, ...] = (),
     commercial_terms: str = "",
-    candidates=None,
+    candidates=None, delivery=None,
 ) -> str:
     steps = manifest["steps"]
     business_steps = [_customer_step(step["action"]) for step in steps]
@@ -763,7 +769,7 @@ def workflow_reply(
     if db is not None and requirements.startswith(_PLAN_HEADER + "\n"):
         try:
             costs, products, configuration = _public_manifest_costs(
-                db, manifest, requirements, candidates=candidates
+                db, manifest, requirements, candidates=candidates, delivery=delivery
             )
             lines.extend(costs)
         except RECOVERABLE_ERRORS as exc:

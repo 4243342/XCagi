@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob:; style-src 'unsafe-inline'; media-src 'self' data: blob:; script-src 'self'">
+<title>小C直播舞台</title>
+<style>
+body{margin:0;overflow:hidden;background:#090d28;-webkit-app-region:drag}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+</style>
+<canvas id="sky"></canvas><canvas id="host" aria-label="小C"></canvas><canvas id="line" aria-label="实时字幕"></canvas>
+<script type="module" src="./little-c/stage.js"></script>
+</html>

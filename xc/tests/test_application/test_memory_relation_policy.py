@@ -211,3 +211,27 @@ def test_feature_channel_applies_to_every_relation_step_and_rechecks_old_paths()
     with ai_feature_channel("smart_chat"):
         assert relation_recall_hits(owner, "Acme", memory_service=service) == []
         assert filter_recalled_memories(owner, hits, memory_service=service) == []
+
+
+@pytest.mark.parametrize("role", [[], {}, ["subject"], 1, False, 1.5])
+def test_invalid_entity_role_is_rejected_and_legacy_graph_keeps_healthy_paths(role):
+    first = fact("a", "Acme", "Alice")
+    second = fact("b", "Alice", "Phoenix")
+    bad = fact("bad", "Unrelated", "Unlinked")
+    bad["value"]["entities"][0]["role"] = role
+    foreign = fact("foreign", "Alice", "Foreign", scope="tenant")
+    error = validate_relation_value(bad["value"])
+    assert error is not None
+    assert error["success"] is False
+    assert error["error_code"] == "memory_invalid_entity_role"
+    paths, truncated = relation_paths("Acme", [first, bad, second, foreign], max_hops=2)
+    assert set(paths) == {("owner", "a"), ("owner", "b")}
+    assert not truncated
+    assert bad["value"]["entities"][0]["role"] == role
+
+
+@pytest.mark.parametrize("role", ["subject", "object", "related", "unknown", None])
+def test_existing_text_and_optional_entity_roles_remain_compatible(role):
+    assert validate_relation_value({"entities": [{"role": role}]}) is None
+    assert validate_relation_value({"entities": [{}]}) is None
+    assert validate_relation_value({"statement": "plain"}) is None
