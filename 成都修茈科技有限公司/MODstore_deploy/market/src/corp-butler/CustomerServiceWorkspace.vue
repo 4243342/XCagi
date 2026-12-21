@@ -13,7 +13,7 @@
       <main class="cs-chat">
         <div class="cs-toolbar">
           <div class="cs-toolbar__left">
-            <b>对话</b>
+            <b>{{ readOnly ? '仅查看原会话' : '对话' }}</b>
             <span class="cs-muted">{{ openedTicketRef || (activeSessionId ? '进行中' : '新会话') }}</span>
           </div>
           <button type="button" class="cs-btn cs-btn--ghost" @click="newSession">新会话</button>
@@ -59,6 +59,7 @@
             </div>
           </article>
 
+          <p v-if="readOnly && error" class="cs-error" role="alert">{{ error }}</p>
           <p v-if="openedTicketRef && loading && !messages.length" class="cs-muted" role="status">正在读取原客服会话…</p>
           <div v-if="!openedTicketRef && messages.length === 0" class="cs-empty">
             <p class="cs-empty__title">先说说你遇到的问题，也可以点下面的示例开始</p>
@@ -72,12 +73,8 @@
 
         <section v-if="showDecision" class="cs-composer" aria-label="原工单验收">
           <label v-if="showDecisionNote" for="cs-decision-note">原问题现在的使用结果（至少 4 个字）</label>
-          <textarea
-            v-if="showDecisionNote"
-            id="cs-decision-note"
-            v-model="decisionNote"
-            rows="2"
-            maxlength="2000"
+          <textarea v-if="showDecisionNote" id="cs-decision-note"
+            v-model="decisionNote" rows="2" maxlength="2000"
             :disabled="decisionBusy"
           />
           <p v-if="decisionNotice" class="cs-muted" role="status">{{ decisionNotice }}</p>
@@ -105,29 +102,26 @@
           </div>
         </section>
 
-        <form class="cs-composer" @submit.prevent="send">
+        <form v-if="!readOnly" class="cs-composer" @submit.prevent="send">
           <input ref="imageInputRef" type="file" accept="image/*" class="cs-image-input" @change="onImagePicked" />
           <div v-if="pendingImageDataUrl" class="cs-attach">
             <img :src="pendingImageDataUrl" alt="待发送图片预览" class="cs-attach__preview" />
             <button type="button" class="cs-link" @click="clearPendingImage">移除图片</button>
           </div>
           <p v-if="imagePickError" class="cs-error cs-attach-error">{{ imagePickError }}</p>
-          <textarea
-            v-model="draft"
-            rows="2"
-            :disabled="readOnly || decisionBusy"
+          <textarea v-model="draft" rows="2" :disabled="decisionBusy"
             placeholder="尽量带上订单号、说明；也可点「图片」上传截图补充材料…"
             @keydown.meta.enter.prevent="send"
             @keydown.ctrl.enter.prevent="send"
           />
           <div class="cs-composer__footer">
             <div class="cs-composer__left">
-              <button type="button" class="cs-btn cs-btn--ghost" :disabled="readOnly || decisionBusy || imagePicking" @click="openImagePicker">
+              <button type="button" class="cs-btn cs-btn--ghost" :disabled="decisionBusy || imagePicking" @click="openImagePicker">
                 {{ imagePicking ? '处理中…' : '图片' }}
               </button>
-              <span :class="{ 'cs-error': !!error }">{{ error || (readOnly ? '仅查看原会话' : 'Enter 换行 · ⌘/Ctrl+Enter 发送') }}</span>
+              <span :class="{ 'cs-error': !!error }">{{ error || 'Enter 换行 · ⌘/Ctrl+Enter 发送' }}</span>
             </div>
-            <button type="submit" class="cs-btn" :disabled="readOnly || decisionBusy || imagePicking || (!draft.trim() && !pendingImageDataUrl)">
+            <button type="submit" class="cs-btn" :disabled="decisionBusy || imagePicking || (!draft.trim() && !pendingImageDataUrl)">
               {{ loading ? '处理中…' : '发送' }}
             </button>
           </div>
@@ -224,6 +218,7 @@ defineExpose({ visibleCards })
 .cs-page--embedded { height: clamp(480px, 65dvh, 600px); padding: 0; background: #fff; border: 1px solid #dfe3e8; border-radius: 12px; overflow: hidden; }
 .cs-page--embedded .cs-head { box-sizing: border-box; max-width: none; padding: 14px 20px 0; }
 .cs-page--embedded .cs-layout { box-sizing: border-box; max-width: none; padding: 0 12px 12px; }
+@media (min-width: 981px) { .cs-page--embedded:has(section.cs-composer) { min-height: 660px; } }
 @media (max-width: 980px) {
   .cs-page--embedded { height: auto; min-height: 0; }
   .cs-page--embedded .cs-layout { padding: 0 8px 8px; }
