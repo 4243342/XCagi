@@ -20,11 +20,10 @@ def contract_root() -> Path:
     return root
 
 
-# The reviewed server and modman package have independent pins.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # #3247 activation, enterprise support and employee listing contract.
-    "modstore_server": "e4f03e2e931337d6a8984aa52dbd55837b6dd803",
+    # #3247 includes in-memory employee package validation. Keep modman independent.
+    "modstore_server": "da1116be4c6c28b0d4968992e228fc5df8311ccd",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
