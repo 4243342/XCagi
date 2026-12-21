@@ -202,6 +202,7 @@ class DatasetAnswers:
         results: list[tuple[str, dict[str, Any]]] = []
         failures: list[dict[str, Any]] = []
         pooled: list[dict[str, Any]] = []
+        retrieval_index: dict[str, Any] = {}
         for key in keys:
             result = self._query(
                 dataset_id=key,
@@ -222,6 +223,8 @@ class DatasetAnswers:
                 # Retrieval uses the shared rewrite; gap accounting uses the user's text.
                 _gap_original_query=original_query,
             )
+            if (result.get("index") or {}).get("vector_retrieval_incomplete"):
+                retrieval_index["vector_retrieval_incomplete"] = True
             if not result.get("success"):
                 failures.append(
                     {"dataset_id": key, "message": str(result.get("message") or "query failed")}
@@ -257,6 +260,7 @@ class DatasetAnswers:
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
+            retrieval_index=retrieval_index,
         )
         if fused is None:
             return rerank_failure(dataset_ids=keys)
@@ -274,8 +278,9 @@ class DatasetAnswers:
             )
         grounding = evidence_grounding(query, [_dict_to_retrieved_chunk(row) for row in fused])
         threshold = resolve_min_relevance(min_relevance)
+        incomplete = bool(retrieval_index.get("vector_retrieval_incomplete"))
         payload: dict[str, Any] = {
-            "success": bool(results),
+            "success": bool(results) and (bool(fused) or not incomplete),
             "dataset_ids": keys,
             "query": query,
             "chunks": fused,
@@ -296,6 +301,11 @@ class DatasetAnswers:
                 for key, result in results
             ],
         }
+        if incomplete:
+            payload["index"] = retrieval_index
+            if not fused:
+                payload["error_code"] = "vector_retrieval_unavailable"
+                payload["message"] = "向量检索暂不可用，无法确认知识库无命中"
         if rewritten:
             payload["original_query"] = original_query
             payload["query_rewritten"] = True
@@ -315,6 +325,7 @@ class DatasetAnswers:
         retrieval_mode: str = "hybrid",
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
+        retrieval_index: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]] | None:
         """Rank pooled candidates from several datasets on a single scoring scale."""
         if not pooled:
@@ -343,6 +354,8 @@ class DatasetAnswers:
         )
         retriever.index(chunks)
         top = retriever.retrieve(query)
+        if retrieval_index is not None and retriever.vector_retrieval_incomplete:
+            retrieval_index["vector_retrieval_incomplete"] = True
         from app.application.dataset_rag.retrieval import (
             _auto_rerank_available,
             _rerank_chunks,
@@ -441,7 +454,9 @@ class DatasetAnswers:
         answer = self._synthesize_answer(
             result, llm_call=llm_call, max_context_chars=max_context_chars
         )
-        if answer.get("no_answer"):
+        if answer.get("no_answer") and not (result.get("index") or {}).get(
+            "vector_retrieval_incomplete"
+        ):
             for dataset_id, resolved_tenant in low_relevance_scopes:
                 self._record_query_gap(dataset_id, query, resolved_tenant)
         return answer
