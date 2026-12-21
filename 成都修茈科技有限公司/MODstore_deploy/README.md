@@ -43,6 +43,7 @@ python -m pip install -e packages/retort_engine -e packages/xcagi_common \
 
 | 组件 | 固定版本/许可证 | 复用职责与选择理由 |
 |---|---|---|
+| [html2canvas](https://github.com/niklasvh/html2canvas) | `1.4.1` / MIT | 复用市场现有依赖，在浏览器内将同一份小X配置与报价导出为 PNG。 |
 | [Google OR-Tools](https://github.com/google/or-tools/releases/tag/v9.15) | `9.15.6755` / Apache-2.0 | CP-SAT 处理依赖、风险及同公司多组合资源选择，保留各组合分组约束；产品层校验整数边界、审批范围及最终可行性 |
 | [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy) | 本轮验证 `2.0.58` / MIT，沿用既有依赖约束 | 公司预算、组合任务、调用预留与行动项使用同事务条件 UPDATE；真实责任未知时不采用 TTL 自动回收 |
 | [GrowthBook Python SDK](https://github.com/growthbook/growthbook-python) | `4.0.1` / MIT | 官方稳定身份分流；与既有 GrowthBook `5.2.0` REST 统计接口衔接真实曝光/结果 |

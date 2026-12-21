@@ -32,6 +32,7 @@
         <template v-if="issued?.id === plan.landing_contact_id">
           <label>企业开通码 <output>{{ issued.code }}</output></label>
           <p>请保存此码，使用同一企业账号在桌面登录时填写。有效至 {{ expiry(plan.expires_at) }}。</p>
+          <QuoteImage v-if="privateQuote" :issued="privateQuote" />
           <a href="/download">下载桌面端</a>
         </template>
         <button v-else type="button" :disabled="busy" @click="accept(plan, true)">换领开通码（原码立即失效）</button>
@@ -42,7 +43,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import QuoteImage from './QuoteImage.vue'
 import { get, post } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 
@@ -64,6 +66,19 @@ const issued = ref<{id: number; code: string} | null>(null)
 const busy = ref(false)
 const error = ref('')
 let generation = 0
+
+const privateQuote = computed(() => {
+  const receipt = issued.value
+  const plan = plans.value.find(row => row.landing_contact_id === receipt?.id)
+  if (!receipt || plan?.status !== 'issued' || plan.pricing_status !== 'verified_quote' || !plan.pricing_summary) return
+  const rows: [string, string[]][] = [['方案摘要', [plan.summary]], ['交付范围', [plan.delivery_scope]]]
+  for (const step of plan.manifest?.steps || []) {
+    rows.push([step.action, step.items.map(item =>
+      item.status === 'ready' ? kinds[item.kind] + ' · ' + item.name : '覆盖方式待确认 · ' + item.name)])
+  }
+  if (plan.acceptance_criteria) rows.push(['验收条件', [plan.acceptance_criteria]])
+  return { order: plan.work_order_no, code: receipt.code, expiry: expiry(plan.expires_at), price: plan.pricing_summary, rows }
+})
 
 function deliveryMethod(plan: Plan, id: string) {
   const mode = plan.package_install_modes?.[id]
