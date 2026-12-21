@@ -1170,6 +1170,7 @@ jobs:
           tests/test_attendance/test_upgrade_owner_constraints.py
           tests/test_routes/test_attendance_industry_management.py
           tests/test_scripts/test_structure_gates.py
+          tests/test_application/test_no_app_service_v2_files.py
           tests/test_scripts/test_electron_install_network_retry.py
           tests/test_scripts/test_macos_legacy_recovery_download.py
           tests/test_scripts/test_task_benchmark_execution.py::test_greetings_reject_planned_and_executed_product_reads
