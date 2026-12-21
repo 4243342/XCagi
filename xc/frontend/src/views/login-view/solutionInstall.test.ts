@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { installRedeemedPlan } from './useLoginViewSession'
-const { fetch, initialize, toast } = vi.hoisted(() => ({fetch: vi.fn(), initialize: vi.fn(), toast: vi.fn()}))
+const { fetch, refresh, toast } = vi.hoisted(() => ({fetch: vi.fn(), refresh: vi.fn(), toast: vi.fn()}))
 vi.mock('@/utils/apiBase', () => ({apiFetch: fetch}))
-vi.mock('@/stores/mods', () => ({useModsStore: () => ({initialize})}))
+vi.mock('@/stores/mods', () => ({useModsStore: () => ({refresh, isLoaded: true})}))
 vi.mock('@/composables/useAppToast', () => ({showAppToast: toast}))
 it('installs only the redeemed revision, refreshes modules and reports partial delivery', async () => {
   const digest = 'a'.repeat(64)
@@ -15,6 +15,6 @@ it('installs only the redeemed revision, refreshes modules and reports partial d
   await installRedeemedPlan({data}, () => true)
   expect(fetch).toHaveBeenCalledWith('/api/workspace/enterprise-solutions/WO-1/apply',
     expect.objectContaining({method:'POST', headers:{'If-Match':'"' + digest + '"'}}))
-  expect(initialize).toHaveBeenCalledWith(true)
+  expect(refresh).toHaveBeenCalledTimes(1)
   expect(toast).toHaveBeenLastCalledWith(expect.stringContaining('1/2'), 'warning')
 })

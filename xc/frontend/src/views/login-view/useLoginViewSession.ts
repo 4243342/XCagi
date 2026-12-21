@@ -28,7 +28,9 @@ export async function installRedeemedPlan(raw: Record<string, unknown>, current:
     if (receipt.work_order_no !== order || receipt.approval_digest !== digest || !receipt.items?.length || receipt.reported !== true) throw new Error()
     const { useModsStore } = await import('@/stores/mods')
     if (!current()) return
-    await useModsStore().initialize(true)
+    const mods = useModsStore()
+    await mods.refresh()
+    if (!mods.isLoaded || mods.loadError) throw new Error()
     if (!current()) return
     const installed = receipt.items.filter((item: {status: string}) => item.status === 'verified').length
     const done = installed === receipt.items.length

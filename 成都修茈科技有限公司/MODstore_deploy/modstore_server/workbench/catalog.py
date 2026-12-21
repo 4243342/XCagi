@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import tempfile
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Protocol, cast
@@ -146,16 +145,13 @@ def store_employee_archive(
     )
     from modstore_server.employee_asset_pipeline import mirror_catalog_file_to_market_files
 
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "employee.xcemp"
-        path.write_bytes(archive)
-        errors = package_manifest_alignment_errors(rec, path)
-        if errors:
-            raise HTTPException(400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(errors))
-        try:
-            saved = append_package(rec, path)
-        except PackageConflictError as exc:
-            raise HTTPException(409, str(exc)) from exc
+    errors = package_manifest_alignment_errors(rec, archive)
+    if errors:
+        raise HTTPException(400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(errors))
+    try:
+        saved = append_package(rec, archive)
+    except PackageConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     try:
         row = store_catalog_row(
             db,
@@ -174,7 +170,7 @@ def store_employee_archive(
     try:
         mirror_catalog_file_to_market_files(row.stored_filename)
     except RECOVERABLE_ERRORS:
-        _LOG.warning("employee catalog mirror failed for %s", rec["id"])
+        _LOG.warning("employee catalog mirror failed")
     return saved
 
 
