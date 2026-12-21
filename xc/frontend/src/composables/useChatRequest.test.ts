@@ -36,16 +36,19 @@ describe('useChatRequest', () => {
     request = useChatRequest(makeDeps())
   })
 
-  it('reuses media only on the original session and turn retry', () => {
+  it.each(['image', 'video'])('sends %s without caller history on the original turn and its retry', kind => {
     const deps = makeDeps()
-    const rows = [{ kind: 'video', data_url: 'data:video/mp4;base64,AA==' }]
+    const rows = [{ kind, data_url: 'data:' + kind + '/' + (kind === 'video' ? 'mp4' : 'png') + ';base64,AA==' }]
     deps.consumeMultimodalIntoPlannerContext.mockImplementation(ctx => { ctx.multimodal_attachments = rows })
     const api = useChatRequest(deps)
     const scope = { sessionId: 'session-1', turnId: 'a' }
-    api.buildPlannerChatRequestPayload('看视频', undefined, scope)
+    const first = api.buildPlannerChatRequestPayload('请识别', undefined, scope).body.context
+    expect(first).toMatchObject({ multimodal_attachments: rows })
+    expect(first).not.toHaveProperty('recent_messages')
     const retry = (sessionId: string) => api.buildPlannerChatRequestPayload(
       '看视频', { retryOf: 'a' }, { sessionId, turnId: 'b' }).body.context
     expect(retry('session-1')).toMatchObject({ multimodal_attachments: rows })
+    expect(retry('session-1')).not.toHaveProperty('recent_messages')
     expect(retry('other')).not.toHaveProperty('multimodal_attachments')
     expect(deps.consumeMultimodalIntoPlannerContext).toHaveBeenCalledOnce()
   })

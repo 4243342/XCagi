@@ -903,7 +903,7 @@ async def _semantic_solution_requirements(
     db,
     questions: list[str],
     preview: Callable[[str], None] | None = None,
-) -> tuple[str, tuple[int, ...], dict]:
+) -> tuple[str, tuple[int, ...], dict, tuple]:
     """Reuse public consultation credentials, never give the planner execution tools."""
     from modstore_server.solution_capabilities import (
         public_capability_context,
@@ -922,7 +922,7 @@ async def _semantic_solution_requirements(
         messages[0][
             "content"
         ] += (
-            "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources，最后列 steps。"
+            "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources、steps，最后列 delivery。"
         )
 
     def read_step(parts: list[str], reasoning: str) -> None:
@@ -953,10 +953,15 @@ async def _semantic_solution_requirements(
                     read_plan=read_step if preview is not None else None,
                 )
                 try:
-                    requirements, summary = parse_semantic_plan(
-                        questions, _public_final_answer(raw)
-                    )
-                    return requirements, summary, catalog[0]
+                    from modstore_server.solution_budget import delivery_estimate
+
+                    answer = _public_final_answer(raw)
+                    requirements, summary = parse_semantic_plan(questions, answer)
+                    effort = _facade().json.loads(answer).get("delivery")
+                    delivery = delivery_estimate(db, provider, model, effort)
+                    if delivery is None:
+                        raise ValueError("交付工作量区间无效")
+                    return requirements, summary, catalog[0], delivery
                 except (RuntimeError, ValueError):
                     if preview is not None:
                         preview("")
@@ -965,7 +970,7 @@ async def _semantic_solution_requirements(
                         {
                             **messages[0],
                             "content": messages[0]["content"]
-                            + "\n上一轮未满足结构或需求覆盖校验，请完整重做。",
+                            + "\n上一轮未满足结构或需求覆盖校验，请完整重做并核对 delivery 人天和用量区间。",
                         },
                         *messages[1:],
                     ]
@@ -1063,11 +1068,11 @@ async def _public_planned_answer(db, user_turns, include_terms, progress, on_del
     try:
         progress("planning")
         if on_delta is None:
-            requirements, summary, candidates = await _semantic_solution_requirements(
+            requirements, summary, candidates, delivery = await _semantic_solution_requirements(
                 db, user_turns
             )
         else:
-            requirements, summary, candidates = await _semantic_solution_requirements(
+            requirements, summary, candidates, delivery = await _semantic_solution_requirements(
                 db, user_turns, preview
             )
             preview(reviewed_workflow_intro(requirements, summary))
@@ -1080,6 +1085,7 @@ async def _public_planned_answer(db, user_turns, include_terms, progress, on_del
             requirements,
             summary,
             candidates,
+            delivery=delivery,
             include_terms=include_terms,
             question=user_turns[-1],
         )

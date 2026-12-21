@@ -43,6 +43,7 @@ ON_DEMAND_EXPORT_MODS = frozenset(
     {
         "attendance-industry",
         "kellai",
+        "x-live-studio",
         "xcagi-workflow-employee-label-print",
         "xcagi-workflow-employee-real-phone",
         "xcagi-workflow-employee-receipt-confirm",

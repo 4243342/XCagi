@@ -104,6 +104,7 @@ def test_one_original_order_from_contact_to_desktop(
         assert kwargs["response_format"] == {"type": "json_object"}
         return {"ok": True, "finish_reason": "stop", "content": json.dumps({
             "context_sources": [],
+            "delivery": {"scope": "light", "days": [3, 5], "input_k": [100, 200], "output_k": [50, 100]},
             "steps": [
                 {"action": "入库核对", "input": "入库单", "output": "核对记录",
                  "acceptance": "单据一致", "search_terms": ["入库核对"], "sources": [1], "requires": []},
@@ -194,6 +195,7 @@ def test_one_original_order_from_contact_to_desktop(
         }, headers={"X-CSRF-Token": market.cookies["csrf_token"]}))
         assert requirement in draft["manifest_requirements"]
         assert draft["answer_source"] == "semantic_solution"
+        assert "项目预估总价（新购）约" in draft["content"] and "input_k" not in draft["content"]
         proposal = draft["manifest_draft"]
         proposed = [item for step in proposal["steps"] for item in step["items"]]
         assert [(i["kind"], i["status"]) for i in proposed] == [

@@ -15,7 +15,6 @@ from app.application.agent_runtime.chat import xiaox_admin
 from app.application.agent_task_context import authorized_personal_memory_id
 from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_feature_isolation import SMART_CHAT, ai_feature_channel
-from app.application.computer_use import ComputerUseService
 from app.application.modstore_conversation_app import request_model_scope
 from app.domain.shared_services import kellai_binding_store as wallet
 from app.infrastructure.auth.agent_mod_scope import primary_admin

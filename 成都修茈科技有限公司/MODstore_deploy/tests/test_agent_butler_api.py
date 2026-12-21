@@ -1750,7 +1750,7 @@ async def test_public_stream_semantic_intent_only_sends_customer_facing_plan(mon
     text = reviewed_workflow_intro(*parsed) + "\n\n请准备业务单据以核对字段。"
     checked = {"success": True, "content": text, "manifest_draft": {"items": []}}
     monkeypatch.setattr(
-        implementation, "_semantic_solution_requirements", AsyncMock(return_value=(*parsed, {}))
+        implementation, "_semantic_solution_requirements", AsyncMock(return_value=(*parsed, {}, None))
     )
     monkeypatch.setattr(implementation, "_render_public_solution", lambda *args, **kwargs: checked)
     events = await _public_reply_events(monkeypatch, mock_db, upstream, question=question)

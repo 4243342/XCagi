@@ -22,6 +22,7 @@ from modstore_server.solution_advisor_catalog import (
     market_price_clause,
     public_terms_fallback,
 )
+from tests.fixtures.solution_catalog import STANDARD
 from tests.fixtures.solution_catalog import CUSTOMER_QUESTION as CUSTOMER_QUESTION
 from tests.fixtures.solution_catalog import _semantic_fixture as _semantic_fixture
 from tests.fixtures.solution_catalog import catalogue as catalogue
@@ -693,6 +694,7 @@ async def test_public_proposal_keeps_unsigned_market_candidate_in_configuration_
         facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None)
     )
     plan = {
+        "delivery": STANDARD,
         "context_sources": [],
         "steps": [
             {
@@ -864,7 +866,7 @@ def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amoun
     assert result["answer_source"] == "official_terms_fallback"
     assert "15 人团队" in content
     assert "5,000 − 3,000" in content and "= 2,000 元" in content
-    assert "1,001 元" in content and "不是实际定制报价" in content
+    assert "1,001 元" not in content and "按实际工作量" in content
     assert "出货管理" in content and "库存：" in content and "考勤：" in content
     assert content.index("初步配置") < content.index("当前官方收费")
     assert "saas-trial-30" in content and "saas-permanent-standard" in content
