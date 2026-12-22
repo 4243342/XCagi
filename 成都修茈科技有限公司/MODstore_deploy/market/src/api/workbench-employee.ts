@@ -9,6 +9,7 @@ export const workbenchEmployee = {
         provider: provider || null,
         model: model || null,
       }),
+      timeoutMs: 600_000,
     }),
   employeePublish: (employeeId: string, opts?: { price?: number; industry?: string; release_channel?: string }) =>
     req('/api/workbench/employee-publish', {
@@ -53,6 +54,7 @@ export const workbenchEmployee = {
         provider: provider || null,
         model: model || null,
       }),
+      timeoutMs: 600_000,
     }),
   employeeBindKnowledge: (
     employeeId: string,

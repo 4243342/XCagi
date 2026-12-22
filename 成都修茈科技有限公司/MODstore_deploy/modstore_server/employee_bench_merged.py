@@ -940,10 +940,14 @@ async def run_and_score_bench(
     """
     import asyncio
 
-    tasks_result: _facade().List[_facade().Dict[str, _facade().Any]] = []
-    level_results: _facade().Dict[int, _facade().List[_facade().Dict[str, _facade().Any]]] = {
-        lv: [] for lv in range(1, 6)
-    }
+    def _bench_concurrency() -> int:
+        try:
+            raw = int(_facade().os.environ.get("MODSTORE_EMPLOYEE_BENCH_CONCURRENCY", "5") or "5")
+        except (TypeError, ValueError):
+            raw = 5
+        return max(1, min(10, raw))
+
+    pending_tasks: _facade().List[_facade().Tuple[int, str, str]] = []
     for level_group in task_list:
         lv = int(level_group.get("level") or 0)
         if lv < 1 or lv > 5:
@@ -953,6 +957,14 @@ async def run_and_score_bench(
             task_desc = str(task.get("task_desc") or "").strip()
             if not task_desc:
                 continue
+            pending_tasks.append((lv, task_id, task_desc))
+
+    sem = asyncio.Semaphore(_bench_concurrency())
+
+    async def _run_bounded(
+        lv: int, task_id: str, task_desc: str
+    ) -> _facade().Tuple[int, str, str, _facade().Dict[str, _facade().Any]]:
+        async with sem:
             run_result = await asyncio.to_thread(
                 _facade()._run_single_task,
                 employee_id,
@@ -960,21 +972,29 @@ async def run_and_score_bench(
                 user.id,
                 bench_llm_override,
             )
-            eff = _facade()._efficiency_factor(run_result["cost_tokens"])
-            heuristic = 100.0 * (1.0 if run_result["ok"] else 0.0) * eff
-            entry = {
-                "level": lv,
-                "task_id": task_id,
-                "task_desc": task_desc,
-                "ok": run_result["ok"],
-                "cost_tokens": run_result["cost_tokens"],
-                "duration_ms": run_result["duration_ms"],
-                "heuristic_score": round(heuristic, 1),
-                "score": round(heuristic, 1),
-                "output_preview": run_result.get("output_preview") or "",
-            }
-            tasks_result.append(entry)
-            level_results[lv].append(run_result)
+        return (lv, task_id, task_desc, run_result)
+
+    executed = await asyncio.gather(*(_run_bounded(*item) for item in pending_tasks))
+    tasks_result: _facade().List[_facade().Dict[str, _facade().Any]] = []
+    level_results: _facade().Dict[int, _facade().List[_facade().Dict[str, _facade().Any]]] = {
+        lv: [] for lv in range(1, 6)
+    }
+    for lv, task_id, task_desc, run_result in executed:
+        eff = _facade()._efficiency_factor(run_result["cost_tokens"])
+        heuristic = 100.0 * (1.0 if run_result["ok"] else 0.0) * eff
+        entry = {
+            "level": lv,
+            "task_id": task_id,
+            "task_desc": task_desc,
+            "ok": run_result["ok"],
+            "cost_tokens": run_result["cost_tokens"],
+            "duration_ms": run_result["duration_ms"],
+            "heuristic_score": round(heuristic, 1),
+            "score": round(heuristic, 1),
+            "output_preview": run_result.get("output_preview") or "",
+        }
+        tasks_result.append(entry)
+        level_results[lv].append(run_result)
     scoring_meta: _facade().Dict[str, _facade().Any] = {"method": "heuristic_ok_token_efficiency"}
     if bench_llm_override:
         prov, mdl = bench_llm_override

@@ -32,6 +32,7 @@ export const STAGE_LABELS: Record<string, string> = {
   suggest_skills: '推荐能力',
   suggest_pricing: '定价建议',
   assemble: '打包清单',
+  generate_code: '生成代码',
 }
 
 export function cardClassFor(stages: PipelineStages, stage: keyof PipelineStages) {

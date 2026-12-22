@@ -833,3 +833,236 @@ def test_employee_draft_body_accepts_attachments_over_8000_chars():
 
     body = EmployeeAiDraftBody(brief="需求\n" + "甲" * 15000)
     assert len(body.brief) == 15003
+
+
+@pytest.mark.asyncio
+async def test_stage_resolve_workflow_fallback_timeout(monkeypatch):
+    import asyncio
+
+    import modstore_server.employee_ai_pipeline_merged as pipe_mod
+
+    monkeypatch.setattr(pipe_mod, "_workflow_fallback_timeout_seconds", lambda: 0.05)
+
+    async def slow_fallback():
+        await asyncio.sleep(0.5)
+        return {"ok": True, "workflow_id": 1, "name": "late"}
+
+    choice, err = await stage_resolve_workflow(
+        SAMPLE_INTENT,
+        [],
+        StubLlmClient([]),
+        generate_fallback=slow_fallback,
+    )
+    assert choice is None
+    assert "工作流兜底生成超时" in err
+
+
+@pytest.mark.asyncio
+async def test_pipeline_non_fatal_stage_timeout_continues(monkeypatch):
+    import asyncio
+
+    import modstore_server.employee_ai_pipeline as pipe_facade
+
+    async def slow_skills(*_a, **_k):
+        await asyncio.sleep(0.2)
+        return ([], "")
+
+    async def broken_pricing(*_a, **_k):
+        raise RuntimeError("pricing gateway timeout")
+
+    import modstore_server.employee_ai_pipeline_merged as pipe_mod
+
+    monkeypatch.setattr(pipe_mod, "_stage_timeout_seconds", lambda: 0.05)
+    monkeypatch.setattr(pipe_facade, "stage_suggest_skills", slow_skills)
+    monkeypatch.setattr(pipe_facade, "stage_suggest_pricing", broken_pricing)
+
+    llm = StubLlmClient([INTENT_JSON, RANK_JSON_MATCH, V2_JSON])
+    events: list = []
+
+    async def on_event(ev):
+        events.append(ev)
+
+    manifest = await run_pipeline(
+        "brief",
+        llm=llm,
+        on_event=on_event,
+        eligible_workflows=[{"id": 42, "name": "退款工作流", "description": ""}],
+    )
+    assert manifest is not None
+    skill_err = next(
+        (e for e in events if e["stage"] == "suggest_skills" and e["event"] == "stage_error"),
+        None,
+    )
+    price_err = next(
+        (e for e in events if e["stage"] == "suggest_pricing" and e["event"] == "stage_error"),
+        None,
+    )
+    assert skill_err is not None and skill_err["retryable"] is False
+    assert "超时" in skill_err["error"]
+    assert price_err is not None and price_err["retryable"] is False
+    assert "pricing gateway timeout" in price_err["error"]
+
+
+@pytest.mark.asyncio
+async def test_stage_generate_code_passes_total_timeout_s(monkeypatch):
+    import modstore_server.employee_ai_pipeline as pipe_facade
+    import modstore_server.employee_ai_pipeline_merged as pipe_mod
+    import modstore_server.llm_chat_proxy as proxy
+    import modstore_server.llm_key_resolver as key_res
+
+    captured: list[dict] = []
+
+    async def fake_chat_dispatch(*args, **kwargs):
+        captured.append(kwargs)
+        return {"ok": False, "status": 504, "error": "上游调用超过总预算 33.0s，已中止"}
+
+    monkeypatch.setattr(pipe_mod, "_codegen_timeout_seconds", lambda: 33.0)
+    monkeypatch.setattr(proxy, "chat_dispatch", fake_chat_dispatch)
+    monkeypatch.setattr(key_res, "platform_api_key", lambda _p: "sk-test")
+    monkeypatch.setattr(key_res, "platform_base_url", lambda _p: "https://example.invalid")
+
+    manifest = {
+        "id": "emp-timeout-test",
+        "name": "测试员工",
+        "description": "通用问答",
+        "employee": {"id": "emp-timeout-test", "label": "测试员工", "capabilities": []},
+        "employee_config_v2": {"actions": {"handlers": ["agent"]}},
+    }
+    gen = await pipe_facade.stage_generate_code("通用问答助手", manifest, StubLlmClient([]))
+    assert captured and captured[0]["total_timeout_s"] == 33.0
+    assert gen.employee_py
+    assert gen.code_source == "agent_fallback"
+
+
+@pytest.mark.asyncio
+async def test_employee_draft_sse_emits_heartbeat_during_slow_stage(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    import modstore_server.employee_ai_pipeline as pipe_facade
+    import modstore_server.llm_key_resolver as key_res
+    from modstore_server.workbench import employee_drafts as ed
+    from modstore_server.workbench.schemas import EmployeeAiDraftBody
+
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_SSE_HEARTBEAT_SECONDS", "0.05")
+    monkeypatch.setattr(key_res, "resolve_api_key", lambda *_a, **_k: ("sk-test", "user"))
+    monkeypatch.setattr(key_res, "resolve_base_url", lambda *_a, **_k: None)
+
+    class _FakeQuery:
+        def filter(self, *_a, **_k):
+            return self
+
+        def order_by(self, *_a, **_k):
+            return self
+
+        def limit(self, *_a, **_k):
+            return self
+
+        def all(self):
+            return []
+
+    class _FakeDb:
+        def query(self, *_a, **_k):
+            return _FakeQuery()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    async def fake_run_pipeline(_brief, *, on_event, **_k):
+        await on_event({"event": "stage_start", "stage": "parse_intent"})
+        await asyncio.sleep(0.16)
+        await on_event({"event": "pipeline_done", "stage": "pipeline", "manifest": {"id": "ok"}})
+        return {"id": "ok"}
+
+    async def fake_resolve(*_a, **_k):
+        return ("openai", "gpt-4o-mini", None)
+
+    async def fake_wf(*_a, **_k):
+        return {"ok": False, "error": "unused"}
+
+    monkeypatch.setattr(pipe_facade, "run_pipeline", fake_run_pipeline)
+
+    resp = await ed.employee_ai_draft(
+        EmployeeAiDraftBody(brief="做一个售后客服员工"),
+        user=SimpleNamespace(id=1),
+        ports=ed.DraftPorts(
+            database=lambda: _FakeDb,
+            resolve_model=fake_resolve,
+            generate_workflow=fake_wf,
+        ),
+    )
+    events = []
+    async for chunk in resp.body_iterator:
+        text = chunk.decode("utf-8") if isinstance(chunk, (bytes, bytearray)) else chunk
+        for line in text.splitlines():
+            if line.startswith("data:"):
+                events.append(json.loads(line[5:]))
+
+    heartbeats = [e for e in events if e.get("event") == "heartbeat"]
+    assert heartbeats
+    assert heartbeats[0]["stage"] == "parse_intent"
+    assert events[-1]["event"] == "pipeline_done"
+
+
+@pytest.mark.asyncio
+async def test_run_and_score_bench_executes_concurrently_and_preserves_order(monkeypatch):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    import modstore_server.employee_bench as bench_facade
+
+    monkeypatch.setenv("MODSTORE_EMPLOYEE_BENCH_CONCURRENCY", "4")
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+
+    def fake_run_single_task(_eid, task_desc, _uid, _override):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.08)
+        with lock:
+            active -= 1
+        return {
+            "ok": True,
+            "cost_tokens": 100,
+            "duration_ms": 80.0,
+            "raw": {},
+            "output_preview": task_desc,
+        }
+
+    async def fake_resolve_dims(*_a, **_k):
+        return ({}, {})
+
+    async def fake_audit(*_a, **_k):
+        return {"summary": {"pass": True}}
+
+    async def fake_peer(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(bench_facade, "_run_single_task", fake_run_single_task)
+    monkeypatch.setattr(bench_facade, "resolve_auto_dimension_reviewers", fake_resolve_dims)
+    monkeypatch.setattr(bench_facade, "_run_five_dim_audit", fake_audit)
+    monkeypatch.setattr(bench_facade, "_run_pack_peer_review_optional", fake_peer)
+    monkeypatch.setattr(bench_facade, "_read_employee_brief", lambda _e: ("brief", ""))
+
+    task_list = [
+        {"level": lv, "tasks": [{"id": f"{lv}-1", "task_desc": f"task-{lv}-1"}]}
+        for lv in range(1, 5)
+    ]
+    report = await bench_facade.run_and_score_bench(
+        "emp-1",
+        task_list,
+        db=None,
+        user=SimpleNamespace(id=1),
+        bench_llm_override=None,
+    )
+    assert max_active >= 2
+    assert [r["task_id"] for r in report["tasks_result"]] == ["1-1", "2-1", "3-1", "4-1"]
+    assert report["passed"] is True

@@ -92,7 +92,17 @@
 .emp-draft-head { display: flex; flex-direction: column; gap: 4px; }
 .emp-draft-title-row { display: flex; align-items: center; justify-content: space-between; }
 .emp-draft-title { margin: 0; font-size: 1.1rem; font-weight: 600; }
-.emp-draft-sub { margin: 0; }
+.emp-draft-sub {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.emp-draft-stop {
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  border-radius: 999px;
+}
 .emp-draft-close {
   background: none; border: none; cursor: pointer;
   font-size: 1.4rem; color: var(--text-muted, #aaa); line-height: 1;

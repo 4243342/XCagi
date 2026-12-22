@@ -259,4 +259,27 @@ describe('applyEmployeeDraftPipelineEvent', () => {
 
     expect(status.current).toBe('unknown_stage')
   })
+
+  it('ignores heartbeat events without polluting progressMessages', () => {
+    const stages = makeStages()
+    const status = makePipelineStatus()
+    const messages = ref<string[]>([])
+
+    applyEmployeeDraftPipelineEvent(stages, status, messages, {
+      event: 'stage_start',
+      stage: 'parse_intent',
+    })
+    status.phase = 'running'
+    applyEmployeeDraftPipelineEvent(stages, status, messages, {
+      event: 'heartbeat',
+      stage: 'parse_intent',
+      elapsed_s: 15,
+    })
+
+    expect(stages.parse_intent.status).toBe('running')
+    expect(status.phase).toBe('running')
+    expect(status.current).toBe('parse_intent')
+    expect(status.elapsedS).toBe(15)
+    expect(messages.value).toEqual([])
+  })
 })

@@ -5,11 +5,41 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import logging
+import os
 import uuid
 
 "Implementation extracted from the public facade module."
+
+
+def _bounded_env_seconds(
+    name: str, default: float, *, minimum: float = 15.0, maximum: float = 600.0
+) -> float:
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+def _stage_timeout_seconds() -> float:
+    return _bounded_env_seconds(
+        "MODSTORE_EMPLOYEE_STAGE_TIMEOUT_SECONDS", 120.0, minimum=15.0, maximum=600.0
+    )
+
+
+def _workflow_fallback_timeout_seconds() -> float:
+    return _bounded_env_seconds(
+        "MODSTORE_EMPLOYEE_WORKFLOW_TIMEOUT_SECONDS", 120.0, minimum=15.0, maximum=600.0
+    )
+
+
+def _codegen_timeout_seconds() -> float:
+    return _bounded_env_seconds(
+        "MODSTORE_EMPLOYEE_CODEGEN_TIMEOUT_SECONDS", 90.0, minimum=15.0, maximum=300.0
+    )
 
 
 def _facade():
@@ -137,17 +167,15 @@ async def stage_resolve_workflow(
     on_progress: _facade().Optional[_facade().Callable[[str], _facade().Awaitable[None]]] = None,
 ) -> _facade().Tuple[_facade().Optional[WorkflowChoice], str]:
     """LLM-rank eligible workflows; fall back to generation if score is below threshold."""
-    if not eligible_workflows:
-        if generate_fallback is None:
-            return (
-                _facade().WorkflowChoice(
-                    workflow_id=None, workflow_name="", match_score=0.0, generated=False
-                ),
-                "",
-            )
-        if on_progress:
-            await on_progress("未找到已通过沙箱的工作流，正在为您生成新工作流…")
-        res = await generate_fallback()
+    wf_timeout = _workflow_fallback_timeout_seconds()
+    stage_timeout = _stage_timeout_seconds()
+
+    async def _run_fallback() -> _facade().Tuple[_facade().Optional[WorkflowChoice], str]:
+        assert generate_fallback is not None
+        try:
+            res = await asyncio.wait_for(generate_fallback(), timeout=wf_timeout)
+        except TimeoutError:
+            return (None, f"工作流兜底生成超时（{int(wf_timeout)}s），请重试")
         if not res.get("ok"):
             return (None, f"工作流兜底生成失败: {res.get('error') or '未知错误'}")
         return (
@@ -159,6 +187,18 @@ async def stage_resolve_workflow(
             ),
             "",
         )
+
+    if not eligible_workflows:
+        if generate_fallback is None:
+            return (
+                _facade().WorkflowChoice(
+                    workflow_id=None, workflow_name="", match_score=0.0, generated=False
+                ),
+                "",
+            )
+        if on_progress:
+            await on_progress("未找到已通过沙箱的工作流，正在为您生成新工作流…")
+        return await _run_fallback()
     cands = [
         {
             "index": i,
@@ -168,13 +208,19 @@ async def stage_resolve_workflow(
         for i, w in enumerate(eligible_workflows)
     ]
     msg = f"员工意图：{intent.role}（{intent.scenario}）\n候选工作流：{_facade().json.dumps(cands, ensure_ascii=False)}"
-    content = await llm.chat(
-        [
-            {"role": "system", "content": _facade()._SYS_RANK_WORKFLOW},
-            {"role": "user", "content": msg},
-        ],
-        max_tokens=1024,
-    )
+    try:
+        content = await asyncio.wait_for(
+            llm.chat(
+                [
+                    {"role": "system", "content": _facade()._SYS_RANK_WORKFLOW},
+                    {"role": "user", "content": msg},
+                ],
+                max_tokens=1024,
+            ),
+            timeout=stage_timeout,
+        )
+    except TimeoutError:
+        return (None, f"工作流匹配超时（{int(stage_timeout)}s），请重试")
     data, err = _facade()._parse_json(content)
     if err:
         return (None, err)
@@ -201,18 +247,7 @@ async def stage_resolve_workflow(
         )
     if on_progress:
         await on_progress(f"现有工作流匹配度（{score:.0%}）不足，正在生成专属工作流…")
-    res = await generate_fallback()
-    if not res.get("ok"):
-        return (None, f"工作流兜底生成失败: {res.get('error') or '未知错误'}")
-    return (
-        _facade().WorkflowChoice(
-            workflow_id=int(res["workflow_id"]),
-            workflow_name=str(res.get("name") or ""),
-            match_score=0.0,
-            generated=True,
-        ),
-        "",
-    )
+    return await _run_fallback()
 
 
 async def stage_design_v2(
@@ -863,6 +898,7 @@ async def stage_generate_code(
             prov = "xiaomi"
             api_key = platform_api_key(prov)
             base_url = platform_base_url(prov)
+            codegen_timeout = _codegen_timeout_seconds()
             if api_key:
                 system = _facade()._build_vibe_coding_prompt(runtime_kind, rule_spec)
                 user_msg = _facade().json.dumps(
@@ -878,6 +914,7 @@ async def stage_generate_code(
                         {"role": "user", "content": user_msg},
                     ],
                     max_tokens=16000,
+                    total_timeout_s=codegen_timeout,
                 )
                 if res.get("ok"):
                     code = _strip_code_fence(str(res.get("content") or ""))
@@ -901,6 +938,7 @@ async def stage_generate_code(
                             ],
                             max_tokens=16000,
                             forbid_reasoning_fallback=True,
+                            total_timeout_s=codegen_timeout,
                         )
                         if repair_res.get("ok"):
                             code = _strip_code_fence(str(repair_res.get("content") or ""))
@@ -947,6 +985,7 @@ async def stage_generate_code(
             prov = "xiaomi"
             api_key = platform_api_key(prov)
             base_url = platform_base_url(prov)
+            codegen_timeout = _codegen_timeout_seconds()
             if api_key:
                 emp_brief = f"员工 id: {employee_id}\n员工显示名: {label}\n职责摘要: {manifest.get('description', '')[:400]}\n能力: {', '.join(emp.get('capabilities', []))}\n\n请你基于以上画像实现 async def run(payload, ctx)。"
                 res = await chat_dispatch(
@@ -960,6 +999,7 @@ async def stage_generate_code(
                     ],
                     max_tokens=6000,
                     forbid_reasoning_fallback=True,
+                    total_timeout_s=codegen_timeout,
                 )
                 if res.get("ok"):
                     code = _strip_code_fence(str(res.get("content") or ""))
@@ -983,6 +1023,7 @@ async def stage_generate_code(
                             ],
                             max_tokens=6000,
                             forbid_reasoning_fallback=True,
+                            total_timeout_s=codegen_timeout,
                         )
                         if repair_res.get("ok"):
                             code = _strip_code_fence(str(repair_res.get("content") or ""))
@@ -1069,8 +1110,14 @@ async def run_pipeline(
     async def _emit(event: str, stage: str, **kw: _facade().Any) -> None:
         await on_event({"event": event, "stage": stage, **kw})
 
+    stage_timeout = _stage_timeout_seconds()
     await _emit("stage_start", "parse_intent")
-    intent, err = await _facade().stage_parse_intent(brief, llm)
+    try:
+        intent, err = await asyncio.wait_for(
+            _facade().stage_parse_intent(brief, llm), timeout=stage_timeout
+        )
+    except TimeoutError:
+        intent, err = None, f"意图解析超时（{int(stage_timeout)}s），请重试或检查模型服务"
     if err or intent is None:
         message = err or "意图解析失败"
         await _emit("stage_error", "parse_intent", error=message, retryable=True)
@@ -1099,13 +1146,26 @@ async def run_pipeline(
         data=_facade().asdict(wf_choice) if wf_choice else None,
     )
     await _emit("stage_start", "suggest_skills")
-    skills, err = await _facade().stage_suggest_skills(intent, llm)
+    try:
+        skills, err = await asyncio.wait_for(
+            _facade().stage_suggest_skills(intent, llm), timeout=stage_timeout
+        )
+    except TimeoutError:
+        skills, err = [], f"推荐技能超时（{int(stage_timeout)}s），已跳过"
+    except _facade().RECOVERABLE_ERRORS as exc:
+        skills, err = [], f"推荐技能失败，已跳过：{exc}"
     if err:
         await _emit("stage_error", "suggest_skills", error=err, retryable=False)
         skills = []
     await _emit("stage_done", "suggest_skills", data=[_facade().asdict(s) for s in skills])
     await _emit("stage_start", "design_v2")
-    v2, err = await _facade().stage_design_v2(intent, wf_choice, llm, suggested_skills=skills)
+    try:
+        v2, err = await asyncio.wait_for(
+            _facade().stage_design_v2(intent, wf_choice, llm, suggested_skills=skills),
+            timeout=stage_timeout,
+        )
+    except TimeoutError:
+        v2, err = None, f"配置设计超时（{int(stage_timeout)}s），请重试或检查模型服务"
     if err or v2 is None:
         message = err or "配置设计失败"
         await _emit("stage_error", "design_v2", error=message, retryable=True)
@@ -1113,7 +1173,15 @@ async def run_pipeline(
         return None
     await _emit("stage_done", "design_v2", data=_facade().asdict(v2))
     await _emit("stage_start", "suggest_pricing")
-    pricing, err = await _facade().stage_suggest_pricing(intent, v2, skills, llm)
+    try:
+        pricing, err = await asyncio.wait_for(
+            _facade().stage_suggest_pricing(intent, v2, skills, llm),
+            timeout=stage_timeout,
+        )
+    except TimeoutError:
+        pricing, err = None, f"定价建议超时（{int(stage_timeout)}s），已跳过"
+    except _facade().RECOVERABLE_ERRORS as exc:
+        pricing, err = None, f"定价建议失败，已跳过：{exc}"
     if err:
         await _emit("stage_error", "suggest_pricing", error=err, retryable=False)
         pricing = None

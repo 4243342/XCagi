@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -22,6 +24,15 @@ from modstore_server.workbench.schemas import (
 )
 
 _LOG = logging.getLogger("modstore_server.workbench_api")
+
+
+def _sse_heartbeat_interval_seconds() -> float:
+    raw = os.environ.get("MODSTORE_EMPLOYEE_SSE_HEARTBEAT_SECONDS", "15")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = 15.0
+    return max(0.05, min(60.0, value))
 
 
 @dataclass(frozen=True)
@@ -162,10 +173,21 @@ async def employee_ai_draft(
                 finally:
                     await q.put(None)
 
+            hb_interval = _sse_heartbeat_interval_seconds()
+            started_at = time.monotonic()
             task = asyncio.create_task(_run_and_sentinel())
             try:
                 while True:
-                    ev = await q.get()
+                    try:
+                        ev = await asyncio.wait_for(q.get(), timeout=hb_interval)
+                    except TimeoutError:
+                        hb = {
+                            "event": "heartbeat",
+                            "stage": state["stage"],
+                            "elapsed_s": int(time.monotonic() - started_at),
+                        }
+                        yield f"data: {json.dumps(hb, ensure_ascii=False)}\n\n".encode()
+                        continue
                     if ev is None:
                         break
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()

@@ -21,11 +21,19 @@
       </div>
       <p class="emp-draft-sub muted small">
         {{ statusLabel }}
+        <button
+          v-if="status.phase === 'running'"
+          type="button"
+          class="btn btn-sm btn-ghost emp-draft-stop"
+          @click="$emit('cancel')"
+        >
+          停止
+        </button>
       </p>
     </header>
 
-    <!-- 对话审核 -->
-    <section v-if="status.phase !== 'idle'" class="emp-draft-chat" aria-label="对话审核">
+    <!-- 对话审核（草稿生成后或已有对话时显示，避免生成过程干扰） -->
+    <section v-if="status.phase === 'done' || reviewMessages.length" class="emp-draft-chat" aria-label="对话审核">
       <div class="emp-draft-chat__head">
         <span class="emp-draft-chat__title">对话调整</span>
         <span class="emp-draft-chat__hint muted small">直接说哪里不满意，比如“语气更礼貌”或“超过 500 元的退款必须转人工”</span>
@@ -173,6 +181,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'retry'): void
+  (e: 'cancel'): void
   (e: 'published', modId: string): void
 }>()
 
@@ -209,8 +218,12 @@ const doneCount = computed(() => STAGE_KEYS.filter((k) => stages[k].status === '
 
 const statusLabel = computed(() => {
   if (status.phase === 'idle') return '等待开始'
-  if (status.phase === 'running') return `正在处理：${STAGE_LABELS[status.current] || status.current}…`
-  if (status.phase === 'done') return '草稿已就绪，请检查后发布'
+  if (status.phase === 'running') {
+    const label = STAGE_LABELS[status.current] || status.current || '准备中'
+    const elapsed = status.elapsedS && status.elapsedS > 0 ? ` · ${status.elapsedS}s` : ''
+    return `正在处理：${label}…${elapsed}`
+  }
+  if (status.phase === 'done') return '草稿已就绪，保存后暂不上架市场'
   return `失败：${status.fatalError}`
 })
 

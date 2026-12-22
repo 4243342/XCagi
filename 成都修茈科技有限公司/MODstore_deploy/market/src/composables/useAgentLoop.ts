@@ -29,6 +29,7 @@ const STAGE_LABELS: Record<string, string> = {
   suggest_skills: '推荐技能',
   suggest_pricing: '定价建议',
   assemble: '组装 Manifest',
+  generate_code: '生成代码',
 }
 
 function applyEmployeeDraftEvent(store: ReturnType<typeof useWorkbenchStore>, runId: string, ev: Record<string, unknown>) {
@@ -38,7 +39,7 @@ function applyEmployeeDraftEvent(store: ReturnType<typeof useWorkbenchStore>, ru
   const stage = ev.stage as string
   const label = STAGE_LABELS[stage] ?? stage
 
-  if (event === 'review_reply' || event === 'clarification_question') {
+  if (event === 'heartbeat' || event === 'review_reply' || event === 'clarification_question') {
     return
   }
 

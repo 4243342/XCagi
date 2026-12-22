@@ -238,6 +238,7 @@
         class="simple-maker__review"
         :handoff-webhook="handoffWebhook"
         @retry="retry"
+        @cancel="cancelGeneration"
         @published="onPublished"
       />
       <div v-if="onboardSteps.length" class="maker-onboard" aria-live="polite">
@@ -413,6 +414,15 @@ function buildCurrentBrief(): string {
   )
 }
 
+let activeDraftCtrl: AbortController | null = null
+
+function cancelGeneration() {
+  if (!activeDraftCtrl) return
+  activeDraftCtrl.abort()
+  activeDraftCtrl = null
+  busy.value = false
+}
+
 async function submit() {
   const text = requirement.value.trim()
   if (!text || busy.value) return
@@ -420,19 +430,25 @@ async function submit() {
   busy.value = true
   activeTab.value = 'draft'
   resetOnboarding()
+  activeDraftCtrl?.abort()
+  const ctrl = new AbortController()
+  activeDraftCtrl = ctrl
   try {
     await extractFiles(files.value)
+    if (ctrl.signal.aborted) return
     const brief = buildCurrentBrief()
     if (!brief) {
       errorText.value = '请填写员工需求'
       activeTab.value = 'requirement'
       return
     }
-    await agentLoop.runEmployeeDraft(brief)
+    store.employeeDraftStatus.elapsedS = 0
+    await agentLoop.runEmployeeDraft(brief, { signal: ctrl.signal })
   } catch (e: unknown) {
     errorText.value = e instanceof Error ? e.message : String(e)
     activeTab.value = 'requirement'
   } finally {
+    if (activeDraftCtrl === ctrl) activeDraftCtrl = null
     busy.value = false
   }
 }
@@ -445,11 +461,16 @@ async function retry() {
   busy.value = true
   activeTab.value = 'draft'
   resetOnboarding()
+  activeDraftCtrl?.abort()
+  const ctrl = new AbortController()
+  activeDraftCtrl = ctrl
   try {
-    await agentLoop.runEmployeeDraft(brief)
+    store.employeeDraftStatus.elapsedS = 0
+    await agentLoop.runEmployeeDraft(brief, { signal: ctrl.signal })
   } catch (e: unknown) {
     errorText.value = e instanceof Error ? e.message : String(e)
   } finally {
+    if (activeDraftCtrl === ctrl) activeDraftCtrl = null
     busy.value = false
   }
 }

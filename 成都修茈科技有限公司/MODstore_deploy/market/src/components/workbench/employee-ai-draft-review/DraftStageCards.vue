@@ -102,7 +102,7 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
             <span v-else class="emp-tag emp-tag--match">匹配 {{ (stages.resolve_workflow.data.match_score * 100).toFixed(0) }}%</span>
           </template>
           <template v-else>
-            <span class="muted small">未绑定工作流（可发布后在员工制作页关联）</span>
+            <span class="muted small">未绑定工作流（保存草稿后可继续关联）</span>
           </template>
         </p>
       </div>
@@ -157,6 +157,7 @@ const badgeText = (stage: keyof PipelineStages) => badgeTextFor(props.stages, st
       </div>
     </template>
     <p v-else-if="stages.design_v2.status === 'running'" class="emp-card-loading muted small">生成中…</p>
+    <p v-else-if="stages.design_v2.status === 'error'" class="emp-card-err">{{ stages.design_v2.error }}</p>
   </div>
 
   <!-- 2. 推荐能力 -->
