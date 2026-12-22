@@ -21,6 +21,7 @@ export interface ModsSidebarMenuDeps {
   mods: Ref<ModInfo[]>
   modsForUi: ComputedRef<ModInfo[]>
   activeModId: Ref<string>
+  modRoutes?: Ref<import('./modsShared').ModRoute[]>
   findClientPrimaryErpMod: () => ModInfo | undefined
 }
 
@@ -58,6 +59,10 @@ export function useModsSidebarMenu(deps: ModsSidebarMenuDeps) {
         const id = String(m.id || '').trim()
         if (!id) return false
         if (id === active) return true
+        // Signed workspaces are independent of the selected industry extension.
+        if (deps.modRoutes?.value.some(({ mod_id, runtime }) =>
+          mod_id === id && runtime?.mod_id === id &&
+          runtime.routes?.some(route => route.path.startsWith(`/mod/${id}/`) && m.menu?.some(item => item.path === route.path)))) return true
         if (isAuxEmployeePackModId(id)) return true
         // 通用叠加能力（考勤）与任意行业共存：选中涂料等行业时侧栏仍常驻考勤入口。
         if (isUniversalOverlayModId(id)) return true

@@ -19,6 +19,7 @@ from app.db.session import get_db
 from app.domain.shared_services.replenishment_service import reorder_quantity
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.tenant_scope import owned_tenant_scope
+from app.mod_sdk.owner_workspace import module_read_permissions
 from app.mod_sdk.runtime_frontend import authorized_install
 
 SCM_WORKSPACE_API_VERSION = 1
@@ -32,7 +33,7 @@ def _access(request: Request):
     if type(tenant) is not int or tenant <= 0:
         raise HTTPException(403, "供应链工作台需要已绑定企业的账号")
     authorized_install(request, MOD_ID)
-    codes = set(get_auth_service().get_user_permissions(user))
+    codes = module_read_permissions(request, user, set(get_auth_service().get_user_permissions(user)), MOD_ID)
     if "scm.plan.view" not in codes:
         raise HTTPException(403, "缺少供应链计划查看权限")
     return tenant, codes

@@ -36,6 +36,7 @@ from modstore_server.production_line_business import (
     BusinessScope,
     MissingEvidence,
     accepted_prospect_quote,
+    matches_solution_contact,
 )
 from modstore_server.public_contact_payloads import format_contact_audit_code
 from modstore_server.solution_customer_followup import router as customer_followup_router
@@ -307,15 +308,18 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
         reception = {"status": "waiting", "message": exc.detail}
     reception["requirements"] = lead.message
     reception["confirmed_questionnaire"] = review_questionnaire(db, lead)
+    owner = json.loads(lead.meta_json or "{}").get("authenticated_solution_owner")
     candidates = db.scalars(
-        select(User).where(User.verified_email_sha256 == verified_email_digest(lead.email))
+        select(User).where(
+            User.id == owner
+            if owner and not lead.email
+            else User.verified_email_sha256 == verified_email_digest(lead.email)
+        )
     ).all()
     target = None
     if len(candidates) == 1:
         candidate = candidates[0]
-        if candidate.email and verified_email_digest(candidate.email) == verified_email_digest(
-            lead.email
-        ):
+        if matches_solution_contact(lead, candidate):
             target = {
                 "market_user_id": candidate.id,
                 "enterprise_subject_id": candidate.enterprise_subject_id,
@@ -375,14 +379,7 @@ def approve(
     receipt = verified_solution_reception(db, sid)
     plan = db.get(EnterpriseSolution, sid, with_for_update=True)
     target = _check_target(db, body.market_user_id, body.enterprise_subject_id)
-    email_digest = verified_email_digest(target.email or "")
-    bound_user_id = json.loads(lead.meta_json or "{}").get("market_user_id")
-    if (
-        not target.email
-        or email_digest != target.verified_email_sha256
-        or email_digest != verified_email_digest(lead.email)
-        or (bound_user_id and bound_user_id != target.id)
-    ):
+    if not matches_solution_contact(lead, target):
         raise HTTPException(409, "目标市场账号与原需求的已验证联系邮箱或账号绑定不一致")
     if body.expected_approval_digest and (
         plan is None or plan.approval_digest != body.expected_approval_digest
@@ -595,6 +592,30 @@ def redeem(body: Redeem, db: MarketDB, user: Customer):
     _check_target(db, user.id, plan.enterprise_subject_id)
     if _view(db, plan, for_update=True)["status"] == "awaiting_quote_review":
         raise HTTPException(409, "原报价已变更，请等待重新审批并重新领取邀请码。")
+    # The locked, approved manifest is the only source of free workspace grants.
+    # Never grant paid, private, pending or customer-supplied dependency IDs.
+    from modstore_server.db.catalog import UserMod
+    from modstore_server.enterprise_entitlements import enterprise_assignable_mod_ids
+
+    snapshot = _stored_evidence(plan).get("manifest")
+    if snapshot:
+        manifest = SolutionManifest.model_validate(snapshot)
+        rights = workspace_package_rights(db, user.id, manifest)
+        assignable = enterprise_assignable_mod_ids()
+        grants = {
+            item.package_id
+            for step in manifest.steps
+            for item in step.items
+            if isinstance(item, ReadyItem)
+            and item.kind in {"system", "industry"}
+            and item.package_id in assignable
+            and rights["package_access"].get(item.package_id) is True
+            and rights["package_install_modes"].get(item.package_id) == "workspace"
+        }
+        existing = db.scalars(select(UserMod.mod_id).where(UserMod.user_id == user.id))
+        db.add_all(
+            UserMod(user_id=user.id, mod_id=mid) for mid in sorted(grants.difference(existing))
+        )
     plan.redeemed_at = _now()
     plan.workspace_life_id = str(body.workspace_life_id)
     plan.code_hash = None

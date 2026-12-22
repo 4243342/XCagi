@@ -235,67 +235,22 @@ import WalletLlmCard from './wallet/WalletLlmCard.vue'
 const authStore = useAuthStore()
 const isAdmin = computed(() => authStore.isAdmin)
 
-// ── 域逻辑（自原 script 按域原样迁移至 composables） ────────────────────────
-
 const finance = useWalletFinance()
 const llm = useWalletLlm()
-
 const {
-  balance,
-  membershipReferenceYuan,
-  balanceGaugeFill,
-  isUpdating,
-  myPlan,
-  myQuotas,
-  quotaLabel,
-  payErr,
-  payHint,
-  payAmount,
-  payNote,
-  paying,
-  isValidAmount,
-  validateAmount,
-  startAlipayRecharge,
-  amountError,
-  financeLoading,
-  financeError,
-  financeLoaded,
-  txError,
-  txLoaded,
-  balanceError,
-  planError,
-  planLoading,
-  loadWalletOverview,
-  recentOrders,
-  orderListTotal,
-  RECENT_ORDERS_PANEL_LIMIT,
-  dismissOrdersLoading,
-  dismissNonActiveOrders,
-  recentOrdersPanel,
-  goOrder,
-  money,
-  orderStatusText,
-  recentRefunds,
-  refundStatusText,
-  txLoading,
-  transactions,
-  visibleTransactions,
-  RECENT_TX_PANEL_LIMIT,
-  txnTypeLabel,
-  hiddenTxCount,
-  txListExpanded,
-  formatDate,
-  // 测试兼容面：既有测试经 wrapper.vm 访问原单文件顶层绑定
-  /* eslint-disable @typescript-eslint/no-unused-vars -- 测试兼容面：既有测试经 wrapper.vm 访问原单文件顶层绑定 */
-  loadBalance,
-  loadTransactions,
-  loadMyPlan,
-  normalizeTransaction,
-  /* eslint-enable @typescript-eslint/no-unused-vars */
+  balance, membershipReferenceYuan, balanceGaugeFill, isUpdating, balanceError,
+  myPlan, myQuotas, loadMyPlan, loadTransactions, quotaLabel, planError, planLoading,
+  payErr, payHint, payAmount, payNote, paying, isValidAmount, validateAmount, startAlipayRecharge, amountError,
+  financeLoading, financeError, financeLoaded, loadWalletOverview, money, formatDate,
+  recentOrders, orderListTotal, RECENT_ORDERS_PANEL_LIMIT, recentOrdersPanel, goOrder, orderStatusText,
+  dismissOrdersLoading, dismissNonActiveOrders, recentRefunds, refundStatusText,
+  txLoading, txError, txLoaded, transactions, visibleTransactions, RECENT_TX_PANEL_LIMIT,
+  txnTypeLabel, hiddenTxCount, txListExpanded,
 } = finance
 
-// ── 测试兼容面：既有测试经 wrapper.vm 访问原单文件顶层绑定，需在 setup 顶层保留同名绑定 ──
-/* eslint-disable @typescript-eslint/no-unused-vars -- 测试兼容面：既有测试经 wrapper.vm 访问原单文件顶层绑定 */
+// Preserve test access through setup bindings without exposing wallet controls to parents.
+/* eslint-disable @typescript-eslint/no-unused-vars */
+const { loadBalance, normalizeTransaction } = finance
 const {
   catalog, llmStatusList, llmErr, llmNote,
   selectedProvider, selectedModel, iconLoadFailed,

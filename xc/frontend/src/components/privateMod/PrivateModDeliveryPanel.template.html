@@ -1,8 +1,8 @@
-<section class="private-mod-center" aria-label="客户私有 Mod 生产中心">
+<section class="private-mod-center" aria-label="客户定制对接中心">
   <header class="private-mod-center__header">
     <div>
       <div class="private-mod-center__eyebrow">客户定制交付</div>
-      <h3>私有 Mod 生产中心</h3>
+      <h3>定制对接中心</h3>
       <p>模块轨与员工轨分开推进。每个节点是一条有先后约束的流程： 制作 → 测试 → 验收 → 交付；不通过只能转返工，不能跨阶段跳跃。</p>
     </div>
     <button type="button" class="private-mod-center__refresh" :disabled="loading || updating" @click="loadDelivery">
@@ -18,12 +18,27 @@
     定制工单同步暂不可用：{{ requestError }}
   </div>
 
+  <p v-if="solutionError" role="alert">{{ solutionError }}</p>
+  <article v-for="plan in linkedPlans" :key="plan.order" class="private-mod-request">
+    <h4>定制对接 · {{ plan.order }}</h4>
+    <ul><li v-for="name in plan.items" :key="name">{{ name }}</li></ul>
+    <template v-if="plan.ticket">
+      <p>工单 {{ plan.ticket.ticket_no }} · {{ customOf(plan.ticket).stage_label || '开发进度待确认' }}</p>
+      <p v-if="customOf(plan.ticket).commerce_blockers?.length">待补齐 · {{ customOf(plan.ticket).commerce_blockers.join('、') }}</p>
+      <p v-if="customOf(plan.ticket).gate_ok === false">{{ customOf(plan.ticket).gate_message }}</p>
+    </template>
+    <template v-else-if="!requestError">
+      <p>待确认开发进度 · 缺少定制交付工单{{ plan.acceptance ? '' : '、验收标准' }}</p>
+      <button type="button" :disabled="submittingRequest" @click="preparePlan(plan)">补充交付需求</button>
+    </template>
+    <p v-if="plan.acceptance">验收标准 · {{ plan.acceptance }}</p>
+  </article>
   <section class="private-mod-intake" aria-label="发起客户定制">
     <header class="private-mod-intake__header">
       <div>
         <span class="private-mod-track__kicker">定制入口</span>
         <h4>说明你要的模块或员工</h4>
-        <p>提交后生产员工会自动制作和测试；验收后自动安装，运行与业务验证通过才算交付。</p>
+        <p>提交后可看报价和进度。运行与业务验证通过才算交付。</p>
       </div>
       <button type="button" class="private-mod-intake__toggle" @click="requestForm.open = !requestForm.open">
         {{ requestForm.open ? '收起' : '发起定制' }}
@@ -75,7 +90,7 @@
       <footer>
         <span>工单、生产运行、验收与安装回执会绑定在同一条交付记录上。</span>
         <button type="submit" class="private-mod-center__update" :disabled="submittingRequest">
-          {{ submittingRequest ? '正在受理…' : '提交并开始生产' }}
+          {{ submittingRequest ? '正在受理…' : '提交定制需求' }}
         </button>
       </footer>
     </form>

@@ -848,6 +848,19 @@ describe('mods store – coverage 补齐', () => {
       expect(menu.map((m) => m.id)).not.toContain('taiyangniao-pro-home')
     })
 
+    it('keeps installed workspace menus only while their account routes match', () => {
+      const store = useModsStore()
+      const path = '/mod/qms/inspections'
+      store.mods = [{ id: 'factory' }, { id: 'qms', menu: [{ id: 'quality', path }] }] as never[]
+      store.setActiveModId('factory')
+      const visible = () => store.getModMenu().map(item => item.id)
+      expect(visible()).not.toContain('quality')
+      store.modRoutes = [{ mod_id: 'qms', runtime: { mod_id: 'qms', routes: [{ path }] } }] as never[]
+      expect(visible()).toContain('quality')
+      store.modRoutes = []
+      expect(visible()).not.toContain('quality')
+    })
+
     it('getModMenu：选中涂料行业时通用考勤工作区仍常驻侧栏（不互斥）', () => {
       mockIsUniversalOverlayModId.mockImplementation((id: string) => id === 'attendance-industry')
       const store = useModsStore()

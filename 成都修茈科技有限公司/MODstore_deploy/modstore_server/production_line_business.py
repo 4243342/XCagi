@@ -144,17 +144,30 @@ def _ticket(db, scope, *, for_update=False):
     return ticket, int(owner.id)
 
 
-def bind_prospect_to_customer(db, user: User, landing_contact_id: int) -> dict[str, Any]:
-    """Called only by the original authenticated customer delivery creation API."""
+def matches_solution_contact(lead, user):
     from modstore_server.auth_service import verified_email_digest
 
+    meta = json.loads(lead.meta_json or "{}")
+    bound = meta.get("market_user_id")
+    if not lead.email:
+        return (
+            lead.source == "solutions"
+            and meta.get("authenticated_solution_owner") == bound == user.id
+        )
+    return (
+        bool(user.email)
+        and bound in (None, user.id)
+        and verified_email_digest(user.email)
+        == user.verified_email_sha256
+        == verified_email_digest(lead.email)
+    )
+
+
+def bind_prospect_to_customer(db, user: User, landing_contact_id: int) -> dict[str, Any]:
+    """Called only by the original authenticated customer delivery creation API."""
     lead, source = _lead(db, BusinessScope(landing_contact_id=landing_contact_id))
-    identity = verified_email_digest(str(user.email or ""))
     _require(
-        not user.is_admin
-        and bool(user.email)
-        and identity == user.verified_email_sha256
-        and identity == verified_email_digest(lead.email),
+        not user.is_admin and matches_solution_contact(lead, user),
         "prospect_requires_customer_verified_email",
     )
     return {

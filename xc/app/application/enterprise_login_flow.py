@@ -84,6 +84,39 @@ def resolve_market_username(market_result: dict[str, Any]) -> str:
     return ""
 
 
+def _refresh_owner_password(username, password, market, auth):
+    """Refresh the offline verifier only on direct market password authentication."""
+    from app.application.surface_audit_demo_account import is_local_demo_market_token
+    from app.application.tenant_rbac_policy import owner_permission_for_user
+    from app.db.bootstrap.guarded import enabled
+    from app.db.models.user import User
+    from app.db.session import get_db
+    from app.domain.app_pure.account_security import is_locked
+    from app.utils.security.password_hash import check_password_hash, generate_password_hash
+
+    token = str(market.get("token") or "").strip()
+    remote_id = extract_market_user_blob(market).get("id")
+    if (
+        enabled() or not token or is_local_demo_market_token(token)
+        or market.get("success") is not True or market.get("is_enterprise") is not True
+        or market.get("is_market_admin") or type(remote_id) is not int or remote_id <= 0
+        or resolve_market_username(market) != username
+    ):
+        return
+    with get_db() as db:
+        user = db.query(User).filter_by(
+            username=username, market_user_id=remote_id, role="user", tier="enterprise",
+            is_active=True, mfa_enabled=False,
+        ).with_for_update().one_or_none()
+        if (not user or is_locked(user) or not owner_permission_for_user(user)
+                or check_password_hash(user.password, password)):
+            return
+        uid = user.id
+        user.password = generate_password_hash(password)
+        db.commit()
+    auth.session_manager.delete_user_sessions(uid)
+
+
 async def ensure_local_user_after_market(
     *,
     username: str,
@@ -334,6 +367,8 @@ async def run_market_first_login(
         if market_result is None and login_market_fn and password:
             logger.info("enterprise market-first login started")
             market_result = await login_market_fn(username, password)
+            if account_kind == "enterprise" and market_result:
+                _refresh_owner_password(username, password, market_result, auth_app_service)
             logger.info("enterprise market-first login completed")
         if not (market_result or {}).get("success"):
             if account_kind == "admin" and password and not desktop_admin:

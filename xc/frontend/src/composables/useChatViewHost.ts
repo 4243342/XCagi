@@ -49,7 +49,11 @@ export function useChatViewHost(deps: UseChatViewHostDeps) {
   let taskPaneViewportMedia: MediaQueryList | null = null
   let returningToChat = false
   let chatViewActive = true
+  let catalogReady: Promise<void> | undefined
   const preparePage = useStartupPageReady(async current => {
+    // Initial Mod selection changes the history key. Capture it only after selection settles.
+    await catalogReady
+    if (!current()) return
     await syncSessionMessages({ required: true, isCurrent: current })
     if (!current()) return
     const firstTaskPrompt = consumeFirstAiTaskPrompt()
@@ -109,7 +113,7 @@ export function useChatViewHost(deps: UseChatViewHostDeps) {
   }
 
   if (inSetup) onMounted(() => {
-    void (async () => {
+    catalogReady = (async () => {
       await modsStore.initialize()
       if (!modsStore.isLoaded || modsFromStore.value.length === 0) {
         await modsStore.initialize()

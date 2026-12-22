@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 拆分自 HomeView.vue 模板（原第 271–299 行）；模板逐字迁移，事件改为 emits，行为不变。
+import { catalogWriteHeaders } from '@/api/shared'
+const canUpload = Boolean(catalogWriteHeaders())
 import type { MarketItem } from './homeViewTypes'
 import { truncate } from './homeViewTypes'
 
@@ -25,7 +26,10 @@ defineEmits<{
           浏览和购买 AI 员工、提示词、Skill、TTS 声音模型与 MOD 素材，快速为你的业务系统添加能力。
           <router-link :to="{ name: 'ai-store' }" class="section-more-link">进入 AI 市场（按行业 / 类目 / 授权筛选）</router-link>
         </p>
-        <button v-if="isLoggedIn" class="btn btn-primary" @click="$emit('open-upload')">上架素材</button>
+        <template v-if="isLoggedIn">
+          <router-link class="btn btn-primary" :to="{ name: 'workbench-employees' }">选择员工，测试与上架</router-link>
+          <button v-if="canUpload" class="btn btn-secondary" @click="$emit('open-upload')">上传员工包</button>
+        </template>
       </div>
 
       <div v-if="loading" class="market-loading">加载中...</div>

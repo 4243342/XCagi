@@ -169,18 +169,18 @@ describe('ImMessengerView.vue', () => {
     vi.unstubAllEnvs()
   })
 
+  async function openDedicatedCs() {
+    ;(window as unknown as { xcagiDesktop?: unknown }).xcagiDesktop = {}
+    const wrapper = mount(ImMessengerView, { global: { stubs: { RouterLink: true } } })
+    await flushPromises()
+    await wrapper.findAll('.im-conv-item--pinned').find(item => item.text().includes('企业专属客服'))!.trigger('click')
+    await flushPromises()
+    return wrapper
+  }
+
   it('uses the authenticated production CS bridge inside the installed desktop client', async () => {
     const { fetchEnterpriseCsThread, fetchImMessages, sendEnterpriseCsMessage } = await import('@/api/im')
-    ;(window as unknown as { xcagiDesktop?: unknown }).xcagiDesktop = {}
-    const wrapper = mount(ImMessengerView, {
-      global: { stubs: { RouterLink: true } },
-    })
-    await flushPromises()
-
-    const enterpriseCs = wrapper.findAll('.im-conv-item--pinned').find((item) => item.text().includes('企业专属客服'))
-    expect(enterpriseCs).toBeTruthy()
-    await enterpriseCs!.trigger('click')
-    await flushPromises()
+    const wrapper = await openDedicatedCs()
     expect(fetchEnterpriseCsThread).toHaveBeenCalled()
     expect(wrapper.get('.chat-header').findComponent(SharedIssueAcceptancePanel).exists()).toBe(true)
     expect(fetchImMessages).not.toHaveBeenCalled()
@@ -197,23 +197,21 @@ describe('ImMessengerView.vue', () => {
     wrapper.unmount()
   })
 
-  it('shows reconciliation controls while a CS send receipt is pending', async () => {
+  it('protects an in-flight CS send and exposes reconciliation only on unknown outcome', async () => {
     const { sendEnterpriseCsMessage } = await import('@/api/im')
-    ;(window as unknown as { xcagiDesktop?: unknown }).xcagiDesktop = {}
     let reject!: (error: Error) => void
     vi.mocked(sendEnterpriseCsMessage).mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
-    const wrapper = mount(ImMessengerView, { global: { stubs: { RouterLink: true } } })
-    await flushPromises()
-    await wrapper.findAll('.im-conv-item--pinned').find(item => item.text().includes('企业专属客服'))!.trigger('click')
-    await flushPromises()
+    const wrapper = await openDedicatedCs()
     await wrapper.find('.chat-input').setValue('synthetic pending report')
     await wrapper.find('.chat-form').trigger('submit')
     await flushPromises()
-    expect(wrapper.get('[role="alert"]').text()).toContain('发送结果待核对')
-    expect(wrapper.get('[role="alert"] button').text()).toContain('解除重复发送保护')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    await wrapper.find('.chat-form').trigger('submit')
+    expect(sendEnterpriseCsMessage).toHaveBeenCalledTimes(1)
     reject(Object.assign(new Error('unknown receipt'), { reconciliationRequired: true }))
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('unknown receipt')
+    expect(wrapper.get('[role="alert"] button').text()).toContain('解除重复发送保护')
     wrapper.unmount()
   })
 

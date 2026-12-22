@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote
 import aiohttp
 import httpx
 from fastapi import APIRouter, Body, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.domain.shared_services.tts_service import (
     TtsUpstreamBlockedError,
@@ -119,7 +119,7 @@ def _platform_mimo_audio(
     from app.infrastructure.market_bridge.settings import _market_api_base_url
 
     platform_only = os.environ.get("XCAGI_TTS_PLATFORM_ONLY", "1").lower() not in {"0", "false"}
-    if is_configured() and not platform_only:
+    if not platform_only and is_configured():
         return None
     token = _session_market_token(request)
     if not token:
@@ -129,7 +129,9 @@ def _platform_mimo_audio(
     if not _EDGE_VOICE_RE.match(edge_voice):
         edge_voice = "zh-CN-XiaoxiaoNeural"
     try:
-        with httpx_sync_client(timeout=20.0) as client:
+        # A live stage can wait for MiMo's 45s deadline while the current clip plays.
+        live = platform_only and request.headers.get("prefer") == "wait=50"
+        with httpx_sync_client(timeout=httpx.Timeout(20.0, read=50.0 if live else 20.0)) as client:
             resp = client.post(
                 f"{_market_api_base_url()}/api/workbench/tts",
                 headers={
@@ -191,6 +193,17 @@ def _iter_audio_bytes(data: bytes):
         yield data[offset : offset + _AUDIO_CHUNK_BYTES]
 
 
+def _audio_response(audio: bytes, mime: str, provider: str, voice: str = ""):
+    headers = {
+        "Content-Length": str(len(audio)),
+        "Cache-Control": "private, max-age=300",
+        "X-TTS-Provider": provider,
+    }
+    if voice:
+        headers["X-TTS-Voice"] = quote(voice, safe="")
+    return StreamingResponse(_iter_audio_bytes(audio), media_type=mime, headers=headers)
+
+
 @router.get("/api/tts/audio")
 def compat_tts_audio(
     request: Request,
@@ -203,8 +216,6 @@ def compat_tts_audio(
     相比 ``POST /api/tts`` 的 base64 data URI：没有 33% 体积膨胀、没有前端
     JSON 解析与 base64 解码，浏览器拿到首块即可起播。
     """
-    from fastapi.responses import StreamingResponse
-
     clean = text.strip()
     if not clean or len(clean) > 400:
         return JSONResponse(
@@ -221,17 +232,8 @@ def compat_tts_audio(
 
     platform = _platform_mimo_audio(request, clean, voice or None, rate or None)
     if platform is not None:
-        audio = platform["audio"]
-        return StreamingResponse(
-            _iter_audio_bytes(audio),
-            media_type=platform["mime"],
-            headers={
-                "Content-Length": str(len(audio)),
-                "Cache-Control": "private, max-age=300",
-                "X-TTS-Provider": platform["provider"],
-                # HTTP 头只允许 latin-1；MiMo 音色名是中文，需百分号编码。
-                "X-TTS-Voice": quote(platform["voice"], safe=""),
-            },
+        return _audio_response(
+            platform["audio"], platform["mime"], platform["provider"], platform["voice"]
         )
 
     if os.environ.get("XCAGI_TTS_PLATFORM_ONLY", "1").lower() not in {"0", "false"}:
@@ -256,15 +258,7 @@ def compat_tts_audio(
             raise TtsUpstreamResponseError("TTS returned invalid audio data URI")
         audio = base64.b64decode(uri.split(",", 1)[1], validate=True)
         mime = uri[5:].split(";", 1)[0] or "audio/mpeg"
-        return StreamingResponse(
-            _iter_audio_bytes(audio),
-            media_type=mime,
-            headers={
-                "Content-Length": str(len(audio)),
-                "Cache-Control": "private, max-age=300",
-                "X-TTS-Provider": str(result.get("provider") or "edge"),
-            },
-        )
+        return _audio_response(audio, mime, str(result.get("provider") or "edge"))
     except RECOVERABLE_ERRORS as error:
         logger.warning("TTS audio unavailable: %s", type(error).__name__)
         return JSONResponse(

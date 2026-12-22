@@ -158,7 +158,15 @@ def test_polite_request_to_submit_ticket_is_intake_not_usage_question():
         "就是这个电话按钮，它就是个按钮，没跟底下那个感觉有点不太适合。"
     )
     # 真正询问用法时仍然不能自动建单。
-    assert not looks_like_issue_report("能不能告诉我怎么提交工单？")
+    assert looks_like_issue_report("帮我开个工单：工作空间点击保存后报错")
+    for text in (
+        "能不能告诉我怎么提交工单？",
+        "请打开一个工单",
+        "帮我开个工单，车间排产",
+        "不用帮我开个工单",
+        "怎么帮我开个工单？",
+    ):
+        assert not looks_like_issue_report(text)
 
 
 def test_report_classifier_does_not_escalate_usage_question_or_bad_json():

@@ -14,6 +14,7 @@ from app.domain.shared_services.manufacturing_work_reports import (
 )
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.tenant_scope import owned_tenant_scope
+from app.mod_sdk.owner_workspace import module_read_permissions
 from app.mod_sdk.runtime_frontend import authorized_install
 
 MES_WORKSPACE_API_VERSION = 1
@@ -37,7 +38,7 @@ def workspace(request: Request, action: str):
     if type(tenant_id) is not int or tenant_id < 1:
         raise HTTPException(403, "生产执行需要已绑定企业的账号")
     authorized_install(request, MOD_ID)
-    codes = set(get_auth_service().get_user_permissions(user))
+    codes = module_read_permissions(request, user, set(get_auth_service().get_user_permissions(user)), MOD_ID)
     if not {"mes.view", _ACTION_PERMISSIONS[action]}.issubset(codes):
         raise HTTPException(403, "当前账号缺少此生产操作的权限")
     permissions = [name for name, code in _ACTION_PERMISSIONS.items() if code in codes]
