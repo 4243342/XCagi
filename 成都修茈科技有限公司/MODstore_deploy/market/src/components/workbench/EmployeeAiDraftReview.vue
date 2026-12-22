@@ -123,7 +123,7 @@
           :disabled="!canPublish || publishLoading"
           @click="publish"
         >
-          {{ publishLoading ? '发布中…' : '一键发布到员工库' }}
+          {{ publishLoading ? '保存中…' : '保存为草稿（不上架）' }}
         </button>
         <button
           type="button"

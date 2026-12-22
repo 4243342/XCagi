@@ -157,6 +157,7 @@ def _publish_pack(
     except RECOVERABLE_ERRORS as exc:
         raise HTTPException(500, f"员工包打包失败: {exc}") from exc
     version = str(raw_mf.get("version") or "1.0.0").strip()
+    submit = isinstance(body, EmployeePublishRequest)
     rec = {
         "id": pkg_id,
         "name": str(raw_mf.get("name") or pkg_id),
@@ -164,14 +165,13 @@ def _publish_pack(
         "description": str(raw_mf.get("description") or ""),
         "artifact": "employee_pack",
         "industry": body.industry or str(raw_mf.get("industry") or "通用"),
-        "release_channel": getattr(body, "release_channel", None) or "stable",
+        "release_channel": getattr(body, "release_channel", None)
+        or ("stable" if submit else "draft"),
         "commerce": commerce,
         "license": {"type": "personal", "verify_url": None},
     }
     with sf() as db:
-        saved = store_employee_archive(
-            db, user, rec, zip_bytes, submit=isinstance(body, EmployeePublishRequest)
-        )
+        saved = store_employee_archive(db, user, rec, zip_bytes, submit=submit)
     return {
         "ok": True,
         "pkg_id": pkg_id,

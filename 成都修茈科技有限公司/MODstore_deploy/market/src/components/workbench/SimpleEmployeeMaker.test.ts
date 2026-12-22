@@ -265,7 +265,9 @@ describe('SimpleEmployeeMaker', () => {
     expect(syncTest).toHaveBeenCalledWith('emp-test', '')
     expect(wrapper.find('.maker-onboard').text()).toContain('写入基础记忆与知识库')
     expect(wrapper.find('.maker-onboard').text()).toContain('通过 · 88.5 分')
-    expect(wrapper.find('.maker-onboard').text()).toContain('员工已上岗')
+    expect(wrapper.find('.maker-onboard').text()).toContain('保存到草稿库（未上架）')
+    expect(wrapper.find('.maker-onboard').text()).toContain('未上架市场')
+    expect(wrapper.find('.maker-onboard').text()).not.toContain('发布到商店目录')
   })
 
   it('shows skipped install when host is not configured', async () => {

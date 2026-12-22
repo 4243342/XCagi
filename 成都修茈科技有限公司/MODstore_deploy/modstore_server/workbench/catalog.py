@@ -60,6 +60,9 @@ def store_catalog_row(
     record = db.query(CatalogItem).filter(CatalogItem.pkg_id == pack_id).first()
     if record is None:
         record = CatalogItem(pkg_id=pack_id, author_id=author_id)
+        if artifact == "employee_pack" and not submit:
+            record.is_public = False
+            record.compliance_status = "draft"
         db.add(record)
     if artifact == "employee_pack":
         changed = record.sha256 != saved.get("sha256") or float(record.price or 0) != price

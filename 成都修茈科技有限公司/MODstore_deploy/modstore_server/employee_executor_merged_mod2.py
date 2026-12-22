@@ -1117,6 +1117,7 @@ def list_employees() -> _facade().List[_facade().Dict[str, _facade().Any]]:
                 "industry": e.industry,
                 "created_at": e.created_at.isoformat() if e.created_at else "",
                 "source": "catalog",
+                "is_public": bool(e.is_public),
                 "compliance_status": e.compliance_status,
             }
     try:
@@ -1147,6 +1148,8 @@ def list_employees() -> _facade().List[_facade().Dict[str, _facade().Any]]:
                 "industry": str(best.get("industry") or "通用"),
                 "created_at": str(best.get("created_at") or ""),
                 "source": "v1_catalog",
+                "is_public": False,
+                "compliance_status": "draft",
             }
     except RECOVERABLE_ERRORS as ex:
         _facade().logger.warning("list_employees: merge packages.json failed: %s", ex)

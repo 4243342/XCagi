@@ -3,7 +3,7 @@
     <header class="emp-head">
       <div>
         <h1 class="emp-title">我的员工</h1>
-        <p class="emp-sub">管理你的 AI 员工包。点击员工进入制作画布，可删除或隐藏不需要的员工。</p>
+        <p class="emp-sub">已上架员工公开可见；草稿仅保存在工作台，不会进入 AI 市场。</p>
       </div>
       <button type="button" class="emp-refresh" :disabled="loadingList" @click="loadEmployees">
         {{ loadingList ? '刷新中…' : '↻ 刷新' }}
@@ -15,11 +15,27 @@
     </p>
 
     <section class="emp-list-wrap" aria-labelledby="emp-list-title">
-      <h2 id="emp-list-title" class="emp-section-title">已创建的员工</h2>
+      <div class="emp-section-head">
+        <h2 id="emp-list-title" class="emp-section-title">员工列表</h2>
+        <div class="emp-filters" role="tablist" aria-label="按上架状态筛选">
+          <button
+            v-for="tab in listingTabs"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            class="emp-filter-tab"
+            :class="{ 'emp-filter-tab--active': listingFilter === tab.key }"
+            :aria-selected="listingFilter === tab.key"
+            @click="listingFilter = tab.key"
+          >
+            {{ tab.label }}（{{ tab.count }}）
+          </button>
+        </div>
+      </div>
 
       <p v-if="loadingList" class="emp-empty">加载中…</p>
       <p v-else-if="!visibleEmployees.length" class="emp-empty">
-        暂无可见员工。
+        {{ listingFilter === 'all' ? '暂无可见员工。' : listingFilter === 'listed' ? '暂无已上架员工。' : '暂无草稿员工。' }}
         <template v-if="hiddenPkgIds.size">
           <button type="button" class="emp-btn emp-btn--ghost" @click="clearHiddenPkgIds">显示已隐藏（{{ hiddenPkgIds.size }}）</button>
         </template>
@@ -28,6 +44,10 @@
       <ul v-else class="emp-grid">
         <li v-for="e in visibleEmployees" :key="e.id" class="emp-card">
           <header class="emp-card-head">
+            <span
+              class="emp-badge"
+              :class="listingBadgeClass(e)"
+            >{{ listingBadgeText(e) }}</span>
             <span v-if="e.source === 'v1_catalog'" class="emp-badge emp-badge--v1">仅目录</span>
             <span v-if="isDutyRosterEmployee(e.id)" class="emp-badge emp-badge--duty">在岗</span>
             <h3 class="emp-name">{{ e.name || e.id }}</h3>
@@ -83,16 +103,54 @@ function readHiddenPkgIds(): Set<string> {
   }
 }
 
-type EmployeeRow = { id: string; name?: string; source?: 'catalog' | 'v1_catalog' }
+type EmployeeRow = {
+  id: string
+  name?: string
+  source?: 'catalog' | 'v1_catalog'
+  is_public?: boolean
+  compliance_status?: string
+}
+type ListingFilter = 'all' | 'listed' | 'draft'
+
+function isListedEmployee(e: EmployeeRow): boolean {
+  return e.source === 'catalog' && e.is_public === true && e.compliance_status === 'approved'
+}
+
+function listingBadgeText(e: EmployeeRow): string {
+  if (isListedEmployee(e)) return '已上架'
+  if (e.compliance_status === 'under_review') return '审核中'
+  return '草稿'
+}
+
+function listingBadgeClass(e: EmployeeRow): string {
+  if (isListedEmployee(e)) return 'emp-badge--listed'
+  if (e.compliance_status === 'under_review') return 'emp-badge--review'
+  return 'emp-badge--draft'
+}
 
 const employees = ref<EmployeeRow[]>([])
+const listingFilter = ref<ListingFilter>('all')
 const hiddenPkgIds = ref<Set<string>>(readHiddenPkgIds())
 const loadingList = ref(false)
 const listError = ref('')
 const deletingId = ref('')
 const purgeBusy = ref(false)
 
-const visibleEmployees = computed(() => employees.value.filter((e) => !hiddenPkgIds.value.has(e.id) && !isRestrictedWorkbenchEmployee(e.id)))
+const baseVisibleEmployees = computed(() => employees.value.filter((e) => !hiddenPkgIds.value.has(e.id) && !isRestrictedWorkbenchEmployee(e.id)))
+const listingTabs = computed(() => {
+  const listedCount = baseVisibleEmployees.value.filter(isListedEmployee).length
+  const totalCount = baseVisibleEmployees.value.length
+  return [
+    { key: 'all' as const, label: '全部', count: totalCount },
+    { key: 'listed' as const, label: '已上架', count: listedCount },
+    { key: 'draft' as const, label: '草稿', count: totalCount - listedCount },
+  ]
+})
+const visibleEmployees = computed(() => {
+  if (listingFilter.value === 'listed') return baseVisibleEmployees.value.filter(isListedEmployee)
+  if (listingFilter.value === 'draft') return baseVisibleEmployees.value.filter((e) => !isListedEmployee(e))
+  return baseVisibleEmployees.value
+})
 const hasV1OnlyEmployees = computed(() => employees.value.some((e) => e.source === 'v1_catalog'))
 
 function persistHiddenPkgIds() {
@@ -125,7 +183,15 @@ async function loadEmployees() {
       const id = String(e.id ?? '').trim()
       const rawSrc = e.source
       const source: EmployeeRow['source'] = rawSrc === 'v1_catalog' ? 'v1_catalog' : 'catalog'
-      return { id, name: typeof e.name === 'string' ? e.name : undefined, source }
+      const isPublic = source === 'catalog' && e.is_public === true
+      const complianceStatus = typeof e.compliance_status === 'string' ? e.compliance_status : source === 'v1_catalog' ? 'draft' : undefined
+      return {
+        id,
+        name: typeof e.name === 'string' ? e.name : undefined,
+        source,
+        is_public: isPublic,
+        compliance_status: complianceStatus,
+      }
     })
   } catch (e: unknown) {
     listError.value = e instanceof Error ? e.message : String(e)
@@ -252,10 +318,41 @@ onMounted(loadEmployees)
   color: #9be7b7;
   border: 1px solid #2a6b3f;
 }
+.emp-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 28px 0 12px;
+}
 .emp-section-title {
-  margin: 28px 0 10px;
+  margin: 0;
   font-size: 16px;
   color: #e8ecf3;
+}
+.emp-filters {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.emp-filter-tab {
+  border: 1px solid #2c333f;
+  background: transparent;
+  color: #94a3b8;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.emp-filter-tab:hover {
+  color: #e2e8f0;
+  border-color: #475569;
+}
+.emp-filter-tab--active {
+  background: rgba(43, 168, 255, 0.16);
+  border-color: #2ba8ff;
+  color: #e2e8f0;
 }
 .emp-empty {
   color: #6b7280;
@@ -291,6 +388,21 @@ onMounted(loadEmployees)
   padding: 2px 6px;
   border-radius: 4px;
   flex-shrink: 0;
+}
+.emp-badge--listed {
+  background: rgba(43, 168, 255, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(43, 168, 255, 0.4);
+}
+.emp-badge--review {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.emp-badge--draft {
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.3);
 }
 .emp-badge--duty {
   background: rgba(16, 185, 129, 0.2);

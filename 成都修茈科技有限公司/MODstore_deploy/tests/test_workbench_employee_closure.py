@@ -143,3 +143,35 @@ def test_wechat_notify_skips_without_trigger_keyword():
     out = exec_mod._action_wechat_notify(actions, {"reasoning": "这是普通回答"}, "退款怎么处理")
     assert out["status"] == "skipped"
     assert "【转人工】" in out["reason"]
+
+
+def test_new_draft_employee_stays_unlisted_and_labeled_draft(isolated_db):
+    from modstore_server.market_shared import market_item_public
+    from modstore_server.models import CatalogItem, User
+    from modstore_server.workbench.catalog import store_catalog_row
+
+    with isolated_db.get_session_factory()() as db:
+        db.add(User(id=7, username="draft_author_test", password_hash="x"))
+        db.flush()
+        store_catalog_row(
+            db,
+            pack_id="draft-cs-bot",
+            author_id=7,
+            saved={
+                "version": "1.0.0",
+                "name": "草稿客服",
+                "description": "尚未上架",
+                "industry": "通用",
+                "stored_filename": "draft-cs-bot-1.0.0.xcemp",
+                "sha256": "abc123",
+            },
+            metadata={},
+            price=0.0,
+            artifact="employee_pack",
+            submit=False,
+        )
+        db.commit()
+        row = db.query(CatalogItem).filter_by(pkg_id="draft-cs-bot").one()
+        assert row.is_public is False
+        assert row.compliance_status == "draft"
+        assert market_item_public(row) is False
