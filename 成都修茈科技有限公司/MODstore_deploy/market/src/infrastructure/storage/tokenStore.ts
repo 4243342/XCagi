@@ -1,5 +1,21 @@
 import { invalidateCorpReceptionOwner } from './corpReceptionBoundary'
 
+import { shallowRef } from 'vue'
+
+// Limited to this signup tab. Never serialize initial passwords into browser storage.
+export const signupSecret = shallowRef<{ owner: number; password: string } | null>(null)
+let expires: ReturnType<typeof setTimeout> | undefined
+export function clearSignupSecret() {
+  clearTimeout(expires)
+  signupSecret.value = null
+}
+export function rememberSignupSecret(owner: number, password: string) {
+  clearSignupSecret()
+  if (!Number.isSafeInteger(owner) || owner <= 0) return
+  signupSecret.value = { owner, password }
+  expires = setTimeout(clearSignupSecret, 15 * 60_000)
+}
+
 export const ACCESS_TOKEN_KEY = 'modstore_token'
 export const REFRESH_TOKEN_KEY = 'modstore_refresh_token'
 
@@ -24,6 +40,7 @@ export function setAuthTokens(tokens: { access_token?: string; refresh_token?: s
 }
 
 export function clearAuthTokens(): void {
+  clearSignupSecret()
   const storage = getStorage()
   if (!storage) return
   if (getAccessToken() || getRefreshToken()) invalidateCorpReceptionOwner()

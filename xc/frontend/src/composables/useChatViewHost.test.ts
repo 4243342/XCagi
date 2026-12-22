@@ -67,6 +67,19 @@ describe('useChatViewHost', () => {
     expect(deps.modsStore.initialize).toHaveBeenCalledOnce()
   })
 
+  it('waits for initial module selection before reading chat history', async () => {
+    const deps = makeDeps()
+    let finish!: () => void
+    vi.mocked(deps.modsStore.initialize).mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
+    mountHost(deps)
+    const ready = startup.register.mock.calls[0][0](() => true)
+    await nextTick()
+    expect(deps.syncSessionMessages).not.toHaveBeenCalled()
+    finish()
+    await ready
+    expect(deps.syncSessionMessages).toHaveBeenCalledOnce()
+  })
+
   it('returns a required synchronization failure to the readiness hook', async () => {
     const deps = makeDeps()
     const failure = new Error('current conversation unavailable')

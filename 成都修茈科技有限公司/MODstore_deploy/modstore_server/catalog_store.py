@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -200,7 +201,7 @@ def market_item_available(item: Any, *, reuse_browse_digest: bool = False) -> bo
     )
 
 
-def read_package_manifest_from_zip(path: Path) -> Dict[str, Any] | None:
+def read_package_manifest_from_zip(path: Path | bytes) -> Dict[str, Any] | None:
     """Return root ``manifest.json`` or the first top-level child manifest.
 
     ``.xcemp`` / ``.xcmod`` packages are zip files.  The catalog row metadata is
@@ -208,7 +209,7 @@ def read_package_manifest_from_zip(path: Path) -> Dict[str, Any] | None:
     UI may show one employee while the downloaded package runs another one.
     """
     try:
-        with zipfile.ZipFile(path) as zf:
+        with zipfile.ZipFile(io.BytesIO(path) if isinstance(path, bytes) else path) as zf:
             manifest_names = (["manifest.json"] if "manifest.json" in zf.namelist() else []) + [
                 n for n in zf.namelist() if n.count("/") == 1 and n.endswith("/manifest.json")
             ]
@@ -220,14 +221,16 @@ def read_package_manifest_from_zip(path: Path) -> Dict[str, Any] | None:
         return None
 
 
-def package_manifest_alignment_errors(record: Dict[str, Any], archive_path: Path) -> List[str]:
+def package_manifest_alignment_errors(
+    record: Dict[str, Any], archive_path: Path | bytes
+) -> List[str]:
     """Validate employee archive metadata without changing published bytes.
 
     A manifest mismatch is a rejected candidate, not an opportunity to rewrite
     a reviewed or signed artifact. The pack must be rebuilt and re-reviewed
     before its SHA256 can represent the exact code and employee identities.
     """
-    if not archive_path.is_file():
+    if isinstance(archive_path, Path) and not archive_path.is_file():
         return ["包文件不存在，无法校验 manifest 对齐"]
     inner = read_package_manifest_from_zip(archive_path)
     if inner is None:
@@ -369,7 +372,7 @@ def promote_draft_to_stable(id_: str, from_version: str) -> Dict[str, Any]:
     return rec
 
 
-def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, Any]:
+def append_package(record: Dict[str, Any], src_file: Path | bytes | None) -> Dict[str, Any]:
     """Commit immutable package bytes before atomically exposing their catalog row."""
     pid = norm_pkg_id(record.get("id"))
     ver = norm_version(record.get("version"))
@@ -390,13 +393,16 @@ def append_package(record: Dict[str, Any], src_file: Path | None) -> Dict[str, A
             # edits its upload file. No live published path is ever overwritten.
             with tempfile.NamedTemporaryFile(dir=files_dir(), delete=False) as f:
                 staged = Path(f.name)
-                with src_file.open("rb") as source:
-                    shutil.copyfileobj(source, f)
+                if isinstance(src_file, bytes):
+                    f.write(src_file)
+                else:
+                    with src_file.open("rb") as source:
+                        shutil.copyfileobj(source, f)
                 f.flush()
                 os.fsync(f.fileno())
             rec["sha256"] = sha256_file(staged)
             rec["file_size"] = staged.stat().st_size
-            ext = src_file.suffix.lower()
+            ext = ".xcemp" if isinstance(src_file, bytes) else src_file.suffix.lower()
             if ext not in {".xcemp", ".xcmod", ".zip"}:
                 ext = ".xcmod"
             storage_id = hashlib.sha256(f"{pid}\0{ver}\0{rec['sha256']}".encode()).hexdigest()

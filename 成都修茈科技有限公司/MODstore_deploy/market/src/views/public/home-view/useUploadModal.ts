@@ -1,18 +1,9 @@
-// 拆分自 HomeView.vue：上架素材模态框状态与上传动作（逻辑逐字迁移，行为不变）。
 import { ref } from 'vue'
-import type { Ref } from 'vue'
 import { api } from '@/api'
-import type { MarketItem } from './homeViewTypes'
 
-export interface UploadModalDeps {
-  items: Ref<MarketItem[]>
-}
-
-export function useUploadModal(deps: UploadModalDeps) {
-  const { items } = deps
-
+export function useUploadModal() {
   const showUploadModal = ref(false)
-  const uploadForm = ref({
+  const emptyForm = () => ({
     name: '',
     description: '',
     industry: '',
@@ -21,10 +12,18 @@ export function useUploadModal(deps: UploadModalDeps) {
     origin_type: 'original',
     ip_risk_level: 'low',
   })
+  const uploadForm = ref(emptyForm())
   const uploadFile = ref<File | null>(null)
   const uploadError = ref('')
-  const uploadSuccess = ref(false)
+  const uploadSuccess = ref('')
   const uploading = ref(false)
+
+  function openUpload() {
+    if (uploading.value) return
+    uploadSuccess.value = uploadError.value = ''
+    uploadFile.value = null
+    showUploadModal.value = true
+  }
 
   function handleFileChange(event: Event) {
     const input = event.target as HTMLInputElement | null
@@ -32,13 +31,14 @@ export function useUploadModal(deps: UploadModalDeps) {
   }
 
   async function uploadEmployee() {
+    if (uploading.value) return
     if (!uploadFile.value) {
       uploadError.value = '请选择员工包文件'
       return
     }
 
     uploadError.value = ''
-    uploadSuccess.value = false
+    uploadSuccess.value = ''
     uploading.value = true
 
     try {
@@ -71,33 +71,14 @@ export function useUploadModal(deps: UploadModalDeps) {
         }
       }
 
-      await api.uploadPackage(metadata, uploadFile.value)
-      uploadSuccess.value = true
-
-      // 重置表单
-      uploadForm.value = {
-        name: '',
-        description: '',
-        industry: '',
-        price: 0,
-        license_scope: 'personal',
-        origin_type: 'original',
-        ip_risk_level: 'low',
+      const result = await api.uploadPackage(metadata, uploadFile.value)
+      if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true ||
+          !('public_listing' in result) || typeof result.public_listing !== 'boolean') {
+        throw new Error('未收到有效上传回执，请先核对目录记录。')
       }
+      uploadSuccess.value = result.public_listing ? '已公开上架' : '已上传，未公开上架'
+      uploadForm.value = emptyForm()
       uploadFile.value = null
-
-      // 重新加载商品列表
-      try {
-        const res = await api.catalog('', '', 4, 0)
-        items.value = res.items.map((item) => ({ ...item, price: Number(item.price ?? 0) }))
-      } catch {
-        // 加载失败不影响上传成功的提示
-      }
-
-      // 3秒后关闭模态框
-      setTimeout(() => {
-        showUploadModal.value = false
-      }, 3000)
     } catch (error) {
       uploadError.value = (error as Error)?.message || '上传失败，请重试'
     } finally {
@@ -108,7 +89,7 @@ export function useUploadModal(deps: UploadModalDeps) {
   return {
     showUploadModal,
     uploadForm,
-    uploadFile,
+    openUpload,
     uploadError,
     uploadSuccess,
     uploading,

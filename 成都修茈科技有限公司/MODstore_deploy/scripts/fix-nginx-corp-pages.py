@@ -15,30 +15,26 @@ CONF = Path("/etc/nginx/conf.d/xiu-ci.com.conf")
 MARKER_BEGIN = "## CORP_SITE_PAGES_BEGIN"
 MARKER_END = "## CORP_SITE_PAGES_END"
 ANCHOR = "    ## CORP_SITE_END"
-BLOCK = """
-    ## CORP_SITE_PAGES_BEGIN —— 官网 SSOT 改版页面与数据（禁止 SPA 回退成 index.html）
-    location = /verify.html {
+
+
+def location(route: str, mime: str = "") -> str:
+    return f"""    location {route} {{
         root /root/成都修茈科技有限公司;
         try_files $uri =404;
-        add_header Cache-Control "no-cache";
-    }
-    location = /pricing.html {
-        root /root/成都修茈科技有限公司;
-        try_files $uri =404;
-        add_header Cache-Control "no-cache";
-    }
-    location ^~ /site/data/ {
-        root /root/成都修茈科技有限公司;
-        try_files $uri =404;
-        add_header Cache-Control "no-cache";
-    }
-    location ^~ /data/ {
-        root /root/成都修茈科技有限公司;
-        try_files $uri =404;
-        add_header Cache-Control "no-cache";
-    }
-    ## CORP_SITE_PAGES_END
-"""
+        add_header Cache-Control "no-cache";{mime}
+    }}"""
+
+
+BLOCK = "\n".join(
+    (
+        f"    {MARKER_BEGIN}",
+        *(location(f"= /{page}.html") for page in ("verify", "pricing", "en")),
+        location("= /assets/xcagi-tour-en.vtt", "\n        types { text/vtt vtt; }"),
+        location("^~ /site/data/"),
+        location("^~ /data/"),
+        f"    {MARKER_END}",
+    )
+)
 
 
 def main() -> None:
@@ -48,10 +44,9 @@ def main() -> None:
     text = CONF.read_text(encoding="utf-8")
     if MARKER_BEGIN in text:
         # 幂等更新：替换整个标记块（页面清单演进时同步）
-        start = text.index(MARKER_BEGIN)
+        start = text.rfind("\n", 0, text.index(MARKER_BEGIN)) + 1
         end = text.index(MARKER_END, start) + len(MARKER_END)
-        new_block = BLOCK.rstrip("\n")
-        text = text[:start] + new_block.lstrip("\n") + text[end:]
+        text = text[:start] + BLOCK + text[end:]
         print("corp pages location updated")
     else:
         idx = text.find("server_name xiu-ci.com;")
@@ -60,7 +55,7 @@ def main() -> None:
         end = text.find(ANCHOR, idx)
         if end < 0:
             raise SystemExit("CORP_SITE_END anchor not found after xiu-ci.com server")
-        text = text[:end] + BLOCK + text[end:]
+        text = text[:end] + BLOCK + "\n" + text[end:]
         print("corp pages location inserted")
     CONF.write_text(text, encoding="utf-8")
 

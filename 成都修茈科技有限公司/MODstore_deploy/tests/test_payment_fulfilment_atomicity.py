@@ -310,3 +310,32 @@ def test_checkout_uses_server_catalog_price_not_client_test_amount(database, pla
         )
     assert fields[1] == price
     assert fields[3:5] == (plan_id, "plan")
+
+
+@pytest.mark.parametrize("artifact,kind", [("mod", "mod"), ("employee_pack", "employee")])
+def test_paid_listing_grants_access_and_credits_author_once(database, artifact, kind):
+    _, _, factory = database
+    with factory.begin() as db:
+        db.add(models.User(id=992, username="creator", password_hash="unused"))
+        db.flush()
+        db.add(
+            models.CatalogItem(
+                id=1,
+                pkg_id="published",
+                version="1",
+                name="Published",
+                artifact=artifact,
+                author_id=992,
+                price=5,
+                is_public=True,
+            )
+        )
+    for _ in range(2):
+        fulfill_order_atomic("AUDIT-ATOMIC", paid_order(item_id=1, order_kind="item"), factory)
+    with factory() as db:
+        entitlement = db.query(models.Entitlement).filter_by(user_id=991, catalog_id=1).one()
+        assert entitlement.is_active and entitlement.entitlement_type == kind
+        entry = db.query(models.AuthorEarning).one()
+        assert (entry.order_id, entry.author_id, entry.item_id) == ("AUDIT-ATOMIC", 992, 1)
+        assert entry.status == "pending" and entry.gross == 5
+        assert float(entry.net) == round(5 * (1 - float(entry.platform_fee_rate)), 2)

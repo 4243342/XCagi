@@ -18,6 +18,7 @@ ENTERPRISE_ASSIGNABLE_MODS: dict[str, str] = {
     "taiyangniao-pro": "太阳鸟 PRO",
     "sz-qsm-pro": "深圳国商茂 PRO",
     "xcagi-scm": "SCM 供应链管理",
+    "xcagi-tms": "TMS 运输管理",
     "xcagi-mes": "MES 生产执行管理",
 }
 

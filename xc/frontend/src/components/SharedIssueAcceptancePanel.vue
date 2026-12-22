@@ -10,11 +10,12 @@ interface Repair {
 type Decision = 'resolved' | 'reopen'
 interface RequestAttempt { id: number; url: string; payload: Record<string, unknown>; message?: string }
 const STATE_TEXT: Record<string, string> = {
-  received: '已收到，等待 AI 处理。', reopened: '已重新打开，AI 正在重新处理。',
+  processing: '客服已接单，正在处理。', received: '已收到，等待处理。', reopened: '已重新打开，等待新的处理结果。',
   awaiting_customer: '处理结果已提交，等待您确认。确认前工单不会关闭。',
   dispatch_failed: '派发处理失败，系统会自动重试。', awaiting_delivery: 'AI 已提交处理结果，等待正式发布。',
   repair_failed: 'AI 未能完成修复，可以说明情况后重新打开。', awaiting_customer_verification: '修复已发布，等待您验证。',
 }
+const props = defineProps<{ replyId?: number }>()
 const account = useAccountProfileStore()
 const repairs = ref<Repair[]>([])
 const notes = ref<Record<number, string>>({})
@@ -67,16 +68,10 @@ function ticketLabel(ticketNo: string): string {
   return value.length > 18 ? `${value.slice(0, 10)}…${value.slice(-6)}` : value
 }
 
-/**
- * AI 进度串（如「排查中：修复中：验证中」）拆成阶段步骤。
- * 只有可被拆成多个短语时才展示步骤条，普通句子仍按原样显示。
- */
 function progressSteps(repair: Repair): string[] {
   const raw = String(repair.latest_result?.progress || '').trim()
-  if (!raw) return []
   const parts = raw.split(/[：:；;→>]+/).map((part) => part.trim()).filter(Boolean)
-  if (parts.length < 2 || parts.some((part) => part.length > 10)) return []
-  return parts
+  return parts.length >= 2 && parts.every(part => part.length <= 10) ? parts : []
 }
 
 async function refresh() {
@@ -159,12 +154,15 @@ function closeResults() {
 watch(() => [account.tenantId, account.marketUserId, account.localUserId, account.impersonatingMarketUserId], () => {
   closeResults(); failed.value = null; attempts = {}; notes.value = {}; return refresh()
 }, { immediate: true })
+watch(() => props.replyId, id => {
+  if (id && busy.value === null && !failed.value) void refresh()
+})
 onBeforeUnmount(() => { generation++; pending?.abort() })
 </script>
 
 <template>
   <section class="repair-acceptance">
-    <button ref="trigger" class="repair-trigger" type="button" :aria-expanded="opened" aria-haspopup="dialog" @click="openResults">问题工单处理结果（{{ repairs.length }}）<span v-if="error || failed" class="repair-trigger-error"> · 同步或保存失败</span></button>
+    <button ref="trigger" class="repair-trigger" type="button" :aria-expanded="opened" aria-haspopup="dialog" @click="openResults">问题工单处理结果（{{ loading ? '同步中' : repairs.length }}）<span v-if="error || failed" class="repair-trigger-error"> · 同步或保存失败</span></button>
     <Teleport to="body">
     <dialog v-if="opened" ref="dialog" aria-label="问题工单处理结果" class="repair-dialog" @cancel.prevent="closeResults" @click="($event.target === dialog) && closeResults()">
       <header class="repair-header">
@@ -205,8 +203,8 @@ onBeforeUnmount(() => { generation++; pending?.abort() })
               <span class="repair-step-dot" aria-hidden="true" />{{ step }}
             </li>
           </ol>
-          <p v-if="humanResult(repair)" class="repair-result">处理结果：{{ humanResult(repair) }}</p>
-          <p v-else-if="repair.latest_result?.progress && !progressSteps(repair).length" class="repair-result">AI 处理结果：{{ repair.latest_result.progress }}</p>
+          <p v-if="humanResult(repair)" class="repair-result">{{ repair.state === 'reopened' ? '上次处理结果' : '处理结果' }}：{{ humanResult(repair) }}</p>
+          <p v-else-if="repair.latest_result?.progress && !progressSteps(repair).length" class="repair-result">{{ repair.state === 'reopened' ? '上次处理结果' : 'AI 处理结果' }}：{{ repair.latest_result.progress }}</p>
           <p v-if="repair.last_error" class="repair-alert repair-alert-inline">失败原因：{{ repair.last_error }}</p>
           <div v-if="repair.ready || repair.can_resolve || repair.can_reopen" class="repair-compose">
             <label :for="`repair-result-${repair.id}`">使用结果</label>

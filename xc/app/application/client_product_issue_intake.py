@@ -9,6 +9,7 @@ import json
 import logging
 import platform
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -36,6 +37,7 @@ _EXPLICIT_INTAKE_RE = re.compile(
 )
 _PLAIN_INTAKE_RE = re.compile(
     r"(?:提交|上报|反馈|建立?|创建|提|登记|报|记)(?:一?[个张条项]|一下)?(?:客服|问题|反馈|故障)?工单"
+    r"|^\s*(?:可以|你?能不能|能否)?(?:请你?|麻烦|帮我|帮忙|替我|给我)+开一?[个张](?:客服|故障|问题)?工单(?=$|[吗吧啊呀，。！？：；,.!?;:\s])"
     # 「继续提交原来的工单」是客户最常见的续办说法：提交与工单之间会插入
     # 之前/原来/上次 等指代词，不能因此判成「没提出产品问题」。
     r"|(?:继续|重新|再)?(?:提交|上报|反馈|补交|补报|建立?|创建)(?:一下)?"
@@ -132,32 +134,14 @@ def _plain_intake_match(message: str):
 
 def _bare_intake(message: str) -> bool:
     remainder = _PLAIN_INTAKE_RE.sub("", message)
-    for prefix in (
-        "我要",
-        "我想",
-        "请",
-        "麻烦",
-        "帮我",
-        "给我",
-        "替我",
-        "把",
-        "按",
-        "就",
-        "刚才",
-        "刚",
-        "说的",
-        "上面",
-        "上述",
-        "这个",
-        "这项",
-        "那个",
-        "那项",
-        "问题",
-        "反馈",
-        "的",
-    ):
-        remainder = remainder.replace(prefix, "")
-    return not re.sub(r"[\s，。！？：；,.!?;:]", "", remainder)
+    remainder = re.sub(r"[\s，。！？：；,.!?;:]", "", remainder)
+    return bool(
+        re.fullmatch(
+            r"(?:我要|我想|可以|你?能不能|能否|请你?|麻烦|帮忙|帮我|给我|替我|把|按|就|刚才?|说的|上面|上述"
+            r"|这个|这项|那个|那项|问题|反馈|的)*(?:吧|啊|呀|好吗|吗)?",
+            remainder,
+        )
+    )
 
 
 def report_message_with_context(message: str, context: dict[str, Any]) -> str:
@@ -601,6 +585,22 @@ _FEATURE_REFERENCE = re.compile(r"工单(?:进度|状态)?(?:查询|查看)?(?:�
 _NUMBERLESS_QUERY = re.compile(
     r"(?:查(?:询|一下|看|查)?|看一下|我的).{0,20}工单(?:的?(?:处理)?(?:进度|状态))?[？?。\s]*$"
 )
+_TICKET_FOLLOWUP = re.compile(
+    r"(?:请问|麻烦|请)?(?:帮我|我)?(?:刚才|之前|上次)?(?:提交|反馈|报修|说)?的?"
+    r"(?:这|那|原)?[张个条]?(?:工单|问题|故障|反馈)[，, ]?(?:现在|目前|已经)?"
+    r"(?:(?:处理得?怎么样|处理到哪一步|进度如何|状态如何)了?(?:呢|了没)?|(?:处理完|修好|解决|有结果|好)了?(?:没有|没|吗|呢|[？?]))[。？！!?]*"
+)
+_VAGUE_FAULT = re.compile(
+    r"(?:请问)?(?:我|你们|咱们)?的?(?:这个)?(?:软件|系统|客户端|小[Xx])"
+    r"(?:好像|突然|又)?(?:有|出现?|报)了?(?:一点|点|个|一些)?(?:问题|故障|异常|错误)"
+    r"[了啊呀呢，, ]*(?:怎么办|咋办|怎么处理|怎么解决)?[。？！!?]*"
+)
+
+
+def needs_fault_details(text: str) -> bool:
+    return bool(_VAGUE_FAULT.fullmatch(text.strip()))
+
+
 _TICKET_NUMBER = re.compile(
     r"(?<![a-z0-9-])(?:c[disx]-?[a-f0-9][a-z0-9-]{1,61}|[0-9]{3,18})(?![a-z0-9-])",
     re.I | re.ASCII,
@@ -616,13 +616,18 @@ _TERMINAL_LABELS = {
 
 
 async def reply_to_ticket_status_request(
-    text: str, *, market_user_id: int, market_token: str
+    text: str,
+    *,
+    market_user_id: int,
+    market_token: str,
+    history: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> str | None:
     """Return the current customer-visible status for an explicit ticket enquiry."""
     text = text.strip()
+    followup = bool(_TICKET_FOLLOWUP.fullmatch(text))
     if _TICKET_NUMBER.fullmatch(text) and (not text.isdigit() or len(text) >= 6):
         numbers = [text]
-    elif (
+    elif followup or (
         "工单" in text
         and (
             _STATUS_REQUEST.search(text)
@@ -633,8 +638,25 @@ async def reply_to_ticket_status_request(
         numbers = list(dict.fromkeys(_TICKET_NUMBER.findall(text)))
     else:
         return None
+    if not numbers and (followup or _NUMBERLESS_QUERY.search(text)) and history:
+        # Never use a customer-typed number or a model guess as an implicit receipt.
+        receipts = {
+            m.group(1)
+            for turn in history()
+            if turn["role"] == "service"
+            and turn["origin"] == "system"
+            and (
+                m := re.match(
+                    r"(?:工单已受理，编号：|已登记原始反馈，市场工单 )([a-zA-Z0-9-]+)。",
+                    turn["body"],
+                )
+            )
+            and _TICKET_NUMBER.fullmatch(m.group(1))
+        }
+        if len(receipts) == 1:
+            numbers = list(receipts)
     if len(numbers) != 1:
-        if numbers or _NUMBERLESS_QUERY.search(text):
+        if numbers or followup or _NUMBERLESS_QUERY.search(text):
             return "请发送要查询的一个完整工单编号，我会核对后台状态。"
         return None
     number = numbers[0]

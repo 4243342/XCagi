@@ -16,6 +16,7 @@ describe('wallet read request deadlines', () => {
   })
 
   it.each([
+    { path: '/api/author/earnings?page=2', read: () => wallet.authorEarnings(2) },
     { path: '/api/wallet/balance', read: () => wallet.balance() },
     { path: '/api/wallet/overview?limit=20&offset=0', read: () => wallet.walletOverview() },
     { path: '/api/wallet/transactions?limit=50&offset=0', read: () => wallet.transactions() },
