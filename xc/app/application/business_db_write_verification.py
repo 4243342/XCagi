@@ -20,9 +20,9 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
         unique_active_customer_name,
     )
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
-    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_mod_execution_scope
     from app.infrastructure.auth.business_scope_gate import check_owned_business_permission
-    from app.infrastructure.tenant_scope import tenant_scope
+    from app.infrastructure.tenant_scope import owned_tenant_scope, tenant_scope
     from app.utils.json_safe import json_safe
 
     params = dict(step.params)
@@ -56,7 +56,6 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             from sqlalchemy import select
 
             from app.db.session import get_db
-            from app.infrastructure.auth.agent_mod_scope import agent_mod_execution_scope
 
             model, _, _ = _model_config(entity)
             ids = business_read_ids(params)
@@ -93,25 +92,13 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
                 expected = {"success": bool(raw.get("success")), "data": raw.get("data", []),
                             "total": raw.get("total"), "raw": raw}
         elif entity == "products":
-            from app.domain.shared_services.tools_workflow_erp_master import TRIVIAL_MEASURE_UNITS
+            from app.domain.shared_services.tools_workflow_erp_master import read_products
             from app.services import get_products_service
 
-            explicit = str(params.get("unit") or params.get("measure_unit") or "").strip()
-            legacy = str(params.get("unit_name") or "").strip()
-            unit = explicit or (legacy if legacy in TRIVIAL_MEASURE_UNITS else "")
-            model_number = (
-                str(params.get("model_number") or params.get("product_code") or "").strip().upper()
-            )
-            name = params.get("product_name") or params.get("name") or model_number
-            keyword = str(params.get("keyword") or search or name or "").strip()
-            raw = get_products_service().get_products(
-                unit_name=unit or None,
-                model_number=model_number or None,
-                keyword=keyword or None,
-                page=1,
-                per_page=20,
-            )
-            expected = {"success": bool(raw.get("success")), "data": raw.get("data", []), "raw": raw}
+            if search and not params.get("keyword"):
+                params["keyword"] = search
+            with agent_mod_execution_scope(context.get("_mod_authorization")), owned_tenant_scope(tenant):
+                expected = read_products(get_products_service(), params, exists=step.action == "exists", recheck=True)
         elif entity == "sales":
             from app.application.sales_app_service import SalesAppService
 
@@ -153,6 +140,8 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     # the ordered hits and misses, must exactly match the reopened source.
     observed = json_safe(output)
     required = {"success", "data"} | ({"missing_names"} & expected.keys())
+    if entity == "products":
+        required = expected.keys() - {"raw"}
     unexpected = sorted(observed.keys() - expected.keys())
     observed_hash, current_hash = canonical_hash(observed), canonical_hash(expected)
     full_match = observed_hash == current_hash

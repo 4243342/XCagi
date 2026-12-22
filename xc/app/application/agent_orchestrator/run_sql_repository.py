@@ -1352,7 +1352,12 @@ class SQLAlchemyAgentRunRepository:
         from app.application.agent_runtime.verification_budget import fence_time_observations
         from app.db.models.agent import AgentRunRecord
 
-        if db.scalar(select(AgentRunRecord.run_id).filter_by(run_id=run.run_id)) is None:
+        context = run.metadata.get("runtime_context") or {}
+        if (
+            not isinstance(context, dict)
+            or context.get("parent_run_id")
+            or str(run.status).strip() in AGENT_TERMINAL_STATES
+        ) and db.scalar(select(AgentRunRecord.run_id).filter_by(run_id=run.run_id)) is None:
             # 终态业务结果属于子任务最终回执的一部分，必须先于父回执快照生成。
             ensure_terminal_business_result(run)
             bind_new_subtask(db, self, run)

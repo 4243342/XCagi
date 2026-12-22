@@ -62,28 +62,14 @@ class ProductsService(NeuroEventPublisherMixin):
 
     @staticmethod
     def _normalize_find_all_result(repo_result: Any) -> tuple[list[Any], int]:
-        """
-        兼容不同 repository 的 find_all 返回格式。
-        支持：
-        - (products, total) 元组
-        - {"data": [...], "total": n} 字典
-        """
+        """Preserve the tuple, mapping and list contracts of deployed repositories."""
         if isinstance(repo_result, tuple) and len(repo_result) >= 2:
-            products = repo_result[0] or []
-            total = repo_result[1] or 0
-            return list(products), int(total)
-
+            return list(repo_result[0] or []), int(repo_result[1] or 0)
         if isinstance(repo_result, dict):
-            products = repo_result.get("data", []) or []
+            products = list(repo_result.get("data") or [])
             total = repo_result.get("total")
-            if total is None:
-                total = repo_result.get("count", len(products))
-            return list(products), int(total)
-
-        # 未知格式时尽量兜底，避免接口直接 500
-        if isinstance(repo_result, list):
-            return repo_result, len(repo_result)
-        return [], 0
+            return products, int(repo_result.get("count", len(products)) if total is None else total)
+        return (repo_result, len(repo_result)) if isinstance(repo_result, list) else ([], 0)
 
     def get_products(
         self,
@@ -92,56 +78,40 @@ class ProductsService(NeuroEventPublisherMixin):
         keyword: str | None = None,
         page: int = 1,
         per_page: int = 20,
+        *, exact_models: tuple[str, ...] | None = None, fresh: bool = False,
     ) -> dict[str, Any]:
         if self._repository is None:
             logger.error("ProductRepository 未注入")
             return {"success": False, "message": "服务未正确初始化", "data": [], "total": 0}
 
         start_time = time.perf_counter()
-        from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_id
-        from app.request_active_mod_ctx import get_request_active_mod_id
+        cache_key = None
+        if self._cache and not fresh and exact_models is None and ((page == 1 and not model_number) or keyword is None):
+            from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_id
+            from app.request_active_mod_ctx import get_request_active_mod_id
 
-        cache_key = (
-            f"products:list:{current_tenant_id()}:{get_request_active_mod_id()}:"
-            f"owned={owned_tenant_id() is not None}:"
-            f"{unit_name}:{model_number}:{keyword}:{page}:{per_page}"
-        )
-
-        # 尝试从缓存获取（仅对第一页和简单查询启用缓存）
-        use_cache = (page == 1 and not model_number) or (keyword is None)
-        if self._cache and use_cache:
-            cached = self._cache.get(cache_key)
-            if cached is not None:
+            cache_key = (
+                f"products:list:{current_tenant_id()}:{get_request_active_mod_id()}:"
+                f"owned={owned_tenant_id() is not None}:{unit_name}:{model_number}:{keyword}:{page}:{per_page}"
+            )
+            if (cached := self._cache.get(cache_key)) is not None:
                 return cast("dict[str, Any]", cached)
-
-        repo_result = self._repository.find_all(
-            unit_name=unit_name,
-            model_number=model_number,
-            keyword=keyword,
-            page=page,
-            per_page=per_page,
+        result_page = self._repository.find_all(
+            unit_name=unit_name, model_number=model_number, keyword=keyword, page=page, per_page=per_page,
+            **({"exact_models": exact_models} if exact_models is not None else {}),
         )
-        products, total = self._normalize_find_all_result(repo_result)
-
+        products, total = self._normalize_find_all_result(result_page)
         result = {
-            "success": True,
+            "success": True, "total": total, "count": len(products), "_cached": False,
             "data": [p.to_dict() if hasattr(p, "to_dict") else p for p in products],
-            "total": total,
-            "count": len(products),
-            "_cached": False,
         }
-
-        duration_ms = (time.perf_counter() - start_time) * 1000
-
         if self._monitor:
             self._monitor.record_metric(
-                "get_products", duration_ms, success=True, page=page, total=total
+                "get_products", (time.perf_counter() - start_time) * 1000, success=True, page=page, total=total
             )
-
-        if self._cache and use_cache:
+        if cache_key:
             self._cache.set(cache_key, result, ttl=PRODUCT_LIST_CACHE_TTL)
             result["_cached"] = True
-
         return result
 
     def get_product_units(self) -> dict[str, Any]:

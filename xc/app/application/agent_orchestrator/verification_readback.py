@@ -557,6 +557,7 @@ def verify_independent_result(
         ("business_db", "list"),
         ("customers", "query"),
         ("products", "query"),
+        ("products", "exists"),
         ("materials", "query"),
         ("materials", "list"),
         ("shipment_records", "query"),

@@ -1423,9 +1423,16 @@
           "input_schema": {
             "type": "object",
             "properties": {
-              "model_number": {"type": ["string", "null"], "description": "按型号查找时填写原型号"},
+              "model_number": {"type": ["string", "null"], "description": "按原型号精确匹配"},
+              "model_numbers": {
+                "type": "array", "x-exact-array": true, "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                "items": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S"},
+                "description": "按原顺序核对多个型号，单独使用。missing_model_numbers 列出未匹配型号，missing_positions 从 1 标记对应位置。"
+              },
               "keyword": {"type": ["string", "null"], "description": "按名称搜索时填写产品名称"}
-            }
+            },
+            "if": {"required": ["model_numbers"]},
+            "then": {"maxProperties": 1}
           },
           "contract_samples": [
             {"name": "products.query.by_model", "input": {"model_number": "EXAMPLE-1"}, "output": {"success": true, "data": []}}

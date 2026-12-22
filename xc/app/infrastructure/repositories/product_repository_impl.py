@@ -77,8 +77,14 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
             query = apply_tenant_filter(db.query(ProductModel), ProductModel)
             query = apply_product_filters(query, **kwargs)
 
-            total = query.count()
-            models = query.order_by(ProductModel.id.desc()).limit(per_page).offset(offset).all()
+            ordered = query.order_by(ProductModel.id.desc())
+            if page == 1 and kwargs.get("exact_models") is not None:
+                rows = ordered.limit(per_page + 1).all()
+                total = len(rows) if len(rows) <= per_page else query.count()
+                models = rows[:per_page]
+            else:
+                total = query.count()
+                models = ordered.limit(per_page).offset(offset).all()
             return [self._to_domain(m) for m in models], total
 
     def find_all_dict(self, page: int = 1, per_page: int = 20, **kwargs) -> tuple:

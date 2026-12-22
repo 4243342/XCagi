@@ -28,7 +28,7 @@ def _retire_entitlement_sync(session_ids) -> None:
             forget(sid)
 
 
-def session_has_expired(db, row: UserSession) -> bool:
+def session_has_expired(db, row: UserSession, *, tenant_plan_id: str | None = None) -> bool:
     """Check the account grant and its narrower verified session deadline."""
     now = utc_now_naive()
     if row.verified_trial_expires_at is not None:
@@ -54,8 +54,10 @@ def session_has_expired(db, row: UserSession) -> bool:
                 row.expires_at = min(row.expires_at, user.account_license_expires_at)
                 return row.expires_at <= now
         else:
-            tenant = db.get(Tenant, int(user.tenant_id))
-            plan = plan_by_id(str(tenant.plan_id or "")) if tenant else None
+            if tenant_plan_id is None:
+                tenant = db.get(Tenant, int(user.tenant_id))
+                tenant_plan_id = tenant.plan_id if tenant else None
+            plan = plan_by_id(str(tenant_plan_id)) if tenant_plan_id else None
             if plan and plan.get("license_type") == "trial":
                 return row.verified_trial_expires_at is None
     return False

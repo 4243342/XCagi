@@ -382,9 +382,7 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(scope_bo
     tasks = process_two_repo.list_tasks(user_id="u1", tenant_id="tenant-a", include_archived=True)
     assert [item.task_id for item in tasks] == ["task-xg-5003"]
 
-    tenant_b_run = AgentRun(user_id="u1", message="同标识的另一租户任务")
-    tenant_b_run.metadata["runtime_context"] = {"tenant_id": "tenant-b"}
-    tenant_b_run.metadata["task_context"] = {"task_id": "task-xg-5003"}
+    tenant_b_run = _scope_run("u1", "task-xg-5003", tenant="tenant-b", message="同标识的另一租户任务")
     process_two_repo.save(tenant_b_run)
     for tenant, expected in (("tenant-a", run), ("tenant-b", tenant_b_run)):
         assert process_two_repo.get_task(**identity, tenant_id=tenant).active_run_id == expected.run_id
@@ -404,12 +402,8 @@ def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypat
         barrier = threading.Barrier(4)
 
         def persist_task(index: int) -> str:
-            run = AgentRun(user_id="desktop-user", message=f"并发任务 {index}")
-            run.metadata["runtime_context"] = {"tenant_id": "tenant-1"}
-            run.metadata["task_context"] = {
-                "task_id": f"desktop-task-{index}",
-                "title": f"并发任务 {index}",
-            }
+            run = _scope_run("desktop-user", f"desktop-task-{index}", message=f"并发任务 {index}")
+            run.metadata["task_context"]["title"] = run.message
             barrier.wait(timeout=5)
             return repository.save(run).run_id
 
@@ -483,10 +477,9 @@ def test_parent_receipts_keep_sql_order_and_detach_only_retained_evidence():
     assert not prior["final_output"]["rows"]
 
 
-def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'handoff-parent.db'}")
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(scope_book):
+    repo, factory = scope_book
+    factory.configure(expire_on_commit=False)
     parent = AgentRun(user_id="user-a", message="parent", status="running")
     parent.metadata["runtime_context"] = {"tenant_id": "tenant-a"}
     repo.save(parent)
@@ -511,32 +504,29 @@ def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(tmp_pa
         barrier.wait(timeout=10)
         independent.save(snapshot)
 
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(save, snapshots))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(save, snapshots))
+    assert repo.get(parent.run_id).metadata["child_results"] == receipts
+    # A stale writer cannot erase the other child's result or rewind completion.
+    stale = copy.deepcopy(snapshots[0])
+    stale.metadata["runtime_context"].update(
+        untrusted_sources=[{"source": "tool", "text": "returned after child commit"}],
+        context_summary={"system": "", "data": []},
+    )
+    stale.metadata["child_results"]["child-0"].update(status="running", final_output={})
+    repo.save(stale)
+    assert repo.get(parent.run_id).metadata["child_results"] == receipts
+    for field, value in (
+        ("tenant_id", "other"),
+        ("parent_run_id", "other"),
+        ("employee_id", "other"),
+        ("final_output", {"answer": "changed"}),
+    ):
+        invalid = repo.get(parent.run_id)
+        invalid.metadata["child_results"]["child-0"][field] = value
+        with pytest.raises(ValueError, match="child result"):
+            repo.save(invalid)
         assert repo.get(parent.run_id).metadata["child_results"] == receipts
-        # A stale writer cannot erase the other child's result or rewind completion.
-        stale = copy.deepcopy(snapshots[0])
-        stale.metadata["runtime_context"].update(
-            untrusted_sources=[{"source": "tool", "text": "returned after child commit"}],
-            context_summary={"system": "", "data": []},
-        )
-        stale.metadata["child_results"]["child-0"].update(status="running", final_output={})
-        repo.save(stale)
-        assert repo.get(parent.run_id).metadata["child_results"] == receipts
-        for field, value in (
-            ("tenant_id", "other"),
-            ("parent_run_id", "other"),
-            ("employee_id", "other"),
-            ("final_output", {"answer": "changed"}),
-        ):
-            invalid = repo.get(parent.run_id)
-            invalid.metadata["child_results"]["child-0"][field] = value
-            with pytest.raises(ValueError, match="child result"):
-                repo.save(invalid)
-            assert repo.get(parent.run_id).metadata["child_results"] == receipts
-    finally:
-        engine.dispose()
 
 
 @pytest.fixture
@@ -617,6 +607,9 @@ def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions)
         statements.append(statement)
 
     saved = repo.save(run)
+    # The lock and the independent committed read both load the complete run.
+    reads = [sql for sql in statements if sql.startswith("SELECT") and "FROM agent_runs" in sql]
+    assert len(reads) == 2 and all("payload_json" in sql for sql in reads)
     tasks = [sql.split()[0] for sql in statements if "agent_tasks" in sql]
     assert tasks.count("SELECT") == 1 and "INSERT" not in tasks
     if engine.dialect.name == "postgresql":

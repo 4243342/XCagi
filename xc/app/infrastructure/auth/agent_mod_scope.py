@@ -166,11 +166,43 @@ def company_control_session(binding: dict[str, Any] | None) -> bool:
     )
 
 
-def _check_actor_row(db: Any, row: Any, user_id: str) -> None:
-    if row is None or str(row.user_id) != user_id or session_has_expired(db, row):
+def _checked_session(db, user_id, *, session_id=None, row_id=None, borrowed=False):
+    from sqlalchemy.orm import contains_eager
+
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import Session as UserSession
+    from app.db.models.user import User
+
+    plan = None
+    if borrowed:
+        from types import SimpleNamespace
+
+        # Preserve the caller's locked rows. Expiry may narrow the deadline,
+        # which must not be persisted by the publication transaction.
+        row = db.get(UserSession, row_id)
+        if row is not None:
+            row = SimpleNamespace(
+                **{c.name: getattr(row, c.name) for c in UserSession.__table__.columns},
+                user=row.user,
+            )
+    else:
+        # Read a fresh host snapshot per check. Licensing follows the account
+        # tenant even when a different execution tenant was delegated.
+        match = UserSession.id == row_id if row_id is not None else UserSession.session_id == session_id
+        row, plan = (
+            db.query(UserSession, Tenant.plan_id)
+            .outerjoin(UserSession.user)
+            .outerjoin(Tenant, Tenant.id == User.tenant_id)
+            .options(contains_eager(UserSession.user))
+            .filter(match)
+            .first() or (None, None)
+        )
+        plan = plan or ""
+    if row is None or str(row.user_id) != user_id or session_has_expired(db, row, tenant_plan_id=plan):
         raise AgentModAuthorizationError("任务绑定的登录会话已失效")
     if row.user is None or not row.user.is_active:
         raise AgentModAuthorizationError("任务所属账号已停用")
+    return row
 
 
 def bind_agent_actor_scope(
@@ -178,44 +210,29 @@ def bind_agent_actor_scope(
 ) -> dict[str, Any]:
     """Bind a verified session credential; a user id alone never grants execution."""
     from app.db import HostSessionLocal
-    from app.db.models.user import Session as UserSession
 
     if not session_id:
         raise AgentModAuthorizationError("工具任务需要有效的登录会话")
     with HostSessionLocal() as db:
-        row = db.query(UserSession).filter(UserSession.session_id == session_id).first()
-        _check_actor_row(db, row, user_id)
+        row = _checked_session(db, user_id, session_id=session_id)
         if normalize_active_mod_id(mod_id) != mod_id:
             raise AgentModAuthorizationError("任务 Mod 标识无效")
         if mod_id:
-            _check_row(db, row, user_id=user_id, mod_id=mod_id)
+            _check_mod(row, mod_id)
         return _actor_binding(row, execution_tenant_id, mod_id)
 
 
 def _bound_actor(context: dict[str, Any], *, session: Any = None) -> Any:
     from app.application.tenant_rbac_policy import role_belongs_to_user
     from app.db import HostSessionLocal
-    from app.db.models.user import Session as UserSession
 
     binding = context.get("_actor_authorization")
     if not isinstance(binding, dict) or type(binding.get("session_row_id")) is not int:
         raise AgentModAuthorizationError("工具缺少可信登录会话绑定")
     with nullcontext(session) if session is not None else HostSessionLocal() as db:
-        row = db.get(UserSession, binding["session_row_id"])
-        if row is not None and session is not None:
-            from types import SimpleNamespace
-
-            # The expiry rule narrows its input deadline. A caller-owned
-            # publication transaction only reads authority; do not persist
-            # that rule's temporary session projection with its run update.
-            row = SimpleNamespace(
-                **{
-                    column.name: getattr(row, column.name)
-                    for column in UserSession.__table__.columns
-                },
-                user=row.user,
-            )
-        _check_actor_row(db, row, str(binding.get("user_id") or ""))
+        row = _checked_session(
+            db, str(binding.get("user_id") or ""), row_id=binding["session_row_id"], borrowed=session is not None
+        )
         effective_tenant = binding.get("execution_tenant_id")
         if not isinstance(effective_tenant, str):
             raise AgentModAuthorizationError("任务租户授权不完整")
@@ -249,7 +266,7 @@ def _bound_actor(context: dict[str, Any], *, session: Any = None) -> Any:
                 or (selected_mod and selected_mod != mod["mod_id"])
             ):
                 raise AgentModAuthorizationError("工具 Mod 授权与任务身份不匹配")
-            _check_row(db, row, user_id=actual["user_id"], mod_id=mod["mod_id"])
+            _check_mod(row, mod["mod_id"])
         elif selected_mod or actor_mod:
             raise AgentModAuthorizationError("工具缺少当前 Mod 授权")
         db.expunge(row.user)
@@ -275,14 +292,10 @@ def validate_actor_context(
     return None
 
 
-def _check_row(db: Any, row: Any, *, user_id: str, mod_id: str) -> None:
+def _check_mod(row: Any, mod_id: str) -> None:
     from app.mod_sdk.industry_seed import open_industry_seed_mod_ids
     from app.mod_sdk.product_skus import bundled_mod_ids_for_sku, resolve_product_sku
 
-    if row is None or str(row.user_id) != user_id or session_has_expired(db, row):
-        raise AgentModAuthorizationError("任务绑定的登录会话已失效")
-    if row.user is None or not row.user.is_active:
-        raise AgentModAuthorizationError("任务所属账号已停用")
     if row.user.account_tier == "personal":
         raise AgentModAuthorizationError("个人使用版不包含 Mod 权益")
     ids = json.loads(row.entitled_mod_ids_json or "[]")
@@ -296,14 +309,13 @@ def _check_row(db: Any, row: Any, *, user_id: str, mod_id: str) -> None:
 
 def bind_agent_mod_scope(*, session_id: str, user_id: str, mod_id: str) -> dict[str, Any]:
     from app.db import HostSessionLocal
-    from app.db.models.user import Session as UserSession
 
     normalized = normalize_active_mod_id(mod_id)
     if not normalized or normalized != mod_id or not session_id:
         raise AgentModAuthorizationError("Mod 任务需要有效的登录会话")
     with HostSessionLocal() as db:
-        row = db.query(UserSession).filter(UserSession.session_id == session_id).first()
-        _check_row(db, row, user_id=user_id, mod_id=normalized)
+        row = _checked_session(db, user_id, session_id=session_id)
+        _check_mod(row, normalized)
         return {
             "session_row_id": row.id,
             "user_id": user_id,
@@ -319,7 +331,6 @@ def agent_mod_execution_scope(binding: dict[str, Any] | None):
         yield
         return
     from app.db import HostSessionLocal
-    from app.db.models.user import Session as UserSession
 
     if not isinstance(binding, dict):
         raise AgentModAuthorizationError("任务 Mod 授权上下文无效")
@@ -336,8 +347,8 @@ def agent_mod_execution_scope(binding: dict[str, Any] | None):
     ):
         raise AgentModAuthorizationError("任务 Mod 授权上下文无效")
     with HostSessionLocal() as db:
-        row = db.get(UserSession, row_id)
-        _check_row(db, row, user_id=user_id, mod_id=mod_id)
+        row = _checked_session(db, user_id, row_id=row_id)
+        _check_mod(row, mod_id)
         if binding.get("account_tenant_id") != str(row.user.tenant_id or "") or binding.get(
             "account_role"
         ) != str(row.user.role or ""):
