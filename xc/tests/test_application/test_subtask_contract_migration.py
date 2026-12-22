@@ -6,6 +6,7 @@ import copy
 import json
 
 import pytest
+from sqlalchemy.orm import object_session
 
 from app.application.agent_orchestrator.subtask_contract_migration import (
     migrate_queued_subtasks,
@@ -52,7 +53,7 @@ def _legacy_child(env, *, status="queued"):
                 updated_at=child.updated_at,
             )
         )
-        env.repository._save_task_record(db, task_from_run(child))
+        assert env.repository._insert_task_record(db, task_from_run(child))
     return parent, env.repository.get(child.run_id)
 
 
@@ -141,7 +142,8 @@ def test_migration_child_cas_and_parent_registration_rollback_together(admission
     save_task = env.repository._save_task_record
     reached = []
 
-    def fail_after_both_original_rows_changed(db, task):
+    def fail_after_both_original_rows_changed(record, task):
+        db = object_session(record)
         if task.task_id == original.metadata["task_context"]["task_id"]:
             child = env.repository._record_to_run(db.get(AgentRunRecord, original.run_id))
             parent_row = env.repository._record_to_run(db.get(AgentRunRecord, parent.run_id))
@@ -152,7 +154,7 @@ def test_migration_child_cas_and_parent_registration_rollback_together(admission
             )
             reached.append(original.run_id)
             raise ValueError("injected migration failure after both original rows")
-        return save_task(db, task)
+        return save_task(record, task)
 
     monkeypatch.setattr(env.repository, "_save_task_record", fail_after_both_original_rows_changed)
     with pytest.raises(ValueError, match="injected migration failure"):

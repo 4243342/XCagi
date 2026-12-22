@@ -142,8 +142,13 @@
         </div>
         <div class="form-group">
           <label>邮箱</label>
-          <input :value="email" class="input" type="email" disabled />
-          <span class="hint">邮箱修改请联系管理员</span>
+          <input v-if="email" :value="email" class="input" type="email" disabled />
+          <template v-else>
+            <input v-model.trim="address" class="input" type="email" placeholder="选填邮箱" />
+            <button type="button" :disabled="binding || !address" @click="bind(false)">获取验证码</button>
+            <input v-model.trim="code" class="input" autocomplete="one-time-code" placeholder="邮箱验证码" />
+            <button type="button" :disabled="binding || !code || !address" @click="bind(true)">验证并绑定邮箱</button>
+          </template>
         </div>
         <button type="button" class="btn btn-primary" :disabled="saving" @click="saveProfile">保存</button>
       </section>
@@ -172,6 +177,8 @@
 
 <script setup lang="ts">
 // 拆分后本文件为组装入口（façade）：逻辑在 ./account-settings/，样式在 ./account-settings/account-settings.css。
+import { ref } from 'vue'
+import { api } from '@/api'
 import { RouterLink } from 'vue-router'
 import DeveloperTokensPanel from './developer/DeveloperTokensPanel.vue'
 import { useAccountSettings } from './account-settings/useAccountSettings'
@@ -204,6 +211,27 @@ const {
   saveProfile,
   changePw,
 } = useAccountSettings()
+const address = ref('')
+const code = ref('')
+const binding = ref(false)
+async function bind(confirm: boolean) {
+  binding.value = true
+  err.value = msg.value = ''
+  try {
+    if (confirm) {
+      email.value = (await api.bindEmail(address.value, code.value)).email
+      code.value = ''
+      msg.value = '邮箱已绑定'
+    } else {
+      await api.sendRegisterVerificationCode(address.value)
+      msg.value = '验证码已发送'
+    }
+  } catch (e) {
+    err.value = (e as Error).message
+  } finally {
+    binding.value = false
+  }
+}
 </script>
 
 <style scoped src="./account-settings/account-settings.css"></style>

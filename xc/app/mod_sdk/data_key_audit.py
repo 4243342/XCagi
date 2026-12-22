@@ -41,30 +41,20 @@ def _verified_employee(mods_root: str | None) -> None:
 
 
 def _authorize(context: dict, *, employee: bool, mods_root: str | None = None) -> dict:
-    from app.db import HostSessionLocal
-    from app.db.models.user import Session as UserSession
-    from app.infrastructure.auth.agent_mod_scope import (
-        AgentModAuthorizationError,
-        _bound_actor,
-        _check_row,
-    )
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
     try:
-        with HostSessionLocal() as db:
-            actor = _bound_actor(context, session=db)
-            binding = context["_actor_authorization"]
-            tenant = str(actor.tenant_id or "")
-            if not tenant or str(context.get("tenant_id") or "") != tenant:
-                raise AgentModAuthorizationError("企业租户授权不匹配")
-            allowed_scope = {"", EMPLOYEE_ID} if employee else {"", MODULE_ID}
-            if binding.get("mod_id") not in allowed_scope:
-                raise AgentModAuthorizationError("请求绑定了其他扩展")
-            row = db.get(UserSession, binding["session_row_id"])
-            for product_id in (MODULE_ID, EMPLOYEE_ID) if employee else (MODULE_ID,):
-                _check_row(db, row, user_id=str(actor.id), mod_id=product_id)
-            if employee:
-                _verified_employee(mods_root)
-            return _verified_module(f"tenant:{tenant}", mods_root=mods_root)
+        products = (MODULE_ID, EMPLOYEE_ID) if employee else (MODULE_ID,)
+        actor = _bound_actor(context, required_mod_ids=products)
+        tenant = str(actor.tenant_id or "")
+        if not tenant or str(context.get("tenant_id") or "") != tenant:
+            raise AgentModAuthorizationError("企业租户授权不匹配")
+        allowed_scope = {"", EMPLOYEE_ID} if employee else {"", MODULE_ID}
+        if context["_actor_authorization"].get("mod_id") not in allowed_scope:
+            raise AgentModAuthorizationError("请求绑定了其他扩展")
+        if employee:
+            _verified_employee(mods_root)
+        return _verified_module(f"tenant:{tenant}", mods_root=mods_root)
     except AgentModAuthorizationError as exc:
         raise PermissionError("当前企业账号缺少有效商品授权") from exc
 

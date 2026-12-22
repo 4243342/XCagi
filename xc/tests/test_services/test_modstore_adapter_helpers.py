@@ -149,7 +149,7 @@ async def test_official_market_http_egress_uses_xcagi_address(monkeypatch, tmp_p
         ] == ['{"delta":"ok"}']
     finally:
         await chat.close()
-    request = Request({"type": "http"})
+    request = Request({"type": "http", "headers": []})
     assert (await voice_routes._platform_transcribe(request, tmp_path / "test.wav", None))[
         "text"
     ] == "ok"

@@ -17,6 +17,7 @@ class ProductRepository(ABC):
         keyword: str | None = None,
         page: int = 1,
         per_page: int = 20,
+        exact_models: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         raise NotImplementedError
 

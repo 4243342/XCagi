@@ -192,7 +192,7 @@ def finite_decimal(value: Any) -> Decimal | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
-        dec = Decimal(str(value))
+        dec = value if type(value) is Decimal else Decimal(str(value))
     except (TypeError, ValueError, InvalidOperation):
         return None
     if not dec.is_finite():

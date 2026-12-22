@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-import logging
 import threading
 from contextvars import ContextVar
-from functools import lru_cache
+from functools import cache, lru_cache
 from typing import Any, cast
 
-from app.mod_sdk.neuro_bus_compat import NEURO_BUS_BRIDGE_MOD_ID, is_neuro_bus_via_mod_enabled
+from app.mod_sdk import neuro_bus_compat as compat
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
-logger = logging.getLogger(__name__)
 _PROVIDER_IMPORT_LOCK = threading.RLock()
 
 
@@ -23,7 +21,7 @@ _approval_creation: ContextVar[tuple[str, str] | None] = ContextVar(
 
 
 def is_neuro_bus_runtime_via_mod_enabled() -> bool:
-    return is_neuro_bus_via_mod_enabled()
+    return compat.is_neuro_bus_via_mod_enabled()
 
 
 @lru_cache(maxsize=4)
@@ -36,41 +34,44 @@ def _load_runtime_providers(mod_path: str, mod_id: str):
         return import_mod_backend_py(mod_path, mod_id, "bus_runtime_providers")
 
 
-def _resolve_mod_path() -> tuple[str, str] | tuple[None, None]:
-    try:
-        from app.mod_sdk.neuro_bus_compat import _resolve_mod_dir
-
-        mod_dir = _resolve_mod_dir()
-        if mod_dir:
-            return NEURO_BUS_BRIDGE_MOD_ID, str(mod_dir)
-    except RECOVERABLE_ERRORS:
-        logger.debug("neuro bus runtime mod path failed", exc_info=True)
-    return None, None
-
-
 def _get_bundle() -> dict[str, Any]:
-    mod_id, mod_path = _resolve_mod_path()
-    if not mod_path:
+    try:
+        directory = compat._resolve_mod_dir()
+    except RECOVERABLE_ERRORS as exc:
+        raise RuntimeError("neuro bus runtime mod not installed") from exc
+    if not directory:
         raise RuntimeError("neuro bus runtime mod not installed")
     with _PROVIDER_IMPORT_LOCK:
-        mod = _load_runtime_providers(mod_path, mod_id or NEURO_BUS_BRIDGE_MOD_ID)
+        mod = _load_runtime_providers(str(directory), compat.NEURO_BUS_BRIDGE_MOD_ID)
         return cast("dict[str, Any]", mod.create_bus_runtime_bundle())
 
 
+def _enabled_bundle() -> dict[str, Any] | None:
+    # Pin discovery only while reading the manifest and loading its provider and adapters.
+    lookup = cache(compat._resolve_physical_mod_dir)
+    token = compat._bridge_lookup.set(lookup)
+    try:
+        return _get_bundle() if is_neuro_bus_runtime_via_mod_enabled() else None
+    finally:
+        compat._bridge_lookup.reset(token)
+        lookup.cache_clear()
+
+
 async def run_lifespan_setup() -> None:
-    if not is_neuro_bus_runtime_via_mod_enabled():
+    bundle = _enabled_bundle()
+    if bundle is None:
         from app.neuro_bus.bus_setup import setup_neuro_bus
         from app.neuro_bus.domains.domains_base import get_domain_registry
 
         await setup_neuro_bus()
         await get_domain_registry().initialize_all()
         return
-    bundle = _get_bundle()
     await bundle["setup"]()
 
 
 async def run_lifespan_teardown() -> None:
-    if not is_neuro_bus_runtime_via_mod_enabled():
+    bundle = _enabled_bundle()
+    if bundle is None:
         from app.neuro_bus.bus_setup import teardown_neuro_bus
         from app.neuro_bus.domains.domains_base import get_domain_registry
 
@@ -79,7 +80,6 @@ async def run_lifespan_teardown() -> None:
         finally:
             await teardown_neuro_bus()
         return
-    bundle = _get_bundle()
     await bundle["teardown"]()
 
 
@@ -149,19 +149,19 @@ def publish_host_neuro_event(event_type: str, payload: dict[str, Any], domain: s
 def publish_neuro_event_runtime(
     event_type: str, payload: dict[str, Any], domain: str = "global"
 ) -> bool:
-    if not is_neuro_bus_runtime_via_mod_enabled():
+    bundle = _enabled_bundle()
+    if bundle is None:
         return publish_host_neuro_event(event_type, payload, domain)
-    bundle = _get_bundle()
     return bool(bundle["publish"](event_type, payload, domain))
 
 
 def get_neuro_bus_health_runtime() -> dict[str, Any]:
-    if not is_neuro_bus_runtime_via_mod_enabled():
+    bundle = _enabled_bundle()
+    if bundle is None:
         from app.neuro_bus.bus_setup import get_neuro_bus_manager
 
         manager = get_neuro_bus_manager()
         return manager.get_health() if manager else {}
-    bundle = _get_bundle()
     return cast("dict[str, Any]", bundle["health"]())
 
 

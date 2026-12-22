@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import hmac
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.run_models import AgentRun
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 
 def _catalog_observation_proof(call, report) -> str | None:
@@ -129,20 +129,19 @@ def preserve_verification_receipts(
     if len(incoming) != len(run.tool_calls):
         raise ValueError("duplicate verification call identity")
     prior_ids = {call.call_id for call in previous.tool_calls}
+    # Only a new call on this step needs the ordered approval checks below.
+    added = [call.step_id for call in run.tool_calls if call.call_id not in prior_ids]
+    added_steps = {key for key in added if isinstance(key, str)}
     missing = []
     for old in protected:
         successful = bool(old.metadata.get("verification_output_sha256")) and (
             old.output.get("success") is True or pending_execution_receipt(old.output)
         )
-        if successful and any(
-            call.step_id == old.step_id and call.call_id not in prior_ids for call in run.tool_calls
-        ):
+        if successful and old.step_id in (added_steps if isinstance(old.step_id, str) else added):
             from app.application.agent_orchestrator.approval_grant import approval_scope_matches
 
-            prior_step = next(
-                (step for step in previous.steps if step.step_id == old.step_id), None
-            )
-            current_step = next((step for step in run.steps if step.step_id == old.step_id), None)
+            prior_step = next((s for s in previous.steps if s.step_id == old.step_id), None)
+            current_step = next((s for s in run.steps if s.step_id == old.step_id), None)
             proposed = (
                 preview_continuation_params(previous, prior_step, old) if prior_step else None
             )

@@ -126,6 +126,17 @@ def test_discovery_uses_live_permissions_and_entity_scope(trusted_actor):
     assert "business_db.read" not in {row["capability_id"] for row in refreshed["capabilities"]}
 
 
+def test_employee_tools_follow_the_live_product_plane(monkeypatch):
+    from app.mod_sdk.duty_roster import all_planned_duty_employee_ids
+    from app.mod_sdk.employee_tool_registry import build_employee_pack_tools_detail
+
+    formal = all_planned_duty_employee_ids()
+    for sku in ("enterprise", "", "enterprise"):
+        monkeypatch.setenv("XCAGI_PRODUCT_SKU", sku)
+        installed = {row["pack_id"] for row in build_employee_pack_tools_detail()}
+        assert bool(installed & formal) == (not sku)
+
+
 def test_platform_discovery_and_admission_share_current_approval_policy(trusted_actor, monkeypatch):
     import json
     from unittest.mock import Mock

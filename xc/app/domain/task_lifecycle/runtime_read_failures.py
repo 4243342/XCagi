@@ -4,21 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    base_runtime_result as base_runtime_result,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    interrupted_queue_result as interrupted_queue_result,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    withhold_runtime_output as withhold_runtime_output,
-)
 from app.domain.task_lifecycle.results import (
     execution_result_envelopes,
     execution_result_outcome_unknown,
     execution_result_states,
     verification_supports_business_completion,
 )
+from app.domain.task_lifecycle.runtime_receipts import receipt_verified
 
 READ_FAILURE_MESSAGE = "业务数据读取未完成，统计结果不完整。请重新查询。"
 
@@ -32,9 +24,6 @@ _READ_FAILURE_STATES = (
     "cancelled",
     "rejected",
 )
-
-
-from app.domain.task_lifecycle.runtime_receipts import receipt_verified
 
 
 def _read_receipt_conflicts(row: dict[str, Any], receipt: dict[str, Any]) -> bool:

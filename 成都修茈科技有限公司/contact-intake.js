@@ -48,6 +48,15 @@ function solutionContactCsrfToken() {
   return ''
 }
 
+function solutionAccountHeaders(payload) {
+  if (payload.source !== 'solutions' || payload.email || payload.cs_uid || payload.cs_t) return {}
+  try {
+    const token = localStorage.getItem('modstore_token')
+    if (token) return { Authorization: 'Bearer ' + token }
+  } catch {}
+  return {}
+}
+
 function initQuickContactForm() {
   const form = document.getElementById('quick-contact-form')
   if (!form) return
@@ -55,6 +64,10 @@ function initQuickContactForm() {
   const success = document.getElementById('quick-contact-success')
   const submit = form.querySelector('button[type="submit"]')
   const consent = form.querySelector('input[type="checkbox"]')
+  if (form.elements.email && solutionAccountHeaders({source:'solutions'}).Authorization && !location.search.includes('cs_uid')) {
+    form.elements.email.required = false
+    form.elements.email.placeholder = '留空则绑定当前登录账号'
+  }
   form.addEventListener('submit', async event => {
     event.preventDefault()
     if (submit.disabled || form.hidden || !form.reportValidity() || !consent.checked) return
@@ -84,7 +97,7 @@ function initQuickContactForm() {
       payload.request_id = await solutionContactRequestId('callback', payload)
       const response = await fetch('/api/public/contact', {
         method: 'POST', credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+        headers: { ...solutionAccountHeaders(payload), 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
         body: JSON.stringify(payload),
       })
       const data = await response.json().catch(() => null)
@@ -159,6 +172,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   let lastSavedDraft
   let stepIndex = 0
   const csIntake = { active: false, uid: null, token: '' }
+  const canBindAccount = () => !csIntake.active && !!document.getElementById('xc-career-advisor') &&
+    !!solutionAccountHeaders({source: 'solutions'}).Authorization
+  const emailLabel = form.querySelector('label[for="email"]')
+  if (emailLabel && canBindAccount() && !location.search.includes('cs_uid')) {
+    emailLabel.textContent = '邮箱（留空则绑定当前登录账号）'
+  }
 
   const progressFill = document.getElementById('intake-progress-fill')
   const stepNodes = document.querySelectorAll('.intake-progress-step')
@@ -543,10 +562,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       setError('phone', '请输入有效的手机号码')
       ok = false
     } else setError('phone', '')
-    if (!state.email) {
+    if (!state.email && !canBindAccount()) {
       setError('email', '请输入邮箱')
       ok = false
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(state.email)) {
+    } else if (state.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(state.email)) {
       setError('email', '请输入有效的邮箱地址')
       ok = false
     } else setError('email', '')
@@ -687,7 +706,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       profile: !!state.userRole && state.roleSummary.length >= 4,
       problem: !!state.primaryGoal,
       workflow: state.manualSteps.length >= 6 && state.painGoals.length >= 4,
-      contact: !!state.name && !!state.email,
+      contact: !!state.name && (!!state.email || canBindAccount()),
       plan: !!state.timeline && !!state.desktopOs && !!state.needIntegration,
       review: stepIndex === STEPS.length - 1 && state.privacyAgreed,
     }
@@ -1288,7 +1307,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (id === 'profile' && (!s.userRole?.trim() || !s.roleSummary?.trim())) return id
       if (id === 'problem' && !s.primaryGoal?.trim()) return id
       if (id === 'workflow' && (!s.manualSteps?.trim() || !s.painGoals?.trim())) return id
-      if (id === 'contact' && (!s.name?.trim() || !s.email?.trim())) return id
+      if (id === 'contact' && (!s.name?.trim() || (!s.email?.trim() && !canBindAccount()))) return id
       if (id === 'plan' && (!s.timeline?.trim() || !s.needIntegration?.trim())) return id
     }
     return 'review'
@@ -1695,6 +1714,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         headers: {
           'Content-Type': 'application/json',
           'X-CSRF-Token': csrf,
+          ...solutionAccountHeaders(payload),
         },
         body: JSON.stringify(payload),
       })

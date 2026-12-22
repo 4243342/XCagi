@@ -32,8 +32,11 @@ from app.infrastructure.xiaox.binding import XiaoxBindingError, canonical_digest
 
 
 def bound_revision_child(bridge: Any, binding: Any, call_id: str) -> tuple[Any, dict, Any]:
-    binding = bridge.store.check_current(binding.run_id, generation=binding.metadata["generation"])
-    call = binding.metadata.get("calls", {}).get(call_id)
+    binding = bridge.store.check_current(binding.run_id, generation=binding.generation)
+    try:
+        call = binding.call_snapshot(call_id)
+    except KeyError:
+        call = None
     if not isinstance(call, dict):
         raise XiaoxBindingError("call_missing", "当前原任务没有该调用")
     bridge.authorized_action_spec(binding, call)

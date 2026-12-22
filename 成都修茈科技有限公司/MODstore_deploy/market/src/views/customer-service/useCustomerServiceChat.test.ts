@@ -309,11 +309,13 @@ describe('accepting or reopening the original product issue', () => {
 
     completeReadback(history(firstAttempt))
     await vi.waitFor(() => expect(wrapper.get(panel).text()).toContain('状态为已解决'))
+    expect(wrapper.find('form.cs-composer').exists()).toBe(false)
     expect(wrapper.get('.cs-messages').text()).toContain('链接现在可以正常打开。')
     expect(wrapper.get(`${panel} button`).text()).toContain('问题仍存在')
     await wrapper.get(note).setValue('原链接故障再次出现。')
     await wrapper.get(`${panel} button`).trigger('click')
     await vi.waitFor(() => expect(wrapper.get(panel).text()).toContain('已重新进入处理'))
+    expect(wrapper.find('form.cs-composer').exists()).toBe(true)
     expect(decision.mock.calls[1]?.[1]).toMatchObject({ decision: 'reopen', note: '原链接故障再次出现。' })
     expect(decision.mock.calls[1]?.[1].idempotency_key).not.toBe(firstAttempt?.idempotency_key)
     expect(chat).not.toHaveBeenCalled()

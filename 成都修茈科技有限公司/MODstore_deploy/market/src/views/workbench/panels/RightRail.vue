@@ -56,7 +56,7 @@ const {
 } = llm
 const { refinePrompt, refineResult, applyRefine, researchBrief, fetchResearch, previewTts } = actions
 const {
-  publishState, publishError, benchResult, auditAnimPhase,
+  listingPrice, publishState, publishError, benchResult, auditAnimPhase,
   startBenchTest, publishEmployee, downloadPack,
   syncState, syncError, syncCurrentStep, syncElapsedSec, syncStepMeta,
   syncStepFromElapsed, syncRoughOverallPct, startSyncTest,
@@ -101,6 +101,7 @@ function formatDiffVal(val: unknown): string {
         运行
       </button>
       <button
+        v-if="store.target.kind === 'employee'"
         class="rr-tab rr-tab--publish"
         :class="{ 'rr-tab--active': mode === 'publish' }"
         @click="store.inspectorMode = 'publish'"
@@ -193,7 +194,7 @@ function formatDiffVal(val: unknown): string {
       </button>
 
       <div v-if="!store.target.id" class="run-hint">
-        当前员工尚未保存。全屏工作台可用顶部「保存」；此处可点「保存员工配置」，或通过上传打包 / 发布上架获得员工 ID。
+        当前员工尚未保存。全屏工作台可用顶部「保存」；此处可点「保存员工配置」。
       </div>
 
       <pre v-if="runResult" class="run-result">{{ runResult }}</pre>
@@ -210,9 +211,9 @@ function formatDiffVal(val: unknown): string {
 
     <!-- ── Publish / listing panel ───────────────────────────────── -->
     <RightRailPublishPane
-      v-else-if="mode === 'publish'"
+      v-else-if="mode === 'publish' && store.target.kind === 'employee'"
       :pub="publish"
-      :target-id="store.target.id"
+      :target-id="store.dirty ? null : store.target.id"
     />
 
     <!-- Empty state when no node selected in node mode -->

@@ -25,9 +25,8 @@ _EMPLOYEE_OBSERVATION_LIMIT = 100
 
 
 def _project_registry(
-    *, include_aiopen: bool = False, specs: dict[tuple[str, str], ToolActionSpecV2] | None = None
+    *, specs: dict[tuple[str, str], ToolActionSpecV2], include_aiopen: bool = False
 ) -> dict[str, Any]:
-    specs = build_tool_specs_v2() if specs is None else specs
     result: dict[str, Any] = {}
     for (tool_id, action), spec in sorted(specs.items()):
         if tool_id in RETIRED_PLANNER_TOOLS or (
@@ -180,10 +179,15 @@ def _authorized_registry(
 
 
 def workflow_registry(
-    runtime_context: dict[str, Any] | None = None, *, include_aiopen: bool = False
+    runtime_context: dict[str, Any] | None = None,
+    *,
+    include_aiopen: bool = False,
+    tool_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Internal metadata without context; live authorized projection with context."""
+    """Revalidate providers before narrowing the plan."""
     specs = build_tool_specs_v2()
+    if tool_ids is not None:
+        specs = {key: spec for key, spec in specs.items() if key[0] in tool_ids}
     registry = _project_registry(include_aiopen=include_aiopen, specs=specs)
     if runtime_context is None:
         return registry

@@ -10,11 +10,22 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.task_dispatcher import AgentTaskDispatcher
 from app.application.agent_runtime import gateway
+from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
+from app.application.ai_chat.queued_chat_delivery import (
+    queued_delivery_result,
+    queued_delivery_status,
+    reconcile_pending_chat_replies,
+)
+from app.application.task_conversation_store import TaskConversationStore
+from app.db.models import AIConversation, AIConversationSession
+from app.domain.shared_services.conversation_service import ConversationService
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import conversation_storage as conversation_storage
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.fixtures.xiaox_http_runtime import receipt_task as receipt_task
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_xiaox_queued_runtime import create
 
@@ -64,8 +75,6 @@ def assert_only_delivery_changed(current, observed):
 
 
 def delivery_receipt(run, turn_id):
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-
     return run.metadata["delivery_receipts"][
         canonical_digest({"turn_id": turn_id, "owner": run.user_id})
     ]
@@ -74,7 +83,6 @@ def delivery_receipt(run, turn_id):
 def queue_chat(state, monkeypatch, session_id="delivery-restart"):
     from app.application.agent_runtime.chat import runtime_chat_payload
     from app.application.ai_chat.conversation_history import persist_chat_turn
-    from app.application.task_conversation_store import TaskConversationStore
 
     context = {
         **state.actor.context,
@@ -129,6 +137,48 @@ def runtime_waiting(state, monkeypatch, status):
     monkeypatch.setattr(gateway, "run_xiaox_agent", wait)
 
 
+@pytest.fixture
+def waiting_chat(runtime_entry, monkeypatch):
+    context, queued, ack = queue_chat(runtime_entry, monkeypatch)
+    runtime_waiting(runtime_entry, monkeypatch, "waiting_user")
+    return runtime_entry, context, ack, runtime_entry.drain(queued["run_id"])
+
+
+def _history(state, context, *, tenant=None, owner=None):
+    with tenant_scope(state.actor.tenant_id if tenant is None else tenant):
+        return TaskConversationStore().get_history(
+            session_id=context["conversation_id"],
+            user_id=state.actor.user_id if owner is None else owner,
+            mod_id=context.get("mod_id", ""),
+            turn_id=context["turn_id"],
+        )
+
+
+def _queued_receipt(run):
+    key = run.metadata["_xiaox_queued_request"]["request_key"]
+    return key, run.metadata["runtime_requests"][key]
+
+
+def _resume(state, run_id, request_id, **extra):
+    response = state.client.post(
+        f"/api/agent/runs/{run_id}/resume", json={"request_id": request_id, **extra}
+    )
+    assert response.status_code == 202, response.text
+
+
+def _control(state, run, action):
+    response = state.client.post(f"/api/agent/runs/{run.run_id}/{action}")
+    assert response.status_code == 200, response.text
+    return state.repository.get(run.run_id)
+
+
+def _assert_message_unchanged(state, ack, original_message):
+    with state.actor.factory() as db:
+        row = db.get(AIConversation, ack["message_ids"][1])
+        assert (row.content, row.conversation_metadata) == original_message
+        assert db.query(AIConversation).count() == 2
+
+
 def delivery_offline(*args, **kwargs):
     raise OperationalError("delivery unavailable", {}, Exception("temporary write failure"))
 
@@ -138,10 +188,6 @@ def delivery_offline(*args, **kwargs):
 def test_dispatcher_recovers_chat_delivery_after_restart_without_reexecuting(
     runtime_entry, monkeypatch, caplog, control, status
 ):
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.db.models import AIConversation, AIConversationSession
-    from app.domain.shared_services.conversation_service import ConversationService
-
     caplog.set_level(logging.INFO, logger="app.domain.shared_services.conversation_service")
     state = runtime_entry
     context, queued, ack = queue_chat(state, monkeypatch)
@@ -152,7 +198,7 @@ def test_dispatcher_recovers_chat_delivery_after_restart_without_reexecuting(
     run = state.drain(queued["run_id"])
     assert run.status == status and len(state.calls) == 1
     execution = state.queue.get(run.run_id)
-    receipt = run.metadata["runtime_requests"][run.metadata["_xiaox_queued_request"]["request_key"]]
+    _, receipt = _queued_receipt(run)
     assert receipt["state"] == "returned" and receipt["result"]["execution_state"] == status
     with state.actor.factory() as db:
         assert db.get(AIConversation, ack["message_ids"][1]).content == queued["output"]
@@ -223,38 +269,23 @@ def test_dispatcher_recovers_chat_delivery_after_restart_without_reexecuting(
 def test_same_input_resume_updates_original_waiting_reply(
     runtime_entry, monkeypatch, status, recovered_by
 ):
-    from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
-    from app.application.task_conversation_store import TaskConversationStore
-    from app.db.models import AIConversation
-    from app.infrastructure.tenant_scope import tenant_scope
-
     state = runtime_entry
     original_runtime = gateway.run_xiaox_agent
     context, queued, ack = queue_chat(state, monkeypatch)
     runtime_waiting(state, monkeypatch, status)
     waiting = state.drain(queued["run_id"])
-    original_key = waiting.metadata["_xiaox_queued_request"]["request_key"]
-    original_receipt = waiting.metadata["runtime_requests"][original_key]
+    original_key, original_receipt = _queued_receipt(waiting)
     with state.actor.factory() as db:
         row = db.get(AIConversation, ack["message_ids"][1])
         assert row.content == original_receipt["result"]["output"]
         assert json.loads(row.conversation_metadata)["summary"]["status"] == status
 
     monkeypatch.setattr(gateway, "run_xiaox_agent", original_runtime)
-    response = state.client.post(
-        f"/api/agent/runs/{queued['run_id']}/resume", json={"request_id": "same-input-resume"}
-    )
-    assert response.status_code == 202, response.text
+    _resume(state, queued["run_id"], "same-input-resume")
     pending = state.repository.get(queued["run_id"]).metadata["_xiaox_queued_request"]
     assert pending["task"] == waiting.message and pending["answer_to_waiting_input"] is False
     assert pending["input_data"] == waiting.metadata["_xiaox_input_data"]
-    with tenant_scope(state.actor.tenant_id):
-        resumed_history = TaskConversationStore().get_history(
-            session_id=context["conversation_id"],
-            user_id=state.actor.user_id,
-            mod_id=context.get("mod_id", ""),
-            turn_id=context["turn_id"],
-        )
+    resumed_history = _history(state, context)
     assert resumed_history["active_turn"]["status"] == "queued"
     assert resumed_history["active_turn"]["run_id"] == waiting.run_id
     assert resumed_history["active_turn"]["turn_id"] == context["turn_id"]
@@ -262,11 +293,9 @@ def test_same_input_resume_updates_original_waiting_reply(
     assert completed.status == "completed"
     assert completed.metadata["runtime_requests"][original_key] == original_receipt
 
-    from app.application.ai_chat.queued_chat_delivery import queued_delivery_result
-
     stale = copy.deepcopy(completed)
-    repair_key = stale.metadata["_xiaox_queued_request"]["request_key"]
-    repaired_result = stale.metadata["runtime_requests"][repair_key]["result"]
+    _, repair = _queued_receipt(stale)
+    repaired_result = repair["result"]
     assert repaired_result["output"] == stale.final_output["xiaox_result"]["output"]
     repaired_result["business_completed"] = not bool(
         stale.final_output["xiaox_result"].get("business_completed")
@@ -279,13 +308,7 @@ def test_same_input_resume_updates_original_waiting_reply(
         if recovered_by == "maintenance":
             reconcile_pending_chat_replies(repository=state.repository)
         else:
-            with tenant_scope(state.actor.tenant_id):
-                history = TaskConversationStore().get_history(
-                    session_id=context["conversation_id"],
-                    user_id=state.actor.user_id,
-                    mod_id=context.get("mod_id", ""),
-                    turn_id=context["turn_id"],
-                )
+            history = _history(state, context)
             assert history["turn_receipt"]["status"] == "completed"
             assert history["turn_receipt"]["message_id"] == ack["message_ids"][1]
             assert [row["id"] for row in history["messages"]] == ack["message_ids"]
@@ -310,10 +333,6 @@ def test_same_input_resume_updates_original_waiting_reply(
 def test_delivery_cannot_publish_snapshot_cancelled_after_scan(
     runtime_entry, monkeypatch, status, cancel_at
 ):
-    from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
-    from app.db.models import AIConversation
-    from app.domain.shared_services.conversation_service import ConversationService
-
     state = runtime_entry
     context, queued, ack = queue_chat(state, monkeypatch)
     runtime_waiting(state, monkeypatch, status)
@@ -328,9 +347,7 @@ def test_delivery_cannot_publish_snapshot_cancelled_after_scan(
     cancellations = []
 
     def cancel():
-        response = state.client.post(f"/api/agent/runs/{observed.run_id}/cancel")
-        assert response.status_code == 200, response.text
-        cancelled = state.repository.get(observed.run_id)
+        cancelled = _control(state, observed, "cancel")
         assert cancelled.status == "cancelled"
         cancellations.append(cancelled.to_dict())
 
@@ -348,28 +365,15 @@ def test_delivery_cannot_publish_snapshot_cancelled_after_scan(
     )
     assert len(cancellations) == 1
     assert state.repository.get(observed.run_id).to_dict() == cancellations[0]
-    with state.actor.factory() as db:
-        row = db.get(AIConversation, ack["message_ids"][1])
-        assert (row.content, row.conversation_metadata) == original_message
-        assert db.query(AIConversation).count() == 2
+    _assert_message_unchanged(state, ack, original_message)
     assert len(state.calls) == 1 and state.queue.get(observed.run_id).execution_count == 1
 
 
 @pytest.mark.parametrize("action", ["cancel", "pause"])
 @pytest.mark.parametrize("uncertain", [False, True])
-def test_history_refreshes_delivered_wait_after_run_control(
-    runtime_entry, monkeypatch, action, uncertain
-):
-    from app.application.task_conversation_store import TaskConversationStore
-    from app.db.models import AIConversation
-    from app.infrastructure.tenant_scope import tenant_scope
-
-    state = runtime_entry
-    context, queued, ack = queue_chat(state, monkeypatch)
-    runtime_waiting(state, monkeypatch, "waiting_user")
-    waiting = state.drain(queued["run_id"])
-    key = waiting.metadata["_xiaox_queued_request"]["request_key"]
-    original_receipt = waiting.metadata["runtime_requests"][key]
+def test_history_refreshes_delivered_wait_after_run_control(waiting_chat, action, uncertain):
+    state, context, ack, waiting = waiting_chat
+    key, original_receipt = _queued_receipt(waiting)
     if uncertain:
         waiting.metadata["recovery"] = {"state": "manual_reconciliation_required"}
         state.repository.save(waiting)
@@ -378,22 +382,14 @@ def test_history_refreshes_delivered_wait_after_run_control(
         original_message = (row.content, row.conversation_metadata)
         assert json.loads(row.conversation_metadata)["summary"]["status"] == "waiting_user"
 
-    response = state.client.post(f"/api/agent/runs/{waiting.run_id}/{action}")
-    assert response.status_code == 200, response.text
-    controlled = state.repository.get(waiting.run_id)
+    controlled = _control(state, waiting, action)
     assert controlled.status == ("cancelled" if action == "cancel" else "paused")
     expected = "unknown" if uncertain else controlled.status
     assert controlled.metadata["xiaox_runtime"]["revoked"] is True
     execution = state.queue.get(waiting.run_id)
     command = state.repository.latest_task_control(waiting.run_id)
     for _ in range(2):
-        with tenant_scope(state.actor.tenant_id):
-            history = TaskConversationStore().get_history(
-                session_id=context["conversation_id"],
-                user_id=state.actor.user_id,
-                mod_id=context.get("mod_id", ""),
-                turn_id=context["turn_id"],
-            )
+        history = _history(state, context)
         terminal = action == "cancel" or uncertain
         receipt = history["turn_receipt" if terminal else "active_turn"]
         assert receipt["status"] == expected
@@ -403,10 +399,7 @@ def test_history_refreshes_delivered_wait_after_run_control(
         assert receipt["turn_id"] == context["turn_id"]
         assert receipt["message_id"] == ack["message_ids"][1]
         assert ("active_turn" if terminal else "turn_receipt") not in history
-    with state.actor.factory() as db:
-        row = db.get(AIConversation, ack["message_ids"][1])
-        assert (row.content, row.conversation_metadata) == original_message
-        assert db.query(AIConversation).count() == 2
+    _assert_message_unchanged(state, ack, original_message)
     assert state.repository.get(waiting.run_id).to_dict() == controlled.to_dict()
     assert controlled.metadata["runtime_requests"][key] == original_receipt
     assert state.repository.latest_task_control(waiting.run_id) == command
@@ -417,20 +410,11 @@ def test_history_refreshes_delivered_wait_after_run_control(
 @pytest.mark.parametrize(
     "changed", ["owner", "tenant", "mod", "session", "revision", "turn", "run"]
 )
-def test_history_control_refresh_requires_original_turn_scope(runtime_entry, monkeypatch, changed):
-    from app.application.task_conversation_store import TaskConversationStore
-    from app.db.models import AIConversationSession
-    from app.infrastructure.tenant_scope import tenant_scope
-
-    state = runtime_entry
-    context, queued, ack = queue_chat(state, monkeypatch)
-    runtime_waiting(state, monkeypatch, "waiting_user")
-    waiting = state.drain(queued["run_id"])
-    response = state.client.post(f"/api/agent/runs/{waiting.run_id}/cancel")
-    assert response.status_code == 200, response.text
-    controlled = state.repository.get(waiting.run_id)
+def test_history_control_refresh_requires_original_turn_scope(waiting_chat, changed):
+    state, context, ack, waiting = waiting_chat
+    controlled = _control(state, waiting, "cancel")
     before_corruption = copy.deepcopy(controlled)
-    key = controlled.metadata["_xiaox_queued_request"]["request_key"]
+    _, request = _queued_receipt(controlled)
     saved_context = controlled.metadata["runtime_context"]
     if changed == "mod":
         saved_context["mod_id"] = "other-scope"
@@ -442,21 +426,20 @@ def test_history_control_refresh_requires_original_turn_scope(runtime_entry, mon
                 public_session_id=context["conversation_id"]
             ).one().revision += 1
     elif changed == "turn":
-        controlled.metadata["runtime_requests"][key]["turn_id"] = "other-turn"
+        request["turn_id"] = "other-turn"
     elif changed == "run":
-        controlled.metadata["runtime_requests"][key]["result"]["run_id"] = "other-run"
+        request["result"]["run_id"] = "other-run"
     # Ordinary stale saves now retain the stored phase receipts. Inject the
     # negative-control snapshot through CAS so this still exercises the read fence.
     assert state.repository.save_if_unchanged(controlled, before_corruption)
     controlled = state.repository.get(waiting.run_id)
     execution = state.queue.get(waiting.run_id)
-    with tenant_scope(999 if changed == "tenant" else state.actor.tenant_id):
-        history = TaskConversationStore().get_history(
-            session_id=context["conversation_id"],
-            user_id=state.actor.user_id + 1 if changed == "owner" else state.actor.user_id,
-            mod_id=context.get("mod_id", ""),
-            turn_id=context["turn_id"],
-        )
+    history = _history(
+        state,
+        context,
+        tenant=999 if changed == "tenant" else state.actor.tenant_id,
+        owner=state.actor.user_id + 1 if changed == "owner" else state.actor.user_id,
+    )
     assert "active_turn" not in history and "turn_receipt" not in history
     assert [row["id"] for row in history["messages"]] == (
         [] if changed == "owner" else ack["message_ids"]
@@ -468,31 +451,15 @@ def test_history_control_refresh_requires_original_turn_scope(runtime_entry, mon
 
 @pytest.mark.parametrize("resumed_status", ["running", "failed"])
 def test_history_observes_same_input_resume_without_replacing_wait_receipt(
-    runtime_entry, monkeypatch, resumed_status
+    waiting_chat, monkeypatch, resumed_status
 ):
-    from app.application.task_conversation_store import TaskConversationStore
-    from app.infrastructure.tenant_scope import tenant_scope
-
-    state = runtime_entry
-    context, queued, ack = queue_chat(state, monkeypatch)
-    runtime_waiting(state, monkeypatch, "waiting_user")
-    waiting = state.drain(queued["run_id"])
-    key = waiting.metadata["_xiaox_queued_request"]["request_key"]
-    receipt = waiting.metadata["runtime_requests"][key]
-    response = state.client.post(
-        f"/api/agent/runs/{waiting.run_id}/resume", json={"request_id": "same-input-outcome"}
-    )
-    assert response.status_code == 202, response.text
+    state, context, ack, waiting = waiting_chat
+    key, receipt = _queued_receipt(waiting)
+    _resume(state, waiting.run_id, "same-input-outcome")
     runtime_waiting(state, monkeypatch, resumed_status)
     resumed = state.drain(waiting.run_id)
     assert resumed.status == resumed_status
-    with tenant_scope(state.actor.tenant_id):
-        history = TaskConversationStore().get_history(
-            session_id=context["conversation_id"],
-            user_id=state.actor.user_id,
-            mod_id=context.get("mod_id", ""),
-            turn_id=context["turn_id"],
-        )
+    history = _history(state, context)
     projected = history["turn_receipt" if resumed_status == "failed" else "active_turn"]
     assert projected["status"] == resumed_status
     assert projected["run_id"] == waiting.run_id and projected["turn_id"] == context["turn_id"]
@@ -504,40 +471,18 @@ def test_history_observes_same_input_resume_without_replacing_wait_receipt(
 
 
 @pytest.mark.parametrize("changed", ["message", "input_data", "answer_to_waiting_input"])
-def test_history_does_not_apply_later_input_control_to_original_wait(
-    runtime_entry, monkeypatch, changed
-):
-    from app.application.task_conversation_store import TaskConversationStore
-    from app.infrastructure.tenant_scope import tenant_scope
-
-    state = runtime_entry
-    context, queued, ack = queue_chat(state, monkeypatch)
-    runtime_waiting(state, monkeypatch, "waiting_user")
-    waiting = state.drain(queued["run_id"])
-    response = state.client.post(
-        f"/api/agent/runs/{waiting.run_id}/resume",
-        json={
-            "request_id": "different-input",
-            **({"message": "补充的是另一条输入"} if changed == "message" else {}),
-        },
-    )
-    assert response.status_code == 202, response.text
+def test_history_does_not_apply_later_input_control_to_original_wait(waiting_chat, changed):
+    state, context, ack, waiting = waiting_chat
+    extra = {"message": "补充的是另一条输入"} if changed == "message" else {}
+    _resume(state, waiting.run_id, "different-input", **extra)
     if changed != "message":
         resumed = state.repository.get(waiting.run_id)
         resumed.metadata["_xiaox_queued_request"][changed] = (
             {"source": "different"} if changed == "input_data" else True
         )
         state.repository.save(resumed)
-    response = state.client.post(f"/api/agent/runs/{waiting.run_id}/cancel")
-    assert response.status_code == 200, response.text
-    cancelled = state.repository.get(waiting.run_id)
-    with tenant_scope(state.actor.tenant_id):
-        history = TaskConversationStore().get_history(
-            session_id=context["conversation_id"],
-            user_id=state.actor.user_id,
-            mod_id=context.get("mod_id", ""),
-            turn_id=context["turn_id"],
-        )
+    cancelled = _control(state, waiting, "cancel")
+    history = _history(state, context)
     assert history["active_turn"]["status"] == "waiting_user"
     assert history["active_turn"]["message_id"] == ack["message_ids"][1]
     assert "turn_receipt" not in history
@@ -549,9 +494,6 @@ def test_history_does_not_apply_later_input_control_to_original_wait(
 def test_history_does_not_relabel_terminal_turn_from_later_run_control(
     runtime_entry, monkeypatch, original_status
 ):
-    from app.application.task_conversation_store import TaskConversationStore
-    from app.infrastructure.tenant_scope import tenant_scope
-
     state = runtime_entry
     context, queued, ack = queue_chat(state, monkeypatch)
     if original_status == "failed":
@@ -559,13 +501,7 @@ def test_history_does_not_relabel_terminal_turn_from_later_run_control(
     original = state.drain(queued["run_id"])
     original.status = "cancelled"
     state.repository.save(original)
-    with tenant_scope(state.actor.tenant_id):
-        history = TaskConversationStore().get_history(
-            session_id=context["conversation_id"],
-            user_id=state.actor.user_id,
-            mod_id=context.get("mod_id", ""),
-            turn_id=context["turn_id"],
-        )
+    history = _history(state, context)
     assert history["turn_receipt"]["status"] == original_status
     assert history["turn_receipt"]["message_id"] == ack["message_ids"][1]
     assert "active_turn" not in history
@@ -576,11 +512,6 @@ def test_history_does_not_relabel_terminal_turn_from_later_run_control(
 def test_delivery_prioritizes_recent_receipts_and_advances_bounded_history(
     runtime_entry, monkeypatch
 ):
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.ai_chat.queued_chat_delivery import reconcile_pending_chat_replies
-    from app.db.models import AIConversation, AIConversationSession
-    from app.domain.shared_services.conversation_service import ConversationService
-
     state = runtime_entry
     original_settle = ConversationService.settle_queued_reply
     monkeypatch.setattr(ConversationService, "settle_queued_reply", delivery_offline)
@@ -610,9 +541,8 @@ def test_delivery_prioritizes_recent_receipts_and_advances_bounded_history(
             if original_index is not None
             else None
         )
-        assert reconcile_pending_chat_replies(repository=restored, cursor=cursor, limit=1) == (
-            expected_count
-        )
+        count = reconcile_pending_chat_replies(repository=restored, cursor=cursor, limit=1)
+        assert count == expected_count
         if original_index is None:
             assert cursor == {}
         else:
@@ -647,16 +577,12 @@ def test_delivery_and_business_write_use_same_host_then_mod_lock_order(
         worker_claim_scope,
         worker_write_guard,
     )
-    from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
-    from app.db.models import AIConversation, AIConversationSession
     from app.domain.shared_services import conversation_service
 
     state = runtime_entry
     context, queued, ack = queue_chat(state, monkeypatch)
     with monkeypatch.context() as outage:
-        outage.setattr(
-            conversation_service.ConversationService, "settle_queued_reply", delivery_offline
-        )
+        outage.setattr(ConversationService, "settle_queued_reply", delivery_offline)
         completed = state.drain(queued["run_id"])
     business_run = create(state, "concurrent-mod-business")
     claim = state.queue.claim("concurrent-business-worker", lease_seconds=120)
@@ -720,11 +646,6 @@ def test_delivery_and_business_write_use_same_host_then_mod_lock_order(
 def test_committed_message_recovers_missing_delivery_ack_without_reexecution(
     runtime_entry, monkeypatch
 ):
-    from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
-    from app.application.ai_chat.queued_chat_delivery import queued_delivery_status
-    from app.db.models import AIConversation
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-
     state = runtime_entry
     context, queued, ack = queue_chat(state, monkeypatch)
     with monkeypatch.context() as lost_ack:
@@ -739,10 +660,8 @@ def test_committed_message_recovers_missing_delivery_ack_without_reexecution(
         row = db.get(AIConversation, ack["message_ids"][1])
         assert row.content == completed.final_output["xiaox_result"]["output"]
         digest = json.loads(row.conversation_metadata)["business_harness"]["delivery_result_digest"]
-    original = completed.metadata["runtime_requests"][
-        completed.metadata["_xiaox_queued_request"]["request_key"]
-    ]["result"]
-    assert digest == canonical_digest(original)
+    _, original = _queued_receipt(completed)
+    assert digest == canonical_digest(original["result"])
 
     # No second conversation write occurs; its committed digest supplies the lost ACK.
     assert not reconcile_queued_chat_reply(context, context["turn_id"], completed.run_id)
@@ -756,10 +675,6 @@ def test_committed_message_recovers_missing_delivery_ack_without_reexecution(
 
 
 def test_failed_delivery_retry_cannot_erase_committed_delivery(runtime_entry, monkeypatch):
-    from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
-    from app.application.ai_chat.queued_chat_delivery import queued_delivery_status
-    from app.domain.shared_services.conversation_service import ConversationService
-
     state = runtime_entry
     context, queued, _ = queue_chat(state, monkeypatch)
     delivered = state.drain(queued["run_id"])
@@ -788,8 +703,6 @@ def test_failed_delivery_retry_cannot_erase_committed_delivery(runtime_entry, mo
 def test_delivery_projection_rejects_other_scope_result_or_missing_ack(
     runtime_entry, monkeypatch, changed
 ):
-    from app.application.ai_chat.queued_chat_delivery import queued_delivery_status
-
     state = runtime_entry
     context, queued, _ = queue_chat(state, monkeypatch)
     delivered = state.drain(queued["run_id"])
@@ -797,8 +710,8 @@ def test_delivery_projection_rejects_other_scope_result_or_missing_ack(
     candidate = copy.deepcopy(delivered)
     receipt = delivery_receipt(candidate, context["turn_id"])
     if changed == "returned_result":
-        key = candidate.metadata["_xiaox_queued_request"]["request_key"]
-        candidate.metadata["runtime_requests"][key]["result"]["output"] = "另一个版本的答复"
+        _, request = _queued_receipt(candidate)
+        request["result"]["output"] = "另一个版本的答复"
     elif changed in receipt["scope"]:
         receipt["scope"][changed] = "other-scope"
     else:
@@ -809,10 +722,6 @@ def test_delivery_projection_rejects_other_scope_result_or_missing_ack(
 
 
 def test_delivery_cas_preserves_concurrent_verification_update(runtime_entry, monkeypatch):
-    from app.application.ai_chat.conversation_history import reconcile_queued_chat_reply
-    from app.application.ai_chat.queued_chat_delivery import queued_delivery_status
-    from app.domain.shared_services.conversation_service import ConversationService
-
     state = runtime_entry
     context, queued, ack = queue_chat(state, monkeypatch)
     with monkeypatch.context() as outage:

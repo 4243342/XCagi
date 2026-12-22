@@ -295,6 +295,24 @@ def restore_review_repair(
     return copy.deepcopy(context)
 
 
+def verified_goal_checkpoint(run: Any, metadata: dict, report: dict, output: str) -> bool:
+    """Match the saved verification job to the current goal, route, reply and receipts."""
+    job = run.metadata.get(JOB_KEY)
+    return (
+        isinstance(job, dict)
+        and job.get("state") == "verified"
+        and isinstance(output, str)
+        and job.get("output") == output
+        and report.get("verifier_version") == VERIFIER_VERSION
+        and job.get("report_digest") == report.get("report_digest")
+        and isinstance(metadata.get("calls", {}), dict)
+        and all(
+            job.get(key) == value
+            for key, value in _identity(run, _current_rows(metadata), output).items()
+        )
+    )
+
+
 def _current_rows(metadata: dict[str, Any]) -> list[dict[str, Any]]:
     return [{"call_id": key, **call} for key, call in (metadata.get("calls") or {}).items()]
 

@@ -129,7 +129,7 @@ jobs:
             # Published images are tracked directly in the unified repository.
             node "${GIT_SITE}/partials/sync-navigation.mjs" --check
             node "${GIT_SITE}/scripts/sync-verify-evidence.mjs" --check
-            for asset in styles.css partials/navigation.css assets/xiu-ci-logo.png assets/screenshots/hero-workforce.png; do
+            for asset in styles.css partials/navigation.css assets/xiu-ci-logo.png assets/screenshots/hero-workforce.png en.html assets/xcagi-tour-en.vtt; do
               test -s "${GIT_SITE}/$asset"
             done
             PUBLICATION_LOCK="${XCMAX_PUBLICATION_LOCK:-/run/lock/xcmax-publication.lock}"
@@ -285,10 +285,10 @@ jobs:
             (
               probe="$(mktemp)"
               trap 'rm -f "$probe"' EXIT
-              for asset in styles.css partials/navigation.css assets/xiu-ci-logo.png assets/screenshots/hero-workforce.png; do
+              for asset in styles.css partials/navigation.css assets/xiu-ci-logo.png assets/screenshots/hero-workforce.png en.html assets/xcagi-tour-en.vtt; do
                 mime="$(xc_curl -o "$probe" -w '%{content_type}\n' "https://xiu-ci.com/$asset?sha=${DEPLOY_SHA}")"
                 case "$asset:${mime##*$'\n'}" in
-                  *.css:text/css*|*.png:image/png*) ;;
+                  *.css:text/css*|*.png:image/png*|en.html:text/html*|*.vtt:text/vtt*) ;;
                   *) echo "[err] unexpected content type for $asset" >&2; exit 1 ;;
                 esac
                 cmp "${GIT_SITE}/$asset" "$probe"

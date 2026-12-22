@@ -608,6 +608,9 @@ async def test_read_reply_computes_exact_difference_even_when_router_sets_analys
 
 
 @pytest.mark.parametrize(("question", "expected"), [
+    ("非在架占比是多少？", "70%（70 / 100）"),
+    ("在架和待审合起来占总数的百分之几？", "80%（80 / 100）"),
+    ("在架和待审占比差多少个百分点？", "相差 20 个百分点"),
     ("在架商品数量是待审商品数量的百分之几？", "60%（30 / 50）"),
     ("审核中商品占上架商品的百分比是多少？", "166.67%（50 / 30）"),
     ("待审占受限的比例是多少？", "受限为 0，无法计算占比"),
@@ -625,6 +628,23 @@ async def test_direct_market_ratio_uses_requested_denominator(monkeypatch, quest
     assert expected in payload["response"]
     observe.assert_awaited_once_with("market", context)
     call.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    ("失败任务是成功任务的百分之几", "66.67%（2 / 3）"),
+    ("成功任务占失败任务的百分比", "150%（3 / 2）"),
+    ("成功率和失败率相差多少个百分点", "相差 12.5 个百分点"),
+    ("失败和成功任务的比例", ""),
+    ("在架与上架合起来占比多少", ""),
+    ("非在架和待审合计占比", ""),
+    ("在架和待审占比比上月多多少个百分点", ""),
+    ("在架和待审的占比是多少", ""),
+])
+def test_metric_operands_or_defer_to_analysis(question, expected):
+    rows = {"tasks": {"checked": 8, "verified": 3, "failed": [{}, {}]},
+            "market": {"counts": {"total": 200, "listed": 30, "pending": 50}}}
+    answer = lane._deterministic_read_answer(question, rows)
+    assert expected in answer if expected else not answer
 
 
 async def test_task_rates_exclude_unfinished_and_unverified_success(monkeypatch):

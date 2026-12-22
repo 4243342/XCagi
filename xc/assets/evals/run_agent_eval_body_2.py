@@ -1,7 +1,14 @@
 def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.business_api import router
+    from app.infrastructure.persistence.shipment_creation_receipt import SHIPMENT_EVENT_ID
+
+    shipments = []
+
+    def record_publish(event_type, payload, domain="global", **kwargs):
+        # The same bridge also carries enterprise notifications after each transaction.
+        if event_type == "shipment.created" or domain == "shipment":
+            shipments.append((event_type, domain, payload.get(SHIPMENT_EVENT_ID)))
+        return bool(task.get("mock_publish_result", True))
 
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "print_label").strip().lower() or "print_label"
@@ -34,26 +41,13 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
     print_domain.emit_job_submitted.return_value = bool(task.get("mock_publish_result", True))
     inventory_domain = Mock()
     inventory_domain.emit_stock_changed.return_value = bool(task.get("mock_publish_result", True))
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "FHD_BUSINESS_API_KEY": "",
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, FHD_BUSINESS_API_KEY="")
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(
                 patch(
                     "app.neuro_bus.domains.print_domain.get_print_domain", return_value=print_domain
@@ -68,7 +62,8 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
             publish = stack.enter_context(
                 patch(
                     "app.neuro_bus.application_neuro_bridge.publish_neuro_event",
-                    return_value=bool(task.get("mock_publish_result", True)),
+                    autospec=True,
+                    side_effect=record_publish,
                 )
             )
             response = client.post(
@@ -87,17 +82,26 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
         original_output.get("published"),
         expected.get("published"),
     )
-    for name, actual in (
-        ("error_code", payload.get("error_code")),
-        ("publish_call_count", publish.call_count),
-    ):
-        _check_equal(checks, name, actual, expected.get(name), skip_when_expected_missing=True)
+    _check_equal(
+        checks,
+        "error_code",
+        payload.get("error_code"),
+        expected.get("error_code"),
+        skip_when_expected_missing=True,
+    )
+    if action == "shipment_create" and expected.get("published"):
+        event_id = original_output.get("event_id")
+        _check_equal(checks, "shipment.issued", bool(event_id), True)
+        _check_equal(
+            checks, "shipment.command", shipments, [("shipment.created", "shipment", event_id)]
+        )
+    count = len(shipments) if action == "shipment_create" else publish.call_count
     return _result(
         task,
         checks,
         {
             "response": payload,
-            "publish_call_count": publish.call_count,
+            "publish_call_count": count,
             "run": run.to_dict() if run is not None else None,
             "print_call_count": print_domain.emit_job_submitted.call_count,
             "inventory_call_count": inventory_domain.emit_stock_changed.call_count,
@@ -107,8 +111,6 @@ def _run_business_event_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
 
 
 def _run_system_maintenance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
 
     expected = dict(task.get("expected") or {})
@@ -168,25 +170,11 @@ def _run_system_maintenance_route_agent_task(task: dict[str, Any]) -> dict[str, 
     optimizer.redis_cache.clear_local_cache.return_value = None
     optimizer.redis_cache.delete.return_value = 1
     optimizer.get_status.return_value = {"status": "ok"}
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo, role_name="admin"))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.application.facades.session_facade.get_system_service",
@@ -242,8 +230,6 @@ def _run_system_maintenance_route_agent_task(task: dict[str, Any]) -> dict[str, 
 
 
 def _run_dataset_rag_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.knowledge_v1 import router
 
     expected = dict(task.get("expected") or {})
@@ -329,29 +315,15 @@ def _run_dataset_rag_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         "document_id": "doc_1",
         "deleted_chunks": 1,
     }
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         headers = {
             "X-Dataset-Tenant-ID": "7",
             "X-Dataset-Permissions": "dataset.read,dataset.write",
         }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo, role_name="admin"))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
@@ -376,11 +348,8 @@ def _run_dataset_rag_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.application.agent_task_context import scoped_personal_memory_id
     from app.fastapi_routes.domains.misc.misc_routes import router
-    from app.services import user_memory_service as memory_mod
 
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "propose_candidate").strip().lower()
@@ -389,88 +358,67 @@ def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     path = "/memory/v2/candidates"
 
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
         tmp_path = Path(tmp_dir)
         memory_dir = tmp_path / "memory"
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(tmp_path / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-            "XCAGI_USER_MEMORY_DIR": str(memory_dir),
-            "XCAGI_USER_MEMORY_JSON_PATH": str(memory_dir / "memory_store.json"),
-        }
+        env_patch = _route_wallet(tmp_path)
         with ExitStack() as stack:
             user_id = str(stack.enter_context(_route_auth_fixture(client, repo)))
             memory_owner = scoped_personal_memory_id({"actor_id": user_id, "tenant_id": "7"})
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(patch.object(memory_mod, "MEMORY_DIR", str(memory_dir)))
-            stack.enter_context(
-                patch.object(memory_mod, "JSON_MEMORY_PATH", str(memory_dir / "memory_store.json"))
-            )
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
+            memory_mod = stack.enter_context(_isolated_memory_store(memory_dir))
+            if action == "propose_candidate":
+                body.setdefault("user_id", user_id)
+                body.setdefault("memory_type", "preference")
+                body.setdefault("key", "favorite_customer")
+                body.setdefault("value", "ACME Trading")
+                body.setdefault("source", "settings_ui")
+                body.setdefault("confidence", 0.9)
+            else:
+                service = memory_mod.get_user_memory_service()
+                seed = service.propose_memory_candidate(
+                    memory_owner,
+                    "preference",
+                    "favorite_customer",
+                    "ACME Trading",
+                    source="settings_ui",
+                    confidence=0.9,
                 )
-            )
-            memory_mod.reset_user_memory_service()
-            try:
-                if action == "propose_candidate":
-                    body.setdefault("user_id", user_id)
-                    body.setdefault("memory_type", "preference")
-                    body.setdefault("key", "favorite_customer")
-                    body.setdefault("value", "ACME Trading")
-                    body.setdefault("source", "settings_ui")
-                    body.setdefault("confidence", 0.9)
+                memory_id = str((seed.get("candidate") or {}).get("memory_id") or "")
+                if action in {"correct", "delete"}:
+                    service.confirm_memory_candidate(memory_owner, memory_id)
+                body.setdefault("user_id", user_id)
+                if action == "confirm":
+                    path = f"/memory/v2/{memory_id}/confirm"
+                elif action == "reject":
+                    path = f"/memory/v2/{memory_id}/reject"
+                    body.setdefault("reason", "not useful")
+                elif action == "correct":
+                    method = "PATCH"
+                    path = f"/memory/v2/{memory_id}"
+                    body.setdefault("value", "ACME Trading Ltd.")
+                    body.setdefault("reason", "user corrected value")
+                elif action == "delete":
+                    method = "DELETE"
+                    path = f"/memory/v2/{memory_id}"
                 else:
-                    service = memory_mod.get_user_memory_service()
-                    seed = service.propose_memory_candidate(
-                        memory_owner,
-                        "preference",
-                        "favorite_customer",
-                        "ACME Trading",
-                        source="settings_ui",
-                        confidence=0.9,
-                    )
-                    memory_id = str((seed.get("candidate") or {}).get("memory_id") or "")
-                    if action in {"correct", "delete"}:
-                        service.confirm_memory_candidate(memory_owner, memory_id)
-                    body.setdefault("user_id", user_id)
-                    if action == "confirm":
-                        path = f"/memory/v2/{memory_id}/confirm"
-                    elif action == "reject":
-                        path = f"/memory/v2/{memory_id}/reject"
-                        body.setdefault("reason", "not useful")
-                    elif action == "correct":
-                        method = "PATCH"
-                        path = f"/memory/v2/{memory_id}"
-                        body.setdefault("value", "ACME Trading Ltd.")
-                        body.setdefault("reason", "user corrected value")
-                    elif action == "delete":
-                        method = "DELETE"
-                        path = f"/memory/v2/{memory_id}"
-                    else:
-                        path = f"/memory/v2/{memory_id}/confirm"
+                    path = f"/memory/v2/{memory_id}/confirm"
 
-                if method == "DELETE":
-                    response = client.delete(
-                        path,
-                        params={
-                            "user_id": user_id,
-                            "reason": str(body.get("reason") or "user removed memory"),
-                        },
-                    )
-                else:
-                    response = client.request(method, path, json=body)
-                # Read the real local authority before teardown, independently
-                # of the service cache and the returned tool receipt.
-                memory_snapshot = json.loads(memory_mod.configured_memory_path().read_text())
-            finally:
-                memory_mod.reset_user_memory_service()
+            if method == "DELETE":
+                response = client.delete(
+                    path,
+                    params={
+                        "user_id": user_id,
+                        "reason": str(body.get("reason") or "user removed memory"),
+                    },
+                )
+            else:
+                response = client.request(method, path, json=body)
+            # Read the real local authority before teardown, independently
+            # of the service cache and the returned tool receipt.
+            memory_snapshot = json.loads(memory_mod.configured_memory_path().read_text())
 
     payload = response.json()
     run = repo.get(str(payload.get("run_id") or payload.get("agent_run_id") or ""))
@@ -552,8 +500,6 @@ def _run_memory_v2_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import materials as materials_routes
 
     expected = dict(task.get("expected") or {})
@@ -566,9 +512,7 @@ def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     service.delete_material.return_value = None
     service.batch_delete_materials.return_value = None
 
-    app = FastAPI()
-    app.include_router(materials_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, materials_routes.router)
     method = "POST"
     path = "/api/materials"
     if action == "create":
@@ -588,20 +532,8 @@ def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         return _failed(task, f"unsupported materials route action: {action}")
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch.object(
                     materials_routes,
@@ -643,8 +575,6 @@ def _run_materials_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import inventory as inventory_routes
 
     expected = dict(task.get("expected") or {})
@@ -702,16 +632,10 @@ def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported inventory route action: {action}")
 
-    app = FastAPI()
-    app.include_router(inventory_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, inventory_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         with ExitStack() as stack:
             stack.enter_context(
                 _route_auth_fixture(
@@ -724,12 +648,6 @@ def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(inventory_routes, "_svc", lambda: service))
             stack.enter_context(
                 patch(
@@ -769,8 +687,6 @@ def _run_inventory_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     from datetime import date
-
-    from fastapi import FastAPI
 
     from app import db as host_db
     from app.db.models import Product, PurchaseOrder, PurchaseOrderItem, Supplier, Warehouse
@@ -830,17 +746,10 @@ def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported purchase route action: {action}")
 
-    app = FastAPI()
-    app.include_router(purchase_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, purchase_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "XCAGI_PRODUCT_SKU": "enterprise",
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, XCAGI_PRODUCT_SKU="enterprise")
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
@@ -896,12 +805,6 @@ def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                                 status="pending",
                             )
                         )
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(purchase_routes, "_svc", lambda: service))
             stack.enter_context(
                 patch(
@@ -943,8 +846,6 @@ def _run_purchase_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_finance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import finance as finance_routes
 
     expected = dict(task.get("expected") or {})
@@ -975,25 +876,11 @@ def _run_finance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported finance route action: {action}")
 
-    app = FastAPI()
-    app.include_router(finance_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, finance_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch("app.application.finance_app_service.FinanceAppService", return_value=service)
             )
@@ -1030,8 +917,6 @@ def _run_finance_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.product import routes as product_routes
 
     expected = dict(task.get("expected") or {})
@@ -1058,25 +943,11 @@ def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported products route action: {action}")
 
-    app = FastAPI()
-    app.include_router(product_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, product_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(patch.object(product_routes, "_svc", lambda: service))
             headers = {}
             if method == "DELETE":
@@ -1104,8 +975,6 @@ def _run_products_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.product import catalog_routes as product_compat_routes
 
     expected = dict(task.get("expected") or {})
@@ -1131,28 +1000,10 @@ def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any
     else:
         return _failed(task, f"unsupported products compat route action: {action}")
 
-    app = FastAPI()
-    app.include_router(product_compat_routes.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, product_compat_routes.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir, ExitStack() as stack:
-        stack.enter_context(_route_auth_fixture(client, repo))
-        stack.enter_context(
-            patch.dict(
-                os.environ,
-                {
-                    "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-                    "MODEL_USAGE_WALLET_BACKEND": "audit",
-                    "MODEL_USAGE_WALLET_REQUIRED": "",
-                },
-            )
-        )
-        stack.enter_context(
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            )
-        )
+        stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
         # The retired direct SQL functions no longer exist. Retain all four
         # original compatibility endpoints and observe canonical dispatch only.
         execute = stack.enter_context(
@@ -1178,9 +1029,6 @@ def _run_products_compat_route_agent_task(task: dict[str, Any]) -> dict[str, Any
 
 
 def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
-    from app import db as host_db
     from app.application.customer_app_service import CustomerApplicationService
     from app.db.models.purchase_unit import PurchaseUnit
     from app.fastapi_routes.domains.customer import routes as customer_routes
@@ -1188,7 +1036,6 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "create").strip().lower()
     body = dict(task.get("body") or {})
-    repo = _fixture_run_repository()
     service = Mock(wraps=CustomerApplicationService())
     deleted_ids: list[int] = []
     method = "POST"
@@ -1210,25 +1057,16 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     else:
         return _failed(task, f"unsupported customers route action: {action}")
 
-    app = FastAPI()
-    app.include_router(customer_routes.router)
-    client = _route_contract_client(app, task, repo)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir, ExitStack() as stack:
+        # Signed ERP approval, user, task and queue must share the original transaction.
+        queue = stack.enter_context(_isolated_task_execution_queue(Path(tmp_dir)))
+        customer_sessions = queue._session_factory
+        repo = _fixture_run_repository()
+        client = _route_contract_client(task, repo, customer_routes.router)
         stack.enter_context(
-            patch.dict(
-                os.environ,
-                {
-                    "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-                    "MODEL_USAGE_WALLET_BACKEND": "audit",
-                    "MODEL_USAGE_WALLET_REQUIRED": "",
-                    "XCAGI_PRODUCT_SKU": "enterprise",
-                },
-                clear=False,
-            )
+            patch.dict(os.environ, _route_wallet(tmp_dir, XCAGI_PRODUCT_SKU="enterprise"))
         )
-        stack.enter_context(_route_auth_fixture(client, repo, role_name="admin"))
-        customer_sessions = host_db.SessionLocal
-        engine = customer_sessions.kw["bind"]
+        stack.enter_context(_route_auth_fixture(client, repo, factory=customer_sessions))
         if action != "create":
             with customer_sessions.begin() as db:
                 db.add_all(
@@ -1241,29 +1079,20 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         stack.enter_context(
             patch(
                 "app.infrastructure.persistence.compat_db.compat_db_base.get_sync_engine",
-                return_value=engine,
+                return_value=customer_sessions.kw["bind"],
             )
         )
         stack.enter_context(patch("app.application.get_customer_app_service", return_value=service))
-        stack.enter_context(
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            )
-        )
         stack.enter_context(
             patch(
                 "app.mod_sdk.erp_customers_facade.is_erp_customers_via_service_enabled",
                 return_value=False,
             )
         )
-        headers = {}
         if method == "DELETE":
-            response = client.delete(path, headers=headers)
-        elif method == "PUT":
-            response = client.put(path, json=body, headers=headers)
+            response = client.delete(path)
         else:
-            response = client.post(path, json=body, headers=headers)
+            response = client.request(method, path, json=body)
         if action in {"delete", "batch_delete"}:
             with customer_sessions() as db:
                 remaining_ids = {
@@ -1272,7 +1101,7 @@ def _run_customers_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
                 }
             deleted_ids = sorted({7, 8} - remaining_ids)
 
-    payload, run, checks = _route_agent_checks(response, expected, repo)
+        payload, run, checks = _route_agent_checks(response, expected, repo)
     if action in {"delete", "batch_delete"}:
         _check_equal(
             checks, "deleted_customer_ids", deleted_ids, expected.get("deleted_customer_ids", [])
@@ -1328,8 +1157,6 @@ def _route_agent_checks(response, expected, repo, *, check_agent_status=True, ch
 
 
 def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app import db as host_db
     from app.db.models.shipment import ShipmentRecord
     from app.fastapi_routes import shipment_orders
@@ -1358,16 +1185,10 @@ def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, An
     elif action != "create":
         return _failed(task, f"unsupported shipment records route action: {action}")
 
-    app = FastAPI()
-    app.include_router(shipment_orders.router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, shipment_orders.router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             if action in {"update", "delete"}:
@@ -1395,12 +1216,6 @@ def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, An
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
                 patch("app.bootstrap.get_shipment_application_service_core", return_value=service)
-            )
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
             )
             stack.enter_context(patch.object(shipment_orders, "_svc", lambda: service))
             stack.enter_context(
@@ -1446,8 +1261,6 @@ def _run_shipment_records_route_agent_task(task: dict[str, Any]) -> dict[str, An
 
 
 def _run_shipment_orders_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import shipment_orders
 
     expected = dict(task.get("expected") or {})
@@ -1510,26 +1323,13 @@ def _run_shipment_orders_route_agent_task(task: dict[str, Any]) -> dict[str, Any
         else:
             return _failed(task, f"unsupported shipment orders route action: {action}")
 
-        app = FastAPI()
-        app.include_router(shipment_orders.router)
-        client = _route_contract_client(app, task, repo)
+        client = _route_contract_client(task, repo, shipment_orders.router)
 
-        env_patch = {
-            "XCAGI_DATA_DIR": str(Path(tmp_dir)),
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, XCAGI_DATA_DIR=str(Path(tmp_dir)))
         with ExitStack() as stack:
             # Exercise the current owned enterprise route with its real login scope.
             stack.enter_context(_route_auth_fixture(client, repo, tenant_id=7))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(shipment_orders, "_svc", lambda: service))
             headers = {}
             response = client.request(method, path, json=body, headers=headers)
@@ -1556,8 +1356,6 @@ def _run_shipment_orders_route_agent_task(task: dict[str, Any]) -> dict[str, Any
 
 
 def _run_print_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes import print_routes
 
     expected = dict(task.get("expected") or {})
@@ -1627,25 +1425,12 @@ def _run_print_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         else:
             return _failed(task, f"unsupported print route action: {action}")
 
-        app = FastAPI()
-        app.include_router(print_routes.router)
-        client = _route_contract_client(app, task, repo)
+        client = _route_contract_client(task, repo, print_routes.router)
 
-        env_patch = {
-            "XCAGI_PRINT_ALLOWED_ROOTS": str(Path(tmp_dir)),
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, XCAGI_PRINT_ALLOWED_ROOTS=str(Path(tmp_dir)))
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(patch.object(print_routes, "_svc", lambda: service))
             stack.enter_context(patch("app.services.get_printer_service", return_value=service))
             stack.enter_context(
@@ -1682,8 +1467,6 @@ def _run_print_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_tools_execute_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
     from app.fastapi_routes.tools_execute import router as tools_execute_router
 
@@ -1691,27 +1474,12 @@ def _run_tools_execute_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     repo = _fixture_run_repository()
     ocr_domain = Mock()
     ocr_domain.emit_ocr_requested.return_value = bool(task.get("mock_publish_result", True))
-    app = FastAPI()
-    app.include_router(router)
     # tools/execute 已从 system routes 拆出；eval 需单独挂载 always-on 路由。
-    app.include_router(tools_execute_router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router, tools_execute_router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch("app.neuro_bus.domains.ocr_domain.get_ocr_domain", return_value=ocr_domain)
             )
@@ -1746,32 +1514,16 @@ def _run_tools_execute_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_templates_analyze_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
     filename = str(task.get("filename") or "shipment-template.xlsx")
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.services.document_templates_service._extract_structured_excel_preview",
@@ -1847,16 +1599,13 @@ def _run_templates_analyze_route_agent_task(task: dict[str, Any]) -> dict[str, A
 
 
 def _run_excel_skill_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
     from openpyxl import Workbook
 
     from app.fastapi_routes.domains.excel.excel_routes import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
     route_path = str(task.get("path") or "/api/skills/analyze/excel")
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
@@ -1872,18 +1621,10 @@ def _run_excel_skill_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
         body.setdefault("file_path", str(xlsx_path))
         body.setdefault("sheet_name", ws.title)
 
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         with (
             _route_auth_fixture(client, repo),
             patch.dict(os.environ, env_patch, clear=False),
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            ),
         ):
             response = client.post(
                 route_path,
@@ -1903,22 +1644,13 @@ def _run_excel_skill_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_label_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.excel.excel_routes import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         body = dict(
             task.get("body")
             or {
@@ -1928,14 +1660,7 @@ def _run_label_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
             }
         )
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch(
                     "app.services.skills.label_template_generator.label_template_generator.analyze_image",
@@ -1980,8 +1705,6 @@ def _run_label_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]
 
 
 def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.domains.system.system_routes import router
 
     expected = dict(task.get("expected") or {})
@@ -1993,16 +1716,10 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
     else:
         path = "/api/templates/create"
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir)
         body = dict(task.get("body") or {})
         if action == "update":
             body.setdefault("id", "db:1")
@@ -2043,10 +1760,6 @@ def _run_document_template_route_agent_task(task: dict[str, Any]) -> dict[str, A
         with (
             _route_auth_fixture(client, repo),
             patch.dict(os.environ, env_patch, clear=False),
-            patch(
-                "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                return_value=repo,
-            ),
             patch(patch_target, return_value=(mocked_response, mocked_status)),
         ):
             response = client.post(
@@ -2143,12 +1856,6 @@ def _run_agent_run_memory_trace_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_memory_v2_lifecycle_task(task: dict[str, Any]) -> dict[str, Any]:
-    from app.domain.shared_services.user_memory_service import (
-        UserMemoryService,
-        reset_user_memory_service,
-    )
-    from app.services import user_memory_service as memory_module
-
     expected = dict(task.get("expected") or {})
     checks: list[dict[str, Any]] = []
     user_id = str(task.get("user_id") or "eval-user")
@@ -2158,53 +1865,47 @@ def _run_memory_v2_lifecycle_task(task: dict[str, Any]) -> dict[str, Any]:
     entity_key = str(task.get("entity_key") or "customer_alias:acme")
     entity_value = task.get("entity_value", corrected_value)
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        memory_path = Path(tmp_dir) / "memory_store.json"
-        with (
-            patch.object(memory_module, "MEMORY_DIR", tmp_dir),
-            patch.object(memory_module, "JSON_MEMORY_PATH", str(memory_path)),
-        ):
-            reset_user_memory_service()
-            memory_module.UserMemoryStore._instance = None
-            svc = UserMemoryService(storage_type="json")
+    with tempfile.TemporaryDirectory() as tmp_dir, _isolated_memory_store(Path(tmp_dir)) as memory:
+        svc = memory.UserMemoryService(storage_type="json")
 
-            proposed = svc.propose_memory_candidate(
-                user_id,
-                "preference",
-                key,
-                value,
-                confidence=float(task.get("confidence") or 0.8),
-                evidence=[{"source": "agent_eval"}],
-            )
-            duplicate = svc.propose_memory_candidate(user_id, "preference", key, value)
-            preference_before = svc.get_preference(user_id, key)
-            candidate = dict(proposed.get("candidate") or {})
-            confirmed = svc.confirm_memory_candidate(user_id, str(candidate.get("memory_id") or ""))
-            corrected = svc.correct_memory(
-                user_id,
-                str(candidate.get("memory_id") or ""),
-                value=corrected_value,
-                reason="eval correction",
-            )
+        proposed = svc.propose_memory_candidate(
+            user_id,
+            "preference",
+            key,
+            value,
+            confidence=float(task.get("confidence") or 0.8),
+            evidence=[{"source": "agent_eval"}],
+        )
+        duplicate = svc.propose_memory_candidate(user_id, "preference", key, value)
+        preference_before = svc.get_preference(user_id, key)
+        candidate = dict(proposed.get("candidate") or {})
+        confirmed = svc.confirm_memory_candidate(user_id, str(candidate.get("memory_id") or ""))
+        corrected = svc.correct_memory(
+            user_id,
+            str(candidate.get("memory_id") or ""),
+            value=corrected_value,
+            reason="eval correction",
+        )
 
-            entity = svc.propose_memory_candidate(user_id, "entity", entity_key, entity_value)
-            entity_candidate = dict(entity.get("candidate") or {})
-            svc.confirm_memory_candidate(user_id, str(entity_candidate.get("memory_id") or ""))
-            deleted = svc.delete_memory(
-                user_id,
-                str(entity_candidate.get("memory_id") or ""),
-                reason="eval cleanup",
-            )
+        entity = svc.propose_memory_candidate(user_id, "entity", entity_key, entity_value)
+        entity_candidate = dict(entity.get("candidate") or {})
+        svc.confirm_memory_candidate(user_id, str(entity_candidate.get("memory_id") or ""))
+        deleted = svc.delete_memory(
+            user_id,
+            str(entity_candidate.get("memory_id") or ""),
+            reason="eval cleanup",
+        )
 
-            summary = svc.get_memory_v2_summary(user_id)
-            memory_summary = svc.get_memory_summary(user_id)
-            active_records = svc.list_memories(user_id, status="active")
-            deleted_records = svc.list_memories(user_id, status="deleted")
-            preference_after_correct = svc.get_preference(user_id, key)
-            persisted = memory_path.exists()
-
-            reset_user_memory_service()
-            memory_module.UserMemoryStore._instance = None
+        summary = svc.get_memory_v2_summary(user_id)
+        memory_summary = svc.get_memory_summary(user_id)
+        active_records = svc.list_memories(user_id, status="active")
+        deleted_records = svc.list_memories(user_id, status="deleted")
+        preference_after_correct = svc.get_preference(user_id, key)
+        memory.reset_user_memory_service()
+        persisted = (
+            memory.configured_memory_path().is_file()
+            and memory.get_user_memory_service().get_preference(user_id, key) == corrected_value
+        )
 
     _check_equal(checks, "candidate_created", proposed.get("created"), True)
     _check_equal(checks, "duplicate_created", duplicate.get("created"), False)
@@ -2279,7 +1980,6 @@ def _run_memory_v2_planner_context_task(task: dict[str, Any]) -> dict[str, Any]:
     from starlette.requests import Request
 
     from app.application.agent_task_context import scoped_personal_memory_id
-    from app.domain.shared_services.user_memory_service import UserMemoryService, UserMemoryStore
     from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
     from app.infrastructure.auth.agent_principal import require_agent_principal
 
@@ -2293,9 +1993,7 @@ def _run_memory_v2_planner_context_task(task: dict[str, Any]) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as root, ExitStack() as stack:
         stack.enter_context(_authenticated_route_fixture(client))
-        stack.enter_context(patch.object(UserMemoryService, "_instance", None))
-        stack.enter_context(patch.object(UserMemoryStore, "_instance", None))
-        stack.enter_context(patch.dict(os.environ, {"XCAGI_LONG_TERM_MEMORY_BACKEND": "legacy"}))
+        memory = stack.enter_context(_isolated_memory_store(Path(root)))
         from app.application.user_memory_vector_app_service import (
             UserMemoryRagApplicationService,
             UserMemoryVectorIngestApplicationService,
@@ -2319,13 +2017,8 @@ def _run_memory_v2_planner_context_task(task: dict[str, Any]) -> dict[str, Any]:
                 return_value=ingest,
             )
         )
-        memory_service = UserMemoryService(storage_type="memory")
-        stack.enter_context(
-            patch(
-                "app.domain.shared_services.user_memory_service.get_user_memory_service",
-                return_value=memory_service,
-            )
-        )
+        memory_service = memory.UserMemoryService(storage_type="memory")
+        stack.enter_context(patch.object(memory, "_user_memory_service", memory_service))
         recalled = stack.enter_context(
             patch.object(
                 memory_service,

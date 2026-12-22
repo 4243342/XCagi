@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
@@ -95,9 +94,10 @@ def test_signed_audit_pair_rechecks_installation_and_current_session(
     assert original["missing_key_records"] == [3]
     run = employee_audit_runner(request_runtime_context(worker.request))
     assert run(payload) == original
-    grant(worker, [MODULE_ID])
-    with pytest.raises(PermissionError):
-        run(payload)
+    for remaining in ([MODULE_ID], [EMPLOYEE_ID]):
+        grant(worker, remaining)
+        with pytest.raises(PermissionError):
+            run(payload)
     grant(worker, [MODULE_ID, EMPLOYEE_ID])
     assert run(payload) == original
     ok, detail = employees.uninstall_pack(EMPLOYEE_ID)

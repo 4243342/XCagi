@@ -1,10 +1,12 @@
 <template>
-  <div class="auth-page">
+  <div class="auth-page signup-page">
     <div class="auth-card">
       <h2>创建 XCAGI 账号</h2>
       <p class="auth-intro">注册后继续当前购买或免费体验。</p>
       <div v-if="err" role="alert" class="flash flash-err">{{ err }}</div>
       <form @submit.prevent="doRegister">
+        <button v-if="!generated" type="button" class="btn generate" :disabled="loading || !!username || !!password" @click="generate">自动生成账号和初始密码</button>
+        <p v-else class="generated-note" role="status">请先保存账号和初始密码，关闭页面后不再显示。</p>
         <div class="form-group">
           <label for="register-username">用户名</label>
           <input id="register-username" class="input" v-model="username" required minlength="2" maxlength="64" autocomplete="username" />
@@ -43,8 +45,8 @@
           </div>
         </div>
         <div class="form-group">
-          <label for="register-password">密码</label>
-          <input id="register-password" class="input" type="password" v-model="password" required minlength="6" autocomplete="new-password" />
+          <div class="password-label"><label for="register-password">密码</label><button v-if="generated" type="button" class="link reveal" @click="reveal = !reveal">{{ reveal ? '隐藏密码' : '查看初始密码' }}</button></div>
+          <input id="register-password" class="input" :type="reveal ? 'text' : 'password'"  v-model="password" required minlength="6" autocomplete="new-password" />
         </div>
         <button type="submit" class="btn btn-primary-solid btn-block" :disabled="loading">
           {{ loading ? '注册中...' : '注册' }}
@@ -61,6 +63,7 @@
 import { ref, computed, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/api'
+import { rememberSignupSecret } from '../../infrastructure/storage/tokenStore'
 import { pickRegistrationNextFromRoute } from '@/authPaths'
 
 const router = useRouter()
@@ -69,6 +72,12 @@ const username = ref('')
 const email = ref('')
 const verificationCode = ref('')
 const password = ref('')
+const generated = ref('')
+const reveal = ref(false)
+function generate() {
+  username.value = 'xc_' + crypto.randomUUID().slice(0, 13).replace('-', '')
+  generated.value = password.value = crypto.randomUUID().replaceAll('-', '')
+}
 const loading = ref(false)
 const sendCodeLoading = ref(false)
 const err = ref('')
@@ -132,7 +141,11 @@ async function doRegister() {
       err.value = '请先点击「获取验证码」，填写邮件中的 6 位验证码'
       return
     }
-    await api.register(username.value, password.value, em, em ? code : '')
+    const result = await api.register(username.value, password.value, em, em ? code : '')
+    if (generated.value && generated.value === password.value) {
+      const account = result as { user?: { id?: number } }
+      rememberSignupSecret(Number(account.user?.id), generated.value)
+    }
     await router.replace(registrationNext.value)
   } catch (e) {
     err.value = (e as Error)?.message || String(e)
@@ -143,6 +156,13 @@ async function doRegister() {
 </script>
 
 <style scoped>
+.signup-page { padding-block:clamp(12px, 3vh, 32px); }
+.signup-page .auth-card { width:min(440px,100%); padding:clamp(18px,3.5vh,32px); }
+.generate,.generated-note { width:100%; margin:0 0 16px; padding:10px; line-height:1.5; font-size:14px; border-radius:10px; color:var(--wb-accent-primary); background:color-mix(in srgb,currentColor 7%,transparent); }
+.password-label { display:flex; justify-content:space-between; align-items:baseline; }
+.reveal { padding:0; background:none; border:0; font-size:13px; cursor:pointer; }
+.signup-page .auth-footer { margin:14px 0 0; }
+
 .auth-intro {
   margin: -10px 0 22px;
   color: var(--wb-text-muted, #6e6e73);

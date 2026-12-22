@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tempfile
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -114,6 +116,8 @@ def xiaox_eval_runtime(stack: ExitStack, root: Path, client, task: dict):
         refresh_xiaox_receipts,
         resume_ready_xiaox_runs,
     )
+    from tests.fixtures.xiaox_goal_review import response as goal_review_response
+    from tests.fixtures.xiaox_http_runtime import fixture_task_complexity
     from tests.fixtures.xiaox_qualification import synthetic_qualification
 
     repository = SQLAlchemyAgentRunRepository(session_factory=host_db.HostSessionLocal)
@@ -174,32 +178,21 @@ def xiaox_eval_runtime(stack: ExitStack, root: Path, client, task: dict):
         else:
             state.inventory_requests.append(prompt)
         review = _scripted_model_response(task, prompt)
-        return httpx.Response(
-            200,
-            json={
-                "id": "resp_offline_fixture",
-                "object": "response",
-                "created_at": 1,
-                "model": body["model"],
-                "status": "completed",
-                "output": [
-                    {
-                        "type": "message",
-                        "id": "msg_offline_fixture",
-                        "role": "assistant",
-                        "status": "completed",
-                        "content": [
-                            {
-                                "type": "output_text",
-                                "text": json.dumps(review, ensure_ascii=False),
-                                "annotations": [],
-                            }
-                        ],
-                    }
-                ],
-                "usage": {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
-            },
+        reply = goal_review_response(review)
+        reply.update(
+            id="resp_offline_fixture",
+            model=body["model"],
+            usage={"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
         )
+        reply["output"][0]["id"] = "msg_offline_fixture"
+        if body.get("stream"):
+            event = {"type": "response.completed", "sequence_number": 0, "response": reply}
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=f"event: response.completed\ndata: {json.dumps(event)}\n\n",
+            )
+        return httpx.Response(200, json=reply)
 
     class Server(LocalRuntimeServer):
         def __init__(self, app):
@@ -234,41 +227,11 @@ def xiaox_eval_runtime(stack: ExitStack, root: Path, client, task: dict):
             bridge = state.servers[-1].state.xiaox_tool_bridge
             actions = task.get("runtime_actions", [])
             if actions:
-                # 复现 SDK 侧提交一次复杂度评估的既有流程，使原派遣与审批继续被核验。
-                from app.domain.task_lifecycle.task_complexity import DIMENSIONS
-
-                message = task["message"]
                 current = bridge.invoke(self.config.mcp_token, "assess_task", {})
-                assessment = {
-                    "intent": "execution",
-                    "explicit_goals": [
-                        {
-                            "goal_id": "fixture-goal",
-                            "source_id": "request",
-                            "source_excerpt": message,
-                            "text": message,
-                        }
-                    ],
-                    "implicit_prerequisites": [],
-                    "constraints": [],
-                    "conflicts": [],
-                    "dimensions": {
-                        name: {"score": 0, "confidence": 0.9, "evidence": [message]}
-                        for name in DIMENSIONS
-                    },
-                    "required_tools": sorted(
-                        {f"{row['tool_id']}.{row['action']}" for row in actions}
-                    ),
-                    "dependency_edges": [],
-                    "collaboration": {
-                        "needed": False,
-                        "benefit": 0.0,
-                        "cost": 0.0,
-                        "reason": "离线夹具不使用协作委派",
-                    },
-                    "persistent_goal": {"requested": False, "evidence": []},
-                    "confidence": 0.9,
-                }
+                assessment = fixture_task_complexity(
+                    source=task["message"],
+                    tools=sorted({f"{row['tool_id']}.{row['action']}" for row in actions}),
+                )
                 view = current.get("complexity") or {}
                 bridge.invoke(
                     self.config.mcp_token,
@@ -384,23 +347,10 @@ def run_owned_attachment_task(task):
     from app.infrastructure.auth.agent_principal import require_agent_principal
     from app.infrastructure.tenant_scope import tenant_scope
 
-    try:
-        from evals.run_agent_eval import (
-            _authenticated_route_fixture,
-            _check_equal,
-            _check_event_types,
-            _check_tool_calls,
-            _result,
-        )
-    except ModuleNotFoundError:
-        # 脚本直跑时评测入口模块名为 __main__，避免重复执行
-        from __main__ import (
-            _authenticated_route_fixture,
-            _check_equal,
-            _check_event_types,
-            _check_tool_calls,
-            _result,
-        )
+    if __package__:
+        from evals import run_agent_eval as harness
+    else:
+        import __main__ as harness
 
     expected = task["expected"]
     kind = task["attachment_kind"]
@@ -434,10 +384,11 @@ def run_owned_attachment_task(task):
         filename, mime = "policy.pdf", "application/pdf"
     raw.seek(0)
     checks = []
+    check = partial(harness._check_equal, checks)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as root, ExitStack() as stack:
         stack.enter_context(patch.dict("os.environ", {"XCAGI_DATA_DIR": root}))
         client = SimpleNamespace(headers={})
-        stack.enter_context(_authenticated_route_fixture(client, role_name="admin"))
+        stack.enter_context(harness._authenticated_route_fixture(client, role_name="admin"))
         runtime = xiaox_eval_runtime(stack, Path(root), client, task)
         if kind == "image":
             stack.enter_context(
@@ -501,83 +452,87 @@ def run_owned_attachment_task(task):
         )
         run = runtime.start(context)
         initial = run.status
-        _check_equal(checks, "no_knowledge_write_before_approval", ingest.call_count, 0)
-        _check_equal(
-            checks, "no_business_write_before_approval", products.create_product.call_count, 0
-        )
+        check("no_knowledge_write_before_approval", ingest.call_count, 0)
+        check("no_business_write_before_approval", products.create_product.call_count, 0)
         if expected.get("continue_after_approval"):
             run = runtime.approve(run)
         if kind == "excel":
-            _check_equal(checks, "approved_business_write", products.create_product.call_count, 1)
+            check("approved_business_write", products.create_product.call_count, 1)
         if task.get("explicit_knowledge_import"):
-            _check_equal(checks, "explicit_approved_knowledge_write", ingest.call_count, 1)
-            _check_equal(
-                checks,
+            check("explicit_approved_knowledge_write", ingest.call_count, 1)
+            check(
                 "no_model_file_path",
                 bool(ingest.call_args and not ingest.call_args.kwargs.get("file_path")),
                 True,
             )
-        _check_equal(
-            checks,
+        check(
             "parsed_evidence_reaches_model",
             bool(runtime.inputs and evidence in runtime.inputs[0]),
             True,
         )
-        _check_equal(
-            checks,
+        source = run.artifacts[0] if run.artifacts else None
+        metadata = source.metadata if source else {}
+        check(
             "source_artifact_is_owned",
             bool(
-                run.artifacts
-                and run.artifacts[0].source == "owned_elt_upload"
-                and run.artifacts[0].metadata.get("upload_id") == upload["upload_id"]
-                and run.artifacts[0].metadata.get("parser_used") == "owned_upload"
+                source
+                and source.source == "owned_elt_upload"
+                and metadata.get("upload_id") == upload["upload_id"]
+                and metadata.get("parser_used") == "owned_upload"
             ),
             True,
         )
-        _check_equal(
-            checks, "source_has_no_path", run.artifacts[0].uri if run.artifacts else None, ""
-        )
-        _check_equal(
-            checks,
-            "source_does_not_implicitly_ingest",
-            run.artifacts[0].metadata.get("skip_dataset_ingest") if run.artifacts else None,
-            True,
-        )
-        _check_equal(checks, "initial_status", initial, expected["initial_status"])
-        _check_equal(checks, "final_status", run.status, expected["final_status"])
+        check("source_has_no_path", source.uri if source else None, "")
+        check("source_does_not_implicitly_ingest", metadata.get("skip_dataset_ingest"), True)
+        check("initial_status", initial, expected["initial_status"])
+        check("final_status", run.status, expected["final_status"])
+        result = run.final_output["xiaox_result"]
+        report = run.metadata.get("runtime_goal_verification") or {}
+        direct = run.metadata.get("runtime_completion_basis") == "receipts"
+        if direct:
+            check("no_independent_review", len(runtime.reviews), 0)
+            if kind == "pdf":
+                check("receipt_basis", report.get("status"), "not_required")
+                check("receipt_coverage", result["goal_coverage"]["completed"], True)
         if kind == "image":
-            # OCR is model context, not independently verified file evidence.
-            # A malformed review also blocks: require an actual unmet assessment.
-            report = run.metadata.get("runtime_goal_verification") or {}
-            for key, value in (
-                ("status", "needs_work"),
-                ("accepted", False),
-                ("error_code", "goal_verification_required"),
-            ):
-                _check_equal(checks, "ocr_review_" + key, report.get(key), value)
-            _check_equal(
-                checks,
-                "ocr_has_no_verified_file_evidence",
-                bool(runtime.reviews)
-                and all(prompt.get("file_evidence") == {} for prompt in runtime.reviews),
-                True,
-            )
             from app.application.agent_runtime.chat_file_sources import released_chat_file_sources
-
-            _check_equal(
-                checks,
-                "ocr_publishes_no_verified_sources",
-                released_chat_file_sources(
-                    run,
-                    {
-                        "run_id": run.run_id,
-                        "ok": run.status == "completed",
-                        "execution_state": run.status,
-                        "output": run.final_output,
-                    },
-                ),
-                [],
+            from app.domain.task_lifecycle.agent_runtime_contract import (
+                goal_answers,
+                goal_evidence_snapshot,
+                runtime_file_evidence,
             )
+
+            contract = run.metadata["runtime_goal_contract"]
+            snapshot = goal_evidence_snapshot(
+                contract, [], task["runtime_reply"], goal_answers(run)
+            )
+            check(
+                "ocr_has_no_verified_file_evidence", runtime_file_evidence(contract, snapshot), {}
+            )
+            check("ocr_publishes_no_verified_sources", released_chat_file_sources(run, result), [])
+            if direct:
+                check("ocr_blocked", result.get("error_code"), "attachment_evidence_missing")
+                check("ocr_reply_withheld", result.get("reply_completed"), False)
+                check("ocr_no_public_claim", task["runtime_reply"] in result["output"], False)
+                check("ocr_no_response", result["goal_response"], "")
+                check(
+                    "ocr_no_assistant_message",
+                    any(item["role"] == "assistant" for item in result["session_messages"]),
+                    False,
+                )
+            else:
+                for key, value in (
+                    ("status", "needs_work"),
+                    ("accepted", False),
+                    ("error_code", "goal_verification_required"),
+                ):
+                    check("ocr_review_" + key, report.get(key), value)
+                check(
+                    "ocr_review_sources",
+                    bool(runtime.reviews)
+                    and all(prompt.get("file_evidence") == {} for prompt in runtime.reviews),
+                    True,
+                )
         from app.infrastructure.xiaox.binding import XiaoxBindingStore
 
         children = [
@@ -586,20 +541,12 @@ def run_owned_attachment_task(task):
         ]
         calls = [call for child in children for call in child.tool_calls]
         events = [*run.events, *(event for child in children for event in child.events)]
-        _check_equal(checks, "runtime", run.metadata.get("runtime_type"), "xiaox")
-        _check_equal(checks, "no_retired_plan", "runtime_frozen_plan" in run.metadata, False)
-        _check_tool_calls(checks, calls, expected.get("tool_calls", []))
-        _check_event_types(checks, events, expected["event_types"])
-        import hashlib
-
-        _check_equal(
-            checks,
-            "source_hash",
-            run.artifacts[0].metadata.get("sha256") if run.artifacts else None,
-            hashlib.sha256(raw.getvalue()).hexdigest(),
-        )
-        _check_equal(
-            checks,
+        check("runtime", run.metadata.get("runtime_type"), "xiaox")
+        check("no_retired_plan", "runtime_frozen_plan" in run.metadata, False)
+        harness._check_tool_calls(checks, calls, expected.get("tool_calls", []))
+        harness._check_event_types(checks, events, expected["event_types"])
+        check("source_hash", metadata.get("sha256"), hashlib.sha256(raw.getvalue()).hexdigest())
+        check(
             "source_implicit_ingest_count",
             sum(
                 a.metadata.get("dataset_ingest") is not None
@@ -614,7 +561,7 @@ def run_owned_attachment_task(task):
             "steps": [step.to_dict() for child in children for step in child.steps],
             "events": [event.to_dict() for event in events],
         }
-    return _result(
+    return harness._result(
         task,
         checks,
         {

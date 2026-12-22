@@ -2,8 +2,24 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Index, Integer, String, Text, UniqueConstraint, event, false
+from sqlalchemy import (
+    Boolean,
+    Column,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    bindparam,
+    event,
+    false,
+    literal_column,
+)
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.schema import CreateIndex
 
 from app.db.db_base import Base
 
@@ -26,11 +42,71 @@ class AgentRunRecord(Base):
     updated_at: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
 
 
+TASK_ID_PATH = "$.metadata.task_context.task_id"
+TASK_INDEX = "ix_agent_runs_user_task_v1"
+# SQLite keeps integer 0 distinct from every text ID, including "0". Non-strict
+# payloads and ambiguous scalars must still pass through the original decoder.
+_TASK_KEY = f"""CASE WHEN json_valid(payload_json) THEN
+    CASE coalesce(json_type(payload_json, '{TASK_ID_PATH}'), 'null')
+        WHEN 'text' THEN json_extract(payload_json, '{TASK_ID_PATH}')
+        WHEN 'null' THEN '' ELSE 0 END ELSE 0 END"""
+TASK_INDEX_COLUMNS = f"user_id, ({_TASK_KEY})"
+RECOVERY_INDEX = "ix_agent_runs_recovery_user_v1"
+# A negative result alone may skip recovery discovery. Escaped keys, strategy
+# events and possible history/evaluation rows retain the original scoped window.
+# SQLite reads the first duplicate member, Python the last. Keep ambiguous
+# paths, but ordinary goal contracts with request.history need no observation.
+_REPEATED = " OR ".join(
+    f"json_type(json_remove(payload_json, '{path}'), '{path}') IS NOT NULL"
+    for path in ("$.metadata", "$.metadata.plan_revision", "$.metadata.recovery_learning")
+)
+_RECOVERY = f"""CASE
+    WHEN typeof(payload_json) <> 'text' OR instr(payload_json, char(92)||'u')
+         OR instr(payload_json, 'recovery.strategy_') THEN 1
+    WHEN (instr(payload_json, '"history"') AND instr(payload_json, '"plan_revision"'))
+      OR (instr(payload_json, '"evaluation"') AND instr(payload_json, '"recovery_learning"'))
+    THEN CASE WHEN NOT json_valid(payload_json) THEN 1 ELSE
+         json_type(payload_json, '$.metadata') IS NOT 'object'
+         OR json_type(payload_json, '$.metadata.plan_revision.history') IS NOT NULL
+         OR json_type(payload_json, '$.metadata.recovery_learning.evaluation') IS NOT NULL
+         OR {_REPEATED} END ELSE 0 END"""
+SQLITE_RECOVERY = literal_column(f"({_RECOVERY})")
+# Keep this SQLite-only partial index out of shared metadata and autogeneration.
+_RECOVERY_INDEX = Index(
+    RECOVERY_INDEX,
+    Table(AgentRunRecord.__tablename__, MetaData(), Column("user_id")).c.user_id,
+    sqlite_where=SQLITE_RECOVERY,
+)
+# The host schema validator supplies the CREATE INDEX prefix.
+RECOVERY_DDL = str(CreateIndex(_RECOVERY_INDEX).compile(dialect=sqlite.dialect())).removeprefix(
+    "CREATE INDEX "
+)
+
+
+def sqlite_task_candidates(task_ids: set[str]):
+    keys = bindparam("task_keys", [0, *sorted(task_ids)], expanding=True)
+    return literal_column(_TASK_KEY).in_(keys)
+
+
+def install_task_index(connection) -> None:
+    if connection.dialect.name == "sqlite":
+        from app.db.cron_discovery_index import create_index
+
+        create_index(connection, TASK_INDEX, "agent_runs", TASK_INDEX_COLUMNS)
+
+
+def install_recovery_index(connection) -> None:
+    if connection.dialect.name == "sqlite":
+        connection.execute(CreateIndex(_RECOVERY_INDEX, if_not_exists=True))
+
+
 @event.listens_for(AgentRunRecord.__table__, "after_create")
-def _install_cron_discovery_index(table, connection, **kwargs):
+def _install_run_indexes(table, connection, **kwargs):
     from app.db.cron_discovery_index import install
 
     install(connection)
+    install_task_index(connection)
+    install_recovery_index(connection)
 
 
 class AgentTaskRecord(Base):

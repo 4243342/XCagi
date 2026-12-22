@@ -539,7 +539,7 @@ def create_cross_module_task(**request: Any) -> UnifiedTaskResult:
             return _create_cross_module_task(**request)
     from app.application.agent_orchestrator.task_dispatcher import notify_agent_task_dispatcher
 
-    result = create_unified_task(**request, dispatch_ready=True)
+    result = create_unified_task(**request, dispatch_ready=True, client_attachment=True)
     if result.run.status == "queued" and not result.deduplicated:
         notify_agent_task_dispatcher()
     return result

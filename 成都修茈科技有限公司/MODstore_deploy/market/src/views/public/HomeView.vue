@@ -178,18 +178,19 @@
       :is-logged-in="isLoggedIn"
       :loading="loading"
       :items="items"
-      @open-upload="showUploadModal = true"
+      @open-upload="openUpload"
     />
 
     <!-- 上架素材模态框 -->
     <div v-if="showUploadModal" class="modal-overlay" @click="showUploadModal = false">
       <div class="modal-content" @click.stop>
         <div class="modal-header">
-          <h3>上架 AI 员工素材</h3>
+          <h3>上传 AI 员工包</h3>
           <button @click="showUploadModal = false" class="modal-close">&times;</button>
         </div>
         <div class="modal-body">
-          <form @submit.prevent="uploadEmployee">
+          <p v-if="uploadSuccess" class="success-message" role="status">{{ uploadSuccess }}</p>
+          <form v-else @submit.prevent="uploadEmployee">
             <div class="form-group">
               <label for="employee-name">员工名称</label>
               <input type="text" id="employee-name" v-model="uploadForm.name" required>
@@ -237,11 +238,10 @@
               <input type="file" id="employee-file" @change="handleFileChange" required>
             </div>
             <div v-if="uploadError" class="error-message">{{ uploadError }}</div>
-            <div v-if="uploadSuccess" class="success-message">上架成功！</div>
             <div class="form-actions">
               <button type="button" @click="showUploadModal = false" class="btn btn-secondary">取消</button>
               <button type="submit" class="btn btn-primary" :disabled="uploading">
-                {{ uploading ? '上传中...' : '上架' }}
+                {{ uploading ? '上传中...' : '上传' }}
               </button>
             </div>
           </form>
@@ -306,8 +306,8 @@ const { isLoggedIn, userLabel, workbenchLink, refreshLandingAuth } = useLandingA
 
 const {
   showUploadModal, uploadForm, uploadError, uploadSuccess, uploading,
-  handleFileChange, uploadEmployee,
-} = useUploadModal({ items })
+  openUpload, handleFileChange, uploadEmployee,
+} = useUploadModal()
 
 const {
   contactForm, contactSubmitting, contactError, contactSuccess, csIntakeActive,

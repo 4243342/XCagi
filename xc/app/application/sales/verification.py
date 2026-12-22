@@ -13,15 +13,11 @@ from app.application.sales.validation import finite_decimal
 
 def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, key: str) -> bool:
     """Reconcile each original stock move through later moves to its physical ledger."""
-    from app.db.models import InventoryLedger, InventoryTransaction, StorageLocation
-
     if len(rows) != len(outs):
         return False
     by_item = {movement.sales_order_item_id: movement for movement in outs}
     if len(by_item) != len(rows):
         return False
-    ledgers: dict[int, InventoryTransaction] = {}
-    original_movement_ids = {movement.id for movement in outs}
     for index, (item, quantity) in enumerate(zip(rows, shipped, strict=True)):
         movement = by_item.get(item.id)
         if movement is None:
@@ -41,15 +37,23 @@ def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, k
             or movement.ledger_id is None
         ):
             return False
+    return inventory_movements_match(db, tenant_id, outs)
+
+
+def inventory_movements_match(
+    db, tenant_id: int, originals, *, opening: tuple[str | None, int | None] | None = None
+) -> bool:
+    """Reconcile the original movements and all subsequent postings to the live balance."""
+    from app.db.models import InventoryLedger, InventoryTransaction, StorageLocation
+
+    ledgers: dict[int, InventoryTransaction] = {}
+    original_movement_ids = {movement.id for movement in originals}
+    for movement in originals:
         previous = ledgers.get(movement.ledger_id)
         if previous is None or movement.id < previous.id:
             ledgers[movement.ledger_id] = movement
     for ledger_id, first in ledgers.items():
-        ledger = (
-            db.query(InventoryLedger)
-            .filter(InventoryLedger.id == ledger_id, InventoryLedger.tenant_id == tenant_id)
-            .one_or_none()
-        )
+        ledger = db.query(InventoryLedger).filter_by(id=ledger_id, tenant_id=tenant_id).one_or_none()
         if ledger is None:
             return False
         quantity = finite_decimal(ledger.quantity)
@@ -66,49 +70,43 @@ def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, k
         running = finite_decimal(first.before_quantity)
         if running is None or running < 0:
             return False
-        location_id = first.location_id
-        valid_locations = {
-            row[0]
-            for row in db.query(StorageLocation.id).filter(
-                StorageLocation.tenant_id == tenant_id,
-                StorageLocation.warehouse_id == ledger.warehouse_id,
-            )
-        }
-        if location_id is not None and location_id not in valid_locations:
+        # A direct outbound command can omit batch and bin when exactly one
+        # physical ledger qualifies. The posting receipt freezes that selection.
+        location_id = first.location_id if opening is None else opening[1]
+        if opening is not None and opening[0] != ledger.batch_no:
             return False
+        locations = {location_id} if location_id is not None else set()
+        move = InventoryTransaction
+        # Keep Numeric columns typed; loading notes and ORM objects for every later
+        # posting adds work without contributing evidence to this balance check.
         movements = (
-            db.query(InventoryTransaction)
-            .filter(
-                InventoryTransaction.ledger_id == ledger_id,
-                InventoryTransaction.tenant_id == tenant_id,
-                InventoryTransaction.id >= first.id,
+            db.query(
+                move.id, move.product_id, move.warehouse_id, move.location_id, move.batch_no,
+                move.transaction_type, move.reference_type, move.document_posting,
+                move.before_quantity, move.after_quantity, move.quantity,
             )
-            .order_by(InventoryTransaction.id)
+            .filter(move.ledger_id == ledger_id, move.tenant_id == tenant_id, move.id >= first.id)
+            .order_by(move.id)
             .yield_per(1000)
         )
-        for movement in movements:
-            before = finite_decimal(movement.before_quantity)
-            after = finite_decimal(movement.after_quantity)
-            delta = finite_decimal(movement.quantity)
-            # A confirmed stock count can relocate this same ledger. Subsequent
-            # commands may omit their optional location; that does not erase the
-            # original sale's recorded location or prove another relocation.
+        for (
+            movement_id, product_id, warehouse_id, location, batch,
+            kind, reference, posting, before, after, delta,
+        ) in movements:
+            before, after, delta = finite_decimal(before), finite_decimal(after), finite_decimal(delta)
+            # Only an approved count can change the physical bin. Other commands
+            # may omit it, but a recorded bin must agree with the latest count.
+            if kind == "count" and reference == "inventory_count" and location is not None:
+                location_id = location
+                locations.add(location)
+            # Direct issues record requested filters, with the physical lot bound by ledger_id.
+            original = movement_id in original_movement_ids
+            implicit = kind == "out" and posting and (not original or opening is not None)
             if (
-                movement.transaction_type == "count"
-                and movement.reference_type == "inventory_count"
-                and movement.location_id is not None
-            ):
-                if movement.location_id not in valid_locations:
-                    return False
-                location_id = movement.location_id
-            if (
-                movement.product_id != ledger.product_id
-                or movement.warehouse_id != ledger.warehouse_id
-                or (
-                    (movement.id in original_movement_ids or movement.location_id is not None)
-                    and movement.location_id != location_id
-                )
-                or movement.batch_no != ledger.batch_no
+                product_id != ledger.product_id
+                or warehouse_id != ledger.warehouse_id
+                or (location != location_id and (location is not None or (original and not implicit)))
+                or (batch != ledger.batch_no and not (implicit and batch is None))
                 or before is None
                 or before != running
                 or after is None
@@ -117,10 +115,20 @@ def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, k
                 or before + delta != after
             ):
                 return False
+            original_movement_ids.discard(movement_id)
             running = after
         if running != quantity or location_id != ledger.location_id:
             return False
-    return True
+        bins = sorted(locations)
+        for start in range(0, len(bins), 200):
+            ids = bins[start : start + 200]
+            if db.query(StorageLocation.id).filter(
+                StorageLocation.tenant_id == tenant_id,
+                StorageLocation.warehouse_id == ledger.warehouse_id,
+                StorageLocation.id.in_(ids),
+            ).count() != len(ids):
+                return False
+    return not original_movement_ids
 
 
 def verify_closed_loop(payload: dict[str, Any], *, db: Session | None = None) -> dict[str, Any]:
@@ -316,9 +324,9 @@ def verify_agent_closed_loop_read(
     step: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict:
     """Independently re-read the complete sales observation, without replaying a command."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.agent_orchestrator.verification_transactions import _transaction_read_scope
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.utils.json_safe import json_safe
 
     source = "sales_closed_loop_sql"
@@ -358,7 +366,6 @@ def verify_agent_closed_loop(
     step: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Bind the original sales transaction receipt to current, read-only ledger evidence."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
@@ -372,6 +379,7 @@ def verify_agent_closed_loop(
     )
     from app.application.sales.idempotency import closed_loop_payment_key
     from app.db.models import InventoryTransaction, ReceivableAllocation, SalesOrder
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     source = "sales_closed_loop_sql"
     payload, data = step.params.get("payload"), output.get("data")

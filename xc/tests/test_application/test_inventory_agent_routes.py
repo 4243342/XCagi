@@ -45,7 +45,7 @@ def _assert_inventory_run(repo: InMemoryAgentRunRepository, run_id: str, action:
     assert report["accepted"] is False and report["status"] == "inconclusive"
     assert report["code"] == (
         "result_inventory_identity_missing"
-        if action in {"stock_in", "stock_out"}
+        if action in {"stock_in", "stock_out", "transfer"}
         else "result_verifier_unavailable"
     )
     assert all(check["status"] != "passed" for check in report["checks"])
@@ -63,152 +63,72 @@ def _assert_unverified_payload(response) -> None:
     assert payload["outcome"] == "unknown"
 
 
+@pytest.fixture
+def approved_request(tmp_path, monkeypatch, local_tools, trusted_actor):
+    repo, svc = InMemoryAgentRunRepository(), MagicMock()
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+    monkeypatch.delenv("MODEL_USAGE_WALLET_REQUIRED", raising=False)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
+    )
+
+    def send(action, method, path, payload, result, *, movement=False):
+        permissions = [f"tool.inventory.{action}"]
+        if movement:
+            permissions.append("tool.inventory.query_transactions")
+        actor = trusted_actor(user_id=17, permissions=permissions)
+        client = ApprovedCapabilityClient(_client(svc, monkeypatch, actor), repo, actor)
+        handler = getattr(svc, f"inventory_{path[1:]}" if movement else action)
+        handler.return_value = result
+        response = client.request(
+            method, "/api/inventory" + path, json=payload, headers={"X-User-Id": "tenant-a"}
+        )
+        _assert_unverified_payload(response)
+        _assert_inventory_run(repo, response.json()["run_id"], action)
+        handler.assert_called_once()
+        return handler.call_args
+
+    return send
+
+
 @pytest.mark.parametrize(
-    "action,method,path,payload,expected,result",
+    "action,method,path,payload,resource_id,result",
     [
-        (
-            "create_storage_location",
-            "POST",
-            "/locations",
-            {"code": "A-01"},
-            ({"code": "A-01"},),
-            {"success": True, "id": 11},
-        ),
-        (
-            "update_storage_location",
-            "PUT",
-            "/locations/10",
-            {"status": "full"},
-            (10, {"status": "full"}),
-            {"success": True, "data": {"id": 10}},
-        ),
-        (
-            "create_warehouse",
-            "POST",
-            "/warehouses",
-            {"name": "主仓"},
-            ({"name": "主仓"},),
-            {"success": True, "data": {"id": 3}},
-        ),
-        (
-            "update_warehouse",
-            "PUT",
-            "/warehouses/3",
-            {"name": "副仓"},
-            (3, {"name": "副仓"}),
-            {"success": True, "data": {"id": 3}},
-        ),
-        ("delete_warehouse", "DELETE", "/warehouses/3", None, (3,), {"success": True}),
+        ("create_storage_location", "POST", "/locations", {"code": "A-01"}, None, {"id": 11}),
+        ("update_storage_location", "PUT", "/locations/10", {"status": "full"}, 10, {"data": {"id": 10}}),
+        ("create_warehouse", "POST", "/warehouses", {"name": "主仓"}, None, {"data": {"id": 3}}),
+        ("update_warehouse", "PUT", "/warehouses/3", {"name": "副仓"}, 3, {"data": {"id": 3}}),
+        ("delete_warehouse", "DELETE", "/warehouses/3", None, 3, {}),
     ],
 )
 def test_inventory_structure_mutation_routes_execute_through_agent_orchestrator(
-    tmp_path,
-    monkeypatch,
-    action,
-    method,
-    path,
-    payload,
-    expected,
-    result,
-    local_tools,
-    trusted_actor,
-) -> None:
-    repo = InMemoryAgentRunRepository()
-    svc = MagicMock()
-    getattr(svc, action).return_value = result
-    client = _client(
-        svc,
-        monkeypatch,
-        trusted_actor(user_id=17, permissions=[f"tool.inventory.{action}"]),
-    )
-    client = ApprovedCapabilityClient(client, repo, client.app.state.actor)
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
-    monkeypatch.delenv("MODEL_USAGE_WALLET_REQUIRED", raising=False)
-    with patch(
-        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-        return_value=repo,
-    ):
-        response = client.request(
-            method,
-            "/api/inventory" + path,
-            json=payload,
-            headers={"X-User-Id": "tenant-a"},
-        )
-    _assert_unverified_payload(response)
-    getattr(svc, action).assert_called_once_with(*expected)
-    _assert_inventory_run(repo, response.json()["run_id"], action)
+    approved_request, action, method, path, payload, resource_id, result
+):
+    call = approved_request(action, method, path, payload, {"success": True, **result})
+    assert call.args == tuple(v for v in (resource_id, payload) if v is not None)
+    assert not call.kwargs
 
 
+@pytest.mark.parametrize(
+    "action,path,params",
+    [
+        ("stock_in", "/in", {"warehouse_id": 2, "quantity": 3}),
+        ("stock_out", "/out", {"warehouse_id": 2, "quantity": 1, "unit_price": 5}),
+        ("transfer", "/transfer", {"from_warehouse_id": 2, "to_warehouse_id": 3, "quantity": 1}),
+    ],
+)
 def test_inventory_stock_mutation_routes_execute_through_agent_orchestrator(
-    tmp_path, monkeypatch, local_tools, trusted_actor
-) -> None:
-    repo = InMemoryAgentRunRepository()
-    svc = MagicMock()
-    svc.inventory_in.return_value = {"success": True}
-    svc.inventory_out.return_value = {"success": True}
-    svc.inventory_transfer.return_value = {"success": True}
-    client = _client(
-        svc,
-        monkeypatch,
-        trusted_actor(
-            user_id=17,
-            permissions=[
-                "tool.inventory.stock_in",
-                "tool.inventory.stock_out",
-                "tool.inventory.transfer",
-                "tool.inventory.query_transactions",
-            ],
-        ),
-    )
-    client = ApprovedCapabilityClient(client, repo, client.app.state.actor)
-    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
-
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
-    monkeypatch.delenv("MODEL_USAGE_WALLET_REQUIRED", raising=False)
-
-    with patch(
-        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-        return_value=repo,
-    ):
-        stock_in = client.post(
-            "/api/inventory/in",
-            json={"product_id": 1, "warehouse_id": 2, "quantity": 3},
-            headers={"X-User-Id": "tenant-a"},
-        )
-        stock_out = client.post(
-            "/api/inventory/out",
-            json={"product_id": 1, "warehouse_id": 2, "quantity": 1, "unit_price": 5},
-            headers={"X-User-Id": "tenant-a"},
-        )
-        transfer = client.post(
-            "/api/inventory/transfer",
-            json={
-                "product_id": 1,
-                "from_warehouse_id": 2,
-                "to_warehouse_id": 3,
-                "quantity": 1,
-            },
-            headers={"X-User-Id": "tenant-a"},
-        )
-
-    for response in (stock_in, stock_out, transfer):
-        _assert_unverified_payload(response)
-    svc.inventory_in.assert_called_once()
-    svc.inventory_out.assert_called_once()
-    svc.inventory_transfer.assert_called_once()
-
-    assert svc.inventory_in.call_args.kwargs["unit_price"] is None
-    assert svc.inventory_in.call_args.kwargs["quantity"] == 3.0
-    assert "unit_price" not in svc.inventory_out.call_args.kwargs
-    assert svc.inventory_transfer.call_args.kwargs["from_warehouse_id"] == 2
-    assert svc.inventory_transfer.call_args.kwargs["quantity"] == 1.0
-
-    _assert_inventory_run(repo, stock_in.json()["run_id"], "stock_in")
-    _assert_inventory_run(repo, stock_out.json()["run_id"], "stock_out")
-    _assert_inventory_run(repo, transfer.json()["run_id"], "transfer")
+    approved_request, action, path, params
+):
+    body = {"product_id": 1, **params}
+    actual = approved_request(action, "POST", path, body, {"success": True}, movement=True).kwargs
+    assert all(actual[name] == value for name, value in body.items() if name != "unit_price")
+    if action == "stock_in":
+        assert actual["unit_price"] is None
+    if action == "stock_out":
+        assert "unit_price" not in actual
 
 
 @pytest.mark.parametrize("authenticated", [False, True])

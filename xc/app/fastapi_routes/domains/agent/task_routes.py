@@ -554,6 +554,10 @@ def _task_stream_snapshots(
             control_command=None,
             execution=execution.to_dict() if execution is not None else None,
         )
+        # A verified run omitted by this lightweight view is not a rejection.
+        # Preserve explicit null only when the current-run guard rejected it.
+        if active is not None:
+            payload.pop("active_run")
         snapshots.append(payload)
     return snapshots
 

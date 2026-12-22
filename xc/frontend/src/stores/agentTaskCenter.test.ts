@@ -1536,6 +1536,27 @@ describe('shared office stream consistency', () => {
     expect(store.tasks[0].active_run).toBeUndefined()
   })
 
+  it('distinguishes verified compact SSE omission from explicit current-run rejection', async () => {
+    const full = { ...task, updated_at: '2026-12-21T06:40:00Z' }
+    const { active_run, ...summary } = full
+    const compact = { ...summary, runs: [], capabilities: {}, control_command: null }
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [full] })
+    store.start()
+    await store.refresh()
+    Stream.current.emit([compact])
+    expect(store.tasks[0].active_run).toBeUndefined()
+    expect(resolveWorkspaceTaskMessageSource(store.tasks[0], full).run).toEqual(active_run)
+    await store.refresh()
+    expect(store.tasks[0].active_run).toEqual(active_run)
+    expect(store.tasks[0].capabilities).toEqual(full.capabilities)
+
+    Stream.current.emit([{ ...compact, active_run: null }])
+    expect(resolveWorkspaceTaskMessageSource(store.tasks[0], full).run).toBeNull()
+    await store.refresh()
+    expect(store.tasks[0].active_run).toBeNull()
+    expect(store.tasks[0].capabilities).toEqual({})
+  })
+
   it('retains explicit worker identity through old lightweight snapshots and marks disconnect stale', async () => {
     apiMock.listTasks.mockResolvedValueOnce({
       success: true,

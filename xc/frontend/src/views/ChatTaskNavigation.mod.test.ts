@@ -133,7 +133,7 @@ async function mountView(task = summary('waiting_user', 'pending'), feedback = f
   })
   wrapper = mount(component, { attachTo: document.body, global: { plugins: [pinia, router], stubs: {
     PaneResizeHandle: true, ChatQuickActions: true, ChatMessageList: !feedback && !renderSuggestions, ChatInputToolbar: !renderSuggestions,
-    ChatSidePanel: true, TaskWorkspaceContextBar: true,
+    TaskWorkspaceContextBar: true,
     ChatHistoryModal: !feedback, ChatOfficeDockingReview: true,
   } } })
   return { router, bridge }
@@ -158,6 +158,13 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined })
 
 describe('shipped chat Mod task navigation', () => {
+  it('uses the host rich composer on the desktop route', async () => {
+    await mountView()
+    await flushPromises()
+    const composer = wrapper!.get('.chat-composer')
+    expect(composer.get('#messageInput').attributes('contenteditable')).toBe('true')
+    expect(composer.find('.send-message-btn').exists()).toBe(true)
+  })
   it.each([['host', HostChatView], ['desktop Mod', ModChatView]] as const)(
     'keeps %s empty conversation blank and safe retry without exposing model diagnostics', async (_label, component) => {
       await mountView(summary(), false, component, true)

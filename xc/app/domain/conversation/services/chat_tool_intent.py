@@ -243,13 +243,29 @@ def is_honest_unavailable_reply(text: str) -> bool:
     )
 
 
-def requests_word_file(value: str) -> bool:
-    if re.match(r"^(?:请问|请介绍|请说明|告诉我)?(?:如何|怎样|怎么|how (?:do|to) )", value.strip(), re.I):
-        return False
+def _is_word_how_to(value: str) -> bool:
+    return bool(
+        re.match(
+            r"^(?:请问|请介绍|请说明|告诉我)?(?:如何|怎样|怎么|how (?:do|to) )",
+            value.strip(),
+            re.I,
+        )
+    )
+
+
+def _mentions_word_file_action(value: str) -> bool:
     return len(value) <= _MAX_CHAT_INTENT_CHARS and _near(
         value, r"生成|制作|导出|创建|写一份|给我一份|create|generate|export",
         r"(?<![a-z])word(?![a-z])|docx", left=80, right=40,
-    ) and not is_negated_action_request(value)
+    )
+
+
+def requests_word_file(value: str) -> bool:
+    return (
+        not _is_word_how_to(value)
+        and _mentions_word_file_action(value)
+        and not is_negated_action_request(value)
+    )
 
 
 def _negates_host_tool_evidence(value: str) -> bool:
@@ -267,20 +283,95 @@ def _negates_host_tool_evidence(value: str) -> bool:
 def _long_host_tool_evidence(value: str) -> bool:
     # Normalize once, then bound every intent regex to the original limit.
     # Scan whole clauses so a negation in unrelated background does not hide a lookup.
+    # An explicit new-line creation request starts a new obligation. Ordinary
+    # line wrapping remains whitespace, including breaks between verb and target.
+    zh_action = r"(?:生成|制作|导出|创建|写一份|给我一份)"
+    en_action = r"(?:create|generate|export)\b"
+    zh_directive = r"(?:(?:根据|按照|基于|参照|使用|用)[^。.!?！？;；\r\n]{0,160}?)?"
+    en_directive = r"(?:(?:based on|using|use|following|according to)[ \t]+[^。.!?！？;；\r\n]{0,160}?)?"
+    zh_transition = r"(?:(?:现在|接下来|然后)[ \t]*)?"
+    en_transition = r"(?:(?:now|then|next)[ \t]+)?"
+    creation_prefix = re.compile(
+        zh_transition + r"(?:请(?:帮我)?|帮我)[ \t]*" + zh_directive + zh_action
+        + "|" + en_transition + r"please[ \t]+" + en_directive + en_action,
+        re.I,
+    )
+    bare_prefix = re.compile(
+        zh_transition + zh_directive + zh_action + "|" + en_transition + en_directive + en_action,
+        re.I,
+    )
+
+    explanation_or_negation = re.compile(
+        r"(?:解释|介绍|说明|讲解|描述|不要|不用|无需|不必|别)(?:一下)?(?:如何|怎样|怎么)?[ \t]*"
+        + zh_action + r"$|(?:如何|怎样|怎么)[ \t]*" + zh_action
+        + r"$|\b(?:explain|describe|teach|show|tell|how|not|never)"
+        r"(?:[ \t]+(?:me|us|how|to|about))*[ \t]+" + en_action + r"$",
+        re.I,
+    )
+
+    reference_intro = re.compile(
+        r"根据|按照|基于|参照|使用|用|\b(?:based on|using|use|following|according to)\b", re.I
+    )
+    reference_explanation = re.compile(
+        r"[ \t]*(?:word|docx)(?:[ \t]*(?:报告|文件|文档|格式))?[ \t]*的[ \t]*"
+        r"(?:步骤|说明|示例|例子|方法|流程|教程|文档|指南)(?:[ \t]*(?:来|去))?[ \t]*"
+        r"(?:解释|介绍|说明|讲解|描述)"
+        r"|[ \t]+(?:(?:a|the)[ \t]+)?(?:word|docx)(?:[ \t]+(?:report|file|document))?"
+        r"[ \t]+(?:example|instructions|steps|guide|tutorial|documentation)[ \t]+"
+        r"(?:to[ \t]+)?(?:explain|describe|teach|show|tell)\b",
+        re.I,
+    )
+
+    def is_creation_directive(prefix: re.Match[str], following: str) -> bool:
+        if explanation_or_negation.search(prefix.group()):
+            return False
+        if not reference_intro.search(prefix.group()):
+            return True
+        # A creation verb can be part of the referenced material, not the command.
+        reference = reference_explanation.match(following, prefix.end())
+        if reference is None:
+            return True
+        # Keep an actual subsequent creation request in the same directive guarded.
+        remainder = re.split(r"[。.!?！？;；\r\n]", following[reference.end() :], maxsplit=1)[0]
+        return _mentions_word_file_action(remainder)
+
+    def split_creation_line(match: re.Match[str]) -> str:
+        following = value[match.end() : match.end() + _MAX_CHAT_INTENT_CHARS]
+        explicit = creation_prefix.match(following)
+        if explicit and is_creation_directive(explicit, following):
+            return "。"
+        bare = bare_prefix.match(following)
+        if bare and is_creation_directive(bare, following):
+            # A bare verb may be an ordinary line wrap. Only separate it when
+            # the preceding line already contains a complete Word action.
+            previous = value[max(0, match.start() - _MAX_CHAT_INTENT_CHARS) : match.start()]
+            previous = re.split(r"[。.!?！？;；]", previous)[-1]
+            # A trailing conjunction keeps the following verb in the same
+            # clause, including its governing explanation or negation.
+            coordinated = re.search(
+                r"(?:或者|或|以及|和|及|并且|并|、|\b(?:and|or))$", previous.rstrip(), re.I
+            )
+            if not coordinated and _mentions_word_file_action(previous):
+                return "。"
+        return match.group()
+
+    # Consume each newline/indentation run once; all prefix work is bounded.
+    value = re.sub(r"[\r\n]+[ \t]*", split_creation_line, value)
     normalized = re.sub(r"\s+", " ", value)
-    if len(normalized) <= _MAX_CHAT_INTENT_CHARS:
-        return requires_host_tool_evidence(normalized)
     # Overlap exceeds the existing verb/target proximity and negation lengths.
     step = _MAX_CHAT_INTENT_CHARS - 256
-    for match in re.finditer(r"[^。.!?]+", normalized):
+    for match in re.finditer(r"[^。.!?！？;；]+", normalized):
         clause = match.group()
+        allow_word_file = not _is_word_how_to(clause)
         found = False
         for start in range(0, len(clause), step):
             window = clause[start : start + _MAX_CHAT_INTENT_CHARS]
             # Keep a same-clause negation even if an overlapping window omits it.
             if _negates_host_tool_evidence(window):
                 break
-            found = found or requires_host_tool_evidence(window)
+            found = found or _requires_host_tool_evidence_window(
+                window.strip(), allow_word_file=allow_word_file
+            )
         else:
             if found:
                 return True
@@ -294,9 +385,13 @@ def requires_host_tool_evidence(message: str) -> bool:
         return False
     if len(value) > _MAX_CHAT_INTENT_CHARS:
         return _long_host_tool_evidence(value)
+    return _requires_host_tool_evidence_window(value)
+
+
+def _requires_host_tool_evidence_window(value: str, *, allow_word_file: bool = True) -> bool:
     if _negates_host_tool_evidence(re.sub(r"\s+", " ", value)):
         return False
-    if requests_word_file(value):
+    if allow_word_file and requests_word_file(value):
         return True
     if _near(value, r"分析|评估", r"经营状况|经营情况|经营数据", left=40, right=40):
         return True

@@ -94,10 +94,7 @@ def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
             or call.get("read_only") is not True
             or call.get("state") not in {"claimed", "submitted"}
             or bool(call.get("receipt"))
-            for call in active_aliases
-        )
-        or any(
-            call.get("fingerprint") != active[call["child_task_id"]].get("fingerprint")
+            or call.get("fingerprint") != active[call["child_task_id"]].get("fingerprint")
             for call in active_aliases
         )
     )
@@ -833,12 +830,11 @@ def claim_call_in_store(
     goal_node_id: str = "",
     schema_digest: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    import copy
-
     from app.application.agent_orchestrator.run_models import utc_now_iso
+    from app.application.agent_runtime.verification_budget import _child_reader
     from app.application.tenant_workspace_prefs import workspace_execution_level
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
+    from app.domain.task_lifecycle.subtask_contract import schema_check_scope
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 
     if not isinstance(call_id, str) or not call_id.strip() or len(call_id) > 160:
@@ -860,6 +856,7 @@ def claim_call_in_store(
     renamed_task_id = f"xiaox_{operation[:40]}"
     created = False
 
+    @schema_check_scope()
     def claim(run: Any, metadata: dict[str, Any]) -> None:
         nonlocal created
         created = False
@@ -892,6 +889,15 @@ def claim_call_in_store(
                     "hierarchy_capability_mismatch",
                     "动作契约与目标计划不一致，请读取原任务回执",
                 )
+        siblings = []
+        # A direct read can also have settled siblings. Never group mixed or in-flight work.
+        if read_only and existing is None and all(
+            row.get("read_only") is True and row.get("state") == "completed"
+            and bool(row.get("goal_node_id")) == bool(plan)
+            and isinstance(row.get("child_run_id"), str) and row["child_run_id"]
+            for row in calls.values()
+        ):
+            siblings = list(dict.fromkeys(row["child_run_id"] for row in calls.values()))
         if plan and existing is None:
             from app.domain.task_lifecycle.hierarchy import (
                 HierarchyError,
@@ -910,13 +916,25 @@ def claim_call_in_store(
                     raise XiaoxBindingError("call_limit", "原回执别名已达到上限")
                 calls[call_id] = copy.deepcopy(issued[0])
                 return
+            groups = receipt_groups(calls)
+            dependencies = plan.get("execution_dependencies")
+            if (
+                plan.get("replacements") or not isinstance(dependencies, dict)
+                or dependencies.get(goal_node_id) != []
+            ):
+                siblings = []
+            read_child = _child_reader(store.repository, siblings)
             evidence = {}
-            for ids in receipt_groups(calls).values():
+            for ids in groups.values():
                 row = calls[ids[0]]
                 if row.get("goal_node_id"):
-                    receipt = read_call_receipt(store, XiaoxBinding(run), row)
+                    receipt = read_call_receipt(
+                        store, XiaoxBinding(run), row, read_child=read_child
+                    )
                     for identity in ids:
-                        evidence[identity] = dict(calls[identity], receipt=receipt, state=receipt["status"])
+                        evidence[identity] = dict(
+                            calls[identity], receipt=receipt, state=receipt["status"]
+                        )
             try:
                 node = validate_hierarchy_call(
                     plan,
@@ -1059,7 +1077,12 @@ def claim_call_in_store(
         _, verification_cost = verification_reserve(metadata)
         try:
             reserved = recorded_budget_units(run.metadata, "reserved_cost_units")
-            child_commitments = unaccounted_child_budget(run, store.repository.get)
+            # Cost may change during verification. Re-read at the budget fence.
+            if siblings and set(siblings) != set(run.metadata.get("child_results") or {}):
+                siblings = []
+            child_commitments = unaccounted_child_budget(
+                run, _child_reader(store.repository, siblings, budget_only=True)
+            )
         except SubtaskContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         if budget_exceeded_payload(
@@ -1173,4 +1196,4 @@ def claim_call_in_store(
         created = True
 
     binding = store.update(run_id, claim, generation=generation)
-    return binding.metadata["calls"][call_id], created
+    return binding.call_snapshot(call_id), created

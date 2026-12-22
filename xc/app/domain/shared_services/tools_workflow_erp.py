@@ -6,6 +6,7 @@ import logging
 from typing import Any, cast
 
 logger = logging.getLogger(__name__)
+from app.domain.shared_services.tools_workflow_business_db import supported_read_fields
 from app.domain.shared_services.tools_workflow_common import (
     _business_db_target_candidates,
 )
@@ -65,29 +66,22 @@ def _registered_router_customers(
             or {}
         )
     if action == "query":
+        if not supported_read_fields("customers", "customers", params):
+            return {"success": False, "error_code": "invalid_customer_selector", "data": []}
+        if "customer_names" in params:
+            return svc.query_exact_names(params)
         if "id" in params or "customer_id" in params:
             raw_id = params.get("id") if params.get("id") is not None else params.get("customer_id")
             text_id = str(raw_id).strip()
             if not text_id.isdecimal() or int(text_id) <= 0:
-                return {
-                    "success": False,
-                    "message": "客户 id 须为正整数",
-                    "error_code": "invalid_id",
-                }
+                return {"success": False, "message": "客户 id 须为正整数", "error_code": "invalid_id"}
             result = svc.get_by_id(int(text_id))
-            return {
-                "success": bool(result.get("success")),
-                "data": result.get("data"),
-                "raw": result,
-            }
-        keyword = str(params.get("keyword") or unit_name or "").strip()
-        result = svc.get_all(keyword=keyword, page=1, per_page=20)
-        return {
-            "success": bool(result.get("success")),
-            "data": result.get("data", []),
-            "total": result.get("total"),
-            "raw": result,
-        }
+            fields = {"data": result.get("data")}
+        else:
+            keyword = str(params.get("keyword") or unit_name or "").strip()
+            result = svc.get_all(keyword=keyword, page=1, per_page=20)
+            fields = {"data": result.get("data", []), "total": result.get("total")}
+        return {"success": bool(result.get("success")), **fields, "raw": result}
     if action == "update":
         customer_id = int(params.get("id") or params.get("customer_id") or 0)
         if customer_id <= 0:
@@ -288,6 +282,7 @@ def _registered_router_inventory(
         return cast(
             "dict[Any, Any]",
             svc.inventory_transfer(
+                execution_key=runtime_context.get("idempotency_key"),
                 product_id=params.get("product_id"),
                 from_warehouse_id=params.get("from_warehouse_id"),
                 to_warehouse_id=params.get("to_warehouse_id"),

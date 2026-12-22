@@ -11,18 +11,18 @@ from app.domain.shared_services.tools_workflow_common import _result_record_id a
 
 
 def verify_independent_business_read(step, output: dict, context: dict) -> dict:
-    """Re-read the original query through read ports, never the tool dispatcher.
-
-    The comparison includes pagination/counts and the full returned data, so an
-    omitted record or fabricated empty answer cannot pass merely by validating
-    individual returned IDs. A changed database needs a fresh observation.
-    """
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+    """Reopen the original source and compare all returned facts without redispatch."""
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
-    from app.infrastructure.auth.agent_mod_scope import _bound_actor
+    from app.domain.shared_services.tools_workflow_business_db import (
+        business_read_ids,
+        supported_read_fields,
+        unique_active_customer_name,
+    )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_mod_execution_scope
     from app.infrastructure.auth.business_scope_gate import check_owned_business_permission
-    from app.infrastructure.tenant_scope import tenant_scope
+    from app.infrastructure.tenant_scope import owned_tenant_scope, tenant_scope
     from app.utils.json_safe import json_safe
 
     params = dict(step.params)
@@ -36,110 +36,69 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     }.get(entity)
     if permission is None:
         return _report("inconclusive", "result_verifier_unavailable", "business_readback")
-    # Re-authorize with the same live gate the executor used for this read.
-    # The owned-business enterprise SKU check is only required for product
-    # reads; applying it to every entity made a successful customer read look
-    # unverified and blocked the original run.
+    # Reapply the live gate. Only product reads require the enterprise SKU check.
     actor = _bound_actor(context)
     if entity == "products":
         tenant = check_owned_business_permission(actor, permission)
     else:
         if permission not in get_auth_service().get_user_permissions(actor):
             return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
-        raw_tenant = getattr(actor, "tenant_id", None)
-        if type(raw_tenant) is not int or raw_tenant <= 0:
+        tenant = getattr(actor, "tenant_id", None)
+        if type(tenant) is not int or tenant <= 0:
             return _report("failed", "result_scope_mismatch", "task_scope")
-        tenant = raw_tenant
     if str(tenant) != str(context.get("tenant_id") or ""):
         return _report("failed", "result_scope_mismatch", "task_scope")
     with tenant_scope(tenant):
-        if step.tool_id == "business_db" and params.get("id") is not None:
+        search = params.get("query") if step.tool_id == "business_db" else ""
+        if step.tool_id in {"business_db", "customers"} and not supported_read_fields(step.tool_id, entity, params):
+            return _report("failed", "result_read_query_invalid", "business_readback")
+        if step.tool_id == "business_db" and ("id" in params or "ids" in params):
+            from sqlalchemy import select
+
             from app.db.session import get_db
 
             model, _, _ = _model_config(entity)
-            if type(params["id"]) is not int or params["id"] <= 0:
+            ids = business_read_ids(params)
+            if not ids:
                 return _report("failed", "result_read_query_invalid", "business_readback")
-            with get_db() as db:
-                record = (
-                    db.query(model)
-                    .filter(model.tenant_id == tenant, model.id == params["id"])
-                    .first()
-                )
-                data = (
-                    [
-                        {
-                            column.name: getattr(record, column.name)
-                            for column in model.__table__.columns
-                        }
-                    ]
-                    if record
-                    else []
-                )
-            expected = {"success": True, "data": json_safe(data)}
+            table = model.__table__
+            query = select(table).where(table.c.tenant_id == tenant, table.c.id.in_(ids))
+            check_names = entity == "customers" and "ids" in params
+            if check_names:
+                query = query.add_columns(unique_active_customer_name(table).label("_unique_name"))
+            with agent_mod_execution_scope(context.get("_mod_authorization")), get_db() as db:
+                rows = [dict(row) for row in db.execute(query).mappings()]
+            order = {value: index for index, value in enumerate(ids)}
+            expected = {"success": True, "data": sorted(rows, key=lambda row: order[row["id"]])}
+            if check_names:
+                flags = [row.pop("_unique_name") for row in rows]
+                expected["unique_active_names"] = len(rows) == len(ids) and all(flags)
         elif entity == "customers":
             from app.application import get_customer_app_service
 
             service = get_customer_app_service()
-            if "id" in params or "customer_id" in params:
-                value = str(
-                    params.get("id")
-                    if params.get("id") is not None
-                    else params.get("customer_id") or ""
-                )
+            if "customer_names" in params:
+                expected = service.query_exact_names(params)
+            elif "id" in params or "customer_id" in params:
+                value = str(params["id"] if params.get("id") is not None else params.get("customer_id") or "")
                 if not value.isdecimal() or int(value) <= 0:
                     return _report("failed", "result_read_query_invalid", "business_readback")
                 raw = service.get_by_id(int(value))
-                expected = {
-                    "success": bool(raw.get("success")),
-                    "data": raw.get("data"),
-                    "raw": raw,
-                }
+                expected = {"success": bool(raw.get("success")), "data": raw.get("data"), "raw": raw}
             else:
-                keyword = str(
-                    params.get("keyword")
-                    or (params.get("query") if step.tool_id == "business_db" else "")
-                    or params.get("unit_name")
-                    or params.get("customer_name")
-                    or params.get("name")
-                    or ""
-                ).strip()
+                name = params.get("unit_name") or params.get("customer_name") or params.get("name")
+                keyword = str(params.get("keyword") or search or name or "").strip()
                 raw = service.get_all(keyword=keyword, page=1, per_page=20)
-                expected = {
-                    "success": bool(raw.get("success")),
-                    "data": raw.get("data", []),
-                    "total": raw.get("total"),
-                    "raw": raw,
-                }
+                expected = {"success": bool(raw.get("success")), "data": raw.get("data", []),
+                            "total": raw.get("total"), "raw": raw}
         elif entity == "products":
-            from app.domain.shared_services.tools_workflow_erp_master import TRIVIAL_MEASURE_UNITS
+            from app.domain.shared_services.tools_workflow_erp_master import read_products
             from app.services import get_products_service
 
-            explicit = str(params.get("unit") or params.get("measure_unit") or "").strip()
-            legacy = str(params.get("unit_name") or "").strip()
-            unit = explicit or (legacy if legacy in TRIVIAL_MEASURE_UNITS else "")
-            model_number = (
-                str(params.get("model_number") or params.get("product_code") or "").strip().upper()
-            )
-            keyword = str(
-                params.get("keyword")
-                or (params.get("query") if step.tool_id == "business_db" else "")
-                or params.get("product_name")
-                or params.get("name")
-                or model_number
-                or ""
-            ).strip()
-            raw = get_products_service().get_products(
-                unit_name=unit or None,
-                model_number=model_number or None,
-                keyword=keyword or None,
-                page=1,
-                per_page=20,
-            )
-            expected = {
-                "success": bool(raw.get("success")),
-                "data": raw.get("data", []),
-                "raw": raw,
-            }
+            if search and not params.get("keyword"):
+                params["keyword"] = search
+            with agent_mod_execution_scope(context.get("_mod_authorization")), owned_tenant_scope(tenant):
+                expected = read_products(get_products_service(), params, exists=step.action == "exists", recheck=True)
         elif entity == "sales":
             from app.application.sales_app_service import SalesAppService
 
@@ -160,12 +119,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             from app.application import get_material_application_service
 
             expected = get_material_application_service().get_all_materials(
-                search=str(
-                    params.get("search")
-                    or params.get("keyword")
-                    or (params.get("query") if step.tool_id == "business_db" else "")
-                    or ""
-                ).strip(),
+                search=str(params.get("search") or params.get("keyword") or search or "").strip(),
                 category=str(params.get("category") or "").strip() or None,
                 page=int(params.get("page") or 1),
                 per_page=int(params.get("per_page") or 20),
@@ -182,30 +136,18 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     expected = json_safe(expected)
     if expected.get("success") is not True:
         return _report("inconclusive", "result_source_unavailable", "business_readback")
-    # A receipt is consumed as a complete evidence object by the goal verifier.
-    # Checking only its data rows would let an executor attach an unobserved
-    # summary/facts field and borrow the rows' independent verification status.
-    # The official read ports may also echo a service envelope as "raw"; that
-    # envelope is not a business fact. Its absence cannot invent records, but
-    # a present envelope must match the independent source, and any other
-    # executor-authored field is still rejected.
+    # Optional port metadata may be omitted. Every supplied field, including
+    # the ordered hits and misses, must exactly match the reopened source.
     observed = json_safe(output)
-    # success+data are the published read contract. Official ports may also
-    # echo total/raw; when the tool includes those fields they must match the
-    # independent source, but omitting them cannot invent or drop rows because
-    # the complete data list is still compared.
-    required_keys = ("success", "data")
-    unexpected = sorted(set(observed) - set(expected))
-    required_match = all(key in observed for key in required_keys) and canonical_hash(
-        {key: observed[key] for key in required_keys}
-    ) == canonical_hash({key: expected[key] for key in required_keys})
-    optional_mismatch = any(
-        key in observed and observed[key] != expected.get(key)
-        for key in expected
-        if key not in required_keys
+    required = {"success", "data"} | ({"missing_names"} & expected.keys())
+    if entity == "products":
+        required = expected.keys() - {"raw"}
+    unexpected = sorted(observed.keys() - expected.keys())
+    observed_hash, current_hash = canonical_hash(observed), canonical_hash(expected)
+    full_match = observed_hash == current_hash
+    matches = required <= observed.keys() and not unexpected and (
+        full_match or observed_hash == canonical_hash({key: expected[key] for key in observed})
     )
-    full_match = canonical_hash(observed) == canonical_hash(expected)
-    matches = required_match and not optional_mismatch and not unexpected
     return _report(
         "verified" if matches else "inconclusive",
         "result_verified"
@@ -217,11 +159,11 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
         tenant_id=str(tenant),
         entity=entity,
         query_sha256=canonical_hash(step.params),
-        observed_sha256=canonical_hash(observed),
-        current_sha256=canonical_hash(expected),
+        observed_sha256=observed_hash,
+        current_sha256=current_hash,
         verification_scope="complete_returned_result",
         verified_fields=(
-            sorted(expected) if full_match and matches else sorted(required_keys) if matches else []
+            sorted(expected) if full_match and matches else sorted(required) if matches else []
         ),
         unexpected_fields=unexpected,
         business_fact_verified=matches,
@@ -529,7 +471,6 @@ def _verify_independent_write(
     *,
     verify_empty_fields: bool = False,
 ) -> dict[str, Any]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _ENTITY_READ_PERMISSIONS,
         _fingerprint,
@@ -538,6 +479,7 @@ def _verify_independent_write(
     )
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_mod_execution_scope
     from app.infrastructure.tenant_scope import tenant_scope
     from app.request_active_mod_ctx import reset_request_active_mod_id, set_request_active_mod_id
