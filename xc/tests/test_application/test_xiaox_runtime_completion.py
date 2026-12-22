@@ -661,20 +661,17 @@ def _receipt_basis_store(message):
 
 
 class _EvidenceTransport(Transport):
-    def __init__(self, store, *, receipt_after):
+    def __init__(self, store, *, receipt_after=None, unavailable_reply=None):
         super().__init__(store)
         self.receipt_after = receipt_after
+        self.first = "昨天上了 3 个新品，分别是甲、乙、丙。" if unavailable_reply else "企业客户总数：0。文件已写入并读回确认。"
+        self.answer = unavailable_reply or "企业客户总数：42。文件部分未执行，未创建文件。"
 
-    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
-        if not self.inputs:
-            self.events = completed("企业客户总数：0。文件已写入并读回确认。")
-        else:
-            if len(self.inputs) == self.receipt_after:
-                self.store.rows = [receipt()]
-            self.events = completed("企业客户总数：42。文件部分未执行，未创建文件。")
-        async for item in super().stream_turn(
-            text, goal_feedback=goal_feedback, output_schema=output_schema
-        ):
+    async def stream_turn(self, text, **kwargs):
+        if len(self.inputs) == self.receipt_after:
+            self.store.rows = [receipt()]
+        self.events = completed(self.answer if self.inputs else self.first)
+        async for item in super().stream_turn(text, **kwargs):
             yield item
 
 
@@ -693,6 +690,24 @@ def _invoke_receipt_basis(config, store, transport):
             "completion_basis": "receipts",
         },
     )
+
+
+@pytest.mark.parametrize("text", ["", "   \n", None, "查询到 3 条销售记录。"])
+def test_read_completion_needs_a_deliverable_reply(setup_runtime, text):
+    _, config = setup_runtime
+    store = _receipt_basis_store("请查询销售记录并告诉我共有多少条")
+    store.rows = [receipt()]
+    events = completed(text or "")
+    if text is None:
+        events.pop(1)
+    transport = Transport(store, events)
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    delivered = bool(text and text.strip())
+    assert len(transport.inputs) == 1 and result["verified_operations"]
+    assert result["ok"] is result["business_completed"] is delivered
+    assert result["goal_coverage"]["completed"] is delivered
+    assert store.run.final_output["xiaox_result"]["ok"] is delivered
+    assert result["output"] == text if delivered else result["exit_status"] == "empty_reply"
 
 
 @pytest.mark.parametrize("receipt_after", [1, 2])
@@ -738,20 +753,6 @@ def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, 
     assert "未能调用平台工具" in result["output"]
 
 
-class _UnavailableTransport(Transport):
-    unavailable_reply = "当前查不到昨天上新的新品数据，现有接口只提供商品总数汇总。"
-
-    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
-        if not self.inputs:
-            self.events = completed("昨天上了 3 个新品，分别是甲、乙、丙。")
-        else:
-            self.events = completed(self.unavailable_reply)
-        async for item in super().stream_turn(
-            text, goal_feedback=goal_feedback, output_schema=output_schema
-        ):
-            yield item
-
-
 @pytest.mark.parametrize("unavailable_reply", [
     "当前查不到昨天上新的新品数据，现有接口只提供商品总数汇总。",
     "无法查询企业客户档案总数。企业客户总数：42。",
@@ -764,8 +765,7 @@ def test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges(
 ):
     _, config = setup_runtime
     store = _receipt_basis_store("查询昨天上架的商品有哪些")
-    transport = _UnavailableTransport(store)
-    transport.unavailable_reply = unavailable_reply
+    transport = _EvidenceTransport(store, unavailable_reply=unavailable_reply)
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
     assert len(transport.inputs) == 3
     assert result["ok"] is True and result["exit_status"] == "reply_completed"
@@ -781,8 +781,7 @@ def test_word_report_cannot_use_read_receipts_as_document_delivery(setup_runtime
     _, config = setup_runtime
     store = _receipt_basis_store("生成一份今日经营分析 Word 报告")
     store.rows = [receipt()]
-    transport = Transport(store)
-    transport.events = completed("Word 报告已生成，当前处于待审批状态")
+    transport = Transport(store, completed("Word 报告已生成，当前处于待审批状态"))
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
     assert not result["ok"] and result["error_code"] == "execution_receipt_missing"
     assert "待审批" not in result["output"]
