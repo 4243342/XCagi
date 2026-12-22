@@ -13,27 +13,28 @@
         <span>首页</span>
       </a>
       <a
-        :href="router.resolve({ name: 'workbench-unified', query: { focus: 'repository' } }).href"
+        :href="router.resolve({ name: 'workbench-unified', query: { focus: 'employee' } }).href"
         class="wb-scene-nav-item"
-        :class="{ 'wb-scene-nav-item--active': isUnifiedRepo }"
-        @click.prevent="navigateTo({ name: 'workbench-unified', query: { focus: 'repository' } })"
+        :class="{ 'wb-scene-nav-item--active': isEmployeeMakerNavActive }"
+        @click.prevent="navigateTo({ name: 'workbench-unified', query: { focus: 'employee' } })"
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+          <circle cx="8" cy="5" r="2.5" />
+          <path d="M3 14c0-2.76 2.24-5 5-5s5 2.24 5 5" />
+        </svg>
+        <span>AI 员工制作</span>
+      </a>
+      <a
+        :href="router.resolve({ name: 'workbench-unified', query: { focus: 'modules' } }).href"
+        class="wb-scene-nav-item"
+        :class="{ 'wb-scene-nav-item--active': isModuleMakerNavActive }"
+        @click.prevent="navigateTo({ name: 'workbench-unified', query: { focus: 'modules' } })"
       >
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
           <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
           <path d="M5 8h6M8 5v6" />
         </svg>
-        <span>统一工作台</span>
-      </a>
-      <a
-        :href="router.resolve({ name: 'workbench-script-workflows' }).href"
-        class="wb-scene-nav-item"
-        :class="{ 'wb-scene-nav-item--active': scriptWorkflowsNavActive }"
-        @click.prevent="navigateTo({ name: 'workbench-script-workflows' })"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-          <path d="M2 4h12M2 8h8M2 12h5" />
-        </svg>
-        <span>脚本工作流</span>
+        <span>模块制作</span>
       </a>
       <a
         :href="router.resolve({ name: 'workbench-employees' }).href"
@@ -144,19 +145,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { normalizeCreatorQuery } from '../domain/workbenchMakers'
 
 const router = useRouter()
 const route = useRoute()
 
 const isWorkbenchHome = computed(() => String(route.name || '') === 'workbench-home')
-const isUnifiedRepo = computed(() => {
-  if (String(route.name || '') !== 'workbench-unified') return false
-  const f = String(route.query.focus || '')
-    .trim()
-    .toLowerCase()
-  return f === 'repository' || f === ''
+const unifiedCreatorMode = computed(() => {
+  if (String(route.name || '') !== 'workbench-unified') return null
+  return normalizeCreatorQuery(route.query as Record<string, unknown>).mode
 })
-const scriptWorkflowsNavActive = computed(() => String(route.path || '').includes('/script-workflows'))
+const isEmployeeMakerNavActive = computed(() => unifiedCreatorMode.value === 'employee')
+const isModuleMakerNavActive = computed(
+  () =>
+    unifiedCreatorMode.value === 'modules' ||
+    String(route.path || '').includes('/script-workflows'),
+)
 const myEmployeesNavActive = computed(() => String(route.name || '') === 'workbench-employees')
 const isMaterialsPage = computed(() => String(route.name || '') === 'workbench-materials')
 const isChatTab = computed(() => String(route.name || '') === 'workbench-home')
@@ -167,7 +171,6 @@ const isPageScrollRoute = computed(() => {
   return (
     n === 'workbench-employees' ||
     n === 'workbench-materials' ||
-    n === 'workbench-script-workflows' ||
     n === 'workbench-script-workflow-detail' ||
     n === 'workbench-script-workflow-new' ||
     n === 'workbench-script-workflow-edit' ||

@@ -204,17 +204,20 @@ defineExpose({ fitView, autoLayout, syncManifestToCanvas })
     <div v-else-if="!isEmployeeTarget" class="canvas-empty">
       <div class="canvas-empty-card">
         <p class="canvas-empty-title">
-          {{ store.target.kind === 'mod' ? 'Mod 库仍在原统一工作台' : '技能工作台仍在原统一工作台' }}
+          {{ store.target.kind === 'mod' ? 'Mod 库已收敛到模块制作' : '技能已收敛到模块制作' }}
         </p>
-        <p class="canvas-empty-copy">新三栏 Shell 当前只承载员工制作画布；Mod 库、技能、连接器继续使用原统一工作台入口。</p>
+        <p class="canvas-empty-copy">三栏 Shell 当前只承载员工制作画布；Mod 库、代码技能、连接器、Skill 组与脚本工作流统一在「模块制作」中。</p>
         <RouterLink
           class="canvas-empty-link"
           :to="{
             name: 'workbench-unified',
-            query: { focus: store.target.kind === 'mod' ? 'repository' : 'code_skill' },
+            query: {
+              focus: 'modules',
+              type: store.target.kind === 'mod' ? 'repository' : 'code_skill',
+            },
           }"
         >
-          返回原统一工作台
+          前往模块制作
         </RouterLink>
       </div>
     </div>

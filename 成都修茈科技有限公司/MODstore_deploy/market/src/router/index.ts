@@ -158,7 +158,10 @@ const routes: RouteRecordRaw[] = [
   // ===== 脚本即工作流（替代节点图）— 旧路径重定向到 /workbench 下 =====
   {
     path: '/script-workflows',
-    redirect: { name: 'workbench-script-workflows' },
+    redirect: {
+      name: 'workbench-unified',
+      query: { focus: 'modules', type: 'script' },
+    },
   },
   {
     path: '/script-workflows/new',
@@ -191,19 +194,22 @@ const routes: RouteRecordRaw[] = [
         name: 'workbench-unified',
         component: () => import('../views/UnifiedWorkbenchView.vue'),
       },
-      // Legacy sub-paths → 原统一工作台不同 focus
+      // Legacy sub-paths → 模块制作对应类型
       {
         path: 'repository',
         name: 'workbench-repository',
         redirect: (to) => ({
           name: 'workbench-unified',
-          query: { ...to.query, focus: 'repository' },
+          query: { ...to.query, focus: 'modules', type: 'repository' },
         }),
       },
       {
         path: 'workflow',
         name: 'workbench-workflow',
-        redirect: (to) => ({ name: 'workbench-unified', query: { ...to.query, focus: 'skill' } }),
+        redirect: (to) => ({
+          name: 'workbench-unified',
+          query: { ...to.query, focus: 'modules', type: 'workflow' },
+        }),
       },
       {
         path: 'employee',
@@ -218,7 +224,7 @@ const routes: RouteRecordRaw[] = [
         name: 'workbench-integrations',
         redirect: (to) => ({
           name: 'workbench-unified',
-          query: { ...to.query, focus: 'integrations' },
+          query: { ...to.query, focus: 'modules', type: 'integrations' },
         }),
       },
       // Mod authoring still uses its own view for now
@@ -256,7 +262,10 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'script-workflows',
         name: 'workbench-script-workflows',
-        component: () => import('../views/ScriptWorkflowListView.vue'),
+        redirect: {
+          name: 'workbench-unified',
+          query: { focus: 'modules', type: 'script' },
+        },
       },
       {
         path: 'script-workflows/new',
