@@ -2,7 +2,6 @@
 // Only web commerce actions remain; desktop owns the card structure.
 import { isCatalogSaved } from '../../utils/catalogSaved'
 import {
-  customerServiceLink,
   formatSocialCount,
   type AiStoreItem,
 } from './aiStoreTypes'
@@ -43,6 +42,13 @@ function isItemSaved(id: number | string | undefined) {
             >
               {{ attachingId === item.id ? '添加中…' : '添加到 Mod' }}
             </button>
+            <router-link
+              v-else-if="item.price > 0 && !item.purchased"
+              :to="{ name: 'catalog-detail', params: { id: item.id } }"
+              class="btn btn-primary btn-sm"
+            >
+              查看购买 · ¥{{ item.price.toFixed(item.price % 1 === 0 ? 0 : 2) }}
+            </router-link>
             <button
               v-else
               type="button"
@@ -105,7 +111,6 @@ function isItemSaved(id: number | string | undefined) {
             <router-link :to="{ name: 'catalog-detail', params: { id: item.id } }" class="btn btn-ghost btn-sm">
               详情
             </router-link>
-            <router-link :to="customerServiceLink(item, 'complaint')" class="card-link-muted">申诉</router-link>
           </div>
   </div>
 </template>
@@ -113,9 +118,9 @@ function isItemSaved(id: number | string | undefined) {
 .web-market-actions { flex-wrap: wrap; }
 .card-footer__left { display: flex; flex: 1 1 auto; }
 .card-footer__social, .card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.card-social { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: #64748b; cursor: pointer; font-size: 12px; }
-.card-social--on { color: #0f766e; }
+.card-social { display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent; color: #64748b; cursor: pointer; font-size: 12px; transition: color 0.15s ease, background 0.15s ease; }
+.card-social:hover { background: var(--boss-soft, #eef4ff); color: var(--boss-dark, #084fc4); }
+.card-social--on { color: var(--boss, #0b63f6); }
 .card-social__svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
 .card-social--on .card-social__svg { fill: currentColor; }
-.card-link-muted { color: #64748b; font-size: 12px; }
 </style>

@@ -137,7 +137,7 @@
             v-for="(mod, index) in items"
             :key="(mod.pkg_id || mod.id || 'mod') + '-' + index"
             class="store-card"
-            :class="{ 'store-card--installed': mod.is_installed }"
+            :class="{ 'store-card--installed': mod.is_installed, 'store-card--clickable': cardClickable }"
           >
             <template v-if="compact && $slots['compact-actions']">
               <div class="mod-card-compact">
@@ -153,7 +153,7 @@
               </div>
             </template>
             <template v-else>
-              <header class="store-card__head">
+              <header class="store-card__head" @click="onCardOpen(mod)">
                 <div class="store-card__avatar">
                   <i :class="modIconClass(mod)" aria-hidden="true"></i>
                   <img v-if="cardAvatarFor(mod)" :key="cardAvatarFor(mod)" :src="cardAvatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
@@ -168,7 +168,7 @@
                   </p>
                 </div>
               </header>
-              <p class="card-desc">{{ mod.description || '暂无描述' }}</p>
+              <p class="card-desc" @click="onCardOpen(mod)">{{ mod.description || '暂无描述' }}</p>
               <div class="card-badges">
                 <span v-if="isEmployeePackItem(mod)" class="tag tag-employee-pack">AI 员工</span>
                 <span v-else class="tag">模块</span>
@@ -232,6 +232,7 @@ const props = defineProps<{
   loadError?: string
   syncingRemote?: boolean
   compact?: boolean
+  cardClickable?: boolean
   modIconClass: (item: T) => string
   isEmployeePackItem: (item: T) => boolean
   collectionLabel: (item: T) => string
@@ -247,6 +248,7 @@ const emit = defineEmits<{
   'update:sortBy': [sort: string]
   'search': []
   'quick-search': [query: string]
+  'card-open': [item: T]
 }>()
 defineSlots<{
   back?: () => unknown
@@ -277,6 +279,9 @@ function onSearchInput(event: Event) {
 }
 function onSortChange(event: Event) {
   emit('update:sortBy', (event.target as HTMLSelectElement).value)
+}
+function onCardOpen(item: T) {
+  if (props.cardClickable) emit('card-open', item)
 }
 function cardAvatarFor(item: T) {
   return props.isEmployeePackItem(item) ? props.avatarFor(item) : systemModIconUrl(item)

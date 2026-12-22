@@ -28,6 +28,15 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
   const attachingId = ref<number | string | null>(null)
   const favBusyId = ref<number | string | null>(null)
   const savedRevision = ref(0)
+  const authPrompt = ref('')
+
+  function requireLogin(action: string) {
+    authPrompt.value = `请先登录后再${action}`
+  }
+
+  function clearAuthPrompt() {
+    authPrompt.value = ''
+  }
 
   function isItemSaved(id: number | string | undefined) {
     savedRevision.value
@@ -43,7 +52,7 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
   async function toggleLike(item: AiStoreItem) {
     if (!item?.id || favBusyId.value) return
     if (!authStore.isLoggedIn) {
-      err.value = '请先登录后再点赞'
+      requireLogin('点赞')
       return
     }
     favBusyId.value = item.id
@@ -64,7 +73,7 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
   async function downloadCard(item: AiStoreItem) {
     if (!item?.id || downloadingId.value) return
     if (!authStore.isLoggedIn) {
-      err.value = '请先登录后再下载'
+      requireLogin('下载')
       return
     }
     downloadingId.value = item.id
@@ -83,7 +92,7 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
     const pkgId = String(item.pkg_id || '').trim()
     if (!modId || !pkgId || attachingId.value) return
     if (!authStore.isLoggedIn) {
-      err.value = '请先登录后再添加到 Mod'
+      requireLogin('添加到 Mod')
       return
     }
     if (item.artifact !== 'employee_pack') {
@@ -116,7 +125,7 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
 
   async function downloadOfficeBundle() {
     if (!authStore.isLoggedIn) {
-      err.value = '请先登录后再下载办公员工包'
+      requireLogin('下载办公员工包')
       return
     }
     bundleDownloading.value = true
@@ -132,7 +141,7 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
 
   async function downloadWorkflowBundle() {
     if (!authStore.isLoggedIn) {
-      err.value = '请先登录后再下载工作流员工包'
+      requireLogin('下载工作流员工包')
       return
     }
     bundleDownloading.value = true
@@ -148,7 +157,7 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
 
   async function downloadHostFoundationPack() {
     if (!authStore.isLoggedIn) {
-      err.value = '请先登录后再下载宿主基础员工包'
+      requireLogin('下载宿主基础员工包')
       return
     }
     bundleDownloading.value = true
@@ -187,6 +196,8 @@ export function useAiStoreActions(deps: AiStoreActionDeps) {
 
   return {
     authStore,
+    authPrompt,
+    clearAuthPrompt,
     delistingId,
     downloadingId,
     attachingId,
