@@ -6349,18 +6349,28 @@ html[data-workbench-theme='light'] .wb-voice-interrupt-hint:hover {
 /* ── 移动端适配 ── */
 @media (max-width: 768px) {
   .wb-home {
-    padding-top: 46px;
+    padding-top: calc(46px + env(safe-area-inset-top, 0px));
+    box-sizing: border-box;
   }
   .wb-scene-header {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 4px;
     padding: 4px 8px;
   }
   .wb-scene-toolbar {
     gap: 4px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .wb-scene-toolbar::-webkit-scrollbar {
+    display: none;
   }
   .wb-scene-toolbar-btn {
+    flex-shrink: 0;
     padding: 5px 8px;
     font-size: 11px;
     border-radius: 8px;
