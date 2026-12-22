@@ -1,23 +1,47 @@
 <template>
-  <AiStoreChat
+  <MarketChatSurface
     v-if="viewMode === 'chat'"
     :market-type="marketType"
     :items="sortedItems"
     :loading="loading"
-    :is-logged-in="authStore.isLoggedIn"
-    :auth-prompt="authPrompt"
-    :login-route="loginRoute"
     :featured-packs="featuredPacks"
     :avatar-for="avatarFor"
     :mod-icon-class="modIconClass"
     :collection-label="collectionLabel"
+    :ask-assistant="askMarketAssistant"
     @select-type="setMarketType"
     @switch-browse="openBrowse"
     @open-pack="openPackBrowse"
     @card-open="openCatalogDetail"
-    @download="downloadCard"
-    @clear-auth-prompt="clearAuthPrompt"
-  />
+    @primary-action="downloadCard"
+    @make-employee="goMakeEmployee"
+  >
+    <template #top-left>
+      <a href="/index.html" class="mc-link">
+        <i class="fa fa-arrow-left" aria-hidden="true"></i>
+        <span>返回官网</span>
+      </a>
+    </template>
+    <template #top-right>
+      <router-link v-if="authStore.isLoggedIn" to="/workbench/employees" class="mc-ghost-btn">我的员工</router-link>
+      <router-link v-if="authStore.isLoggedIn" to="/workbench/unified" class="mc-ghost-btn">工作台</router-link>
+      <router-link v-else :to="loginRoute" class="mc-ghost-btn">登录</router-link>
+      <router-link :to="makeEmployeeRoute" class="mc-primary-btn">制作员工</router-link>
+    </template>
+    <template #banner>
+      <div v-if="authPrompt" class="mc-banner" role="status">
+        <span><i class="fa fa-info-circle" aria-hidden="true"></i> {{ authPrompt }}</span>
+        <div class="mc-banner__actions">
+          <router-link :to="loginRoute" class="mc-primary-btn">前往登录</router-link>
+          <button type="button" class="mc-ghost-btn" @click="clearAuthPrompt">知道了</button>
+        </div>
+      </div>
+    </template>
+    <template #card-actions="{ item }">
+      <button type="button" class="mc-card-btn mc-card-btn--primary" @click="downloadCard(item)">下载</button>
+      <button type="button" class="mc-card-btn" @click="openCatalogDetail(item)">详情</button>
+    </template>
+  </MarketChatSurface>
   <MarketStoreSurface
     v-else
     class="market-catalog"
@@ -138,7 +162,10 @@ import { employeeAvatarUrl } from '../../../../../xc/frontend/src/utils/employee
 import type { AiStoreItem, StoreNavId } from './ai-store/aiStoreTypes'
 import AdminDigestUnlockModal from '../components/admin/AdminDigestUnlockModal.vue'
 import { useAdminDigestUnlock } from '../composables/useAdminDigestUnlock'
-import AiStoreChat from './ai-store/AiStoreChat.vue'
+import MarketChatSurface, {
+  type MarketAssistantRequest,
+} from '../../../../../xc/frontend/src/views/mod-store/MarketChatSurface.vue'
+import { api } from '../api'
 import AiStoreFilters from './ai-store/AiStoreFilters.vue'
 import AiStoreCardActions from './ai-store/AiStoreCardActions.vue'
 import { useAiStoreCatalog } from './ai-store/useAiStoreCatalog'
@@ -236,6 +263,36 @@ function openBrowse(query = '') {
 function openPackBrowse(tab: string) {
   selectNav(tab)
   viewMode.value = 'browse'
+}
+function goMakeEmployee(brief = '') {
+  const clean = brief.trim()
+  if (authStore.isLoggedIn) {
+    void router.push(clean ? { path: '/workbench/employee', query: { brief: clean } } : { path: '/workbench/employee' })
+    return
+  }
+  const target = clean
+    ? `/workbench/employee?brief=${encodeURIComponent(clean)}`
+    : '/workbench/employee'
+  void router.push({ name: 'login', query: { redirect: target } })
+}
+async function askMarketAssistant(req: MarketAssistantRequest<AiStoreItem>): Promise<string> {
+  const topLines = req.matches
+    .slice(0, 6)
+    .map((m) => `- ${m.name || m.pkg_id}：${String(m.description || '').slice(0, 60)}（${Number(m.price || 0) <= 0 ? '免费' : `¥${Number(m.price).toFixed(2)}`}）`)
+    .join('\n')
+  const pageContext = [
+    `当前页面：AI 市场（共 ${sortedItems.value.length} 个公开${marketType.value === 'module' ? '模块' : '员工'}）`,
+    topLines ? `已匹配项：\n${topLines}` : '当前词条未在目录中直接命中。',
+  ].join('\n').slice(0, 3200)
+  const messages = req.history.slice(-10).map((m) => ({ role: m.role, content: m.content }))
+  const res = (await api.agentCorpChat(
+    { messages, page_id: 'market', page_context: pageContext },
+    req.onProgress,
+    req.onDelta,
+    req.signal,
+  )) as Record<string, unknown> | null | undefined
+  if (!res || typeof res !== 'object') return ''
+  return String(res.reply || res.content || res.answer || res.text || res.message || '').trim()
 }
 function openCatalogDetail(item: AiStoreItem) {
   if (item?.id !== undefined && item?.id !== '') {

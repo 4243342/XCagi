@@ -2,10 +2,7 @@
   <section class="market-chat" aria-label="AI 市场智能对话">
     <header class="mc-top">
       <div class="mc-top__left">
-        <a href="/index.html" class="mc-link">
-          <i class="fa fa-arrow-left" aria-hidden="true"></i>
-          <span>返回官网</span>
-        </a>
+        <slot name="top-left" />
         <h1 class="mc-title">AI 市场</h1>
         <div class="mc-type-switch" role="radiogroup" aria-label="市场类型">
           <button
@@ -33,28 +30,11 @@
           <i class="fa fa-th-large" aria-hidden="true"></i>
           <span>浏览目录</span>
         </button>
-        <router-link v-if="isLoggedIn" to="/workbench/employees" class="mc-ghost-btn">
-          我的员工
-        </router-link>
-        <router-link v-if="isLoggedIn" to="/workbench/unified" class="mc-ghost-btn">
-          工作台
-        </router-link>
-        <router-link v-else :to="loginRoute" class="mc-ghost-btn">
-          登录
-        </router-link>
-        <router-link :to="makeEmployeeRoute()" class="mc-primary-btn">
-          制作员工
-        </router-link>
+        <slot name="top-right" />
       </div>
     </header>
 
-    <div v-if="authPrompt" class="mc-banner" role="status">
-      <span><i class="fa fa-info-circle" aria-hidden="true"></i> {{ authPrompt }}</span>
-      <div class="mc-banner__actions">
-        <router-link :to="loginRoute" class="mc-primary-btn mc-primary-btn--sm">前往登录</router-link>
-        <button type="button" class="mc-ghost-btn mc-ghost-btn--sm" @click="$emit('clear-auth-prompt')">知道了</button>
-      </div>
-    </div>
+    <slot name="banner" />
 
     <div ref="threadRef" class="mc-thread" role="log" aria-live="polite">
       <div v-if="!turns.length" class="mc-empty">
@@ -85,11 +65,10 @@
 
         <div v-if="featuredPacks.length && marketType === 'employee'" class="mc-packs">
           <button
-            v-for="(pack, idx) in featuredPacks"
+            v-for="pack in featuredPacks"
             :key="pack.tab"
             type="button"
             class="mc-pack"
-            :class="`mc-pack--${idx + 1}`"
             @click="$emit('open-pack', pack.tab)"
           >
             <strong>{{ pack.label }}</strong>
@@ -98,12 +77,12 @@
           </button>
         </div>
 
-        <button
-          type="button"
-          class="mc-browse-link"
-          @click="$emit('switch-browse', '')"
-        >
-          {{ items.length ? `浏览全部 ${items.length} 个${marketType === 'module' ? '模块' : '员工'} →` : '浏览完整目录 →' }}
+        <button type="button" class="mc-browse-link" @click="$emit('switch-browse', '')">
+          {{
+            items.length
+              ? `浏览全部 ${items.length} 个${marketType === 'module' ? '模块' : '员工'} →`
+              : '浏览完整目录 →'
+          }}
         </button>
       </div>
 
@@ -115,6 +94,12 @@
             <span class="mc-avatar" aria-hidden="true">小C</span>
             <div class="mc-reply__body">
               <p class="mc-reply__text">{{ turn.replyText }}</p>
+
+              <p v-if="turn.streaming" class="mc-status-line">
+                {{ turn.statusText || '正在思考…' }}
+                <button type="button" class="mc-stop-link" @click="stopActiveStream">停止</button>
+              </p>
+              <p v-else-if="turn.assistantReply" class="mc-assistant-prose">{{ turn.assistantReply }}</p>
 
               <div v-if="turn.matches.length" class="mc-cards">
                 <article
@@ -146,20 +131,22 @@
                     {{ item.description || '暂无描述' }}
                   </p>
                   <div class="mc-card__actions">
-                    <button
-                      type="button"
-                      class="mc-card-btn mc-card-btn--primary"
-                      @click="$emit('download', item)"
-                    >
-                      下载
-                    </button>
-                    <button
-                      type="button"
-                      class="mc-card-btn"
-                      @click="$emit('card-open', item)"
-                    >
-                      详情
-                    </button>
+                    <slot name="card-actions" :item="item">
+                      <button
+                        type="button"
+                        class="mc-card-btn mc-card-btn--primary"
+                        @click="$emit('primary-action', item)"
+                      >
+                        查看
+                      </button>
+                      <button
+                        type="button"
+                        class="mc-card-btn"
+                        @click="$emit('card-open', item)"
+                      >
+                        详情
+                      </button>
+                    </slot>
                   </div>
                 </article>
               </div>
@@ -185,12 +172,15 @@
                     }}
                   </p>
                 </div>
-                <router-link
-                  :to="makeEmployeeRoute(turn.makeBrief)"
-                  class="mc-primary-btn"
-                >
-                  去制作 AI 员工
-                </router-link>
+                <slot name="make-action" :brief="turn.makeBrief">
+                  <button
+                    type="button"
+                    class="mc-primary-btn"
+                    @click="$emit('make-employee', turn.makeBrief)"
+                  >
+                    去制作 AI 员工
+                  </button>
+                </slot>
               </div>
             </div>
           </div>
@@ -218,6 +208,16 @@
           清空
         </button>
         <button
+          v-if="activeCtrl"
+          type="button"
+          class="mc-send-btn mc-send-btn--stop"
+          aria-label="停止回复"
+          @click="stopActiveStream"
+        >
+          <i class="fa fa-stop" aria-hidden="true"></i>
+        </button>
+        <button
+          v-else
           type="submit"
           class="mc-send-btn"
           :disabled="!draft.trim()"
@@ -227,77 +227,135 @@
         </button>
       </form>
       <p class="mc-footnote">
-        基于真实公开目录匹配；没有现成员工时可一键进入制作页生成草稿（不上架市场）。
+        基于真实公开目录匹配，问答走统一小 C 通道；没有现成员工时可一键生成草稿（不上架市场）。
       </p>
     </footer>
   </section>
 </template>
 
-<script setup lang="ts">
-import { nextTick, ref } from 'vue'
-import type { RouteLocationRaw } from 'vue-router'
-import type { MarketType } from '../../../../../../xc/frontend/src/constants/marketCatalogClassification'
-import type { MarketFeaturedPack } from '../../../../../../xc/frontend/src/constants/modStoreNavigation'
+<script setup lang="ts" generic="T extends { id?: string | number; pkg_id?: string; name?: string; description?: string; industry?: string; price?: number }">
+import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import type { MarketType } from '../../constants/marketCatalogClassification'
+import type { MarketFeaturedPack } from '../../constants/modStoreNavigation'
 import {
   MARKET_CHAT_STARTERS,
   buildMakeEmployeeBrief,
   detectMarketChatIntent,
   rankMarketCatalogMatches,
-} from '../../../../../../xc/frontend/src/views/mod-store/marketChatHelpers'
-import type { AiStoreItem } from './aiStoreTypes'
+  shouldAskAssistant,
+} from './marketChatHelpers'
 
-interface ChatTurn {
+export interface MarketChatTurn<Item> {
   id: string
   userText: string
   query: string
   replyText: string
-  matches: AiStoreItem[]
+  assistantReply: string
+  statusText: string
+  streaming: boolean
+  matches: Item[]
   totalMatches: number
   suggestMake: boolean
   makeBrief: string
 }
 
+export interface MarketAssistantRequest<Item> {
+  userText: string
+  history: Array<{ role: 'user' | 'assistant'; content: string }>
+  matches: Item[]
+  onProgress: (message: string) => void
+  onDelta: (text: string) => void
+  signal: AbortSignal
+}
+
 const props = defineProps<{
   marketType: MarketType
-  items: AiStoreItem[]
+  items: T[]
   loading: boolean
-  isLoggedIn: boolean
-  authPrompt: string
-  loginRoute: RouteLocationRaw
   featuredPacks: Array<MarketFeaturedPack & { total?: number }>
-  avatarFor: (item: AiStoreItem) => string
-  modIconClass: (item: AiStoreItem) => string
-  collectionLabel: (item: AiStoreItem) => string
+  avatarFor: (item: T) => string
+  modIconClass: (item: T) => string
+  collectionLabel: (item: T) => string
+  askAssistant?: (req: MarketAssistantRequest<T>) => Promise<string>
 }>()
 
 defineEmits<{
   (e: 'select-type', type: MarketType): void
   (e: 'switch-browse', query: string): void
   (e: 'open-pack', tab: string): void
-  (e: 'card-open', item: AiStoreItem): void
-  (e: 'download', item: AiStoreItem): void
-  (e: 'clear-auth-prompt'): void
+  (e: 'card-open', item: T): void
+  (e: 'primary-action', item: T): void
+  (e: 'make-employee', brief: string): void
 }>()
 
 const draft = ref('')
-const turns = ref<ChatTurn[]>([])
+const turns = ref<Array<MarketChatTurn<T>>>([])
 const threadRef = ref<HTMLElement | null>(null)
+const activeCtrl = ref<AbortController | null>(null)
 
-function makeEmployeeRoute(brief = ''): RouteLocationRaw {
-  const clean = brief.trim()
-  const target = clean
-    ? `/workbench/employee?brief=${encodeURIComponent(clean)}`
-    : '/workbench/employee'
-  if (props.isLoggedIn) {
-    return clean ? { path: '/workbench/employee', query: { brief: clean } } : { path: '/workbench/employee' }
-  }
-  return { name: 'login', query: { redirect: target } }
+function stopActiveStream() {
+  if (!activeCtrl.value) return
+  activeCtrl.value.abort()
+  activeCtrl.value = null
 }
+
+onBeforeUnmount(stopActiveStream)
 
 async function scrollToBottom() {
   await nextTick()
   if (threadRef.value) {
     threadRef.value.scrollTop = threadRef.value.scrollHeight
+  }
+}
+
+function buildHistory(limit = 8): Array<{ role: 'user' | 'assistant'; content: string }> {
+  const out: Array<{ role: 'user' | 'assistant'; content: string }> = []
+  for (const t of turns.value.slice(-limit)) {
+    out.push({ role: 'user', content: t.userText })
+    const ans = (t.assistantReply || t.replyText).trim()
+    if (ans) out.push({ role: 'assistant', content: ans })
+  }
+  return out
+}
+
+async function runAssistantForTurn(turn: MarketChatTurn<T>, userText: string) {
+  if (!props.askAssistant) return
+  stopActiveStream()
+  const ctrl = new AbortController()
+  activeCtrl.value = ctrl
+  turn.streaming = true
+  turn.statusText = '正在连接小 C…'
+  const history = buildHistory(8)
+  try {
+    const finalText = await props.askAssistant({
+      userText,
+      history,
+      matches: turn.matches,
+      onProgress: (msg) => {
+        if (!ctrl.signal.aborted && msg) turn.statusText = msg
+      },
+      onDelta: (text) => {
+        if (!ctrl.signal.aborted && text) {
+          turn.assistantReply = text
+          void scrollToBottom()
+        }
+      },
+      signal: ctrl.signal,
+    })
+    if (!ctrl.signal.aborted && finalText) {
+      turn.assistantReply = finalText
+    }
+  } catch {
+    if (ctrl.signal.aborted) {
+      if (!turn.assistantReply) turn.statusText = '已停止回复'
+    } else if (!turn.matches.length) {
+      turn.suggestMake = true
+      turn.makeBrief = turn.makeBrief || userText.slice(0, 2000)
+    }
+  } finally {
+    turn.streaming = false
+    if (activeCtrl.value === ctrl) activeCtrl.value = null
+    void scrollToBottom()
   }
 }
 
@@ -309,47 +367,53 @@ function submitPrompt(raw: string) {
   const intent = detectMarketChatIntent(text)
   if (intent === 'make') {
     const brief = buildMakeEmployeeBrief(text)
-    turns.value.push({
+    const turn = reactive<MarketChatTurn<T>>({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       userText: text,
       query: text,
       replyText: '好的，直接帮你转到员工制作页生成专属草稿（不会自动上架市场）。',
+      assistantReply: '',
+      statusText: '',
+      streaming: false,
       matches: [],
       totalMatches: 0,
       suggestMake: true,
       makeBrief: brief,
     })
+    turns.value.push(turn)
     void scrollToBottom()
     return
   }
 
   const { matches, total } = rankMarketCatalogMatches(text, props.items, 6)
-  if (matches.length) {
-    turns.value.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      userText: text,
-      query: text,
-      replyText: `在公开目录里找到 ${total} 个相关${props.marketType === 'module' ? '模块' : '员工'}，先给你看最匹配的 ${matches.length} 个：`,
-      matches,
-      totalMatches: total,
-      suggestMake: false,
-      makeBrief: '',
-    })
-  } else {
-    turns.value.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      userText: text,
-      query: text,
-      replyText: props.loading && !props.items.length
-        ? '目录还在同步中，你可以稍后再发一次，或直接按这个需求制作专属员工：'
-        : '公开目录里暂未找到现成匹配，可以直接按这个需求生成草稿（不上架市场）：',
-      matches: [],
-      totalMatches: 0,
-      suggestMake: true,
-      makeBrief: text.slice(0, 2000),
-    })
-  }
+  const wantAssistant = Boolean(props.askAssistant) && shouldAskAssistant(text, matches.length)
+  const kindLabel = props.marketType === 'module' ? '模块' : '员工'
+  const replyText = matches.length
+    ? `在公开目录里找到 ${total} 个相关${kindLabel}，先给你看最匹配的 ${matches.length} 个：`
+    : props.loading && !props.items.length
+      ? '目录还在同步中，你可以稍后再发一次，或直接按这个需求制作专属员工：'
+      : wantAssistant
+        ? '目录里暂未找到直接同名匹配，我先让小 C 帮你解答，也可以直接按需求制作草稿：'
+        : '公开目录里暂未找到现成匹配，可以直接按这个需求生成草稿（不上架市场）：'
+
+  const turn = reactive<MarketChatTurn<T>>({
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    userText: text,
+    query: text,
+    replyText,
+    assistantReply: '',
+    statusText: '',
+    streaming: false,
+    matches,
+    totalMatches: total,
+    suggestMake: matches.length === 0,
+    makeBrief: matches.length === 0 ? text.slice(0, 2000) : '',
+  })
+  turns.value.push(turn)
   void scrollToBottom()
+  if (wantAssistant) {
+    void runAssistantForTurn(turn, text)
+  }
 }
 
 function submitDraft() {
@@ -357,15 +421,16 @@ function submitDraft() {
 }
 
 function resetTurns() {
+  stopActiveStream()
   turns.value = []
 }
 </script>
 
 <style scoped>
 .market-chat {
-  --mc-blue: var(--site-blue, #0b63f6);
+  --mc-blue: var(--site-blue, var(--boss, #0b63f6));
   --mc-blue-dark: #084fc4;
-  --mc-blue-soft: #eef4ff;
+  --mc-blue-soft: var(--boss-soft, #eef4ff);
   --mc-bg: #f8fafc;
   --mc-surface: #ffffff;
   --mc-border: #e2e8f0;
@@ -374,7 +439,7 @@ function resetTurns() {
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 100dvh;
+  min-height: 0;
   background: var(--mc-bg);
   color: var(--mc-text);
 }
@@ -397,22 +462,6 @@ function resetTurns() {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-}
-
-.mc-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--mc-blue);
-  text-decoration: none;
-  padding: 6px 8px;
-  border-radius: 8px;
-}
-
-.mc-link:hover {
-  background: var(--mc-blue-soft);
 }
 
 .mc-title {
@@ -449,7 +498,9 @@ function resetTurns() {
 }
 
 .mc-ghost-btn,
-.mc-primary-btn {
+.mc-primary-btn,
+:slotted(.mc-ghost-btn),
+:slotted(.mc-primary-btn) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -465,36 +516,49 @@ function resetTurns() {
   white-space: nowrap;
 }
 
-.mc-ghost-btn {
-  border: 1px solid var(--mc-border);
-  background: var(--mc-surface);
+.mc-ghost-btn,
+:slotted(.mc-ghost-btn) {
+  border: 1px solid var(--mc-border, #e2e8f0);
+  background: var(--mc-surface, #fff);
   color: #334155;
 }
 
-.mc-ghost-btn:hover {
+.mc-ghost-btn:hover,
+:slotted(.mc-ghost-btn:hover) {
   border-color: #cbd5e1;
   background: #f8fafc;
 }
 
-.mc-primary-btn {
-  border: 1px solid var(--mc-blue);
-  background: var(--mc-blue);
+.mc-primary-btn,
+:slotted(.mc-primary-btn) {
+  border: 1px solid var(--mc-blue, #0b63f6);
+  background: var(--mc-blue, #0b63f6);
   color: #fff;
   font-weight: 600;
 }
 
-.mc-primary-btn:hover {
-  background: var(--mc-blue-dark);
+.mc-primary-btn:hover,
+:slotted(.mc-primary-btn:hover) {
+  background: var(--mc-blue-dark, #084fc4);
 }
 
-.mc-ghost-btn--sm,
-.mc-primary-btn--sm {
-  min-height: 28px;
-  padding: 4px 10px;
-  font-size: 12px;
+:slotted(.mc-link) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mc-blue, #0b63f6);
+  text-decoration: none;
+  padding: 6px 8px;
+  border-radius: 8px;
 }
 
-.mc-banner {
+:slotted(.mc-link:hover) {
+  background: var(--mc-blue-soft, #eef4ff);
+}
+
+:slotted(.mc-banner) {
   max-width: 820px;
   width: calc(100% - 32px);
   margin: 12px auto 0;
@@ -505,16 +569,35 @@ function resetTurns() {
   justify-content: space-between;
   gap: 8px;
   border-radius: 10px;
-  background: var(--mc-blue-soft);
+  background: var(--mc-blue-soft, #eef4ff);
   border: 1px solid #bfdbfe;
   color: #1e3a8a;
   font-size: 13px;
 }
 
-.mc-banner__actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+:slotted(.mc-card-btn) {
+  flex: 1;
+  border: 1px solid var(--mc-border, #e2e8f0);
+  background: var(--mc-surface, #fff);
+  color: #334155;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+:slotted(.mc-card-btn--primary) {
+  border-color: var(--mc-blue, #0b63f6);
+  background: var(--mc-blue, #0b63f6);
+  color: #fff;
+  font-weight: 600;
+}
+
+.mc-ghost-btn--sm {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
 }
 
 .mc-thread {
@@ -595,7 +678,6 @@ function resetTurns() {
   border-radius: 999px;
   font-size: 13px;
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease;
 }
 
 .mc-starter:hover {
@@ -629,7 +711,6 @@ function resetTurns() {
   gap: 6px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .mc-pack:hover {
@@ -713,6 +794,36 @@ function resetTurns() {
   font-size: 14px;
   line-height: 1.6;
   color: var(--mc-text);
+}
+
+.mc-status-line {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mc-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-stop-link {
+  border: 0;
+  background: transparent;
+  color: var(--mc-blue);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.mc-assistant-prose {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--mc-border);
+  background: var(--mc-surface);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .mc-cards {
@@ -898,6 +1009,10 @@ function resetTurns() {
   place-items: center;
 }
 
+.mc-send-btn--stop {
+  background: #475569;
+}
+
 .mc-send-btn:disabled {
   background: #cbd5e1;
   cursor: default;
@@ -932,10 +1047,7 @@ function resetTurns() {
     padding-top: 12px;
   }
 
-  .mc-packs {
-    grid-template-columns: 1fr;
-  }
-
+  .mc-packs,
   .mc-cards {
     grid-template-columns: 1fr;
   }

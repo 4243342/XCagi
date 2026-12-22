@@ -1,5 +1,54 @@
 <template>
+  <MarketChatSurface
+    v-if="viewMode === 'chat'"
+    :market-type="marketType"
+    :items="filteredMods"
+    :loading="loading"
+    :featured-packs="featuredPacks"
+    :avatar-for="avatarFor"
+    :mod-icon-class="modIconClass"
+    :collection-label="collectionLabel"
+    @select-type="switchMarketType"
+    @switch-browse="openBrowseFromChat"
+    @open-pack="openPackFromChat"
+    @card-open="viewDetails"
+    @primary-action="onMobileUse"
+    @make-employee="openMakerFromChat"
+  >
+    <template #top-left>
+      <button type="button" class="mc-ghost-btn" @click="goBackFromStore">
+        <i class="fa fa-arrow-left" aria-hidden="true"></i>
+        <span>返回 AI 生态</span>
+      </button>
+    </template>
+    <template #top-right>
+      <a :href="modstoreWebUrl" target="_blank" rel="noopener noreferrer" class="mc-ghost-btn">打开工作台</a>
+      <a :href="marketBaseUrl" target="_blank" rel="noopener noreferrer" class="mc-ghost-btn">修茈市场首页</a>
+    </template>
+    <template #card-actions="{ item }">
+      <button
+        v-if="!item.is_installed"
+        type="button"
+        class="mc-card-btn mc-card-btn--primary"
+        :disabled="item.installationInProgress"
+        @click="installMod(item)"
+      >
+        {{ item.installationInProgress ? '安装中…' : '安装' }}
+      </button>
+      <button
+        v-else
+        type="button"
+        class="mc-card-btn"
+        :disabled="item.uninstallationInProgress"
+        @click="uninstallMod(item)"
+      >
+        {{ item.uninstallationInProgress ? '卸载中…' : '卸载' }}
+      </button>
+      <button type="button" class="mc-card-btn" @click="viewDetails(item)">详情</button>
+    </template>
+  </MarketChatSurface>
   <MarketStoreSurface
+    v-else
     :market-type="marketType" :current-tab="currentTab" :items="filteredMods"
     v-model:search-query="searchQuery" :sort-by="sortBy"
     :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
@@ -14,6 +63,10 @@
         <button type="button" class="store-back" @click="goBackFromStore">
           <i class="fa fa-arrow-left" aria-hidden="true"></i>
           <span>返回 AI 生态</span>
+        </button>
+        <button type="button" class="store-back" @click="viewMode = 'chat'">
+          <i class="fa fa-comments" aria-hidden="true"></i>
+          <span>智能对话</span>
         </button>
     </template>
     <template #stats><span><strong>{{ installedCount }}</strong> 已安装</span></template>
@@ -117,8 +170,9 @@
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MarketStoreSurface from './mod-store/MarketStoreSurface.vue'
+import MarketChatSurface from './mod-store/MarketChatSurface.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useModsStore } from '@/stores/mods'
 import { MOD_STORE_MARKET_TYPES, MARKET_HOT_KEYWORDS, MARKET_FEATURED_PACKS, MARKET_DEFAULT_EMPLOYEE_TAB } from '@/constants/modStoreNavigation'
@@ -142,6 +196,7 @@ export default {
     Modal,
     ModDetails,
     MarketStoreSurface,
+    MarketChatSurface,
   },
   setup() {
     const route = useRoute()
@@ -151,6 +206,7 @@ export default {
 
     const modstoreWebUrl = String(import.meta.env.VITE_MODSTORE_WEB_URL || 'https://xiu-ci.com/market/workbench/unified').replace(/\/$/, '')
     const marketBaseUrl = String(import.meta.env.VITE_MARKET_BASE || 'https://xiu-ci.com/market').replace(/\/$/, '')
+    const viewMode = ref('browse')
 
     // 逻辑按领域拆分到 mod-store/ 下的 composables，此处仅组装（对外 vm 表面与拆分前一致）
     const state = useModStoreState()
@@ -281,6 +337,33 @@ export default {
       if (target instanceof HTMLImageElement) target.style.display = 'none'
     }
 
+    function openBrowseFromChat(query = '') {
+      viewMode.value = 'browse'
+      const next = typeof query === 'string' ? query.trim() : ''
+      if (next) {
+        searchQuery.value = next
+        void searchMods()
+      }
+    }
+
+    function openPackFromChat(tab) {
+      viewMode.value = 'browse'
+      if (typeof tab === 'string' && tab.trim()) {
+        void switchTab(tab)
+      }
+    }
+
+    function openMakerFromChat(brief = '') {
+      const params = new URLSearchParams({ focus: 'employee' })
+      const trimmed = typeof brief === 'string' ? brief.trim() : ''
+      if (trimmed) params.set('brief', trimmed.slice(0, 500))
+      const sep = modstoreWebUrl.includes('?') ? '&' : '?'
+      const url = `${modstoreWebUrl}${sep}${params.toString()}`
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(url, '_blank', 'noopener,noreferrer')
+      }
+    }
+
     onMounted(() => {
       const selection = selectionFromRoute()
       marketType.value = selection.type
@@ -302,9 +385,13 @@ export default {
       route,
       modstoreWebUrl,
       marketBaseUrl,
+      viewMode,
       marketType,
       marketTypes,
       switchMarketType,
+      openBrowseFromChat,
+      openPackFromChat,
+      openMakerFromChat,
       onboardingBanner,
       missingModHint,
       deliverableOk,

@@ -4,6 +4,7 @@ import {
   detectMarketChatIntent,
   extractCatalogTerms,
   rankMarketCatalogMatches,
+  shouldAskAssistant,
 } from './marketChatHelpers'
 
 const SAMPLE_ITEMS = [
@@ -63,5 +64,15 @@ describe('buildMakeEmployeeBrief', () => {
   it('clears the generic starter chip prompt', () => {
     expect(buildMakeEmployeeBrief('帮我制作一个新的 AI 员工')).toBe('')
     expect(buildMakeEmployeeBrief('做一个退款客服')).toBe('做一个退款客服')
+  })
+})
+
+describe('shouldAskAssistant', () => {
+  it('asks assistant when zero catalog matches or consultative phrasing is used', () => {
+    expect(shouldAskAssistant('火星气象预报', 0)).toBe(true)
+    expect(shouldAskAssistant('考勤助手多少钱', 2)).toBe(true)
+    expect(shouldAskAssistant('帮我推荐一套方案？', 3)).toBe(true)
+    expect(shouldAskAssistant('考勤', 2)).toBe(false)
+    expect(shouldAskAssistant('', 0)).toBe(false)
   })
 })

@@ -180,3 +180,13 @@ export function buildMakeEmployeeBrief(raw: string): string {
   if (text === '帮我制作一个新的 AI 员工') return ''
   return text.slice(0, 2000)
 }
+
+const CONSULT_QUESTION_RE =
+  /(?:多少钱|价格|收费|费用|免费|怎么|如何|推荐|区别|对比|适合|支持|能做|可以|吗|为什么|是什么|请问|咨询|方案|买断|体验|？|\?)/
+
+export function shouldAskAssistant(raw: string, matchCount: number): boolean {
+  const text = String(raw || '').trim()
+  if (!text) return false
+  if (matchCount === 0) return true
+  return CONSULT_QUESTION_RE.test(text)
+}
