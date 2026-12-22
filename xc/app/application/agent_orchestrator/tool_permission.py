@@ -1543,19 +1543,22 @@ def clear_idempotent_replay_for_tests() -> None:
         conn.close()
 
 
-def redact(value: Any) -> Any:
-    """Mask secrets before they are written to tool logs."""
+def redact(value: Any, *, omit_private: bool = False) -> Any:
+    """Build a detached projection, stripping internal receipt keys when requested."""
     if isinstance(value, dict):
-        masked: dict[str, Any] = {}
+        masked = {}
         for key, item in value.items():
-            lowered = str(key).lower()
-            if any(part in lowered for part in _SECRET_PARTS):
-                masked[str(key)] = "***"
-            else:
-                masked[str(key)] = redact(item)
+            key = str(key)
+            if omit_private and key.startswith("_"):
+                continue
+            lowered = key.lower()
+            masked[key] = (
+                "***" if any(part in lowered for part in _SECRET_PARTS)
+                else redact(item, omit_private=omit_private)
+            )
         return masked
     if isinstance(value, list):
-        return [redact(item) for item in value]
+        return [redact(item, omit_private=omit_private) for item in value]
     if isinstance(value, str) and value.lower().startswith(("sk-", "bearer ")):
         return "***"
     return value

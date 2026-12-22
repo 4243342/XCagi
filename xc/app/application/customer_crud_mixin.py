@@ -1,4 +1,5 @@
 import logging
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -81,12 +82,7 @@ class CustomerCrudMixin:
         self, keyword: str | None = None, page: int = 1, per_page: int = 20
     ) -> dict[str, Any]:
         """获取所有购买单位（分页）；拒绝无界或非法分页参数。"""
-        if (
-            type(page) is not int
-            or type(per_page) is not int
-            or page < 1
-            or not 1 <= per_page <= 100
-        ):
+        if type(page) is not int or type(per_page) is not int or page < 1 or not 1 <= per_page <= 100:
             return {
                 "success": False,
                 "error_code": "invalid_pagination",
@@ -95,64 +91,76 @@ class CustomerCrudMixin:
                 "total": 0,
             }
         try:
-            session = self._get_session()
-            try:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+            with closing(self._get_session()) as session:
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
-                query = _scoped_units(
-                    session.query(PurchaseUnitModel).filter(PurchaseUnitModel.is_active == True),
-                    PurchaseUnitModel,
-                )
-
+                query = _scoped_units(session.query(Unit).filter(Unit.is_active == True), Unit)
                 if keyword:
-                    pattern = f"%{keyword}%"
-                    query = query.filter(PurchaseUnitModel.unit_name.like(pattern))
-
+                    query = query.filter(Unit.unit_name.like(f"%{keyword}%"))
                 total = query.count()
-                units = (
-                    query.order_by(PurchaseUnitModel.unit_name, PurchaseUnitModel.id)
-                    .offset((page - 1) * per_page)
-                    .limit(per_page)
-                    .all()
-                )
-
+                ordered = query.order_by(Unit.unit_name, Unit.id)
+                units = ordered.offset((page - 1) * per_page).limit(per_page).all()
                 return {
                     "success": True,
-                    "data": [PurchaseUnitModel.to_dict(unit) for unit in units],
+                    "data": [Unit.to_dict(unit) for unit in units],
                     "total": total,
                     "page": page,
                     "per_page": per_page,
                 }
-            finally:
-                session.close()
-
         except RECOVERABLE_ERRORS:
             logger.exception("获取客户列表失败")
             return {"success": False, "message": "获取客户列表失败", "data": [], "total": 0}
 
+    def query_exact_names(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Resolve one bounded list in the current authorized customer store."""
+        from app.db.models.purchase_unit import PurchaseUnit as Unit
+
+        names = params.get("customer_names")
+        tenant = current_tenant_id()
+        if (
+            set(params) - {"customer_names", "_runtime_context"}
+            or not isinstance(names, list)
+            or not 1 <= len(names) <= 100
+            or any(not isinstance(n, str) or not n.strip() or len(n) > 255 or "\0" in n for n in names)
+            or len(set(names)) != len(names)
+        ):
+            return {"success": False, "error_code": "invalid_customer_names", "data": []}
+        if type(tenant) is not int or tenant <= 0:
+            return {"success": False, "error_code": "tool_scope_unavailable", "data": []}
+        with closing(self._get_session()) as db:
+            rows = db.query(Unit).filter(
+                Unit.tenant_id == tenant, Unit.is_active.is_(True), Unit.unit_name.in_(names)
+            )
+            # Legacy stores may lack tenant/name uniqueness. One extra row proves a conflict.
+            by_name: dict[str, dict[str, Any] | None] = dict.fromkeys(names)
+            for row in rows.limit(len(names) + 1):
+                name = row.unit_name
+                if name not in by_name or by_name[name] is not None:
+                    label = f"名单第 {names.index(name) + 1} 项" if name in by_name else "名单"
+                    return {
+                        "success": False,
+                        "error_code": "ambiguous_customer_name",
+                        "message": f"{label}无法唯一匹配有效档案，请按客户 ID 分别核对",
+                        "data": [],
+                    }
+                by_name[name] = row.to_dict()
+        return {
+            "success": True,
+            "data": [item for item in by_name.values() if item is not None],
+            "missing_names": [name for name in names if by_name[name] is None],
+        }
+
     def get_by_id(self, customer_id: int) -> dict[str, Any]:
         """根据 ID 获取单个购买单位"""
         try:
-            session = self._get_session()
-            try:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+            with closing(self._get_session()) as session:
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
-                unit = (
-                    apply_tenant_filter(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                    .filter(PurchaseUnitModel.id == customer_id)
-                    .first()
-                )
-
+                query = apply_tenant_filter(session.query(Unit), Unit)
+                unit = query.filter(Unit.id == customer_id).first()
                 if not unit:
                     return {"success": False, "message": "客户不存在", "data": None}
-
-                return {
-                    "success": True,
-                    "data": PurchaseUnitModel.to_dict(unit),
-                }
-            finally:
-                session.close()
-
+                return {"success": True, "data": Unit.to_dict(unit)}
         except RECOVERABLE_ERRORS:
             logger.exception("获取客户失败")
             return {"success": False, "message": "获取客户失败", "data": None}
@@ -164,15 +172,15 @@ class CustomerCrudMixin:
         try:
             session = self._get_session()
             try:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
                 customer_name = data.get("customer_name")
                 if not customer_name:
                     return {"success": False, "message": "客户名称不能为空"}
 
                 existing = (
-                    _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                    .filter(PurchaseUnitModel.unit_name == customer_name)
+                    _scoped_units(session.query(Unit), Unit)
+                    .filter(Unit.unit_name == customer_name)
                     .first()
                 )
 
@@ -186,7 +194,7 @@ class CustomerCrudMixin:
                 stamped = owned_tenant_id()
                 if stamped is None:
                     stamped = current_tenant_id()
-                unit = PurchaseUnitModel(
+                unit = Unit(
                     unit_name=customer_name,
                     contact_person=data.get("contact_person", ""),
                     contact_phone=data.get("contact_phone", ""),
@@ -206,7 +214,7 @@ class CustomerCrudMixin:
                         "error_code": "customer_name_exists",
                     }
                 record_customer_creation(session, unit)
-                payload = PurchaseUnitModel.to_dict(unit)
+                payload = Unit.to_dict(unit)
                 commit_attempted = True
                 session.commit()
 
@@ -249,11 +257,11 @@ class CustomerCrudMixin:
         try:
             session = self._get_session()
             try:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
                 unit = (
-                    _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                    .filter(PurchaseUnitModel.id == customer_id)
+                    _scoped_units(session.query(Unit), Unit)
+                    .filter(Unit.id == customer_id)
                     .first()
                 )
 
@@ -298,10 +306,10 @@ class CustomerCrudMixin:
 
                 if "customer_name" in data:
                     existing = (
-                        _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
+                        _scoped_units(session.query(Unit), Unit)
                         .filter(
-                            PurchaseUnitModel.unit_name == data["customer_name"],
-                            PurchaseUnitModel.id != customer_id,
+                            Unit.unit_name == data["customer_name"],
+                            Unit.id != customer_id,
                         )
                         .first()
                     )
@@ -311,7 +319,7 @@ class CustomerCrudMixin:
                 if expected_version is not None:
                     session.expunge(unit)
                     matched = _versioned_update(
-                        session, PurchaseUnitModel, customer_id, data, expected_version
+                        session, Unit, customer_id, data, expected_version
                     )
                     if matched != 1:
                         session.rollback()
@@ -323,11 +331,7 @@ class CustomerCrudMixin:
                     rename_children()
                     commit_attempted = True
                     session.commit()
-                    unit = (
-                        _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                        .filter(PurchaseUnitModel.id == customer_id)
-                        .first()
-                    )
+                    unit = _scoped_units(session.query(Unit), Unit).filter(Unit.id == customer_id).first()
                 else:
                     if "customer_name" in data:
                         unit.unit_name = data["customer_name"]

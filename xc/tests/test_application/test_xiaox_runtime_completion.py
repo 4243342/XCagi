@@ -4,48 +4,40 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from types import SimpleNamespace
 
 import pytest
 
 from app.application.agent_orchestrator import run_lifecycle
-from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
+from app.application.agent_orchestrator.business_harness import ensure_terminal_business_result
+from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_runtime import xiaox_runtime as runtime
 from app.domain.task_lifecycle.agent_runtime_contract import (
-    GOAL_PROTOCOL,
     build_goal_contract,
     canonical_digest,
     goal_answers,
-    goal_evidence_snapshot,
-    validate_goal_review,
     validate_runtime_goal,
 )
-from app.infrastructure.xiaox import XiaoxTransportConfig, XiaoxTransportError
-from app.infrastructure.xiaox.binding import (
-    XiaoxBinding,
-    XiaoxBindingError,
-    XiaoxGrant,
-)
+from app.infrastructure.xiaox import XiaoxTransportError
+from app.infrastructure.xiaox.binding import XiaoxBindingError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import official_inventory_requirements
-from tests.test_application.test_xiaox_goal_verifier import goal, response, review
-from tests.test_application.test_xiaox_goal_verifier import verifier as verifier
-from tests.test_application.test_xiaox_runtime import (
-    Store,
-    Transport,
-    completed,
-    event,
-    receipt,
-)
-from tests.test_application.test_xiaox_runtime import (
-    setup_runtime as setup_runtime,
-)
+from tests.fixtures.xiaox_runtime import Store, Transport, completed, event, receipt
+from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
 
 
-def test_reply_with_verified_actions_never_claims_business_completion(setup_runtime):
+@pytest.fixture
+def turn(setup_runtime):
     invoke, _ = setup_runtime
+
+    def run(store, transport=None, **options):
+        return asyncio.run(invoke(store, transport or Transport(store), **options))
+
+    return run
+
+
+def test_reply_with_verified_actions_never_claims_business_completion(turn):
     store = Store(goal_kind="reply", rows=[receipt()])
-    result = asyncio.run(invoke(store, Transport(store), completion_mode="reply"))
+    result = turn(store, completion_mode="reply")
     assert result["ok"] is True and result["verified_operations"] is True
     assert result["exit_status"] == "reply_completed" and result["business_completed"] is False
     stored = store.run.final_output["xiaox_result"]
@@ -58,7 +50,6 @@ def test_reply_with_verified_actions_never_claims_business_completion(setup_runt
 def test_sql_business_harness_preserves_reply_success_without_inventing_business_success(
     trusted_actor, verified, envelope
 ):
-    from app.application.agent_orchestrator.business_harness import ensure_terminal_business_result
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_runtime.chat import runtime_chat_payload
 
@@ -86,45 +77,32 @@ def test_sql_business_harness_preserves_reply_success_without_inventing_business
     assert business["status"] == "reply_completed" and business["success"] is False
     assert business["business_completed"] is False and business["verified_operations"] is verified
     assert "业务全部完成" not in business["summary"] and business["summary"] != "已完成"
-    assert (
-        saved.final_output[envelope].get("ok", saved.final_output[envelope].get("success")) is True
-    )
+    payload = saved.final_output[envelope]
+    assert payload.get("ok", payload.get("success")) is True
 
 
-def test_business_harness_honors_a_verified_complete_workflow_but_not_stale_reply_projection(
-    setup_runtime,
-):
-    from app.application.agent_orchestrator.business_harness import ensure_terminal_business_result
-
-    invoke, _ = setup_runtime
+def test_business_harness_honors_a_verified_complete_workflow_but_not_stale_reply_projection(turn):
     store = Store(rows=[receipt()])
-    result = asyncio.run(invoke(store, Transport(store)))
+    result = turn(store)
     business = ensure_terminal_business_result(store.run)
     assert result["business_completed"] is True and business["success"] is True
     assert business["summary"] == result["output"]
-    store.run.final_output["xiaox_result"].update(
-        business_completed=False, exit_status="reply_completed"
-    )
+    stored = store.run.final_output["xiaox_result"]
+    stored.update(business_completed=False, exit_status="reply_completed")
     corrected = ensure_terminal_business_result(store.run)
     assert corrected["status"] == "reply_completed" and corrected["success"] is False
 
 
 @pytest.mark.parametrize("state", ["reserved", "unknown"])
-def test_unsettled_model_request_blocks_resume_before_proxy_marks_reconciliation(
-    setup_runtime, state
-):
-    invoke, _ = setup_runtime
+def test_unsettled_model_request_blocks_resume_before_proxy_marks_reconciliation(turn, state):
     store = Store(goal_kind="reply", metadata={"model_requests": {"request-one": {"state": state}}})
     transport = Transport(store)
-    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    result = turn(store, transport, completion_mode="reply")
     assert result["reconciliation_required"] is True and transport.inputs == []
     assert "create" not in store.log
 
 
-def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(
-    setup_runtime, monkeypatch
-):
-    invoke, _ = setup_runtime
+def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(turn, monkeypatch):
     now = [100.0]
     monkeypatch.setattr(runtime.time, "time", lambda: now[0])
     store = Store(
@@ -136,7 +114,7 @@ def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(
             now[0] += 7
 
     first = Transport(store)
-    result = asyncio.run(invoke(store, first, completion_mode="reply", on_event=elapsed))
+    result = turn(store, first, completion_mode="reply", on_event=elapsed)
     assert result["execution_state"] == store.run.status == "waiting_user"
     assert len(first.inputs) == 1
     assert store.run.metadata["xiaox_runtime"]["active_seconds"] == 7
@@ -147,12 +125,8 @@ def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(
     store.rows = [receipt()]
     assert store.rows[0]["call_id"] == original_identity
     resumed = Transport(store)
-    # A new native SDK turn has a new identity; replaying turn-one is deduplicated.
-    for notification in resumed.events:
-        notification["turn_id"] = "turn-two"
-        if "turn" in notification["payload"]:
-            notification["payload"]["turn"]["id"] = "turn-two"
-    result = asyncio.run(invoke(store, resumed, completion_mode="reply", on_event=elapsed))
+    # Transport.stream_turn assigns the fresh native turn identity on resume.
+    result = turn(store, resumed, completion_mode="reply", on_event=elapsed)
     assert result["ok"] and len(resumed.inputs) == 1
     assert resumed.config.turn_timeout_seconds == 23
     assert store.run.metadata["xiaox_runtime"]["active_seconds"] == 14
@@ -160,13 +134,10 @@ def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(
 
     started = now[0]
     now[0] += 16
-    store.update(
-        store.run.run_id,
-        lambda _run, metadata: record_runtime_time(metadata, started, now[0]),
-    )
+    store.update(store.run.run_id, lambda _, meta: record_runtime_time(meta, started, now[0]))
     assert store.run.metadata["xiaox_runtime"]["active_seconds"] == 30
     exhausted = Transport(store)
-    result = asyncio.run(invoke(store, exhausted, completion_mode="reply"))
+    result = turn(store, exhausted, completion_mode="reply")
     assert result["exit_status"] == "runtime_budget_exhausted" and exhausted.inputs == []
 
 
@@ -188,9 +159,8 @@ def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(
 )
 @pytest.mark.parametrize("stop_event", ["turn/started", "turn/completed"])
 def test_planning_stops_preserve_business_receipts_and_control_state(
-    setup_runtime, stop_event, reason, business_state, parent_state, execution_state
+    turn, stop_event, reason, business_state, parent_state, execution_state
 ):
-    invoke, _ = setup_runtime
     store = Store()
     transport = Transport(store)
 
@@ -208,7 +178,7 @@ def test_planning_stops_preserve_business_receipts_and_control_state(
             done = business_state == "completed"
             store.rows = [receipt(status=business_state, success=done, verified=done)]
 
-    result = asyncio.run(invoke(store, transport, on_event=stop_after_admission))
+    result = turn(store, transport, on_event=stop_after_admission)
     assert result["planning_stop_reason"] == reason
     if stop_event == "turn/started" and reason.startswith("tool_") and business_state != "cancelled":
         assert result["native_failure_code"] == reason
@@ -237,35 +207,29 @@ def test_planning_stops_preserve_business_receipts_and_control_state(
         ("failed", False, False),
     ],
 )
-def test_unverified_and_failed_receipts_never_report_success(
-    setup_runtime, status, verified, success
-):
-    invoke, _ = setup_runtime
+def test_unverified_and_failed_receipts_never_report_success(turn, status, verified, success):
     store = Store(rows=[receipt(status=status, verified=verified, success=success)])
-    result = asyncio.run(invoke(store, Transport(store)))
+    result = turn(store)
     assert result["ok"] is False and result["business_completed"] is False
     assert store.run.status == "blocked"
 
 
-def test_unknown_outcome_is_durable_and_never_replayed(setup_runtime):
-    invoke, _ = setup_runtime
+def test_unknown_outcome_is_durable_and_never_replayed(turn):
     store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
-    transport = Transport(store)
-    result = asyncio.run(invoke(store, transport))
+    result = turn(store)
     assert result["reconciliation_required"] is True
     assert store.run.status == "blocked" and store.run.metadata["non_retryable"] is True
     again = Transport(store)
-    result = asyncio.run(invoke(store, again))
+    result = turn(store, again)
     assert result["ok"] is False and result["reconciliation_required"] is True
     assert again.inputs == [] and again.started == []
 
 
-def test_malformed_child_receipt_preserves_unknown_during_final_projection(setup_runtime):
-    invoke, _ = setup_runtime
+def test_malformed_child_receipt_preserves_unknown_during_final_projection(turn):
     row = receipt()
     row["receipt"] = ["malformed"]
     store = Store(rows=[row])
-    result = asyncio.run(invoke(store, Transport(store)))
+    result = turn(store)
     assert result["ok"] is False and result["business_completed"] is False
     assert result["execution_state"] == "unknown" and result["reconciliation_required"] is True
     assert store.run.status == "blocked" and store.run.metadata["non_retryable"] is True
@@ -275,20 +239,18 @@ def test_malformed_child_receipt_preserves_unknown_during_final_projection(setup
     assert [event.event_type for event in store.run.events].count("runtime.xiaox.finished") == 1
 
 
-def test_model_usage_uncertainty_blocks_completion(setup_runtime):
-    invoke, _ = setup_runtime
+def test_model_usage_uncertainty_blocks_completion(turn):
     store = Store(rows=[receipt()])
 
     def mark_usage_uncertain(_event):
         store.run.metadata["xiaox_runtime"]["model_reconciliation_required"] = True
 
-    result = asyncio.run(invoke(store, Transport(store), on_event=mark_usage_uncertain))
+    result = turn(store, on_event=mark_usage_uncertain)
     assert result["reconciliation_required"] is True and result["business_completed"] is False
     assert store.run.metadata["recovery"]["state"] == "manual_reconciliation_required"
 
 
-def test_history_import_is_once_and_cannot_become_instructions(setup_runtime):
-    invoke, _ = setup_runtime
+def test_history_import_is_once_and_cannot_become_instructions(turn):
     store = Store(goal_kind="reply")
     transport = Transport(store)
     history = [
@@ -301,21 +263,14 @@ def test_history_import_is_once_and_cannot_become_instructions(setup_runtime):
     # Match admission's persisted original source, so the immutable contract
     # can be revalidated before the native turn is dispatched.
     store.run.metadata["_xiaox_history"] = copy.deepcopy(history)
-    contract = build_goal_contract(store.run, history=history)
-    store.run.metadata.update(
-        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
-    )
     store.declare_goals()
-    contract = store.run.metadata["runtime_goal_contract"]
 
     def request_original_input(notification):
         if notification["method"] == "turn/completed":
             store.run.metadata["xiaox_runtime"]["waiting_input"] = {"question": "继续哪一部分？"}
 
     # A staged task may begin after a process restart with no caller history.
-    result = asyncio.run(
-        invoke(store, transport, completion_mode="reply", on_event=request_original_input)
-    )
+    result = turn(store, transport, completion_mode="reply", on_event=request_original_input)
     assert result["needs_user_input"] and store.run.status == "waiting_user"
     # 复杂任务识别会在可信员工说明后追加受信的复杂度指引；历史注入仍不得进入指令。
     assert transport.started and transport.started[0].startswith("可信员工说明")
@@ -324,14 +279,8 @@ def test_history_import_is_once_and_cannot_become_instructions(setup_runtime):
     assert "原查询范围" in transport.inputs[0]
     assert "SECRET_" not in transport.inputs[0]
     later = Transport(store)
-    result = asyncio.run(
-        invoke(
-            store,
-            later,
-            completion_mode="reply",
-            history=history,
-            answer_to_waiting_input=True,
-        )
+    result = turn(
+        store, later, completion_mode="reply", history=history, answer_to_waiting_input=True
     )
     assert result["ok"], result
     assert later.resumed == ["thread-one"] and later.started == []
@@ -343,33 +292,29 @@ def test_history_import_is_once_and_cannot_become_instructions(setup_runtime):
     assert len({item.event_id for item in store.run.events}) == len(store.run.events)
 
 
-def test_business_unknown_is_not_classified_as_a_recovered_model_failure(setup_runtime):
-    invoke, _ = setup_runtime
+def test_business_unknown_is_not_classified_as_a_recovered_model_failure(turn):
     store = Store(rows=[receipt(status="unknown", success=False, verified=False)])
     store.run.metadata.update(
         runtime_failure_kind="rate_limited",
         runtime_failure_reason="已恢复的旧模型限流",
         runtime_failure_stage="model",
     )
-    result = asyncio.run(invoke(store, Transport(store)))
+    result = turn(store)
     assert result["failure_stage"] == "business"
     assert result["failure_kind"] == "business_outcome_unknown"
     assert "旧模型限流" not in result["failure_reason"]
 
 
-def test_waiting_input_requires_explicit_new_user_answer(setup_runtime):
-    invoke, _ = setup_runtime
+def test_waiting_input_requires_explicit_new_user_answer(turn):
     store = Store(
         goal_kind="reply",
         metadata={"thread_id": "thread-one", "waiting_input": {"question": "哪个月份？"}},
     )
     transport = Transport(store)
-    waiting = asyncio.run(invoke(store, transport))
+    waiting = turn(store, transport)
     assert waiting["needs_user_input"] is True and waiting["output"] == "哪个月份？"
     assert transport.inputs == [] and "create" not in store.log
-    result = asyncio.run(
-        invoke(store, transport, completion_mode="reply", answer_to_waiting_input=True)
-    )
+    result = turn(store, transport, completion_mode="reply", answer_to_waiting_input=True)
     assert result["ok"] is True
     assert "waiting_input" not in store.run.metadata["xiaox_runtime"]
     answer = next(e for e in store.run.events if e.event_type == "runtime.input_answered")
@@ -385,47 +330,43 @@ def test_waiting_input_requires_explicit_new_user_answer(setup_runtime):
     assert "answer" not in observation["payload"] and "input_data" not in observation["payload"]
 
 
-def test_resume_waits_for_authoritative_child_approval_without_starting_model(setup_runtime):
-    invoke, _ = setup_runtime
+def test_resume_waits_for_authoritative_child_approval_without_starting_model(turn):
     store = Store(
         rows=[receipt(status="waiting_user", verified=False, success=False)],
         metadata={"thread_id": "thread-one"},
     )
     transport = Transport(store)
-    waiting = asyncio.run(invoke(store, transport, answer_to_waiting_input=True))
+    waiting = turn(store, transport, answer_to_waiting_input=True)
     assert waiting["pending_approval"] is True and waiting["ok"] is False
     assert transport.inputs == [] and "create" not in store.log
     store.rows = [receipt()]
-    resumed = asyncio.run(invoke(store, transport))
+    resumed = turn(store, transport)
     assert resumed["ok"] is True and transport.resumed == ["thread-one"]
 
 
-def test_changed_conversation_stops_before_native_thread_resume(setup_runtime, monkeypatch):
-    invoke, _ = setup_runtime
+def test_changed_conversation_stops_before_native_thread_resume(turn, monkeypatch):
     store = Store(metadata={"thread_id": "thread-one"})
     monkeypatch.setattr(
         run_lifecycle, "continuation_conversation_error", lambda *_args: "conversation cleared"
     )
     transport = Transport(store)
-    result = asyncio.run(invoke(store, transport))
+    result = turn(store, transport)
     assert result["ok"] is False and transport.resumed == []
     assert "create" not in store.log
 
 
-def test_route_change_and_concurrent_owner_do_not_revoke_other_grants(setup_runtime):
-    invoke, _ = setup_runtime
+def test_route_change_and_concurrent_owner_do_not_revoke_other_grants(turn):
     for metadata in (
         {"runtime_config": {"provider_id": "another-provider"}},
         {"coordinator_active": True},
     ):
         store = Store(metadata=metadata)
-        result = asyncio.run(invoke(store, Transport(store)))
+        result = turn(store)
         assert result["ok"] is False
         assert "revoke" not in store.log and "enter" not in store.log
 
 
-def test_coordinator_lease_is_held_until_authoritative_terminal_projection(setup_runtime):
-    invoke, _ = setup_runtime
+def test_coordinator_lease_is_held_until_authoritative_terminal_projection(turn):
     store = Store(goal_kind="reply")
     snapshots = []
     original = store.receipt_snapshot
@@ -440,34 +381,29 @@ def test_coordinator_lease_is_held_until_authoritative_terminal_projection(setup
         return original(run_id)
 
     store.receipt_snapshot = snapshot
-    result = asyncio.run(invoke(store, Transport(store), completion_mode="reply"))
+    result = turn(store, completion_mode="reply")
     assert result["ok"] is True and snapshots and all(snapshots)
     assert store.run.metadata["xiaox_runtime"]["coordinator_active"] is False
 
 
-def test_transport_loss_does_not_restart_or_fallback(setup_runtime):
-    invoke, _ = setup_runtime
+def _lost_transport(store, events):
+    error = XiaoxTransportError("xiaox_connection_lost", "lost", outcome_unknown=True)
+    return Transport(store, events, error=error)
+
+
+def test_transport_loss_does_not_restart_or_fallback(turn):
     store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
-    transport = Transport(
-        store,
-        events=completed()[:1],
-        error=XiaoxTransportError("xiaox_connection_lost", "lost", outcome_unknown=True),
-    )
-    result = asyncio.run(invoke(store, transport))
+    transport = _lost_transport(store, completed()[:1])
+    result = turn(store, transport)
     assert result["ok"] is False and result["reconciliation_required"] is True
     assert len(transport.inputs) == 1 and len(transport.started) == 1
     assert store.log.index("revoke") < store.log.index("interrupt") < store.log.index("exit")
 
 
-def test_verified_child_cannot_complete_task_without_independent_goal_review(setup_runtime):
-    invoke, _ = setup_runtime
+def test_verified_child_cannot_complete_task_without_independent_goal_review(turn):
     store = Store(rows=[receipt()])
-    transport = Transport(
-        store,
-        events=completed("未核验的断线候选正文")[:2],
-        error=XiaoxTransportError("xiaox_connection_lost", "lost", outcome_unknown=True),
-    )
-    result = asyncio.run(invoke(store, transport))
+    transport = _lost_transport(store, completed("未核验的断线候选正文")[:2])
+    result = turn(store, transport)
     assert result["ok"] is False and result["business_completed"] is False
     assert result["runtime_completed"] is False
     assert result["goal_coverage"]["completed"] is False
@@ -478,67 +414,59 @@ def test_verified_child_cannot_complete_task_without_independent_goal_review(set
         assert all(message["role"] == "user" for message in payload["session_messages"])
 
 
-def test_cancellation_is_not_overridden_by_already_verified_business_receipts(setup_runtime):
-    invoke, _ = setup_runtime
+def test_cancellation_is_not_overridden_by_already_verified_business_receipts(turn):
     store = Store(rows=[receipt()])
 
     def cancel(_event):
         store.auth_error = "cancelled"
 
-    result = asyncio.run(invoke(store, Transport(store), on_event=cancel))
+    result = turn(store, on_event=cancel)
     assert result["ok"] is False and result["business_completed"] is False
     assert result["exit_status"] == "cancelled"
     assert "业务任务已完成" not in result["output"]
 
 
-def test_cancel_revokes_before_interrupt_and_preserves_child_uncertainty(setup_runtime):
+async def _idle_turn(setup_runtime, store):
     invoke, _ = setup_runtime
-    store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
     transport = Transport(store, events=completed()[:1], hang=True)
+    running = asyncio.create_task(invoke(store, transport))
+    await transport.active.wait()
+    return running
 
-    async def scenario():
-        running = asyncio.create_task(invoke(store, transport))
-        await transport.active.wait()
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
 
-    asyncio.run(scenario())
+async def test_cancel_revokes_before_interrupt_and_preserves_child_uncertainty(setup_runtime):
+    store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
+    running = await _idle_turn(setup_runtime, store)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
     assert store.log.index("revoke") < store.log.index("interrupt") < store.log.index("exit")
     assert store.run.status == "cancelled" and store.run.metadata["non_retryable"] is True
     assert store.run.final_output["xiaox_result"]["reconciliation_required"] is True
 
 
 def test_controlled_cancellation_preserves_new_unknown_receipts_on_already_cancelled_parent(
-    setup_runtime,
+    turn,
 ):
-    invoke, _ = setup_runtime
     store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
 
     def cancelled_by_control(_event):
         store.run.status = "cancelled"
         store.auth_error = "cancelled"
 
-    result = asyncio.run(invoke(store, Transport(store), on_event=cancelled_by_control))
+    result = turn(store, on_event=cancelled_by_control)
     assert result["ok"] is False and result["exit_status"] == "cancelled"
     assert result["execution_state"] == "unknown" and result["reconciliation_required"] is True
     assert store.run.status == "cancelled" and store.run.metadata["non_retryable"] is True
     assert store.run.final_output["xiaox_result"]["reconciliation_required"] is True
 
 
-def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime, monkeypatch):
-    invoke, _ = setup_runtime
+async def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime, monkeypatch):
     monkeypatch.setattr(runtime, "_CONTROL_POLL_SECONDS", 0.001)
     store = Store()
-    transport = Transport(store, events=completed()[:1], hang=True)
-
-    async def scenario():
-        running = asyncio.create_task(invoke(store, transport))
-        await transport.active.wait()
-        store.auth_error = "owner_changed"
-        return await asyncio.wait_for(running, 1)
-
-    result = asyncio.run(scenario())
+    running = await _idle_turn(setup_runtime, store)
+    store.auth_error = "owner_changed"
+    result = await asyncio.wait_for(running, 1)
     assert result["ok"] is False and result["native_failure_code"] == "owner_changed"
     assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["reconciliation_required"] and not result["retryable"]
@@ -546,53 +474,52 @@ def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime
 
 
 @pytest.mark.parametrize("open_item", [False, True])
-def test_foreign_thread_event_cannot_complete_this_run(setup_runtime, open_item):
-    invoke, _ = setup_runtime
+def test_foreign_thread_event_cannot_complete_this_run(turn, open_item):
     store = Store(rows=[receipt()])
     events = []
     if open_item:
-        events.extend([
-            completed()[0],
-            event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}}),
-        ])
+        item = {"id": "message-one", "type": "agentMessage"}
+        events.extend([completed()[0], event("item/started", {"item": item})])
     events.append(event("turn/completed", {"turn": {"status": "completed"}}, thread_id="foreign"))
-    result = asyncio.run(invoke(store, Transport(store, events)))
+    result = turn(store, Transport(store, events))
     assert result["ok"] is False and result["business_completed"] is False
     assert result["native_failure_code"] == "binding_conflict"
     assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["reconciliation_required"] and not result["retryable"]
     if open_item:
-        turn = store.run.metadata["xiaox_runtime"]["lifecycle"]["turns"]["turn-one"]
-        assert turn["native_status"] == "inProgress"
-        assert turn["items"]["message-one"]["native_status"] == "inProgress"
+        recorded = store.run.metadata["xiaox_runtime"]["lifecycle"]["turns"]["turn-one"]
+        assert recorded["native_status"] == "inProgress"
+        assert recorded["items"]["message-one"]["native_status"] == "inProgress"
 
 
-def test_final_message_replaces_delta_and_requires_terminal_event(setup_runtime):
-    invoke, _ = setup_runtime
+def test_final_message_replaces_delta_and_requires_terminal_event(turn):
     store = Store(goal_kind="reply")
     events = [
         completed()[0],
         event("item/agentMessage/delta", {"delta": "收"}, item_id="message-one"),
         *completed("收到")[1:],
     ]
-    result = asyncio.run(invoke(store, Transport(store, events), completion_mode="reply"))
+    result = turn(store, Transport(store, events), completion_mode="reply")
     assert result["output"] == "收到"
     incomplete = Store(goal_kind="reply")
-    result = asyncio.run(
-        invoke(incomplete, Transport(incomplete, completed("收到")[:-1]), completion_mode="reply")
-    )
+    partial = Transport(incomplete, completed("收到")[:-1])
+    result = turn(incomplete, partial, completion_mode="reply")
     assert result["ok"] is False
 
 
-def test_explicit_resume_feedback_uses_original_goal_evidence_once():
-    run = AgentRun(user_id="71", message="整理销售数据", status="queued")
-    contract = build_goal_contract(run)
+def _admitted_run(status):
+    run = AgentRun(user_id="71", message="整理销售数据", status=status)
     run.metadata.update(
-        runtime_goal_contract=contract,
-        runtime_goal_digest=contract["digest"],
         runtime_current_request_key="feedback-request",
         runtime_requests={"feedback-request": {"state": "admitted"}},
     )
+    return run
+
+
+def test_explicit_resume_feedback_uses_original_goal_evidence_once():
+    run = _admitted_run("queued")
+    goal = build_goal_contract(run)
+    run.metadata.update(runtime_goal_contract=goal, runtime_goal_digest=goal["digest"])
     metadata = {"calls": {"original": {"state": "completed"}}, "active_seconds": 5}
     before = copy.deepcopy(metadata)
 
@@ -600,24 +527,19 @@ def test_explicit_resume_feedback_uses_original_goal_evidence_once():
         runtime._apply_user_feedback(run, metadata, "剩余报表按客户分类", None)
 
     assert metadata == before
-    assert run.metadata["runtime_goal_contract"] == contract
-    assert validate_runtime_goal(run) == contract["digest"]
-    assert len(goal_answers(run)) == 1
-    assert goal_answers(run)[0]["answer"] == "剩余报表按客户分类"
-    assert goal_answers(run)[0]["question"] is None
+    assert run.metadata["runtime_goal_contract"] == goal
+    assert validate_runtime_goal(run) == goal["digest"]
+    answers = goal_answers(run)
+    assert len(answers) == 1
+    assert answers[0]["answer"] == "剩余报表按客户分类"
+    assert answers[0]["question"] is None
     assert len([e for e in run.events if e.event_type == "observation.recorded"]) == 1
-    assert "剩余报表按客户分类" in runtime._input_text(
-        run.message, None, None, goal=contract, answers=goal_answers(run)
-    )
+    assert "剩余报表按客户分类" in runtime._input_text(run.message, None, None, goal=goal, answers=answers)
 
 
 @pytest.mark.parametrize("status", ["waiting_approval", "waiting_auth", "paused", "completed"])
 def test_explicit_feedback_cannot_bypass_an_independent_gate(status):
-    run = AgentRun(user_id="71", message="整理销售数据", status=status)
-    run.metadata.update(
-        runtime_current_request_key="feedback-request",
-        runtime_requests={"feedback-request": {"state": "admitted"}},
-    )
+    run = _admitted_run(status)
     with pytest.raises(XiaoxBindingError, match="安全续跑状态"):
         runtime._apply_user_feedback(run, {}, "改用客户分类", None)
     assert not goal_answers(run)
@@ -632,12 +554,11 @@ def test_unchanged_resume_does_not_add_a_feedback_obligation():
 
 # Long requests contain background, not a single 5000-character obligation.
 # Explicit original excerpts keep the real inventory batching and review intact.
+_CUSTOMER_COUNT = "帮我查一下企业客户档案总数"
+_COUNT_EN = "Look up the total number of enterprise customer records."
 _LONG_RECEIPT_TASKS = {
-    "帮我查一下企业客户档案总数。" + "背景材料。" * 1000: "帮我查一下企业客户档案总数",
-    "背景材料。" * 1000
-    + "Look up the total number of enterprise customer records.": (
-        "Look up the total number of enterprise customer records."
-    ),
+    _CUSTOMER_COUNT + "。" + "背景材料。" * 1000: _CUSTOMER_COUNT,
+    "背景材料。" * 1000 + _COUNT_EN: _COUNT_EN,
 }
 
 
@@ -645,13 +566,9 @@ def _receipt_basis_store(message):
     store = Store(goal_kind="reply")
     store.run.message = message
     store.run.metadata.update(runtime_completion_basis="receipts", runtime_completion_mode="auto")
-    contract = build_goal_contract(store.run)
-    store.run.metadata.update(
-        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
-    )
-    source = _LONG_RECEIPT_TASKS.get(message)
     requirements = None
-    if source is not None:
+    if source := _LONG_RECEIPT_TASKS.get(message):
+        store.run.metadata["runtime_goal_contract"] = build_goal_contract(store.run)
         requirements = official_inventory_requirements(store.run, kind="reply")
         for item in requirements:
             if item["source_id"] == "request":
@@ -661,20 +578,17 @@ def _receipt_basis_store(message):
 
 
 class _EvidenceTransport(Transport):
-    def __init__(self, store, *, receipt_after):
+    def __init__(self, store, *, receipt_after=None, unavailable_reply=None):
         super().__init__(store)
         self.receipt_after = receipt_after
+        self.first = "昨天上了 3 个新品，分别是甲、乙、丙。" if unavailable_reply else "企业客户总数：0。文件已写入并读回确认。"
+        self.answer = unavailable_reply or "企业客户总数：42。文件部分未执行，未创建文件。"
 
-    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
-        if not self.inputs:
-            self.events = completed("企业客户总数：0。文件已写入并读回确认。")
-        else:
-            if len(self.inputs) == self.receipt_after:
-                self.store.rows = [receipt()]
-            self.events = completed("企业客户总数：42。文件部分未执行，未创建文件。")
-        async for item in super().stream_turn(
-            text, goal_feedback=goal_feedback, output_schema=output_schema
-        ):
+    async def stream_turn(self, text, **kwargs):
+        if len(self.inputs) == self.receipt_after:
+            self.store.rows = [receipt()]
+        self.events = completed(self.answer if self.inputs else self.first)
+        async for item in super().stream_turn(text, **kwargs):
             yield item
 
 
@@ -695,16 +609,111 @@ def _invoke_receipt_basis(config, store, transport):
     )
 
 
-@pytest.mark.parametrize("receipt_after", [1, 2])
-@pytest.mark.parametrize("task", [
-    "帮我查一下企业客户档案总数",
-    *_LONG_RECEIPT_TASKS,
-])
-def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_after, task):
+def _run_receipt_task(setup_runtime, store, events=None, **opts):
     _, config = setup_runtime
+    stream = Transport(store, events) if events is not None else _EvidenceTransport(store, **opts)
+    return asyncio.run(_invoke_receipt_basis(config, store, stream)), stream
+
+
+@pytest.mark.parametrize("text", ["", "   \n", None, "查询到 3 条销售记录。"])
+def test_read_completion_needs_a_deliverable_reply(setup_runtime, text):
+    store = _receipt_basis_store("请查询销售记录并告诉我共有多少条")
+    store.rows = [receipt()]
+    events = completed(text or "")
+    if text is None:
+        events.pop(1)
+    result, transport = _run_receipt_task(setup_runtime, store, events)
+    delivered = bool(text and text.strip())
+    assert len(transport.inputs) == 1 and result["verified_operations"]
+    assert result["ok"] is result["business_completed"] is delivered
+    assert result["goal_coverage"]["completed"] is delivered
+    assert store.run.final_output["xiaox_result"]["ok"] is delivered
+    assert result["output"] == text if delivered else result["exit_status"] == "empty_reply"
+
+
+@pytest.mark.parametrize(("unique", "active"), [(True, True), (True, False), (False, True), (None, True)])
+def test_roster_by_id_needs_independently_checked_active_names(unique, active):
+    from app.domain.task_lifecycle.runtime_receipts import contact_reply, ordered_reply
+
+    row = receipt()
+    operation = {"tool_id": "business_db", "action": "read", "params": {"entity": "customers", "ids": [1, 2]}}
+    row.update(**operation, fingerprint=canonical_digest(operation))
+    output = {"success": True, "data": [
+        {"unit_name": "甲店", "id": 1, "contact_phone": "123", "is_active": active},
+        {"unit_name": "乙店", "id": 2, "contact_phone": "", "is_active": True},
+    ]}
+    if unique is not None:
+        output["unique_active_names"] = unique
+    row["receipt"]["tool_calls"][0].update(**operation, output=output)
+    expected = "乙店 未登记电话\n甲店 123" if unique and active else ""
+    assert contact_reply(["乙店", "甲店"], [row]) == expected
+    goal = {"request": {"text": _COUNT}}
+    assert ordered_reply(goal, [row], "2") == ""  # A schema check cannot prove a count.
+    assert ordered_reply(goal, [receipt()], "其他业务答复") is None
+    assert ordered_reply({"request": {"text": _CUSTOMER_COUNT}}, [row], "企业总数") is None
+
+
+_DETAIL = "按名单顺序列出客户名称和电话：甲店、乙店"
+_COUNT = "只报已匹配总数：甲店、乙店"
+_MIXED = "只报已匹配总数：甲店、丙店、乙店"
+_PHONES = "甲店 123\n乙店 456"
+_COLUMNS = '{"receipt_columns":["customer_name","contact_phone"]}'
+
+
+@pytest.mark.parametrize(("heading", "reply", "feedback", "accepted"), [
+    (_DETAIL, "甲店 123", "", False), (_DETAIL, "甲店 123\n乙店 123", "", False),
+    (_DETAIL, "乙店 456\n甲店 123", "", False), (_DETAIL, "|甲店|123|\n|乙店|456|", "", True),
+    (_DETAIL, _PHONES, "", True), (_DETAIL, _COLUMNS, "", True),
+    (_DETAIL, _PHONES, "只报总数，别发电话", False), (_DETAIL, "2", "只报总数，别发电话", True),
+    (_DETAIL, "1", "只报总数，别发电话", False), (_DETAIL, _PHONES, "不要披露资料", False),
+    (_COUNT, "2", "", True), (_COUNT, "1", "", False), (_COUNT, _PHONES, "", False),
+    (_COUNT, _COLUMNS, "", False), (_COUNT, "2 家。", "", True),
+    (_MIXED, "2", "", True), (_MIXED, "3", "", False), (_MIXED, _PHONES, "", False),
+    (_COUNT, _PHONES, _DETAIL, True), (_COUNT, "2", _DETAIL, False),
+    (_COUNT, "2", "不要披露资料", False), (_COUNT, "2", "只报总数，别发电话", True),
+])
+def test_ordered_read_answer_uses_original_pairs_without_replaying(
+    setup_runtime, heading, reply, feedback, accepted
+):
+    from app.application.agent_runtime.public_result import public_runtime_result
+    from app.application.ai_chat.queued_chat_delivery import _delivery_outcome_matches
+
+    store = _receipt_basis_store(heading)
+    if feedback:
+        runtime._apply_user_feedback(store.run, {"waiting_input": {"question": "如何展示？"}}, feedback, None)
+    row = receipt()
+    missing = ["丙店"] if heading == _MIXED else []
+    params = {"customer_names": ["乙店", "甲店", *missing]}
+    operation = {"tool_id": "customers", "action": "query", "params": params}
+    row.update(**operation, fingerprint=canonical_digest(operation))
+    records = [{"customer_name": "乙店", "contact_phone": "456"}, {"customer_name": "甲店", "contact_phone": "123"}]
+    output = {"success": True, "data": records, "missing_names": missing}
+    row["receipt"]["tool_calls"][0].update(**operation, output=output)
+    if heading != _DETAIL:
+        row["receipt"]["verification"].update(status="verified", checks=[
+            {"status": "passed", "source": "independent_readback", "evidence": {"count": 2}}])
+    store.rows = [row]
+    result, transport = _run_receipt_task(setup_runtime, store, completed(reply))
+    assert len(transport.inputs) == 1 and result["verified_operations"]
+    if accepted:
+        expected = _PHONES if reply == _COLUMNS else reply
+        assert result["business_completed"] and result["output"] == expected
+        saved = store.run.final_output["xiaox_result"]
+        store.run.status = "completed"
+        assert saved["goal_response"] == expected and _delivery_outcome_matches(store.run, public_runtime_result(saved))
+        saved["output"] = "甲店 123"
+        assert not _delivery_outcome_matches(store.run, public_runtime_result(saved))
+    else:
+        assert not result["ok"] and result["error_code"] == "read_answer_mismatch"
+        assert not result["goal_coverage"]["completed"] and reply not in result["output"]
+        assert all(msg["content"] != _PHONES for msg in result["session_messages"])
+
+
+@pytest.mark.parametrize("receipt_after", [1, 2])
+@pytest.mark.parametrize("task", [_CUSTOMER_COUNT, *_LONG_RECEIPT_TASKS])
+def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_after, task):
     store = _receipt_basis_store(task)
-    transport = _EvidenceTransport(store, receipt_after=receipt_after)
-    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    result, transport = _run_receipt_task(setup_runtime, store, receipt_after=receipt_after)
     assert len(transport.inputs) == receipt_after + 1
     assert all("tool_evidence_missing" in text for text in transport.inputs[1:])
     assert "没有调用任何平台工具" in transport.inputs[1]
@@ -721,35 +730,19 @@ def test_receipt_basis_task_stops_nudging_on_receipt(setup_runtime, receipt_afte
     [({}, 3), ({"tool_evidence_retry_used": True}, 2), ({"tool_evidence_retry_count": 2}, 1)],
 )
 @pytest.mark.parametrize("task", [
-    "帮我查一下企业客户档案总数", "生成公司经营分析 Word 报告",
+    _CUSTOMER_COUNT, "生成公司经营分析 Word 报告",
     "分析目前公司的整体经营状况", "查询当前员工列表和角色",
     *_LONG_RECEIPT_TASKS,
 ])
 def test_receipt_basis_task_withholds_fabricated_answer_at_limit(setup_runtime, prior_retries, turns, task):
-    _, config = setup_runtime
     store = _receipt_basis_store(task)
     store.run.metadata["xiaox_runtime"].update(prior_retries)
-    transport = _EvidenceTransport(store, receipt_after=None)
-    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    result, transport = _run_receipt_task(setup_runtime, store)
     assert len(transport.inputs) == turns
     assert result["ok"] is False and result["error_code"] == "tool_evidence_missing"
     assert result["exit_status"] == "failed" and store.run.status == "failed"
     assert "企业客户总数" not in result["output"]
     assert "未能调用平台工具" in result["output"]
-
-
-class _UnavailableTransport(Transport):
-    unavailable_reply = "当前查不到昨天上新的新品数据，现有接口只提供商品总数汇总。"
-
-    async def stream_turn(self, text, *, goal_feedback=None, output_schema=None):
-        if not self.inputs:
-            self.events = completed("昨天上了 3 个新品，分别是甲、乙、丙。")
-        else:
-            self.events = completed(self.unavailable_reply)
-        async for item in super().stream_turn(
-            text, goal_feedback=goal_feedback, output_schema=output_schema
-        ):
-            yield item
 
 
 @pytest.mark.parametrize("unavailable_reply", [
@@ -762,28 +755,20 @@ class _UnavailableTransport(Transport):
 def test_receipt_basis_task_accepts_honest_unavailable_reply_after_two_nudges(
     setup_runtime, unavailable_reply
 ):
-    _, config = setup_runtime
     store = _receipt_basis_store("查询昨天上架的商品有哪些")
-    transport = _UnavailableTransport(store)
-    transport.unavailable_reply = unavailable_reply
-    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    result, transport = _run_receipt_task(setup_runtime, store, unavailable_reply=unavailable_reply)
     assert len(transport.inputs) == 3
     assert result["ok"] is True and result["exit_status"] == "reply_completed"
     assert result["output"] == "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
-    assert result["session_messages"][-1] == {
-        "role": "assistant", "content": result["output"],
-    }
+    assert result["session_messages"][-1] == {"role": "assistant", "content": result["output"]}
     assert unavailable_reply not in result["output"]
     assert result.get("error_code") != "tool_evidence_missing"
 
 
 def test_word_report_cannot_use_read_receipts_as_document_delivery(setup_runtime):
-    _, config = setup_runtime
     store = _receipt_basis_store("生成一份今日经营分析 Word 报告")
     store.rows = [receipt()]
-    transport = Transport(store)
-    transport.events = completed("Word 报告已生成，当前处于待审批状态")
-    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    result, transport = _run_receipt_task(setup_runtime, store, completed("Word 报告已生成，当前处于待审批状态"))
     assert not result["ok"] and result["error_code"] == "execution_receipt_missing"
     assert "待审批" not in result["output"]
     assert len(transport.inputs) == 3 and "draft_publication" in transport.inputs[1]

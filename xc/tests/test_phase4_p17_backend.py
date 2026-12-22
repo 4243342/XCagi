@@ -236,17 +236,13 @@ def test_update_storage_location_success(svc: InventoryService) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_get_inventory_with_items(svc: InventoryService) -> None:
-    led = _FakeRow(
-        {"id": 1, "product_id": 1, "warehouse_id": 1, "quantity": 5},
-        product=SimpleNamespace(name="苹果", model_number="A1"),
-        warehouse=SimpleNamespace(name="主仓"),
-        location=SimpleNamespace(name="位1"),
+def test_get_inventory_with_items(svc: InventoryService, stocked_warehouse) -> None:
+    product, source, _, location, ledger = stocked_warehouse
+    out = svc.get_inventory(
+        warehouse_id=source, product_id=product, batch_no="B1", page=1, per_page=10
     )
-    s = _session([_fluent(all_=[led], count_=1)])
-    with _patch_db(s):
-        out = svc.get_inventory(warehouse_id=1, product_id=1, batch_no="B1", page=1, per_page=10)
     assert out["total"] == 1
+    assert out["data"][0]["id"] == ledger and out["data"][0]["location_id"] == location
     assert out["data"][0]["product_name"] == "苹果"
     assert out["data"][0]["warehouse_name"] == "主仓"
 
@@ -310,11 +306,13 @@ def test_inventory_in_error(svc: InventoryService) -> None:
     s.rollback.assert_called_once()
 
 
-def test_inventory_out_insufficient(svc: InventoryService) -> None:
-    s = _session([_fluent(first=None)])
-    with _patch_db(s):
-        out = svc.inventory_out(product_id=1, warehouse_id=1, quantity=5)
+def test_inventory_out_insufficient(svc: InventoryService, stocked_warehouse) -> None:
+    product, source, target, _, _ = stocked_warehouse
+    out = svc.inventory_out(product_id=product, warehouse_id=target, quantity=5)
     assert out["success"] is False
+    assert out["error_code"] == "inventory_insufficient_stock"
+    assert svc.get_inventory(warehouse_id=source, product_id=product)["data"][0]["quantity"] == 10
+    assert svc.get_inventory_transactions(transaction_type="out")["total"] == 0
 
 
 def test_inventory_out_success(svc: InventoryService, stocked_warehouse) -> None:
@@ -359,17 +357,11 @@ def test_inventory_transfer_new_target(svc: InventoryService, stocked_warehouse)
 # ---------------------------------------------------------------------------
 
 
-def test_get_inventory_transactions(svc: InventoryService) -> None:
-    tx = _FakeRow(
-        {"id": 1, "product_id": 1, "warehouse_id": 1, "transaction_type": "in"},
-        product=SimpleNamespace(name="苹果"),
-        warehouse=SimpleNamespace(name="主仓"),
-        location=None,
-    )
-    s = _session([_fluent(all_=[tx], count_=1)])
-    with _patch_db(s):
-        out = svc.get_inventory_transactions(product_id=1, warehouse_id=1, transaction_type="in")
+def test_get_inventory_transactions(svc: InventoryService, stocked_warehouse) -> None:
+    product, source, _, _, ledger = stocked_warehouse
+    out = svc.get_inventory_transactions(product_id=product, warehouse_id=source, transaction_type="in")
     assert out["total"] == 1
+    assert out["data"][0]["ledger_id"] == ledger
     assert out["data"][0]["product_name"] == "苹果"
 
 

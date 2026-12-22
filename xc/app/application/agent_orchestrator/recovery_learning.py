@@ -40,22 +40,10 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 
 _REFERENCE = re.compile(r"\{\{\s*(?:(?:node_outputs|outputs|steps|nodes)\.)?([\w-]+)([^{}]*)\}\}")
-_SELECTORS = frozenset(
-    {
-        "employee_id",
-        "skill_id",
-        "tool",
-        "tool_id",
-        "action",
-        "method",
-        "strategy",
-        "mode",
-        "operation",
-        "entity",
-        "entity_type",
-        "resource_type",
-    }
-)
+_SELECTORS = frozenset({
+    "employee_id", "skill_id", "tool", "tool_id", "action", "method",
+    "strategy", "mode", "operation", "entity", "entity_type", "resource_type",
+})
 _OPAQUE_METHODS = frozenset({"code", "script", "command", "sql", "query", "expression", "formula"})
 
 
@@ -81,8 +69,8 @@ def _family(run: AgentRun) -> str:
 
 
 def _history(run: AgentRun) -> list[dict[str, Any]]:
-    state = run.metadata.get("plan_revision") or {}
-    history = state.get("history") or []
+    state = run.metadata.get("plan_revision")
+    history = state.get("history") if isinstance(state, dict) else None
     return (
         history if isinstance(history, list) and all(isinstance(r, dict) for r in history) else []
     )
@@ -316,8 +304,7 @@ def _stopped_unknown_result(repository: AgentRunRepository | None, run: AgentRun
 
 def _sample(run: AgentRun, repository: AgentRunRepository | None = None) -> dict[str, Any] | None:
     history = _history(run)
-    baseline = _baseline(run)
-    if not history or baseline is None:
+    if not history or (baseline := _baseline(run)) is None:
         return None
     method = _method_at(run, history[-1])
     if method is None:
@@ -444,6 +431,46 @@ def _rows(repository: AgentRunRepository, current: AgentRun) -> list[AgentRun]:
             if source is not None and _scope(source) == scope:
                 rows[source_id] = source
     return list(rows.values())
+
+
+def _observations(repository, current):
+    if not _may_have_observations(repository, current):
+        return [], {}
+    rows = _rows(repository, current)
+    return rows, {
+        row.run_id: sample for row in rows if (sample := _sample(row, repository)) is not None
+    }
+
+
+def _has_signal(run: AgentRun) -> bool:
+    return bool(
+        _history(run) or _evaluation(run) or _promotion(run)
+        or any(event.event_type == "recovery.strategy_adopted" for event in run.events)
+    )
+
+
+def _may_have_observations(repository, current):
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import SQLITE_RECOVERY, AgentRunRecord
+
+    if _has_signal(current):
+        return True
+    # Only prove absence. Never filter evidence before the 500-run scoped limit.
+    user = current.user_id
+    if isinstance(repository, InMemoryAgentRunRepository):
+        scope = _scope(current)
+        return bool(repository.list_recent(
+            user_id=user, tenant_id=scope[1], limit=1,
+            matches=lambda row: _scope(row) == scope and _has_signal(row),
+        ))
+    if isinstance(repository, SQLAlchemyAgentRunRepository):
+        with repository.transaction(read_only=True) as db:
+            if db.get_bind().dialect.name == "sqlite":
+                return db.query(AgentRunRecord.run_id).filter(
+                    AgentRunRecord.user_id == user, SQLITE_RECOVERY
+                ).first() is not None
+    return True
 
 
 def _score(sample: dict[str, Any], samples: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -681,12 +708,7 @@ def _reconcile_source(
         if source is None:
             return
         if attempt:
-            rows = _rows(repository, source)
-            samples = {
-                row.run_id: sample
-                for row in rows
-                if (sample := _sample(row, repository)) is not None
-            }
+            rows, samples = _observations(repository, source)
         else:
             rows = [source if row.run_id == source_id else row for row in rows]
         sample = _sample(source, repository)
@@ -835,10 +857,7 @@ def observe_recovery_learning(
     current = repository.get(committed_run.run_id)
     if current is None or _scope(current) != _scope(committed_run):
         return {}
-    rows = _rows(repository, current)
-    samples = {
-        row.run_id: sample for row in rows if (sample := _sample(row, repository)) is not None
-    }
+    rows, samples = _observations(repository, current)
     sources = sorted(
         (
             row
@@ -894,12 +913,7 @@ def reconcile_recovery_learning(*, repository, stopped=None, cursor=None, limit=
             break
         try:
             run = repository.get(run_id)
-            if run is not None and (
-                _history(run)
-                or _evaluation(run)
-                or _promotion(run)
-                or any(event.event_type == "recovery.strategy_adopted" for event in run.events)
-            ):
+            if run is not None and _has_signal(run):
                 observe_recovery_learning(repository, run)
                 attempted += 1
         except RECOVERABLE_ERRORS:
@@ -916,10 +930,7 @@ def effective_recovery_strategy(
     current = repository.get(failed_child.run_id)
     if current is None or _scope(current) != _scope(failed_child):
         return {}
-    rows = _rows(repository, current)
-    samples = {
-        row.run_id: sample for row in rows if (sample := _sample(row, repository)) is not None
-    }
+    rows, samples = _observations(repository, current)
     reconciled = False
     for source in rows:
         state = _evaluation(source)
@@ -938,10 +949,7 @@ def effective_recovery_strategy(
         current = repository.get(failed_child.run_id)
         if current is None:
             return {}
-        rows = _rows(repository, current)
-        samples = {
-            row.run_id: sample for row in rows if (sample := _sample(row, repository)) is not None
-        }
+        rows, samples = _observations(repository, current)
     if (
         current.status not in {"failed", "blocked", "timed_out"}
         or _uncertain(current)

@@ -294,6 +294,7 @@ def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 
     calls = (parent.metadata.get("xiaox_runtime") or {}).get("calls") or {}
+    aliases: dict[str, list] | None = None
     total = 0
     for child_id in parent.metadata.get("child_results") or {}:
         child = read_run(child_id)
@@ -309,7 +310,12 @@ def unaccounted_child_budget(parent: Any, read_run: Callable[[str], Any]) -> int
             raise SubtaskContractError("subtask_budget_unknown", "在途子任务没有明确预算上限")
         else:
             obligation = max(spent, contract.budget.cost_units)
-        matching = [row for row in calls.values() if row.get("child_task_id") == contract.task_id]
+        if aliases is None:
+            aliases = {}
+            for row in calls.values():
+                if isinstance(key := row.get("child_task_id"), str):
+                    aliases.setdefault(key, []).append(row)
+        matching = aliases.get(contract.task_id, [])
         accounted = max(
             (recorded_budget_units(row, "accounted_cost_units") for row in matching), default=0
         )

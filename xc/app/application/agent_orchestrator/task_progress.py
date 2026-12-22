@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.run_state_dimensions import (
+    _approval_status,
+    _child_receipts,
+    _waiting_outputs,
     run_requires_input,
-    run_state_dimensions,
 )
 from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
@@ -406,16 +408,11 @@ def _attempt_number(value: Any) -> int:
 def _wait_reason(run: AgentRun) -> str:
     if run.status != "waiting_user":
         return ""
-    if run_state_dimensions(run)["approval_status"] == "pending":
+    if _approval_status(run, _child_receipts(run)) == "pending":
         return "approval"
-    outputs = [
-        run.final_output,
-        run.final_output.get("xiaox_result"),
-        *(step.output for step in run.steps if step.status == "waiting_user"),
-    ]
     if any(
         isinstance(output, dict) and execution_result_wait_reason(output) == "authorization"
-        for output in outputs
+        for output in _waiting_outputs(run)
     ):
         return "authorization"
     return "input" if run_requires_input(run) else ""

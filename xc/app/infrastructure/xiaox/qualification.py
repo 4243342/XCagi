@@ -849,7 +849,9 @@ def apply_record_call(
         if previous_receipt.get("run_id") != child_run_id:
             call["state"] = "submitted"
     if receipt is not None:
-        call["receipt"] = copy.deepcopy(receipt)
+        # Batch observations are private to a single refresh. External callers
+        # retain their inputs, and aliases below still receive separate copies.
+        call["receipt"] = copy.deepcopy(receipt) if observed_aliases is None else receipt
         call["state"] = str(receipt.get("status") or "unknown")
         amount = receipt.get("ai_cost_units_total", 0)
         if type(amount) is not int or amount < 0:

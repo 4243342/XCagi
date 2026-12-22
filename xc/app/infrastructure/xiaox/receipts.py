@@ -6,7 +6,7 @@ import copy
 import hashlib
 import re
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -43,6 +43,7 @@ from app.infrastructure.xiaox.binding import (
     XiaoxBindingStore,
     canonical_digest,
 )
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
 def project_child_calls(run: AgentRun, rows: list[dict[str, Any]]) -> None:
@@ -130,11 +131,7 @@ def resume_error(
 
 
 def _safe_output(value: Any) -> Any:
-    if isinstance(value, dict):
-        return redact({k: _safe_output(v) for k, v in value.items() if not str(k).startswith("_")})
-    if isinstance(value, list):
-        return [_safe_output(v) for v in value]
-    return value
+    return redact(value, omit_private=True)
 
 
 def _unknown(call: dict[str, Any]) -> dict[str, Any]:
@@ -174,10 +171,7 @@ def _verified_step(run: AgentRun, step: Any, record: Any) -> bool:
 
 def _pending_step(run: AgentRun, step: Any, record: Any) -> bool:
     """An acknowledged effect can wait while its host is parked for readback."""
-    from app.application.agent_orchestrator.result_verification import (
-        _binding_valid,
-        pending_execution_receipt,
-    )
+    from app.application.agent_orchestrator.result_verification import pending_execution_receipt
 
     if (
         run.status != "blocked"
@@ -198,12 +192,15 @@ def _pending_step(run: AgentRun, step: Any, record: Any) -> bool:
         )
     ):
         return False
+    return _bound_call(run, step, record)
+
+
+def _bound_call(run: AgentRun, step: Any, record: Any) -> bool:
+    from app.application.agent_orchestrator.result_verification import _binding_valid
+
     try:
         return _binding_valid(
-            run,
-            step,
-            record,
-            run.metadata.get("runtime_context") or {},
+            run, step, record, run.metadata.get("runtime_context") or {},
             record.metadata.get("verification_contract"),
         )
     except (KeyError, TypeError, ValueError, OverflowError):
@@ -212,8 +209,6 @@ def _pending_step(run: AgentRun, step: Any, record: Any) -> bool:
 
 def _failed_execution_receipt(child: Any, step: Any, record: Any) -> dict[str, Any] | None:
     """Project only the bound, frozen original rejection; never infer from failure."""
-    from app.application.agent_orchestrator.result_verification import _binding_valid
-
     if (
         record is None
         or child.status != "failed"
@@ -223,18 +218,8 @@ def _failed_execution_receipt(child: Any, step: Any, record: Any) -> dict[str, A
         or step.status != "failed"
         or record.status != "failed"
         or not execution_result_proven_not_executed(record.output)
+        or not _bound_call(child, step, record)
     ):
-        return None
-    try:
-        if not _binding_valid(
-            child,
-            step,
-            record,
-            child.metadata.get("runtime_context") or {},
-            record.metadata.get("verification_contract"),
-        ):
-            return None
-    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     execution = record.output["execution"]
     return {key: execution[key] for key in ("outcome", "committed", "effect") if key in execution}
@@ -242,31 +227,27 @@ def _failed_execution_receipt(child: Any, step: Any, record: Any) -> dict[str, A
 
 def _settled_call(child: AgentRun, step: Any, record: Any) -> str:
     """Check every original attempt, including superseded writes, against its binding."""
-    from app.application.agent_orchestrator.result_verification import (
-        _accepted_report_valid,
-        _binding_valid,
-    )
+    from app.application.agent_orchestrator.result_verification import _accepted_report_valid
 
     if step is None or record.status not in {"completed", "failed"}:
         return ""
     if execution_result_outcome_unknown(record.output, include_execution=True):
         return ""
     contract = record.metadata.get("verification_contract")
-    original = replace(
-        step, params=copy.deepcopy(record.params), output=copy.deepcopy(record.output)
-    )
+    # Both validators read the original attempt without mutating it. The
+    # accepted report already validates its binding for completed writes.
+    original = replace(step, params=record.params, output=record.output)
+    if not isinstance(contract, dict):
+        return ""
+    if contract.get("read_only") is True:
+        return "read" if _bound_call(child, original, record) else ""
+    if record.status == "failed":
+        return "not_executed" if (
+            _bound_call(child, original, record) and execution_result_proven_not_executed(record.output)
+        ) else ""
     try:
-        if not _binding_valid(
-            child, original, record, child.metadata.get("runtime_context") or {}, contract
-        ):
-            return ""
-        if contract.get("read_only") is True:
-            return "read"
-        if record.status == "failed" and execution_result_proven_not_executed(record.output):
-            return "not_executed"
         if (
-            record.status == "completed"
-            and (record.metadata.get("verification") or {}).get("status") == "verified"
+            (record.metadata.get("verification") or {}).get("status") == "verified"
             and _accepted_report_valid(child, original, record)
         ):
             return "verified_effect"
@@ -413,15 +394,25 @@ def _child_cost_units(child: AgentRun) -> int | None:
 
 
 def read_call_receipt(
-    store: XiaoxBindingStore, binding: XiaoxBinding, call: dict[str, Any]
+    store: XiaoxBindingStore,
+    binding: XiaoxBinding,
+    call: dict[str, Any],
+    *,
+    read_child: Callable[[str], AgentRun | None] | None = None,
 ) -> dict[str, Any]:
     """Read business truth, never turn completion or MCP transport success."""
+    store._validate_goal(binding.run, binding.run.metadata["xiaox_runtime"])
+    result = _observe_call(store, binding, call, read_child)
+    return result(store.repository.get) if callable(result) else result
+
+
+def _observe_call(store, binding, call, read_child):
     metadata = binding.run.metadata["xiaox_runtime"]
-    store._validate_goal(binding.run, metadata)
     if (call.get("tool_id"), call.get("action")) == ("xcmax_workflow", "execute"):
         return {**_unknown(call), "error_code": "retired_runtime_contract"}
     child_run_id = str(call.get("child_run_id") or "")
-    child = store.repository.get(child_run_id) if child_run_id else None
+    # Lost ACKs and independent authorization checks always use live SQL.
+    child = (read_child or store.repository.get)(child_run_id) if child_run_id else None
     if child is None and not child_run_id:
         task = store.repository.get_task(
             user_id=binding.run.user_id,
@@ -486,7 +477,11 @@ def read_call_receipt(
             "failure_stage": "receipt_readback",
             "message": "子任务费用记录无法核对，请查看原任务，不可重复提交",
         }
-    from app.application.agent_orchestrator.result_verification import summarize_verification
+    from app.application.agent_orchestrator.result_verification import (
+        summarize_verification,
+        verification_supports_preview_observation,
+        verified_effect_receipt,
+    )
     from app.application.agent_orchestrator.trace_payloads import project_call_receipts
 
     verification = summarize_verification(child)
@@ -557,8 +552,6 @@ def read_call_receipt(
         for step in active_plan_steps(child, include_compensations=True)
         if step.status != "skipped"
     ]
-    from app.application.agent_orchestrator.result_verification import verified_effect_receipt
-
     verified = (
         child.status == "completed"
         and bool(completed_steps)
@@ -600,217 +593,218 @@ def read_call_receipt(
                 str(readback_failure["code"]),
                 "当前授权不足，无法重新核验；原业务执行回执保持不变",
             )
-    from app.application.agent_orchestrator.run_audit_scope import collect_result_manifest
+    from app.application.agent_orchestrator.run_audit_scope import observe_result_manifest
 
-    status = child.status
-    if status == "blocked" and any(record.call_id in pending_calls for record in latest.values()):
-        status = "running"
-    result_manifest = collect_result_manifest(child, store.repository.get)
-    reconciliation_required = status == "completed" and result_manifest["state"] == "unknown"
-    if reconciliation_required:
-        status = "unknown"
-    elif status == "completed" and not verified:
-        status = "failed"
-    control_only = (
-        verified
-        and verification.get("status") == "not_required"
-        and any(
-            (record.metadata.get("verification_contract") or {}).get("result_semantics")
-            == "control"
-            for record in latest.values()
+    confirm = observe_result_manifest(child, store.repository.get)
+
+    def finish(read_current):
+        status = child.status
+        if status == "blocked" and any(record.call_id in pending_calls for record in latest.values()):
+            status = "running"
+        result_manifest = confirm(read_current)
+        reconciliation_required = status == "completed" and result_manifest["state"] == "unknown"
+        if reconciliation_required:
+            status = "unknown"
+        elif status == "completed" and not verified:
+            status = "failed"
+        control_only = (
+            verified
+            and verification.get("status") == "not_required"
+            and any(
+                (record.metadata.get("verification_contract") or {}).get("result_semantics")
+                == "control"
+                for record in latest.values()
+            )
         )
-    )
-    business_verified = (
-        verified and not control_only and verification_supports_business_completion(verification)
-    )
-    from app.domain.autonomy.browser_policy import BROWSER_OBSERVATIONS
+        business_verified = (
+            verified and not control_only and verification_supports_business_completion(verification)
+        )
+        from app.domain.autonomy.browser_policy import BROWSER_OBSERVATIONS
 
-    def _step_surface_verified(step: Any, record: Any) -> bool:
-        if record is None:
-            return False
-        if step.action in BROWSER_OBSERVATIONS:
+        def _step_surface_verified(step: Any, record: Any) -> bool:
+            if record is None:
+                return False
+            if step.action in BROWSER_OBSERVATIONS:
+                report = record.metadata.get("verification")
+                checks = report.get("checks") if isinstance(report, dict) else None
+                check = checks[0] if isinstance(checks, list) and len(checks) == 1 else None
+                evidence = check.get("evidence") if isinstance(check, dict) else None
+                session_id = (
+                    record.output.get("session_id") if isinstance(record.output, dict) else None
+                )
+                return bool(
+                    isinstance(report, dict)
+                    and report.get("protocol") == "xcagi.result-verification.v1"
+                    and report.get("status") == "verified"
+                    and report.get("accepted") is True
+                    and report.get("code") == "result_verified"
+                    and isinstance(check, dict)
+                    and check.get("check_id") == "browser_session"
+                    and check.get("source") == "browser_session"
+                    and check.get("status") == "passed"
+                    and isinstance(evidence, dict)
+                    and evidence.get("verification_scope") == "visible_page_observation"
+                    and evidence.get("current_state_verified") is True
+                    and evidence.get("business_effect_verified") is False
+                    and isinstance(session_id, str)
+                    and bool(session_id)
+                    and evidence.get("session_id") == session_id
+                )
             report = record.metadata.get("verification")
-            checks = report.get("checks") if isinstance(report, dict) else None
-            check = checks[0] if isinstance(checks, list) and len(checks) == 1 else None
-            evidence = check.get("evidence") if isinstance(check, dict) else None
-            session_id = (
-                record.output.get("session_id") if isinstance(record.output, dict) else None
-            )
-            return bool(
-                isinstance(report, dict)
-                and report.get("protocol") == "xcagi.result-verification.v1"
-                and report.get("status") == "verified"
-                and report.get("accepted") is True
-                and report.get("code") == "result_verified"
-                and isinstance(check, dict)
-                and check.get("check_id") == "browser_session"
-                and check.get("source") == "browser_session"
-                and check.get("status") == "passed"
-                and isinstance(evidence, dict)
-                and evidence.get("verification_scope") == "visible_page_observation"
-                and evidence.get("current_state_verified") is True
-                and evidence.get("business_effect_verified") is False
-                and isinstance(session_id, str)
-                and bool(session_id)
-                and evidence.get("session_id") == session_id
-            )
-        report = record.metadata.get("verification")
-        contract = record.metadata.get("verification_contract")
-        return verification_supports_owned_screen_completion(
-            report, contract, record.output
-        ) or verification_supports_surface_completion(report, contract, record.output)
+            contract = record.metadata.get("verification_contract")
+            return verification_supports_owned_screen_completion(
+                report, contract, record.output
+            ) or verification_supports_surface_completion(report, contract, record.output)
 
-    surface_verified = bool(
-        verified
-        and child.metadata.get("subtask_contract")
-        and not business_verified
-        and all(_step_surface_verified(step, latest.get(step.step_id)) for step in completed_steps)
-    )
-    from app.application.agent_orchestrator.result_verification import (
-        verification_supports_preview_observation,
-    )
-
-    def _step_preview_verified(step: Any, record: Any) -> bool:
-        if record is None:
-            return False
-        return verification_supports_preview_observation(
-            record.metadata.get("verification"),
-            record.output,
+        surface_verified = bool(
+            verified
+            and child.metadata.get("subtask_contract")
+            and not business_verified
+            and all(_step_surface_verified(step, latest.get(step.step_id)) for step in completed_steps)
         )
-
-    preview_verified = bool(
-        verified
-        and not business_verified
-        and not surface_verified
-        and all(_step_preview_verified(step, latest.get(step.step_id)) for step in completed_steps)
-    )
-    action_verified = not reconciliation_required and (
-        business_verified or surface_verified or preview_verified
-    )
-    approval_card = None
-    clarification = None
-    if status == "waiting_user":
-        from app.application.workflow.approval_card import build_approval_card_payload
-
-        waiting = [step for step in child.steps if step.status == "waiting_user"]
-        question = next(
-            (step for step in waiting if (step.tool_id, step.action) == ("clarify", "ask")), None
+        preview_verified = bool(
+            verified
+            and not business_verified
+            and not surface_verified
+            and all(
+                (record := latest.get(step.step_id)) is not None
+                and verification_supports_preview_observation(
+                    record.metadata.get("verification"), record.output
+                )
+                for step in completed_steps
+            )
         )
-        if question is not None:
-            clarification = {
-                **_safe_output(question.output),
-                "run_id": child.run_id,
-                "step_id": question.step_id,
-            }
-        waiting = [step for step in waiting if (step.tool_id, step.action) != ("clarify", "ask")]
-        approval_card = (
-            build_approval_card_payload(
-                action="approval_pending",
-                inner={
+        action_verified = not reconciliation_required and (
+            business_verified or surface_verified or preview_verified
+        )
+        approval_card = None
+        clarification = None
+        if status == "waiting_user":
+            from app.application.workflow.approval_card import build_approval_card_payload
+
+            waiting = [step for step in child.steps if step.status == "waiting_user"]
+            question = next(
+                (step for step in waiting if (step.tool_id, step.action) == ("clarify", "ask")), None
+            )
+            if question is not None:
+                clarification = {
+                    **_safe_output(question.output),
                     "run_id": child.run_id,
-                    "plan_id": child.plan_id,
-                    "intent": child.intent,
-                    "blocking_nodes": [step.node_id for step in waiting],
-                    "approval_required": True,
-                    "approval_nodes": [
-                        {
-                            "step_id": step.step_id,
-                            "node_id": step.node_id,
-                            "tool_id": step.tool_id,
-                            "action": step.action,
-                            "params": _safe_output(step.params),
-                        }
-                        for step in waiting
-                    ],
-                    "todo": [
-                        step.description or f"{step.tool_id}.{step.action}" for step in waiting
-                    ],
-                    "reason": "原任务的冻结业务操作需要用户审批",
-                },
-            )
-            if waiting
-            else None
-        )
-    message = str(
-        child.error
-        or (
-            "业务回执已核验"
-            if business_verified
-            else "原页面操作已满足冻结验收条件，外部业务效果尚未独立核验"
-            if surface_verified
-            else "原原生预演已核验，外部业务效果尚未独立核验"
-            if preview_verified
-            else "原执行回执已核验，业务目标尚未独立核验"
-            if verified
-            else "业务任务尚未完成"
-        )
-    )
-    if reconciliation_required:
-        message = "原任务结果依赖缺少可核对回执，需先对账"
-    elif execution is not None:
-        message = _failed_step_detail(child) or message
-    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
-
-    recovery = {}
-    if status in {"failed", "blocked"}:
-        from app.application.agent_orchestrator.redecomposition import build_redecomposition_context
-
-        recovery = {"recovery": _safe_output(build_redecomposition_context(child))}
-    from app.infrastructure.xiaox.plan_selection import selection_receipt
-
-    diagnostic = worker_failure(child, call) if status == "failed" else {}
-    if diagnostic:
-        message = "任务派发失败，业务工具尚未启动"
-    selection = selection_receipt(binding, child)
-    return {
-        "state_dimensions": run_state_dimensions(child),
-        "success": action_verified or (control_only and not reconciliation_required),
-        "verified": action_verified,
-        "contract_checked": verified,
-        **(
-            {"execution_receipt_verified": True, "business_effect_verified": False}
-            if verified and not business_verified
-            else {}
-        ),
-        **({"verification_scope": "visible_page_assertion"} if surface_verified else {}),
-        **({"verification_scope": "preview_only"} if preview_verified else {}),
-        **recovery,
-        **diagnostic,
-        **({"candidate_selection": selection} if selection is not None else {}),
-        **(
-            {
-                "plan_revision": {
-                    "version": revision["version"],
-                    "superseded_step_ids": revision.get("superseded_step_ids", []),
-                    "active_operations": [
-                        {"node_id": item.node_id, "tool_id": item.tool_id, "action": item.action}
-                        for item in active_plan_steps(child)
-                    ],
+                    "step_id": question.step_id,
                 }
-            }
-            if revision.get("version", 0)
-            else {}
-        ),
-        "status": status,
-        "run_id": child.run_id,
-        "task_id": call["child_task_id"],
-        "child_updated_at": child.updated_at,
-        "verification": _safe_output(verification),
-        "result_manifest": result_manifest,
-        "ai_cost_units_total": total_cost,
-        "pending_approval": approval_card is not None,
-        "approval_card": approval_card,
-        "needs_user_input": clarification is not None,
-        "clarification": clarification,
-        "retryable": False,
-        "reconciliation_required": reconciliation_required,
-        **({"definitive_failure": True} if status == "failed" and execution is not None else {}),
-        **({"execution": execution} if execution is not None else {}),
-        "message": message,
-        "tool_calls": [_safe_output(record.to_dict()) for record in latest.values()],
-        "call_receipts": project_call_receipts(child),
-        "artifacts": [_safe_output(artifact.to_dict()) for artifact in child.artifacts],
-    }
+            waiting = [step for step in waiting if (step.tool_id, step.action) != ("clarify", "ask")]
+            approval_card = (
+                build_approval_card_payload(
+                    action="approval_pending",
+                    inner={
+                        "run_id": child.run_id,
+                        "plan_id": child.plan_id,
+                        "intent": child.intent,
+                        "blocking_nodes": [step.node_id for step in waiting],
+                        "approval_required": True,
+                        "approval_nodes": [
+                            {
+                                "step_id": step.step_id,
+                                "node_id": step.node_id,
+                                "tool_id": step.tool_id,
+                                "action": step.action,
+                                "params": _safe_output(step.params),
+                            }
+                            for step in waiting
+                        ],
+                        "todo": [
+                            step.description or f"{step.tool_id}.{step.action}" for step in waiting
+                        ],
+                        "reason": "原任务的冻结业务操作需要用户审批",
+                    },
+                )
+                if waiting
+                else None
+            )
+        message = str(
+            child.error
+            or (
+                "业务回执已核验"
+                if business_verified
+                else "原页面操作已满足冻结验收条件，外部业务效果尚未独立核验"
+                if surface_verified
+                else "原原生预演已核验，外部业务效果尚未独立核验"
+                if preview_verified
+                else "原执行回执已核验，业务目标尚未独立核验"
+                if verified
+                else "业务任务尚未完成"
+            )
+        )
+        if reconciliation_required:
+            message = "原任务结果依赖缺少可核对回执，需先对账"
+        elif execution is not None:
+            message = _failed_step_detail(child) or message
+        from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+
+        recovery = {}
+        if status in {"failed", "blocked"}:
+            from app.application.agent_orchestrator.redecomposition import (
+                build_redecomposition_context,
+            )
+
+            recovery = {"recovery": _safe_output(build_redecomposition_context(child))}
+        from app.infrastructure.xiaox.plan_selection import selection_receipt
+
+        diagnostic = worker_failure(child, call) if status == "failed" else {}
+        if diagnostic:
+            message = "任务派发失败，业务工具尚未启动"
+        selection = selection_receipt(binding, child)
+        return {
+            "state_dimensions": run_state_dimensions(child),
+            "success": action_verified or (control_only and not reconciliation_required),
+            "verified": action_verified,
+            "contract_checked": verified,
+            **(
+                {"execution_receipt_verified": True, "business_effect_verified": False}
+                if verified and not business_verified
+                else {}
+            ),
+            **({"verification_scope": "visible_page_assertion"} if surface_verified else {}),
+            **({"verification_scope": "preview_only"} if preview_verified else {}),
+            **recovery,
+            **diagnostic,
+            **({"candidate_selection": selection} if selection is not None else {}),
+            **(
+                {
+                    "plan_revision": {
+                        "version": revision["version"],
+                        "superseded_step_ids": revision.get("superseded_step_ids", []),
+                        "active_operations": [
+                            {"node_id": item.node_id, "tool_id": item.tool_id, "action": item.action}
+                            for item in active_plan_steps(child)
+                        ],
+                    }
+                }
+                if revision.get("version", 0)
+                else {}
+            ),
+            "status": status,
+            "run_id": child.run_id,
+            "task_id": call["child_task_id"],
+            "child_updated_at": child.updated_at,
+            "verification": _safe_output(verification),
+            "result_manifest": result_manifest,
+            "ai_cost_units_total": total_cost,
+            "pending_approval": approval_card is not None,
+            "approval_card": approval_card,
+            "needs_user_input": clarification is not None,
+            "clarification": clarification,
+            "retryable": False,
+            "reconciliation_required": reconciliation_required,
+            **({"definitive_failure": True} if status == "failed" and execution is not None else {}),
+            **({"execution": execution} if execution is not None else {}),
+            "message": message,
+            "tool_calls": [_safe_output(record.to_dict()) for record in latest.values()],
+            "call_receipts": project_call_receipts(child),
+            "artifacts": [_safe_output(artifact.to_dict()) for artifact in child.artifacts],
+        }
+
+    return finish
 
 
 def call_feedback(binding: XiaoxBinding, call_id: str) -> dict[str, Any]:
@@ -819,7 +813,7 @@ def call_feedback(binding: XiaoxBinding, call_id: str) -> dict[str, Any]:
     This view grants no authority. Discovery and every proposed replacement
     still pass the ordinary live capability, budget and approval checks.
     """
-    call = binding.metadata["calls"][call_id]
+    call = binding.call_snapshot(call_id)
     task = binding.run.metadata.get("task_context") or {}
     return {
         "parent_run_id": binding.run_id,
@@ -865,11 +859,10 @@ def action_parent(context: dict[str, Any]) -> tuple[XiaoxBindingStore, XiaoxBind
     ):
         raise PermissionError("当前动作不属于原账号、租户与 Mod 任务")
     binding = XiaoxBinding(parent)
-    if binding.metadata.get("goal_digest") != XiaoxBindingStore._validate_goal(
-        parent, binding.metadata
-    ):
+    metadata = binding.metadata
+    if metadata.get("goal_digest") != XiaoxBindingStore._validate_goal(parent, metadata):
         raise PermissionError("原任务目标绑定已变化")
-    calls = list((binding.metadata.get("calls") or {}).values())
+    calls = list((metadata.get("calls") or {}).values())
     if not any(
         call.get("child_run_id") == current.run_id
         and call.get("child_task_id") == (current.metadata.get("task_context") or {}).get("task_id")
@@ -1133,13 +1126,43 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
     from app.infrastructure.xiaox.qualification import apply_record_call
 
     binding = store.get(run_id)
-    original = binding.metadata
+    # The repository returns a detached run. This snapshot remains read only;
+    # every CAS attempt receives its own independently loaded mutable parent.
+    original = binding.run.metadata["xiaox_runtime"]
     store._validate_goal(binding.run, original)
     calls = original.get("calls", {})
     aliases = receipt_groups(calls)
-    observed = {
-        task_id: read_call_receipt(store, binding, calls[ids[0]]) for task_id, ids in aliases.items()
-    }
+    # Only completed leaf reads share this frozen goal and two separate SQL
+    # observations. Subtasks keep their own live permission and tree checks.
+    heads = {task: calls[ids[0]] for task, ids in aliases.items()}
+    bound = [
+        identity
+        for call in heads.values()
+        if call.get("read_only") is True
+        and isinstance(identity := call.get("child_run_id"), str)
+        and identity
+        and identity.isprintable()
+    ]
+    many = getattr(store.repository, "get_many", None)
+    batch = (many(bound) if len(bound) > 1 and callable(many) else None) or {}
+    observed, pending = {}, {}
+    for task_id, call in heads.items():
+        child = batch.get(str(call.get("child_run_id") or ""))
+        if call.get("read_only") is not True or child is None or child.status != "completed":
+            observed[task_id] = read_call_receipt(store, binding, call)
+        elif child.metadata.keys() & {"child_results", "subtask_contract", "xiaox_runtime"}:
+            observed[task_id] = read_call_receipt(store, binding, call, read_child=batch.get)
+        else:
+            observed[task_id] = _observe_call(store, binding, call, batch.get)
+            if callable(observed[task_id]):
+                pending[task_id] = child.run_id
+    if pending:
+        try:
+            current = many(list(pending.values())).get
+        except RECOVERABLE_ERRORS:
+            current = None
+        for task_id in pending:
+            observed[task_id] = observed[task_id](current)
 
     # Different branches may not count the same original result twice or
     # publish different bytes under one artifact identity. Preserve both
@@ -1217,7 +1240,10 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
         fold_runtime_time(store.repository, run, metadata)
         attach_verified_child_artifacts(store, run, current.values())
 
-    saved = store.update(run_id, collect, skip_unchanged=True).metadata.get("calls", {})
+    # update() reopens the committed SQL row. Its fresh copy belongs to this
+    # caller; the parent and the previously observed children are not borrowed.
+    committed = store.update(run_id, collect, skip_unchanged=True)
+    saved = committed.run.metadata["xiaox_runtime"].get("calls", {})
     return [
         {"call_id": call_id, **saved[call_id]}
         for call_id in sorted(saved, key=lambda key: (saved[key].get("created_at", ""), key))

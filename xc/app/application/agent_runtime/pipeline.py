@@ -204,21 +204,19 @@ def _terminal_candidate(
                 return {"success": True, "created": False}
             return {"success": True, "created": False, "candidate": record}
 
-        requested = list(dict.fromkeys(tool_calls))
-        if requested and all(call in _EPHEMERAL_MEMORY_TOOL_CALLS for call in requested):
+        calls = [pair for pair in dict.fromkeys(tool_calls) if pair not in _EPHEMERAL_MEMORY_TOOL_CALLS]
+        if tool_calls and not calls:
             return {
                 "success": True,
                 "created": False,
                 "skipped": True,
                 "reason": "observation_only_run",
             }
-        catalogue = build_tool_specs_v2() if tool_calls else {}
-        actions = [
-            f"{tool_id}.{action}"
-            for tool_id, action in requested
-            if (tool_id, action) in catalogue
-            and (tool_id, action) not in _EPHEMERAL_MEMORY_TOOL_CALLS
-        ]
+        tools = {tool for tool, _ in calls}
+        # One native tool can use its exact registry slice. MCP still refreshes providers.
+        single_tool = next(iter(tools)) if len(tools) == 1 else None
+        catalogue = build_tool_specs_v2(tool_id=single_tool) if tools else {}
+        actions = [f"{tool}.{action}" for tool, action in calls if (tool, action) in catalogue]
         status = metadata.get("status")
         verification = metadata.get("verification_status")
         evidence_sha256 = str(metadata.get("evidence_sha256") or "")
@@ -232,14 +230,7 @@ def _terminal_candidate(
                 "actions": actions,
                 "status": status if status in AGENT_TERMINAL_STATES else "unknown",
                 "verification_status": verification
-                if verification
-                in {
-                    "verified",
-                    "failed",
-                    "inconclusive",
-                    "pending",
-                    "not_required",
-                }
+                if verification in {"verified", "failed", "inconclusive", "pending", "not_required"}
                 else "not_verified",
             },
             source="workflow_observation",

@@ -8,8 +8,8 @@ import json
 
 import pytest
 
-from app.application.agent_runtime import xiaox_runtime as runtime
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract, canonical_digest
+from app.domain.task_lifecycle.agent_runtime_results import has_blocking_receipt
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import goal, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
@@ -241,7 +241,7 @@ def test_invalid_original_gap_stops_before_another_sdk_turn_or_proposal(
 )
 def test_write_recovery_preserves_receipt_safety_boundary(state, read_only, verified, blocked):
     row = receipt(status=state, verified=verified, success=state == "completed")
-    assert runtime._has_blocking_receipt([{**row, "read_only": read_only}]) is blocked
+    assert has_blocking_receipt([{**row, "read_only": read_only}]) is blocked
 
 
 @pytest.mark.parametrize("mode", ["execute", "plan"])

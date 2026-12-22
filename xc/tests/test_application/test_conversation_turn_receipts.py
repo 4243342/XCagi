@@ -46,6 +46,12 @@ def turn_history(store, monkeypatch, tmp_path):
     dialogue_memory._release_turn(dialogue_memory.conversation_key(context), "original-turn")
 
 
+def _original_turn(store, *, user_id=41, mod_id="employee-mod"):
+    return store.get_history(
+        session_id="employee-history", user_id=user_id, mod_id=mod_id, turn_id="original-turn"
+    )
+
+
 @pytest.mark.parametrize("sql_only", [False, True])
 def test_history_reads_original_text_turn_with_scoped_sql_recovery(store, turn_history, sql_only):
     from app.application.ai_chat import dialogue_memory as memory
@@ -59,33 +65,16 @@ def test_history_reads_original_text_turn_with_scoped_sql_recovery(store, turn_h
     if sql_only:
         memory._path(memory.conversation_key(turn_history)).unlink()
     with tenant_scope(12):
-        history = TaskConversationStore().get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
+        history = _original_turn(TaskConversationStore())
         receipt = history["turn_receipt"]
         assert receipt["status"] == "completed"
         assert receipt["turn_id"] == "original-turn" and receipt["run_id"] == ""
         assert receipt["receipt_kind"] == "turn" and receipt["durable"] is True
         assert receipt["message"] == "原来的完整回复。"
-        assert "turn_receipt" not in store.get_history(
-            session_id="employee-history",
-            user_id=42,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
-        assert "turn_receipt" not in store.get_history(
-            session_id="employee-history", user_id=41, mod_id="another-mod", turn_id="original-turn"
-        )
+        assert "turn_receipt" not in _original_turn(store, user_id=42)
+        assert "turn_receipt" not in _original_turn(store, mod_id="another-mod")
     with tenant_scope(13):
-        assert "turn_receipt" not in store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
+        assert "turn_receipt" not in _original_turn(store)
 
 
 
@@ -154,22 +143,12 @@ def test_history_reads_unfinished_turn_without_settling_or_reexecuting(store, tu
     key = memory.conversation_key(turn_history)
     before = memory._path(key).read_bytes()
     with tenant_scope(12):
-        history = store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
+        history = _original_turn(store)
         assert history["active_turn"]["status"] in {"processing", "running"}
         assert "turn_receipt" not in history
         assert memory._turn_is_live(key, "original-turn")
         memory._release_turn(key, "original-turn")
-        abandoned = store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )["turn_receipt"]
+        abandoned = _original_turn(store)["turn_receipt"]
         assert abandoned["status"] == "unknown" and abandoned["requires_reconciliation"] is True
     assert memory._path(key).read_bytes() == before
 
@@ -198,12 +177,7 @@ def test_client_metadata_cannot_claim_a_scoped_completed_receipt(store, turn_his
         )
     assert memory.stored_turn_receipt(turn_history, "original-turn") is None
     with tenant_scope(12):
-        history = store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
+        history = _original_turn(store)
     assert "turn_receipt" not in history
 
 
@@ -252,12 +226,7 @@ def test_history_refreshes_only_original_owned_run(
     )
     before = memory._path(memory.conversation_key(turn_history)).read_bytes()
     with tenant_scope(12):
-        receipt = store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )["turn_receipt"]
+        receipt = _original_turn(store)["turn_receipt"]
     assert receipt["run_id"] == original.run_id and receipt["receipt_kind"] == "run"
     assert receipt["status"] == ("unknown" if mismatch else "completed")
     assert receipt["requires_reconciliation"] is bool(mismatch)
@@ -267,6 +236,45 @@ def test_history_refreshes_only_original_owned_run(
         assert receipt["message"] == "已读回原执行结果。"
     assert memory._path(memory.conversation_key(turn_history)).read_bytes() == before
     assert len(repository.list_recent(user_id=None)) == (1 if mismatch == "missing" else 2)
+
+
+@pytest.mark.parametrize("output", ["甲店 123\n乙店 456", "甲店 000\n乙店 456", "甲店 123", ""])
+def test_history_rechecks_completed_xiaox_reply(
+    store, turn_history, dialogue_db, monkeypatch, output
+):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.ai_chat import dialogue_memory as memory
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    task = "按名单顺序列出客户名称和电话：甲店、乙店"
+    assert memory.prepare_chat_turn(task, turn_history) is None
+    run = AgentRun(user_id="41", message=task, status="completed")
+    run.metadata.update(runtime_context=dict(turn_history), runtime_type="xiaox")
+    expected = "甲店 123\n乙店 456"
+    run.final_output["xiaox_result"] = {
+        "runtime": "xiaox",
+        "run_id": run.run_id,
+        "execution_state": "completed",
+        "runtime_status": "completed",
+        "ok": True,
+        "business_completed": True,
+        "goal_response": expected,
+        "output": output,
+    }
+    SQLAlchemyAgentRunRepository(session_factory=dialogue_db).save(run)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
+        lambda: SQLAlchemyAgentRunRepository(session_factory=dialogue_db),
+    )
+    memory.settle_chat_turn(task, turn_history, {"run_id": run.run_id}, "running")
+    with tenant_scope(12):
+        receipt = _original_turn(store)["turn_receipt"]
+    if output == expected:
+        assert receipt["status"] == "completed" and receipt["message"] == expected
+    else:
+        assert receipt["status"] == "unknown" and receipt["requires_reconciliation"] is True
+        assert receipt["retryable"] is False and "甲店" not in receipt["message"]
 
 
 @pytest.mark.parametrize(
@@ -298,12 +306,7 @@ def test_history_does_not_turn_acceptance_or_nested_failure_into_success(
         state,
     )
     with tenant_scope(12):
-        history = store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
+        history = _original_turn(store)
     receipt = history.get("active_turn") or history["turn_receipt"]
     assert receipt["status"] == expected
     assert "不能单凭" not in receipt["message"]
@@ -373,12 +376,7 @@ def test_history_rechecks_original_run_approval_and_business_outcome(
         "原问题", turn_history, {"run_id": original.run_id, "response": "旧进度"}, "running"
     )
     with tenant_scope(12):
-        history = store.get_history(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
+        history = _original_turn(store)
     receipt = history.get("active_turn") or history["turn_receipt"]
     assert receipt["status"] == expected and receipt["run_id"] == original.run_id
 
@@ -434,21 +432,15 @@ def test_running_stage_summary_is_derived_from_scoped_persisted_evidence(
         "整理资料", turn_history, {"run_id": original.run_id, "response": "旧进度"}, "running"
     )
     with tenant_scope(12):
-        kwargs = dict(
-            session_id="employee-history",
-            user_id=41,
-            mod_id="employee-mod",
-            turn_id="original-turn",
-        )
-        first = store.get_history(**kwargs)["active_turn"]
-        second = store.get_history(**kwargs)["active_turn"]
+        first = _original_turn(store)["active_turn"]
+        second = _original_turn(store)["active_turn"]
         assert first["stage_summary"] == second["stage_summary"] == first["message"]
         assert first["status"] == "running"
         assert "1/2 个执行步骤结束" in first["stage_summary"]
         assert "1 次工具调用结束" in first["stage_summary"]
         assert "业务结果尚未确认" in first["stage_summary"]
         assert "must not leak" not in first["stage_summary"]
-        assert "active_turn" not in store.get_history(**{**kwargs, "user_id": 42})
+        assert "active_turn" not in _original_turn(store, user_id=42)
     assert repository.get(original.run_id).status == "running"
 
 

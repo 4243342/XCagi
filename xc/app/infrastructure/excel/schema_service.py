@@ -80,16 +80,24 @@ def load_query_plan(value: str) -> dict[str, Any]:
     return cast(dict[str, Any], plan)
 
 
-def dataframe_schema_snapshot(df: pd.DataFrame, sample_rows: int = 3) -> dict[str, Any]:
+def suspected_total_rows(df: pd.DataFrame) -> list[int]:
+    """Return up to 20 zero-based hints, including late subtotals. Never filter data."""
+    matches = pd.Series(False, index=df.index)
+    for _, column in df.items():
+        if column.dtype.kind in "OUS":
+            matches |= column.astype("string").str.contains("合计|总计|小计|累计", na=False)
+    return matches.to_numpy().nonzero()[0][-20:].tolist()
+
+
+def dataframe_schema_snapshot(df: pd.DataFrame, sample_rows: int | list[int] = 3) -> dict[str, Any]:
+    sample = df.head(sample_rows) if isinstance(sample_rows, int) else df.iloc[sample_rows]
     return {
         "row_count": int(len(df)),
         "column_count": int(len(df.columns)),
         "columns": list(df.columns.astype(str)),
         "dtypes": {str(k): str(v) for k, v in df.dtypes.items()},
         # 日期列会给出 Timestamp/NaT，必须先转成 JSON 安全值，否则下游回执序列化失败。
-        "sample_rows": json_safe(
-            df.head(sample_rows).replace({float("nan"): None}).to_dict(orient="records")
-        ),
+        "sample_rows": json_safe(sample.replace({float("nan"): None}).to_dict(orient="records")),
     }
 
 
@@ -122,4 +130,4 @@ class ExcelSchemaUnderstandingService:
         }
 
 
-__all__ = ["dataframe_schema_snapshot", "ExcelSchemaUnderstandingService"]
+__all__ = ["dataframe_schema_snapshot", "ExcelSchemaUnderstandingService", "suspected_total_rows"]

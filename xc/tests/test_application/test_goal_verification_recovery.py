@@ -1,6 +1,4 @@
-"""Verification-only recovery after transport timeouts and process loss.
-
-The original business action and receipt must never be replayed by recovery."""
+"""Resume an independent review without replaying the original business action."""
 
 from __future__ import annotations
 
@@ -26,7 +24,11 @@ from tests.fixtures.goal_verification_task import review_task as review_task
 from tests.fixtures.xiaox_goal_review import cite_review_sources, goal
 from tests.fixtures.xiaox_goal_review import review as goal_review
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
-from tests.fixtures.xiaox_http_runtime import fixture_goal_review, fixture_task_complexity
+from tests.fixtures.xiaox_http_runtime import (
+    fixture_goal_review,
+    fixture_task_complexity,
+    seed_pre_receipt_job,
+)
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
@@ -63,8 +65,6 @@ def pending_business_review(dynamic_chat_runtime, local_tools, monkeypatch, requ
     from app.domain.shared_services import tools_workflow_dispatch
     from app.infrastructure.tenant_scope import tenant_scope
     from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
-
-    from tests.fixtures.xiaox_http_runtime import seed_pre_receipt_job
 
     seed_pre_receipt_job(monkeypatch)
     state = dynamic_chat_runtime
@@ -873,6 +873,7 @@ def test_committed_gap_report_recovers_to_original_compensation_without_repeatin
 def test_capacity_on_delivery_keeps_the_original_reason(dynamic_chat_runtime, monkeypatch):
     from app.application.agent_runtime import gateway
 
+    seed_pre_receipt_job(monkeypatch)
     state = dynamic_chat_runtime
     state.inventory_kind = "reply"
     state.script = lambda _binding, _text: "库存表示当前持有的货物数量。"

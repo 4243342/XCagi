@@ -72,8 +72,9 @@ def _include_name(name, type_, parent_names):
     # This dialect-specific expression index is managed by its owning migration.
     if type_ == "index" and parent_names.get("table_name") == "agent_runs":
         from app.db.cron_discovery_index import INDEX
+        from app.db.models.agent import RECOVERY_INDEX, TASK_INDEX
 
-        if name == INDEX:
+        if name in (INDEX, TASK_INDEX, RECOVERY_INDEX):
             return False
     if type_ == "table":
         return name not in _NON_ORM_TABLES | _RETAINED_OPT_IN_TABLES | _NATIVE_CHECKPOINT_TABLES

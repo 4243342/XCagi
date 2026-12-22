@@ -136,7 +136,8 @@ def _validate_schema_payload(
             continue
         raw_type = prop.get("type")
         expected_type = raw_type if isinstance(raw_type, (str, list)) else ""
-        if expected_type == "array" and isinstance(value, str) and value.strip():
+        # Exact names can contain spaces and punctuation. Never split them into other records.
+        if expected_type == "array" and not prop.get("x-exact-array") and isinstance(value, str) and value.strip():
             # 模型常把一组 id 写成逗号/分号分隔的字符串；这里拆成数组，
             # 否则会被类型校验拦成「字段 xxx 类型错误，应为 array」。
             payload[key] = [

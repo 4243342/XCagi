@@ -18,6 +18,7 @@ from app.application.agent_runtime import xiaox_runtime as runtime
 from app.application.agent_runtime import xiaox_runtime_hierarchy as hierarchy
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
 from app.infrastructure.xiaox import XiaoxTransportConfig
+from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import goal, response, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
@@ -30,12 +31,31 @@ from tests.fixtures.xiaox_runtime import receipt as receipt
 from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
 
 
+def _recall_sources(monkeypatch, recall, visible_actions=lambda *_: iter(())):
+    monkeypatch.setattr(XiaoxToolBridge, "visible_actions", visible_actions)
+    monkeypatch.setattr("app.application.neuro_learning.recall_decomposition_experiences", recall)
+
+
+def _assert_recall_blocked(store, reason):
+    assert store.run.metadata["decomposition_experience_recall"] == {
+        "status": "BLOCKED",
+        "reason": reason,
+        "count": 0,
+    }
+
+
+def _reply_turn(invoke, text):
+    store = Store(goal_kind="reply")
+    transport = Transport(store, completed(text))
+    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    return store, transport, result
+
+
 @pytest.mark.parametrize("unavailable", [False, True])
 def test_native_run_automatically_recalls_scoped_patterns_without_granting_authority(
     setup_runtime, monkeypatch, unavailable
 ):
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     captured = []
 
     def recall(**kwargs):
@@ -45,13 +65,9 @@ def test_native_run_automatically_recalls_scoped_patterns_without_granting_autho
         return [{"source_event_id": "pattern-original", "permission_granted": False}]
 
     # This case controls a fast catalog; slow catalog readback is tested below.
-    monkeypatch.setattr(
-        "app.infrastructure.xiaox.tools.XiaoxToolBridge.visible_actions",
-        lambda *_: iter([SimpleNamespace(tool_id="sales", action="query")]),
-    )
-    monkeypatch.setattr("app.application.neuro_learning.recall_decomposition_experiences", recall)
-    transport = Transport(store, completed("原任务回复"))
-    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    actions = [SimpleNamespace(tool_id="sales", action="query")]
+    _recall_sources(monkeypatch, recall, lambda *_: iter(actions))
+    store, transport, result = _reply_turn(invoke, "原任务回复")
     assert result["ok"]
     assert len(transport.inputs) == len(captured) == 1
     assert captured[0]["identity"]["user_id"] == store.run.user_id
@@ -101,21 +117,12 @@ def test_optional_recall_timeout_preserves_original_deadline_and_sdk_turn(
             stall()
         return [{"source_event_id": "late-result-must-never-enter-sdk"}]
 
-    monkeypatch.setattr(
-        "app.infrastructure.xiaox.tools.XiaoxToolBridge.visible_actions", visible_actions
-    )
-    monkeypatch.setattr("app.application.neuro_learning.recall_decomposition_experiences", recall)
-    store = Store(goal_kind="reply")
-    transport = Transport(store, completed("继续执行原任务"))
+    _recall_sources(monkeypatch, recall, visible_actions)
     try:
-        result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+        store, transport, result = _reply_turn(invoke, "继续执行原任务")
         assert started.is_set() and not release.is_set()
         assert result["ok"] and len(transport.inputs) == 1
-        assert store.run.metadata["decomposition_experience_recall"] == {
-            "status": "BLOCKED",
-            "reason": "recall_timeout",
-            "count": 0,
-        }
+        _assert_recall_blocked(store, "recall_timeout")
         assert store.run.metadata["xiaox_runtime"]["deadline_at"] == deadlines[0]
         assert transport.config.turn_timeout_seconds <= 1.0
         assert "late-result-must-never-enter-sdk" not in transport.inputs[0]
@@ -143,10 +150,7 @@ def test_optional_recall_capacity_stays_occupied_until_real_readers_finish(monke
         assert release.wait(3), "test must release the real readers"
         return [{"source_event_id": "completed-reader"}]
 
-    monkeypatch.setattr(
-        "app.infrastructure.xiaox.tools.XiaoxToolBridge.visible_actions", lambda *_: iter(())
-    )
-    monkeypatch.setattr("app.application.neuro_learning.recall_decomposition_experiences", recall)
+    _recall_sources(monkeypatch, recall)
 
     async def fill_slots():
         return await asyncio.gather(
@@ -177,19 +181,13 @@ def test_optional_recall_saturation_still_runs_sdk(setup_runtime, monkeypatch):
     slots = threading.BoundedSemaphore(2)
     monkeypatch.setattr(hierarchy, "_EXPERIENCE_SLOTS", slots)
     assert slots.acquire(blocking=False) and slots.acquire(blocking=False)
-    store = Store(goal_kind="reply")
-    transport = Transport(store, completed("目录繁忙时仍处理原任务"))
     try:
-        result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+        store, transport, result = _reply_turn(invoke, "目录繁忙时仍处理原任务")
     finally:
         slots.release()
         slots.release()
     assert result["ok"] and len(transport.inputs) == 1
-    assert store.run.metadata["decomposition_experience_recall"] == {
-        "status": "BLOCKED",
-        "reason": "recall_capacity_full",
-        "count": 0,
-    }
+    _assert_recall_blocked(store, "recall_capacity_full")
 
 
 @pytest.mark.parametrize("broken_logging", [False, True])
@@ -206,24 +204,13 @@ def test_optional_recall_programming_error_is_observable_without_failing_sdk(
         observed_errors.append(message % args)
         raise OSError("telemetry unavailable")
 
-    monkeypatch.setattr(
-        "app.infrastructure.xiaox.tools.XiaoxToolBridge.visible_actions", lambda *_: iter(())
-    )
-    monkeypatch.setattr(
-        "app.application.neuro_learning.recall_decomposition_experiences", broken_recall
-    )
+    _recall_sources(monkeypatch, broken_recall)
     if broken_logging:
         monkeypatch.setattr(hierarchy.logger, "error", unavailable_logger)
-    store = Store(goal_kind="reply")
-    transport = Transport(store, completed("可选诊断异常时仍处理原任务"))
     with caplog.at_level(logging.ERROR, logger=hierarchy.__name__):
-        result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+        store, transport, result = _reply_turn(invoke, "可选诊断异常时仍处理原任务")
     assert result["ok"] and len(transport.inputs) == 1
-    assert store.run.metadata["decomposition_experience_recall"] == {
-        "status": "BLOCKED",
-        "reason": "TypeError",
-        "count": 0,
-    }
+    _assert_recall_blocked(store, "TypeError")
     if not broken_logging:
         observed_errors = [
             record.getMessage()
@@ -249,10 +236,7 @@ def test_optional_recall_preserves_contextvars_for_catalog_and_sql(monkeypatch):
         seen.append(scope.get())
         return []
 
-    monkeypatch.setattr(
-        "app.infrastructure.xiaox.tools.XiaoxToolBridge.visible_actions", visible_actions
-    )
-    monkeypatch.setattr("app.application.neuro_learning.recall_decomposition_experiences", recall)
+    _recall_sources(monkeypatch, recall, visible_actions)
     try:
         patterns, status = asyncio.run(runtime._recall_decomposition_context(binding))
     finally:
@@ -321,17 +305,30 @@ def test_experience_prompt_clips_structural_view_without_rewriting_original_evid
     assert patterns == original
 
 
+def _reply_store(*, message=None, context_evidence=None, **metadata):
+    store = Store(goal_kind="reply")
+    if message is not None:
+        store.run.message = message
+    store.run.metadata.update(metadata)
+    # declare_goals rebuilds the contract from the current message and history,
+    # carrying forward any host evidence supplied in the original contract.
+    if context_evidence is not None:
+        contract = build_goal_contract(store.run, context_evidence=context_evidence)
+        store.run.metadata.update(runtime_goal_contract=contract, runtime_goal_digest=contract["digest"])
+    store.declare_goals()
+    return store
+
+
 @pytest.mark.parametrize("history_revision", [3, 2])
 def test_native_history_requires_frozen_sql_snapshot(setup_runtime, history_revision):
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     summary = {"role": "user", "content": "retained summary evidence"}
     prior = [
         {"role": "user", "content": "prior user preference"},
         {"role": "assistant", "content": "previous published reply"},
     ]
     history = [summary, *prior]
-    store.run.metadata.update(
+    store = _reply_store(
         _xiaox_history=history,
         runtime_context={
             "session_id": "tenant-owned-session",
@@ -342,12 +339,6 @@ def test_native_history_requires_frozen_sql_snapshot(setup_runtime, history_revi
             "_chat_history_messages": history,
         },
     )
-    contract = build_goal_contract(store.run)
-    store.run.metadata.update(
-        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
-    )
-    store.declare_goals()
-    contract = store.run.metadata["runtime_goal_contract"]
     transport = Transport(store)
     result = asyncio.run(invoke(store, transport, completion_mode="reply"))
     assert result["ok"] is True
@@ -398,9 +389,7 @@ def test_model_call_budget_exhaustion_is_a_distinguishable_stop_reason(setup_run
 
 def test_reply_is_completed_without_claiming_business_success(setup_runtime):
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    transport = Transport(store, completed("收到"))
-    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    store, transport, result = _reply_turn(invoke, "收到")
     assert result["ok"] is True and result["business_completed"] is False
     assert result["output"] == "收到"
     assert store.run.status == "completed"
@@ -489,7 +478,6 @@ def test_reply_delivers_final_answer_without_commentary(setup_runtime):
 
 def test_email_revision_delivers_only_the_reviewed_english_draft(setup_runtime):
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     request = "再正式一些，并补充工作交接安排。"
     previous = (
         "Subject: Annual Leave Request\n\nDear Manager, I would like to request annual leave."
@@ -501,17 +489,13 @@ def test_email_revision_delivers_only_the_reviewed_english_draft(setup_runtime):
     )
     private = "邮件修订已完成，核验意见确认无需工具调用。"
     feedback = "沿用英文并删除内部核验说明。"
-    store.run.message = request
-    store.run.metadata["_xiaox_history"] = [
-        {"role": "user", "content": "请用英文重写请假邮件。"},
-        {"role": "assistant", "content": previous},
-    ]
-    contract = build_goal_contract(store.run)
-    store.run.metadata.update(
-        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
+    store = _reply_store(
+        message=request,
+        _xiaox_history=[
+            {"role": "user", "content": "请用英文重写请假邮件。"},
+            {"role": "assistant", "content": previous},
+        ],
     )
-    store.declare_goals()
-    contract = store.run.metadata["runtime_goal_contract"]
     store.reviews = [
         review(
             goal(request, kind="reply", status="unmet", evidence_ids=["response"]),
@@ -560,8 +544,7 @@ def test_model_completion_without_receipt_cannot_complete_business(setup_runtime
 @pytest.mark.parametrize("text", ["", "   \n"])
 def test_empty_model_turn_is_not_a_completed_reply(setup_runtime, text):
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    result = asyncio.run(invoke(store, Transport(store, completed(text)), completion_mode="reply"))
+    store, _, result = _reply_turn(invoke, text)
     assert result["ok"] is False and result["reply_completed"] is False
     assert result["exit_status"] == "goal_verification_invalid_gap"
     assert store.run.status == "blocked"
@@ -605,19 +588,7 @@ def test_verified_child_receipts_are_projected_not_fabricated(setup_runtime, mon
             "accepted": True,
             "status": "not_required",
             "steps": [
-                {
-                    "accepted": True,
-                    "status": "not_required",
-                    "code": "read_only_output_contract_checked",
-                    "checks": [
-                        {
-                            "check_id": "output_schema",
-                            "status": "passed",
-                            "source": "host_tool_contract",
-                            "evidence": {"schema_sha256": "0" * 64},
-                        }
-                    ],
-                },
+                row["receipt"]["verification"],
                 {
                     "accepted": True,
                     "status": "verified",
@@ -681,12 +652,7 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
 
     # This real SQL test owns verifier retries, not the independent experience
     # ledger. Keep optional readers inside its short-lived identity fixture.
-    monkeypatch.setattr(
-        "app.infrastructure.xiaox.tools.XiaoxToolBridge.visible_actions", lambda *_: iter(())
-    )
-    monkeypatch.setattr(
-        "app.application.neuro_learning.recall_decomposition_experiences", lambda **_: []
-    )
+    _recall_sources(monkeypatch, lambda **_: [])
     actor = trusted_actor(user_id=71)
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     parent = AgentRun(str(actor.user_id), "请写一段总结", status="running")
@@ -797,38 +763,23 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
 @pytest.mark.parametrize("with_source", [False, True])
 def test_only_persisted_host_skills_become_developer_guidance(setup_runtime, with_source):
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    contract = build_goal_contract(
-        store.run,
-        context_evidence=[
+    skill = {
+        "source": "host_skill",
+        "status": "completed",
+        "rules": ["技能「销售汇总」：先查原始行，再逐项核对。"],
+    }
+    if with_source:
+        skill["selection"] = [
             {
-                "source": "host_skill",
-                "status": "completed",
-                "rules": ["技能「销售汇总」：先查原始行，再逐项核对。"],
-                **(
-                    {
-                        "selection": [
-                            {
-                                "name": "销售汇总",
-                                "status": "complete",
-                                "included_chars": 12,
-                                "source_kind": "directory",
-                                "source_id": "a" * 64,
-                                "definition_sha256": "b" * 64,
-                            }
-                        ]
-                    }
-                    if with_source
-                    else {}
-                ),
+                "name": "销售汇总",
+                "status": "complete",
+                "included_chars": 12,
+                "source_kind": "directory",
+                "source_id": "a" * 64,
+                "definition_sha256": "b" * 64,
             }
-        ],
-    )
-    store.run.metadata.update(
-        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
-    )
-    store.declare_goals()
-    contract = store.run.metadata["runtime_goal_contract"]
+        ]
+    store = _reply_store(context_evidence=[skill])
     transport = Transport(store)
     result = asyncio.run(
         invoke(
@@ -846,23 +797,25 @@ def test_only_persisted_host_skills_become_developer_guidance(setup_runtime, wit
     assert "不新增目标" in transport.started[0]
 
 
-@pytest.mark.asyncio
-async def test_new_plan_delivers_host_rendered_steps_from_first_sdk_turn(
-    setup_runtime, monkeypatch
-):
-    from app.infrastructure.xiaox.tools import XiaoxToolBridge
-
+def _plan_store(monkeypatch, message, context_evidence=None):
     monkeypatch.setattr(XiaoxToolBridge, "visible_actions", lambda *_: iter(()))
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    store.run.message = "给出库区清单核对方案"
-    store.run.metadata.update(
+    return _reply_store(
+        message=message,
+        context_evidence=context_evidence,
         runtime_requested_deliverable="action_plan",
         runtime_execution_mode="plan",
         plan_delivery_version=1,
     )
-    frozen = build_goal_contract(
-        store.run,
+
+
+@pytest.mark.asyncio
+async def test_new_plan_delivers_host_rendered_steps_from_first_sdk_turn(
+    setup_runtime, monkeypatch
+):
+    invoke, _ = setup_runtime
+    store = _plan_store(
+        monkeypatch,
+        "给出库区清单核对方案",
         context_evidence=[
             {
                 "source": "desktop_navigation",
@@ -872,9 +825,6 @@ async def test_new_plan_delivers_host_rendered_steps_from_first_sdk_turn(
             }
         ],
     )
-    store.run.metadata.update(runtime_goal_contract=frozen, runtime_goal_digest=frozen["digest"])
-    store.declare_goals()
-    frozen = store.run.metadata["runtime_goal_contract"]
     raw = '{"plan":{"kind":"steps","steps":[{"kind":"navigation","navigation_id":"inventory","inputs":{}}]}}'
     transport = Transport(store, completed(raw))
     result = await invoke(store, transport, completion_mode="reply")
@@ -891,7 +841,6 @@ async def test_unavailable_plan_delivers_safe_observation_without_model_review(
     monkeypatch,
 ):
     from app.application.agent_runtime.goal_verifier import verify_runtime_goal
-    from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
     # Restore the real early verdict, which must never call a second model on this branch.
     from tests.fixtures.xiaox_goal_review import verify_runtime_goal as actual_review
@@ -900,19 +849,8 @@ async def test_unavailable_plan_delivers_safe_observation_without_model_review(
     monkeypatch.setattr(
         "app.application.agent_runtime.goal_verifier.verify_runtime_goal", actual_review
     )
-    monkeypatch.setattr(XiaoxToolBridge, "visible_actions", lambda *_: iter(()))
     invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    store.run.message = "给出核对方案"
-    store.run.metadata.update(
-        runtime_requested_deliverable="action_plan",
-        runtime_execution_mode="plan",
-        plan_delivery_version=1,
-    )
-    frozen = build_goal_contract(store.run)
-    store.run.metadata.update(runtime_goal_contract=frozen, runtime_goal_digest=frozen["digest"])
-    store.declare_goals()
-    frozen = store.run.metadata["runtime_goal_contract"]
+    store = _plan_store(monkeypatch, "给出核对方案")
     transport = Transport(
         store, completed('{"plan":{"kind":"unavailable","reason":"missing_input"}}')
     )

@@ -58,6 +58,11 @@ class RunContextScope:
         )
 
 
+def _record_fields(record: Any, names: tuple[str, ...]) -> dict[str, Any]:
+    """Keep the original ordered public fields and shallow references, excluding transient attributes."""
+    return {key: getattr(record, key) for key in names}
+
+
 @dataclass
 class AgentStep:
     node_id: str
@@ -81,27 +86,11 @@ class AgentStep:
     repair_history: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "step_id": self.step_id,
-            "node_id": self.node_id,
-            "tool_id": self.tool_id,
-            "action": self.action,
-            "params": self.params,
-            "risk": self.risk,
-            "idempotent": self.idempotent,
-            "description": self.description,
-            "depends_on": self.depends_on,
-            "status": self.status,
-            "output": self.output,
-            "error": self.error,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "duration_ms": self.duration_ms,
-            "attempt_count": self.attempt_count,
-            "max_repair_attempts": self.max_repair_attempts,
-            "observations": self.observations,
-            "repair_history": self.repair_history,
-        }
+        return _record_fields(self, (
+            "step_id", "node_id", "tool_id", "action", "params", "risk", "idempotent", "description",
+            "depends_on", "status", "output", "error", "started_at", "finished_at", "duration_ms",
+            "attempt_count", "max_repair_attempts", "observations", "repair_history",
+        ))
 
 
 def agent_step_from_dict(data: dict[str, Any]) -> AgentStep:
@@ -149,23 +138,10 @@ class ToolCall:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "call_id": self.call_id,
-            "step_id": self.step_id,
-            "node_id": self.node_id,
-            "tool_id": self.tool_id,
-            "action": self.action,
-            "params": self.params,
-            "status": self.status,
-            "output": self.output,
-            "error": self.error,
-            "cost_units": self.cost_units,
-            "permission": self.permission,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "duration_ms": self.duration_ms,
-            "metadata": self.metadata,
-        }
+        return _record_fields(self, (
+            "call_id", "step_id", "node_id", "tool_id", "action", "params", "status", "output", "error",
+            "cost_units", "permission", "started_at", "finished_at", "duration_ms", "metadata",
+        ))
 
 
 def tool_call_from_dict(data: dict[str, Any]) -> ToolCall:
@@ -207,23 +183,11 @@ class LLMCall:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "call_id": self.call_id,
-            "provider_id": self.provider_id,
-            "provider": self.provider,
-            "model": self.model,
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.total_tokens,
-            "latency_ms": self.latency_ms,
-            "cost_units": self.cost_units,
-            "billing_status": self.billing_status,
-            "billing_source": self.billing_source,
-            "status": self.status,
-            "error": self.error,
-            "created_at": self.created_at,
-            "metadata": self.metadata,
-        }
+        return _record_fields(self, (
+            "call_id", "provider_id", "provider", "model", "prompt_tokens", "completion_tokens",
+            "total_tokens", "latency_ms", "cost_units", "billing_status", "billing_source", "status",
+            "error", "created_at", "metadata",
+        ))
 
 
 def llm_call_from_dict(data: dict[str, Any]) -> LLMCall:
@@ -261,19 +225,10 @@ class RetrievalCall:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "call_id": self.call_id,
-            "query": self.query,
-            "retriever": self.retriever,
-            "source": self.source,
-            "top_k": self.top_k,
-            "chunks": self.chunks,
-            "citations": self.citations,
-            "status": self.status,
-            "error": self.error,
-            "created_at": self.created_at,
-            "metadata": self.metadata,
-        }
+        return _record_fields(self, (
+            "call_id", "query", "retriever", "source", "top_k", "chunks", "citations", "status", "error",
+            "created_at", "metadata",
+        ))
 
 
 def retrieval_call_from_dict(data: dict[str, Any]) -> RetrievalCall:
@@ -315,18 +270,10 @@ class MemoryReference:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "reference_id": self.reference_id,
-            "query": self.query,
-            "memory_type": self.memory_type,
-            "source": self.source,
-            "hits": self.hits,
-            "summary": self.summary,
-            "status": self.status,
-            "error": self.error,
-            "created_at": self.created_at,
-            "metadata": self.metadata,
-        }
+        return _record_fields(self, (
+            "reference_id", "query", "memory_type", "source", "hits", "summary", "status", "error",
+            "created_at", "metadata",
+        ))
 
 
 def memory_reference_from_dict(data: dict[str, Any]) -> MemoryReference:
@@ -363,19 +310,10 @@ class AgentArtifact:
     created_at: str = field(default_factory=utc_now_iso)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "artifact_id": self.artifact_id,
-            "artifact_type": self.artifact_type,
-            "name": self.name,
-            "source": self.source,
-            "uri": self.uri,
-            "mime_type": self.mime_type,
-            "summary": self.summary,
-            "fields": self.fields,
-            "preview": self.preview,
-            "metadata": self.metadata,
-            "created_at": self.created_at,
-        }
+        return _record_fields(self, (
+            "artifact_id", "artifact_type", "name", "source", "uri", "mime_type", "summary", "fields",
+            "preview", "metadata", "created_at",
+        ))
 
 
 def artifact_from_dict(data: dict[str, Any]) -> AgentArtifact:
@@ -535,6 +473,9 @@ def active_plan_steps(run: AgentRun, *, include_compensations: bool = False) -> 
 def agent_run_from_dict(data: dict[str, Any]) -> AgentRun:
     # Public dimension fields are evidence projections, never writable authority.
     # Restore their source receipts below and derive them again when serializing.
+    def rows(field, restore):
+        return [restore(item) for item in data.get(field) or () if isinstance(item, dict)]
+
     return AgentRun(
         user_id=str(data.get("user_id") or ""),
         message=str(data.get("message") or ""),
@@ -542,41 +483,13 @@ def agent_run_from_dict(data: dict[str, Any]) -> AgentRun:
         status=data.get("status") or "queued",
         plan_id=str(data.get("plan_id") or ""),
         intent=str(data.get("intent") or ""),
-        steps=[
-            agent_step_from_dict(step)
-            for step in (data.get("steps") or [])
-            if isinstance(step, dict)
-        ],
-        tool_calls=[
-            tool_call_from_dict(call)
-            for call in (data.get("tool_calls") or [])
-            if isinstance(call, dict)
-        ],
-        llm_calls=[
-            llm_call_from_dict(call)
-            for call in (data.get("llm_calls") or [])
-            if isinstance(call, dict)
-        ],
-        retrieval_calls=[
-            retrieval_call_from_dict(call)
-            for call in (data.get("retrieval_calls") or [])
-            if isinstance(call, dict)
-        ],
-        memory_references=[
-            memory_reference_from_dict(reference)
-            for reference in (data.get("memory_references") or [])
-            if isinstance(reference, dict)
-        ],
-        artifacts=[
-            artifact_from_dict(artifact)
-            for artifact in (data.get("artifacts") or [])
-            if isinstance(artifact, dict)
-        ],
-        events=[
-            run_event_from_dict(event)
-            for event in (data.get("events") or [])
-            if isinstance(event, dict)
-        ],
+        steps=rows("steps", agent_step_from_dict),
+        tool_calls=rows("tool_calls", tool_call_from_dict),
+        llm_calls=rows("llm_calls", llm_call_from_dict),
+        retrieval_calls=rows("retrieval_calls", retrieval_call_from_dict),
+        memory_references=rows("memory_references", memory_reference_from_dict),
+        artifacts=rows("artifacts", artifact_from_dict),
+        events=rows("events", run_event_from_dict),
         final_output=dict(data.get("final_output") or {}),
         error=str(data.get("error") or ""),
         metadata=dict(data.get("metadata") or {}),

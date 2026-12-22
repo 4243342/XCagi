@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, Any
 
+from app.application.agent_orchestrator.run_audit_scope import _step_results
 from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest, goal_answers
 from app.domain.task_lifecycle.chat_delivery_receipt import delivered_receipt
@@ -461,6 +462,12 @@ def _execution_status(run: Any, children: list[dict[str, Any]]) -> str:
     }.get(run.status, "unknown")
 
 
+def _waiting_outputs(run: Any):
+    yield _step_results(run)
+    yield _mapping(run.final_output.get("xiaox_result"))
+    yield from (step.output for step in run.steps if step.status == "waiting_user")
+
+
 def run_requires_input(run: Any) -> bool:
     """Generic waits and authorization prompts do not imply missing user input."""
     if run.status not in {"waiting_user", "waiting_input"}:
@@ -469,19 +476,15 @@ def run_requires_input(run: Any) -> bool:
         "waiting_input"
     ):
         return True
-    waiting = [step for step in run.steps if step.status == "waiting_user"]
-    if any((step.tool_id, step.action) == ("clarify", "ask") for step in waiting):
+    if any(
+        s.status == "waiting_user" and (s.tool_id, s.action) == ("clarify", "ask") for s in run.steps
+    ):
         return True
-    outputs = [
-        run.final_output,
-        _mapping(run.final_output.get("xiaox_result")),
-        *(step.output for step in waiting),
-        *(_mapping(row.get("receipt")) for row in _child_receipts(run)),
-    ]
+    children = (_mapping(row.get("receipt")) for row in _child_receipts(run))
     return any(
         item.get("needs_user_input") is True
         or execution_result_states(item) & {"waiting_input", "awaiting_input"}
-        for output in outputs
+        for output in (*_waiting_outputs(run), *children)
         for item in execution_result_envelopes(output)
     )
 

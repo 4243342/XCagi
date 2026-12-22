@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime import gateway
+from app.domain.task_lifecycle.agent_runtime_contract import goal_answers, goal_report_coverage
 from app.infrastructure.xiaox.local_server import LocalRuntimeServer
 from app.infrastructure.xiaox.policy import (
     CODEX_VERSION,
@@ -25,6 +26,7 @@ from app.infrastructure.xiaox.policy import (
     qualification_host_identity,
 )
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_qualification import synthetic_qualification
 
 
@@ -117,7 +119,7 @@ def _request_input_target(tools):
 
 
 def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
-    trusted_actor, tmp_path, monkeypatch
+    trusted_actor, tmp_path, monkeypatch, pre_receipt
 ):
     pytest.importorskip("openai_codex")
     cli = pytest.importorskip("codex_cli_bin")
@@ -358,25 +360,30 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
     assert "waiting_input" not in saved.metadata["xiaox_runtime"]
     assert saved.metadata["xiaox_runtime"]["revoked"] is True
     assert saved.metadata["xiaox_runtime"]["coordinator_active"] is False
-    assert len(requests) == len(saved.llm_calls) == 4
-    calls = saved.metadata["xiaox_runtime"]["model_requests"].values()
+    calls = runtime["model_requests"].values()
+    expected = 4 if pre_receipt else 3
+    assert len(requests) == len(saved.llm_calls) == len(calls) == expected
+    assert sum(bool(body.get("tools")) for body in requests) == 3
     assert all(not call.get("inventory_job_id") for call in calls)
-    assert {
-        entry["state"] for entry in saved.metadata["xiaox_runtime"]["model_requests"].values()
-    } == {"completed"}
-    assert saved.metadata["reserved_cost_units"] == 0
-    assert saved.metadata["ai_cost_budget_units"] == task_budget
-    assert saved.metadata["xiaox_runtime"]["verification_budget"]["model_calls"] == 1
-    assert saved.metadata["xiaox_runtime"]["verification_budget"]["max_model_calls"] == 2
-    assert (
-        sum(
-            row["purpose"] == "verification"
-            for row in saved.metadata["xiaox_runtime"]["model_requests"].values()
+    assert {entry["state"] for entry in calls} == {"completed"}
+    assert sum(call["purpose"] == "execution" for call in calls) == 3
+    assert sum(call["purpose"] == "verification" for call in calls) == int(pre_receipt)
+    assert metadata["reserved_cost_units"] == 0
+    assert metadata["ai_cost_budget_units"] == task_budget
+    if pre_receipt:
+        assert runtime["verification_budget"]["model_calls"] == 1
+        assert runtime["verification_budget"]["max_model_calls"] == 2
+    else:
+        assert "verification_budget" not in runtime
+        assert second["verification_state"] == verification["status"] == "not_required"
+        answers = goal_answers(saved)
+        assert answers[-1]["answer"] == "五月"
+        coverage = goal_report_coverage(
+            metadata["runtime_goal_contract"], [], second["output"], answers, verification
         )
-        == 1
-    )
-    assert saved.metadata["ai_cost_units_total"] == 4
-    assert ledger.get_model_wallet(str(actor.user_id))["balance_units"] == initial_balance - 4
+        assert coverage["completed"] and coverage["basis"] == "receipts" and coverage["mode"] == "reply"
+    assert metadata["ai_cost_units_total"] == expected
+    assert ledger.get_model_wallet(str(actor.user_id))["balance_units"] == initial_balance - expected
     assert all(body["model"] == route.model and body["store"] is False for body in requests)
     assert saved.final_output["business_result"]["status"] == "reply_completed"
     assert saved.final_output["business_result"]["success"] is False

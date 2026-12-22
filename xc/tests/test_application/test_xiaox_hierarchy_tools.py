@@ -11,10 +11,11 @@ from jsonschema import Draft202012Validator
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 from app.infrastructure.xiaox.tools import XiaoxToolBridge, mcp_tool_definitions
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.test_application.test_xiaox_binding import binding_error
 from tests.test_application.test_xiaox_tools import bridge_setup as bridge_setup
 
 
-def _proposal(setup, **node_fields):
+def _proposal(setup, names=("inspect",), **node_fields):
     row = setup.bridge.invoke(
         setup.grant.mcp_token, "capability_describe", {"tool_id": "customers", "action": "query"}
     )["capability"]
@@ -24,13 +25,14 @@ def _proposal(setup, **node_fields):
         "strategy": "direct",
         "nodes": [
             {
-                "node_id": "inspect",
-                "goal": "Inspect customer records",
+                "node_id": name,
+                "goal": "Inspect customer records" if name == "inspect" else f"Find customer {name}",
                 "kind": "atomic",
                 "covers": ["original"],
                 "capability": {key: row[key] for key in ("tool_id", "action", "schema_digest")},
                 **node_fields,
             }
+            for name in names
         ],
     }
 
@@ -39,8 +41,7 @@ def test_live_scope_before_plan_commit(bridge_setup, monkeypatch):
     from unittest.mock import Mock
 
     setup = bridge_setup
-    valid = _proposal(setup)
-    valid["nodes"].append(dict(valid["nodes"][0], node_id="other", goal="Read another customer"))
+    valid = _proposal(setup, ("inspect", "other"))
     check = Mock(wraps=setup.bridge.authorized_action_spec)
     monkeypatch.setattr(setup.bridge, "authorized_action_spec", check)
     for field, value, code in [
@@ -49,15 +50,115 @@ def test_live_scope_before_plan_commit(bridge_setup, monkeypatch):
     ]:
         invalid = copy.deepcopy(valid)
         invalid["nodes"][-1]["capability"] = {**invalid["nodes"][-1]["capability"], field: value}
-        with pytest.raises(XiaoxBindingError) as error:
+        with binding_error(code):
             setup.bridge.invoke(setup.grant.mcp_token, "task_plan_revise", invalid)
-        assert error.value.code == code
     assert "runtime_hierarchy" not in setup.store.get(setup.run.run_id).run.metadata
     result = setup.bridge.invoke(setup.grant.mcp_token, "task_plan_revise", valid)
     # One lookup for a bad digest, two for different tools, one per prepare and commit.
     assert check.call_count == 5
     assert result["success"] and not result["verified"] and result["planning_only"]
     assert result["hierarchy"]["version"] == 1 and not result["hierarchy"]["completed"]
+
+
+@pytest.fixture
+def sibling_reads(bridge_setup):
+    names = ("lookup", "refine", "finish", "later")
+    proposal = _proposal(bridge_setup, names)
+    proposal["nodes"][-1]["depends_on"] = ["refine"]
+    bridge_setup.bridge.invoke(bridge_setup.grant.mcp_token, "task_plan_revise", proposal)
+    capability = proposal["nodes"][0]["capability"]
+    return {k: dict(capability, params={"keyword": k}, goal_node_id=k) for k in names}
+
+
+def test_sibling_reads_keep_live_dependency_and_budget_checks(bridge_setup, monkeypatch, sibling_reads):
+    store, grant, args = bridge_setup.store, bridge_setup.grant, sibling_reads
+    generation = grant.binding.metadata["generation"]
+
+    def claim(name):
+        return store.claim_call(
+            grant.binding.run_id, name, read_only=True, generation=generation, **args[name]
+        )
+
+    ids = []
+    for name in ("lookup", "refine"):
+        result = bridge_setup.bridge.invoke(grant.mcp_token, "execute_action", args[name])
+        assert result["verified"]
+        ids.append(result["run_id"])
+    assert not claim("lookup")[1]  # Alias shares its original read.
+    many, get = store.repository.get_many, store.repository.get
+    batches = []
+
+    def read_many(keys):
+        batches.append(sorted(keys))
+        rows = many(keys)
+        if len(batches) == 1:
+            rows[ids[0]].metadata["runtime_context"]["tenant_id"] = "another"
+        elif len(batches) == 3:
+            rows.pop(ids[1])  # Budget fence must not reuse the earlier observation.
+        return rows
+
+    monkeypatch.setattr(store.repository, "get_many", read_many)
+    for code in ("owner_changed", "subtask_budget_unknown"):
+        with binding_error(code):
+            claim("finish")
+    with monkeypatch.context() as patch:
+        patch.setattr(store.repository, "get", lambda key: None if key == ids[1] else get(key))
+        with binding_error("hierarchy_dependency_pending"):
+            claim("later")
+    assert batches == [sorted(ids)] * 3
+    monkeypatch.setattr(store.repository, "get_many", None)
+    assert claim("finish")[1]
+
+
+@pytest.mark.parametrize(
+    "node, error",
+    [
+        ("refine", None),
+        ("missing", "hierarchy_capability_mismatch"),
+        ("later", "hierarchy_dependency_pending"),
+    ],
+)
+def test_repeated_customer_query_respects_goal_binding(bridge_setup, sibling_reads, node, error):
+    setup = bridge_setup
+
+    def read(goal, identity):
+        args = dict(sibling_reads["lookup"], goal_node_id=goal, call_id=identity)
+        return setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+
+    first = read("lookup", "a")
+    assert first["verified"]
+    if error:
+        with binding_error(error):
+            read(node, "b")
+        assert set(setup.store.get(setup.run.run_id).metadata["calls"]) == {"a"}
+        return
+    second = read(node, "b")
+    assert second["call_id"] == "b" and second["verified"] and second["run_id"] != first["run_id"]
+    assert setup.store.get(setup.run.run_id).metadata["calls"]["b"]["goal_node_id"] == node
+    assert read(node, "b")["run_id"] == second["run_id"]
+    with binding_error("hierarchy_call_conflict"):
+        read(node, "a")
+    assert len(setup.store.repository.list_recent()) == 3
+
+
+def test_repeated_customer_query_cannot_rebind_an_occupied_id(bridge_setup, mocker):
+    setup = bridge_setup
+    capability = _proposal(setup)["nodes"][0]["capability"]
+
+    def read(keyword, identity):
+        args = dict(capability, params={"keyword": keyword}, call_id=identity)
+        return setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+
+    first, second = read("lookup", "a"), read("refine", "b")
+    assert first["verified"] and second["verified"]
+    assert read("lookup", "a")["duplicate_suppressed"]
+    with binding_error("call_conflict"):
+        read("lookup", "b")
+    many = mocker.patch.object(setup.store.repository, "get_many", return_value={})
+    with binding_error("subtask_budget_unknown"):
+        read("finish", "c")
+    assert many.call_count == 1 and set(many.call_args.args[0]) == {first["run_id"], second["run_id"]}
+    assert set(setup.store.get(setup.run.run_id).metadata["calls"]) == {"a", "b"}
 
 
 def test_original_obligations_are_read_back_before_declaring_local_acceptance(bridge_setup):
@@ -96,11 +197,7 @@ def test_unbound_action_cannot_bypass_plan(bridge_setup):
 
 def test_scoped_paging_does_not_dispatch(bridge_setup, monkeypatch):
     setup = bridge_setup
-    proposal = _proposal(setup)
-    template = proposal["nodes"][0]
-    proposal["nodes"] = [
-        {**template, "node_id": f"q{i}", "goal": f"Inspect condition {i}"} for i in range(5)
-    ]
+    proposal = _proposal(setup, [f"q{i}" for i in range(5)])
     setup.bridge.invoke(setup.grant.mcp_token, "task_plan_revise", proposal)
     calls = []
     monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", calls.append)
@@ -207,9 +304,8 @@ def test_unverified_plan_history_cannot_bypass_original_run_scope(bridge_setup):
     setup.store.repository.save(prior)
     current = copy.deepcopy(setup.store.get(setup.run.run_id))
     current.run.run_id = "current-task"
-    with pytest.raises(XiaoxBindingError) as error:
+    with binding_error("binding_missing"):
         _hierarchy_strategy_history(setup.bridge, current)
-    assert error.value.code == "binding_missing"
 
 
 def test_native_history_reports_readback_failure_without_publishing_untrusted_advice(

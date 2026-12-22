@@ -8,10 +8,16 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
+from app.application.agent_orchestrator.run_audit_scope import _step_results
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_context import task_id_of_run
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
+from app.application.agent_orchestrator.task_progress import _wait_reason
 from app.domain.task_lifecycle.machine import TaskState
+from app.domain.task_lifecycle.results import (
+    execution_result_outcome_unknown,
+    execution_result_pending_state,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy import Table
@@ -35,47 +41,24 @@ def resumed_execution_state(run: AgentRun) -> str:
     """Restore the queue wait without granting approval or consuming an answer."""
     if run.status != "waiting_user":
         return run.status
-    from app.application.agent_orchestrator.run_state_dimensions import (
-        run_requires_input,
-        run_state_dimensions,
-    )
-    from app.domain.task_lifecycle.results import execution_result_wait_reason
-
-    if run_state_dimensions(run)["approval_status"] == "pending":
-        return "waiting_approval"
-    outputs = [
-        run.final_output,
-        run.final_output.get("xiaox_result"),
-        *(step.output for step in run.steps if step.status == "waiting_user"),
-    ]
-    if any(
-        isinstance(output, dict) and execution_result_wait_reason(output) == "authorization"
-        for output in outputs
-    ):
-        return "waiting_auth"
     # Keep legacy, unclassified gates on the existing approval path.
-    return "waiting_input" if run_requires_input(run) else "waiting_approval"
+    return {"authorization": "waiting_auth", "input": "waiting_input"}.get(
+        _wait_reason(run), "waiting_approval"
+    )
 
 
 def dispatched_run_state(run: AgentRun) -> tuple[str, str]:
     """Project the persisted run receipt when its worker yields execution."""
     from app.application.agent_orchestrator.result_verification import verified_step_output
     from app.domain.task_lifecycle.adapters import LegacyTransitionError, canonicalize
-    from app.domain.task_lifecycle.results import (
-        execution_result_outcome_unknown,
-        execution_result_pending_state,
-    )
 
     recovery = run.metadata.get("recovery")
-    receipt = {
-        "final_output": run.final_output,
-        "outputs": [verified_step_output(run, step) for step in run.steps if step.output],
-    }
-    pending = execution_result_pending_state(receipt)
+    receipt = _step_results(run, (verified_step_output(run, s) for s in run.steps if s.output))
     if (
         isinstance(recovery, dict) and recovery.get("state") == "manual_reconciliation_required"
     ) or execution_result_outcome_unknown(receipt, include_execution=True):
         return "unknown", "needs_verification"
+    pending = execution_result_pending_state(receipt)
     if pending in {"waiting_input", "waiting_auth", "waiting_approval", "paused", "blocked"}:
         # A prior approval/input wait cannot resurrect a cancelled or rejected run.
         return (run.status if run.status in {"cancelled", "rejected"} else pending), ""
@@ -102,11 +85,6 @@ def xiaox_queue_outcome(result: dict[str, Any]) -> tuple[str, str]:
     A stopped worker is not evidence of failure, approval, or completion.
     Preserve known waits and fence unresolved outcomes against automatic replay.
     """
-    from app.domain.task_lifecycle.results import (
-        execution_result_outcome_unknown,
-        execution_result_pending_state,
-    )
-
     state = str(result.get("execution_state") or "").strip()
     if state in {"unknown", "partial"} or execution_result_outcome_unknown(
         result, include_execution=True
@@ -143,11 +121,6 @@ def cross_module_queue_outcome(run: AgentRun, receipt: dict[str, Any]) -> tuple[
     A verified import with reported row anomalies is still a completed execution;
     the business verification status remains separate from the queue lifecycle.
     """
-    from app.domain.task_lifecycle.results import (
-        execution_result_outcome_unknown,
-        execution_result_pending_state,
-    )
-
     if (
         execution_result_outcome_unknown(receipt, include_execution=True)
         or execution_result_pending_state(receipt)

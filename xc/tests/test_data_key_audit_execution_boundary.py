@@ -2,7 +2,6 @@
 
 import importlib.util
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -53,9 +52,11 @@ def boundary(monkeypatch, tmp_path):
     class Denied(ValueError):
         pass
 
-    def check(db, row, *, user_id, mod_id):
+    def check(context, *, required_mod_ids):
+        assert required_mod_ids in {(bridge.MODULE_ID,), (bridge.MODULE_ID, bridge.EMPLOYEE_ID)}
         if not control.allowed:
             raise Denied("revoked")
+        return SimpleNamespace(tenant_id="A", id="user")
 
     def read(mod_id, *, mods_root=None):
         control.reads += 1
@@ -77,13 +78,10 @@ def boundary(monkeypatch, tmp_path):
             return SimpleNamespace(audit=control.receipt_override)
         return audit
 
-    stub("app.db", HostSessionLocal=lambda: nullcontext(SimpleNamespace(get=lambda *_: object())))
-    stub("app.db.models.user", Session=object)
     stub(
         "app.infrastructure.auth.agent_mod_scope",
         AgentModAuthorizationError=Denied,
-        _bound_actor=lambda context, **_: SimpleNamespace(tenant_id="A", id="user"),
-        _check_row=check,
+        _bound_actor=check,
     )
     stub(
         "app.infrastructure.mods.install_receipts",

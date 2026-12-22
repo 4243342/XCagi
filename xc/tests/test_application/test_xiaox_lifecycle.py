@@ -10,13 +10,17 @@ import pytest
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
-from app.infrastructure.xiaox.lifecycle import PROTOCOL
+from app.infrastructure.xiaox.lifecycle import (
+    PROTOCOL,
+    host_parallel_read_limit,
+    parallel_read_capacity,
+)
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_runtime import event
 from tests.test_application.test_agent_task_admission import (
     admission_sessions as admission_sessions,
 )
-from tests.test_application.test_xiaox_binding import make_binding
+from tests.test_application.test_xiaox_binding import binding_error, make_binding
 
 
 @pytest.fixture
@@ -52,6 +56,15 @@ def _notice(method, status=None, **item):
 
 def _reopen(state):
     return XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=state.factory))
+
+
+def _customer_claim(
+    state, store, call_id, params, *, action="query", read_only=True, parallel=True, cost=0
+):
+    return store.claim_call(
+        state.run.run_id, call_id, tool_id="customers", action=action, params=params,
+        read_only=read_only, parallel_read=parallel, cost_units=cost, generation=state.generation,
+    )
 
 
 def _events(run):
@@ -102,23 +115,22 @@ def test_duplicate_and_late_start_survive_reopen_without_writes(lifecycle):
     for notice in notices:
         assert not _record(state, notice, store=reopened)
     assert not _record(state, _notice("item/started"), store=reopened)
-    assert reopened.get(state.run.run_id).run.to_dict() == before
     run = reopened.get(state.run.run_id).run
+    assert run.to_dict() == before
     native = run.metadata["xiaox_runtime"]["lifecycle"]
     assert native["sequence"] == 3
     assert native["turns"]["turn-one"]["state"] == "completed"
     assert native["turns"]["turn-one"]["items"]["item-one"]["native_status"] == "completed"
-    assert [e.data["sequence"] for e in _events(run)] == [1, 2, 3]
-    assert all(e.data["run_id"] == run.run_id for e in _events(run))
-    assert "private answer" not in repr([e.to_dict() for e in _events(run)])
-    summaries = [
-        e for e in _events(run) if e.data.get("stage_summary")
-    ]
+    events = _events(run)
+    assert [e.data["sequence"] for e in events] == [1, 2, 3]
+    assert all(e.data["run_id"] == run.run_id for e in events)
+    assert "private answer" not in repr([e.to_dict() for e in events])
+    summaries = [e for e in events if e.data.get("stage_summary")]
     assert len(summaries) == 1
     assert summaries[0].event_type == "runtime.xiaox.turn.completed"
     assert "阶段性总结" in summaries[0].data["stage_summary"]
     assert "不代表业务成功" in summaries[0].data["stage_summary"]
-    assert summaries[0].event_id == _events(run)[-1].event_id
+    assert summaries[0].event_id == events[-1].event_id
 
 
 @pytest.mark.parametrize(
@@ -135,9 +147,8 @@ def test_duplicate_and_late_start_survive_reopen_without_writes(lifecycle):
 def test_same_native_identity_with_different_terminal_body_rejects(lifecycle, first, second):
     assert _record(lifecycle, first)
     before = lifecycle.store.get(lifecycle.run.run_id).run.to_dict()
-    with pytest.raises(XiaoxBindingError) as failure:
+    with binding_error("runtime_event_conflict"):
         _record(lifecycle, second)
-    assert failure.value.code == "runtime_event_conflict"
     assert _reopen(lifecycle).get(lifecycle.run.run_id).run.to_dict() == before
 
 
@@ -170,9 +181,8 @@ def test_nested_native_identity_mismatch_never_reaches_ledger(lifecycle, field):
 def test_native_tool_requires_its_original_status(lifecycle, method, kind):
     notice = _notice(method, type=kind)
     before = lifecycle.store.get(lifecycle.run.run_id).run.to_dict()
-    with pytest.raises(XiaoxBindingError) as failure:
+    with binding_error("runtime_event_conflict"):
         _record(lifecycle, notice)
-    assert failure.value.code == "runtime_event_conflict"
     assert _reopen(lifecycle).get(lifecycle.run.run_id).run.to_dict() == before
 
 
@@ -220,6 +230,8 @@ def test_cas_retry_keeps_other_committed_facts_and_no_phantom_event(lifecycle, m
     def concurrent_update(candidate, previous, **options):
         nonlocal calls
         calls += 1
+        assert candidate.metadata["xiaox_runtime"] is not previous.metadata["xiaox_runtime"]
+        assert candidate.metadata["runtime_context"] is not previous.metadata["runtime_context"]
         if calls == 1:
             other = _reopen(lifecycle).repository
             observed = other.get(previous.run_id)
@@ -264,9 +276,8 @@ def test_replaced_authorization_generation_rejects_late_events(lifecycle):
     state.store.close(state.run.run_id, "waiting_user", generation=state.generation)
     state.store.create(state.run.run_id)
     before = state.store.get(state.run.run_id).run.to_dict()
-    with pytest.raises(XiaoxBindingError) as failure:
+    with binding_error("token_invalid"):
         _record(state, _notice("turn/completed", "completed"))
-    assert failure.value.code == "token_invalid"
     assert _reopen(state).get(state.run.run_id).run.to_dict() == before
 
 
@@ -275,14 +286,8 @@ def test_replaced_authorization_generation_rejects_late_events(lifecycle):
 def test_native_tool_correlates_only_original_claim_and_fingerprint(lifecycle, match, server):
     state = lifecycle
     assert _record(state, _notice("turn/started", "inProgress"))
-    call, created = state.store.claim_call(
-        state.run.run_id,
-        "business-call",
-        tool_id="customers",
-        action="list",
-        params={"scope": "original"},
-        read_only=True,
-        generation=state.generation,
+    call, created = _customer_claim(
+        state, state.store, "business-call", {"scope": "original"}, action="list", parallel=False
     )
     assert created and (call["thread_id"], call["turn_id"]) == ("thread-one", "turn-one")
     before = copy.deepcopy(state.store.get(state.run.run_id).metadata["calls"])
@@ -317,14 +322,8 @@ def test_tool_callback_before_native_start_keeps_original_host_intent(lifecycle,
     )
 
     def claim():
-        return _reopen(state).claim_call(
-            state.run.run_id,
-            "early-callback",
-            tool_id="customers",
-            action="list",
-            params={"scope": "original"},
-            read_only=True,
-            generation=state.generation,
+        return _customer_claim(
+            state, _reopen(state), "early-callback", {"scope": "original"}, action="list", parallel=False
         )
 
     if concurrent:
@@ -393,11 +392,10 @@ def test_cas_cannot_discard_or_replace_unconfirmed_dispatch_intent(
     with pytest.raises(XiaoxBindingError):
         repo.save_if_unchanged(candidate, previous)
     assert _reopen(state).get(state.run.run_id).run.to_dict() == previous.to_dict()
-    with pytest.raises(XiaoxBindingError) as failure:
+    with binding_error("runtime_event_reconciliation_required"):
         _reopen(state).begin_runtime_attempt(
             state.run.run_id, generation=state.generation, host_attempt=2
         )
-    assert failure.value.code == "runtime_event_reconciliation_required"
     assert _reopen(state).get(state.run.run_id).run.to_dict() == previous.to_dict()
 
 
@@ -429,30 +427,21 @@ def test_new_generation_cannot_replace_unconfirmed_native_dispatch(lifecycle, ob
     if observed_terminal:
         assert _record(state, _notice("turn/completed", "completed"))
     state.store.close(state.run.run_id, "waiting_user", generation=state.generation)
-    grant = state.store.create(state.run.run_id)
-    generation = grant.binding.metadata["generation"]
+    generation = state.store.create(state.run.run_id).binding.generation
     before = state.store.get(state.run.run_id).run.to_dict()
     if not observed_terminal:
-        with pytest.raises(XiaoxBindingError) as failure:
+        with binding_error("runtime_event_reconciliation_required"):
             _reopen(state).begin_runtime_attempt(
                 state.run.run_id, generation=generation, host_attempt=1
             )
-        assert failure.value.code == "runtime_event_reconciliation_required"
         assert _reopen(state).get(state.run.run_id).run.to_dict() == before
     else:
         _reopen(state).begin_runtime_attempt(
             state.run.run_id, generation=generation, host_attempt=1
         )
-        assert (
-            state.store.get(state.run.run_id).metadata["runtime_attempt"]["generation"]
-            == generation
-        )
-        assert (
-            state.store.get(state.run.run_id).metadata["lifecycle"]["turns"]["turn-one"][
-                "generation"
-            ]
-            == state.generation
-        )
+        current = state.store.get(state.run.run_id).metadata
+        assert current["runtime_attempt"]["generation"] == generation
+        assert current["lifecycle"]["turns"]["turn-one"]["generation"] == state.generation
 
 
 @pytest.mark.parametrize("failure_point", ["admission", "commit"])
@@ -613,16 +602,10 @@ def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(
     assert _record(state, _notice("turn/started", "inProgress"))
 
     def claim(index, *, parallel=True, read_only=True, cost=0, keyword=None):
-        return _reopen(state).claim_call(
-            state.run.run_id,
-            f"read-{index}",
-            tool_id="customers",
+        return _customer_claim(
+            state, _reopen(state), f"read-{index}", {"keyword": keyword or f"item-{index}"},
             action="query" if read_only else "create",
-            params={"keyword": keyword or f"item-{index}"},
-            read_only=read_only,
-            parallel_read=parallel,
-            cost_units=cost,
-            generation=state.generation,
+            read_only=read_only, parallel=parallel, cost=cost,
         )
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -638,14 +621,12 @@ def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(
         {"parallel": False, "read_only": False},
         {"parallel": False, "cost": 1},
     ):
-        with pytest.raises(XiaoxBindingError) as denied:
+        with binding_error("call_in_progress"):
             claim(9, **arguments)
-        assert denied.value.code == "call_in_progress"
 
     assert claim(3)[1] and claim(4)[1]
-    with pytest.raises(XiaoxBindingError) as full:
+    with binding_error("call_in_progress"):
         claim(5)
-    assert full.value.code == "call_in_progress"
     persisted = _reopen(state).get(state.run.run_id)
     assert len(persisted.metadata["calls"]) == 4
     assert persisted.run.metadata["reserved_cost_units"] == 0
@@ -661,19 +642,8 @@ def test_parallel_read_claim_rejects_writes_and_unbounded_cost(lifecycle):
         (False, 0, "invalid_arguments"),
         (True, 1, "budget_required"),
     ):
-        with pytest.raises(XiaoxBindingError) as denied:
-            state.store.claim_call(
-                state.run.run_id,
-                "invalid-parallel",
-                tool_id="customers",
-                action="query",
-                params={},
-                read_only=read_only,
-                parallel_read=True,
-                cost_units=cost,
-                generation=state.generation,
-            )
-        assert denied.value.code == code
+        with binding_error(code):
+            _customer_claim(state, state.store, "invalid-parallel", {}, read_only=read_only, cost=cost)
     assert state.store.get(state.run.run_id).metadata["calls"] == {}
 
 
@@ -687,17 +657,7 @@ def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle, mo
     )
 
     def claim(index, cost):
-        return _reopen(state).claim_call(
-            state.run.run_id,
-            f"paid-{index}",
-            tool_id="customers",
-            action="query",
-            params={"keyword": str(index)},
-            read_only=True,
-            parallel_read=True,
-            cost_units=cost,
-            generation=state.generation,
-        )
+        return _customer_claim(state, _reopen(state), f"paid-{index}", {"keyword": str(index)}, cost=cost)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(claim, index, 4) for index in (1, 2)]
@@ -706,9 +666,8 @@ def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle, mo
     assert all(call["budget_units"] == call["reservation_units"] == 4 for call, _ in rows)
     assert state.store.get(state.run.run_id).run.metadata["reserved_cost_units"] == 8
     assert not claim(1, 4)[1]  # Receipt replay does not reserve again.
-    with pytest.raises(XiaoxBindingError) as denied:
+    with binding_error("budget_exceeded"):
         claim(3, 3)
-    assert denied.value.code == "budget_exceeded"
     assert claim(4, 0)[1]  # Free independent reads still fit.
     persisted = _reopen(state).get(state.run.run_id)
     assert len(persisted.metadata["calls"]) == 3
@@ -716,29 +675,15 @@ def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle, mo
 
 
 def test_parallel_read_capacity_reports_actual_fence(lifecycle, monkeypatch):
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
     monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "6")
     limit = 6
 
     state = lifecycle
     assert _record(state, _notice("turn/started", "inProgress"))
     metadata = state.store.get(state.run.run_id).metadata
-    assert (
-        parallel_read_capacity(metadata)["available_parallel_read_slots"]
-        == limit
-    )
+    assert parallel_read_capacity(metadata)["available_parallel_read_slots"] == limit
     for index in range(limit):
-        _, created = state.store.claim_call(
-            state.run.run_id,
-            f"capacity-{index}",
-            tool_id="customers",
-            action="query",
-            params={"keyword": str(index)},
-            read_only=True,
-            parallel_read=True,
-            generation=state.generation,
-        )
+        _, created = _customer_claim(state, state.store, f"capacity-{index}", {"keyword": str(index)})
         assert created
         metadata = state.store.get(state.run.run_id).metadata
         capacity = parallel_read_capacity(metadata)
@@ -748,8 +693,6 @@ def test_parallel_read_capacity_reports_actual_fence(lifecycle, monkeypatch):
 
 
 def test_parallel_capacity_keeps_unknown_and_approval_fences():
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
     base = {"child_task_id": "task-a", "read_only": True, "parallel_read": True}
     for row in (
         {**base, "state": "unknown"},
@@ -760,9 +703,8 @@ def test_parallel_capacity_keeps_unknown_and_approval_fences():
     done = {**base, "state": "failed"}
     assert parallel_read_capacity({"calls": {"a": done}})["available_parallel_read_slots"] > 0
 
-def test_parallel_read_limit_is_host_controlled(monkeypatch):
-    from app.infrastructure.xiaox.lifecycle import host_parallel_read_limit, parallel_read_capacity
 
+def test_parallel_read_limit_is_host_controlled(monkeypatch):
     monkeypatch.delenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", raising=False)
     monkeypatch.setattr("app.infrastructure.xiaox.lifecycle.os.sched_getaffinity", lambda _: set(range(6)), raising=False)
     assert host_parallel_read_limit() == 6
@@ -781,6 +723,15 @@ def test_parallel_read_limit_is_host_controlled(monkeypatch):
     assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 0
 
 
+@pytest.fixture
+def claimed_read(monkeypatch):
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    return {
+        "child_task_id": "same-child", "state": "claimed", "parallel_read": True,
+        "read_only": True, "fingerprint": "original",
+    }
+
+
 @pytest.mark.parametrize("restrictive_first", [False, True])
 @pytest.mark.parametrize(
     "restrictive",
@@ -793,19 +744,9 @@ def test_parallel_read_limit_is_host_controlled(monkeypatch):
     ],
 )
 def test_parallel_slots_preserve_strictest_original_child_observation(
-    monkeypatch, restrictive_first, restrictive
+    claimed_read, restrictive_first, restrictive
 ):
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
-    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
-    original = {
-        "child_task_id": "same-child",
-        "state": "claimed",
-        "parallel_read": True,
-        "read_only": True,
-        "fingerprint": "original",
-    }
-    rows = [("original", original), ("alias", {**original, **restrictive})]
+    rows = [("original", claimed_read), ("alias", {**claimed_read, **restrictive})]
     if restrictive_first:
         rows.reverse()
     projection = parallel_read_capacity({"calls": dict(rows)})
@@ -813,18 +754,8 @@ def test_parallel_slots_preserve_strictest_original_child_observation(
     assert projection["available_parallel_read_slots"] == 0
 
 
-def test_parallel_slots_count_consistent_receipt_aliases_once(monkeypatch):
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
-    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
-    call = {
-        "child_task_id": "same-child",
-        "state": "claimed",
-        "parallel_read": True,
-        "read_only": True,
-        "fingerprint": "original",
-    }
-    result = parallel_read_capacity({"calls": {"first": call, "alias": dict(call)}})
+def test_parallel_slots_count_consistent_receipt_aliases_once(claimed_read):
+    result = parallel_read_capacity({"calls": {"first": claimed_read, "alias": dict(claimed_read)}})
     assert result["active_children"] == 1
     assert result["available_parallel_read_slots"] == 3
 
