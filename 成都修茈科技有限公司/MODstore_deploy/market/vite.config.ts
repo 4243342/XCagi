@@ -26,23 +26,6 @@ function resolveAtAliasFile(basePath: string): string | null {
   return null
 }
 
-/**
- * 宿源源码文件内部使用 `@/...` 指向 xc/frontend/src；市场端自身仍用 `@/` 指向 market/src。
- * 按 importer 是否位于宿主源码目录区分解析，避免两端 `@` 别名冲突。
- */
-function hostFrontendAtAliasPlugin() {
-  const marker = '/xc/frontend/src/'
-  return {
-    name: 'xcmax-host-frontend-at-alias',
-    enforce: 'pre' as const,
-    resolveId(source: string, importer?: string) {
-      if (!importer || !source.startsWith('@/')) return null
-      if (!importer.replace(/\\/g, '/').includes(marker)) return null
-      return resolveAtAliasFile(path.join(HOST_FRONTEND_SRC, source.slice(2)))
-    },
-  }
-}
-
 /** 复制 ONNX Runtime WASM 到 dist/asr-ort/，供 Whisper Worker 用固定 URL 加载（避免 hash 文件名 404） */
 function copyOrtWasmAssets() {
   return {
@@ -87,23 +70,54 @@ export default defineConfig(({ command }) => {
   const base = command === 'build' ? normalizeBase(envRaw || '/market/') : envRaw ? normalizeBase(envRaw) : '/'
 
   return {
-    plugins: [hostFrontendAtAliasPlugin(), vue(), copyOrtWasmAssets()],
+    plugins: [vue(), copyOrtWasmAssets()],
     base,
     assetsInclude: ['**/*.wasm'],
     resolve: {
       dedupe: ['vue', 'element-plus'],
-      alias: {
-        '@/constants/hostViewGlob': path.join(HOST_FRONTEND_SRC, 'constants/hostViewGlob.full.ts'),
-        '@/constants/modPhysicalViewGlob': path.join(HOST_FRONTEND_SRC, 'constants/modPhysicalViewGlob.full.ts'),
-        '@/constants/modRouteGlob': path.join(HOST_FRONTEND_SRC, 'constants/modRouteGlob.full.ts'),
-        '@admin-console-inject/adminHostRoutes': path.join(HOST_FRONTEND_SRC, 'router/adminHostRoutes.stub.ts'),
-        '@admin-console-inject/views/DutyRosterGraphView.vue': path.join(HOST_FRONTEND_SRC, 'views/adminDutyRosterGraphView.stub.vue'),
-        '@admin-console-inject/workflow/DutyRosterWorkflowLoopView.vue': path.join(HOST_FRONTEND_SRC, 'components/adminOnlyStub.vue'),
-        '@admin-console-inject/workflow/SelfEvolutionLoopRuntimePanel.vue': path.join(HOST_FRONTEND_SRC, 'components/adminOnlyStub.vue'),
-        '@admin-console-inject/employeeWorkspace/EmployeeWorkspaceLoopConsole.vue': path.join(HOST_FRONTEND_SRC, 'components/adminOnlyStub.vue'),
-        '@host': HOST_FRONTEND_SRC,
-        '@': path.resolve(__dirname, 'src'),
-      },
+      alias: [
+        {
+          find: /^@\//,
+          replacement: '',
+          customResolver(_updatedId: string, importer?: string) {
+            const id = _updatedId.startsWith('/') ? _updatedId.slice(1) : _updatedId
+            const imp = importer ? importer.replace(/\\/g, '/') : ''
+            const isHostImporter = imp.includes('/xc/frontend/src/') || imp.includes('/xc/mods/')
+            const base = isHostImporter ? HOST_FRONTEND_SRC : path.resolve(__dirname, 'src')
+            return resolveAtAliasFile(path.join(base, id))
+          },
+        },
+        { find: '@/constants/hostViewGlob', replacement: path.join(HOST_FRONTEND_SRC, 'constants/hostViewGlob.full.ts') },
+        { find: '@/constants/modPhysicalViewGlob', replacement: path.join(HOST_FRONTEND_SRC, 'constants/modPhysicalViewGlob.full.ts') },
+        { find: '@/constants/modRouteGlob', replacement: path.join(HOST_FRONTEND_SRC, 'constants/modRouteGlob.full.ts') },
+        { find: '@admin-console-inject/adminHostRoutes', replacement: path.join(HOST_FRONTEND_SRC, 'router/adminHostRoutes.stub.ts') },
+        { find: '@admin-console-inject/views/DutyRosterGraphView.vue', replacement: path.join(HOST_FRONTEND_SRC, 'views/adminDutyRosterGraphView.stub.vue') },
+        { find: '@admin-console-inject/workflow/DutyRosterWorkflowLoopView.vue', replacement: path.join(HOST_FRONTEND_SRC, 'components/adminOnlyStub.vue') },
+        { find: '@admin-console-inject/workflow/SelfEvolutionLoopRuntimePanel.vue', replacement: path.join(HOST_FRONTEND_SRC, 'components/adminOnlyStub.vue') },
+        { find: '@admin-console-inject/employeeWorkspace/EmployeeWorkspaceLoopConsole.vue', replacement: path.join(HOST_FRONTEND_SRC, 'components/adminOnlyStub.vue') },
+        { find: '@host', replacement: HOST_FRONTEND_SRC },
+        { find: /^@vue-office\/docx$/, replacement: path.join(__dirname, 'node_modules/@vue-office/docx/lib/v3/index.js') },
+        { find: /^@vue-office\/pptx$/, replacement: path.join(__dirname, 'node_modules/@vue-office/pptx/lib/v3/index.js') },
+        { find: '@mod-frontend/xcagi-customer-service-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-customer-service-bridge/frontend') },
+        { find: '@mod-views/xcagi-lan-license-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-lan-license-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-customer-service-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-customer-service-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-approval-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-approval-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-planner-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-planner-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-model-payment-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-model-payment-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-erp-domain-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-erp-domain-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-office-employee-pack-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-office-employee-pack-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-workflow-visualization-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-workflow-visualization-bridge/frontend/views') },
+        { find: '@mod-views/xcagi-core-workflow-employees', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-workflow-visualization-bridge/frontend/views') },
+        { find: /^vue-router$/, replacement: path.join(__dirname, 'node_modules/vue-router') },
+        { find: /^pinia$/, replacement: path.join(__dirname, 'node_modules/pinia') },
+        { find: /^element-plus$/, replacement: path.join(__dirname, 'node_modules/element-plus') },
+        { find: /^vue-i18n$/, replacement: path.join(__dirname, 'node_modules/vue-i18n') },
+        { find: /^xlsx$/, replacement: path.join(__dirname, 'node_modules/xlsx') },
+        { find: /^@vue-flow\/core$/, replacement: path.join(__dirname, 'node_modules/@vue-flow/core') },
+        { find: /^@vue-flow\/background$/, replacement: path.join(__dirname, 'node_modules/@vue-flow/background') },
+        { find: /^@vue-flow\/controls$/, replacement: path.join(__dirname, 'node_modules/@vue-flow/controls') },
+        { find: /^@vue-flow\/minimap$/, replacement: path.join(__dirname, 'node_modules/@vue-flow/minimap') },
+      ],
     },
     build: {
       emptyOutDir: true,
