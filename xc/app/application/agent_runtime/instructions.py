@@ -11,8 +11,7 @@ REPLANNING_STRATEGY_PROMPT = (
     "将已观察事实、待核对原因和预估收益分别说明；预估成功率不能当作实际采样概率。"
     "历史经验只提供适用条件和证据线索，冲突或过期时以当前原始回执为准。"
 )
-# Retort may propose a source change to this one literal. The original review,
-# authorization and deployment gates decide whether it reaches new tasks.
+# Retort can propose this literal only. Review, authorization and deployment still apply.
 DECOMPOSITION_POLICY = """{"protocol":"xcagi.decomposition-policy.v1","prompt":"根据原始目标、已核验事实和当前可用能力决定分解；明确待核实的假设，保留原始约束。","recommendations":{"granularity":"按可独立核验的业务结果划分任务；直接能力已覆盖目标时不追加无贡献步骤。","depth":"仅在当前粒度无法可靠执行或核验时继续拆分；每次递归应消除具体的不确定性。","dependencies_parallelism":"先核对真实数据、权限和资源依赖；仅对彼此独立且授权允许的任务并行。","dispatch_recovery":"依据当前能力和真实回执派工；保留成功结果，对未知效果先核对，不重放写入。"}}"""
 
 
@@ -454,8 +453,7 @@ def _input_text(
         )
     if input_data:
         rendered = encode(input_data)
-        # Compare the exact JSON representation, not Python equality (True == 1).
-        # Only large identical payloads are worth replacing with a reference.
+        # Compare JSON to distinguish true from 1.
         if goal and len(rendered) >= 256 and rendered == encode(request.get("input_data")):
             sections.append("本轮附加数据：与上述宿主持久原始需求的 input_data 完全一致。")
         else:

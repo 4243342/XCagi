@@ -87,7 +87,7 @@ class ProductsService(NeuroEventPublisherMixin):
         start_time = time.perf_counter()
         cache_key = None
         if self._cache and not fresh and exact_models is None and ((page == 1 and not model_number) or keyword is None):
-            from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_id
+            from app.domain.context.current_request import current_tenant_id, owned_tenant_id
             from app.request_active_mod_ctx import get_request_active_mod_id
 
             cache_key = (
