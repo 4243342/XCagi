@@ -210,7 +210,11 @@ def _public_manifest_costs(
     if delivery is not None and base is not None:
         low, high = delivery
         minimum += low
-        scope = "项目预估总价" if selected else "软件与交付预估小计"
+        manifest_items = [item for step in manifest["steps"] for item in step["items"]]
+        fully_priced = bool(selected) and all(
+            item["status"] == "ready" and item["kind"] != "custom" for item in manifest_items
+        )
+        scope = "项目预估总价" if fully_priced else "软件与交付预估小计"
         lines.insert(2, f"- {scope}（新购）约 {_range(minimum, known + high)}。")
         lines.append(
             f"- 定制交付预估 {_range(low, high)}。已有买断授权，扣除软件费后约 {_range(subtotal + low, subtotal + high)}。"
@@ -267,12 +271,5 @@ def _public_manifest_costs(
 
 
 def priced_plan(db, provider, model, questions, answer, candidates):
-    import json
-
-    from modstore_server.solution_manifest import parse_semantic_plan
-
-    requirements, summary = parse_semantic_plan(questions, answer)
-    delivery = delivery_estimate(db, provider, model, json.loads(answer).get("delivery"))
-    if delivery is None:
-        raise ValueError("交付工作量区间无效")
+    requirements, summary, delivery = parse_delivery_plan(db, provider, model, questions, answer)
     return requirements, summary, candidates, delivery

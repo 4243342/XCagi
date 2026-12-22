@@ -1221,20 +1221,12 @@
   gap: 8px;
 }
 
-@media (min-width: 901px) {
-  .mod-store.store-page .store-tabs {
-    display: none;
-  }
+.mod-store.store-page .store-cats {
+  display: none;
 }
 
-@media (max-width: 900px) {
-  .mod-store.store-page .store-cats {
-    display: none;
-  }
-
-  .mod-store.store-page .store-hero-grid {
-    grid-template-columns: 1fr;
-  }
+.mod-store.store-page .store-hero-grid {
+  grid-template-columns: 1fr;
 }
 
 @media (max-width: 600px) {

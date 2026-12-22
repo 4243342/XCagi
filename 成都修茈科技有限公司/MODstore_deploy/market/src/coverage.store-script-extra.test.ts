@@ -338,17 +338,23 @@ describe('AI store view coverage', () => {
 
     authMock.isLoggedIn = false
     await vm.toggleLike(item)
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
     await vm.downloadCard(item)
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
     await vm.attachCardToMod(item)
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
     await vm.downloadOfficeBundle()
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
     await vm.downloadWorkflowBundle()
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
     await vm.downloadHostFoundationPack()
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
 
     authMock.isLoggedIn = true
     apiMock.catalogToggleFavorite.mockRejectedValueOnce(new Error('like failed'))
@@ -418,7 +424,8 @@ describe('AI store view coverage', () => {
 
     authMock.isLoggedIn = false
     await vm.attachCardToMod(vm.items[0])
-    expect(vm.err).toContain('登录')
+    expect(vm.authPrompt).toContain('登录')
+    expect(vm.err).toBe('')
 
     authMock.isLoggedIn = true
     await vm.attachCardToMod({ ...vm.items[0], artifact: 'workflow' })

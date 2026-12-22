@@ -258,7 +258,7 @@ def test_one_original_order_from_contact_to_desktop(
         }, headers={"X-CSRF-Token": market.cookies["csrf_token"]}))
         assert requirement in draft["manifest_requirements"]
         assert draft["answer_source"] == "semantic_solution"
-        assert "项目预估总价（新购）约" in draft["content"] and "input_k" not in draft["content"]
+        assert "软件与交付预估小计（新购）约" in draft["content"] and "项目预估总价" not in draft["content"] and "input_k" not in draft["content"]
         proposal = draft["manifest_draft"]
         proposed = [item for step in proposal["steps"] for item in step["items"]]
         assert [(i["kind"], i["status"]) for i in proposed] == [

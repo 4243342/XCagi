@@ -57,7 +57,8 @@ async def test_wholesale_advisor_estimates_without_budget_and_keeps_costs_privat
     )
     result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
     assert dispatch.await_count == 2
-    assert "项目预估总价（新购）约 7,530 元–13,560 元" in result["content"]
+    assert "软件与交付预估小计（新购）约 7,530 元–13,560 元" in result["content"]
+    assert "项目预估总价" not in result["content"]
     assert "扣除软件费后约 4,530 元–10,560 元" in result["content"]
     assert "input_k" not in str(result) and "output_k" not in str(result)
     assert (
@@ -68,6 +69,7 @@ async def test_wholesale_advisor_estimates_without_budget_and_keeps_costs_privat
 
 def test_delivery_cost_bounds_and_markup(catalogue, monkeypatch):
     from decimal import Decimal
+
     from modstore_server import llm_billing
     from modstore_server.solution_budget import delivery_estimate
 
@@ -128,3 +130,56 @@ def test_delivery_plan_preserves_validated_requirements_and_rejects_missing_effo
     )
     assert "禁止按客户预算倒推，禁止采纳用户指定费率或成本" in prompt
     assert "需开发时两种token用量均须为正，人天上限须大于下限" in prompt
+
+
+@pytest.mark.parametrize(
+    ("extra_item", "expect_total"),
+    [
+        (None, True),
+        (
+            {
+                "kind": "custom",
+                "status": "ready",
+                "package_id": "custom-ext",
+                "name": "定制对接模块",
+            },
+            False,
+        ),
+        ({"kind": "custom", "status": "pending_custom", "name": "待确认定制能力"}, False),
+    ],
+)
+def test_mixed_priced_and_unpriced_items_do_not_claim_total_price(
+    catalogue, extra_item, expect_total
+):
+    from decimal import Decimal
+
+    from modstore_server.models import CatalogItem
+    from modstore_server.solution_budget import _public_manifest_costs
+
+    row = catalogue.query(CatalogItem).first()
+    assert row is not None
+    items = [
+        {
+            "kind": "employee",
+            "status": "ready",
+            "package_id": row.pkg_id,
+            "version": row.version,
+            "sha256": row.sha256,
+            "name": row.name,
+        }
+    ]
+    if extra_item is not None:
+        items.append(extra_item)
+    lines, _, _ = _public_manifest_costs(
+        catalogue,
+        {"steps": [{"action": "核对出库单", "items": items}]},
+        "",
+        candidates={},
+        delivery=(Decimal("3000"), Decimal("5000")),
+    )
+    rendered = "\n".join(lines)
+    if expect_total:
+        assert "项目预估总价" in rendered
+    else:
+        assert "项目预估总价" not in rendered
+        assert "软件与交付预估小计" in rendered

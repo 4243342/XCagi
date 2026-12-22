@@ -18,9 +18,11 @@ from modstore_server.solution_advisor_catalog import (
     _terms,
     _verified_market_manifest,
 )
-from modstore_server.solution_budget import _budget_amount as _budget_amount
 from modstore_server.solution_budget import (
     PUBLIC_PLAN_OUTPUT_PROMPT,
+)
+from modstore_server.solution_budget import _budget_amount as _budget_amount
+from modstore_server.solution_budget import (
     _public_manifest_costs,
 )
 from modstore_server.solution_budget import _yuan as _yuan

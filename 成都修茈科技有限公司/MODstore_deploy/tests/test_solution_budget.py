@@ -56,7 +56,8 @@ async def test_wholesale_advisor_estimates_without_budget_and_keeps_costs_privat
     )
     result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
     assert dispatch.await_count == 2
-    assert "项目预估总价（新购）约 7,530 元–13,560 元" in result["content"]
+    assert "软件与交付预估小计（新购）约 7,530 元–13,560 元" in result["content"]
+    assert "项目预估总价" not in result["content"]
     assert "扣除软件费后约 4,530 元–10,560 元" in result["content"]
     assert "input_k" not in str(result) and "output_k" not in str(result)
     assert (
