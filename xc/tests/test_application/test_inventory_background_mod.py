@@ -75,14 +75,7 @@ def _child_dispatch(run_id, results):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             execution = queue.get(run_id)
-            if execution.state in {
-                "succeeded",
-                "failed",
-                "blocked",
-                "rejected",
-                "cancelled",
-                "timed_out",
-            }:
+            if execution.state in {"succeeded", "failed", "blocked", "rejected", "cancelled", "timed_out"}:
                 run = runs.get(run_id)
                 assert run is not None
                 expected_run_state = (
@@ -358,8 +351,8 @@ def verified_inventory(tmp_path, monkeypatch, request):
         elif request.param == "out_implicit_position":
             with tenant_scope(1), factories["host"].begin() as db:
                 db.add(StorageLocation(id=7, warehouse_id=1, code="S7"))
-            approved("stock_in", warehouse_id=1, quantity=4, location_id=7, batch_no="A")
-            run = approved("stock_out", warehouse_id=1, quantity=2)
+            inbound = approved("stock_in", warehouse_id=1, quantity=4, location_id=7, batch_no="A")
+            run = inbound, approved("stock_out", warehouse_id=1, quantity=2)
         else:
             if request.param == "stock_out":
                 with tenant_scope(1), factories["host"].begin() as db:
@@ -397,12 +390,22 @@ def _readback(run, context=None):
 
 @pytest.mark.parametrize("verified_inventory", ["out_implicit_position"], indirect=True)
 def test_outbound_rechecks_automatically_selected_lot_and_posting(verified_inventory):
-    _, factories, run = verified_inventory
+    _, factories, (inbound, run) = verified_inventory
     data = run.tool_calls[0].output["data"]
     assert (data["batch_no"], data["location_id"]) == ("A", 7)
-    assert _readback(run)["accepted"]
+    assert _readback(inbound)["accepted"] and _readback(run)["accepted"]
     with tenant_scope(1), factories["host"].begin() as db:
-        db.get(InventoryTransaction, data["movement_id"]).created_at += timedelta(seconds=1)
+        db.get(InventoryTransaction, data["movement_id"]).batch_no = "B"
+    assert not _readback(inbound)["accepted"] and not _readback(run)["accepted"]
+    with tenant_scope(1), factories["host"].begin() as db:
+        posted = db.get(InventoryTransaction, data["movement_id"])
+        posted.batch_no = None
+        posted.document_posting = False
+    assert not _readback(inbound)["accepted"]
+    with tenant_scope(1), factories["host"].begin() as db:
+        posted = db.get(InventoryTransaction, data["movement_id"])
+        posted.document_posting = True
+        posted.created_at += timedelta(seconds=1)
     assert not _readback(run)["accepted"]
 
 

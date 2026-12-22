@@ -1311,7 +1311,7 @@ class SQLAlchemyAgentRunRepository:
             command = self._latest_control_record(db, previous.run_id)
             if control_stops_execution(command):
                 return False
-        if skip_unchanged and run.to_dict() == previous.to_dict():
+        if skip_unchanged and (run is previous or run.to_dict() == previous.to_dict()):
             return True
         try:
             self.save_in_session(

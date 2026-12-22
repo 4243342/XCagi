@@ -59,29 +59,21 @@ def _snapshot(binding: Any, call: dict, child: Any) -> dict[str, Any]:
     source.pop("events", None)
     source.pop("updated_at", None)
     source["metadata"] = metadata
+    parent = binding.metadata
     return {
         "child": source,
         "parent_run_id": binding.run_id,
         "parent_goal_digest": goal_digest(binding.run),
-        "parent_calls_digest": selection_digest(binding.metadata.get("calls") or {}),
+        "parent_calls_digest": selection_digest(parent.get("calls") or {}),
         "parent_answers_digest": selection_digest(goal_answers(binding.run)),
         "authority": binding.context,
-        "generation": binding.metadata.get("generation"),
-        "model_route": binding.metadata.get("runtime_config") or {},
-        "deadline": binding.metadata.get(
-            "execution_deadline_at", binding.metadata.get("deadline_at")
-        ),
+        "generation": parent.get("generation"),
+        "model_route": parent.get("runtime_config") or {},
+        "deadline": parent.get("execution_deadline_at", parent.get("deadline_at")),
         "parent_budget": binding.run.metadata.get("ai_cost_budget_units"),
         "original_call": {
             key: call.get(key)
-            for key in (
-                "fingerprint",
-                "child_run_id",
-                "child_task_id",
-                "tool_id",
-                "action",
-                "params",
-            )
+            for key in ("fingerprint", "child_run_id", "child_task_id", "tool_id", "action", "params")
         },
     }
 
@@ -369,16 +361,16 @@ def _comparison_context(binding: Any, candidates: CandidateSet) -> dict[str, Any
                         candidate.schema_digests.get(node["node_id"], ""),
                     )
                 )
+    parent = binding.metadata
+    config = parent.get("runtime_config") or {}
     return {
-        "model_version": selection_digest(binding.metadata.get("runtime_config") or {}),
+        "model_version": selection_digest(config),
         "environment_version": selection_digest({"schemas": sorted(schemas), "worker_capacity": 1}),
         "budget_digest": selection_digest(
             {
                 "cost_limit": binding.run.metadata.get("ai_cost_budget_units"),
-                "max_active_seconds": (binding.metadata.get("runtime_config") or {}).get(
-                    "max_active_seconds"
-                ),
-                "review_reserve": binding.metadata.get("verification_budget") or {},
+                "max_active_seconds": config.get("max_active_seconds"),
+                "review_reserve": parent.get("verification_budget") or {},
             }
         ),
         "judge_version": "wg06.independent-obligations.v1",

@@ -99,14 +99,13 @@ def inventory_movements_match(
             if kind == "count" and reference == "inventory_count" and location is not None:
                 location_id = location
                 locations.add(location)
-            implicit = opening is not None and movement_id == first.id and kind == "out" and posting
+            # Direct issues record requested filters, with the physical lot bound by ledger_id.
+            original = movement_id in original_movement_ids
+            implicit = kind == "out" and posting and (not original or opening is not None)
             if (
                 product_id != ledger.product_id
                 or warehouse_id != ledger.warehouse_id
-                or (
-                    location != location_id
-                    and (location is not None or (movement_id in original_movement_ids and not implicit))
-                )
+                or (location != location_id and (location is not None or (original and not implicit)))
                 or (batch != ledger.batch_no and not (implicit and batch is None))
                 or before is None
                 or before != running
