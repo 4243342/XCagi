@@ -1,16 +1,16 @@
 <template>
   <MarketChatSurface
-    v-if="viewMode === 'chat'"
     :market-type="marketType"
     :items="filteredMods"
     :loading="loading"
+    :refreshing="refreshing"
+    :load-error="loadError"
     :featured-packs="featuredPacks"
     :avatar-for="avatarFor"
     :mod-icon-class="modIconClass"
     :collection-label="collectionLabel"
+    :resolve-pack-items="resolvePackItems"
     @select-type="switchMarketType"
-    @switch-browse="openBrowseFromChat"
-    @open-pack="openPackFromChat"
     @card-open="viewDetails"
     @primary-action="onMobileUse"
     @make-employee="openMakerFromChat"
@@ -22,8 +22,43 @@
       </button>
     </template>
     <template #top-right>
+      <button
+        v-if="marketType === 'employee'"
+        type="button"
+        class="mc-primary-btn"
+        data-tour="store-one-click-install"
+        :disabled="bootstrapBusy"
+        @click="runOneClickInstallAndOnboard"
+      >
+        <i class="fa fa-bolt" :class="{ 'fa-spin': bootstrapBusy }" aria-hidden="true"></i>
+        {{ oneClickCtaLabel }}
+      </button>
       <a :href="modstoreWebUrl" target="_blank" rel="noopener noreferrer" class="mc-ghost-btn">打开工作台</a>
       <a :href="marketBaseUrl" target="_blank" rel="noopener noreferrer" class="mc-ghost-btn">修茈市场首页</a>
+      <button type="button" class="mc-ghost-btn" :disabled="loading || refreshing" @click="loadMods(true)">
+        <i class="fa fa-refresh" :class="{ 'fa-spin': loading }" aria-hidden="true"></i>
+        <span>刷新</span>
+      </button>
+    </template>
+    <template #banner>
+      <div v-if="marketType === 'employee' && onboardingBanner" class="mc-banner" role="status">
+        <span>
+          请先安装宿主基础员工包。
+          <span v-if="missingModHint" class="mono">缺少：{{ missingModHint }}</span>
+        </span>
+        <div class="mc-banner__actions">
+          <button type="button" class="mc-primary-btn" :disabled="bootstrapBusy" @click="runOneClickInstallAndOnboard">
+            <i class="fa fa-download" :class="{ 'fa-spin': bootstrapBusy }"></i>
+            安装宿主基础员工包
+          </button>
+          <button v-if="route.query.onboarding === '1'" type="button" class="mc-ghost-btn" @click="finishOnboardingFromStore">
+            完成引导，进入对话
+          </button>
+        </div>
+      </div>
+      <div v-else-if="marketType === 'employee' && oneClickProgress" class="mc-banner" role="status">
+        <span>{{ oneClickProgress }}</span>
+      </div>
     </template>
     <template #card-actions="{ item }">
       <button
@@ -45,133 +80,26 @@
         {{ item.uninstallationInProgress ? '卸载中…' : '卸载' }}
       </button>
       <button type="button" class="mc-card-btn" @click="viewDetails(item)">详情</button>
-    </template>
-  </MarketChatSurface>
-  <MarketStoreSurface
-    v-else
-    :market-type="marketType" :current-tab="currentTab" :items="filteredMods"
-    v-model:search-query="searchQuery" :sort-by="sortBy"
-    :employee-nav-tabs="employeeNavTabs" :featured-packs="featuredPacks"
-    :main-list-title="mainListTitle" :loading="loading" :refreshing="refreshing"
-    :from-cache="fromCache" :load-error="loadError" :syncing-remote="isMarketCollectionTab(currentTab)"
-    :compact="isMobileViewport" :mod-icon-class="modIconClass"
-    :is-employee-pack-item="isEmployeePackItem" :collection-label="collectionLabel" :avatar-for="avatarFor"
-    @select-type="switchMarketType" @select-tab="switchTab" @search="searchMods"
-    @quick-search="applyQuickSearch" @update:sort-by="sortBy = $event; applyFilters()"
-  >
-    <template #back>
-        <button type="button" class="store-back" @click="goBackFromStore">
-          <i class="fa fa-arrow-left" aria-hidden="true"></i>
-          <span>返回 AI 生态</span>
-        </button>
-        <button type="button" class="store-back" @click="viewMode = 'chat'">
-          <i class="fa fa-comments" aria-hidden="true"></i>
-          <span>智能对话</span>
-        </button>
-    </template>
-    <template #stats><span><strong>{{ installedCount }}</strong> 已安装</span></template>
-    <template #banner>
-    <div v-if="marketType === 'employee' && onboardingBanner" class="onboarding-banner">
-      <p>
-        请先安装宿主基础员工包。
-        <span v-if="missingModHint" class="mono">缺少：{{ missingModHint }}</span>
-      </p>
-      <button type="button" class="btn btn-primary" :disabled="bootstrapBusy" @click="runOneClickInstallAndOnboard">
-        <i class="fa fa-download" :class="{ 'fa-spin': bootstrapBusy }"></i>
-        安装宿主基础员工包
-      </button>
-      <button v-if="route.query.onboarding === '1'" type="button" class="btn btn-ghost" @click="finishOnboardingFromStore">
-        完成引导，进入对话
-      </button>
-    </div>
-    </template>
-    <template #toolbar>
-    <div class="store-toolbar">
       <button
-        v-if="marketType === 'employee'"
+        v-if="hasUpdate(item)"
         type="button"
-        class="btn btn-primary btn-sm store-toolbar__cta"
-        data-tour="store-one-click-install"
-        :disabled="bootstrapBusy"
-        @click="runOneClickInstallAndOnboard"
+        class="mc-card-btn"
+        :disabled="item.updateInProgress"
+        @click="updateMod(item)"
       >
-        <i class="fa fa-bolt" :class="{ 'fa-spin': bootstrapBusy }" aria-hidden="true"></i>
-        {{ oneClickCtaLabel }}
+        {{ item.updateInProgress ? '更新中…' : '更新' }}
       </button>
-      <span v-if="marketType === 'module'" class="store-toolbar__hint muted">安装业务模块，扩展工作台能力。</span>
-      <span v-else-if="oneClickProgress" class="store-toolbar__hint muted">{{ oneClickProgress }}</span>
-      <span v-else-if="currentTab !== 'all' && oneClickPendingCount > 0" class="store-toolbar__hint muted">
-        将装齐「{{ mainListTitle }}」全部 {{ oneClickPendingCount }} 个员工并入驻
-      </span>
-      <span v-else-if="!deliverableOk" class="store-toolbar__hint muted"> 将先装齐宿主基础员工包，再安装当前分类员工 </span>
-      <span class="store-toolbar__spacer" aria-hidden="true"></span>
-      <a :href="modstoreWebUrl" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">
-        <i class="fa fa-external-link"></i> 打开工作台
-      </a>
-      <a :href="marketBaseUrl" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">
-        <i class="fa fa-store"></i> 修茈市场首页
-      </a>
-      <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || refreshing" @click="loadMods(true)">
-        <i class="fa fa-refresh" :class="{ 'fa-spin': loading }"></i> 刷新目录
-      </button>
-    </div>
-    </template>
-    <template #filter>
-            <label class="store-filter-check">
-              <input type="checkbox" v-model="filterInstalled" @change="applyFilters" />
-              仅看已安装
-            </label>
-    </template>
-    <template #compact-actions="{ item: mod }">
-                <button type="button" class="btn btn-primary btn-sm" :disabled="mod.installationInProgress" @click="onMobileUse(mod)">
-                  {{ mod.installationInProgress ? '处理中' : mod.is_installed ? '打开' : '安装' }}
-                </button>
-    </template>
-    <template #card-actions="{ item: mod }">
-                <div class="card-footer__actions">
-                  <button
-                    v-if="!mod.is_installed"
-                    type="button"
-                    class="btn btn-primary btn-sm"
-                    :disabled="mod.installationInProgress"
-                    @click="installMod(mod)"
-                  >
-                    <i class="fa fa-download"></i>
-                    {{ mod.installationInProgress ? '安装中…' : '安装' }}
-                  </button>
-                  <button
-                    v-else
-                    type="button"
-                    class="btn btn-secondary btn-sm"
-                    :disabled="mod.uninstallationInProgress"
-                    @click="uninstallMod(mod)"
-                  >
-                    <i class="fa fa-trash"></i>
-                    {{ mod.uninstallationInProgress ? '卸载中…' : '卸载' }}
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm" @click="viewDetails(mod)">详情</button>
-                  <button
-                    v-if="hasUpdate(mod)"
-                    type="button"
-                    class="btn btn-warning btn-sm"
-                    :disabled="mod.updateInProgress"
-                    @click="updateMod(mod)"
-                  >
-                    {{ mod.updateInProgress ? '更新中…' : '更新' }}
-                  </button>
-                </div>
     </template>
     <template #after>
-    <Modal v-if="selectedMod" :model-value="true" :title="selectedMod.name" @close="selectedMod = null">
-      <ModDetails :mod="selectedMod" @install="installMod" @uninstall="uninstallMod" @rolled-back="loadMods(true)" />
-    </Modal>
+      <Modal v-if="selectedMod" :model-value="true" :title="selectedMod.name" @close="selectedMod = null">
+        <ModDetails :mod="selectedMod" @install="installMod" @uninstall="uninstallMod" @rolled-back="loadMods(true)" />
+      </Modal>
     </template>
-  </MarketStoreSurface>
+  </MarketChatSurface>
 </template>
 
 <script>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import MarketStoreSurface from './mod-store/MarketStoreSurface.vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import MarketChatSurface from './mod-store/MarketChatSurface.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useModsStore } from '@/stores/mods'
@@ -195,7 +123,6 @@ export default {
   components: {
     Modal,
     ModDetails,
-    MarketStoreSurface,
     MarketChatSurface,
   },
   setup() {
@@ -206,7 +133,6 @@ export default {
 
     const modstoreWebUrl = String(import.meta.env.VITE_MODSTORE_WEB_URL || 'https://xiu-ci.com/market/workbench/unified').replace(/\/$/, '')
     const marketBaseUrl = String(import.meta.env.VITE_MARKET_BASE || 'https://xiu-ci.com/market').replace(/\/$/, '')
-    const viewMode = ref('browse')
 
     // 逻辑按领域拆分到 mod-store/ 下的 composables，此处仅组装（对外 vm 表面与拆分前一致）
     const state = useModStoreState()
@@ -337,20 +263,9 @@ export default {
       if (target instanceof HTMLImageElement) target.style.display = 'none'
     }
 
-    function openBrowseFromChat(query = '') {
-      viewMode.value = 'browse'
-      const next = typeof query === 'string' ? query.trim() : ''
-      if (next) {
-        searchQuery.value = next
-        void searchMods()
-      }
-    }
-
-    function openPackFromChat(tab) {
-      viewMode.value = 'browse'
-      if (typeof tab === 'string' && tab.trim()) {
-        void switchTab(tab)
-      }
+    function resolvePackItems(pack) {
+      const source = catalogSnapshot.value.length ? catalogSnapshot.value : allMods.value
+      return source.filter((mod) => isEmployeePackItem(mod) && catalogStoreCollection(mod) === pack.collection)
     }
 
     function openMakerFromChat(brief = '') {
@@ -385,12 +300,10 @@ export default {
       route,
       modstoreWebUrl,
       marketBaseUrl,
-      viewMode,
       marketType,
       marketTypes,
       switchMarketType,
-      openBrowseFromChat,
-      openPackFromChat,
+      resolvePackItems,
       openMakerFromChat,
       onboardingBanner,
       missingModHint,

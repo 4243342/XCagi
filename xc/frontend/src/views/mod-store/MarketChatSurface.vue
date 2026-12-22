@@ -1,5 +1,5 @@
 <template>
-  <section class="market-chat" aria-label="AI 市场智能对话">
+  <section class="market-chat" data-tour="store-shell" aria-label="AI 市场智能对话">
     <header class="mc-top">
       <div class="mc-top__left">
         <slot name="top-left" />
@@ -26,9 +26,9 @@
         </div>
       </div>
       <div class="mc-top__right">
-        <button type="button" class="mc-ghost-btn" @click="$emit('switch-browse', '')">
+        <button type="button" class="mc-ghost-btn" @click="browseAll">
           <i class="fa fa-th-large" aria-hidden="true"></i>
-          <span>浏览目录</span>
+          <span>全部目录</span>
         </button>
         <slot name="top-right" />
       </div>
@@ -41,11 +41,14 @@
         <div class="mc-empty__hero">
           <div class="mc-avatar mc-avatar--hero" aria-hidden="true">小C</div>
           <h2 class="mc-empty__title">你想找什么 AI 员工，或想做什么？</h2>
-          <p class="mc-empty__sub">
+          <p v-if="loadError && !items.length" class="mc-empty__sub mc-empty__sub--error" role="alert">
+            {{ loadError }}
+          </p>
+          <p v-else class="mc-empty__sub">
             {{
               loading && !items.length
                 ? '正在同步 AI 市场目录…'
-                : `已接入 ${items.length} 个公开${marketType === 'module' ? '模块' : '员工'}；没有现成的，也可以直接按需求生成草稿。`
+                : `已接入 ${items.length} 个公开${marketType === 'module' ? '模块' : '员工'}${refreshing ? '（同步中…）' : ''}；没有现成的，也可以直接按需求生成草稿。`
             }}
           </p>
         </div>
@@ -69,7 +72,8 @@
             :key="pack.tab"
             type="button"
             class="mc-pack"
-            @click="$emit('open-pack', pack.tab)"
+            :data-tour="`store-nav-${pack.tab}`"
+            @click="openPack(pack)"
           >
             <strong>{{ pack.label }}</strong>
             <span>{{ pack.description }}</span>
@@ -77,11 +81,11 @@
           </button>
         </div>
 
-        <button type="button" class="mc-browse-link" @click="$emit('switch-browse', '')">
+        <button type="button" class="mc-browse-link" @click="browseAll">
           {{
             items.length
-              ? `浏览全部 ${items.length} 个${marketType === 'module' ? '模块' : '员工'} →`
-              : '浏览完整目录 →'
+              ? `查看全部 ${items.length} 个${marketType === 'module' ? '模块' : '员工'} →`
+              : '查看全部目录 →'
           }}
         </button>
       </div>
@@ -110,10 +114,11 @@
                   <header class="mc-card__head" @click="$emit('card-open', item)">
                     <div class="mc-card__avatar">
                       <img
-                        v-if="avatarFor(item)"
+                        v-if="marketType === 'employee' && avatarFor(item) && !failedAvatars[avatarKey(item)]"
                         :src="avatarFor(item)"
                         alt=""
                         loading="lazy"
+                        @error="failedAvatars[avatarKey(item)] = true"
                       />
                       <i v-else :class="modIconClass(item)" aria-hidden="true"></i>
                     </div>
@@ -155,7 +160,7 @@
                 <button
                   type="button"
                   class="mc-browse-link"
-                  @click="$emit('switch-browse', turn.query)"
+                  @click="expandTurnMatches(turn)"
                 >
                   查看全部 {{ turn.totalMatches }} 个匹配 →
                 </button>
@@ -230,11 +235,13 @@
         基于真实公开目录匹配，问答走统一小 C 通道；没有现成员工时可一键生成草稿（不上架市场）。
       </p>
     </footer>
+
+    <slot name="after" />
   </section>
 </template>
 
 <script setup lang="ts" generic="T extends { id?: string | number; pkg_id?: string; name?: string; description?: string; industry?: string; price?: number }">
-import { nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { MarketType } from '../../constants/marketCatalogClassification'
 import type { MarketFeaturedPack } from '../../constants/modStoreNavigation'
 import {
@@ -254,6 +261,7 @@ export interface MarketChatTurn<Item> {
   statusText: string
   streaming: boolean
   matches: Item[]
+  allMatches: Item[]
   totalMatches: number
   suggestMake: boolean
   makeBrief: string
@@ -272,16 +280,19 @@ const props = defineProps<{
   marketType: MarketType
   items: T[]
   loading: boolean
+  refreshing?: boolean
+  loadError?: string
+  initialQuery?: string
   featuredPacks: Array<MarketFeaturedPack & { total?: number }>
   avatarFor: (item: T) => string
   modIconClass: (item: T) => string
   collectionLabel: (item: T) => string
+  resolvePackItems?: (pack: MarketFeaturedPack) => T[]
   askAssistant?: (req: MarketAssistantRequest<T>) => Promise<string>
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'select-type', type: MarketType): void
-  (e: 'switch-browse', query: string): void
   (e: 'open-pack', tab: string): void
   (e: 'card-open', item: T): void
   (e: 'primary-action', item: T): void
@@ -292,6 +303,12 @@ const draft = ref('')
 const turns = ref<Array<MarketChatTurn<T>>>([])
 const threadRef = ref<HTMLElement | null>(null)
 const activeCtrl = ref<AbortController | null>(null)
+const appliedInitialQuery = ref('')
+const failedAvatars = ref<Record<string, boolean>>({})
+
+function avatarKey(item: T): string {
+  return String(item.pkg_id || item.id || item.name || '')
+}
 
 function stopActiveStream() {
   if (!activeCtrl.value) return
@@ -359,6 +376,10 @@ async function runAssistantForTurn(turn: MarketChatTurn<T>, userText: string) {
   }
 }
 
+function makeTurnId() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+}
+
 function submitPrompt(raw: string) {
   const text = raw.trim()
   if (!text) return
@@ -368,7 +389,7 @@ function submitPrompt(raw: string) {
   if (intent === 'make') {
     const brief = buildMakeEmployeeBrief(text)
     const turn = reactive<MarketChatTurn<T>>({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      id: makeTurnId(),
       userText: text,
       query: text,
       replyText: '好的，直接帮你转到员工制作页生成专属草稿（不会自动上架市场）。',
@@ -376,6 +397,7 @@ function submitPrompt(raw: string) {
       statusText: '',
       streaming: false,
       matches: [],
+      allMatches: [],
       totalMatches: 0,
       suggestMake: true,
       makeBrief: brief,
@@ -385,19 +407,23 @@ function submitPrompt(raw: string) {
     return
   }
 
-  const { matches, total } = rankMarketCatalogMatches(text, props.items, 6)
+  const rankedAll = rankMarketCatalogMatches(text, props.items, props.items.length || 6)
+  const matches = rankedAll.matches.slice(0, 6)
+  const total = rankedAll.total
   const wantAssistant = Boolean(props.askAssistant) && shouldAskAssistant(text, matches.length)
   const kindLabel = props.marketType === 'module' ? '模块' : '员工'
   const replyText = matches.length
     ? `在公开目录里找到 ${total} 个相关${kindLabel}，先给你看最匹配的 ${matches.length} 个：`
-    : props.loading && !props.items.length
-      ? '目录还在同步中，你可以稍后再发一次，或直接按这个需求制作专属员工：'
-      : wantAssistant
-        ? '目录里暂未找到直接同名匹配，我先让小 C 帮你解答，也可以直接按需求制作草稿：'
-        : '公开目录里暂未找到现成匹配，可以直接按这个需求生成草稿（不上架市场）：'
+    : props.loadError && !props.items.length
+      ? `${props.loadError}，暂时无法完成目录匹配。`
+      : props.loading && !props.items.length
+        ? '目录还在同步中，你可以稍后再发一次，或直接按这个需求制作专属员工：'
+        : wantAssistant
+          ? '目录里暂未找到直接同名匹配，我先让小 C 帮你解答，也可以直接按需求制作草稿：'
+          : '公开目录里暂未找到现成匹配，可以直接按这个需求生成草稿（不上架市场）：'
 
   const turn = reactive<MarketChatTurn<T>>({
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: makeTurnId(),
     userText: text,
     query: text,
     replyText,
@@ -405,6 +431,7 @@ function submitPrompt(raw: string) {
     statusText: '',
     streaming: false,
     matches,
+    allMatches: rankedAll.matches,
     totalMatches: total,
     suggestMake: matches.length === 0,
     makeBrief: matches.length === 0 ? text.slice(0, 2000) : '',
@@ -415,6 +442,75 @@ function submitPrompt(raw: string) {
     void runAssistantForTurn(turn, text)
   }
 }
+
+function browseAll() {
+  const kindLabel = props.marketType === 'module' ? '模块' : '员工'
+  const list = [...props.items]
+  const turn = reactive<MarketChatTurn<T>>({
+    id: makeTurnId(),
+    userText: `查看全部${kindLabel}`,
+    query: '',
+    replyText: list.length
+      ? `当前公开目录共有 ${list.length} 个${kindLabel}：`
+      : props.loadError
+        ? `${props.loadError}`
+        : props.loading
+          ? `正在同步公开${kindLabel}目录…`
+          : `当前公开目录暂无可展示${kindLabel}。`,
+    assistantReply: '',
+    statusText: '',
+    streaming: false,
+    matches: list,
+    allMatches: list,
+    totalMatches: list.length,
+    suggestMake: false,
+    makeBrief: '',
+  })
+  turns.value.push(turn)
+  void scrollToBottom()
+}
+
+function openPack(pack: MarketFeaturedPack) {
+  emit('open-pack', pack.tab)
+  const resolved = props.resolvePackItems
+    ? props.resolvePackItems(pack)
+    : rankMarketCatalogMatches(pack.label, props.items, props.items.length || 6).matches
+  const turn = reactive<MarketChatTurn<T>>({
+    id: makeTurnId(),
+    userText: `查看「${pack.label}」`,
+    query: pack.label,
+    replyText: resolved.length
+      ? `「${pack.label}」共找到 ${resolved.length} 个成员：`
+      : `正在为你切换「${pack.label}」…若目录暂无匹配，也可以直接按需求生成草稿。`,
+    assistantReply: '',
+    statusText: '',
+    streaming: false,
+    matches: resolved,
+    allMatches: resolved,
+    totalMatches: resolved.length,
+    suggestMake: resolved.length === 0,
+    makeBrief: resolved.length === 0 ? `${pack.label}：${pack.description}` : '',
+  })
+  turns.value.push(turn)
+  void scrollToBottom()
+}
+
+function expandTurnMatches(turn: MarketChatTurn<T>) {
+  if (turn.allMatches.length > turn.matches.length) {
+    turn.matches = [...turn.allMatches]
+  }
+}
+
+watch(
+  () => [props.initialQuery, props.loading, props.items.length] as const,
+  ([rawQuery, isLoading]) => {
+    const q = String(rawQuery || '').trim()
+    if (!q || q === appliedInitialQuery.value || isLoading) return
+    appliedInitialQuery.value = q
+    submitPrompt(q)
+  },
+  { immediate: true },
+)
 
 function submitDraft() {
   submitPrompt(draft.value)
@@ -661,6 +757,10 @@ function resetTurns() {
   font-size: 14px;
   color: var(--mc-muted);
   max-width: 540px;
+}
+
+.mc-empty__sub--error {
+  color: #b91c1c;
 }
 
 .mc-starters {

@@ -29,11 +29,66 @@ function mountSurface(extraProps: Record<string, unknown> = {}) {
 }
 
 describe('MarketChatSurface', () => {
-  it('renders starter prompts and switches to browse view', async () => {
+  it('renders starter prompts, data-tour hooks, and expands all catalog items inline', async () => {
     const wrapper = mountSurface()
+    expect(wrapper.attributes('data-tour')).toBe('store-shell')
+    expect(wrapper.find('[data-tour="store-nav-office"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('你想找什么 AI 员工，或想做什么？')
     await wrapper.get('.mc-browse-link').trigger('click')
-    expect(wrapper.emitted('switch-browse')?.[0]).toEqual([''])
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前公开目录共有 1 个员工')
+    expect(wrapper.text()).toContain('考勤整理专员')
+  })
+
+  it('opens featured pack inline using resolvePackItems and emits open-pack', async () => {
+    const wrapper = mountSurface({
+      resolvePackItems: () => ITEMS,
+    })
+    await wrapper.get('[data-tour="store-nav-office"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('open-pack')?.[0]).toEqual(['office'])
+    expect(wrapper.text()).toContain('「办公员工包」共找到 1 个成员')
+    expect(wrapper.text()).toContain('考勤整理专员')
+  })
+
+  it('expands all matching cards inline when more than 6 match', async () => {
+    const many = Array.from({ length: 8 }, (_, idx) => ({
+      id: idx + 1,
+      pkg_id: `report-${idx + 1}`,
+      name: `报表助手 ${idx + 1}`,
+      description: '自动生成日报报表',
+      industry: '运营',
+      price: 0,
+    }))
+    const wrapper = mountSurface({ items: many })
+    await wrapper.get('#mc-input').setValue('报表')
+    await wrapper.get('.mc-composer').trigger('submit')
+    await flushPromises()
+    expect(wrapper.findAll('.mc-card')).toHaveLength(6)
+    await wrapper.get('.mc-reply__more .mc-browse-link').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.mc-card')).toHaveLength(8)
+  })
+
+  it('auto-runs initialQuery deep link and renders #after slot', async () => {
+    const wrapper = mount(MarketChatSurface, {
+      props: {
+        marketType: 'employee' as const,
+        items: ITEMS,
+        loading: false,
+        initialQuery: '考勤',
+        featuredPacks: [],
+        avatarFor: () => '',
+        modIconClass: () => 'fa fa-user',
+        collectionLabel: () => '办公员工包',
+      },
+      slots: {
+        after: '<div class="custom-after-slot">modal</div>',
+      },
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('考勤整理专员')
+    expect(wrapper.find('.custom-after-slot').exists()).toBe(true)
   })
 
   it('matches real catalog items inline without invoking assistant for simple keyword search', async () => {

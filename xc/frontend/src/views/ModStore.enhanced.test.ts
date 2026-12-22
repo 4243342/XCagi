@@ -175,55 +175,44 @@ describe('ModStore.vue – rendering', () => {
     })
   })
 
-  it('mounts and renders store page', async () => {
+  it('mounts and renders unified market chat surface', async () => {
     const wrapper = await mountModStore()
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
     wrapper.unmount()
   })
 
   it('renders store title', async () => {
     const wrapper = await mountModStore()
-    expect(wrapper.find('.store-title').text()).toContain('AI 市场')
+    expect(wrapper.find('.mc-title').text()).toContain('AI 市场')
     wrapper.unmount()
   })
 
   it('renders back button', async () => {
     const wrapper = await mountModStore()
-    expect(wrapper.find('.store-back').exists()).toBe(true)
+    expect(wrapper.find('.mc-top__left button').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('renders search form', async () => {
+  it('renders chat composer input', async () => {
     const wrapper = await mountModStore()
-    expect(wrapper.find('.store-search').exists()).toBe(true)
-    expect(wrapper.find('.store-search__input').exists()).toBe(true)
+    expect(wrapper.find('.mc-composer').exists()).toBe(true)
+    expect(wrapper.find('#mc-input').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('renders store shell with tabs and main', async () => {
+  it('renders store shell with type switch and thread', async () => {
     const wrapper = await mountModStore()
-    expect(wrapper.find('.store-shell').exists()).toBe(true)
-    expect(wrapper.find('.store-tabs').exists()).toBe(true)
-    expect(wrapper.find('.store-main').exists()).toBe(true)
+    expect(wrapper.find('[data-tour="store-shell"]').exists()).toBe(true)
+    expect(wrapper.find('.mc-type-switch').exists()).toBe(true)
+    expect(wrapper.find('.mc-thread').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('renders navigation tabs', async () => {
+  it('renders market type buttons', async () => {
     const wrapper = await mountModStore()
-    const navItems = wrapper.findAll('.store-tab')
-    expect(navItems.length).toBeGreaterThanOrEqual(4)
-    wrapper.unmount()
-  })
-
-  it('renders filter checkbox', async () => {
-    const wrapper = await mountModStore()
-    expect(wrapper.find('.store-filter-check').exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('renders sort select', async () => {
-    const wrapper = await mountModStore()
-    expect(wrapper.find('.store-sort').exists()).toBe(true)
+    const typeBtns = wrapper.findAll('.mc-type-btn')
+    expect(typeBtns.length).toBe(2)
+    expect(typeBtns.map((b) => b.text())).toEqual(['员工', '模块'])
     wrapper.unmount()
   })
 
@@ -235,13 +224,13 @@ describe('ModStore.vue – rendering', () => {
 
   it('renders refresh button', async () => {
     const wrapper = await mountModStore()
-    const refreshBtn = wrapper.findAll('button').find((b) => b.text().includes('刷新目录'))
+    const refreshBtn = wrapper.findAll('button').find((b) => b.text().includes('刷新'))
     expect(refreshBtn).toBeTruthy()
     wrapper.unmount()
   })
 })
 
-describe('ModStore.vue – navigation tabs', () => {
+describe('ModStore.vue – market type switch', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -251,20 +240,18 @@ describe('ModStore.vue – navigation tabs', () => {
     })
   })
 
-  it('switches tab on click', async () => {
+  it('switches market type on click', async () => {
     const wrapper = await mountModStore()
-    const navItems = wrapper.findAll('.store-tab')
-    if (navItems.length > 1) {
-      await navItems[1].trigger('click')
-      expect(navItems[1].classes()).toContain('active')
-    }
+    const typeBtns = wrapper.findAll('.mc-type-btn')
+    await typeBtns[1].trigger('click')
+    await flushPromises()
+    expect(typeBtns[1].classes()).toContain('active')
     wrapper.unmount()
   })
 
-  it('shows correct main list title for default tab', async () => {
+  it('keeps expected main list title for default tab', async () => {
     const wrapper = await mountModStore()
-    const title = wrapper.find('.store-main__title')
-    expect(title.exists()).toBe(true)
+    expect((wrapper.vm as { mainListTitle: string }).mainListTitle).toBeTruthy()
     wrapper.unmount()
   })
 })
@@ -278,8 +265,8 @@ describe('ModStore.vue – catalog loading', () => {
   it('shows loading state when fetching catalog', async () => {
     mockApiFetch.mockImplementation(() => new Promise(() => {})) // never resolves
     const wrapper = await mountModStore()
-    // The component should show loading state
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
+    expect(wrapper.text()).toContain('正在同步 AI 市场目录')
     wrapper.unmount()
   })
 
@@ -287,8 +274,8 @@ describe('ModStore.vue – catalog loading', () => {
     mockApiFetch.mockRejectedValue(new Error('Network error'))
     const wrapper = await mountModStore()
     await flushPromises()
-    // Component should still render even with error
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
+    expect(wrapper.find('.mc-empty__sub--error').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -299,11 +286,12 @@ describe('ModStore.vue – catalog loading', () => {
     })
     const wrapper = await mountModStore()
     await flushPromises()
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
+    expect(wrapper.text()).toContain('已接入 0 个公开员工')
     wrapper.unmount()
   })
 
-  it('renders mod cards when catalog has items', async () => {
+  it('renders mod cards when expanding catalog inline', async () => {
     const mods = [
       {
         id: 'mod-a',
@@ -322,8 +310,10 @@ describe('ModStore.vue – catalog loading', () => {
     })
     const wrapper = await mountModStore()
     await flushPromises()
-    const cards = wrapper.findAll('.store-card')
-    expect(cards.length).toBeGreaterThanOrEqual(0) // depends on tab filtering
+    await wrapper.get('.mc-top__right button').trigger('click')
+    await flushPromises()
+    const cards = wrapper.findAll('.mc-card')
+    expect(cards.length).toBeGreaterThanOrEqual(0)
     wrapper.unmount()
   })
 })
@@ -345,16 +335,18 @@ describe('ModStore.vue – onboarding banner', () => {
     })
     const wrapper = await mountModStore()
     await flushPromises()
-    const banner = wrapper.find('.onboarding-banner')
+    const banner = wrapper.find('.mc-banner')
     expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('安装宿主基础员工包')
     wrapper.unmount()
   })
 
   it('shows onboarding banner when query has onboarding=1', async () => {
     const wrapper = await mountModStore({ onboarding: '1' })
     await flushPromises()
-    const banner = wrapper.find('.onboarding-banner')
+    const banner = wrapper.find('.mc-banner')
     expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('完成引导，进入对话')
     wrapper.unmount()
   })
 
@@ -362,13 +354,13 @@ describe('ModStore.vue – onboarding banner', () => {
     mockFetchDeliverableStatus.mockResolvedValueOnce({ deliverable: true, missing_mod_ids: [] })
     const wrapper = await mountModStore()
     await flushPromises()
-    const banner = wrapper.find('.onboarding-banner')
+    const banner = wrapper.find('.mc-banner')
     expect(banner.exists()).toBe(false)
     wrapper.unmount()
   })
 })
 
-describe('ModStore.vue – search and filter', () => {
+describe('ModStore.vue – chat composer', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -378,28 +370,12 @@ describe('ModStore.vue – search and filter', () => {
     })
   })
 
-  it('has search input bound to searchQuery', async () => {
+  it('has chat input bound to draft', async () => {
     const wrapper = await mountModStore()
-    const input = wrapper.find('.store-search__input')
+    const input = wrapper.find('#mc-input')
     expect(input.exists()).toBe(true)
     await input.setValue('test query')
-    expect((input.element as HTMLInputElement).value).toBe('test query')
-    wrapper.unmount()
-  })
-
-  it('has filter installed checkbox', async () => {
-    const wrapper = await mountModStore()
-    const checkbox = wrapper.find('.store-filter-check input[type="checkbox"]')
-    expect(checkbox.exists()).toBe(true)
-    wrapper.unmount()
-  })
-
-  it('has sort select with options', async () => {
-    const wrapper = await mountModStore()
-    const select = wrapper.find('.store-sort')
-    expect(select.exists()).toBe(true)
-    const options = select.findAll('option')
-    expect(options.length).toBeGreaterThanOrEqual(2)
+    expect((input.element as HTMLTextAreaElement).value).toBe('test query')
     wrapper.unmount()
   })
 })
@@ -416,13 +392,13 @@ describe('ModStore.vue – back navigation', () => {
 
   it('renders back button with correct text', async () => {
     const wrapper = await mountModStore()
-    const backBtn = wrapper.find('.store-back')
+    const backBtn = wrapper.find('.mc-top__left button')
     expect(backBtn.text()).toContain('返回')
     wrapper.unmount()
   })
 })
 
-describe('ModStore.vue – toolbar', () => {
+describe('ModStore.vue – top bar actions', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
@@ -434,8 +410,8 @@ describe('ModStore.vue – toolbar', () => {
 
   it('renders external links', async () => {
     const wrapper = await mountModStore()
-    const links = wrapper.findAll('.store-toolbar a')
-    expect(links.length).toBeGreaterThanOrEqual(1)
+    const links = wrapper.findAll('.mc-top__right a')
+    expect(links.length).toBeGreaterThanOrEqual(2)
     wrapper.unmount()
   })
 
@@ -453,6 +429,11 @@ describe('ModStore.vue – mod card display', () => {
     vi.clearAllMocks()
   })
 
+  async function expandAllCatalog(wrapper: Awaited<ReturnType<typeof mountModStore>>) {
+    await wrapper.get('.mc-top__right button').trigger('click')
+    await flushPromises()
+  }
+
   it('shows install button for uninstalled mod', async () => {
     const mods = [
       {
@@ -469,10 +450,9 @@ describe('ModStore.vue – mod card display', () => {
     mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
-    // Check for install button text
+    await expandAllCatalog(wrapper)
     expect(wrapper.text()).toContain('Mod A')
-    const text = wrapper.text()
-    expect(text).toContain('安装')
+    expect(wrapper.get('.mc-card').text()).toContain('安装')
     wrapper.unmount()
   })
 
@@ -492,9 +472,9 @@ describe('ModStore.vue – mod card display', () => {
     mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
+    await expandAllCatalog(wrapper)
     expect(wrapper.text()).toContain('Mod A')
-    const text = wrapper.text()
-    expect(text).toContain('卸载')
+    expect(wrapper.get('.mc-card').text()).toContain('卸载')
     wrapper.unmount()
   })
 
@@ -515,9 +495,9 @@ describe('ModStore.vue – mod card display', () => {
     mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
+    await expandAllCatalog(wrapper)
     expect(wrapper.text()).toContain('Mod A')
-    const text = wrapper.text()
-    expect(text).toContain('更新')
+    expect(wrapper.get('.mc-card').text()).toContain('更新')
     wrapper.unmount()
   })
 
@@ -537,9 +517,9 @@ describe('ModStore.vue – mod card display', () => {
     mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
+    await expandAllCatalog(wrapper)
     expect(wrapper.text()).toContain('Mod A')
-    const text = wrapper.text()
-    expect(text).toContain('详情')
+    expect(wrapper.get('.mc-card').text()).toContain('详情')
     wrapper.unmount()
   })
 })
@@ -574,16 +554,14 @@ describe('ModStore.vue – tab-specific titles', () => {
   it('shows host_foundation title when on that tab', async () => {
     const wrapper = await mountModStore({ tab: 'host_foundation' })
     await flushPromises()
-    const title = wrapper.find('.store-main__title')
-    expect(title.text()).toContain('宿主基础')
+    expect((wrapper.vm as { mainListTitle: string }).mainListTitle).toContain('宿主基础')
     wrapper.unmount()
   })
 
   it('shows installed title when on installed tab', async () => {
     const wrapper = await mountModStore({ tab: 'installed' })
     await flushPromises()
-    const title = wrapper.find('.store-main__title')
-    expect(title.text()).toContain('已安装')
+    expect((wrapper.vm as { mainListTitle: string }).mainListTitle).toContain('已安装')
     wrapper.unmount()
   })
 })
@@ -598,11 +576,11 @@ describe('ModStore.vue – collection labels', () => {
     })
   })
 
-  it('renders store nav with expected tab labels', async () => {
+  it('exposes expected employee nav tabs', async () => {
     const wrapper = await mountModStore()
-    const navText = wrapper.find('.store-tabs').text()
-    expect(navText).toContain('全部员工')
-    expect(navText).toContain('已安装')
+    const labels = ((wrapper.vm as { employeeNavTabs: Array<{ label: string }> }).employeeNavTabs).map((t) => t.label)
+    expect(labels).toContain('全部员工')
+    expect(labels).toContain('已安装')
     wrapper.unmount()
   })
 })

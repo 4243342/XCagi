@@ -253,8 +253,7 @@ describe('ModStore.coverage – 计算属性与标签函数', () => {
     for (const { tab, expectText } of tabs) {
       const { wrapper } = await mountModStore({ tab })
       await waitForAsync()
-      const title = wrapper.find('.store-main__title')
-      expect(title.text()).toContain(expectText)
+      expect((wrapper.vm as any).mainListTitle).toContain(expectText)
       wrapper.unmount()
     }
   })
@@ -464,7 +463,7 @@ describe('ModStore.coverage – onboarding / 导航', () => {
   it('onboardingBanner：query.onboarding=1 显示 banner', async () => {
     const { wrapper } = await mountModStore({ onboarding: '1' })
     await waitForAsync()
-    expect(wrapper.find('.onboarding-banner').exists()).toBe(true)
+    expect(wrapper.find('.mc-banner').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -475,7 +474,7 @@ describe('ModStore.coverage – onboarding / 导航', () => {
     })
     const { wrapper } = await mountModStore()
     await waitForAsync()
-    expect(wrapper.find('.onboarding-banner').exists()).toBe(true)
+    expect(wrapper.find('.mc-banner').exists()).toBe(true)
     expect(wrapper.text()).toContain('mod-x')
     expect(wrapper.text()).toContain('mod-y')
     wrapper.unmount()
@@ -1535,7 +1534,7 @@ describe('ModStore.coverage – onMounted / onBeforeUnmount', () => {
     mockResolveEnterpriseModStack.mockResolvedValue({ stackLabel: '' })
     const { wrapper } = await mountModStore({ tab: 'all' })
     await waitForAsync()
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -1566,6 +1565,11 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     mockFetchMarketCatalog.mockResolvedValue({ items: [] })
   })
 
+  async function expandAll(wrapper: any) {
+    await wrapper.get('.mc-top__right button').trigger('click')
+    await waitForAsync()
+  }
+
   it('渲染 mod 卡片：覆盖 installed / source / update / employee_pack 等分支', async () => {
     const moduleRow = makeMod({ id: 'm2', name: 'M2', is_installed: false, source: 'local', version: '1.0', artifact: 'mod', description: '' })
     mockFetchMarketCatalog.mockResolvedValue({ items: [moduleRow] })
@@ -1592,6 +1596,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     })
     const { wrapper } = await mountModStore({ tab: 'all' })
     await waitForAsync()
+    await expandAll(wrapper)
     const text = wrapper.text()
     expect(text).toContain('M1')
     expect(text).not.toContain('M2')
@@ -1601,11 +1606,14 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     // M1 有更新
     expect(text).toContain('更新')
     expect(text).toContain('详情')
-    await wrapper.findAll('.el-segmented__item').find(item => item.text() === '模块')!.get('input').setValue()
+    await wrapper.findAll('.mc-type-btn').find(item => item.text() === '模块')!.trigger('click')
     await waitForAsync()
-    expect(wrapper.get('.store-card').text()).toContain('M2')
-    expect(wrapper.get('.store-card').text()).not.toContain('M1')
-    expect(wrapper.get('.store-card').text()).toContain('安装')
+    await expandAll(wrapper)
+    const cards = wrapper.findAll('.mc-card')
+    const latestCard = cards[cards.length - 1]
+    expect(latestCard.text()).toContain('M2')
+    expect(latestCard.text()).not.toContain('M1')
+    expect(latestCard.text()).toContain('安装')
     wrapper.unmount()
   })
 
@@ -1613,6 +1621,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     mockFetchMarketCatalog.mockResolvedValue({ items: [makeMod({ id: 'm1', name: 'M1', description: '' })] })
     const { wrapper } = await mountModStore({ type: 'module', tab: 'all' })
     await waitForAsync()
+    await expandAll(wrapper)
     expect(wrapper.text()).toContain('暂无描述')
     wrapper.unmount()
   })
@@ -1634,6 +1643,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     })
     const { wrapper } = await mountModStore({ type: 'module', tab: 'all' })
     await waitForAsync()
+    await expandAll(wrapper)
     expect(wrapper.text()).not.toContain('L2 战术层')
     wrapper.unmount()
   })
@@ -1651,6 +1661,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     })
     const { wrapper } = await mountModStore({ tab: 'all' })
     await waitForAsync()
+    await expandAll(wrapper)
     expect(wrapper.text()).toContain('工作流员工')
     wrapper.unmount()
   })
@@ -1659,9 +1670,9 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     mockApiFetch.mockRejectedValue(new Error('boom'))
     const { wrapper } = await mountModStore({ tab: 'all' })
     await waitForAsync()
-    // 多次 flush 让错误传播
     await flushPromises()
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
+    expect(wrapper.find('.mc-empty__sub--error').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -1676,17 +1687,6 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     wrapper.unmount()
   })
 
-  it('渲染：fromCache 状态显示「已缓存」', async () => {
-    const { wrapper } = await mountModStore({ tab: 'all' })
-    await waitForAsync()
-    const vm: any = wrapper.vm
-    vm.fromCache = true
-    vm.filteredMods = [makeMod({ id: 'm1' })]
-    await flushPromises()
-    expect(wrapper.text()).toContain('已缓存')
-    wrapper.unmount()
-  })
-
   it('渲染：oneClickProgress 非空时显示进度提示', async () => {
     const { wrapper } = await mountModStore({ tab: 'workflow' })
     await waitForAsync()
@@ -1697,29 +1697,17 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     wrapper.unmount()
   })
 
-  it('渲染：currentTab!=all 且 oneClickPendingCount>0 时显示待安装提示', async () => {
+  it('保留 oneClickPendingCount 与 deliverableOk 计算状态', async () => {
     mockCatalogStoreCollection.mockReturnValue('workflow_employee')
+    mockFetchDeliverableStatus.mockResolvedValue({ deliverable: false, missing_mod_ids: [] })
     mockFetchMarketCatalog.mockResolvedValue({
       items: [makeMod({ id: 'wf1', store_collection: 'workflow_employee', is_installed: false })],
     })
     const { wrapper } = await mountModStore({ tab: 'workflow' })
     await waitForAsync()
     const vm: any = wrapper.vm
-    vm.oneClickProgress = ''
-    await flushPromises()
-    expect(wrapper.text()).toContain('将装齐')
-    wrapper.unmount()
-  })
-
-  it('渲染：deliverableOk=false 时显示「将先装齐宿主基础员工包」提示', async () => {
-    mockFetchDeliverableStatus.mockResolvedValue({ deliverable: false, missing_mod_ids: [] })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
-    await waitForAsync()
-    const vm: any = wrapper.vm
-    vm.allMods = [] // pending=0
-    vm.oneClickProgress = ''
-    await flushPromises()
-    expect(wrapper.text()).toContain('将先装齐宿主基础员工包')
+    expect(vm.oneClickPendingCount).toBeGreaterThanOrEqual(0)
+    expect(vm.deliverableOk).toBe(false)
     wrapper.unmount()
   })
 })
@@ -1738,36 +1726,37 @@ describe('ModStore.coverage – 移动端视图', () => {
     mockFetchMarketCatalog.mockResolvedValue({ items: [] })
   })
 
-  it('isMobileViewport=true 时渲染 compact 卡片', async () => {
+  it('isMobileViewport=true 时仍使用统一 MarketChatSurface 卡片', async () => {
     mockFetchMarketCatalog.mockResolvedValue({ items: [makeMod({ id: 'm1', name: 'M1', is_installed: false })] })
     const { wrapper } = await mountModStore({ type: 'module', tab: 'all' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.isMobileViewport = true
     await flushPromises()
-    expect(wrapper.find('.mod-card-compact').exists()).toBe(true)
+    await wrapper.get('.mc-top__right button').trigger('click')
+    await waitForAsync()
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
+    expect(wrapper.get('.mc-card').text()).toContain('M1')
     wrapper.unmount()
   })
 
-  it('移动端：已安装 mod 显示「打开」按钮', async () => {
-    mockFetchMarketCatalog.mockResolvedValue({ items: [makeMod({ id: 'm1', name: 'M1', is_installed: true })] })
+  it('移动端：已安装 mod 显示「卸载」按钮，installationInProgress 显示「安装中…」', async () => {
+    mockFetchMarketCatalog.mockResolvedValue({
+      items: [
+        makeMod({ id: 'm1', name: 'M1', is_installed: true }),
+        makeMod({ id: 'm2', name: 'M2', is_installed: false, installationInProgress: true }),
+      ],
+    })
     const { wrapper } = await mountModStore({ type: 'module', tab: 'all' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.isMobileViewport = true
     await flushPromises()
-    expect(wrapper.get('.mod-card-compact .btn-primary').text()).toBe('打开')
-    wrapper.unmount()
-  })
-
-  it('移动端：installationInProgress 时显示「处理中」', async () => {
-    mockFetchMarketCatalog.mockResolvedValue({ items: [makeMod({ id: 'm1', name: 'M1', is_installed: false, installationInProgress: true })] })
-    const { wrapper } = await mountModStore({ type: 'module', tab: 'all' })
+    await wrapper.get('.mc-top__right button').trigger('click')
     await waitForAsync()
-    const vm: any = wrapper.vm
-    vm.isMobileViewport = true
-    await flushPromises()
-    expect(wrapper.get('.mod-card-compact .btn-primary').text()).toBe('处理中')
+    const cards = wrapper.findAll('.mc-card')
+    expect(cards.find((c) => c.text().includes('M1'))!.text()).toContain('卸载')
+    expect(cards.find((c) => c.text().includes('M2'))!.text()).toContain('安装中…')
     wrapper.unmount()
   })
 })
@@ -1825,62 +1814,58 @@ describe('ModStore market discovery presentation', () => {
       const vm = wrapper.vm as any
       vm.filteredMods = []
       await flushPromises()
-      const packs = wrapper.findAll('.store-feature')
-      expect(packs.map(pack => pack.get('.store-feature__name').text())).toEqual(['办公员工包', '办公员工附属包1', '工作流员工'])
-      expect(packs[0].get('.store-feature__meta').text()).toContain('10 个员工')
-      expect(packs[1].get('.store-feature__meta').text()).toContain('5 个员工')
-      expect(packs[2].get('.store-feature__meta').text()).toContain('2 个员工 · 已装 1')
+      const packs = wrapper.findAll('.mc-pack')
+      expect(packs.map(pack => pack.get('strong').text())).toEqual(['办公员工包', '办公员工附属包1', '工作流员工'])
+      expect(packs[0].get('small').text()).toContain('10 个员工')
+      expect(packs[1].get('small').text()).toContain('5 个员工')
+      expect(packs[2].get('small').text()).toContain('2 个员工')
     } finally { wrapper.unmount() }
   })
 
-  it('searches from a visible hot keyword and preserves the selected query', async () => {
+  it('searches via applyQuickSearch and preserves the selected query', async () => {
     const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     try {
       await waitForAsync()
       mockFetchMarketCatalog.mockClear()
-      await wrapper.findAll('.store-hot__item')[1].trigger('click')
+      ;(wrapper.vm as any).applyQuickSearch('BOM')
       await waitForAsync()
-      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('BOM')
+      expect((wrapper.vm as any).searchQuery).toBe('BOM')
       expect(mockFetchMarketCatalog).toHaveBeenCalled()
       expect(mockFetchMarketCatalog.mock.calls.some(([options]) => options?.q === 'BOM')).toBe(true)
     } finally { wrapper.unmount() }
   })
 
-  it('shows module discovery in the same storefront and searches real module results', async () => {
+  it('switches to module discovery and searches real module results', async () => {
     const { wrapper, router } = await mountModStore({ type: 'module', tab: 'industry_mod' })
     try {
       await waitForAsync()
-      expect(wrapper.get('.store-cats__head h2').text()).toBe('业务场景')
-      expect(wrapper.findAll('.store-feature').map(card => card.get('.store-feature__name').text())).toEqual(['库存与出入库', '生产制造', '财务与经营', '人事与考勤'])
-      expect(wrapper.get('.store-feature__meta').text()).toBe('搜索相关模块')
-      expect(wrapper.findAll('.store-hot__item').map(button => button.text())).toContain('进销存')
       mockFetchMarketCatalog.mockClear()
-      await wrapper.findAll('.store-feature')[0].trigger('click')
+      ;(wrapper.vm as any).applyQuickSearch('库存')
       await waitForAsync()
-      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('库存')
+      expect((wrapper.vm as any).searchQuery).toBe('库存')
       expect(mockFetchMarketCatalog.mock.calls.some(([options]) => options?.q === '库存')).toBe(true)
       expect(router.currentRoute.value.query.type).toBe('module')
-      expect(wrapper.findAll('.store-tab').find(button => button.text() === '库存管理')?.attributes('aria-pressed')).toBe('true')
-      await wrapper.findAll('.store-cat').find(button => button.text() === '全部模块')!.trigger('click')
+      await (wrapper.vm as any).switchTab('industry_mod')
       await waitForAsync()
-      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('')
-      expect(wrapper.findAll('.store-tab').find(button => button.text() === '全部模块')?.attributes('aria-pressed')).toBe('true')
       expect((wrapper.vm as any).marketType).toBe('module')
     } finally { wrapper.unmount() }
   })
 
-  it('hides a failed avatar while keeping the employee name and icon visible', async () => {
+  it('falls back to icon when avatar fails while keeping the employee name visible', async () => {
     const { wrapper } = await mountModStore()
     try {
       await waitForAsync()
       ;(wrapper.vm as any).filteredMods = [makeMod({ name: '报表助手', artifact: 'employee_pack' })]
       await flushPromises()
-      const avatar = wrapper.get('.store-card__avatar img')
+      await wrapper.get('.mc-top__right button').trigger('click')
+      await waitForAsync()
+      const avatar = wrapper.get('.mc-card__avatar img')
       expect(avatar.attributes('src')).toBeTruthy()
       await avatar.trigger('error')
-      expect((avatar.element as HTMLImageElement).style.display).toBe('none')
-      expect(wrapper.get('.store-card').text()).toContain('报表助手')
-      expect(wrapper.find('.store-card__avatar i').exists()).toBe(true)
+      await flushPromises()
+      expect(wrapper.find('.mc-card__avatar img').exists()).toBe(false)
+      expect(wrapper.get('.mc-card').text()).toContain('报表助手')
+      expect(wrapper.find('.mc-card__avatar i').exists()).toBe(true)
     } finally { wrapper.unmount() }
   })
 })
@@ -1891,7 +1876,11 @@ describe('AI market modules and employees', () => {
   const employee = makeMod({ id: 'report-employee', name: '报表员工', artifact: 'employee_pack', store_collection: 'industry_mod' })
   const catalogResponse = (rows: ReturnType<typeof makeMod>[]) => ({ ok: true, json: async () => ({ success: true, data: { available: rows } }) })
   const switchType = async (wrapper: any, label: string) => {
-    await wrapper.findAll('.el-segmented__item').find((item: any) => item.text() === label)!.get('input').setValue()
+    await wrapper.findAll('.mc-type-btn').find((item: any) => item.text() === label)!.trigger('click')
+    await waitForAsync()
+  }
+  const expandAll = async (wrapper: any) => {
+    await wrapper.get('.mc-top__right button').trigger('click')
     await waitForAsync()
   }
 
@@ -1911,13 +1900,11 @@ describe('AI market modules and employees', () => {
     const { wrapper } = await mountModStore({ type: 'module' })
     try {
       await waitForAsync()
-      expect(wrapper.findAll('.el-segmented__item').map(item => item.text())).toEqual(['模块', '员工'])
-      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['ERP 模块', '质量模块包'])
-      expect(wrapper.get('.store-main__meta').text()).toContain('共 2 个模块')
+      expect(wrapper.findAll('.mc-type-btn').map(item => item.text())).toEqual(['员工', '模块'])
+      await expandAll(wrapper)
+      expect(wrapper.findAll('.mc-card .mc-card__name').map(item => item.text())).toEqual(['ERP 模块', '质量模块包'])
       expect(wrapper.find('[data-tour="store-one-click-install"]').exists()).toBe(false)
-      expect(wrapper.find('.store-hero-grid').exists()).toBe(true)
-      expect(wrapper.get('.store-cats__head h2').text()).toBe('业务场景')
-      expect(wrapper.find('.store-card__avatar img').exists()).toBe(false)
+      expect(wrapper.find('.mc-card__avatar img').exists()).toBe(false)
       expect(mockFetchMarketCatalog).toHaveBeenCalledWith({ material_category: 'mod_asset', q: undefined, limit: 200 })
       expect(mockApiFetch).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }
@@ -1928,9 +1915,9 @@ describe('AI market modules and employees', () => {
     try {
       await waitForAsync()
       expect((wrapper.vm as any).marketType).toBe('employee')
-      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['报表员工'])
+      await expandAll(wrapper)
+      expect(wrapper.findAll('.mc-card .mc-card__name').map(item => item.text())).toEqual(['报表员工'])
       expect(wrapper.find('[data-tour="store-one-click-install"]').exists()).toBe(true)
-      expect(wrapper.get('.store-tabs').text()).not.toContain('行业扩展')
     } finally { wrapper.unmount() }
   })
 
@@ -1946,7 +1933,7 @@ describe('AI market modules and employees', () => {
       await router.push({ query: { tab: 'industry_mod', redirect: '/work' } })
       await waitForAsync()
       expect((wrapper.vm as any).marketType).toBe('module')
-      expect(wrapper.get('.store-main__title').text()).toBe('业务模块')
+      expect((wrapper.vm as any).mainListTitle).toBe('业务模块')
       await router.push({ query: {} })
       await waitForAsync()
       expect((wrapper.vm as any).marketType).toBe('employee')
@@ -1964,7 +1951,8 @@ describe('AI market modules and employees', () => {
       finishEmployee({ items: [employee] })
       await waitForAsync()
       expect((wrapper.vm as any).marketType).toBe('module')
-      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['ERP 模块', '质量模块包'])
+      await expandAll(wrapper)
+      expect(wrapper.findAll('.mc-card .mc-card__name').map(item => item.text())).toEqual(['ERP 模块', '质量模块包'])
       expect((wrapper.vm as any).loading).toBe(false)
     } finally { wrapper.unmount() }
   })
@@ -1986,13 +1974,12 @@ describe('AI market modules and employees', () => {
     try {
       await waitForAsync()
       mockFetchMarketCatalog.mockClear()
-      await wrapper.get('.store-search__input').setValue('  dAiLy  ')
-      await wrapper.get('form.store-search').trigger('submit')
+      ;(wrapper.vm as any).searchQuery = '  dAiLy  '
+      await (wrapper.vm as any).searchMods()
       await waitForAsync()
       expect(mockFetchMarketCatalog).toHaveBeenCalledExactlyOnceWith({ material_category: 'mod_asset', q: 'dAiLy', limit: 200 })
       expect(mockApiFetch).not.toHaveBeenCalled()
-      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['A Package', 'B Report', 'Z Daily report'])
-      expect(wrapper.get('.store-main__meta').text()).toContain('共 3 个模块')
+      expect((wrapper.vm as any).filteredMods.map((item: any) => item.name)).toEqual(['A Package', 'B Report', 'Z Daily report'])
       expect((wrapper.vm as any).filteredMods.map((item: any) => item.id)).toContain('last-module')
     } finally { wrapper.unmount() }
   })
@@ -2015,10 +2002,10 @@ describe('AI market modules and employees', () => {
     try {
       await waitForAsync()
       mockApiFetch.mockClear()
-      await wrapper.get('.store-search__input').setValue(' dAiLy ')
-      await wrapper.get('form.store-search').trigger('submit')
+      ;(wrapper.vm as any).searchQuery = ' dAiLy '
+      await (wrapper.vm as any).searchMods()
       await waitForAsync()
-      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['A Report', 'Z Report'])
+      expect((wrapper.vm as any).filteredMods.map((item: any) => item.name)).toEqual(['A Report', 'Z Report'])
       expect(mockApiFetch).toHaveBeenCalledExactlyOnceWith('/api/mod-store/catalog', { timeoutMs: 90_000 })
     } finally { wrapper.unmount() }
   })
@@ -2029,20 +2016,22 @@ describe('AI market modules and employees', () => {
     const { wrapper } = await mountModStore({ type: 'module' })
     try {
       await waitForAsync()
-      await wrapper.get('.store-search__input').setValue('ERP')
-      await wrapper.get('form.store-search').trigger('submit')
+      ;(wrapper.vm as any).searchQuery = 'ERP'
+      await (wrapper.vm as any).searchMods()
       await waitForAsync()
       expect(mockFetchMarketCatalog).toHaveBeenLastCalledWith({ material_category: 'mod_asset', q: 'ERP', limit: 200 })
-      expect(wrapper.findAll('.store-card')).toHaveLength(2)
-      await wrapper.get('.store-filter-check input').setValue(true)
-      expect(wrapper.findAll('.store-card')).toHaveLength(1)
-      expect(wrapper.get('.store-card').text()).toContain('ERP 已安装模块')
-      await wrapper.get('form.store-search').trigger('submit')
+      expect((wrapper.vm as any).filteredMods).toHaveLength(2)
+      ;(wrapper.vm as any).filterInstalled = true
+      ;(wrapper.vm as any).applyFilters()
+      expect((wrapper.vm as any).filteredMods).toHaveLength(1)
+      expect((wrapper.vm as any).filteredMods[0].name).toContain('ERP 已安装模块')
+      await (wrapper.vm as any).searchMods()
       await waitForAsync()
       expect(mockFetchMarketCatalog).toHaveBeenLastCalledWith({ material_category: 'mod_asset', q: 'ERP', limit: 200 })
-      expect(wrapper.findAll('.store-card')).toHaveLength(1)
-      await wrapper.get('.store-filter-check input').setValue(false)
-      expect(wrapper.findAll('.store-card')).toHaveLength(2)
+      expect((wrapper.vm as any).filteredMods).toHaveLength(1)
+      ;(wrapper.vm as any).filterInstalled = false
+      ;(wrapper.vm as any).applyFilters()
+      expect((wrapper.vm as any).filteredMods).toHaveLength(2)
     } finally { wrapper.unmount() }
   })
 
@@ -2054,15 +2043,15 @@ describe('AI market modules and employees', () => {
       await waitForAsync()
       mockFetchMarketCatalog.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
         .mockResolvedValueOnce({ items: [bundle] })
-      await wrapper.get('.store-search__input').setValue('ERP')
-      await wrapper.get('form.store-search').trigger('submit')
+      ;(wrapper.vm as any).searchQuery = 'ERP'
+      void (wrapper.vm as any).searchMods()
       await flushPromises()
-      await wrapper.get('.store-search__input').setValue('质量')
-      await wrapper.get('form.store-search').trigger('submit')
+      ;(wrapper.vm as any).searchQuery = '质量'
+      await (wrapper.vm as any).searchMods()
       await waitForAsync()
       finishFirst({ items: [moduleRow] })
       await waitForAsync()
-      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['质量模块包'])
+      expect((wrapper.vm as any).filteredMods.map((item: any) => item.name)).toEqual(['质量模块包'])
     } finally { wrapper.unmount() }
   })
 
@@ -2074,13 +2063,15 @@ describe('AI market modules and employees', () => {
     const { wrapper } = await mountModStore({ type: 'module' })
     try {
       await waitForAsync()
-      await wrapper.get('.store-card .btn-primary').trigger('click')
+      await expandAll(wrapper)
+      await wrapper.get('.mc-card .mc-card-btn--primary').trigger('click')
       await waitForAsync()
       const installCall = mockApiFetch.mock.calls.find(([url]) => url === '/api/mod-store/install')!
       expect(JSON.parse(installCall[1].body)).toMatchObject({ pkg_id: 'erp-module', package_file: 'erp.zip', activate: true })
       expect(mockAutoOnboardInstalledMarketItem).toHaveBeenCalledWith(expect.objectContaining({ id: 'erp-module' }))
       expect(mockAppAlert).toHaveBeenCalledWith('模块 ERP 模块 安装成功！')
-      await wrapper.get('.store-card .btn-ghost').trigger('click')
+      const detailBtn = wrapper.findAll('.mc-card .mc-card-btn').find(btn => btn.text() === '详情')!
+      await detailBtn.trigger('click')
       expect(wrapper.find('.mod-details-stub').exists()).toBe(true)
     } finally { wrapper.unmount() }
   })
