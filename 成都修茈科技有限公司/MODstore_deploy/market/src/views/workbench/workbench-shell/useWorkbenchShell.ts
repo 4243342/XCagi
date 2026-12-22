@@ -10,6 +10,8 @@ import { createEmptyEmployeeConfigV2, upgradeLegacyToV2 } from '../../../employe
 import type { LlmStatusResponse } from '../../../domain/llm/types'
 import { resolveDefaultEmployeeLlmFromStatusAndCatalog } from '../../../domain/llm/defaultEmployeeLlm'
 
+let _lastDraftPrefill: { id: string; manifest: Record<string, unknown>; name: string } | null = null
+
 export function useWorkbenchShell(deps: {
   store: ReturnType<typeof useWorkbenchStore>
   route: RouteLocationNormalizedLoaded
@@ -215,23 +217,38 @@ async function loadTarget(kind: TargetKind, id: string | null) {
 
   try {
     if (kind === 'employee' && id) {
-      // Check for an AI-draft prefill written by EmployeeAiDraftReview.openInAuthoring()
-      const prefillRaw = sessionStorage.getItem('modstore_employee_prefill')
-      if (prefillRaw) {
-        try {
-          const prefill = asRecord(JSON.parse(prefillRaw))
-          const prefillIdentity = asRecord(prefill.identity)
-          const prefillId = String(prefill.id ?? prefillIdentity.id ?? '')
-          if (prefillId === id || !prefillId) {
-            sessionStorage.removeItem('modstore_employee_prefill')
-            const name = String(prefill.name ?? prefillIdentity.name ?? id)
-            store.setTarget(kind, id, prefill, name)
-            store.dirty = true
-            _snapshotBaseline(id, prefill)
-            store.loadEligibleWorkflows()
-            return
-          }
-        } catch { /* malformed prefill – fall through to API load */ }
+      let prefill: Record<string, unknown> | null = null
+      if (_lastDraftPrefill?.id === id) prefill = _lastDraftPrefill.manifest
+      if (!prefill) {
+        let prefillRaw: string | null = null
+        try { prefillRaw = sessionStorage.getItem('modstore_employee_prefill') } catch { /* ignore */ }
+        if (!prefillRaw) {
+          try { prefillRaw = localStorage.getItem('modstore_employee_prefill') } catch { /* ignore */ }
+        }
+        if (prefillRaw) {
+          try {
+            const parsed = asRecord(JSON.parse(prefillRaw))
+            const prefillIdentity = asRecord(parsed.identity)
+            const prefillId = String(parsed.id ?? prefillIdentity.id ?? '')
+            if (prefillId === id || !prefillId) {
+              prefill = parsed
+              _lastDraftPrefill = {
+                id,
+                manifest: parsed,
+                name: String(parsed.name ?? prefillIdentity.name ?? id),
+              }
+              try { sessionStorage.removeItem('modstore_employee_prefill') } catch { /* ignore */ }
+              try { localStorage.removeItem('modstore_employee_prefill') } catch { /* ignore */ }
+            }
+          } catch { /* malformed prefill – fall through to API load */ }
+        }
+      }
+      if (prefill) {
+        store.setTarget(kind, id, prefill, String(prefill.name ?? asRecord(prefill.identity).name ?? id))
+        store.dirty = true
+        _snapshotBaseline(id, prefill)
+        store.loadEligibleWorkflows()
+        return
       }
 
       // Load existing employee pack manifest from dedicated endpoint.

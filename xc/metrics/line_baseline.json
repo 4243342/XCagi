@@ -1,5 +1,5 @@
 {
-  "lines": 3140188,
+  "lines": 3140212,
   "updated": "2026-12-23",
-  "note": "register missing workbench shell route in market host router"
+  "note": "persist draft prefill across new tab and repeated target loads"
 }

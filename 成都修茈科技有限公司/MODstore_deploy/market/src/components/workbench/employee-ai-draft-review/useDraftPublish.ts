@@ -139,7 +139,13 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
     if (!id) return
     // Persist full manifest so WorkbenchShell can hydrate without an API round-trip
     const manifest = _buildManifest()
-    sessionStorage.setItem('modstore_employee_prefill', JSON.stringify(manifest))
+    const encoded = JSON.stringify(manifest)
+    sessionStorage.setItem('modstore_employee_prefill', encoded)
+    try {
+      localStorage.setItem('modstore_employee_prefill', encoded)
+    } catch {
+      /* localStorage unavailable */
+    }
     window.open(`/market/workbench/shell/employee/${encodeURIComponent(id)}?fromAi=1`, '_blank')
   }
 
