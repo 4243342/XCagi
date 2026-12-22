@@ -24,3 +24,16 @@ it('tracks each primary route, avoids duplicate navigation, and leaves other rou
   expect(wrapper.find('.active').exists()).toBe(false)
   wrapper.unmount()
 })
+
+it('hides the IM tab in market host mode', () => {
+  const hostWindow = window as Window & { __XCMAX_MARKET_HOST__?: boolean }
+  hostWindow.__XCMAX_MARKET_HOST__ = true
+  try {
+    const wrapper = mount(MobileBottomNav)
+    expect(wrapper.findAll('button').map((button) => button.text())).toEqual(['对话', '发现', '市场', '我的'])
+    expect(wrapper.get('nav').attributes('style')).toContain('repeat(4, 1fr)')
+    wrapper.unmount()
+  } finally {
+    delete hostWindow.__XCMAX_MARKET_HOST__
+  }
+})

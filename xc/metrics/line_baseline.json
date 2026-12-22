@@ -1,5 +1,5 @@
 {
-  "lines": 3139596,
+  "lines": 3139607,
   "updated": "2026-12-23",
-  "note": "market discover page: three market entries and unit test add lines; required for market host navigation parity"
+  "note": "market mobile nav hides IM tab and host public assets copy; adds marketHost util and mobile nav test"
 }

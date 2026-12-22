@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'node:path'
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -72,6 +72,17 @@ function rewriteHostFontAwesomeUrls() {
   }
 }
 
+/** 宿主 public 静态资源（小C头像、品牌图、启动资源等）随市场站点发布，避免 /market/ 下 404。 */
+function copyHostPublicAssets() {
+  return {
+    name: 'copy-host-public-assets',
+    closeBundle() {
+      if (!existsSync(HOST_FRONTEND_PUBLIC)) return
+      cpSync(HOST_FRONTEND_PUBLIC, path.resolve(__dirname, 'dist'), { recursive: true, force: true })
+    },
+  }
+}
+
 const apiProxyTarget = (process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8765').trim() || 'http://127.0.0.1:8765'
 /** 宿主（桌面端/管理端）API 前缀：本地联调时可指向宿主后端；未配置时沿用市场端后端。 */
 const hostApiProxyTarget = (process.env.VITE_HOST_API_PROXY_TARGET || '').trim()
@@ -103,7 +114,7 @@ export default defineConfig(({ command }) => {
   const base = command === 'build' ? normalizeBase(envRaw || '/market/') : envRaw ? normalizeBase(envRaw) : '/'
 
   return {
-    plugins: [rewriteHostFontAwesomeUrls(), vue(), copyOrtWasmAssets()],
+    plugins: [rewriteHostFontAwesomeUrls(), vue(), copyOrtWasmAssets(), copyHostPublicAssets()],
     base,
     assetsInclude: ['**/*.wasm'],
     resolve: {
