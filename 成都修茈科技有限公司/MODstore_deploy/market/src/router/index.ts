@@ -390,7 +390,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/account',
     name: 'account',
-    component: () => import('../views/AccountSettingsView.vue'),
+    component: () => import('@host/views/SettingsView.vue'),
     meta: { auth: true },
   },
   {
