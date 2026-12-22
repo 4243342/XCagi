@@ -169,7 +169,7 @@ const showAuthenticatedShell = computed(() => {
 const { isHome, isEmployeeWorkbench, checkHome, refreshGlobalState, _scheduleGlobalRefresh } = useAppGlobalState()
 
 const isButlerRoute = computed(() =>
-  route.name != null && route.name !== 'not-found' && route.name !== 'ai-store' && !isAuthFormRoute(route) && !isAndroidEmbeddedShell.value,
+  route.name != null && route.name !== 'not-found' && !isAuthFormRoute(route) && !isAndroidEmbeddedShell.value,
 )
 const shouldShowButler = computed(() => isButlerRoute.value && isLoggedIn.value && !(isMobileViewport.value && isWorkbenchHome.value))
 /** 公开浏览与购买页统一展示官网接待名称，登录态仅决定使用哪个既有引擎。 */
