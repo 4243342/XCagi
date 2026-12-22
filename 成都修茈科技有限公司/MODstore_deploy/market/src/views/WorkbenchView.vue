@@ -376,6 +376,7 @@ html[data-workbench-theme='light'] .wb-scene-nav-brand {
   }
   .workbench-main {
     padding-bottom: calc(56px + env(safe-area-inset-bottom));
+    box-sizing: border-box;
   }
 }
 

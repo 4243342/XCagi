@@ -1424,7 +1424,23 @@ html[data-workbench-theme='light'] .wb-llm-mobile-sheet__close {
 
 @media (max-width: 768px) {
   .wb-direct-starters__cards {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 0.85rem;
+  }
+  .wb-direct-starter-card {
+    padding: 10px 12px;
+    border-radius: 10px;
+  }
+  .wb-direct-starter-card__label {
+    font-size: 0.84rem;
+  }
+  .wb-direct-starter-card__desc {
+    font-size: 0.72rem;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 }
 
@@ -1788,5 +1804,17 @@ html[data-workbench-theme='light'] .wb-direct-media-rail__input {
 
   .wb-scene-toolbar-btn {
     min-height: 30px;
+  }
+}
+
+/* 移动端固定输入框必须避开底部 tabbar（覆盖上方 bottom: clamp 规则） */
+@media (max-width: 768px) {
+  .wb-mode-scene > .wb-composer-column,
+  .wb-mode-scene .wb-direct-box,
+  .wb-direct-box {
+    left: 12px !important;
+    right: 12px !important;
+    width: auto !important;
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px) + 0.5rem + var(--wb-vv-bottom-offset, 0px)) !important;
   }
 }
