@@ -40,7 +40,9 @@ def _inventory_matches(db, tenant_id: int, order_id: int, rows, outs, shipped, k
     return inventory_movements_match(db, tenant_id, outs)
 
 
-def inventory_movements_match(db, tenant_id: int, originals) -> bool:
+def inventory_movements_match(
+    db, tenant_id: int, originals, *, opening: tuple[str | None, int | None] | None = None
+) -> bool:
     """Reconcile the original movements and all subsequent postings to the live balance."""
     from app.db.models import InventoryLedger, InventoryTransaction, StorageLocation
 
@@ -68,49 +70,44 @@ def inventory_movements_match(db, tenant_id: int, originals) -> bool:
         running = finite_decimal(first.before_quantity)
         if running is None or running < 0:
             return False
-        location_id = first.location_id
-        valid_locations = {
-            row[0]
-            for row in db.query(StorageLocation.id).filter(
-                StorageLocation.tenant_id == tenant_id,
-                StorageLocation.warehouse_id == ledger.warehouse_id,
-            )
-        }
-        if location_id is not None and location_id not in valid_locations:
+        # A direct outbound command can omit batch and bin when exactly one
+        # physical ledger qualifies. The posting receipt freezes that selection.
+        location_id = first.location_id if opening is None else opening[1]
+        if opening is not None and opening[0] != ledger.batch_no:
             return False
+        locations = {location_id} if location_id is not None else set()
+        move = InventoryTransaction
+        # Keep Numeric columns typed; loading notes and ORM objects for every later
+        # posting adds work without contributing evidence to this balance check.
         movements = (
-            db.query(InventoryTransaction)
-            .filter(
-                InventoryTransaction.ledger_id == ledger_id,
-                InventoryTransaction.tenant_id == tenant_id,
-                InventoryTransaction.id >= first.id,
+            db.query(
+                move.id, move.product_id, move.warehouse_id, move.location_id, move.batch_no,
+                move.transaction_type, move.reference_type, move.document_posting,
+                move.before_quantity, move.after_quantity, move.quantity,
             )
-            .order_by(InventoryTransaction.id)
+            .filter(move.ledger_id == ledger_id, move.tenant_id == tenant_id, move.id >= first.id)
+            .order_by(move.id)
             .yield_per(1000)
         )
-        for movement in movements:
-            before = finite_decimal(movement.before_quantity)
-            after = finite_decimal(movement.after_quantity)
-            delta = finite_decimal(movement.quantity)
-            # A confirmed stock count can relocate this same ledger. Subsequent
-            # commands may omit their optional location; that does not erase the
-            # original sale's recorded location or prove another relocation.
+        for (
+            movement_id, product_id, warehouse_id, location, batch,
+            kind, reference, posting, before, after, delta,
+        ) in movements:
+            before, after, delta = finite_decimal(before), finite_decimal(after), finite_decimal(delta)
+            # Only an approved count can change the physical bin. Other commands
+            # may omit it, but a recorded bin must agree with the latest count.
+            if kind == "count" and reference == "inventory_count" and location is not None:
+                location_id = location
+                locations.add(location)
+            implicit = opening is not None and movement_id == first.id and kind == "out" and posting
             if (
-                movement.transaction_type == "count"
-                and movement.reference_type == "inventory_count"
-                and movement.location_id is not None
-            ):
-                if movement.location_id not in valid_locations:
-                    return False
-                location_id = movement.location_id
-            if (
-                movement.product_id != ledger.product_id
-                or movement.warehouse_id != ledger.warehouse_id
+                product_id != ledger.product_id
+                or warehouse_id != ledger.warehouse_id
                 or (
-                    (movement.id in original_movement_ids or movement.location_id is not None)
-                    and movement.location_id != location_id
+                    location != location_id
+                    and (location is not None or (movement_id in original_movement_ids and not implicit))
                 )
-                or movement.batch_no != ledger.batch_no
+                or (batch != ledger.batch_no and not (implicit and batch is None))
                 or before is None
                 or before != running
                 or after is None
@@ -119,10 +116,19 @@ def inventory_movements_match(db, tenant_id: int, originals) -> bool:
                 or before + delta != after
             ):
                 return False
-            original_movement_ids.discard(movement.id)
+            original_movement_ids.discard(movement_id)
             running = after
         if running != quantity or location_id != ledger.location_id:
             return False
+        bins = sorted(locations)
+        for start in range(0, len(bins), 200):
+            ids = bins[start : start + 200]
+            if db.query(StorageLocation.id).filter(
+                StorageLocation.tenant_id == tenant_id,
+                StorageLocation.warehouse_id == ledger.warehouse_id,
+                StorageLocation.id.in_(ids),
+            ).count() != len(ids):
+                return False
     return not original_movement_ids
 
 

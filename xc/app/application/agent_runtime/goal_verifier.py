@@ -30,6 +30,8 @@ from app.application.agent_runtime.goal_admission import (
 )
 from app.application.agent_runtime.goal_verification_batches import (
     bind_source_batch,
+)
+from app.application.agent_runtime.goal_verification_batches import (
     verify_runtime_goal as verify_runtime_goal,
 )
 from app.application.agent_runtime.goal_verification_task import (
@@ -324,19 +326,20 @@ def _verify_runtime_goal_batch(
     if cache_only:
         report["error_code"] = "goal_verification_cache_miss"
         return _finish_report(report)
-    route = binding.metadata.get("runtime_config") or {}
+    runtime = binding.metadata
+    route = runtime.get("runtime_config") or {}
     mimo_reasoning = str(
         route.get("upstream_vendor") or ""
     ).strip().casefold() == "xiaomi" and config.model.casefold().startswith("mimo-")
     started = time.monotonic()
-    verification_job = active_verification_job_id(binding.run, binding.metadata)
-    if binding.metadata.get("verification_budget") and not verification_job:
+    verification_job = active_verification_job_id(binding.run, runtime)
+    if runtime.get("verification_budget") and not verification_job:
         report.update(
             error_code="goal_verification_task_missing",
             feedback="目标核验没有原任务的持久核验授权，不能消耗预留资源。",
         )
         return _finish_report(report)
-    persisted_deadline = phase_deadline(binding.run, binding.metadata)
+    persisted_deadline = phase_deadline(binding.run, runtime)
     seconds = min(float(config.turn_timeout_seconds), persisted_deadline - time.time(), 90.0)
     # Verification can outlast a normal tool RPC; the original task still bounds it.
     request_limit = seconds

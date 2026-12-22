@@ -44,6 +44,40 @@ def _posted_stock_out(db, model, product_id, reference_type, reference_id):
     return query.first()
 
 
+def _post_movement(db, transaction, ledger, quantity, *, commit):
+    """Read the assigned posting identity and physical lot in the original transaction."""
+    db.add(transaction)
+    db.flush()
+    inbound = transaction.transaction_type == "in"
+    data = {
+        "ledger_id": transaction.ledger_id,
+        "movement_id": transaction.id,
+        "movement_created_at": transaction.created_at.isoformat(),
+        "batch_no": ledger.batch_no,
+        "location_id": ledger.location_id,
+        "quantity": quantity,
+        "total_quantity" if inbound else "remaining_quantity": float(transaction.after_quantity),
+    }
+    if commit:
+        db.commit()
+    return {"success": True, "message": "入库成功" if inbound else "出库成功", "data": data}
+
+
+def _replayed_out(posted, quantity, warehouse_id, batch_no, location_id, conflict):
+    if (
+        Decimal(str(-posted.quantity)) != Decimal(str(quantity))
+        or posted.warehouse_id != warehouse_id
+        or posted.batch_no != batch_no
+        or posted.location_id != location_id
+    ):
+        return {"success": False, "error_code": "inventory_replay_conflict", "message": conflict}
+    return {
+        "success": True,
+        "message": "该业务单据已出库，未重复扣减",
+        "data": {"already_posted": True, "ledger_id": posted.ledger_id, "quantity": quantity},
+    }
+
+
 def _stock_balance_matches(db: Any, column: Any, observed: Decimal) -> Any:
     """Compare SQLite's stored floats at the ledger's declared NUMERIC(18, 4) scale."""
     if db.get_bind().dialect.name == "sqlite":
@@ -312,18 +346,7 @@ class InventoryMovementsMixin:
                     remark=remark,
                     created_at=now,
                 )
-                db.add(transaction)
-                if session is None:
-                    db.commit()
-                return {
-                    "success": True,
-                    "message": "入库成功",
-                    "data": {
-                        "ledger_id": ledger.id,
-                        "quantity": quantity,
-                        "total_quantity": float(ledger.quantity),
-                    },
-                }
+                return _post_movement(db, transaction, ledger, quantity, commit=session is None)
             except RECOVERABLE_ERRORS as e:
                 if session is None:
                     db.rollback()
@@ -384,26 +407,10 @@ class InventoryMovementsMixin:
                         db, stock_model, resolved_product_id, str(reference_type), reference_id
                     )
                     if posted is not None:
-                        if (
-                            Decimal(str(-posted.quantity)) != Decimal(str(quantity))
-                            or posted.warehouse_id != resolved_warehouse_id
-                            or posted.batch_no != batch_no
-                            or posted.location_id != location_id
-                        ):
-                            return {
-                                "success": False,
-                                "error_code": "inventory_replay_conflict",
-                                "message": "原出库单据身份已使用，数量或库存归属不一致",
-                            }
-                        return {
-                            "success": True,
-                            "message": "该业务单据已出库，未重复扣减",
-                            "data": {
-                                "already_posted": True,
-                                "ledger_id": posted.ledger_id,
-                                "quantity": quantity,
-                            },
-                        }
+                        return _replayed_out(
+                            posted, quantity, resolved_warehouse_id, batch_no, location_id,
+                            "原出库单据身份已使用，数量或库存归属不一致",
+                        )
                 # Check new writes only: a prior numeric document replay must not
                 # be re-posted just because the warehouse was later disabled.
                 # PostgreSQL locks the warehouse through commit; SQLite also
@@ -474,12 +481,8 @@ class InventoryMovementsMixin:
                     remark=remark,
                     created_at=now,
                 )
-                db.add(transaction)
                 try:
-                    if session is None:
-                        db.commit()
-                    else:
-                        db.flush()
+                    return _post_movement(db, transaction, ledger, quantity, commit=session is None)
                 except IntegrityError:
                     if session is not None:
                         raise  # The owner must roll back the entire business document.
@@ -489,35 +492,10 @@ class InventoryMovementsMixin:
                     )
                     if raced is None:
                         raise
-                    if (
-                        Decimal(str(-raced.quantity)) != Decimal(str(quantity))
-                        or raced.warehouse_id != resolved_warehouse_id
-                        or raced.batch_no != batch_no
-                        or raced.location_id != location_id
-                    ):
-                        return {
-                            "success": False,
-                            "error_code": "inventory_replay_conflict",
-                            "message": "并发出库身份冲突，原请求的参数不一致",
-                        }
-                    return {
-                        "success": True,
-                        "message": "该业务单据已出库，未重复扣减",
-                        "data": {
-                            "already_posted": True,
-                            "ledger_id": raced.ledger_id,
-                            "quantity": quantity,
-                        },
-                    }
-                return {
-                    "success": True,
-                    "message": "出库成功",
-                    "data": {
-                        "ledger_id": ledger.id,
-                        "quantity": quantity,
-                        "remaining_quantity": float(ledger.quantity),
-                    },
-                }
+                    return _replayed_out(
+                        raced, quantity, resolved_warehouse_id, batch_no, location_id,
+                        "并发出库身份冲突，原请求的参数不一致",
+                    )
             except RECOVERABLE_ERRORS as e:
                 if session is None:
                     db.rollback()

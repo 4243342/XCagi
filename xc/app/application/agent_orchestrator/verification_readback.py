@@ -773,11 +773,11 @@ def verify_independent_result(
             from app.application.agent_orchestrator.task_background import task_execution_context
             from app.application.inventory_app_service import verify_agent_stock_movement
 
-            if step.action == "transfer" and call.metadata.get("idempotency_key") != (
-                task_execution_context(run, step)["idempotency_key"]
+            if step.action in {"stock_in", "stock_out", "transfer"} and (
+                call.metadata.get("idempotency_key") != task_execution_context(run, step)["idempotency_key"]
             ):
                 return _report("failed", "result_scope_mismatch", "task_scope")
-            return verify_agent_stock_movement(step, output, context)
+            return verify_agent_stock_movement(step, output, context, run=run, call=call)
         if sales_closed_loop:
             from app.application.sales.verification import (
                 verify_agent_closed_loop,
