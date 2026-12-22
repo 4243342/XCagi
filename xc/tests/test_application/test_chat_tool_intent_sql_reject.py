@@ -225,3 +225,40 @@ def test_long_word_coordinated_wrap_keeps_independent_evidence(task):
     from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
 
     assert requires_host_tool_evidence(task)
+
+
+@pytest.mark.parametrize(
+    "task,expected",
+    [
+        ("如何生成 Word 报告\n请根据生成 Word 的步骤解释一下操作原理？", False),
+        ("如何生成 Word 报告\n根据导出 docx 的说明讲解文件格式？", False),
+        ("How to generate a Word report\nPlease use the generate Word report example to explain the process?", False),
+        ("如何生成 Word 报告\n请根据制作 Word 文件的教程介绍操作流程？", False),
+        ("How to generate a Word report\nUsing the create a Word document example to describe the process?", False),
+        ("如何生成 Word 报告\n请根据生成 Word 的步骤制作 Word 文件", True),
+        ("如何生成 Word 报告\n根据导出 docx 的说明生成 Word 文件", True),
+        ("How to generate a Word report\nPlease use the generate Word report example to create a Word file", True),
+        ("如何生成 Word 报告\n请根据生成 Word 的步骤解释一下并生成 Word 文件", True),
+        (
+            "How to generate a Word report\nPlease use the generate Word report example "
+            "to explain and then export a Word file",
+            True,
+        ),
+        (
+            "如何生成 Word 报告\n请根据生成 Word 的步骤解释一下操作原理？"
+            + "背景材料。" * 1100
+            + "查询企业客户档案总数",
+            True,
+        ),
+        (
+            "How to generate a Word report\nPlease use the generate Word report example to explain the process?"
+            + "背景材料。" * 1100
+            + "Please create a Word file",
+            True,
+        ),
+    ],
+)
+def test_long_word_reference_action_keeps_main_directive(task, expected):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence(task + "背景材料。" * 1100) is expected

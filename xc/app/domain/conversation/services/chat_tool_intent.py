@@ -309,13 +309,39 @@ def _long_host_tool_evidence(value: str) -> bool:
         re.I,
     )
 
+    reference_intro = re.compile(
+        r"根据|按照|基于|参照|使用|用|\b(?:based on|using|use|following|according to)\b", re.I
+    )
+    reference_explanation = re.compile(
+        r"[ \t]*(?:word|docx)(?:[ \t]*(?:报告|文件|文档|格式))?[ \t]*的[ \t]*"
+        r"(?:步骤|说明|示例|例子|方法|流程|教程|文档|指南)(?:[ \t]*(?:来|去))?[ \t]*"
+        r"(?:解释|介绍|说明|讲解|描述)"
+        r"|[ \t]+(?:(?:a|the)[ \t]+)?(?:word|docx)(?:[ \t]+(?:report|file|document))?"
+        r"[ \t]+(?:example|instructions|steps|guide|tutorial|documentation)[ \t]+"
+        r"(?:to[ \t]+)?(?:explain|describe|teach|show|tell)\b",
+        re.I,
+    )
+
+    def is_creation_directive(prefix: re.Match[str], following: str) -> bool:
+        if explanation_or_negation.search(prefix.group()):
+            return False
+        if not reference_intro.search(prefix.group()):
+            return True
+        # A creation verb can be part of the referenced material, not the command.
+        reference = reference_explanation.match(following, prefix.end())
+        if reference is None:
+            return True
+        # Keep an actual subsequent creation request in the same directive guarded.
+        remainder = re.split(r"[。.!?！？;；\r\n]", following[reference.end() :], maxsplit=1)[0]
+        return _mentions_word_file_action(remainder)
+
     def split_creation_line(match: re.Match[str]) -> str:
         following = value[match.end() : match.end() + _MAX_CHAT_INTENT_CHARS]
         explicit = creation_prefix.match(following)
-        if explicit and not explanation_or_negation.search(explicit.group()):
+        if explicit and is_creation_directive(explicit, following):
             return "。"
         bare = bare_prefix.match(following)
-        if bare and not explanation_or_negation.search(bare.group()):
+        if bare and is_creation_directive(bare, following):
             # A bare verb may be an ordinary line wrap. Only separate it when
             # the preceding line already contains a complete Word action.
             previous = value[max(0, match.start() - _MAX_CHAT_INTENT_CHARS) : match.start()]
