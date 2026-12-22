@@ -1,55 +1,5 @@
 <template>
   <div class="workbench" :class="{ 'workbench--home': isWorkbenchHome }">
-    <nav class="wb-scene-nav">
-      <a
-        :href="router.resolve({ name: 'workbench-home' }).href"
-        class="wb-scene-nav-item"
-        :class="{ 'wb-scene-nav-item--active': isWorkbenchHome }"
-        @click.prevent="navigateTo({ name: 'workbench-home' })"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-          <path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z" />
-        </svg>
-        <span>首页</span>
-      </a>
-      <a
-        :href="router.resolve({ name: 'workbench-unified', query: { focus: 'employee' } }).href"
-        class="wb-scene-nav-item"
-        :class="{ 'wb-scene-nav-item--active': isEmployeeMakerNavActive }"
-        @click.prevent="navigateTo({ name: 'workbench-unified', query: { focus: 'employee' } })"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-          <circle cx="8" cy="5" r="2.5" />
-          <path d="M3 14c0-2.76 2.24-5 5-5s5 2.24 5 5" />
-        </svg>
-        <span>AI 员工制作</span>
-      </a>
-      <a
-        :href="router.resolve({ name: 'workbench-unified', query: { focus: 'modules' } }).href"
-        class="wb-scene-nav-item"
-        :class="{ 'wb-scene-nav-item--active': isModuleMakerNavActive }"
-        @click.prevent="navigateTo({ name: 'workbench-unified', query: { focus: 'modules' } })"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-          <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
-          <path d="M5 8h6M8 5v6" />
-        </svg>
-        <span>模块制作</span>
-      </a>
-      <a
-        :href="router.resolve({ name: 'workbench-employees' }).href"
-        class="wb-scene-nav-item"
-        :class="{ 'wb-scene-nav-item--active': myEmployeesNavActive }"
-        @click.prevent="navigateTo({ name: 'workbench-employees' })"
-      >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-          <circle cx="8" cy="5" r="2.5" />
-          <path d="M3 14c0-2.76 2.24-5 5-5s5 2.24 5 5" />
-        </svg>
-        <span>我的员工</span>
-      </a>
-      <span class="wb-scene-nav-brand" aria-hidden="true">XC</span>
-    </nav>
     <main class="workbench-main" :class="{ 'workbench-main--page-scroll': isPageScrollRoute }">
       <router-view v-slot="{ Component, route: childRoute }">
         <keep-alive :max="12">
@@ -112,23 +62,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { normalizeCreatorQuery } from '../domain/workbenchMakers'
 
 const router = useRouter()
 const route = useRoute()
 
 const isWorkbenchHome = computed(() => String(route.name || '') === 'workbench-home')
-const unifiedCreatorMode = computed(() => {
-  if (String(route.name || '') !== 'workbench-unified') return null
-  return normalizeCreatorQuery(route.query as Record<string, unknown>).mode
-})
-const isEmployeeMakerNavActive = computed(() => unifiedCreatorMode.value === 'employee')
-const isModuleMakerNavActive = computed(
-  () =>
-    unifiedCreatorMode.value === 'modules' ||
-    String(route.path || '').includes('/script-workflows'),
-)
-const myEmployeesNavActive = computed(() => String(route.name || '') === 'workbench-employees')
 const isChatTab = computed(() => String(route.name || '') === 'workbench-home')
 const isEmployeeTab = computed(() => String(route.name || '') === 'workbench-employees')
 const isPageScrollRoute = computed(() => {
@@ -170,57 +108,6 @@ async function navigateTo(routeLocation: Parameters<typeof router.push>[0]) {
   background: #0a0a0a;
 }
 
-.wb-scene-nav {
-  display: flex;
-  flex-direction: row;
-  gap: 2px;
-  padding: 0.5rem;
-  flex-shrink: 0;
-}
-
-.wb-scene-nav-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  color: rgba(240, 240, 245, 0.4);
-  text-decoration: none;
-  font-size: 12px;
-  font-weight: 500;
-  transition: all 180ms cubic-bezier(0.4, 0, 0.2, 1);
-  white-space: nowrap;
-}
-
-.wb-scene-nav-item:hover {
-  background: rgba(129, 140, 248, 0.08);
-  color: rgba(240, 240, 245, 0.7);
-}
-
-.wb-scene-nav-item--active {
-  background: rgba(129, 140, 248, 0.12);
-  color: rgba(240, 240, 245, 0.95);
-}
-
-.wb-scene-nav-item--soon {
-  opacity: 0.4;
-  cursor: default;
-  pointer-events: none;
-}
-
-.wb-scene-nav-brand {
-  margin-left: auto;
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: -0.5px;
-  background: linear-gradient(135deg, #1e3a5f 0%, #6366f1 50%, #0a0a0a 100%);
-  color: transparent;
-  background-clip: text;
-  -webkit-background-clip: text;
-  user-select: none;
-  pointer-events: none;
-}
-
 .workbench-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -236,65 +123,12 @@ async function navigateTo(routeLocation: Parameters<typeof router.push>[0]) {
 html[data-workbench-theme='light'] .workbench {
   background: #f5f5f7;
 }
-html[data-workbench-theme='light'] .wb-scene-nav-item {
-  color: #86868b;
-}
-html[data-workbench-theme='light'] .wb-scene-nav-item:hover {
-  background: rgba(0, 0, 0, 0.04);
-  color: #1d1d1f;
-}
-html[data-workbench-theme='light'] .wb-scene-nav-item--active {
-  background: rgba(0, 113, 227, 0.08);
-  color: #1d1d1f;
-}
-html[data-workbench-theme='light'] .wb-scene-nav-brand {
-  background: linear-gradient(135deg, #0071e3 0%, #1d1d1f 100%);
-  color: transparent;
-  background-clip: text;
-  -webkit-background-clip: text;
-}
-@media (max-width: 768px) {
-  html[data-workbench-theme='light'] .wb-scene-nav {
-    border-bottom-color: rgba(0, 0, 0, 0.08);
-  }
-}
 
 .wb-mobile-tabbar {
   display: none;
 }
 
 @media (max-width: 768px) {
-  .workbench--home .wb-scene-nav {
-    display: none;
-  }
-
-  .wb-scene-nav {
-    display: flex;
-    overflow-x: auto;
-    overflow-y: hidden;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    gap: 4px;
-    padding: 0.35rem 0.5rem;
-    padding-left: max(3rem, env(safe-area-inset-left));
-    padding-right: max(0.5rem, env(safe-area-inset-right));
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  }
-
-  .wb-scene-nav::-webkit-scrollbar {
-    display: none;
-  }
-
-  .wb-scene-nav-brand {
-    display: none;
-  }
-
-  .wb-scene-nav-item {
-    flex-shrink: 0;
-    font-size: 11px;
-    padding: 5px 9px;
-  }
-
   .wb-mobile-tabbar {
     display: flex;
     flex-direction: row;
