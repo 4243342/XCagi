@@ -10,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import (
     AgentArtifact,
+    AgentOrchestrator,
     AgentRun,
     AgentStep,
     InMemoryAgentRunRepository,
@@ -19,11 +20,13 @@ from app.application.agent_orchestrator import (
     SQLAlchemyAgentRunRepository,
     ToolCall,
 )
+from app.application.agent_orchestrator.run_models import RunContextScope
+from app.application.agent_orchestrator.run_sql_repository import preserve_run_evidence
+from app.db.models.agent import AgentRunRecord
 from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 def test_retry_reuses_saved_chat_plan_without_another_model_request(monkeypatch):
-    from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
     service = AgentOrchestrator(repository=InMemoryAgentRunRepository())
@@ -62,24 +65,16 @@ def test_sql_tenant_filter_precedes_limit_across_streaming_batches(scope_book, t
     # Desired records are older than more than two streaming batches of
     # another tenant's records belonging to the same user.
     for index in range(2):
-        run = AgentRun(user_id="owner", message=f"target-{index}")
-        run.metadata["runtime_context"] = {"tenant_id": tenant}
-        run.metadata["task_context"] = {"task_id": f"target-{index}"}
+        run = _scope_run("owner", f"target-{index}", tenant=tenant)
         repo.save(run)
         expected.insert(0, run.run_id)
     with factory.begin() as db:
         for index in range(205):
-            run = AgentRun(user_id="owner", message=f"other-{index}")
-            run.metadata["runtime_context"] = {"tenant_id": "other"}
-            run.metadata["task_context"] = {"task_id": f"other-{index}"}
-            repo.save_in_session(db, run)
+            repo.save_in_session(db, _scope_run("owner", f"other-{index}", tenant="other"))
     legacy = AgentRun(user_id="owner", message="no tenant")
     legacy.metadata["task_context"] = {"task_id": "legacy"}
     repo.save(legacy)
-    outsider = AgentRun(user_id="different-user", message="same tenant other user")
-    outsider.metadata["runtime_context"] = {"tenant_id": tenant}
-    outsider.metadata["task_context"] = {"task_id": "outsider"}
-    repo.save(outsider)
+    repo.save(_scope_run("different-user", "outsider", tenant=tenant, message="same tenant other user"))
     fresh = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
     for tenant_id, limit, ids in (
         (str(tenant), 2, expected), (str(tenant), 1, expected[:1]),
@@ -124,8 +119,6 @@ def test_sql_mod_filter_precedes_limit_across_batches(scope_book):
 def test_runtime_scope_keeps_legacy_scalar_and_alias_semantics(
     scope_book, tenant, mod, session, revision
 ):
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
     scope = RunContextScope(str(tenant), str(mod), str(session), int(revision))
     for repository in (InMemoryAgentRunRepository(), scope_book[0]):
         run = AgentRun("owner", "legacy identity")
@@ -152,8 +145,6 @@ def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
     from unittest.mock import MagicMock
 
     from app.application.agent_orchestrator import run_sql_repository
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
     repo = SQLAlchemyAgentRunRepository(session_factory=MagicMock())
     monkeypatch.setattr(repo, "_ensure_schema", lambda: None)
     monkeypatch.setattr(
@@ -185,22 +176,23 @@ def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
     assert "SET LOCAL cursor_tuple_fraction = 1.0" in executed_sql
 
 
+def _session_context():
+    return {
+        "tenant_id": "tenant",
+        "mod_id": "mod",
+        "session_id": "session",
+        "_conversation_revision": 0,
+    }
+
+
 @pytest.mark.parametrize("backend", ["memory", "sql"])
 def test_status_filter_precedes_matches_and_limit(scope_book, backend):
-    from app.application.agent_orchestrator import AgentOrchestrator
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
     repository = InMemoryAgentRunRepository() if backend == "memory" else scope_book[0]
     for index, status in enumerate(("waiting_user", "waiting_user", "completed")):
         run = AgentRun("owner", f"run-{index}")
         run.status = status
         run.plan_id = "wanted" if index != 1 else "different"
-        run.metadata["runtime_context"] = {
-            "tenant_id": "tenant",
-            "mod_id": "mod",
-            "session_id": "session",
-            "_conversation_revision": 0,
-        }
+        run.metadata["runtime_context"] = _session_context()
         repository.save(run)
         if index == 0:
             wanted = run.run_id
@@ -221,16 +213,8 @@ def test_status_filter_precedes_matches_and_limit(scope_book, backend):
 
 
 def test_sql_waiting_query_does_not_deserialize_completed_history(scope_book, monkeypatch):
-    from app.application.agent_orchestrator import AgentOrchestrator
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
     repository, factory = scope_book
-    runtime = {
-        "tenant_id": "tenant",
-        "mod_id": "mod",
-        "session_id": "session",
-        "_conversation_revision": 0,
-    }
+    runtime = _session_context()
     waiting = AgentRun("owner", "original waiting run")
     waiting.status = "waiting_user"
     waiting.metadata["runtime_context"] = runtime
@@ -481,11 +465,25 @@ def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(tmp_
             engine.dispose()
 
 
+def test_parent_receipts_keep_sql_order_and_detach_only_retained_evidence():
+    parent = _scope_run("owner", "parent", "mod")
+    identity = {"parent_run_id": parent.run_id, "tenant_id": "tenant-1"}
+    prior = dict(identity, status="completed", final_output={"rows": []})
+    incoming = copy.deepcopy(parent)
+    parent.metadata["child_results"] = {"a": prior, "b": dict(prior), "c": identity}
+    updated = dict(identity, status="running")
+    incoming.metadata["child_results"] = {"new": updated, "b": updated, "c": updated}
+    preserve_run_evidence(incoming, parent)
+    merged = incoming.metadata["child_results"]
+    assert list(merged) == ["a", "b", "c", "new"]
+    assert merged["new"] is merged["c"] is updated
+    assert merged["a"] == merged["b"] == prior
+    assert merged["a"]["final_output"] is merged["b"]["final_output"]
+    merged["b"]["final_output"]["rows"].append("isolated")
+    assert not prior["final_output"]["rows"]
+
+
 def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(tmp_path):
-    import copy
-
-    import pytest
-
     engine = create_engine(f"sqlite:///{tmp_path / 'handoff-parent.db'}")
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     repo = SQLAlchemyAgentRunRepository(session_factory=factory)
@@ -632,12 +630,7 @@ def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions)
 
 def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None:
     repo, _ = scope_book
-    run = AgentRun(user_id="owner", message="first")
-    run.metadata["task_context"] = {"task_id": "task-1"}
-    run.metadata["runtime_context"] = {
-        "tenant_id": "t1",
-        "_mod_authorization": {"mod_id": "m1"},
-    }
+    run = _scope_run("owner", "task-1", "m1", tenant="t1", message="first")
     repo.save(run)
 
     assert repo.list_run_scopes(user_id="owner") == {"task-1": [("owner", "t1", "m1")]}
@@ -646,10 +639,7 @@ def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None
     ]
 
     # 授权归属直接读取已提交状态，新的运行必须立即参与过滤。
-    extra = AgentRun(user_id="owner", message="second")
-    extra.metadata["task_context"] = {"task_id": "task-2"}
-    extra.metadata["runtime_context"] = {"tenant_id": "t2"}
-    repo.save(extra)
+    repo.save(_scope_run("owner", "task-2", tenant="t2", message="second"))
     scopes = repo.list_run_scopes(user_id="owner")
     assert scopes["task-2"] == [("owner", "t2", "")]
     assert scopes["task-1"] == [("owner", "t1", "m1")]
@@ -659,13 +649,12 @@ def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None
     assert repo.list_run_scopes(user_id="owner", task_ids=set()) == {}
 
 
-def _scope_run(user_id: str, task_id: str, mod_id: str) -> AgentRun:
-    run = AgentRun(user_id=user_id, message=task_id)
+def _scope_run(user_id, task_id, mod_id=None, *, tenant="tenant-1", message=None) -> AgentRun:
+    run = AgentRun(user_id=user_id, message=message or task_id)
     run.metadata["task_context"] = {"task_id": task_id}
-    run.metadata["runtime_context"] = {
-        "tenant_id": "tenant-1",
-        "_mod_authorization": {"mod_id": mod_id},
-    }
+    run.metadata["runtime_context"] = {"tenant_id": tenant}
+    if mod_id is not None:
+        run.metadata["runtime_context"]["_mod_authorization"] = {"mod_id": mod_id}
     return run
 
 
@@ -733,20 +722,15 @@ def test_sql_task_query_preserves_metadata_identity(scope_book, task_id) -> None
         run.run_id
     ]
     assert repo.list_task_runs(user_id="other-owner", task_id=expected) == []
-    assert repo.list_run_scopes(user_id="owner") == (
-        {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
-    )
-    assert repo.list_run_scopes(user_id="owner", task_ids={expected}) == (
-        {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
-    )
+    scopes = {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
+    assert repo.list_run_scopes(user_id="owner") == scopes
+    assert repo.list_run_scopes(user_id="owner", task_ids={expected}) == scopes
     assert repo.recent_task_refs(user_id="owner", tenant_id="tenant-1") == (
         [(run.run_id, expected, "tenant-1")] if expected else []
     )
 
 
 def test_sql_projection_skips_malformed_payload_without_losing_valid_runs(scope_book) -> None:
-    from app.db.models.agent import AgentRunRecord
-
     repo, factory = scope_book
     valid = _scope_run("owner", "valid", "allowed-mod")
     broken = _scope_run("owner", "broken", "other-mod")
@@ -789,15 +773,10 @@ def test_sql_projection_preserves_existing_scope_for_nonfinite_run_data(scope_bo
 
 
 def test_scope_projection_preserves_immutable_authority_for_nonmaximum_rows(tmp_path, monkeypatch, scope_book):
-    from app.db.models.agent import AgentRunRecord
-
     monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(scope_book))
     repository, factory = scope_book
-    target = AgentRun(user_id="owner", message="target", updated_at="2026-01-01T00:00:00")
-    target.metadata = {
-        "task_context": {"task_id": "original-task"},
-        "runtime_context": {"tenant_id": "tenant", "_mod_authorization": {"mod_id": "a"}},
-    }
+    target = _scope_run("owner", "original-task", "a", tenant="tenant", message="target")
+    target.updated_at = "2026-01-01T00:00:00"
     latest = AgentRun(user_id="owner", message="latest", updated_at="2099-01-01T00:00:00")
     repository.save(target)
     repository.save(latest)

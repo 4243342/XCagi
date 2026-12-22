@@ -505,13 +505,7 @@ def _bound_parent_metadata_copies(monkeypatch, parent_id, call_count):
         value = original(binding)
         if binding.run_id == parent_id:
             copied["call_rows"] += len(value.get("calls", {}))
-            # A complete batch may copy its input/output a bounded number of
-            # times. It must not recopy C parent rows for each of U children.
-            assert copied["call_rows"] <= 4 * call_count, (
-                "whole-parent metadata copy work exceeded the linear batch budget",
-                copied["call_rows"],
-                call_count,
-            )
+            assert copied["call_rows"] <= 4 * call_count, "whole-parent copy budget exceeded"
         return value
 
     monkeypatch.setattr(XiaoxBinding, "metadata", property(read))
@@ -547,15 +541,7 @@ def test_real_sql_thousand_distinct_receipts_bound_parent_copy_work(monkeypatch,
     for row in rows:
         assert all(
             row[key] == original_calls[row["call_id"]][key]
-            for key in (
-                "child_task_id",
-                "child_run_id",
-                "fingerprint",
-                "tool_id",
-                "action",
-                "params",
-                "generation",
-            )
+            for key in ("child_task_id", "child_run_id", "fingerprint", "tool_id", "action", "params", "generation")
         )
         receipt = row["receipt"]
         assert (
@@ -596,12 +582,26 @@ def test_real_sql_resume_failures_bound_parent_copy_work(monkeypatch, trusted_ac
     assert store.repository.get(parent.run_id).to_dict() == before
 
 
+def test_private_receipt_fields_are_removed_and_secrets_masked_at_every_depth():
+    data = {"_runtime": 1, "items": [{"_id": 2, "name": "ok", "api_key": "hidden"}, "Bearer sample"]}
+    assert receipts._safe_output([data, "sk-sample"]) == [
+        {"items": [{"name": "ok", "api_key": "***"}, "***"]}, "***"
+    ]
+    assert data["items"][0]["api_key"] == "hidden" and data["_runtime"] == 1
+
+
 def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
     monkeypatch, trusted_actor
 ):
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     store, parent, _, _ = _real_sql_receipt_batch(trusted_actor(role="admin"), 2)
-    original = store.receipt_snapshot(parent.run_id)
+    from app.application.agent_orchestrator import result_verification as verification
+
+    with monkeypatch.context() as observed:
+        check = Mock(wraps=verification._verified_effect_for_call)
+        observed.setattr(verification, "_verified_effect_for_call", check)
+        original = store.receipt_snapshot(parent.run_id)
+        assert check.call_count == 4  # two children, each independently observed twice
     binding = store.get(parent.run_id)
     call = binding.run.metadata["xiaox_runtime"]["calls"]["c0000"]
     before = copy.deepcopy(binding.run.to_dict())
@@ -609,12 +609,12 @@ def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
     receipt = receipts.read_call_receipt(store, binding, call)
     assert receipt["verified"] is True
     assert binding.run.to_dict() == before
-    # A consumer may edit its returned representation without changing the
-    # supplied binding, its original persisted receipt or the child SQL row.
-    receipt["tool_calls"][0]["output"]["data"][0]["name"] = "Consumer edit"
-    receipt["result_manifest"]["sources"][0]["evidence"][0]["output"]["data"][0]["name"] = (
-        "Another consumer edit"
-    )
+    alias, sibling, _ = store.receipt_snapshot(parent.run_id)
+    assert alias["call_id"] == "alias" and sibling["call_id"] == "c0000"
+    for item in (receipt, alias["receipt"]):
+        item["tool_calls"][0]["output"]["data"][0]["name"] = "Edit"
+        item["result_manifest"]["sources"][0]["evidence"][0]["output"]["data"][0]["name"] = "Edit"
+    assert sibling == original[1] and store.receipt_snapshot(parent.run_id) == original
     assert binding.run.to_dict() == before
     assert store.repository.get(parent.run_id).to_dict() == before
     assert store.repository.get(call["child_run_id"]).to_dict() == child_before

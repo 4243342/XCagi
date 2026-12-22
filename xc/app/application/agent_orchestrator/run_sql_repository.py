@@ -749,16 +749,18 @@ def preserve_run_evidence(
         run.metadata["stream_tool_audit"] = [audit[key] for key in sorted(audit)]
     if "receipt" in previous.final_output:
         run.final_output.setdefault("receipt", copy.deepcopy(previous.final_output["receipt"]))
-    children = copy.deepcopy(old.get("child_results") or {})
+    originals = old.get("child_results") or {}
+    children = {}
+    tenant = tenant_id_of_run(run)
     terminal = AGENT_TERMINAL_STATES
     for child_id, receipt in (run.metadata.get("child_results") or {}).items():
         if (
             not isinstance(receipt, dict)
             or receipt.get("parent_run_id") != run.run_id
-            or receipt.get("tenant_id") != tenant_id_of_run(run)
+            or receipt.get("tenant_id") != tenant
         ):
             raise ValueError("child result does not belong to this parent run")
-        prior = children.get(child_id)
+        prior = originals.get(child_id)
         if prior is not None:
             if any(
                 prior.get(key) != receipt.get(key)
@@ -771,8 +773,16 @@ def preserve_run_evidence(
                 if prior != receipt:
                     raise ValueError("terminal child result cannot change")
         children[child_id] = receipt
-    if children:
-        run.metadata["child_results"] = children
+    if originals and children:
+        # Keep SQL order and shared references, copying only retained evidence.
+        merged = {**originals, **children}
+        memo = {id(originals): merged}
+        for key, value in originals.items():
+            if key not in children:
+                merged[key] = copy.deepcopy(value, memo)
+        children = merged
+    if originals or children:
+        run.metadata["child_results"] = children or copy.deepcopy(originals)
     if not allow_safe_retry and previous.status in terminal and "control" in old:
         # A delayed whole-run save may contribute receipts, but it cannot erase
         # or replace the command that permanently stopped the original run.

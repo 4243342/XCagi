@@ -271,9 +271,10 @@ def test_invalid_review_progress_cannot_admit_a_new_attempt(review_task, field, 
     assert not checkpoint.resumable_verification(run, [], respect_backoff=False)
 
 
-def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions):
+def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions, mocker):
     from sqlalchemy import event, update
 
+    from app.application.agent_orchestrator import run_record_mapping
     from app.application.agent_orchestrator.run_models import AgentRun
     from app.application.agent_runtime import verification_budget as budget
 
@@ -291,12 +292,20 @@ def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions)
             if "agent_runs" in statement:
                 statements.append(statement)
 
+        decode = mocker.spy(run_record_mapping, "_record_to_run")
         assert budget.fence_time_observations(db, parent)
+        assert decode.call_count == 0
         assert sum(sql.startswith("SELECT") for sql in statements) == 1
         if db.get_bind().dialect.name == "postgresql":
             assert "FOR NO KEY UPDATE" in statements[0]
         else:
             assert statements[0].startswith("UPDATE")
+        last.payload_json = " " + last.payload_json
+        db.flush()
+        assert budget.fence_time_observations(db, parent) and decode.call_count == 1
+        last.payload_json = json.dumps({**snapshots[last.run_id], "user_id": "other"})
+        db.flush()
+        assert not budget.fence_time_observations(db, parent)
         db.execute(
             update(AgentRunRecord)
             .where(AgentRunRecord.run_id == last.run_id)

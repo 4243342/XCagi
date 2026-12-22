@@ -241,7 +241,9 @@ class XiaoxBindingStore:
                 if previous is None:
                     raise XiaoxBindingError("binding_missing", "原任务不存在")
                 self._reject_legacy_binding(previous)
-                current = copy.deepcopy(previous)
+                # Fresh SQL metadata is a JSON tree. Clone it independently of the CAS snapshot.
+                cloned = json.loads(json.dumps(previous.metadata, ensure_ascii=False))
+                current = copy.deepcopy(previous, {id(previous.metadata): cloned})
                 metadata = current.metadata.setdefault(_KEY, {})
                 if generation is not None:
                     self._validate_current(current, metadata, generation, check_budget=check_budget)

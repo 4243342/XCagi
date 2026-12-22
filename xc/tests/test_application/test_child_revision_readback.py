@@ -133,8 +133,9 @@ def test_detail_can_be_read_directly_when_history_is_damaged(damage, runtime_typ
         assert requires_retry_reconciliation(run)
 
 
+@pytest.mark.parametrize("customers", [0, 100, 300])
 def test_wide_plan_checks_every_original_step_and_projected_output(
-    mod_histories, monkeypatch, tmp_path
+    mod_histories, monkeypatch, tmp_path, customers
 ):
     actors, client = mod_histories
     actor = actors["private-a"]
@@ -151,7 +152,18 @@ def test_wide_plan_checks_every_original_step_and_projected_output(
         for i in range(300)
     ]
     run.final_output = {"node_outputs": {step.node_id: step.output for step in run.steps}}
-    run.final_output["node_outputs"]["299"]["message"] = "最后一步已完成"
+    expected = "最后一步已完成"
+    run.final_output["node_outputs"]["299"]["message"] = expected
+    if customers:
+        report = "\n".join(f"明光-{i:05} EX-{i:05}" for i in range(customers))
+        run.metadata["runtime_type"] = "xiaox"
+        run.final_output["xiaox_result"] = {
+            "runtime": "xiaox", "run_id": run.run_id, "execution_state": "completed", "ok": True,
+            "business_completed": True,
+            "output": report + "\npassword=fixture-secret\n" + expected,
+            "goal_response": "内部核验内容",
+        }
+        expected = report + "\npassword=[已隐藏]\n" + expected
     SQLAlchemyAgentRunRepository(session_factory=actor.factory).save(run)
     reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     monkeypatch.setattr(run_repository, "get_agent_run_repository", lambda: reopened)
@@ -161,7 +173,7 @@ def test_wide_plan_checks_every_original_step_and_projected_output(
     assert child_result_state(run) == "completed"
     path = "/api/conversations/shared?turn_id=wide"
     turn = client.get(path, headers=actor.headers).json()["turn_receipt"]
-    assert turn["message"] == "最后一步已完成" and turn["status"] == "completed"
+    assert turn["message"] == expected and turn["status"] == "completed"
     assert dispatched_run_state(run) == ("succeeded", "")
     assert run_execution_receipt(run)["success"]
     assert not task_from_run(run).metadata["reconciliation_required"]
@@ -169,7 +181,7 @@ def test_wide_plan_checks_every_original_step_and_projected_output(
     with actor.factory.begin() as db:
         db.get(UserSession, actor.session_row_id).entitled_mod_ids_json = "[]"
     denied = client.get(path, headers=actor.headers)
-    assert denied.status_code == 403 and "最后一步" not in denied.text
+    assert denied.status_code == 403 and "最后一步" not in denied.text and "明光-" not in denied.text
     run.steps[0].output["outcome_unknown"] = True
     assert child_result_state(run) == dispatched_run_state(run)[0] == "unknown"
     del run.steps[0].output["outcome_unknown"]

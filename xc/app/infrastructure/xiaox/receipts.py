@@ -130,11 +130,7 @@ def resume_error(
 
 
 def _safe_output(value: Any) -> Any:
-    if isinstance(value, dict):
-        return redact({k: _safe_output(v) for k, v in value.items() if not str(k).startswith("_")})
-    if isinstance(value, list):
-        return [_safe_output(v) for v in value]
-    return value
+    return redact(value, omit_private=True)
 
 
 def _unknown(call: dict[str, Any]) -> dict[str, Any]:
@@ -174,10 +170,7 @@ def _verified_step(run: AgentRun, step: Any, record: Any) -> bool:
 
 def _pending_step(run: AgentRun, step: Any, record: Any) -> bool:
     """An acknowledged effect can wait while its host is parked for readback."""
-    from app.application.agent_orchestrator.result_verification import (
-        _binding_valid,
-        pending_execution_receipt,
-    )
+    from app.application.agent_orchestrator.result_verification import pending_execution_receipt
 
     if (
         run.status != "blocked"
@@ -198,12 +191,15 @@ def _pending_step(run: AgentRun, step: Any, record: Any) -> bool:
         )
     ):
         return False
+    return _bound_call(run, step, record)
+
+
+def _bound_call(run: AgentRun, step: Any, record: Any) -> bool:
+    from app.application.agent_orchestrator.result_verification import _binding_valid
+
     try:
         return _binding_valid(
-            run,
-            step,
-            record,
-            run.metadata.get("runtime_context") or {},
+            run, step, record, run.metadata.get("runtime_context") or {},
             record.metadata.get("verification_contract"),
         )
     except (KeyError, TypeError, ValueError, OverflowError):
@@ -212,8 +208,6 @@ def _pending_step(run: AgentRun, step: Any, record: Any) -> bool:
 
 def _failed_execution_receipt(child: Any, step: Any, record: Any) -> dict[str, Any] | None:
     """Project only the bound, frozen original rejection; never infer from failure."""
-    from app.application.agent_orchestrator.result_verification import _binding_valid
-
     if (
         record is None
         or child.status != "failed"
@@ -223,18 +217,8 @@ def _failed_execution_receipt(child: Any, step: Any, record: Any) -> dict[str, A
         or step.status != "failed"
         or record.status != "failed"
         or not execution_result_proven_not_executed(record.output)
+        or not _bound_call(child, step, record)
     ):
-        return None
-    try:
-        if not _binding_valid(
-            child,
-            step,
-            record,
-            child.metadata.get("runtime_context") or {},
-            record.metadata.get("verification_contract"),
-        ):
-            return None
-    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     execution = record.output["execution"]
     return {key: execution[key] for key in ("outcome", "committed", "effect") if key in execution}
@@ -242,31 +226,27 @@ def _failed_execution_receipt(child: Any, step: Any, record: Any) -> dict[str, A
 
 def _settled_call(child: AgentRun, step: Any, record: Any) -> str:
     """Check every original attempt, including superseded writes, against its binding."""
-    from app.application.agent_orchestrator.result_verification import (
-        _accepted_report_valid,
-        _binding_valid,
-    )
+    from app.application.agent_orchestrator.result_verification import _accepted_report_valid
 
     if step is None or record.status not in {"completed", "failed"}:
         return ""
     if execution_result_outcome_unknown(record.output, include_execution=True):
         return ""
     contract = record.metadata.get("verification_contract")
-    original = replace(
-        step, params=copy.deepcopy(record.params), output=copy.deepcopy(record.output)
-    )
+    # Both validators read the original attempt without mutating it. The
+    # accepted report already validates its binding for completed writes.
+    original = replace(step, params=record.params, output=record.output)
+    if not isinstance(contract, dict):
+        return ""
+    if contract.get("read_only") is True:
+        return "read" if _bound_call(child, original, record) else ""
+    if record.status == "failed":
+        return "not_executed" if (
+            _bound_call(child, original, record) and execution_result_proven_not_executed(record.output)
+        ) else ""
     try:
-        if not _binding_valid(
-            child, original, record, child.metadata.get("runtime_context") or {}, contract
-        ):
-            return ""
-        if contract.get("read_only") is True:
-            return "read"
-        if record.status == "failed" and execution_result_proven_not_executed(record.output):
-            return "not_executed"
         if (
-            record.status == "completed"
-            and (record.metadata.get("verification") or {}).get("status") == "verified"
+            (record.metadata.get("verification") or {}).get("status") == "verified"
             and _accepted_report_valid(child, original, record)
         ):
             return "verified_effect"
@@ -1138,7 +1118,9 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
     from app.infrastructure.xiaox.qualification import apply_record_call
 
     binding = store.get(run_id)
-    original = binding.metadata
+    # The repository returns a detached run. This snapshot remains read only;
+    # every CAS attempt receives its own independently loaded mutable parent.
+    original = binding.run.metadata["xiaox_runtime"]
     store._validate_goal(binding.run, original)
     calls = original.get("calls", {})
     aliases = receipt_groups(calls)
@@ -1239,7 +1221,10 @@ def refresh_receipt_snapshot(store: XiaoxBindingStore, run_id: str) -> list[dict
         fold_runtime_time(store.repository, run, metadata)
         attach_verified_child_artifacts(store, run, current.values())
 
-    saved = store.update(run_id, collect, skip_unchanged=True).metadata.get("calls", {})
+    # update() reopens the committed SQL row. Its fresh copy belongs to this
+    # caller; the parent and the previously observed children are not borrowed.
+    committed = store.update(run_id, collect, skip_unchanged=True)
+    saved = committed.run.metadata["xiaox_runtime"].get("calls", {})
     return [
         {"call_id": call_id, **saved[call_id]}
         for call_id in sorted(saved, key=lambda key: (saved[key].get("created_at", ""), key))

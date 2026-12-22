@@ -94,12 +94,13 @@ def _publish(ledger, parent, children):
     ledger.queue.enqueue(parent)
 
 
-@pytest.mark.parametrize("damage", ["conflict", "missing", "invalid"])
+@pytest.mark.parametrize("damage", ["conflict", "missing", "invalid", "budget_missing", "charged"])
 def test_sibling_admission_refreshes_once_and_preserves_failure_order(admission_sessions, damage):
     from app.application.agent_orchestrator.subtask_contract_sql import bind_new_subtask
 
     runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
-    parent = _run("parent")
+    budget = damage in {"budget_missing", "charged"}
+    parent = _run("parent", context={"ai_cost_budget_units": 0} if budget else {})
     runs.save(parent)
     for task in ("first", "second"):
         runs.save(_run(task, parent=parent))
@@ -113,7 +114,7 @@ def test_sibling_admission_refreshes_once_and_preserves_failure_order(admission_
         original = db.query(AgentRunRecord).filter_by(run_id=second)
         if damage == "invalid":
             original.update({AgentRunRecord.payload_json: "{}"}, synchronize_session=False)
-        else:
+        elif not budget:
             original.delete(synchronize_session=False)
 
         @event.listens_for(db.connection(), "before_cursor_execute")
@@ -121,13 +122,23 @@ def test_sibling_admission_refreshes_once_and_preserves_failure_order(admission_
             values = tuple(params.values()) if isinstance(params, dict) else params
             if sql.startswith("SELECT") and {first, second}.intersection(values):
                 reads.append(values)
+                # Change SQL after identity admission but before the cost read.
+                if budget and len(reads) == 2:
+                    if damage == "budget_missing":
+                        original.delete(synchronize_session=False)
+                    else:
+                        data = json.loads(stale.payload_json)
+                        data["metadata"]["ai_cost_units_total"] = 1
+                        original.update({"payload_json": json.dumps(data)}, synchronize_session=False)
 
         with pytest.raises(SubtaskContractError) as exc:
             bind_new_subtask(db, runs, candidate)
-        assert exc.value.code == (
-            "subtask_identity_conflict" if damage == "conflict" else "subtask_receipt_unavailable"
-        )
-        assert reads == [(first, stale.run_id)]
+        assert exc.value.code == {
+            "conflict": "subtask_identity_conflict",
+            "charged": "subtask_budget_exceeded",
+            "budget_missing": "subtask_budget_unknown",
+        }.get(damage, "subtask_receipt_unavailable")
+        assert reads == [(first, stale.run_id)] * (2 if budget else 1)
 
 
 def test_child_cost_groups_aliases_per_task_using_independent_maxima():

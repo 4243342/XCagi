@@ -10,7 +10,11 @@ import pytest
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
-from app.infrastructure.xiaox.lifecycle import PROTOCOL
+from app.infrastructure.xiaox.lifecycle import (
+    PROTOCOL,
+    host_parallel_read_limit,
+    parallel_read_capacity,
+)
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_runtime import event
 from tests.test_application.test_agent_task_admission import (
@@ -111,23 +115,22 @@ def test_duplicate_and_late_start_survive_reopen_without_writes(lifecycle):
     for notice in notices:
         assert not _record(state, notice, store=reopened)
     assert not _record(state, _notice("item/started"), store=reopened)
-    assert reopened.get(state.run.run_id).run.to_dict() == before
     run = reopened.get(state.run.run_id).run
+    assert run.to_dict() == before
     native = run.metadata["xiaox_runtime"]["lifecycle"]
     assert native["sequence"] == 3
     assert native["turns"]["turn-one"]["state"] == "completed"
     assert native["turns"]["turn-one"]["items"]["item-one"]["native_status"] == "completed"
-    assert [e.data["sequence"] for e in _events(run)] == [1, 2, 3]
-    assert all(e.data["run_id"] == run.run_id for e in _events(run))
-    assert "private answer" not in repr([e.to_dict() for e in _events(run)])
-    summaries = [
-        e for e in _events(run) if e.data.get("stage_summary")
-    ]
+    events = _events(run)
+    assert [e.data["sequence"] for e in events] == [1, 2, 3]
+    assert all(e.data["run_id"] == run.run_id for e in events)
+    assert "private answer" not in repr([e.to_dict() for e in events])
+    summaries = [e for e in events if e.data.get("stage_summary")]
     assert len(summaries) == 1
     assert summaries[0].event_type == "runtime.xiaox.turn.completed"
     assert "阶段性总结" in summaries[0].data["stage_summary"]
     assert "不代表业务成功" in summaries[0].data["stage_summary"]
-    assert summaries[0].event_id == _events(run)[-1].event_id
+    assert summaries[0].event_id == events[-1].event_id
 
 
 @pytest.mark.parametrize(
@@ -227,6 +230,8 @@ def test_cas_retry_keeps_other_committed_facts_and_no_phantom_event(lifecycle, m
     def concurrent_update(candidate, previous, **options):
         nonlocal calls
         calls += 1
+        assert candidate.metadata["xiaox_runtime"] is not previous.metadata["xiaox_runtime"]
+        assert candidate.metadata["runtime_context"] is not previous.metadata["runtime_context"]
         if calls == 1:
             other = _reopen(lifecycle).repository
             observed = other.get(previous.run_id)
@@ -422,8 +427,7 @@ def test_new_generation_cannot_replace_unconfirmed_native_dispatch(lifecycle, ob
     if observed_terminal:
         assert _record(state, _notice("turn/completed", "completed"))
     state.store.close(state.run.run_id, "waiting_user", generation=state.generation)
-    grant = state.store.create(state.run.run_id)
-    generation = grant.binding.metadata["generation"]
+    generation = state.store.create(state.run.run_id).binding.generation
     before = state.store.get(state.run.run_id).run.to_dict()
     if not observed_terminal:
         with binding_error("runtime_event_reconciliation_required"):
@@ -435,16 +439,9 @@ def test_new_generation_cannot_replace_unconfirmed_native_dispatch(lifecycle, ob
         _reopen(state).begin_runtime_attempt(
             state.run.run_id, generation=generation, host_attempt=1
         )
-        assert (
-            state.store.get(state.run.run_id).metadata["runtime_attempt"]["generation"]
-            == generation
-        )
-        assert (
-            state.store.get(state.run.run_id).metadata["lifecycle"]["turns"]["turn-one"][
-                "generation"
-            ]
-            == state.generation
-        )
+        current = state.store.get(state.run.run_id).metadata
+        assert current["runtime_attempt"]["generation"] == generation
+        assert current["lifecycle"]["turns"]["turn-one"]["generation"] == state.generation
 
 
 @pytest.mark.parametrize("failure_point", ["admission", "commit"])
@@ -678,8 +675,6 @@ def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle, mo
 
 
 def test_parallel_read_capacity_reports_actual_fence(lifecycle, monkeypatch):
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
     monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "6")
     limit = 6
 
@@ -698,8 +693,6 @@ def test_parallel_read_capacity_reports_actual_fence(lifecycle, monkeypatch):
 
 
 def test_parallel_capacity_keeps_unknown_and_approval_fences():
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
     base = {"child_task_id": "task-a", "read_only": True, "parallel_read": True}
     for row in (
         {**base, "state": "unknown"},
@@ -710,9 +703,8 @@ def test_parallel_capacity_keeps_unknown_and_approval_fences():
     done = {**base, "state": "failed"}
     assert parallel_read_capacity({"calls": {"a": done}})["available_parallel_read_slots"] > 0
 
-def test_parallel_read_limit_is_host_controlled(monkeypatch):
-    from app.infrastructure.xiaox.lifecycle import host_parallel_read_limit, parallel_read_capacity
 
+def test_parallel_read_limit_is_host_controlled(monkeypatch):
     monkeypatch.delenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", raising=False)
     monkeypatch.setattr("app.infrastructure.xiaox.lifecycle.os.sched_getaffinity", lambda _: set(range(6)), raising=False)
     assert host_parallel_read_limit() == 6
@@ -731,6 +723,15 @@ def test_parallel_read_limit_is_host_controlled(monkeypatch):
     assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 0
 
 
+@pytest.fixture
+def claimed_read(monkeypatch):
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    return {
+        "child_task_id": "same-child", "state": "claimed", "parallel_read": True,
+        "read_only": True, "fingerprint": "original",
+    }
+
+
 @pytest.mark.parametrize("restrictive_first", [False, True])
 @pytest.mark.parametrize(
     "restrictive",
@@ -743,19 +744,9 @@ def test_parallel_read_limit_is_host_controlled(monkeypatch):
     ],
 )
 def test_parallel_slots_preserve_strictest_original_child_observation(
-    monkeypatch, restrictive_first, restrictive
+    claimed_read, restrictive_first, restrictive
 ):
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
-    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
-    original = {
-        "child_task_id": "same-child",
-        "state": "claimed",
-        "parallel_read": True,
-        "read_only": True,
-        "fingerprint": "original",
-    }
-    rows = [("original", original), ("alias", {**original, **restrictive})]
+    rows = [("original", claimed_read), ("alias", {**claimed_read, **restrictive})]
     if restrictive_first:
         rows.reverse()
     projection = parallel_read_capacity({"calls": dict(rows)})
@@ -763,18 +754,8 @@ def test_parallel_slots_preserve_strictest_original_child_observation(
     assert projection["available_parallel_read_slots"] == 0
 
 
-def test_parallel_slots_count_consistent_receipt_aliases_once(monkeypatch):
-    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
-
-    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
-    call = {
-        "child_task_id": "same-child",
-        "state": "claimed",
-        "parallel_read": True,
-        "read_only": True,
-        "fingerprint": "original",
-    }
-    result = parallel_read_capacity({"calls": {"first": call, "alias": dict(call)}})
+def test_parallel_slots_count_consistent_receipt_aliases_once(claimed_read):
+    result = parallel_read_capacity({"calls": {"first": claimed_read, "alias": dict(claimed_read)}})
     assert result["active_children"] == 1
     assert result["available_parallel_read_slots"] == 3
 

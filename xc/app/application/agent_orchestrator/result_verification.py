@@ -797,7 +797,10 @@ def _verified_effect_for_call(run: AgentRun, step: AgentStep, call: ToolCall | N
         and (call.metadata.get("verification") or {}).get("status") == "verified"
         and _accepted_report_valid(run, step, call)
         and not execution_result_outcome_unknown(call.output, include_execution=True)
-        and _verified_output_for_call(run, step, call).get("success") is True
+        and (
+            (step.output.get("success") is True and call.output.get("success") is True)
+            or _verified_output_for_call(run, step, call).get("success") is True
+        )
     )
 
 

@@ -108,6 +108,7 @@ def phase_deadline(run: Any, metadata: dict[str, Any]) -> float:
 
 
 import copy
+import json
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -151,19 +152,11 @@ def fence_time_observations(db, run) -> bool:
     for claim in reads["claims"]:
         lock_execution_claim(db, run_id=claim[0], owner_id=claim[1], execution_count=claim[2])
     for identity, expected in sorted(reads["queues"].items()):
-        filters = [AgentTaskExecutionRecord.run_id == identity]
-        filters += [
-            getattr(AgentTaskExecutionRecord, key) == value for key, value in expected.items()
-        ]
-        if (
-            db.query(AgentTaskExecutionRecord)
-            .filter(*filters)
-            .update(
-                {AgentTaskExecutionRecord.updated_at: AgentTaskExecutionRecord.updated_at},
-                synchronize_session=False,
-            )
-            != 1
-        ):
+        queue = db.query(AgentTaskExecutionRecord).filter_by(run_id=identity, **expected)
+        if queue.update(
+            {AgentTaskExecutionRecord.updated_at: AgentTaskExecutionRecord.updated_at},
+            synchronize_session=False,
+        ) != 1:
             return False
     # Acquire the writer fence before comparing fresh payloads. Queue locks
     # precede child locks, which precede the parent CAS in this transaction.
@@ -180,8 +173,15 @@ def fence_time_observations(db, run) -> bool:
             return False
         locked = {row.run_id: row for row in rows.populate_existing()}
         for identity in ids:
-            child = _record_to_run(locked[identity]) if identity in locked else None
-            if child is None or child.to_dict() != children[identity]:
+            record = locked.get(identity)
+            expected = children[identity]
+            if record is None or expected.get("run_id") != identity:
+                return False
+            # Same identity and complete SQL projection. Legacy encodings still use the decoder.
+            if record.payload_json == json.dumps(expected, ensure_ascii=False):
+                continue
+            child = _record_to_run(record)
+            if child is None or child.to_dict() != expected:
                 return False
     return True
 
@@ -400,20 +400,19 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
         metadata = dict(metadata)
     current = time.time() if now is None else _seconds(now)
     state = _time_state(metadata)
-    seen = set()
     intervals = []
     pending = state["unconfirmed"]
     legacy_found = False
     calls = metadata.get("calls") or {}
-    ids = {row["child_run_id"] for row in calls.values() if row.get("child_run_id")}
-    children = repository.get_many(sorted(ids)) if len(ids) > 1 and hasattr(repository, "get_many") else None
+    first_calls = {}
     for call_id, call in calls.items():
-        child_id = call.get("child_run_id")
-        if not child_id or child_id in seen:
-            continue
-        seen.add(child_id)
+        if child_id := call.get("child_run_id"):
+            first_calls.setdefault(child_id, call_id)
+    many = getattr(repository, "get_many", None)
+    children = many(sorted(first_calls)) if len(first_calls) > 1 and callable(many) else None
+    for child_id, call_id in first_calls.items():
         child = children.get(child_id) if children is not None else repository.get(child_id)
-        if child is None or not _owned_time_child(run, child, call):
+        if child is None or not _owned_time_child(run, child, calls[call_id]):
             raise XiaoxBindingError("evidence_mismatch", "原子任务时间账的归属或调用绑定已变化")
         if reads := _time_reads(run.run_id):
             reads["children"][child_id] = child.to_dict()
@@ -438,8 +437,8 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
         if (
             activity.get("version") != 1
             or activity.get("parent_run_id") != run.run_id
-            or activity.get("parent_call_id") not in (metadata.get("calls") or {})
-            or (metadata["calls"][activity["parent_call_id"]].get("child_run_id") != child_id)
+            or activity.get("parent_call_id") not in calls
+            or calls[activity["parent_call_id"]].get("child_run_id") != child_id
         ):
             raise XiaoxBindingError("evidence_mismatch", "原子任务活动记录身份无效")
         for segment in activity["segments"]:
@@ -552,7 +551,7 @@ def start_child_time(repository, run, *, now=None) -> float | None:
     if prepared is None:
         return None
     durable, binding, activity = prepared
-    metadata = binding.metadata
+    metadata = binding.run.metadata["xiaox_runtime"]
     from app.application.agent_orchestrator.business_write_guard import capture_worker_claim
     from app.infrastructure.xiaox.binding import XiaoxBindingError
 

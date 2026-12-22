@@ -652,6 +652,9 @@ def _result_source(run: Any) -> dict[str, Any]:
     steps = [(step, call) for step, call in _active_step_calls(run) if step.status != "skipped"]
     execution_steps = [(step, call) for step, call in steps if not control_verification_report(run, step)]
     summary = summarize_verification(run)
+    # Share checks within this observation only. The manifest reread validates
+    # fresh evidence again, even for a child with an unchanged timestamp.
+    verified = {id(step) for step, call in steps if _verified_effect_for_call(run, step, call)}
     settled = (
         bool(steps)
         and summary["accepted"]
@@ -661,14 +664,12 @@ def _result_source(run: Any) -> dict[str, Any]:
             and call.status == "completed"
             and (call.node_id, call.tool_id, call.action, call.params, call.output)
             == (step.node_id, step.tool_id, step.action, step.params, step.output)
-            and _verified_output_for_call(run, step, call).get("success") is True
+            and (id(step) in verified or _verified_output_for_call(run, step, call).get("success") is True)
             for step, call in execution_steps
         )
     )
-    execution_verified = (
-        settled
-        and bool(execution_steps)
-        and all(_verified_effect_for_call(run, step, call) for step, call in execution_steps)
+    execution_verified = settled and bool(execution_steps) and all(
+        id(step) in verified for step, _ in execution_steps
     )
     independent = execution_verified and verification_supports_business_completion(summary)
     native = run.metadata.get("runtime_type") == "xiaox"
@@ -753,7 +754,7 @@ def _result_source(run: Any) -> dict[str, Any]:
         fact_verified = (
             step is not None
             and current
-            and _verified_effect_for_call(run, step, latest)
+            and id(step) in verified
             and verification_supports_business_completion(call.metadata.get("verification"))
         )
         payload = redact(copy.deepcopy(call.output))

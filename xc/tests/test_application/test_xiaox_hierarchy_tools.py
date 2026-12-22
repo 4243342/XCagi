@@ -141,7 +141,7 @@ def test_repeated_customer_query_respects_goal_binding(bridge_setup, sibling_rea
     assert len(setup.store.repository.list_recent()) == 3
 
 
-def test_repeated_customer_query_cannot_rebind_an_occupied_id(bridge_setup):
+def test_repeated_customer_query_cannot_rebind_an_occupied_id(bridge_setup, mocker):
     setup = bridge_setup
     capability = _proposal(setup)["nodes"][0]["capability"]
 
@@ -149,11 +149,16 @@ def test_repeated_customer_query_cannot_rebind_an_occupied_id(bridge_setup):
         args = dict(capability, params={"keyword": keyword}, call_id=identity)
         return setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
 
-    assert read("lookup", "a")["verified"]
-    assert read("refine", "b")["verified"]
+    first, second = read("lookup", "a"), read("refine", "b")
+    assert first["verified"] and second["verified"]
     assert read("lookup", "a")["duplicate_suppressed"]
     with binding_error("call_conflict"):
         read("lookup", "b")
+    many = mocker.patch.object(setup.store.repository, "get_many", return_value={})
+    with binding_error("subtask_budget_unknown"):
+        read("finish", "c")
+    assert many.call_count == 1 and set(many.call_args.args[0]) == {first["run_id"], second["run_id"]}
+    assert set(setup.store.get(setup.run.run_id).metadata["calls"]) == {"a", "b"}
 
 
 def test_original_obligations_are_read_back_before_declaring_local_acceptance(bridge_setup):
