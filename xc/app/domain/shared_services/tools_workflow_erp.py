@@ -6,9 +6,9 @@ import logging
 from typing import Any, cast
 
 logger = logging.getLogger(__name__)
+from app.domain.shared_services.tools_workflow_business_db import supported_read_fields
 from app.domain.shared_services.tools_workflow_common import (
     _business_db_target_candidates,
-    supported_read_fields,
 )
 
 # Module-load-time default so a globals patch cannot skew facade-override detection.

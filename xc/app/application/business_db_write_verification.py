@@ -19,7 +19,10 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     """
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
-    from app.domain.shared_services.tools_workflow_common import supported_read_fields
+    from app.domain.shared_services.tools_workflow_business_db import (
+        business_read_ids,
+        supported_read_fields,
+    )
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.auth.business_scope_gate import check_owned_business_permission
@@ -60,7 +63,6 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             from sqlalchemy import select
 
             from app.db.session import get_db
-            from app.domain.shared_services.tools_workflow_business_db import business_read_ids
             from app.infrastructure.auth.agent_mod_scope import agent_mod_execution_scope
 
             model, _, _ = _model_config(entity)

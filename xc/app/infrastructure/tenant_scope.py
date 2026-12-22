@@ -27,6 +27,7 @@ from app.domain.context.current_request import (
     current_tenant_id,
     reset_current_tenant_id,
     set_current_tenant_id,
+    tenant_id_for_write,
     tenant_scope,
 )
 from app.domain.context.current_request import (
@@ -75,16 +76,6 @@ def apply_tenant_filter(query: Any, model: Any, *, tenant_id: int | None = None)
     if tenant_legacy_null_visible():
         return query.filter((column == tid) | (column.is_(None)))
     return query.filter(column == tid)
-
-
-def tenant_id_for_write(tenant_id: int | None = None) -> int:
-    """写入业务数据时应打标的租户 id（当前租户；可显式覆盖）。"""
-    if owned_tenant_id() is not None and tenant_id not in (None, owned_tenant_id()):
-        raise TenantScopeError("显式租户与已授权企业不一致")
-    tid = tenant_id if tenant_id is not None else current_tenant_id()
-    if tid is None:
-        raise TenantScopeError("写入业务数据缺少 tenant_id")
-    return tid
 
 
 def _column_name_set(column_names: set[str] | Mapping[str, object]) -> set[str]:

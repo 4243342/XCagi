@@ -917,9 +917,11 @@ class TestBusinessDbRouter:
         return _assert_shared_write_customers_unsupported_op_0(self, "materials", "fly")
 
     def test_write_shipment_records_update(self):
+        from app.infrastructure.tenant_scope import tenant_scope
+
         with (
             patch("app.bootstrap.get_shipment_application_service_core") as mock_get,
-            patch("app.infrastructure.tenant_scope.tenant_id_for_write", return_value=1),
+            tenant_scope(1),
             patch(
                 "app.domain.shared_services.tools_workflow_registered.prepare_business_db_write_target",
                 return_value={

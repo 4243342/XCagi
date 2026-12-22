@@ -2,18 +2,38 @@
 
 from __future__ import annotations
 
+from app.domain.context.current_request import owned_tenant_id, tenant_id_for_write
 from app.domain.shared_services.tools_workflow_common import (
     _DEFAULT_PREPARE_BUSINESS_DB_WRITE_TARGET,
     _business_db_payload_contains_key,
     _business_db_update_fields,
     _normalize_business_db_entity,
     prepare_business_db_write_target,
-    supported_read_fields,
 )
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 BUSINESS_READ_ID_LIMIT = 100
+# Only selectors consumed by the actual read ports may reach a default list.
+CUSTOMER_READ_FIELDS = {"keyword", "name", "unit_name", "customer_name", "id", "customer_id", "customer_names"}
+BUSINESS_READ_FIELDS = {
+    "customers": (CUSTOMER_READ_FIELDS - {"customer_names"}) | {"query"},
+    "products": {"keyword", "query", "unit", "measure_unit", "unit_name", "model_number", "product_code", "product_name", "name"},
+    "materials": {"keyword", "query", "search", "category", "page", "per_page"},
+    "shipment_records": {"unit", "unit_name"},
+}
+
+
+def supported_read_fields(tool: str, entity: str, params: dict) -> bool:
+    fields = params.keys() - {"_runtime_context"}
+    if tool == "business_db":
+        allowed = BUSINESS_READ_FIELDS.get(entity, set()) | {"entity", "id", "ids"}
+        array = "ids"
+    else:
+        allowed, array = CUSTOMER_READ_FIELDS, "customer_names"
+    return fields <= allowed and all(
+        not isinstance(params[key], (list, dict)) for key in fields - {array}
+    )
 
 
 def business_read_ids(params: dict) -> list[int]:
@@ -59,7 +79,6 @@ def _registered_router_business_db(
             from app.application.agent_orchestrator.tool_permission import actor_tool_denial
             from app.application.business_db_write_verification import _model_config
             from app.db.session import get_db
-            from app.infrastructure.tenant_scope import owned_tenant_id, tenant_id_for_write
 
             ids = business_read_ids(params)
             if not ids or ("ids" in params and params["entity"] != entity):
@@ -107,8 +126,6 @@ def _registered_router_business_db(
     if _business_db_payload_contains_key(payload, {"tenant_id"}):
         return {"success": False, "message": "tenant_id 只能来自当前登录会话，拒绝跨租户目标。"}
     try:
-        from app.infrastructure.tenant_scope import tenant_id_for_write
-
         tenant_id_for_write()
     except RECOVERABLE_ERRORS as exc:
         return {"success": False, "message": f"缺少有效租户上下文，拒绝写入：{exc}"}
@@ -229,7 +246,6 @@ def _registered_router_business_db(
             if result.get("success"):
                 from app.db.models.material import Material
                 from app.db.session import get_db
-                from app.infrastructure.tenant_scope import tenant_id_for_write
 
                 with get_db() as db:
                     deleted = (

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from sqlalchemy import (
     Boolean,
+    Column,
     Index,
     Integer,
+    MetaData,
     String,
+    Table,
     Text,
     UniqueConstraint,
     bindparam,
@@ -14,7 +17,9 @@ from sqlalchemy import (
     false,
     literal_column,
 )
+from sqlalchemy.dialects import sqlite
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.schema import CreateIndex
 
 from app.db.db_base import Base
 
@@ -66,7 +71,16 @@ _RECOVERY = f"""CASE
          OR json_type(payload_json, '$.metadata.recovery_learning.evaluation') IS NOT NULL
          OR {_REPEATED} END ELSE 0 END"""
 SQLITE_RECOVERY = literal_column(f"({_RECOVERY})")
-RECOVERY_DDL = f"{RECOVERY_INDEX} ON agent_runs (user_id) WHERE {SQLITE_RECOVERY}"
+# Keep this SQLite-only partial index out of shared metadata and autogeneration.
+_RECOVERY_INDEX = Index(
+    RECOVERY_INDEX,
+    Table(AgentRunRecord.__tablename__, MetaData(), Column("user_id")).c.user_id,
+    sqlite_where=SQLITE_RECOVERY,
+)
+# The host schema validator supplies the CREATE INDEX prefix.
+RECOVERY_DDL = str(CreateIndex(_RECOVERY_INDEX).compile(dialect=sqlite.dialect())).removeprefix(
+    "CREATE INDEX "
+)
 
 
 def sqlite_task_candidates(task_ids: set[str]):
@@ -83,7 +97,7 @@ def install_task_index(connection) -> None:
 
 def install_recovery_index(connection) -> None:
     if connection.dialect.name == "sqlite":
-        connection.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS {RECOVERY_DDL}")
+        connection.execute(CreateIndex(_RECOVERY_INDEX, if_not_exists=True))
 
 
 @event.listens_for(AgentRunRecord.__table__, "after_create")
