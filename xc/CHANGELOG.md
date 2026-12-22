@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端统一宿主会话建立逻辑：新增 `utils/hostSession.ts` 集中计算宿主 API 基址与建立宿主会话 Cookie，密码登录与注册成功后都会同步创建宿主会话，使宿主同源页面在注册后可直接调用 `/fhd-api` 接口；构建与 auth/App 27 项测试通过。
 - 市场端工作台模块注册表入口同步为宿主同源页面：`workbenchModules` 的智能对话模块懒加载 `@host/views/ChatView.vue`、我的员工模块懒加载 `@host/views/EmployeeWorkspaceView.vue`，避免注册表仍指向已下线的市场端旧页面；构建与模块注册表单测通过。
 - 市场端接通宿主 API 前缀与统一登录会话：生产构建默认设置 `window.__XCMAX_API_BASE__='/fhd-api'`（宿主同源页面请求经线上 nginx 反代到宿主 FHD 5100，市场端自有接口仍走同源 `/api`）；`vite.config.ts` 开发代理新增 `/fhd-api` 重写转发；市场端密码登录成功后异步调用宿主 `/api/auth/login` 建立宿主会话 Cookie，使宿主 `ChatView`、员工空间、设置页在市场域名下可用；构建与 auth/App 13 项测试通过。
 - 市场端账号/设置页改为宿主同源页面：`/account` 直接挂载宿主 `@host/views/SettingsView.vue`，与桌面端/管理端复用同一套账号资料、头像与设置界面；构建及 App/路由/视图矩阵 45 项测试通过。

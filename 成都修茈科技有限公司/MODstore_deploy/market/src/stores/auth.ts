@@ -6,6 +6,7 @@ import { getAccessToken, persistMarketSessionUser } from '../infrastructure/stor
 import { buildLevelProfileDict, normalizeMeResponse } from '../domain/accountLevel'
 import type { CurrentUser } from '../domain/auth/types'
 import { asUnknownRecord } from '../utils/typeNarrowing'
+import { establishHostSession } from '../utils/hostSession'
 
 function displayName(user: CurrentUser | null | undefined): string {
   const username = typeof user?.username === 'string' ? user.username.trim() : ''
@@ -174,24 +175,6 @@ export const useAuthStore = defineStore('auth', () => {
         lastMeFetchedAt.value = 0
       }
       return null
-    }
-  }
-
-  async function establishHostSession(usernameValue: string, password: string): Promise<void> {
-    if (typeof fetch === 'undefined') return
-    const base =
-      String((import.meta.env.VITE_HOST_API_BASE as string | undefined) || '').trim() ||
-      (import.meta.env.PROD ? '/fhd-api' : '')
-    if (!base) return
-    try {
-      await fetch(`${base}/api/auth/login`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: usernameValue, password, account_kind: 'enterprise' }),
-      })
-    } catch {
-      /* 宿主登录态同步失败不影响市场端已成功的登录，下次请求按宿主接口鉴权结果为准 */
     }
   }
 

@@ -1,4 +1,5 @@
 import { clearSignupSecret } from '../infrastructure/storage/tokenStore'
+import { establishHostSession } from '../utils/hostSession'
 import { req, authRequest, requestBlob, setTokensFromAuthResponse, type AuthResponse } from './shared'
 import type { PersonalPlanAllowance } from '../domain/payment/types'
 
@@ -27,6 +28,7 @@ export const auth = {
       body: JSON.stringify({ username, password, email, verification_code: verificationCode }),
     })
     setTokensFromAuthResponse(res as AuthResponse)
+    void establishHostSession(username, password)
     return res
   },
   login: async (username: string, password: string) => {
