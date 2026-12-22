@@ -807,10 +807,17 @@ def attach_context_evidence(run: Any, contract: dict[str, Any]) -> None:
 
     for evidence in contract["request"].get("context_evidence") or []:
         reference = "goal_context_" + canonical_digest([contract["digest"], evidence])[:40]
+        truncated = bool(evidence.get("query_truncated"))
         common = {
-            "query": contract["request"]["text"],
+            "query": evidence["query"] if "query" in evidence else contract["request"]["text"],
             "status": "completed" if evidence.get("status") == "completed" else "failed",
-            "error": "" if evidence.get("status") == "completed" else "recall_unavailable",
+            "error": (
+                ""
+                if evidence.get("status") == "completed"
+                else "recall_query_truncated"
+                if truncated
+                else "recall_unavailable"
+            ),
             "metadata": {
                 "origin": "xiaox.goal_admission",
                 "goal_digest": contract["digest"],
@@ -822,6 +829,16 @@ def attach_context_evidence(run: Any, contract: dict[str, Any]) -> None:
                     {"omitted_count": evidence["omitted_count"]}
                     if evidence.get("source") in {"user_memory_rag", "dataset_catalog"}
                     and "omitted_count" in evidence
+                    else {}
+                ),
+                **(
+                    {
+                        "query_truncated": True,
+                        "original_query_length": evidence.get(
+                            "original_query_length", len(contract["request"]["text"])
+                        ),
+                    }
+                    if truncated
                     else {}
                 ),
             },

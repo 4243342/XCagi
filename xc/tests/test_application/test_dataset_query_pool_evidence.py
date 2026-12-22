@@ -245,6 +245,81 @@ def test_catalog_budget_reports_omitted_authorized_datasets(recall_host, query_p
     assert "POOL-MARK-TAIL" in str(selected_chat["chat_knowledge_evidence"])
 
 
+def test_overlong_query_reports_truncation_and_suppresses_false_gaps(recall_host, query_pool):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_runtime.goal_admission import attach_context_evidence
+
+    tail_ds = recall_host.datasets[0]
+    assert recall_host.service.ingest_document(
+        dataset_id=tail_ds,
+        document_id="tail-doc",
+        source="tail-doc.md",
+        text="查阅制度 TAILSKU-9988：专属尾词核验。",
+        tenant_id="70",
+        access_context=recall_host.access,
+    )["success"]
+    recorded_gaps: list[tuple[str, str, str]] = []
+    orig_record = recall_host.service._record_query_gap
+    recall_host.service._record_query_gap = lambda ds, q, tid: (
+        recorded_gaps.append((ds, q, tid)) or orig_record(ds, q, tid)
+    )
+
+    # Boundary: 3999 / 4000 chars stay untruncated and complete normally.
+    for size in (recall.AUTOMATIC_QUERY_CHAR_LIMIT - 1, recall.AUTOMATIC_QUERY_CHAR_LIMIT):
+        exact = "查阅制度" + "甲" * (size - 4)
+        assert len(exact) == size
+        goal_ok = recall.goal_dataset_evidence(recall_host.context, query=exact, selected="")
+        assert all(row["status"] == "completed" and not row.get("query_truncated") for row in goal_ok)
+
+    # Over-limit: implicit multi-query marks truncation, records executed prefix, avoids false gaps.
+    tail_suffix = "查阅制度 TAILSKU-9988 是什么？"
+    overlong = "甲" * recall.AUTOMATIC_QUERY_CHAR_LIMIT + tail_suffix
+    assert len(overlong) > recall.AUTOMATIC_QUERY_CHAR_LIMIT
+    recorded_gaps.clear()
+
+    goal_trunc = recall.goal_dataset_evidence(recall_host.context, query=overlong, selected="")
+    assert len(goal_trunc) == len(recall_host.datasets)
+    assert all(row["status"] == "unavailable" for row in goal_trunc)
+    assert all(row["query_truncated"] is True for row in goal_trunc)
+    assert all(row["query"] == overlong[: recall.AUTOMATIC_QUERY_CHAR_LIMIT] for row in goal_trunc)
+    assert all(row["original_query_length"] == len(overlong) for row in goal_trunc)
+    assert not recorded_gaps
+
+    run = AgentRun(user_id=str(recall_host.actor.user_id), message=overlong)
+    attach_context_evidence(
+        run,
+        {
+            "digest": "trunc-receipt",
+            "request": {"text": overlong, "context_evidence": goal_trunc},
+            "scope": {"tenant_id": "70"},
+        },
+    )
+    assert len(run.retrieval_calls) == len(recall_host.datasets)
+    assert all(call.status == "failed" for call in run.retrieval_calls)
+    assert all(call.error == "recall_query_truncated" for call in run.retrieval_calls)
+    assert all(call.query == overlong[: recall.AUTOMATIC_QUERY_CHAR_LIMIT] for call in run.retrieval_calls)
+    assert all(call.metadata["query_truncated"] is True for call in run.retrieval_calls)
+    assert all(call.metadata["original_query_length"] == len(overlong) for call in run.retrieval_calls)
+
+    # Chat path marks incomplete and suppresses false gaps when truncated.
+    recorded_gaps.clear()
+    chat_trunc = chat_evidence.prepare_chat_evidence(
+        recall_host.actor.request, recall_host.context, overlong
+    )
+    assert chat_trunc["chat_knowledge_incomplete"] is True
+    assert INCOMPLETE in format_runtime_context_for_llm(chat_trunc)
+    assert not recorded_gaps
+
+    # Explicit dataset selection on goal path keeps full query and finds tail keyword.
+    selected_goal = recall.goal_dataset_evidence(
+        recall_host.context, query=overlong, selected=tail_ds
+    )
+    assert len(selected_goal) == 1
+    assert selected_goal[0]["status"] == "completed"
+    assert not selected_goal[0].get("query_truncated")
+    assert "TAILSKU-9988" in str(selected_goal[0]["chunks"])
+
+
 def test_saturation_marks_both_original_callers_unavailable_and_recovers(recall_host, query_pool):
     invoked = []
     with held_workers():

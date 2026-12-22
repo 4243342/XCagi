@@ -167,6 +167,7 @@ class DatasetAnswers:
         keyword_weight: float = 1.0,
         expand_section: bool = False,
         _answer_gap_scopes: list[tuple[str, str]] | None = None,
+        _gap_original_query: str | None = None,
     ) -> dict[str, Any]:
         """Query several datasets and rank their pooled candidates on one scale.
 
@@ -226,8 +227,10 @@ class DatasetAnswers:
                 vector_weight=vector_weight,
                 keyword_weight=keyword_weight,
                 expand_section=False if floor else expand_section,
-                # Retrieval uses the shared rewrite; gap accounting uses the user's text.
-                _gap_original_query=original_query,
+                # Retrieval uses the shared rewrite; gap accounting uses the user's text unless suppressed.
+                _gap_original_query=(
+                    original_query if _gap_original_query is None else _gap_original_query
+                ),
             )
             if (result.get("index") or {}).get("vector_retrieval_incomplete"):
                 retrieval_index["vector_retrieval_incomplete"] = True

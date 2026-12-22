@@ -15,6 +15,7 @@ from langchain_core.messages import convert_to_openai_messages, trim_messages
 from app.application.dataset_rag.automatic_recall import (
     _QUERY_TIMEOUT_SECONDS,
     AUTOMATIC_DATASET_LIMIT,
+    bounded_recall_query,
     dataset_selection,
     is_knowledge_question,
     require_unchanged_recall_access,
@@ -445,6 +446,8 @@ def prepare_chat_evidence(
 
         embedding_memo = QueryEmbeddingMemo()
 
+        executed_query, query_truncated = bounded_recall_query(message)
+
         def query_dataset(
             dataset: str,
         ) -> tuple[str, dict[str, Any], tuple[int, int, int, int] | None]:
@@ -456,11 +459,12 @@ def prepare_chat_evidence(
             with embedding_memo.activate():
                 response = service.query(
                     dataset_id=dataset,
-                    query=message[:4000],
+                    query=executed_query,
                     top_k=4,
                     tenant_id=tenant,
                     access_context=current,
                     include_sheet_context=True,
+                    **({"_gap_original_query": ""} if query_truncated else {}),
                 )
             check_invocation_deadline()
             return dataset, response, revision
@@ -488,7 +492,8 @@ def prepare_chat_evidence(
             if source_revision == revision
         }
         result["chat_knowledge_incomplete"] = (
-            coverage_incomplete
+            query_truncated
+            or coverage_incomplete
             or not catalog.get("success")
             or any(
                 not isinstance(responses.get(dataset), dict)

@@ -26,7 +26,17 @@ logger = logging.getLogger(__name__)
 DATASET_QUERY_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-knowledge")
 _QUERY_TIMEOUT_SECONDS = 4.0
 AUTOMATIC_DATASET_LIMIT = 16
+AUTOMATIC_QUERY_CHAR_LIMIT = 4000
 _DATASET_QUERY_SLOTS = BoundedSemaphore(20)  # four running plus sixteen waiting
+
+
+def bounded_recall_query(query: str) -> tuple[str, bool]:
+    """Return bounded retrieval text and whether the original input was truncated."""
+    if len(query) <= AUTOMATIC_QUERY_CHAR_LIMIT:
+        return query, False
+    return query[:AUTOMATIC_QUERY_CHAR_LIMIT], True
+
+
 _KNOWLEDGE_QUERY = re.compile(
     r"(?:查(?:一下|下|询|看)?|搜索|找一下|告诉我|请问|有哪些|是什么|多少|谁是|介绍一下|说明一下|"
     r"怎么(?:办|用|做|使用|操作)|如何(?:使用|操作)|使用指南|操作手册|为什么|是否|有没有|能不能|可以吗|产品|客户|订单|账单|库存|"
@@ -205,6 +215,7 @@ def _goal_dataset_evidence(
 
     targets = [selected] if selected else []
     omitted_count = 0
+    executed_query, query_truncated = (query, False) if selected else bounded_recall_query(query)
     owner, tenant, mod = "", "", ""
     try:
         access = agent_dataset_access_context(context)
@@ -239,16 +250,17 @@ def _goal_dataset_evidence(
             check_invocation_deadline()
             if selected:
                 response = service.query(
-                    dataset_id=selected, query=query, top_k=5,
+                    dataset_id=selected, query=executed_query, top_k=5,
                     tenant_id=tenant, access_context=current,
                 )
             else:
                 response = service.multi_query(
                     dataset_ids=targets,
-                    query=query[:4000],
+                    query=executed_query,
                     top_k=5,
                     tenant_id=tenant,
                     access_context=current,
+                    **({"_gap_original_query": ""} if query_truncated else {}),
                 )
             check_invocation_deadline()
             return response, revision
@@ -287,10 +299,19 @@ def _goal_dataset_evidence(
                 "owner_id": owner,
                 "tenant_id": tenant,
                 "mod_id": mod,
-                "status": "completed" if ok else "unavailable",
+                "status": "completed" if (ok and not query_truncated) else "unavailable",
                 "chunks": chunks,
                 "citations": (result.get("citations") if selected and ok else None)
                 or _source_references(chunks),
+                **(
+                    {
+                        "query": executed_query,
+                        "query_truncated": True,
+                        "original_query_length": len(query),
+                    }
+                    if query_truncated
+                    else {}
+                ),
             }
         )
     if omitted_count and result.get("success") is True:

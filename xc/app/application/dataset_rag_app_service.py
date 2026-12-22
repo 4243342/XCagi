@@ -668,10 +668,11 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             result["original_query"] = original_query
             result["query_rewritten"] = True
             result["query"] = query
-        if result.get("success") and not result.get("chunks"):
+        gap_query = _gap_original_query if _gap_original_query is not None else original_query
+        if result.get("success") and not result.get("chunks") and gap_query:
             self._record_query_gap(
                 dataset_id,
-                _gap_original_query if _gap_original_query is not None else original_query,
+                gap_query,
                 str(result.get("tenant_id") or tenant_id),
             )
         return result
@@ -1002,6 +1003,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         keyword_weight: float = 1.0,
         expand_section: bool = False,
         _answer_gap_scopes: list[tuple[str, str]] | None = None,
+        _gap_original_query: str | None = None,
     ) -> dict[str, Any]:
         return self._answers.multi_query(
             dataset_ids=dataset_ids,
@@ -1022,6 +1024,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             keyword_weight=keyword_weight,
             expand_section=expand_section,
             _answer_gap_scopes=_answer_gap_scopes,
+            _gap_original_query=_gap_original_query,
         )
 
     def _pool_retrieve(
