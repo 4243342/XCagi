@@ -85,4 +85,14 @@ async def test_enterprise_support_can_cite_the_packaged_product_guide(monkeypatc
     assert cite_product_reply("下载后在安装前核对 SHA-256。[1]", evidence).endswith(
         "https://xiu-ci.com/download"
     )
+    for query, detail, route in (
+        ("开通码填在哪里？", "同一企业账号", "deliveries"),
+        ("我的员工怎么上架？", "上架测试", "workbench/employees"),
+        ("定制组件上架后去哪里查分成？", "待结算尚未到账", "wallet"),
+    ):
+        evidence = await retrieve_product_knowledge(query)
+        assert detail in evidence.format_for_prompt()
+        assert cite_product_reply(f"{detail}。[1]", evidence).endswith(
+            f"https://xiu-ci.com/market/{route}"
+        )
     assert not (await retrieve_product_knowledge("蘑菇养殖")).format_for_prompt()

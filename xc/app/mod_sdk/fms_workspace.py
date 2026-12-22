@@ -12,6 +12,7 @@ from app.db.tenant_filter import tenant_filter_installed
 from app.fastapi_routes.tools_execute import run_tools_execute_agent
 from app.infrastructure.auth.dependencies import get_logged_in_user
 from app.infrastructure.tenant_scope import owned_tenant_scope
+from app.mod_sdk.owner_workspace import module_read_permissions
 from app.mod_sdk.runtime_frontend import authorized_install
 
 FMS_WORKSPACE_API_VERSION = 1
@@ -33,7 +34,7 @@ def finance_workspace(request: Request, *, write: bool = False):
         tenant = getattr(request.state, "tenant_id", None)
         if type(tenant) is not int or tenant <= 0:
             raise HTTPException(403, "无法确认演练数据范围")
-    codes = set(get_auth_service().get_user_permissions(user))
+    codes = module_read_permissions(request, user, set(get_auth_service().get_user_permissions(user)), MOD_ID)
     if READ not in codes or (write and CREATE not in codes):
         raise HTTPException(403, "当前账号缺少所需的财务权限")
     if not tenant_filter_installed():

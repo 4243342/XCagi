@@ -256,6 +256,11 @@ const sampleMods = [
 
 // ── test suites ────────────────────────────────────────────
 
+function resetStore() {
+  setActivePinia(createPinia())
+  localStorage.clear()
+}
+
 describe('readEntitledModIdsFromAuthPayload', () => {
   it('returns empty array for null input', () => {
     expect(readEntitledModIdsFromAuthPayload(null)).toEqual([])
@@ -305,10 +310,7 @@ describe('readEntitledModIdsFromAuthPayload', () => {
 })
 
 describe('mods store – basic state', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('CLIENT_MODS_UI_OFF_KEY is stable', () => {
     expect(CLIENT_MODS_UI_OFF_KEY).toBe('xcagi_client_mods_ui_off')
@@ -346,10 +348,7 @@ describe('mods store – basic state', () => {
 })
 
 describe('mods store – setClientModsUiOff', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('sets clientModsUiOff to true and writes localStorage', () => {
     const store = useModsStore()
@@ -391,10 +390,7 @@ describe('mods store – setClientModsUiOff', () => {
 })
 
 describe('mods store – setActiveModId', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('sets activeModId to a string value', () => {
     const store = useModsStore()
@@ -426,10 +422,7 @@ describe('mods store – setActiveModId', () => {
 })
 
 describe('mods store – modsForUi', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('returns empty when clientModsUiOff is true', () => {
     const store = useModsStore()
@@ -474,10 +467,7 @@ describe('mods store – modsForUi', () => {
 })
 
 describe('mods store – modsForWorkflowUi', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('returns empty when clientModsUiOff is true', () => {
     const store = useModsStore()
@@ -494,10 +484,7 @@ describe('mods store – modsForWorkflowUi', () => {
 })
 
 describe('mods store – applyLoadingStatusPreview', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('does nothing when clientModsUiOff is true', () => {
     const store = useModsStore()
@@ -554,8 +541,7 @@ describe('mods store – applyLoadingStatusPreview', () => {
 
 describe('mods store – fetchModsOnce', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
+    resetStore()
     mockApiFetch.mockReset()
   })
 
@@ -664,6 +650,23 @@ describe('mods store – fetchModsOnce', () => {
     expect(mockApiFetch.mock.calls.filter(([path]) => path === '/api/mods/')).toHaveLength(2)
   })
 
+  it('refreshes installed modules and routes after a pending login scan', async () => {
+    const { fetchModRoutesPayloadShared } = await import('@/utils/modRoutesSharedFetch')
+    const { registerModRoutes } = await import('@/router/registerModRoutes')
+    const store = useModsStore()
+    const first = Promise.withResolvers<unknown>()
+    const routes = [{ mod_id: sampleMods[0].id, routes_path: '/installed' }]
+    mockApiFetch.mockReset().mockReturnValueOnce(first.promise).mockResolvedValueOnce(makeModsResponse(sampleMods))
+    vi.mocked(fetchModRoutesPayloadShared).mockResolvedValueOnce([]).mockResolvedValueOnce(routes)
+    const scan = store.initialize(true)
+    const installed = store.refresh()
+    first.resolve(makeModsResponse(sampleMods.slice(1)))
+    await Promise.all([scan, installed])
+    expect(store.mods).toEqual(sampleMods)
+    expect(store.modRoutes).toEqual(routes)
+    expect(registerModRoutes).toHaveBeenLastCalledWith(expect.anything(), routes, expect.objectContaining({ reconcileRuntime: true }))
+  })
+
   it('keeps the newer initialization in flight and applies its own options', async () => {
     const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
     const store = useModsStore()
@@ -672,11 +675,12 @@ describe('mods store – fetchModsOnce', () => {
     mockApiFetch.mockReturnValueOnce(firstResponse.promise).mockReturnValueOnce(secondResponse.promise)
     updateProductReadAccountScope({ tenantId: 1 })
     const first = store.initialize(true, { accountUsername: 'first', entitledModIds: [] })
+    const refresh = store.refresh()
     updateProductReadAccountScope({ tenantId: 2 })
     const second = store.initialize(true, { accountUsername: 'second', entitledModIds: ['attendance-industry'] })
     expect(mockApiFetch).toHaveBeenCalledTimes(2)
     firstResponse.resolve(makeModsResponse([], { mods_disabled: true }))
-    await first
+    await Promise.all([first, refresh])
     const joined = store.initialize()
     expect(mockApiFetch).toHaveBeenCalledTimes(2)
     secondResponse.resolve(makeModsResponse(sampleMods))
@@ -696,10 +700,7 @@ describe('mods store – fetchModsOnce', () => {
 })
 
 describe('mods store – fetchModRoutes', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('fetches and stores mod routes', async () => {
     const { fetchModRoutesPayloadShared } = await import('@/utils/modRoutesSharedFetch')
@@ -873,8 +874,7 @@ describe('mods store – fetchModRoutes', () => {
 
 describe('mods store – syncActiveModWithServerIndustry', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
+    resetStore()
     mockApiFetch.mockReset()
   })
 
@@ -943,8 +943,7 @@ describe('mods store – syncActiveModWithServerIndustry', () => {
 
 describe('mods store – initialize', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
+    resetStore()
     mockApiFetch.mockReset()
   })
 
@@ -997,8 +996,7 @@ describe('mods store – initialize', () => {
 
 describe('mods store – refresh', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
+    resetStore()
     mockApiFetch.mockReset()
   })
 
@@ -1011,10 +1009,7 @@ describe('mods store – refresh', () => {
 })
 
 describe('mods store – getModMenu', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('returns empty menu when no mods', () => {
     const store = useModsStore()
@@ -1073,8 +1068,7 @@ describe('mods store – getModMenu', () => {
 
 describe('mods store – applyEntitledActiveMod', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
+    resetStore()
     mockApiFetch.mockReset()
   })
 
@@ -1150,10 +1144,7 @@ describe('mods store – applyEntitledActiveMod', () => {
 })
 
 describe('mods store – reloadActiveModForTenantScope', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
-  })
+  beforeEach(resetStore)
 
   it('reloads activeModId from storage for given scope', () => {
     const store = useModsStore()
@@ -1166,8 +1157,7 @@ describe('mods store – reloadActiveModForTenantScope', () => {
 
 describe('mods store – edge cases', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
-    localStorage.clear()
+    resetStore()
     mockApiFetch.mockReset()
   })
 

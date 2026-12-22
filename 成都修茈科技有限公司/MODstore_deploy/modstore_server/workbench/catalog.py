@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import tempfile
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Protocol, cast
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from modstore_server.employee_ai_scaffold import (
@@ -32,6 +32,20 @@ class CatalogRow(Protocol):
     sha256: str
 
 
+def employee_commerce(
+    db: Session, pack_id: str, user: User, price: Decimal | None = None
+) -> dict[str, Any]:
+    """Only an explicit listing price may change a published employee's price."""
+    row = db.query(CatalogItem).filter_by(pkg_id=pack_id).first()
+    if row and row.author_id != user.id:
+        raise HTTPException(403, "请使用原作者账号更新员工包")
+    if row and row.compliance_status in ("restricted", "delisted"):
+        raise HTTPException(409, "请先联系管理员核对商品限制")
+    current = row.price if row else None
+    amount = float(price if price is not None else current or 0)
+    return {"mode": "paid" if amount else "free", "price": amount}
+
+
 def store_catalog_row(
     db: Session,
     *,
@@ -41,11 +55,17 @@ def store_catalog_row(
     metadata: dict[str, Any],
     price: float,
     artifact: str = "employee_pack",
+    submit: bool = False,
 ) -> CatalogRow:
     record = db.query(CatalogItem).filter(CatalogItem.pkg_id == pack_id).first()
     if record is None:
         record = CatalogItem(pkg_id=pack_id, author_id=author_id)
         db.add(record)
+    if artifact == "employee_pack":
+        changed = record.sha256 != saved.get("sha256") or float(record.price or 0) != price
+        if (submit and not record.is_public) or (record.is_public and changed):
+            record.is_public = False
+            record.compliance_status = "under_review"
     row = cast(CatalogRow, record)
     row.version = str(saved.get("version") or metadata.get("version") or "")
     row.name = str(saved.get("name") or metadata.get("name") or "")
@@ -78,14 +98,11 @@ def _refresh_employee_pack_catalog_zip(db: Session, user: User, pack_dir: Path) 
     writing workflow_id into employee_config_v2).  The catalog runtime reads the
     stored .xcemp, not the library folder, so rebuild and re-register that file.
     """
-    from modstore_server.catalog_store import (
-        append_package,
-        package_manifest_alignment_errors,
-    )
     from modstore_server.employee_asset_pipeline import reconcile_employee_pack_manifest
 
     raw = _load_registry_aligned_employee_manifest(pack_dir, pack_dir.name)
     pack_id = str(raw.get("id") or pack_dir.name).strip() or pack_dir.name
+    commerce = employee_commerce(db, pack_id, user)
     mf_path = pack_dir / "manifest.json"
     mf_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
@@ -102,54 +119,59 @@ def _refresh_employee_pack_catalog_zip(db: Session, user: User, pack_dir: Path) 
         raw_zip = build_employee_pack_zip_for_library(pack_id, raw, pack_dir=pack_dir)
     except RECOVERABLE_ERRORS:
         raw_zip = build_employee_pack_zip(pack_id, raw)
-    with tempfile.NamedTemporaryFile(suffix=".xcemp", delete=False) as tmp:
-        tmp.write(raw_zip)
-        tmp_path = Path(tmp.name)
+    rec = {
+        "id": pack_id,
+        "name": str(raw.get("name") or pack_id),
+        "version": str(raw.get("version") or "1.0.0"),
+        "description": str(raw.get("description") or ""),
+        "artifact": "employee_pack",
+        "industry": str(raw.get("industry") or "通用"),
+        "release_channel": "stable",
+        "commerce": commerce,
+        "license": {"type": "personal", "verify_url": None},
+    }
+    return store_employee_archive(db, user, rec, raw_zip)
+
+
+def store_employee_archive(
+    db: Session, user: User, rec: dict[str, Any], archive: bytes, *, submit: bool = False
+) -> dict[str, Any]:
+    """Package bytes are immutable. The SQL listing owns the current checkout price."""
+    from modstore_server.api.catalog_public_routes import _invalidate_catalog_list_caches
+    from modstore_server.catalog_store import (
+        PackageConflictError,
+        append_package,
+        package_manifest_alignment_errors,
+    )
+    from modstore_server.employee_asset_pipeline import mirror_catalog_file_to_market_files
+
+    errors = package_manifest_alignment_errors(rec, archive)
+    if errors:
+        raise HTTPException(400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(errors))
     try:
-        rec = {
-            "id": pack_id,
-            "name": str(raw.get("name") or pack_id),
-            "version": str(raw.get("version") or "1.0.0"),
-            "description": str(raw.get("description") or ""),
-            "artifact": "employee_pack",
-            "industry": str(raw.get("industry") or "通用"),
-            "release_channel": "stable",
-            "commerce": raw.get("commerce") or {"mode": "free", "price": 0},
-            "license": {"type": "personal", "verify_url": None},
-        }
-        align_errs = package_manifest_alignment_errors(rec, tmp_path)
-        if align_errs:
-            raise ValueError("员工包 metadata 与包内 manifest 不一致: " + "; ".join(align_errs))
-        saved = append_package(rec, tmp_path)
+        saved = append_package(rec, archive)
+    except PackageConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
         row = store_catalog_row(
             db,
-            pack_id=pack_id,
+            pack_id=rec["id"],
             author_id=cast(int, user.id),
             saved=saved,
             metadata=rec,
-            price=0.0,
-            artifact="employee_pack",
+            price=rec["commerce"]["price"],
+            submit=submit,
         )
         db.commit()
-        try:
-            from modstore_server.api.catalog_public_routes import (
-                _invalidate_catalog_list_caches,
-            )
-
-            _invalidate_catalog_list_caches(pack_id, row.version)
-        except RECOVERABLE_ERRORS:
-            pass
-        try:
-            from modstore_server.employee_asset_pipeline import (
-                mirror_catalog_file_to_market_files,
-            )
-
-            mirror_catalog_file_to_market_files(row.stored_filename)
-        except RECOVERABLE_ERRORS:
-            pass
-        return saved
-    finally:
-        tmp_path.unlink(missing_ok=True)
+    except RECOVERABLE_ERRORS as exc:
+        db.rollback()
+        raise HTTPException(500, "员工包目录写入失败") from exc
+    _invalidate_catalog_list_caches(rec["id"], row.version)
+    try:
+        mirror_catalog_file_to_market_files(row.stored_filename)
+    except RECOVERABLE_ERRORS:
+        _LOG.warning("employee catalog mirror failed")
+    return saved
 
 
 def _assert_employee_catalog_registered(db: Session, pack_id: str) -> bool:

@@ -212,7 +212,7 @@ onUnmounted(() => {
             </div>
 
             <label v-if="accountKind === 'enterprise' && loginMode !== 'offline'" class="login-field">
-              <span class="login-label">企业邀请码（领取方案或首次加入企业时填写）</span>
+              <span class="login-label">企业邀请码（使用方案码登录将自动安装已授权模块）</span>
               <input id="lv-invitation-code" v-model.trim="invitationCode" type="password" class="login-input" autocomplete="off" :disabled="loading" />
             </label>
             <div v-if="loginMode !== 'offline'" class="login-options" role="group" :aria-label="$t('login.loginOptions')">

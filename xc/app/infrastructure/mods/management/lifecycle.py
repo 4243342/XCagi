@@ -15,6 +15,7 @@ from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from ..artifact_constants import ARTIFACT_BUNDLE, normalize_artifact
 from ..hooks import get_hook_manager, registering_mod_hooks
 from ..manifest import ModMetadata, is_host_dependency
+from ..missing_local_state import clear_mod_missing_locally
 from ..registry import ModRegistry
 from .ports import (
     ImportBackend,
@@ -137,12 +138,6 @@ class ModLifecycle:
         if canonical_mod_id(metadata.id) != canonical_mod_id(mod_id):
             self._ports.record(mod_id, "manifest", "manifest id 与请求的 Mod 身份不匹配")
             return False
-        self._ports.logger.info(
-            "[ModManager] Mod metadata parsed: id=%s, name=%s, version=%s",
-            metadata.id,
-            metadata.name,
-            metadata.version,
-        )
         if normalize_artifact({"artifact": metadata.artifact}) == ARTIFACT_BUNDLE:
             if registry.get_mod_metadata(mod_id):
                 return True
@@ -185,11 +180,8 @@ class ModLifecycle:
                 registry.register_mod(metadata)
             if effective_id not in self._state._loaded_mods:
                 self._state._loaded_mods.append(effective_id)
-            self._ports.logger.info(
-                "[ModManager] Mod loaded successfully: %s%s",
-                effective_id,
-                f" (requested {mod_id})" if effective_id != mod_id else "",
-            )
+            # Direct installs can finish before the next API activation probe.
+            clear_mod_missing_locally(effective_id)
             return True
         except RECOVERABLE_ERRORS as e:
             self._ports.logger.error(

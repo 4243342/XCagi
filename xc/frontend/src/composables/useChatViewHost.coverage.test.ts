@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref, nextTick, KeepAlive } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { useChatViewHost, type UseChatViewHostDeps } from './useChatViewHost'
 
 function makeDeps(overrides: Partial<UseChatViewHostDeps> = {}): UseChatViewHostDeps {
@@ -84,7 +84,7 @@ describe('useChatViewHost – coverage ramp', () => {
     const wrapper = mount(defineComponent({ setup() {
       return () => h(KeepAlive, () => shown.value ? h(Chat) : h('div', 'approval'))
     } }))
-    await nextTick()
+    await flushPromises()
     expect(deps.syncSessionMessages).toHaveBeenCalledTimes(1)
     shown.value = false
     await nextTick()

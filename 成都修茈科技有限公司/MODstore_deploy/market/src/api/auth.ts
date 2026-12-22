@@ -1,3 +1,4 @@
+import { clearSignupSecret } from '../infrastructure/storage/tokenStore'
 import { req, authRequest, requestBlob, setTokensFromAuthResponse, type AuthResponse } from './shared'
 import type { PersonalPlanAllowance } from '../domain/payment/types'
 
@@ -94,11 +95,13 @@ export const auth = {
       }),
     }),
   updateProfile: (username: string) => req('/api/auth/profile', { method: 'PUT', body: JSON.stringify({ username }) }),
+  bindEmail: (email: string, verification_code: string) =>
+    req<{ok:boolean; email:string}>('/api/account/bind-email', {method:'POST', body:JSON.stringify({email, verification_code})}),
   changePassword: (currentPassword: string, newPassword: string) =>
     req('/api/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
-    }),
+    }).then(result => { clearSignupSecret(); return result }),
   uploadAvatar: (file: File) => {
     const fd = new FormData()
     fd.append('file', file)

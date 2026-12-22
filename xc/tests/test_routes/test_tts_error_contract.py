@@ -56,7 +56,10 @@ def test_translation_programming_error_is_not_a_service_outage(client, monkeypat
     assert response.status_code == 500
 
 
-def test_platform_only_does_not_replay_after_read_timeout_or_fall_back(client, monkeypatch):
+@pytest.mark.parametrize("prefer,read", [("", 20), ("wait=50", 50), ("wait=999", 20)])
+def test_platform_only_does_not_replay_after_read_timeout_or_fall_back(
+    client, monkeypatch, prefer, read
+):
     monkeypatch.setenv("XCAGI_TTS_PLATFORM_ONLY", "1")
     monkeypatch.setattr(ai_assistant_tts, "_session_market_token", lambda request: "market-token")
     upstream = MagicMock()
@@ -64,8 +67,9 @@ def test_platform_only_does_not_replay_after_read_timeout_or_fall_back(client, m
     upstream.post.side_effect = httpx.ReadTimeout("response lost after request")
     fallback = MagicMock()
     monkeypatch.setattr(tts_facade, "synthesize_to_data_uri", fallback)
-    with patch("httpx.Client", return_value=upstream):
-        response = client.get("/api/tts/audio", params={"text": "你好"})
+    with patch("httpx.Client", return_value=upstream) as factory:
+        response = client.get("/api/tts/audio", params={"text": "你好"}, headers={"Prefer": prefer})
+    assert factory.call_args.kwargs["timeout"].read == read
     assert response.status_code == 503
     upstream.post.assert_called_once()
     fallback.assert_not_called()

@@ -40,12 +40,11 @@
           {{ saveMsg }}
         </span>
         <button class="wb-btn" @click="showPackagePanel = !showPackagePanel">上传打包</button>
-        <button class="wb-btn" @click="showTestPanel = !showTestPanel">测试审核</button>
         <button class="wb-btn wb-btn--primary" :disabled="saving" @click="saveEmployee">
           {{ saving ? '保存中…' : '保存' }}
         </button>
-        <button class="wb-btn wb-btn--publish" @click="showPublishPanel = !showPublishPanel">
-          发布上架
+        <button v-if="store.target.kind === 'employee'" class="wb-btn wb-btn--publish" @click="openPublishPanel">
+          测试与上架
         </button>
         <span class="wb-user">{{ auth.username || '—' }}</span>
       </div>
@@ -117,32 +116,6 @@
         </div>
       </div>
     </transition>
-
-    <!-- Test panel drawer -->
-    <transition name="drawer">
-      <div v-if="showTestPanel" class="wb-drawer">
-        <div class="wb-drawer-header">
-          <span>测试审核</span>
-          <button class="wb-drawer-close" @click="showTestPanel = false">✕</button>
-        </div>
-        <div class="wb-drawer-body">
-          <p v-if="!store.target.id" class="drawer-warn">请先保存员工以获得 ID。</p>
-        </div>
-      </div>
-    </transition>
-
-    <!-- Publish panel drawer -->
-    <transition name="drawer">
-      <div v-if="showPublishPanel" class="wb-drawer">
-        <div class="wb-drawer-header">
-          <span>发布上架</span>
-          <button class="wb-drawer-close" @click="showPublishPanel = false">✕</button>
-        </div>
-        <div class="wb-drawer-body">
-          <p v-if="!store.target.id" class="drawer-warn">请先保存员工以获得 ID。</p>
-        </div>
-      </div>
-    </transition>
   </div>
 </template>
 
@@ -195,8 +168,7 @@ const {
   saveEmployee,
   onSelectEmployee,
   showPackagePanel,
-  showTestPanel,
-  showPublishPanel,
+  openPublishPanel,
 } = useWorkbenchShell({ store, route, router, props })
 </script>
 

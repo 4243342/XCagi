@@ -78,6 +78,7 @@ const routes: RouteRecordRaw[] = [
     component: () => import('../views/WalletLayoutView.vue'),
     meta: { auth: true },
     children: [
+      { path: 'earnings', name: 'wallet-earnings', component: () => import('../views/WalletEarningsView.vue') },
       { path: '', name: 'wallet', component: () => import('../views/WalletView.vue') },
       {
         path: 'purchased',

@@ -32,12 +32,44 @@ def validate_mod_id(mod_id: str) -> str:
     return mod_id
 
 
+_OWNER_READ = {
+    "xcagi-mes": "mes.view",
+    "xcagi-scm": "scm.plan.view",
+    "xcagi-qms": "qms.view",
+    "xcagi-fms": "tool.finance.ledger_query",
+}
+
+
+def module_read_permissions(request: Request, user, codes: set[str], mod_id: str) -> set[str]:
+    """Only project a read grant inside the signed module's own GET handler."""
+    permission = _OWNER_READ.get(mod_id)
+    if not permission or permission in codes or getattr(request, "method", "") != "GET":
+        return codes
+    if getattr(user, "role", "") != "user" or getattr(user, "tier", "") != "enterprise":
+        return codes
+    if not request.url.path.startswith(f"/api/mod/{mod_id}/"):
+        return codes
+    from app.application.tenant_rbac_policy import owner_permission_for_user
+    from app.enterprise.private_delivery_binding import load_session_private_delivery_binding
+    from app.infrastructure.auth.dependencies import session_id_from_request
+
+    binding = load_session_private_delivery_binding(session_id_from_request(request))
+    if (
+        binding.get("market_user_id") == user.market_user_id
+        and mod_id in binding.get("mod_ids", ())
+        and owner_permission_for_user(user)
+    ):
+        return codes | {permission}
+    return codes
+
+
 def workspace_actor_permissions(request: Request):
     """Resolve the active session and its current host RBAC grants."""
     from app.application.facades.session_facade import get_auth_service
 
     user = get_logged_in_user(request)
-    return user, set(get_auth_service().get_user_permissions(user))
+    codes = set(get_auth_service().get_user_permissions(user))
+    return user, module_read_permissions(request, user, codes, 'xcagi-qms')
 
 
 def authenticated_owner(request: Request) -> str:

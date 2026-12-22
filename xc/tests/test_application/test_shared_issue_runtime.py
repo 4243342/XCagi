@@ -151,23 +151,30 @@ async def test_list_flags_only_fixes_running_here_and_decision_forwards_owner_no
     mine = {
         "items": [
             {"id": 7, "state": "awaiting_customer_verification", "status": "awaiting_customer"},
-            {"id": 8},
+            {"id": 8, "status": "processing", "state": "received"},
         ]
     }
     remote.side_effect = [mine, {"items": [{"id": 7, "ready": True, "target": target}]}]
     listed = await bridge.list_issues(request)
     assert [(row["id"], row["ready"]) for row in listed["items"]] == [(7, True), (8, False)]
-    assert listed["items"][0]["state"] == "awaiting_customer"
+    assert [r["state"] for r in listed["items"]] == ["awaiting_customer", "processing"]
     assert remote.await_args_list[0].args[1] == "/api/customer-service/issues/mine"
     with pytest.raises(HTTPException) as caught:
         await bridge.decide_issue(
             request, 8, decision="reopen", note="不行", idempotency_key="k" * 8
         )
     assert caught.value.status_code == 400
-    remote.side_effect, remote.return_value = None, {"success": True}
-    await bridge.decide_issue(
+    remote.side_effect = None
+    remote.return_value = {"success": True, "issue": {"id": 8, "status": "resolved"}}
+    args = {"decision": "resolved", "note": "导出成功了", "idempotency_key": "resolve-8"}
+    assert (await bridge.decide_issue(request, 8, **args))["state"] == "succeeded"
+    remote.return_value = {"success": True, "issue": {"id": 8, "status": "processing"}}
+    reopened = await bridge.decide_issue(
         request, 8, decision="reopen", note=" 导出还是报错 ", idempotency_key="k" * 8
     )
+    assert reopened["state"] == "queued"
+    assert (await bridge.decide_issue(request, 8, **args))["state"] == "succeeded"
+    assert remote.await_count == 4
     assert remote.await_args.args[1] == "/api/customer-service/issues/8/decision"
     assert remote.await_args.kwargs["payload"] == {
         "decision": "reopen",
@@ -430,6 +437,7 @@ async def test_pending_customer_confirmation_rechecks_current_authority(host, mo
         "app.application.market_account._market_api_base_url", lambda: "https://market.test"
     )
     if revoked == "owner":
+
         def records(workspace):
             yield from original_records(workspace)
             monkeypatch.setattr(bridge, "get_logged_in_user", lambda _: SimpleNamespace(id=2))
@@ -478,7 +486,9 @@ async def test_more_than_twenty_pending_receipts_remain_for_next_sync(host):
         confirmed = item["id"] % 2 == 0
         with pytest.raises(ConnectionError):
             await bridge.report_issue(
-                request, item["id"], confirmed=confirmed,
+                request,
+                item["id"],
+                confirmed=confirmed,
                 note="原问题已通过实际使用确认" if confirmed else "",
             )
     owner = bridge._owner(request)

@@ -28,6 +28,7 @@ describe('HomeView', () => {
         { path: '/login', name: 'login', component: { template: '<div />' } },
         { path: '/register', name: 'register', component: { template: '<div />' } },
         { path: '/workbench', name: 'workbench-shell', component: { template: '<div />' } },
+        { path: '/workbench/employees', name: 'workbench-employees', component: { template: '<div />' } },
         { path: '/ai-store', name: 'ai-store', component: { template: '<div />' } },
         { path: '/plans', name: 'plans', component: { template: '<div />' } },
         { path: '/catalog/:id', name: 'catalog-detail', component: { template: '<div />' } },
@@ -149,7 +150,7 @@ describe('HomeView', () => {
       vi.mocked(api.me).mockResolvedValue({ username: 'alice', email: 'alice@example.com' })
       vi.mocked(api.catalog).mockResolvedValue({ items: [] })
       vi.mocked(api.submitLandingContact).mockResolvedValue({ ok: true })
-      vi.mocked(api.uploadPackage).mockResolvedValue({ ok: true })
+      vi.mocked(api.uploadPackage).mockResolvedValue({ ok: true, public_listing: false })
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
         configurable: true,
         value: vi.fn(),
@@ -248,10 +249,18 @@ describe('HomeView', () => {
         origin_type: 'original',
         ip_risk_level: 'low',
       }
+      expect(wrapper.get('#ai-market .btn-primary').attributes('href')).toBe('/workbench/employees')
+      expect(wrapper.find('#ai-market button.btn-secondary').exists()).toBe(false)
+      vm.showUploadModal = true
+      vi.mocked(api.uploadPackage).mockResolvedValueOnce({ ok: true })
       await vm.uploadEmployee()
+      expect(vm.uploadError).toContain('未收到有效上传回执')
+      await vm.uploadEmployee()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('上架成功')
+      expect(wrapper.text()).toContain('已上传，未公开上架')
       expect(api.uploadPackage).toHaveBeenCalled()
-      expect(vm.uploadSuccess).toBe(true)
-      await vi.advanceTimersByTimeAsync(3000)
+      await wrapper.get('.modal-close').trigger('click')
       expect(vm.showUploadModal).toBe(false)
 
       router.push('/')
