@@ -3,7 +3,7 @@
     <router-link
       v-for="item in items"
       :key="item.key"
-      :to="item.query ? { name: item.name, query: item.query } : { name: item.name }"
+      :to="item.route.query ? { name: item.route.name, query: item.route.query } : { name: item.route.name }"
       class="wb-sidebar-mode-btn"
       :class="{ 'wb-sidebar-mode-btn--active': isActive(item) }"
       @click="$emit('navigate')"
@@ -82,30 +82,15 @@
 
 <script setup lang="ts">
 import { useRoute } from 'vue-router'
+import { WORKBENCH_MODULES, isWorkbenchModuleActive, type WorkbenchModule } from '../../domain/workbenchModules'
 
 const props = defineProps<{ routeName: string }>()
 defineEmits<{ navigate: [] }>()
 const route = useRoute()
 
-type NavItem = {
-  key: string
-  name: string
-  label: string
-  query?: Record<string, string>
-}
+const items = WORKBENCH_MODULES
 
-const items: NavItem[] = [
-  { key: 'chat', name: 'workbench-home', label: '智能对话' },
-  { key: 'market', name: 'ai-store', label: 'AI 市场' },
-  { key: 'employee-maker', name: 'workbench-unified', query: { focus: 'employee' }, label: 'AI 员工制作' },
-  { key: 'module-maker', name: 'workbench-unified', query: { focus: 'modules' }, label: '模块制作' },
-  { key: 'employees', name: 'workbench-employees', label: '我的员工' },
-  { key: 'deliveries', name: 'customer-deliveries', label: '我的交付' },
-]
-
-function isActive(item: NavItem): boolean {
-  if (props.routeName !== item.name) return false
-  if (item.name !== 'workbench-unified') return true
-  return String(route.query.focus || '') === String(item.query?.focus || '')
+function isActive(item: WorkbenchModule): boolean {
+  return isWorkbenchModuleActive(item, props.routeName, route.query as Record<string, unknown>)
 }
 </script>
