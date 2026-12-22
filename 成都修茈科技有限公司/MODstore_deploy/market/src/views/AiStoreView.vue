@@ -52,6 +52,8 @@
           @download-workflow-bundle="downloadWorkflowBundle"
         />
         <span class="store-toolbar__spacer"></span>
+        <router-link :to="makeEmployeeRoute" class="btn btn-primary btn-sm"><i class="fa fa-plus" aria-hidden="true"></i> 制作 AI 员工</router-link>
+        <router-link v-if="authStore.isLoggedIn" to="/workbench/employees" class="btn btn-ghost btn-sm">我的员工</router-link>
         <router-link v-if="authStore.isLoggedIn" to="/workbench/unified" class="btn btn-ghost btn-sm"><i class="fa fa-external-link"></i> 打开工作台</router-link>
         <router-link v-else :to="loginRoute" class="btn btn-ghost btn-sm"><i class="fa fa-sign-in" aria-hidden="true"></i> 登录 / 注册</router-link>
         <button type="button" class="btn btn-ghost btn-sm" :disabled="loading" @click="loadItems(true)"><i class="fa fa-refresh" aria-hidden="true"></i> 刷新目录</button>
@@ -168,6 +170,11 @@ const {
 })
 
 const loginRoute = computed(() => ({ name: 'login', query: { redirect: route.fullPath || '/ai-store' } }))
+const makeEmployeeRoute = computed(() =>
+  authStore.isLoggedIn
+    ? { path: '/workbench/employee' }
+    : { name: 'login', query: { redirect: '/workbench/employee' } },
+)
 const employeeRoleLabel = aiStoreTypes.employeeRoleLabel
 const employeeNavTabs = MARKET_NAV_TABS.filter(tab => tab.id !== 'industry_mod' && tab.id !== 'installed')
 const sortBy = ref('name')

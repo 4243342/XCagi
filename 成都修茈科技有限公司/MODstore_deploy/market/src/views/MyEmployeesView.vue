@@ -5,9 +5,12 @@
         <h1 class="emp-title">我的员工</h1>
         <p class="emp-sub">已上架员工公开可见；草稿仅保存在工作台，不会进入 AI 市场。</p>
       </div>
-      <button type="button" class="emp-refresh" :disabled="loadingList" @click="loadEmployees">
-        {{ loadingList ? '刷新中…' : '↻ 刷新' }}
-      </button>
+      <div class="emp-head-actions">
+        <router-link to="/workbench/employee" class="emp-refresh emp-make-link">＋ 制作 AI 员工</router-link>
+        <button type="button" class="emp-refresh emp-refresh--ghost" :disabled="loadingList" @click="loadEmployees">
+          {{ loadingList ? '刷新中…' : '↻ 刷新' }}
+        </button>
+      </div>
     </header>
 
     <p v-if="listError" class="emp-flash" :class="listError.startsWith('已清理') ? 'emp-flash--ok' : 'emp-flash--err'">
@@ -285,8 +288,14 @@ onMounted(loadEmployees)
   line-height: 1.6;
   max-width: 720px;
 }
-.emp-refresh {
+.emp-head-actions {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.emp-refresh {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -298,6 +307,12 @@ onMounted(loadEmployees)
   border-radius: 6px;
   cursor: pointer;
   font-size: 14px;
+  text-decoration: none;
+}
+.emp-refresh--ghost {
+  background: transparent;
+  color: #c7e5ff;
+  border: 1px solid #2c5a82;
 }
 .emp-refresh:disabled {
   opacity: 0.55;
@@ -471,6 +486,11 @@ html[data-workbench-theme='light'] .emp-sub {
 }
 html[data-workbench-theme='light'] .emp-refresh {
   background: #0071e3;
+}
+html[data-workbench-theme='light'] .emp-refresh--ghost {
+  background: rgba(0, 0, 0, 0.03);
+  color: #1d1d1f;
+  border-color: rgba(0, 0, 0, 0.12);
 }
 html[data-workbench-theme='light'] .emp-flash--err {
   background: rgba(215, 0, 21, 0.08);
