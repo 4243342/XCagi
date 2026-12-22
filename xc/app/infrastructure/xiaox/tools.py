@@ -224,6 +224,42 @@ _AUTHORITY_KEYS = frozenset(
 )
 
 
+def _catalog_view(binding, arguments, receipt):
+    """Summarize a complete roster for MCP only. task_evidence still reads the original."""
+    from app.domain.task_lifecycle.runtime_receipts import (
+        PRODUCT_FIELDS,
+        product_order,
+        product_records,
+    )
+
+    goal = binding.run.metadata.get("runtime_goal_contract") or {}
+    calls = receipt.get("tool_calls") or []
+    if (not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
+            or (goal.get("scope") or {}).get("completion_basis") != "receipts"
+            or not receipt.get("call_id") or receipt.get("status") != "completed"
+            or receipt.get("success") is not True or receipt.get("verified") is not True
+            or receipt.get("reconciliation_required") or receipt.get("pending_approval")
+            or receipt.get("needs_user_input") or goal_answers(binding.run)):
+        return receipt
+    call = calls[0]
+    metadata, verification, manifest = call.get("metadata"), receipt.get("verification"), receipt.get("result_manifest")
+    if not all(isinstance(value, dict) for value in (metadata, verification, manifest)):
+        return receipt
+    check = metadata.get("verification_contract")
+    order = product_order(goal)
+    if (not order or arguments.get("params") != {"model_numbers": order}
+            or not product_records(arguments["params"], call)
+            or not isinstance(check, dict) or check.get("read_only") is not True
+            or verification.get("status") != "verified" or manifest.get("complete") is not True):
+        return receipt
+    output = call["output"]
+    summary = {k: output[k] for k in ("success", "missing_positions", "missing_model_numbers")}
+    summary.update(matched_count=len(output["data"]), receipt_columns=list(PRODUCT_FIELDS))
+    view = {k: v for k, v in receipt.items() if k not in {"call_receipts", "result_manifest"}}
+    view["tool_calls"] = [{**{k: v for k, v in call.items() if k != "metadata"}, "output": summary}]
+    return view
+
+
 class XiaoxToolBridge:
     def __init__(
         self,
@@ -733,7 +769,7 @@ class XiaoxToolBridge:
             raise
         return result
 
-    def invoke(self, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def invoke(self, token: str, name: str, arguments: dict[str, Any], *, model_view=False) -> dict[str, Any]:
         if not isinstance(arguments, dict):
             raise XiaoxBindingError("invalid_arguments", "工具参数必须是对象")
         try:
@@ -870,6 +906,8 @@ class XiaoxToolBridge:
             # _evidence. Preserve the projected read identity on validation refusals.
             if host_read and "call_id" not in observed:
                 return {**observed, "call_id": arguments["call_id"]}
+            if model_view and name == "execute_action" and arguments.get("tool_id") == "products":
+                return _catalog_view(binding, arguments, observed)
             return observed
 
     def _contract_for_run(self, binding: XiaoxBinding, spec: ToolActionSpecV2) -> dict[str, Any]:

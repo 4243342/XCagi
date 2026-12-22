@@ -4,23 +4,24 @@ from __future__ import annotations
 
 import copy
 import json
-from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import partialmethod
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
-from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
-from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.agent_orchestrator.run_models import AgentRun
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
+from app.infrastructure.tenant_scope import tenant_scope
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_xiaox_tools import (
     _bind_goal,
-    _invoke,
+    _make_bridge,
 )
 from tests.test_application.test_xiaox_tools import (
     bridge_setup as bridge_setup,
@@ -158,7 +159,23 @@ def _initialize_mcp(client, path, headers):
     return session_id
 
 
-def _tool_call(client, headers, request_id, name, *, private=(), **arguments):
+@contextmanager
+def _mcp_client(setup, run_id=None, token=None):
+    app, headers = _mcp_app(setup, run_id, token)
+    with TestClient(app) as client:
+        _initialize_mcp(client, MCP_PATH, headers)
+        yield client, headers
+
+
+def _list_tools(client, headers, request_id):
+    response = client.post(
+        MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": request_id, "method": "tools/list"}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["result"]["tools"]
+
+
+def _tool_call(client, headers, request_id, name, *, private=(), sizes=None, **arguments):
     response = client.post(MCP_PATH, headers=headers, json={
         "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
         "params": {"name": name, "arguments": arguments},
@@ -168,8 +185,106 @@ def _tool_call(client, headers, request_id, name, *, private=(), **arguments):
     payload = response.json()
     assert payload["id"] == request_id
     result = payload["result"]
-    assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
+    text = result["content"][0]["text"]
+    assert json.loads(text) == result["structuredContent"]
+    if sizes is not None:
+        sizes[name] = (len(response.content), len(text.encode()))
     return result
+
+
+def _batch_query(client, headers, tool_id, field):
+    target = {"tool_id": tool_id, "action": "query"}
+    result = _tool_call(client, headers, 1, "capability_describe", **target)
+    spec = result["structuredContent"]["capability"]
+    assert spec["input_schema"]["properties"][field]["maxItems"] == 100
+    return {**target, "schema_digest": spec["schema_digest"]}
+
+
+@pytest.mark.parametrize(
+    "request_kind,size",
+    [("original", 100), ("original", 40), ("reordered", 100), ("filtered", 100)],
+)
+def test_mcp_product_list_preserves_full_evidence(
+    trusted_actor, monkeypatch, tmp_path, request_kind, size, record_testsuite_property
+):
+    from app.db.models import Product
+
+    def bind(run, **_):
+        run.metadata.update(
+            runtime_type="xiaox", runtime_completion_mode="business", runtime_completion_basis="receipts"
+        )
+        contract = build_goal_contract(run, review_at_delivery=True)
+        run.metadata.update(runtime_goal_contract=contract, runtime_goal_digest=contract["digest"])
+
+    monkeypatch.setattr("tests.test_application.test_xiaox_tools._bind_goal", bind)
+    monkeypatch.setattr(
+        XiaoxBindingStore, "create",
+        partialmethod(XiaoxBindingStore.create, runtime_config={"completion_basis": "receipts"}),
+    )
+    codes = [f"SH-{i:04d}" for i in range(size)]
+    codes = codes[1::2] + codes[::2][::-1]
+    message = "按以下型号的给定顺序查询产品档案并指出未找到的型号。" + "、".join(codes)
+    if request_kind == "filtered":
+        message += "。请另列价格超过 150 元的产品。"
+    elif request_kind == "reordered":
+        codes[0], codes[2] = codes[2], codes[0]
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read", customer_names=(),
+        extra_permissions=("product.view",), message=message,
+    )
+    missing = [codes[1], codes[-1]]
+    found = [code for code in codes if code not in missing]
+    tenant = setup.actor.tenant_id
+    with tenant_scope(tenant), setup.actor.factory.begin() as db:
+        db.add_all(
+            Product(
+                tenant_id=tenant, model_number=code, name=f"样品-{code}", unit="箱",
+                specification="12 件", price=100 + int(code[-4:]),
+            )
+            for code in sorted(found)
+        )
+    sizes = {}
+    with _mcp_client(setup) as (client, headers):
+        query = _batch_query(client, headers, "products", "model_numbers")
+        reply = _tool_call(
+            client, headers, 2, "execute_action", **query, call_id="catalog",
+            params={"model_numbers": codes}, sizes=sizes,
+        )["structuredContent"]
+        # Capture the durable output before evidence reads can refresh it.
+        saved = setup.store.get(setup.run.run_id).call_snapshot("catalog")["receipt"]
+        evidence = _tool_call(
+            client, headers, 3, "task_evidence", call_id="catalog", sizes=sizes,
+        )["structuredContent"]
+    for name, (http_bytes, text_bytes) in sizes.items():
+        prefix = f"{request_kind}_{size}_{name}"
+        record_testsuite_property(f"{prefix}_http_bytes", http_bytes)
+        record_testsuite_property(f"{prefix}_text_bytes", text_bytes)
+    [entry] = setup.store.receipt_snapshot(setup.run.run_id)
+    assert entry["child_run_id"] == reply["run_id"] == evidence["run_id"]
+    assert entry["params"] == {"model_numbers": codes}
+    parent = setup.store.get(setup.run.run_id)
+    assert list(parent.metadata["calls"]) == ["catalog"]
+    assert parent.run.metadata["ai_cost_units_total"] == 1
+    for result in (entry["receipt"], evidence, reply):
+        assert result["verified"] and result["success"]
+        [call] = result["tool_calls"]
+        assert call["output"]["missing_positions"] == [2, size]
+        assert call["output"]["missing_model_numbers"] == missing
+    full = entry["receipt"]["tool_calls"][0]["output"]
+    assert evidence["tool_calls"][0]["output"] == full == saved["tool_calls"][0]["output"]
+    columns = ["model_number", "name", "specification", "unit", "price"]
+    assert [[row[key] for key in columns] for row in full["data"]] == [
+        [code, f"样品-{code}", "12 件", "箱", 100 + int(code[-4:])] for code in found
+    ]
+    output = reply["tool_calls"][0]["output"]
+    if request_kind == "original":
+        assert "data" not in output and output["matched_count"] == len(found)
+        assert output["receipt_columns"] == columns
+        # Shorter results also fit inside the host manifest. A summary must not echo that copy.
+        assert "样品-SH-" not in json.dumps(reply, ensure_ascii=False)
+        assert all(a < b for a, b in zip(sizes["execute_action"], sizes["task_evidence"], strict=True))
+    else:
+        assert output == full
 
 
 def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
@@ -177,10 +292,8 @@ def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
     from alembic.operations import Operations
 
     from app.db.models.purchase_unit import PurchaseUnit
-    from app.infrastructure.tenant_scope import tenant_scope
     from tests.test_application.test_verification_readback import invocation, verify
 
-    app, headers = _mcp_app(bridge_setup)
     names = [f"客户-{i}" for i in range(94)] + ["North Shore, Inc.", "甲_厂", "甲%厂", "未建档", "停用", "外部"]
     tenant, factory = bridge_setup.actor.tenant_id, bridge_setup.actor.factory
     # Supported legacy stores lack the tenant/name uniqueness constraint.
@@ -194,17 +307,10 @@ def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
     with tenant_scope(tenant + 1), factory.begin() as db:
         db.add_all(PurchaseUnit(unit_name=n, tenant_id=tenant + 1, contact_phone="private-number")
                    for n in ["外部", names[0]])
-    with TestClient(app) as client:
-        _initialize_mcp(client, MCP_PATH, headers)
-
-        def call(i, name, **fields):
-            args = {"tool_id": "customers", "action": "query", **fields}
-            return _tool_call(client, headers, i, name, **args)["structuredContent"]
-
-        spec = call(1, "capability_describe")["capability"]
-        assert spec["input_schema"]["properties"]["customer_names"]["maxItems"] == 100
+    with _mcp_client(bridge_setup) as (client, headers):
+        query = _batch_query(client, headers, "customers", "customer_names")
         case = invocation(bridge_setup.actor, "customers", "query", {"customer_names": names})
-        result = call(2, "execute_action", schema_digest=spec["schema_digest"], params=case.step.params)
+        result = _tool_call(client, headers, 2, "execute_action", **query, params=case.step.params)["structuredContent"]
         assert result["verified"] and result["success"] and "private-number" not in str(result)
         data = result["tool_calls"][0]["output"]
         assert [row["customer_name"] for row in data["data"]] == names[:97]
@@ -218,7 +324,7 @@ def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
         check = verify(case, data)
         assert (check["status"], check["code"]) == ("inconclusive", "result_source_unavailable")
         mixed = {"customer_names": [names[1], names[0], "停用", "未建档"]}
-        denied = call(3, "execute_action", schema_digest=spec["schema_digest"], params=mixed)
+        denied = _tool_call(client, headers, 3, "execute_action", **query, params=mixed)["structuredContent"]
         assert not denied["success"] and not denied["verified"] and "private-number" not in str(denied)
         conflict = denied["tool_calls"][0]["output"]
         assert conflict["error_code"] == "ambiguous_customer_name" and conflict["data"] == []
@@ -238,11 +344,7 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
         )
         assert denied.status_code == 403
         _initialize_mcp(client, MCP_PATH, headers)
-        response = client.post(
-            MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
-        )
-        assert response.status_code == 200, response.text
-        advertised = {tool["name"] for tool in response.json()["result"]["tools"]}
+        advertised = {tool["name"] for tool in _list_tools(client, headers, 2)}
         optional = {"execute_read"}
         assert advertised <= set(XIAOX_TOOL_NAMES)
         assert set(XIAOX_TOOL_NAMES) - optional <= advertised
@@ -284,10 +386,7 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
 
 
 def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
-    setup = bridge_setup
-    app, headers = _mcp_app(setup)
-    with TestClient(app) as client:
-        _initialize_mcp(client, MCP_PATH, headers)
+    with _mcp_client(bridge_setup) as (client, headers):
         for index in range(12):
             result = _tool_call(
                 client, headers, index + 10, "execute_action", tool_id="customers", action="create",
@@ -299,7 +398,7 @@ def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
             assert result["error_code"] == "invalid_arguments"
         else:
             pytest.fail("invalid-schema calls bypassed the no-progress guard")
-    binding = setup.store.get(setup.run.run_id)
+    binding = bridge_setup.store.get(bridge_setup.run.run_id)
     assert binding.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
     assert binding.metadata["calls"] == {}
 
@@ -315,22 +414,11 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
     _bind_goal(run)
     setup.store.repository.save(run)
     grant = setup.store.create(run.run_id, allowed_actions=allowed_actions)
-    app, headers = _mcp_app(setup, run.run_id, grant.mcp_token)
-    with TestClient(app) as client:
-        _initialize_mcp(client, MCP_PATH, headers)
-
-        def rpc(method, params=None):
-            body = {"jsonrpc": "2.0", "id": 1, "method": method}
-            if params is not None:
-                body["params"] = params
-            response = client.post(MCP_PATH, headers=headers, json=body)
-            assert response.status_code == 200, response.text
-            return response.json()["result"]
-
+    with _mcp_client(setup, run.run_id, grant.mcp_token) as (client, headers):
         def call(name, **arguments):
-            return rpc("tools/call", {"name": name, "arguments": arguments})["structuredContent"]
+            return _tool_call(client, headers, 1, name, **arguments)["structuredContent"]
 
-        visible = {tool["name"]: tool["inputSchema"] for tool in rpc("tools/list")["tools"]}
+        visible = {tool["name"]: tool["inputSchema"] for tool in _list_tools(client, headers, 1)}
         for schema in visible.values():
             Draft202012Validator.check_schema(schema)
         assert not {
@@ -404,12 +492,7 @@ def test_private_mcp_initialize_and_list_cannot_borrow_another_run_token(bridge_
 
 
 def test_mcp_session_survives_concurrent_posts_and_rejects_foreign_session(bridge_setup):
-    from concurrent.futures import ThreadPoolExecutor
-
-
-
-    setup = bridge_setup
-    app, headers = _mcp_app(setup)
+    app, headers = _mcp_app(bridge_setup)
     with TestClient(app) as client:
         manager = app.state.xiaox_mcp_manager
         session_id = _initialize_mcp(client, MCP_PATH, headers)
@@ -430,7 +513,6 @@ def test_mcp_session_survives_concurrent_posts_and_rejects_foreign_session(bridg
 
 def test_mcp_concurrent_initialization_and_tool_calls_keep_sessions_isolated(bridge_setup):
     """Exercise the production ASGI route, real SDK sessions and authorized tools."""
-    from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     setup = bridge_setup

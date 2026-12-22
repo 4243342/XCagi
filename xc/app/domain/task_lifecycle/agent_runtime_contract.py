@@ -714,8 +714,7 @@ def goal_report_coverage(
             return result
         if contract["scope"].get("completion_basis") == "receipts":
             from app.domain.task_lifecycle.runtime_receipts import (
-                contact_order,
-                contact_reply,
+                ordered_reply,
                 receipt_read_complete,
                 verified_receipt_artifacts,
             )
@@ -739,12 +738,9 @@ def goal_report_coverage(
                 and not verified_receipt_artifacts(rows)
             ):
                 return {**result, "error_code": "empty_reply", "errors": ["查询已执行，未返回可交付的答复。"]}
-            if order := contact_order(contract):
-                if not output.strip() or not contact_reply(order, rows, output, answers):
-                    return {
-                        **result, "error_code": "read_answer_mismatch",
-                        "errors": ["答复与名单、已核验资料或补充要求不一致，未发送客户资料。"],
-                    }
+            if ordered_reply(contract, rows, output, answers) == "":
+                return {**result, "error_code": "read_answer_mismatch",
+                        "errors": ["答复与原清单、已核验档案或补充要求不一致，未发送资料。"]}
             return {**result, "completed": bool(rows) if business else bool(output.strip())}
         result["required"] = len(review_obligations(contract, snapshot["answers"]))
         proof = report.get("plan_delivery")

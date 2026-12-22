@@ -380,11 +380,11 @@ def _input_text(
     sections = []
     request = (goal or {}).get("request") or {}
     if goal:
-        from app.domain.task_lifecycle.runtime_receipts import CONTACT_COLUMNS, contact_order
+        from app.domain.task_lifecycle.runtime_receipts import ordered_read_hint
 
         scope = goal.get("scope") or {}
-        if not answers and scope.get("completion_basis") == "receipts" and contact_order(goal):
-            sections.append(f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。")
+        if not answers and (hint := ordered_read_hint(goal)):
+            sections.append(hint)
         original = {
             "request": request.get("text"),
             "input_data": request.get("input_data"),

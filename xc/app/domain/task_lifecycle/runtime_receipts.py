@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import math
 import re
 from typing import Any
 
@@ -120,6 +122,157 @@ def receipt_read_complete(row: dict[str, Any], *, peers=()) -> bool:
     return bool(receipt) and verification_supports_business_completion(receipt.get("verification"))
 
 
+PRODUCT_FIELDS = ("model_number", "name", "specification", "unit", "price")
+PRODUCT_FIELDS_SET = frozenset(PRODUCT_FIELDS)
+PRODUCT_COLUMNS = json.dumps({"receipt_columns": PRODUCT_FIELDS}, separators=(",", ":"))
+
+
+def product_order(contract: dict) -> list[str]:
+    """Only project a literal roster. Conditions and extra instructions need the full model view."""
+    request = contract.get("request") or {}
+    scope = contract.get("scope") or {}
+    if request.get("input_data") or request.get("context_evidence") or scope.get("requested_deliverable"):
+        return []
+    match = re.fullmatch(
+        r"(?:请|帮我|请帮我)?(?:按(?:以下|下列|这些)?(?:产品|商品)?型号的(?:给定|原)?顺序(?:查询|核对)(?:产品|商品)档案"
+        r"|(?:按(?:给定|原|名单)?顺序|依次|逐一)(?:查询|核对|列出)(?:以下|下列|这些)?(?:产品|商品)?型号的(?:产品|商品)?档案)"
+        r"(?:[，, ]?(?:并)?(?:标出|指出|注明)(?:未找到|未匹配|缺失)的型号)?[。:：\n]\s*(.+?)\s*[。]?",
+        (request.get("text") or "").strip(), re.S,
+    )
+    if not match:
+        return []
+    keys = [k.strip() for k in re.split(r"[、,，\n]", match[1])]
+    if len(keys) < 2 or len({k.lower() for k in keys}) != len(keys):
+        return []
+    return keys if all(re.fullmatch(r"[a-zA-Z0-9_./%+*-]{1,255}", k) for k in keys) else []
+
+
+def _count_reply(answer, output, count, *, products=False):
+    suffix = r"[。.]?" if products else r"(?:[，,。 ].*)?"
+    units = "个|条|款" if products else "人|家|位|个|条"
+    if re.fullmatch(r"(?:请)?只(?:报|要|给|返回|告诉我)(?:已匹配)?(?:总数|数量|个数)" + suffix, answer):
+        return output if re.fullmatch(rf"(?:共|已匹配)?\s*{count}\s*(?:{units})?[。.]?", output.strip()) else ""
+    return None
+
+
+def product_records(params, call):
+    """Match private lookup keys but only return fields from the public, redacted child call."""
+    if not isinstance(call, dict) or (call.get("tool_id"), call.get("action"), call.get("status")) != (
+        "products", "query", "completed"
+    ):
+        return {}
+    public, result = call.get("params"), call.get("output")
+    if not all(isinstance(p, dict) for p in (params, public, result)) or public.keys() != params.keys():
+        return {}
+    data = result.get("data")
+    if result.get("success") is not True or not isinstance(data, list):
+        return {}
+    if params.keys() == {"model_numbers"}:
+        keys, shown = params["model_numbers"], public["model_numbers"]
+        positions, absent = result.get("missing_positions"), result.get("missing_model_numbers")
+        if (not all(isinstance(v, list) for v in (keys, shown, positions, absent))
+                or len(shown) != len(keys) or not 1 <= len(keys) <= 100
+                or not all(type(i) is int and 1 <= i <= len(keys) for i in positions)
+                or positions != sorted(set(positions)) or [shown[i - 1] for i in positions] != absent
+                or len(data) + len(positions) != len(keys)):
+            return {}
+    elif params.keys() in ({"model_number"}, {"product_code"}):
+        raw = result.get("raw")
+        if (not isinstance(raw, dict) or raw.get("success") is not True or raw.get("data") != data
+                or type(raw.get("total")) is not int or raw["total"] != len(data) or len(data) > 1):
+            return {}
+        keys, shown, positions = list(params.values()), list(public.values()), [] if data else [1]
+    else:
+        return {}
+    records, found = {}, iter(data)
+    for i, (key, label) in enumerate(zip(keys, shown), 1):
+        if not isinstance(key, str) or label not in (key, "***") or key in records:
+            return {}
+        if i in positions:
+            records[key] = (label, "未找到", "", "", "", False)
+            continue
+        item = next(found)
+        if (not isinstance(item, dict) or not PRODUCT_FIELDS_SET.issubset(item)
+                or not isinstance(item["model_number"], str) or item["model_number"].strip().lower() != label.lower()
+                or not isinstance(item["name"], str) or not item["name"].strip()):
+            return {}
+        values = [item[k] for k in PRODUCT_FIELDS[1:]]
+        if any(
+            (v is not None and type(v) not in (str, int, float))
+            or (isinstance(v, float) and not math.isfinite(v)) for v in values
+        ):
+            return {}
+        records[key] = (label, *values, True)
+    return records
+
+
+def product_reply(order, rows, output="", answers=()):
+    from html import escape
+
+    from tabulate import tabulate
+
+    records = {}
+    for row in rows:
+        if (row.get("read_only") is not True or not receipt_verified(row)
+                or (row.get("tool_id"), row.get("action")) != ("products", "query")
+                or row["receipt"]["verification"].get("status") != "verified"):
+            return ""
+        calls = row["receipt"].get("tool_calls")
+        if not isinstance(calls, list) or len(calls) != 1:
+            return ""
+        batch = product_records(row.get("params"), calls[0])
+        if not batch or records.keys() & batch.keys():
+            return ""
+        records.update(batch)
+    if not records or records.keys() != set(order):
+        return ""
+    if answers:
+        latest = str(answers[-1].get("answer") or "").strip()
+        count = sum(record[-1] for record in records.values())
+        return _count_reply(latest, output, count, products=True) or ""
+
+    def cell(value):
+        text = "" if value is None else str(value)
+        return text if text == "***" else re.sub(r"([\\|`*_\[\]~])", r"\\\1", escape(text, quote=False))
+
+    table = [[i, *map(cell, records[k][:-1])] for i, k in enumerate(order, 1)]
+    if any(not value.isprintable() for row in table for value in row[1:]):
+        return ""
+    expected = tabulate(table, ["序号", "型号", "名称", "规格", "单位", "单价"],
+                        tablefmt="github", disable_numparse=True, stralign=None)
+    return expected if not output or output.strip() == expected else ""
+
+
+def ordered_read_hint(contract):
+    if (contract.get("scope") or {}).get("completion_basis") == "receipts":
+        if contact_order(contract):
+            return f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。"
+        if product_order(contract):
+            return f"按原顺序用 products.query 只传 model_numbers，每批最多 100 个。全部核验通过后只输出 {PRODUCT_COLUMNS}，宿主按原回执填表并标明缺项，已核验的摘要无需再读 task_evidence。"
+
+
+def render_ordered_reply(facts, rows, output):
+    contract = facts.get("goal_contract") or {}
+    if facts.get("goal_answers") or (contract.get("scope") or {}).get("completion_basis") != "receipts":
+        return output
+    if len(output) > 256 or '"receipt_columns"' not in output:
+        return output
+    try:
+        marker = json.dumps(json.loads(output), separators=(",", ":"))
+    except ValueError:
+        return output
+    return ordered_reply(contract, rows, marker=marker) or output
+
+
+def ordered_reply(contract, rows, output="", answers=(), *, marker=None):
+    """None leaves unrelated replies untouched. Empty rejects a mismatch before delivery."""
+    if marker in (None, CONTACT_COLUMNS) and (order := contact_order(contract)):
+        return contact_reply(order, rows, output, answers)
+    if marker in (None, PRODUCT_COLUMNS) and (order := product_order(contract)):
+        return product_reply(order, rows, output, answers)
+    return None
+
+
 CONTACT_COLUMNS = '{"receipt_columns":["customer_name","contact_phone"]}'
 
 
@@ -194,8 +347,8 @@ def contact_reply(order: list[str], rows: list[dict], output: str = "", answers=
         # A changed request cannot implicitly authorize another phone list.
         latest = str(answers[-1].get("answer") or "").strip()
         count = sum(phone != "未匹配" for _, phone in pairs)
-        if re.fullmatch(r"(?:请)?只(?:报|要|给|返回|告诉我)(?:已匹配)?(?:总数|数量|个数)(?:[，,。 ].*)?", latest):
-            return output if re.fullmatch(rf"(?:共|已匹配)?\s*{count}\s*(?:人|家|位|个|条)?[。.]?", output.strip()) else ""
+        if (reply := _count_reply(latest, output, count)) is not None:
+            return reply
         if contact_order({"request": {"text": latest}}) != order:
             return ""
     expected = "\n".join(f"{name} {phone}" for name, phone in pairs)
