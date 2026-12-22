@@ -176,6 +176,8 @@ def _prepare_body(body: Any, route: ModelRoute) -> dict[str, Any]:
         raise HTTPException(400, "Unsupported Responses fields or provider routing controls")
     if body.get("background") or body.get("conversation") or body.get("previous_response_id"):
         raise HTTPException(400, "Remote conversation storage is not enabled")
+    maximum = body.setdefault("max_output_tokens", route.max_output_tokens)
+    body["model"] = route.model
     text = body.get("text")
     output_format = text.get("format") if isinstance(text, dict) else None
     if (
@@ -201,13 +203,10 @@ def _prepare_body(body: Any, route: ModelRoute) -> dict[str, Any]:
             + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
         )
     tools = _controlled_tools(body.get("tools", []))
-    maximum = body.get("max_output_tokens", route.max_output_tokens)
     if type(maximum) is not int or not 0 < maximum <= route.max_output_tokens:
         raise HTTPException(400, "Requested output exceeds the qualified model capacity")
     prepared = {
         **body,
-        "model": route.model,
-        "max_output_tokens": maximum,
         "store": False,
         "tools": tools,
         # Existing MODstore LiteLLM wire contract; these are not generic
@@ -877,7 +876,6 @@ async def forward_responses(request: Request):
 
     store = request.app.state.xiaox_binding_store
     primary: ModelRoute = request.app.state.xiaox_model_route
-    route = primary
     auth = request.headers.get("authorization", "")
     if not auth.startswith("Bearer "):
         raise HTTPException(401, "A run-bound model token is required")
@@ -916,9 +914,10 @@ async def forward_responses(request: Request):
     try:
         requested_body = strict_json_loads(raw)
         request_digest = canonical_digest(requested_body)
-        logical_body = _prepare_body(requested_body, primary)  # Keep the SDK's original contract.
-        requested_body["max_output_tokens"] = logical_body["max_output_tokens"]
-        body = _prepare_body({**requested_body, "model": route.model}, route)
+        body = _prepare_body(requested_body, primary)  # Keep the SDK's original contract.
+        requested_body["max_output_tokens"] = body["max_output_tokens"]
+        if route_index:
+            body = _prepare_body({**requested_body, "model": route.model}, route)
     except (TypeError, ValueError) as exc:
         raise HTTPException(400, "Invalid Responses request") from exc
 

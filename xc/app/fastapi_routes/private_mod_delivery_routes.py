@@ -87,6 +87,30 @@ async def mod_store_private_delivery(request: Request) -> ModStoreSimpleResponse
         except (DeliveryRemoteError,) + RECOVERABLE_ERRORS as exc:
             request_error = str(exc)[:240]
             logger.warning("custom delivery request sync failed: %s", exc)
+    pending = []
+    plan_error = ""
+    if token:
+        from app.application.desktop_admin_gate import is_desktop_runtime
+        from app.application.enterprise_solution_handoff import enterprise_solution_plans
+        from app.infrastructure.auth.dependencies import get_logged_in_user, session_id_from_request
+
+        if is_desktop_runtime():
+            try:
+                plans = await enterprise_solution_plans(get_logged_in_user(request).id, session_id_from_request(request))
+                for plan in plans:
+                    steps = (plan.get("manifest") or {}).get("steps", [])
+                    missing = [item["name"] for step in steps for item in step["items"]
+                               if item["status"] == "pending_custom"]
+                    if missing:
+                        pending.append({
+                            "landing_contact_id": plan["landing_contact_id"],
+                            "order": plan["work_order_no"],
+                            "items": list(dict.fromkeys(missing)),
+                            "acceptance": plan.get("acceptance_criteria", ""),
+                            "scope": plan["delivery_scope"],
+                        })
+            except (HTTPException, *RECOVERABLE_ERRORS):
+                plan_error = "原方案定制清单暂时无法读取，请刷新核对。"
     remote_by_id = {
         _safe_text(row.get("id")): row
         for row in remote_rows
@@ -171,6 +195,8 @@ async def mod_store_private_delivery(request: Request) -> ModStoreSimpleResponse
             "remote_error": remote_error,
             "request_error": request_error,
             "requests": custom_requests,
+            "pending_solutions": pending,
+            "solution_error": plan_error,
             "requires_login": bool(mod_ids and not remote_rows and remote_error),
         },
     )
@@ -203,6 +229,7 @@ async def mod_store_create_private_delivery_request(
             "/api/customer-service/custom-deliveries",
             method="POST",
             payload={
+                **({"landing_contact_id": payload["landing_contact_id"]} if "landing_contact_id" in payload else {}),
                 "kind": kind,
                 "title": title,
                 "requirements": requirements,
@@ -216,7 +243,7 @@ async def mod_store_create_private_delivery_request(
     except (ConnectionError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return ModStoreSimpleResponse(
-        success=True, message="定制需求已受理，生产员工已开始制作", data=data
+        success=True, message="已收到定制需求，请查看原工单的报价和交付进度", data=data
     )
 
 

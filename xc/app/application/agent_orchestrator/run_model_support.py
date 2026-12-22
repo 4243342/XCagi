@@ -246,7 +246,9 @@ def preserve_model_requests(run: AgentRun, previous: AgentRun, *, compare_and_sw
         return
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
-    new = run.metadata.setdefault("xiaox_runtime", copy.deepcopy(old))
+    if "xiaox_runtime" not in run.metadata:
+        run.metadata["xiaox_runtime"] = copy.deepcopy(old)
+    new = run.metadata["xiaox_runtime"]
     if not isinstance(new, dict):
         raise ValueError("model request receipt container cannot change")
     before, incoming = old["model_requests"], new.get("model_requests", {})

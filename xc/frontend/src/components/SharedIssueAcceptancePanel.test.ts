@@ -37,6 +37,19 @@ it('opens ticket results outside the chat layout and restores focus when closed'
   wrapper.unmount()
 })
 
+it('shows the accepted ticket after a new service reply without a manual refresh', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(response([]))
+  const { wrapper } = await setup(false)
+  vi.mocked(apiFetch).mockResolvedValueOnce(response([{ ...repair, ready: false, state: 'processing' }]))
+  await wrapper.setProps({ replyId: 17 })
+  await flushPromises()
+  expect(wrapper.get('.repair-trigger').text()).toContain('（1）')
+  await wrapper.get('.repair-trigger').trigger('click')
+  expect(wrapper.get('.repair-badge').text()).toBe('处理中')
+  expect(wrapper.get('.repair-state').text()).toContain('已接单')
+  wrapper.unmount()
+})
+
 it('never confirms automatically; accepts only an explicit customer result', async () => {
   const { wrapper } = await setup()
   expect(apiFetch).toHaveBeenCalledTimes(1)

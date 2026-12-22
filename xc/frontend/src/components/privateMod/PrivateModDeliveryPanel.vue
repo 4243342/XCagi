@@ -16,6 +16,22 @@ const versionedMainAvailable = computed(() =>
   projects.value.some((row) => row?.runtime_mod_id === 'sunbird-attendance-custom'),
 )
 const requests = ref([])
+const solutionError = ref('')
+const pendingSolutions = ref([])
+const linkedPlans = computed(() => pendingSolutions.value.map(plan => ({
+  ...plan,
+  ticket: requests.value.filter(item => customOf(item).landing_contact_id === plan.landing_contact_id)
+    .sort((a, b) => b.id - a.id)[0],
+})))
+function preparePlan(plan) {
+  versionedMain.value = false
+  requestForm.value = {
+    open: true, kind: 'bundle', landingContactId: plan.landing_contact_id,
+    title: '企业方案 · ' + plan.order, suggestedId: '',
+    requirements: [plan.scope, ...plan.items].join('\n'),
+    acceptanceCriteria: plan.acceptance || '',
+  }
+}
 const happyPath = ref(['production', 'testing', 'acceptance', 'delivered'])
 const stageFlow = ref({})
 const defaultStageLabels = {
@@ -133,6 +149,7 @@ async function submitCustomRequest() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        landing_contact_id: form.landingContactId,
         kind: versionedMain.value ? 'module' : form.kind,
         source_mode: versionedMain.value ? 'versioned_main' : 'generated',
         title,
@@ -341,6 +358,8 @@ async function loadDelivery() {
       if (!mid || mid.endsWith('-industry')) return false
       return true
     })
+    pendingSolutions.value = body.data?.pending_solutions || []
+    solutionError.value = body.data?.solution_error || ''
     requests.value = Array.isArray(body?.data?.requests) ? body.data.requests : []
     if (Array.isArray(body?.data?.happy_path) && body.data.happy_path.length) {
       happyPath.value = body.data.happy_path
@@ -442,6 +461,8 @@ watch(() => [account.tenantId, account.marketUserId, account.localUserId, accoun
   projects.value = []
   versionedMain.value = false
   requests.value = []
+  pendingSolutions.value = []
+  solutionError.value = ''
   requestForm.value = { open: false, kind: 'bundle', title: '', suggestedId: '', requirements: '', acceptanceCriteria: '' }
   requestBusy.value = updating.value = savingStatus.value = ''
   submittingRequest.value = false

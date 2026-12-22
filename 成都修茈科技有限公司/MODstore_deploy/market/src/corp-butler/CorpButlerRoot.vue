@@ -77,6 +77,7 @@
               <div v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content" class="career-advisor-message-actions" role="group" aria-label="咨询操作">
                 <button v-if="configurationFor(msg)" type="button" class="career-advisor-text-action career-configuration-open"
                   @click="openSystemConfiguration(msg)">查看系统配置</button>
+                <QuoteImage v-if="configurationFor(msg)" :content="msg.content" />
                 <button type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">{{ msg.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
               </div>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
@@ -204,6 +205,7 @@ import type { AgentMessage } from '../types/agent'
 import CustomerServiceWorkspace from './CustomerServiceWorkspace.vue'
 import { assistantAvatarUrl } from './assistantAvatar'
 import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
+import QuoteImage from '../components/QuoteImage.vue'
 import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'

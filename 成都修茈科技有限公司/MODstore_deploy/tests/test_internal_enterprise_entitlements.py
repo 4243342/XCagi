@@ -121,3 +121,25 @@ def test_enterprise_customer_delivery_seed_download_rejects_wrong_mod_id(
     )
 
     assert res.status_code == 403
+
+
+def test_cs_turn_uses_platform_only_and_hides_metering(client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from modstore_server.services import llm
+
+    monkeypatch.setenv("XCAGI_MARKET_INTERNAL_API_KEY", "test-bridge")
+    monkeypatch.setattr(llm, "resolve_platform_bench_llm", lambda: ("litellm", "company"))
+    send = AsyncMock(return_value={"ok": True, "content": "{}", "raw": "private"})
+    monkeypatch.setattr(llm, "chat_dispatch_via_platform_only", send)
+    endpoint = "/api/internal/cs-intake/enterprise-reply"
+    data = {"prompt": "软件有问题"}
+    assert client.post(endpoint, json=data).status_code == 403
+    send.assert_not_called()
+    headers = {"X-Internal-Api-Key": "test-bridge"}
+    reply = client.post(endpoint, json=data, headers=headers)
+    assert reply.json() == {"content": "{}"}
+    assert send.await_args.args[:2] == ("litellm", "company")
+    assert not send.await_args.kwargs["allow_fallback"]
+    send.return_value = {"ok": False}
+    assert client.post(endpoint, json=data, headers=headers).status_code == 503

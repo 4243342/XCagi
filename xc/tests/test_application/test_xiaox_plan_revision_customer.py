@@ -377,8 +377,8 @@ def _exercise_business_replacement(
                         )
                 return output
 
-            def lose_independent_readback(book, module, tenant, task_id):
-                receipt = actual_read(book, module, tenant, task_id)
+            def lose_independent_readback(book, module, tenant, task_id, *, strict=False):
+                receipt = actual_read(book, module, tenant, task_id, strict=strict)
                 if (
                     module == CUSTOMER_CREATE_RECEIPTS
                     and str(tenant) == str(actor.tenant_id)
@@ -554,3 +554,41 @@ def test_inventory_replacement_updates_real_erp_ledger_once_and_preserves_tenant
     trusted_actor, monkeypatch, tmp_path
 ):
     _exercise_business_replacement(trusted_actor, monkeypatch, tmp_path, inventory=True)
+
+
+def test_inventory_delivery_follows_the_original_posting(trusted_actor, monkeypatch, tmp_path):
+    from app.application.ai_chat.queued_chat_delivery import delivery_acceptance
+    from app.db.models import InventoryTransaction
+    from app.domain.shared_services.inventory_service import InventoryService
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    state = _exercise_business_replacement(trusted_actor, monkeypatch, tmp_path, inventory=True)
+    repo = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory, auto_create=False)
+    run_id, tenant = state.parent.run_id, state.actor.tenant_id
+    original = repo.get(state.completed.run_id).tool_calls[-1].output["data"]["movement_id"]
+
+    def accept():
+        return delivery_acceptance(repo, repo.get(run_id))["manifest"]["manifest_sha256"]
+
+    def refresh():
+        [row] = XiaoxBindingStore(repo).receipt_snapshot(run_id)
+        return receipt_verified(row)
+
+    assert accept()
+    with tenant_scope(tenant), state.actor.factory.begin() as db:
+        db.get(InventoryTransaction, original).id = original + 1
+    with pytest.raises(XiaoxBindingError) as changed:
+        accept()
+    assert changed.value.code == "delivery_changed" and not refresh()
+    with tenant_scope(tenant), state.actor.factory.begin() as db:
+        move = db.get(InventoryTransaction, original + 1)
+        move.id = original
+        product, warehouse = move.product_id, move.warehouse_id
+    with pytest.raises(XiaoxBindingError) as stale:
+        accept()
+    assert stale.value.code == "delivery_changed" and refresh() and accept()
+    with tenant_scope(tenant), state.actor.factory.begin() as db:
+        assert InventoryService().inventory_in(
+            product_id=product, warehouse_id=warehouse, quantity=1, operator="manual", session=db
+        )["success"]
+    assert accept() and refresh()

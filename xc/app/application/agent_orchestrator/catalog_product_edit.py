@@ -146,6 +146,16 @@ def journal(db, key):
     )
 
 
+def _update_active_head(db, head, operation_key, *, release=False):
+    """Keep the writer fence even when reasserting ownership without a state change."""
+    values = {"status": "idle", "runtime_context": ""} if release else {"status": "active"}
+    return (
+        db.query(WorkflowPlan)
+        .filter_by(plan_id=head, intent=TOOL, status="active", runtime_context=operation_key)
+        .update(values, synchronize_session=False)
+    )
+
+
 def action_context(run):
     step = run.steps[0]
     return {
@@ -496,16 +506,20 @@ def principal_from_context(context):
     )
 
 
-def trusted_original(params, context, *, writing=False):
-    principal = principal_from_context(context)
-    scope(principal, writing=writing)
-    run, claim, status = original(principal, params["operation_id"])
+def _validate_action_context(params, context, run, claim):
     if params != claim["params"] or any(
         context.get(k) != v
         for k, v in action_context(run).items()
         if k in {"run_id", "step_id", "node_id", "business_action_id"}
     ):
         raise ValueError("original catalog action differs")
+
+
+def trusted_original(params, context, *, writing=False):
+    principal = principal_from_context(context)
+    scope(principal, writing=writing)
+    run, claim, status = original(principal, params["operation_id"])
+    _validate_action_context(params, context, run, claim)
     if writing and (
         run.status != "running" or run.steps[0].status != "running" or status != "pending"
     ):
@@ -566,12 +580,7 @@ def fresh_claim_guard(db, params, context):
     key = operation_key(principal, params["operation_id"])
     row = journal(db, key)
     run, claim, action = validate_host_operation(db, row)
-    if params != claim["params"] or any(
-        context.get(k) != v
-        for k, v in action_context(run).items()
-        if k in {"run_id", "step_id", "node_id", "business_action_id"}
-    ):
-        raise ValueError("original catalog action differs")
+    _validate_action_context(params, context, run, claim)
     if action is not None:
         return False  # The ledger's unique key must route this race to readback only.
     reference = capture_worker_claim()
@@ -609,12 +618,7 @@ def fresh_claim_guard(db, params, context):
         or params != claim["params"]
     ):
         raise ValueError("original catalog action is not running")
-    if (
-        db.query(WorkflowPlan)
-        .filter_by(plan_id=claim["head"], intent=TOOL, status="active", runtime_context=key)
-        .update({"status": "active"}, synchronize_session=False)
-        != 1
-    ):
+    if _update_active_head(db, claim["head"], key) != 1:
         raise ValueError("original resource claim is no longer active")
     return True
 
@@ -634,17 +638,7 @@ def active_worker(claim, context):
         lock_execution_claim(
             db, run_id=reference[0], owner_id=reference[1], execution_count=reference[2]
         )
-        if (
-            db.query(WorkflowPlan)
-            .filter_by(
-                plan_id=claim["head"],
-                intent=TOOL,
-                status="active",
-                runtime_context=claim["operation_key"],
-            )
-            .update({"status": "active"}, synchronize_session=False)
-            != 1
-        ):
+        if _update_active_head(db, claim["head"], claim["operation_key"]) != 1:
             raise ValueError("original resource claim is no longer active")
         key, fingerprint = _action_identity(
             get_tool_action_spec(TOOL, claim["params"]["action"]), claim["params"], context
@@ -705,15 +699,7 @@ def release_verified(claim, payload):
         )
         if (
             changed != 1
-            or db.query(WorkflowPlan)
-            .filter_by(
-                plan_id=claim["head"],
-                intent=TOOL,
-                status="active",
-                runtime_context=claim["operation_key"],
-            )
-            .update({"status": "idle", "runtime_context": ""}, synchronize_session=False)
-            != 1
+            or _update_active_head(db, claim["head"], claim["operation_key"], release=True) != 1
         ):
             raise ValueError("original claim CAS lost")
         row.status = terminal
@@ -758,17 +744,7 @@ def prepare_preclaim_finalization(principal, claim, revision, *, payload=None):
                 raise ValueError("source changed during unfinished preclaim finalization")
         else:
             raise ValueError("original operation is not a pending preclaim resolution")
-        if (
-            db.query(WorkflowPlan)
-            .filter_by(
-                plan_id=claim["head"],
-                intent=TOOL,
-                status="active",
-                runtime_context=claim["operation_key"],
-            )
-            .update({"status": "active"}, synchronize_session=False)
-            != 1
-        ):
+        if _update_active_head(db, claim["head"], claim["operation_key"]) != 1:
             raise ValueError("original preclaim head differs")
         queue = db.get(AgentTaskExecutionRecord, run.run_id, populate_existing=True)
         if (
@@ -854,15 +830,7 @@ def release_preclaim_verified(principal, claim, payload):
                 synchronize_session=False,
             )
             != 1
-            or db.query(WorkflowPlan)
-            .filter_by(
-                plan_id=claim["head"],
-                intent=TOOL,
-                status="active",
-                runtime_context=claim["operation_key"],
-            )
-            .update({"status": "idle", "runtime_context": ""}, synchronize_session=False)
-            != 1
+            or _update_active_head(db, claim["head"], claim["operation_key"], release=True) != 1
         ):
             raise ValueError("original preclaim release CAS lost")
 

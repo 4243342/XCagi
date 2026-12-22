@@ -8,7 +8,12 @@ import json
 
 import pytest
 
-from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract, canonical_digest
+from app.domain.task_lifecycle.agent_runtime_contract import (
+    build_goal_contract,
+    canonical_digest,
+    goal_answers,
+    goal_report_coverage,
+)
 from app.domain.task_lifecycle.subtask_contract import (
     SubtaskContractError,
     freeze_contract,
@@ -19,6 +24,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.fixtures.xiaox_runtime import Store, Transport, completed
 from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
@@ -143,41 +149,32 @@ def test_legacy_envelope_contract_keeps_its_digest_without_granting_new_delivery
 
 
 @pytest.mark.parametrize(
-    "scenario", ["valid", "malformed", "repair", "recover_valid", "recover_malformed"]
+    "scenario,pre_receipt",
+    [(case, old) for old in (True, False) for case in ("valid", "malformed")]
+    + [(case, True) for case in ("repair", "recover_valid", "recover_malformed")],
+    indirect=["pre_receipt"],
 )
 def test_native_assignment_passes_schema_to_sdk_and_keeps_real_sql_goal_verification(
-    dynamic_chat_runtime, monkeypatch, scenario
+    dynamic_chat_runtime, monkeypatch, scenario, pre_receipt
 ):
-    from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.agent_runtime import gateway, xiaox_runtime
     from app.application.agent_runtime.verification_budget import JOB_KEY
-    from app.application.employee_runtime.orchestrator import EmployeeOrchestrator
-    from app.domain.employee.collaboration_graph import CollaborationGraph
     from app.infrastructure import xiaox
+    from tests.test_application.test_subtask_contract_hierarchy import (
+        _child_context,
+        _native_parent,
+    )
 
     state = dynamic_chat_runtime
     task = "返回一个 JSON 对象，report 为完整的简短报告。"
-    plan = EmployeeOrchestrator(CollaborationGraph()).build_plan(
-        "lead",
+    parent = _native_parent(
+        state,
         task,
-        assignments=[
-            {
-                "task_id": "report",
-                "employee_id": "writer",
-                "objective": task,
-                "output_schema": DELIVERY,
-            }
-        ],
-        runtime_context=state.actor.context,
+        state.actor.context,
+        task_id="report",
+        employee_id="writer",
+        output_schema=DELIVERY,
     )
-    parent = AgentOrchestrator(repository=state.repository).start_run_from_plan(
-        user_id=str(state.actor.user_id),
-        message=task,
-        plan=plan,
-        runtime_context=state.actor.context,
-        auto_execute=False,
-    )
-    assert parent.steps, parent.error
     state.actions = []
     state.inventory_kind = "reply"
     valid = scenario not in {"malformed", "recover_malformed"}
@@ -228,15 +225,7 @@ def test_native_assignment_passes_schema_to_sdk_and_keeps_real_sql_goal_verifica
         gateway.run_runtime_task_async(
             task=task,
             system_prompt="按宿主冻结 Schema 交付报告并独立验收。",
-            runtime_context={
-                **state.actor.context,
-                "parent_run_id": parent.run_id,
-                "run_id": parent.run_id,
-                "step_id": parent.steps[0].step_id,
-                "node_id": parent.steps[0].node_id,
-                "employee_id": "writer",
-                "turn_id": "structured-delivery",
-            },
+            runtime_context=_child_context(state, parent, "writer", "structured-delivery"),
             completion_mode="reply",
             allowed_actions=[],
             settings=state.settings,
@@ -278,11 +267,25 @@ def test_native_assignment_passes_schema_to_sdk_and_keeps_real_sql_goal_verifica
     contract = validate_contract(child.metadata["subtask_contract"])
     assert contract.delivery_schema == DELIVERY and contract.delivery_kind == "json_text"
     assert contract.output_schema == ENVELOPE
-    assert len(state.model_requests) == attempts
-    assert state.model_requests[-1]["response"] == state.reply
-    assert child.metadata["runtime_goal_verification"]["accepted"] is True, child.metadata[
-        "runtime_goal_verification"
-    ]
+    assert len(state.model_requests) == (attempts if pre_receipt else 0)
+    report = child.metadata.get("runtime_goal_verification")
+    if pre_receipt:
+        assert state.model_requests[-1]["response"] == state.reply
+        assert report["accepted"] is True, report
+    else:
+        assert JOB_KEY not in child.metadata and not child.metadata["xiaox_runtime"]["calls"]
+        if valid:
+            assert report["status"] == result["verification_state"] == "not_required"
+            coverage = goal_report_coverage(
+                child.metadata["runtime_goal_contract"],
+                [],
+                state.reply,
+                goal_answers(child),
+                report,
+            )
+            assert coverage["completed"] and coverage["basis"] == "receipts"
+        else:
+            assert report is None and child.status == "blocked"
     if valid:
         assert result["ok"] is True and child.status == "completed", result
         validate_contract_output(contract, child.final_output)

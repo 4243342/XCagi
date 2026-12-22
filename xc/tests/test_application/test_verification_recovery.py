@@ -51,75 +51,52 @@ from app.infrastructure.auth.agent_principal import (
     AgentPrincipal,
     require_agent_principal,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.goal_verification_task import _finish
+from tests.fixtures.goal_verification_task import review_task as review_task
+
+
+def _bind_read(run, plan, step, output_schema, *, charged=False):
+    action = {"node_id": step.node_id, "tool_id": step.tool_id, "action": step.action}
+    plan.nodes.append(WorkflowNode(
+        **action, params=copy.deepcopy(step.params), idempotent=True, risk="low"
+    ))
+    call = ToolCall(
+        **action, step_id=step.step_id, params=copy.deepcopy(step.params),
+        status=step.status, output=copy.deepcopy(step.output), metadata={"attempt_count": 1},
+    )
+    if charged:
+        call.cost_units = 3
+        call.metadata["billing_status"] = "charged"
+    run.steps.append(step)
+    run.tool_calls.append(call)
+    run.metadata["plan"] = plan_to_dict(plan)
+    spec = ToolActionSpecV2(
+        tool_id=step.tool_id, action=step.action, read_only=True, idempotent=True,
+        output_schema=output_schema,
+    )
+    freeze_verification_contract(run, step, call, spec, run.metadata["runtime_context"])
+    bind_execution_receipt(call)
+    return call
 
 
 def _run(*, status="blocked", mod_id=""):
     context = {"user_id": "17", "actor_id": "17", "tenant_id": "7"}
     if mod_id:
         context.update(mod_id=mod_id, _mod_authorization={"mod_id": mod_id, "session": "old"})
+    plan = PlanGraph(plan_id="verification-plan", intent="read", todo_steps=[], nodes=[])
+    run = AgentRun(
+        run_id="run_verification_recovery", user_id="17", message="查询商品",
+        status=status, plan_id=plan.plan_id,
+        metadata={"runtime_context": context, "execution": {"state": "idle"}},
+    )
     step = AgentStep(
-        node_id="read",
-        tool_id="products",
-        action="query",
-        params={"keyword": "red"},
-        status="completed",
-        idempotent=True,
-        attempt_count=1,
+        node_id="read", tool_id="products", action="query", params={"keyword": "red"},
+        status="completed", idempotent=True, attempt_count=1,
         output={"success": True, "data": [{"id": 9}]},
     )
-    plan = PlanGraph(
-        plan_id="verification-plan",
-        intent="read",
-        todo_steps=[],
-        nodes=[
-            WorkflowNode(
-                node_id=step.node_id,
-                tool_id=step.tool_id,
-                action=step.action,
-                params=copy.deepcopy(step.params),
-                idempotent=True,
-                risk="low",
-            )
-        ],
-    )
-    call = ToolCall(
-        step_id=step.step_id,
-        node_id=step.node_id,
-        tool_id=step.tool_id,
-        action=step.action,
-        params=copy.deepcopy(step.params),
-        status="completed",
-        output=copy.deepcopy(step.output),
-        cost_units=3,
-        metadata={"attempt_count": 1, "billing_status": "charged"},
-    )
-    run = AgentRun(
-        run_id="run_verification_recovery",
-        user_id="17",
-        message="查询商品",
-        status=status,
-        plan_id=plan.plan_id,
-        steps=[step],
-        tool_calls=[call],
-        metadata={
-            "runtime_context": context,
-            "execution": {"state": "idle"},
-            "plan": plan_to_dict(plan),
-        },
-    )
-    spec = ToolActionSpecV2(
-        tool_id=step.tool_id,
-        action=step.action,
-        read_only=True,
-        idempotent=True,
-        output_schema={
-            "type": "object",
-            "required": ["success"],
-            "properties": {"success": {"const": True}},
-        },
-    )
-    freeze_verification_contract(run, step, call, spec, context)
-    bind_execution_receipt(call)
+    schema = {"type": "object", "required": ["success"], "properties": {"success": {"const": True}}}
+    _bind_read(run, plan, step, schema, charged=True)
     return run
 
 
@@ -153,46 +130,8 @@ def _add_failed_read(run, *, unknown=False):
             else {"success": False, "error_code": "temporary_read_failure"}
         ),
     )
-    call = ToolCall(
-        step_id=step.step_id,
-        node_id=step.node_id,
-        tool_id=step.tool_id,
-        action=step.action,
-        params=copy.deepcopy(step.params),
-        status=step.status,
-        output=copy.deepcopy(step.output),
-        metadata={"attempt_count": 1},
-    )
-    run.steps.append(step)
-    run.tool_calls.append(call)
-    plan = plan_from_dict(run.metadata["plan"])
-    plan.nodes.append(
-        WorkflowNode(
-            node_id=step.node_id,
-            tool_id=step.tool_id,
-            action=step.action,
-            params=copy.deepcopy(step.params),
-            idempotent=True,
-            risk="low",
-        )
-    )
-    run.metadata["plan"] = plan_to_dict(plan)
-    context = run.metadata["runtime_context"]
-    freeze_verification_contract(
-        run,
-        step,
-        call,
-        ToolActionSpecV2(
-            tool_id=step.tool_id,
-            action=step.action,
-            read_only=True,
-            idempotent=True,
-            output_schema={"type": "object"},
-        ),
-        context,
-    )
-    bind_execution_receipt(call)
-    verify_step_result(run=run, step=step, call=call, context=context)
+    call = _bind_read(run, plan_from_dict(run.metadata["plan"]), step, {"type": "object"})
+    verify_step_result(run=run, step=step, call=call, context=run.metadata["runtime_context"])
     return step, call
 
 
@@ -644,6 +583,66 @@ def test_api_returns_not_verified_for_legacy_run(api):
     assert response.status_code == 200
     assert response.json()["data"]["verification"]["status"] == "not_verified"
     assert queue.get(run.run_id) is None
+
+
+def test_xiaox_task_and_get_report_only_current_verified_completion(api, review_task, monkeypatch):
+    from app.application.agent_orchestrator.task_models import task_from_run
+    from app.application.agent_orchestrator.verification_recovery import public_verification_report
+    from app.application.tools.tasks import _task_row
+
+    client, repo, queue, app = api
+    principal = review_task.actor.principal
+    app.dependency_overrides[require_agent_principal] = lambda: principal
+    _finish(review_task)
+
+    def complete(run, _metadata):
+        run.status = "completed"
+        _metadata["runtime_status"] = "completed"
+        run.final_output["xiaox_result"] = {
+            "ok": True, "execution_state": "completed", "goal_response": review_task.output
+        }
+
+    run = review_task.store.update(review_task.run_id, complete).run
+    monkeypatch.setattr(repo, "get", review_task.repository.get)
+    response = client.get(f"/api/agent/runs/{run.run_id}/verification")
+    assert response.json()["data"]["verification"] == {
+        "status": "verified", "accepted": True, "steps": []
+    }
+    assert queue.get(run.run_id) is None and not verification_report(run)["accepted"]
+
+    def projected(candidate):
+        row = _task_row(task_from_run(candidate), candidate, {}, principal)
+        return row["result_verification"]
+
+    assert projected(run) == {"status": "verified", "accepted": True}
+    mixed = _run()
+    mixed.metadata["runtime_type"] = "xiaox"
+    assert public_verification_report(mixed) == verification_report(mixed)
+    for change in (
+        lambda r: setattr(r, "status", "blocked"),
+        lambda r: setattr(r, "message", "new request"),
+        lambda r: r.final_output["xiaox_result"].update(goal_response="new answer"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(output="changed"),
+        lambda r: r.metadata["runtime_goal_verification_task"].pop("output"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(report_digest="stale"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(input_digest="stale"),
+        lambda r: r.metadata["runtime_goal_verification_task"].update(state="failed"),
+        lambda r: r.metadata.update(runtime_goal_verification_task=None),
+        lambda r: r.metadata.pop("runtime_goal_verification_task"),
+        lambda r: r.metadata["xiaox_runtime"].update(runtime_status="failed"),
+        lambda r: r.metadata["xiaox_runtime"].update(runtime_status="cancelled"),
+        lambda r: r.metadata["xiaox_runtime"].update(runtime_config={"route_identity": "other"}),
+        lambda r: r.metadata["xiaox_runtime"].update(model_reconciliation_required=True),
+        lambda r: r.metadata["xiaox_runtime"].update(model_requests=["damaged"]),
+        lambda r: r.metadata["xiaox_runtime"].update(model_requests={"missing": {}}),
+        lambda r: r.metadata.pop("xiaox_runtime"),
+        lambda r: r.final_output.update(reconciliation_required=True),
+        lambda r: r.metadata.update(approval_decision={"decision": "rejected"}),
+        lambda r: r.metadata["runtime_goal_verification"].update(status="not_required"),
+    ):
+        stale = copy.deepcopy(run)
+        change(stale)
+        assert not projected(stale)["accepted"]
 
 
 def test_api_only_requeues_finalization_of_already_completed_actions(api, readback):

@@ -1,26 +1,32 @@
 from __future__ import annotations
 
+import copy
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event, func, text
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator import (
     AgentArtifact,
+    AgentOrchestrator,
     AgentRun,
     AgentStep,
+    InMemoryAgentRunRepository,
     LLMCall,
     MemoryReference,
     RetrievalCall,
     SQLAlchemyAgentRunRepository,
     ToolCall,
 )
+from app.application.agent_orchestrator.run_models import RunContextScope
+from app.application.agent_orchestrator.run_sql_repository import preserve_run_evidence
+from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 def test_retry_reuses_saved_chat_plan_without_another_model_request(monkeypatch):
-    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
     service = AgentOrchestrator(repository=InMemoryAgentRunRepository())
@@ -53,86 +59,57 @@ def test_retry_reuses_saved_chat_plan_without_another_model_request(monkeypatch)
 
 
 @pytest.mark.parametrize("tenant", ["target", 7, True])
-def test_sql_tenant_filter_precedes_limit_across_streaming_batches(tmp_path, tenant):
-    engine = create_engine(f"sqlite:///{tmp_path / 'tenant-list.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+def test_sql_tenant_filter_precedes_limit_across_streaming_batches(scope_book, tenant):
+    repo, factory = scope_book
     expected = []
-    try:
-        # Desired records are older than more than two streaming batches of
-        # another tenant's records belonging to the same user.
-        for index in range(2):
-            run = AgentRun(user_id="owner", message=f"target-{index}")
-            run.metadata["runtime_context"] = {"tenant_id": tenant}
-            run.metadata["task_context"] = {"task_id": f"target-{index}"}
-            repo.save(run)
-            expected.insert(0, run.run_id)
-        with factory.begin() as db:
-            for index in range(205):
-                run = AgentRun(user_id="owner", message=f"other-{index}")
-                run.metadata["runtime_context"] = {"tenant_id": "other"}
-                run.metadata["task_context"] = {"task_id": f"other-{index}"}
-                repo.save_in_session(db, run)
-        legacy = AgentRun(user_id="owner", message="no tenant")
-        legacy.metadata["task_context"] = {"task_id": "legacy"}
-        repo.save(legacy)
-        outsider = AgentRun(user_id="different-user", message="same tenant other user")
-        outsider.metadata["runtime_context"] = {"tenant_id": tenant}
-        outsider.metadata["task_context"] = {"task_id": "outsider"}
-        repo.save(outsider)
-        fresh = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
-        assert [
-            run.run_id for run in fresh.list_recent(user_id="owner", tenant_id=str(tenant), limit=2)
-        ] == expected
-        assert [
-            run.run_id for run in fresh.list_recent(user_id="owner", tenant_id=str(tenant), limit=1)
-        ] == expected[:1]
-        assert fresh.list_recent(user_id="owner", tenant_id="missing", limit=2) == []
-        assert fresh.list_recent(user_id="owner", tenant_id="target", limit=0) == []
-        assert [
-            run_id
-            for run_id, _, _ in fresh.recent_task_refs(
-                user_id="owner", tenant_id=str(tenant), limit=2
-            )
-        ] == expected
-        assert fresh.recent_task_refs(user_id="owner", tenant_id="missing", limit=2) == []
-        assert fresh.recent_task_refs(user_id="owner", tenant_id=str(tenant), limit=0) == []
-        assert fresh.recent_task_refs(user_id="owner", tenant_id="", limit=2) == [
-            (legacy.run_id, "legacy", "")
-        ]
-        assert [
-            run.run_id for run in fresh.list_recent(user_id="owner", tenant_id="", limit=2)
-        ] == [legacy.run_id]
-    finally:
-        engine.dispose()
+    # Desired records are older than more than two streaming batches of
+    # another tenant's records belonging to the same user.
+    for index in range(2):
+        run = _scope_run("owner", f"target-{index}", tenant=tenant)
+        repo.save(run)
+        expected.insert(0, run.run_id)
+    with factory.begin() as db:
+        for index in range(205):
+            repo.save_in_session(db, _scope_run("owner", f"other-{index}", tenant="other"))
+    legacy = AgentRun(user_id="owner", message="no tenant")
+    legacy.metadata["task_context"] = {"task_id": "legacy"}
+    repo.save(legacy)
+    repo.save(_scope_run("different-user", "outsider", tenant=tenant, message="same tenant other user"))
+    fresh = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
+    for tenant_id, limit, ids in (
+        (str(tenant), 2, expected), (str(tenant), 1, expected[:1]),
+        ("missing", 2, []), ("target", 0, []), ("", 2, [legacy.run_id]),
+    ):
+        query = {"user_id": "owner", "tenant_id": tenant_id, "limit": limit}
+        assert [row.run_id for row in fresh.list_recent(**query)] == ids
+        assert [ref[0] for ref in fresh.recent_task_refs(**query)] == ids
+    assert fresh.recent_task_refs(user_id="owner", tenant_id="", limit=2) == [
+        (legacy.run_id, "legacy", "")
+    ]
+    assert fresh.recent_task_refs(user_id="owner", tenant_id=str(tenant), limit=0) == []
 
 
-def test_sql_mod_filter_precedes_limit_across_batches(tmp_path):
-    engine = create_engine(f"sqlite:///{tmp_path / 'mod-list.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
-    try:
-        visible = AgentRun(user_id="owner", message="visible")
-        visible.metadata["runtime_context"] = {"_mod_authorization": {"mod_id": "a"}}
-        repo.save(visible)
-        with factory.begin() as db:
-            for index in range(105):
-                hidden = AgentRun(user_id="owner", message=f"hidden-{index}")
-                hidden.metadata["runtime_context"] = {"_mod_authorization": {"mod_id": "b"}}
-                repo.save_in_session(db, hidden)
-        host = AgentRun(user_id="owner", message="host")
-        repo.save(host)
-        fresh = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
-        assert [
-            run.run_id
-            for run in fresh.list_recent(user_id="owner", tenant_id="", mod_id="a", limit=1)
-        ] == [visible.run_id]
-        assert [run.run_id for run in fresh.list_recent(user_id="owner", mod_id="", limit=1)] == [
-            host.run_id
-        ]
-        assert fresh.list_recent(user_id="owner", mod_id="missing", limit=1) == []
-    finally:
-        engine.dispose()
+def test_sql_mod_filter_precedes_limit_across_batches(scope_book):
+    repo, factory = scope_book
+    visible = AgentRun(user_id="owner", message="visible")
+    visible.metadata["runtime_context"] = {"_mod_authorization": {"mod_id": "a"}}
+    repo.save(visible)
+    with factory.begin() as db:
+        for index in range(105):
+            hidden = AgentRun(user_id="owner", message=f"hidden-{index}")
+            hidden.metadata["runtime_context"] = {"_mod_authorization": {"mod_id": "b"}}
+            repo.save_in_session(db, hidden)
+    host = AgentRun(user_id="owner", message="host")
+    repo.save(host)
+    fresh = SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
+    assert [
+        run.run_id
+        for run in fresh.list_recent(user_id="owner", tenant_id="", mod_id="a", limit=1)
+    ] == [visible.run_id]
+    assert [run.run_id for run in fresh.list_recent(user_id="owner", mod_id="", limit=1)] == [
+        host.run_id
+    ]
+    assert fresh.list_recent(user_id="owner", mod_id="missing", limit=1) == []
 
 
 @pytest.mark.parametrize(
@@ -140,48 +117,34 @@ def test_sql_mod_filter_precedes_limit_across_batches(tmp_path):
     [(1, "m", "s", 3.0), (True, True, 7, True), (1e20, "m", "s", 3), (10**25, "m", "s", 0)],
 )
 def test_runtime_scope_keeps_legacy_scalar_and_alias_semantics(
-    tmp_path, tenant, mod, session, revision
+    scope_book, tenant, mod, session, revision
 ):
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'legacy-scope.db'}")
-    try:
-        scope = RunContextScope(str(tenant), str(mod), str(session), int(revision))
-        for repository in (
-            InMemoryAgentRunRepository(),
-            SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine)),
-        ):
-            run = AgentRun("owner", "legacy identity")
-            run.metadata["runtime_context"] = {
-                "tenant_id": tenant,
-                "mod_id": "",
-                "active_mod_id": mod,
-                "session_id": False,
-                "conversation_id": session,
-                "_conversation_revision": revision,
-                "_mod_authorization": {"mod_id": "different authorization identity"},
-            }
-            repository.save(run)
-            assert [
-                item.run_id
-                for item in repository.list_recent(user_id="owner", runtime_scope=scope, limit=1)
-            ] == [run.run_id]
-            assert repository.list_recent(user_id="other-owner", runtime_scope=scope, limit=1) == []
-            assert repository.list_recent(user_id="owner", runtime_scope=scope, limit=0) == []
-    finally:
-        engine.dispose()
+    scope = RunContextScope(str(tenant), str(mod), str(session), int(revision))
+    for repository in (InMemoryAgentRunRepository(), scope_book[0]):
+        run = AgentRun("owner", "legacy identity")
+        run.metadata["runtime_context"] = {
+            "tenant_id": tenant,
+            "mod_id": "",
+            "active_mod_id": mod,
+            "session_id": False,
+            "conversation_id": session,
+            "_conversation_revision": revision,
+            "_mod_authorization": {"mod_id": "different authorization identity"},
+        }
+        repository.save(run)
+        assert [
+            item.run_id
+            for item in repository.list_recent(user_id="owner", runtime_scope=scope, limit=1)
+        ] == [run.run_id]
+        assert repository.list_recent(user_id="other-owner", runtime_scope=scope, limit=1) == []
+        assert repository.list_recent(user_id="owner", runtime_scope=scope, limit=0) == []
 
 
 def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
     from contextlib import contextmanager
     from unittest.mock import MagicMock
 
-    from sqlalchemy import text
-
     from app.application.agent_orchestrator import run_sql_repository
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
     repo = SQLAlchemyAgentRunRepository(session_factory=MagicMock())
     monkeypatch.setattr(repo, "_ensure_schema", lambda: None)
     monkeypatch.setattr(
@@ -213,211 +176,135 @@ def test_postgres_streaming_scope_read_uses_total_cost_cursor_plan(monkeypatch):
     assert "SET LOCAL cursor_tuple_fraction = 1.0" in executed_sql
 
 
-@pytest.mark.parametrize("backend", ["memory", "sql"])
-def test_status_filter_precedes_matches_and_limit(tmp_path, backend):
-    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'status-list.db'}")
-    try:
-        repository = (
-            InMemoryAgentRunRepository()
-            if backend == "memory"
-            else SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-        )
-        for index, status in enumerate(("waiting_user", "waiting_user", "completed")):
-            run = AgentRun("owner", f"run-{index}")
-            run.status = status
-            run.plan_id = "wanted" if index != 1 else "different"
-            run.metadata["runtime_context"] = {
-                "tenant_id": "tenant",
-                "mod_id": "mod",
-                "session_id": "session",
-                "_conversation_revision": 0,
-            }
-            repository.save(run)
-            if index == 0:
-                wanted = run.run_id
-        service = AgentOrchestrator(repository=repository)
-        scope = RunContextScope("tenant", "mod", "session", 0)
-        assert [
-            run.run_id
-            for run in service.list_runs(
-                user_id="owner",
-                status="waiting_user",
-                runtime_scope=scope,
-                matches=lambda run: run.plan_id == "wanted",
-                limit=1,
-            )
-        ] == [wanted]
-        assert service.list_runs(status="waiting_user", runtime_scope=scope, limit=0) == []
-        assert service.list_runs(status="failed", runtime_scope=scope) == []
-    finally:
-        engine.dispose()
-
-
-def test_sql_waiting_query_does_not_deserialize_completed_history(tmp_path, monkeypatch):
-    from app.application.agent_orchestrator import AgentOrchestrator
-    from app.application.agent_orchestrator.run_models import RunContextScope
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'waiting-list.db'}")
-    factory = sessionmaker(bind=engine)
-    repository = SQLAlchemyAgentRunRepository(session_factory=factory)
-    runtime = {
+def _session_context():
+    return {
         "tenant_id": "tenant",
         "mod_id": "mod",
         "session_id": "session",
         "_conversation_revision": 0,
     }
-    try:
-        waiting = AgentRun("owner", "original waiting run")
-        waiting.status = "waiting_user"
-        waiting.metadata["runtime_context"] = runtime
-        repository.save(waiting)
-        with factory.begin() as db:
-            for index in range(105):
-                completed = AgentRun("owner", f"completed-{index}")
-                completed.status = "completed"
-                completed.metadata["runtime_context"] = runtime
-                repository.save_in_session(db, completed)
-            for user, tenant in (("other-owner", "tenant"), ("owner", "other-tenant")):
-                hidden = AgentRun(user, "waiting elsewhere")
-                hidden.status = "waiting_user"
-                hidden.metadata["runtime_context"] = {**runtime, "tenant_id": tenant}
-                repository.save_in_session(db, hidden)
 
-        decoded = []
-        original_mapper = repository._record_to_run
 
-        def record_to_run(record):
-            decoded.append(record.run_id)
-            return original_mapper(record)
-
-        monkeypatch.setattr(repository, "_record_to_run", record_to_run)
-        service = AgentOrchestrator(repository=repository)
-        assert [
-            run.run_id
-            for run in service.list_runs(
-                user_id="owner",
-                status="waiting_user",
-                runtime_scope=RunContextScope("tenant", "mod", "session", 0),
-                limit=2,
-            )
-        ] == [waiting.run_id]
-        assert decoded == [waiting.run_id]
-        decoded.clear()
-        assert (
-            service.list_runs(
-                user_id="owner",
-                status="waiting_user",
-                runtime_scope=RunContextScope("missing-tenant", "mod", "session", 0),
-                limit=2,
-            )
-            == []
+@pytest.mark.parametrize("backend", ["memory", "sql"])
+def test_status_filter_precedes_matches_and_limit(scope_book, backend):
+    repository = InMemoryAgentRunRepository() if backend == "memory" else scope_book[0]
+    for index, status in enumerate(("waiting_user", "waiting_user", "completed")):
+        run = AgentRun("owner", f"run-{index}")
+        run.status = status
+        run.plan_id = "wanted" if index != 1 else "different"
+        run.metadata["runtime_context"] = _session_context()
+        repository.save(run)
+        if index == 0:
+            wanted = run.run_id
+    service = AgentOrchestrator(repository=repository)
+    scope = RunContextScope("tenant", "mod", "session", 0)
+    assert [
+        run.run_id
+        for run in service.list_runs(
+            user_id="owner",
+            status="waiting_user",
+            runtime_scope=scope,
+            matches=lambda run: run.plan_id == "wanted",
+            limit=1,
         )
-        assert decoded == []
-    finally:
-        engine.dispose()
+    ] == [wanted]
+    assert service.list_runs(status="waiting_user", runtime_scope=scope, limit=0) == []
+    assert service.list_runs(status="failed", runtime_scope=scope) == []
 
 
-def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(tmp_path) -> None:
-    engine = create_engine(f"sqlite:///{tmp_path / 'agent-runs.db'}")
-    session_factory = sessionmaker(bind=engine)
-    repo = SQLAlchemyAgentRunRepository(session_factory=session_factory)
+def test_sql_waiting_query_does_not_deserialize_completed_history(scope_book, monkeypatch):
+    repository, factory = scope_book
+    runtime = _session_context()
+    waiting = AgentRun("owner", "original waiting run")
+    waiting.status = "waiting_user"
+    waiting.metadata["runtime_context"] = runtime
+    repository.save(waiting)
+    with factory.begin() as db:
+        for index in range(105):
+            completed = AgentRun("owner", f"completed-{index}")
+            completed.status = "completed"
+            completed.metadata["runtime_context"] = runtime
+            repository.save_in_session(db, completed)
+        for user, tenant in (("other-owner", "tenant"), ("owner", "other-tenant")):
+            hidden = AgentRun(user, "waiting elsewhere")
+            hidden.status = "waiting_user"
+            hidden.metadata["runtime_context"] = {**runtime, "tenant_id": tenant}
+            repository.save_in_session(db, hidden)
 
+    decoded = []
+    original_mapper = repository._record_to_run
+
+    def record_to_run(record):
+        decoded.append(record.run_id)
+        return original_mapper(record)
+
+    monkeypatch.setattr(repository, "_record_to_run", record_to_run)
+    service = AgentOrchestrator(repository=repository)
+    assert [
+        run.run_id
+        for run in service.list_runs(
+            user_id="owner",
+            status="waiting_user",
+            runtime_scope=RunContextScope("tenant", "mod", "session", 0),
+            limit=2,
+        )
+    ] == [waiting.run_id]
+    assert decoded == [waiting.run_id]
+    decoded.clear()
+    assert (
+        service.list_runs(
+            user_id="owner",
+            status="waiting_user",
+            runtime_scope=RunContextScope("missing-tenant", "mod", "session", 0),
+            limit=2,
+        )
+        == []
+    )
+    assert decoded == []
+
+
+def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(scope_book) -> None:
+    repo, session_factory = scope_book
     run = AgentRun(user_id="u1", message="查数据库产品 XG-5003")
     run.intent = "business_db_read"
-    run.steps.append(
-        AgentStep(
-            node_id="node_1",
-            tool_id="business_db",
-            action="read",
-            params={"keyword": "XG-5003"},
-            risk="low",
-            idempotent=True,
-            status="completed",
-            output={"success": True},
-        )
+    action = {
+        "node_id": "node_1", "tool_id": "business_db", "action": "read", "params": {"keyword": "XG-5003"},
+        "status": "completed", "output": {"success": True},
+    }
+    run.steps.append(AgentStep(**action, risk="low", idempotent=True))
+    run.tool_calls.append(ToolCall(
+        **copy.deepcopy(action), step_id=run.steps[0].step_id,
+        cost_units=1, permission="business_db.read", duration_ms=12,
+    ))
+    run.llm_calls.append(LLMCall(
+        provider_id="openai_compatible", provider="xcauto", model="xcauto-account",
+        prompt_tokens=2, completion_tokens=3, total_tokens=5, latency_ms=12.5, cost_units=1,
+        billing_status="metered", billing_source="estimated_token_units",
+    ))
+    run.retrieval_calls.append(RetrievalCall(
+        query="合同条款", retriever="rag", source="contract-v1", top_k=1,
+        chunks=[{"chunk_index": 0, "text": "付款条款", "score": 0.9}],
+        citations=[{"index": 1, "source": "contract.pdf", "chunk_index": 0}],
+    ))
+    run.memory_references.append(MemoryReference(
+        query="上次客户偏好", memory_type="user_memory", source="user_memory_rag",
+        hits=[{"chunk_id": "mem1", "content": "客户偏好先看涂料类报价", "score": 0.88}],
+        summary="【UserMemoryRAG】客户偏好先看涂料类报价",
+    ))
+    run.artifacts.append(AgentArtifact(
+        artifact_type="excel_records", name="报价.xlsx", source="excel_analysis",
+        summary="Excel 入库记录", fields=[{"name": "产品名称"}], preview={"record_count": 1},
+    ))
+    run.metadata.update(
+        cost_units_total=1, tool_call_count=1, llm_call_count=1, llm_token_total=5,
+        llm_cost_units_total=1, ai_cost_units_total=2, retrieval_call_count=1,
+        retrieval_chunk_count=1, citation_count=1, memory_reference_count=1,
+        memory_hit_count=1, artifact_count=1, runtime_context={"tenant_id": "tenant-a"},
+        task_context={"task_id": "task-xg-5003"},
     )
-    run.tool_calls.append(
-        ToolCall(
-            step_id=run.steps[0].step_id,
-            node_id="node_1",
-            tool_id="business_db",
-            action="read",
-            params={"keyword": "XG-5003"},
-            status="completed",
-            output={"success": True},
-            cost_units=1,
-            permission="business_db.read",
-            duration_ms=12,
-        )
-    )
-    run.llm_calls.append(
-        LLMCall(
-            provider_id="openai_compatible",
-            provider="xcauto",
-            model="xcauto-account",
-            prompt_tokens=2,
-            completion_tokens=3,
-            total_tokens=5,
-            latency_ms=12.5,
-            cost_units=1,
-            billing_status="metered",
-            billing_source="estimated_token_units",
-        )
-    )
-    run.retrieval_calls.append(
-        RetrievalCall(
-            query="合同条款",
-            retriever="rag",
-            source="contract-v1",
-            top_k=1,
-            chunks=[{"chunk_index": 0, "text": "付款条款", "score": 0.9}],
-            citations=[{"index": 1, "source": "contract.pdf", "chunk_index": 0}],
-        )
-    )
-    run.memory_references.append(
-        MemoryReference(
-            query="上次客户偏好",
-            memory_type="user_memory",
-            source="user_memory_rag",
-            hits=[
-                {
-                    "chunk_id": "mem1",
-                    "content": "客户偏好先看涂料类报价",
-                    "score": 0.88,
-                }
-            ],
-            summary="【UserMemoryRAG】客户偏好先看涂料类报价",
-        )
-    )
-    run.artifacts.append(
-        AgentArtifact(
-            artifact_type="excel_records",
-            name="报价.xlsx",
-            source="excel_analysis",
-            summary="Excel 入库记录",
-            fields=[{"name": "产品名称"}],
-            preview={"record_count": 1},
-        )
-    )
-    run.metadata["cost_units_total"] = 1
-    run.metadata["tool_call_count"] = 1
-    run.metadata["llm_call_count"] = 1
-    run.metadata["llm_token_total"] = 5
-    run.metadata["llm_cost_units_total"] = 1
-    run.metadata["ai_cost_units_total"] = 2
-    run.metadata["retrieval_call_count"] = 1
-    run.metadata["retrieval_chunk_count"] = 1
-    run.metadata["citation_count"] = 1
-    run.metadata["memory_reference_count"] = 1
-    run.metadata["memory_hit_count"] = 1
-    run.metadata["artifact_count"] = 1
-    run.metadata["runtime_context"] = {"tenant_id": "tenant-a"}
-    run.metadata["task_context"] = {"task_id": "task-xg-5003"}
     first_event = run.add_event("run.created", "created")
     run.add_event("run.completed", "completed", {"ok": True})
+    original = copy.deepcopy(run)
     saved = repo.save(run)
 
     assert saved.run_id == run.run_id
@@ -427,31 +314,11 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(tmp_path
     restored = restored_repo.get(run.run_id)
 
     assert restored is not None
-    assert restored.run_id == run.run_id
-    assert restored.intent == "business_db_read"
-    assert restored.steps[0].params["keyword"] == "XG-5003"
-    assert restored.tool_calls[0].tool_id == "business_db"
-    assert restored.tool_calls[0].cost_units == 1
-    assert restored.llm_calls[0].provider == "xcauto"
-    assert restored.llm_calls[0].model == "xcauto-account"
-    assert restored.llm_calls[0].total_tokens == 5
-    assert restored.llm_calls[0].cost_units == 1
-    assert restored.llm_calls[0].billing_status == "metered"
-    assert restored.retrieval_calls[0].query == "合同条款"
-    assert restored.retrieval_calls[0].source == "contract-v1"
-    assert restored.retrieval_calls[0].citations[0]["source"] == "contract.pdf"
-    assert restored.memory_references[0].query == "上次客户偏好"
-    assert restored.memory_references[0].hits[0]["chunk_id"] == "mem1"
-    assert restored.memory_references[0].summary.startswith("【UserMemoryRAG】")
-    assert restored.artifacts[0].artifact_type == "excel_records"
-    assert restored.artifacts[0].preview["record_count"] == 1
-    assert restored.metadata["cost_units_total"] == 1
-    assert restored.metadata["llm_token_total"] == 5
-    assert restored.metadata["llm_cost_units_total"] == 1
-    assert restored.metadata["ai_cost_units_total"] == 2
-    assert restored.metadata["citation_count"] == 1
-    assert restored.metadata["memory_hit_count"] == 1
-    assert restored.metadata["artifact_count"] == 1
+    # Check every persisted field of the original calls and evidence, including nested payloads.
+    assert restored.run_id == original.run_id and restored.intent == original.intent
+    for field in ("steps", "tool_calls", "llm_calls", "retrieval_calls", "memory_references", "artifacts"):
+        assert getattr(restored, field) == getattr(original, field)
+    assert {key: restored.metadata[key] for key in original.metadata} == original.metadata
     assert [event.event_type for event in restored.events] == [
         "run.created",
         "run.completed",
@@ -472,48 +339,25 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(tmp_path
         "run.state_changed",
     ]
 
-    task = restored_repo.get_task(
-        user_id="u1",
-        task_id="task-xg-5003",
-        tenant_id="tenant-a",
-    )
+    identity = {"user_id": "u1", "task_id": "task-xg-5003"}
+    task = restored_repo.get_task(**identity, tenant_id="tenant-a")
     assert task is not None
     assert task.active_run_id == run.run_id
     assert task.title == run.message
     assert task.to_dict()["progress"] == task.metadata["progress"]
     assert task.to_dict()["progress"]["percent"] == 99
     assert task.to_dict()["progress"]["total_units"] == 1
-    assert (
-        restored_repo.get_task(
-            user_id="u1",
-            task_id="task-xg-5003",
-            tenant_id="tenant-b",
-        )
-        is None
-    )
-    assert [
-        item.task_id
-        for item in restored_repo.list_tasks(
-            user_id="u1",
-            tenant_id="tenant-a",
-        )
-    ] == ["task-xg-5003"]
+    assert restored_repo.get_task(**identity, tenant_id="tenant-b") is None
+    tasks = restored_repo.list_tasks(user_id="u1", tenant_id="tenant-a")
+    assert [item.task_id for item in tasks] == ["task-xg-5003"]
 
-    command = restored_repo.request_task_control(
-        run.run_id,
-        "pause",
-        requested_by="u1",
-    )
+    command = restored_repo.request_task_control(run.run_id, "pause", requested_by="u1")
     process_two_repo = SQLAlchemyAgentRunRepository(session_factory=session_factory)
     durable_command = process_two_repo.latest_task_control(run.run_id)
     assert durable_command is not None
     assert durable_command.command_id == command.command_id
     assert durable_command.status == "requested"
-    replacement = process_two_repo.request_task_control(
-        run.run_id,
-        "cancel",
-        requested_by="u1",
-    )
+    replacement = process_two_repo.request_task_control(run.run_id, "cancel", requested_by="u1")
     latest = restored_repo.latest_task_control(run.run_id)
     assert latest is not None
     assert latest.command_id == replacement.command_id
@@ -528,51 +372,21 @@ def test_sqlalchemy_agent_run_repository_persists_runs_across_instances(tmp_path
 
     archived_at = "2026-08-12T12:01:00+00:00"
     # Applying the cancel command alone does not persist the run's terminal state.
-    assert (
-        process_two_repo.archive_task(user_id="u1", task_id="task-xg-5003", archived_at=archived_at)
-        is None
-    )
+    assert process_two_repo.archive_task(**identity, archived_at=archived_at) is None
     restored.status = "cancelled"
     restored.add_event("run.cancelled", "cancelled")
     restored_repo.save(restored)
-    archived = process_two_repo.archive_task(
-        user_id="u1", task_id="task-xg-5003", archived_at=archived_at
-    )
-    assert archived is not None
-    assert archived.archived_at == "2026-08-12T12:01:00+00:00"
+    archived = process_two_repo.archive_task(**identity, archived_at=archived_at)
+    assert archived is not None and archived.archived_at == archived_at
     assert process_two_repo.list_tasks(user_id="u1", tenant_id="tenant-a") == []
-    assert (
-        len(
-            process_two_repo.list_tasks(
-                user_id="u1",
-                tenant_id="tenant-a",
-                include_archived=True,
-            )
-        )
-        == 1
-    )
+    tasks = process_two_repo.list_tasks(user_id="u1", tenant_id="tenant-a", include_archived=True)
+    assert [item.task_id for item in tasks] == ["task-xg-5003"]
 
-    tenant_b_run = AgentRun(user_id="u1", message="同标识的另一租户任务")
-    tenant_b_run.metadata["runtime_context"] = {"tenant_id": "tenant-b"}
-    tenant_b_run.metadata["task_context"] = {"task_id": "task-xg-5003"}
+    tenant_b_run = _scope_run("u1", "task-xg-5003", tenant="tenant-b", message="同标识的另一租户任务")
     process_two_repo.save(tenant_b_run)
-    assert (
-        process_two_repo.get_task(
-            user_id="u1",
-            task_id="task-xg-5003",
-            tenant_id="tenant-a",
-        )
-        is not None
-    )
-    assert (
-        process_two_repo.get_task(
-            user_id="u1",
-            task_id="task-xg-5003",
-            tenant_id="tenant-b",
-        )
-        is not None
-    )
-    assert process_two_repo.get_task(user_id="u1", task_id="task-xg-5003") is None
+    for tenant, expected in (("tenant-a", run), ("tenant-b", tenant_b_run)):
+        assert process_two_repo.get_task(**identity, tenant_id=tenant).active_run_id == expected.run_id
+    assert process_two_repo.get_task(**identity) is None
 
 
 def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypatch) -> None:
@@ -588,12 +402,8 @@ def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypat
         barrier = threading.Barrier(4)
 
         def persist_task(index: int) -> str:
-            run = AgentRun(user_id="desktop-user", message=f"并发任务 {index}")
-            run.metadata["runtime_context"] = {"tenant_id": "tenant-1"}
-            run.metadata["task_context"] = {
-                "task_id": f"desktop-task-{index}",
-                "title": f"并发任务 {index}",
-            }
+            run = _scope_run("desktop-user", f"desktop-task-{index}", message=f"并发任务 {index}")
+            run.metadata["task_context"]["title"] = run.message
             barrier.wait(timeout=5)
             return repository.save(run).run_id
 
@@ -603,23 +413,25 @@ def test_desktop_repository_persists_four_tasks_concurrently(tmp_path, monkeypat
 
         assert len(set(saved_run_ids)) == 4
         tasks = repository.list_tasks(user_id="desktop-user", tenant_id="tenant-1")
-        assert {task.task_id for task in tasks} == {
-            "desktop-task-0",
-            "desktop-task-1",
-            "desktop-task-2",
-            "desktop-task-3",
-        }
+        assert {task.task_id for task in tasks} == {f"desktop-task-{i}" for i in range(4)}
     finally:
         engine.dispose()
 
 
-def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(tmp_path, monkeypatch):
-    from sqlalchemy import event
+@pytest.fixture
+def sqlite_engine(tmp_path, request):
+    def open_database(name):
+        engine = create_engine(f"sqlite:///{tmp_path / name}")
+        request.addfinalizer(engine.dispose)
+        return engine
 
+    return open_database
+
+
+def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(sqlite_engine, monkeypatch):
     from app.application.agent_orchestrator import chat_trace
 
-    url = f"sqlite:///{tmp_path / 'save-receipt-race.sqlite'}"
-    engines = [create_engine(url) for _ in range(2)]
+    engines = [sqlite_engine("save-receipt-race.sqlite") for _ in range(2)]
     repo, writer = [
         SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=e)) for e in engines
     ]
@@ -640,30 +452,39 @@ def test_sql_plain_save_locks_before_reading_concurrently_returned_evidence(tmp_
             )
 
     event.listen(engines[0], "before_cursor_execute", returned_before_write)
-    try:
-        repo.save(stale)
-        final = writer.get(original.run_id)
-        assert injected == [True]
-        assert final.metadata["non_retryable"] is True
-        assert final.metadata["recovery"]["state"] == "manual_reconciliation_required"
-        assert final.metadata["stream_tool_audit"][0]["record"]["receipt"] == "committed-once"
-        assert {item.event_type for item in final.events} >= {
-            "run.observation_interrupted",
-            "tool.receipt_observed",
-        }
-    finally:
-        for engine in engines:
-            engine.dispose()
+    repo.save(stale)
+    final = writer.get(original.run_id)
+    assert injected == [True]
+    assert final.metadata["non_retryable"] is True
+    assert final.metadata["recovery"]["state"] == "manual_reconciliation_required"
+    assert final.metadata["stream_tool_audit"][0]["record"]["receipt"] == "committed-once"
+    assert {item.event_type for item in final.events} >= {
+        "run.observation_interrupted",
+        "tool.receipt_observed",
+    }
 
 
-def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(tmp_path):
-    import copy
+def test_parent_receipts_keep_sql_order_and_detach_only_retained_evidence():
+    parent = _scope_run("owner", "parent", "mod")
+    identity = {"parent_run_id": parent.run_id, "tenant_id": "tenant-1"}
+    prior = dict(identity, status="completed", final_output={"rows": []})
+    incoming = copy.deepcopy(parent)
+    parent.metadata["child_results"] = {"a": prior, "b": dict(prior), "c": identity}
+    updated = dict(identity, status="running")
+    incoming.metadata["child_results"] = {"new": updated, "b": updated, "c": updated}
+    preserve_run_evidence(incoming, parent)
+    merged = incoming.metadata["child_results"]
+    assert list(merged) == ["a", "b", "c", "new"]
+    assert merged["new"] is merged["c"] is updated
+    assert merged["a"] == merged["b"] == prior
+    assert merged["a"]["final_output"] is merged["b"]["final_output"]
+    merged["b"]["final_output"]["rows"].append("isolated")
+    assert not prior["final_output"]["rows"]
 
-    import pytest
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'handoff-parent.db'}")
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(scope_book):
+    repo, factory = scope_book
+    factory.configure(expire_on_commit=False)
     parent = AgentRun(user_id="user-a", message="parent", status="running")
     parent.metadata["runtime_context"] = {"tenant_id": "tenant-a"}
     repo.save(parent)
@@ -688,75 +509,185 @@ def test_concurrent_parent_saves_keep_child_receipts_and_reject_rebinding(tmp_pa
         barrier.wait(timeout=10)
         independent.save(snapshot)
 
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(save, snapshots))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(save, snapshots))
+    assert repo.get(parent.run_id).metadata["child_results"] == receipts
+    # A stale writer cannot erase the other child's result or rewind completion.
+    stale = copy.deepcopy(snapshots[0])
+    stale.metadata["runtime_context"].update(
+        untrusted_sources=[{"source": "tool", "text": "returned after child commit"}],
+        context_summary={"system": "", "data": []},
+    )
+    stale.metadata["child_results"]["child-0"].update(status="running", final_output={})
+    repo.save(stale)
+    assert repo.get(parent.run_id).metadata["child_results"] == receipts
+    for field, value in (
+        ("tenant_id", "other"),
+        ("parent_run_id", "other"),
+        ("employee_id", "other"),
+        ("final_output", {"answer": "changed"}),
+    ):
+        invalid = repo.get(parent.run_id)
+        invalid.metadata["child_results"]["child-0"][field] = value
+        with pytest.raises(ValueError, match="child result"):
+            repo.save(invalid)
         assert repo.get(parent.run_id).metadata["child_results"] == receipts
-        # A stale writer cannot erase the other child's result or rewind completion.
-        stale = copy.deepcopy(snapshots[0])
-        stale.metadata["runtime_context"].update(
-            untrusted_sources=[{"source": "tool", "text": "returned after child commit"}],
-            context_summary={"system": "", "data": []},
-        )
-        stale.metadata["child_results"]["child-0"].update(status="running", final_output={})
-        repo.save(stale)
-        assert repo.get(parent.run_id).metadata["child_results"] == receipts
-        for field, value in (
-            ("tenant_id", "other"),
-            ("parent_run_id", "other"),
-            ("employee_id", "other"),
-            ("final_output", {"answer": "changed"}),
-        ):
-            invalid = repo.get(parent.run_id)
-            invalid.metadata["child_results"]["child-0"][field] = value
-            with pytest.raises(ValueError, match="child result"):
-                repo.save(invalid)
-            assert repo.get(parent.run_id).metadata["child_results"] == receipts
-    finally:
-        engine.dispose()
 
 
-def test_run_scopes_reads_json_projection_and_observes_saves(tmp_path) -> None:
-    engine = create_engine(f"sqlite:///{tmp_path / 'run-scopes.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
-    try:
-        run = AgentRun(user_id="owner", message="first")
-        run.metadata["task_context"] = {"task_id": "task-1"}
-        run.metadata["runtime_context"] = {
-            "tenant_id": "t1",
-            "_mod_authorization": {"mod_id": "m1"},
-        }
-        repo.save(run)
-
-        assert repo.list_run_scopes(user_id="owner") == {"task-1": [("owner", "t1", "m1")]}
-        assert [item.run_id for item in repo.list_task_runs(user_id="owner", task_id="task-1")] == [
-            run.run_id
-        ]
-
-        # 授权归属直接读取已提交状态，新的运行必须立即参与过滤。
-        extra = AgentRun(user_id="owner", message="second")
-        extra.metadata["task_context"] = {"task_id": "task-2"}
-        extra.metadata["runtime_context"] = {"tenant_id": "t2"}
-        repo.save(extra)
-        scopes = repo.list_run_scopes(user_id="owner")
-        assert scopes["task-2"] == [("owner", "t2", "")]
-        assert scopes["task-1"] == [("owner", "t1", "m1")]
-        assert repo.list_run_scopes(user_id="owner", task_ids={"task-1"}) == {
-            "task-1": [("owner", "t1", "m1")]
-        }
-        assert repo.list_run_scopes(user_id="owner", task_ids=set()) == {}
-    finally:
-        engine.dispose()
+@pytest.fixture
+def scope_book(sqlite_engine):
+    factory = sessionmaker(bind=sqlite_engine("scope.db"))
+    return SQLAlchemyAgentRunRepository(session_factory=factory), factory
 
 
-def _scope_run(user_id: str, task_id: str, mod_id: str) -> AgentRun:
-    run = AgentRun(user_id=user_id, message=task_id)
-    run.metadata["task_context"] = {"task_id": task_id}
-    run.metadata["runtime_context"] = {
-        "tenant_id": "tenant-1",
-        "_mod_authorization": {"mod_id": mod_id},
+def test_sqlite_migration_indexes_task_and_scope_reads_without_changing_history(scope_book):
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+
+    from app.application.agent_orchestrator.recovery_learning import _may_have_observations
+    from app.db.models.agent import RECOVERY_INDEX, TASK_INDEX
+
+    repo, factory = scope_book
+    engine = factory.kw["bind"]
+    run = _scope_run("owner", "0", "allowed-mod")
+    repo.save(run)
+    original = repo.get(run.run_id).to_dict()
+
+    config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
+    chain = ScriptDirectory.from_config(config)
+    task = chain.get_revision("2026_12_22_agent_task_lookup").module
+    recovery = chain.get_revision("2026_12_22_recovery_signal").module
+    with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+        recovery.downgrade()
+        task.downgrade()
+        indexes = "SELECT name FROM sqlite_master WHERE type='index'"
+        assert not {TASK_INDEX, RECOVERY_INDEX}.intersection(db.exec_driver_sql(indexes).scalars())
+        task.upgrade()
+        task.upgrade()
+        assert RECOVERY_INDEX not in db.exec_driver_sql(indexes).scalars()
+        recovery.upgrade()
+        recovery.upgrade()
+        recovery.downgrade()
+        assert TASK_INDEX in db.exec_driver_sql(indexes).scalars()
+        recovery.upgrade()
+
+    plans = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def trace(conn, cursor, sql, params, context, many):
+        if sql.startswith("SELECT") and "FROM agent_runs" in sql:
+            plans.append(cursor.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+
+    assert repo.list_task_runs(user_id="owner", task_id="0")[0].to_dict() == original
+    assert repo.list_run_scopes(user_id="owner", task_ids={"0"}) == {
+        "0": [("owner", "tenant-1", "allowed-mod")]
     }
+    assert not _may_have_observations(repo, run)
+    assert len(plans) == 3
+    assert all(any(TASK_INDEX in row[3] and "<expr>=?" in row[3] for row in plan) for plan in plans[:2])
+    assert any(RECOVERY_INDEX in row[3] for row in plans[2]), plans[2]
+
+
+def _statements(engine):
+    statements = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, many):
+        statements.append(statement)
+
+    return statements
+
+
+def test_save_updates_one_locked_task_from_current_run_facts(admission_sessions):
+    from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
+
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    engine = admission_sessions.kw["bind"]
+    run = AgentRun(user_id="owner", message="query", status="running")
+    run.metadata["runtime_context"] = {"tenant_id": "t1", "task_id": "shared"}
+    run = repo.save(run)
+    run.metadata["state_dimensions"] = {"verification_status": "passed"}
+    statements = _statements(engine)
+    saved = repo.save(run)
+    # The lock and the independent committed read both load the complete run.
+    reads = [sql for sql in statements if sql.startswith("SELECT") and "FROM agent_runs" in sql]
+    assert len(reads) == 2 and all("payload_json" in sql for sql in reads)
+    tasks = [sql.split()[0] for sql in statements if "agent_tasks" in sql]
+    assert tasks.count("SELECT") == 1 and "INSERT" not in tasks
+    if engine.dialect.name == "postgresql":
+        assert sum("FOR NO KEY UPDATE" in sql for sql in statements) == 2
+        assert not any("SET status=agent_runs.status" in sql for sql in statements)
+    else:
+        assert sum("SET status=agent_runs.status" in sql for sql in statements) == 1
+        assert not any("SET updated_at=agent_tasks.updated_at" in sql for sql in statements)
+    task = repo.get_task(tenant_id="t1", user_id="owner", task_id="shared")
+    assert task.metadata["state_dimensions"] == run_state_dimensions(saved)
+    assert task.metadata["state_dimensions"]["verification_status"] != "passed"
+    assert repo.get_task(tenant_id="t2", user_id="owner", task_id="shared") is None
+
+
+def test_sqlite_writer_refreshes_stale_task_and_recreates_a_missing_projection(scope_book):
+    repo, sessions = scope_book
+    run = repo.save(_scope_run("owner", "shared"))
+    with sessions.begin() as db:
+        task = db.query(AgentTaskRecord).one()
+        db.execute(text("UPDATE agent_tasks SET run_count=9"))
+        assert task.run_count == 1
+        repo.save_in_session(db, run)
+        assert task.run_count == 9
+        db.delete(task)
+        db.flush()
+        repo.save_in_session(db, run)
+        assert db.query(AgentTaskRecord).one().active_run_id == run.run_id
+
+
+def test_sqlite_task_writer_is_local_to_the_original_connection(scope_book, sqlite_engine):
+    repo, sessions = scope_book
+    run = repo.save(_scope_run("owner", "shared"))
+    other = sqlite_engine("tasks.db")
+    AgentTaskRecord.__table__.create(other)
+    statements = _statements(other)
+    for missing in (True, False):
+        with sessions.begin() as db:
+            db.bind_mapper(AgentTaskRecord, other)
+            statements.clear()
+            repo.save_in_session(db, run)
+            assert "SET updated_at=agent_tasks.updated_at" in statements[0]
+            assert any(sql.startswith("INSERT") for sql in statements) is missing
+            assert db.query(AgentTaskRecord).one().active_run_id == run.run_id
+
+
+def test_run_scopes_reads_json_projection_and_observes_saves(scope_book) -> None:
+    repo, _ = scope_book
+    run = _scope_run("owner", "task-1", "m1", tenant="t1", message="first")
+    repo.save(run)
+
+    assert repo.list_run_scopes(user_id="owner") == {"task-1": [("owner", "t1", "m1")]}
+    assert [item.run_id for item in repo.list_task_runs(user_id="owner", task_id="task-1")] == [
+        run.run_id
+    ]
+
+    # 授权归属直接读取已提交状态，新的运行必须立即参与过滤。
+    repo.save(_scope_run("owner", "task-2", tenant="t2", message="second"))
+    scopes = repo.list_run_scopes(user_id="owner")
+    assert scopes["task-2"] == [("owner", "t2", "")]
+    assert scopes["task-1"] == [("owner", "t1", "m1")]
+    assert repo.list_run_scopes(user_id="owner", task_ids={"task-1"}) == {
+        "task-1": [("owner", "t1", "m1")]
+    }
+    assert repo.list_run_scopes(user_id="owner", task_ids=set()) == {}
+
+
+def _scope_run(user_id, task_id, mod_id=None, *, tenant="tenant-1", message=None) -> AgentRun:
+    run = AgentRun(user_id=user_id, message=message or task_id)
+    run.metadata["task_context"] = {"task_id": task_id}
+    run.metadata["runtime_context"] = {"tenant_id": tenant}
+    if mod_id is not None:
+        run.metadata["runtime_context"]["_mod_authorization"] = {"mod_id": mod_id}
     return run
 
 
@@ -773,163 +704,123 @@ def _visible_scoped_task_ids(repo, user_id: str) -> list[str]:
     return [task.task_id for task in scoped_tasks(repo, principal=principal, limit=200)]
 
 
-def test_scope_authority_isolated_across_databases(tmp_path) -> None:
+def test_scope_authority_isolated_across_databases(sqlite_engine) -> None:
     user_id = "scope-database-owner"
-    engines = [create_engine(f"sqlite:///{tmp_path / name}") for name in ("a.db", "b.db")]
-    try:
-        first, second = [
-            SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-            for engine in engines
-        ]
-        first.save(_scope_run(user_id, "safe-a", "allowed-mod"))
-        second.save(_scope_run(user_id, "secret-b", "other-mod"))
-        assert first.list_run_scopes(user_id=user_id) == {
-            "safe-a": [(user_id, "tenant-1", "allowed-mod")]
-        }
-        assert second.list_run_scopes(user_id=user_id) == {
-            "secret-b": [(user_id, "tenant-1", "other-mod")]
-        }
-        assert _visible_scoped_task_ids(second, user_id) == []
-    finally:
-        for engine in engines:
-            engine.dispose()
+    first, second = [
+        SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=sqlite_engine(name)))
+        for name in ("a.db", "b.db")
+    ]
+    first.save(_scope_run(user_id, "safe-a", "allowed-mod"))
+    second.save(_scope_run(user_id, "secret-b", "other-mod"))
+    assert first.list_run_scopes(user_id=user_id) == {
+        "safe-a": [(user_id, "tenant-1", "allowed-mod")]
+    }
+    assert second.list_run_scopes(user_id=user_id) == {
+        "secret-b": [(user_id, "tenant-1", "other-mod")]
+    }
+    assert _visible_scoped_task_ids(second, user_id) == []
 
 
-def test_scope_authority_refreshes_after_a_session_commit(tmp_path) -> None:
+def test_scope_authority_refreshes_after_a_session_commit(scope_book) -> None:
     user_id = "scope-commit-owner"
-    engine = create_engine(f"sqlite:///{tmp_path / 'commit.db'}")
-    factory = sessionmaker(bind=engine)
-    repository = SQLAlchemyAgentRunRepository(session_factory=factory)
-    try:
-        repository.save(_scope_run(user_id, "safe-old", "allowed-mod"))
-        with factory() as transaction:
-            repository.save_in_session(
-                transaction, _scope_run(user_id, "secret-after-commit", "other-mod")
-            )
-            transaction.flush()
-            # Another connection reads the prior committed state while this
-            # transaction is still open; it must not become authority after commit.
-            assert repository.list_run_scopes(user_id=user_id) == {
-                "safe-old": [(user_id, "tenant-1", "allowed-mod")]
-            }
-            transaction.commit()
-        assert _visible_scoped_task_ids(repository, user_id) == ["safe-old"]
-    finally:
-        engine.dispose()
+    repository, factory = scope_book
+    repository.save(_scope_run(user_id, "safe-old", "allowed-mod"))
+    with factory() as transaction:
+        repository.save_in_session(
+            transaction, _scope_run(user_id, "secret-after-commit", "other-mod")
+        )
+        transaction.flush()
+        # Another connection reads the prior committed state while this
+        # transaction is still open; it must not become authority after commit.
+        assert repository.list_run_scopes(user_id=user_id) == {
+            "safe-old": [(user_id, "tenant-1", "allowed-mod")]
+        }
+        transaction.commit()
+    assert _visible_scoped_task_ids(repository, user_id) == ["safe-old"]
 
 
 @pytest.mark.parametrize("task_id", [42, True, 1e-8, "", None, 0])
-def test_sql_task_query_preserves_metadata_identity(tmp_path, task_id) -> None:
-    engine = create_engine(f"sqlite:///{tmp_path / 'numeric-task.db'}")
-    repo = SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-    try:
-        expected = str(task_id or "")
-        run = _scope_run("owner", expected, "other-mod")
-        run.metadata["task_context"]["task_id"] = task_id
-        repo.save(run)
-        assert [item.run_id for item in repo.list_task_runs(user_id="owner", task_id=expected)] == [
-            run.run_id
-        ]
-        assert repo.list_task_runs(user_id="other-owner", task_id=expected) == []
-        assert repo.list_run_scopes(user_id="owner") == (
-            {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
-        )
-        assert repo.list_run_scopes(user_id="owner", task_ids={expected}) == (
-            {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
-        )
-        assert repo.recent_task_refs(user_id="owner", tenant_id="tenant-1") == (
-            [(run.run_id, expected, "tenant-1")] if expected else []
-        )
-    finally:
-        engine.dispose()
+def test_sql_task_query_preserves_metadata_identity(scope_book, task_id) -> None:
+    repo, _ = scope_book
+    expected = str(task_id or "")
+    run = _scope_run("owner", expected, "other-mod")
+    run.metadata["task_context"]["task_id"] = task_id
+    repo.save(run)
+    assert [item.run_id for item in repo.list_task_runs(user_id="owner", task_id=expected)] == [
+        run.run_id
+    ]
+    assert repo.list_task_runs(user_id="other-owner", task_id=expected) == []
+    scopes = {expected: [("owner", "tenant-1", "other-mod")]} if expected else {}
+    assert repo.list_run_scopes(user_id="owner") == scopes
+    assert repo.list_run_scopes(user_id="owner", task_ids={expected}) == scopes
+    assert repo.recent_task_refs(user_id="owner", tenant_id="tenant-1") == (
+        [(run.run_id, expected, "tenant-1")] if expected else []
+    )
 
 
-def test_sql_projection_skips_malformed_payload_without_losing_valid_runs(tmp_path) -> None:
-    from app.db.models.agent import AgentRunRecord
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'malformed-payload.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
-    try:
-        valid = _scope_run("owner", "valid", "allowed-mod")
-        broken = _scope_run("owner", "broken", "other-mod")
-        repo.save(valid)
-        repo.save(broken)
-        with factory.begin() as db:
-            db.get(AgentRunRecord, broken.run_id).payload_json = "{"
-        assert repo.list_run_scopes(user_id="owner") == {
-            "valid": [("owner", "tenant-1", "allowed-mod")]
-        }
-        assert [item.run_id for item in repo.list_task_runs(user_id="owner", task_id="valid")] == [
-            valid.run_id
-        ]
-        assert repo.recent_task_refs(user_id="owner") == [(valid.run_id, "valid", "tenant-1")]
-    finally:
-        engine.dispose()
+def test_sql_projection_skips_malformed_payload_without_losing_valid_runs(scope_book) -> None:
+    repo, factory = scope_book
+    valid = _scope_run("owner", "valid", "allowed-mod")
+    broken = _scope_run("owner", "broken", "other-mod")
+    repo.save(valid)
+    repo.save(broken)
+    with factory.begin() as db:
+        db.get(AgentRunRecord, broken.run_id).payload_json = "{"
+    assert repo.list_run_scopes(user_id="owner") == {
+        "valid": [("owner", "tenant-1", "allowed-mod")]
+    }
+    assert [item.run_id for item in repo.list_task_runs(user_id="owner", task_id="valid")] == [
+        valid.run_id
+    ]
+    assert repo.recent_task_refs(user_id="owner") == [(valid.run_id, "valid", "tenant-1")]
 
 
-def test_sql_projection_preserves_existing_scope_for_nonfinite_run_data(tmp_path) -> None:
-    engine = create_engine(f"sqlite:///{tmp_path / 'nonfinite-data.db'}")
-    repo = SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-    try:
-        safe = _scope_run("owner", "safe", "allowed-mod")
-        restricted = _scope_run("owner", "restricted", "other-mod")
-        restricted.final_output["value"] = float("nan")
-        repo.save(safe)
-        repo.save(restricted)
+def test_sql_projection_preserves_existing_scope_for_nonfinite_run_data(scope_book) -> None:
+    repo, _ = scope_book
+    safe = _scope_run("owner", "safe", "allowed-mod")
+    restricted = _scope_run("owner", "restricted", "other-mod")
+    restricted.final_output["value"] = float("nan")
+    repo.save(safe)
+    repo.save(restricted)
 
-        assert repo.get(restricted.run_id) is not None
-        assert repo.list_run_scopes(user_id="owner") == {
-            "safe": [("owner", "tenant-1", "allowed-mod")],
-            "restricted": [("owner", "tenant-1", "other-mod")],
-        }
-        assert repo.list_run_scopes(user_id="owner", task_ids={"restricted"}) == {
-            "restricted": [("owner", "tenant-1", "other-mod")]
-        }
-        assert _visible_scoped_task_ids(repo, "owner") == ["safe"]
-        assert [
-            run.run_id for run in repo.list_task_runs(user_id="owner", task_id="restricted")
-        ] == [restricted.run_id]
-        assert repo.recent_task_refs(user_id="owner", tenant_id="tenant-1", limit=1) == [
-            (restricted.run_id, "restricted", "tenant-1")
-        ]
-    finally:
-        engine.dispose()
+    assert repo.get(restricted.run_id) is not None
+    assert repo.list_run_scopes(user_id="owner") == {
+        "safe": [("owner", "tenant-1", "allowed-mod")],
+        "restricted": [("owner", "tenant-1", "other-mod")],
+    }
+    assert repo.list_run_scopes(user_id="owner", task_ids={"restricted"}) == {
+        "restricted": [("owner", "tenant-1", "other-mod")]
+    }
+    assert _visible_scoped_task_ids(repo, "owner") == ["safe"]
+    assert [
+        run.run_id for run in repo.list_task_runs(user_id="owner", task_id="restricted")
+    ] == [restricted.run_id]
+    assert repo.recent_task_refs(user_id="owner", tenant_id="tenant-1", limit=1) == [
+        (restricted.run_id, "restricted", "tenant-1")
+    ]
 
 
-def test_scope_projection_preserves_immutable_authority_for_nonmaximum_rows(tmp_path, monkeypatch):
-    from sqlalchemy import func
-
-    from app.db.models.agent import AgentRunRecord
-
-    monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(tmp_path))
-    engine = create_engine(f"sqlite:///{tmp_path / 'scope-authority.db'}")
-    factory = sessionmaker(bind=engine)
-    repository = SQLAlchemyAgentRunRepository(session_factory=factory)
-    try:
-        target = AgentRun(user_id="owner", message="target", updated_at="2026-01-01T00:00:00")
-        target.metadata = {
-            "task_context": {"task_id": "original-task"},
-            "runtime_context": {"tenant_id": "tenant", "_mod_authorization": {"mod_id": "a"}},
-        }
-        latest = AgentRun(user_id="owner", message="latest", updated_at="2099-01-01T00:00:00")
+def test_scope_projection_preserves_immutable_authority_for_nonmaximum_rows(tmp_path, monkeypatch, scope_book):
+    monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(scope_book))
+    repository, factory = scope_book
+    target = _scope_run("owner", "original-task", "a", tenant="tenant", message="target")
+    target.updated_at = "2026-01-01T00:00:00"
+    latest = AgentRun(user_id="owner", message="latest", updated_at="2099-01-01T00:00:00")
+    repository.save(target)
+    repository.save(latest)
+    assert repository.list_run_scopes(user_id="owner")["original-task"] == [
+        ("owner", "tenant", "a")
+    ]
+    with factory() as db:
+        before = db.query(func.max(AgentRunRecord.updated_at), func.count()).one()
+    target.metadata["runtime_context"]["_mod_authorization"]["mod_id"] = "b"
+    target.updated_at = "2026-01-02T00:00:00"
+    with pytest.raises(ValueError, match="run identity cannot change"):
         repository.save(target)
-        repository.save(latest)
-        assert repository.list_run_scopes(user_id="owner")["original-task"] == [
+    with factory() as db:
+        after = db.query(func.max(AgentRunRecord.updated_at), func.count()).one()
+    assert before == after, "global maximum and count do not identify each authorization row"
+    for reader in (repository, SQLAlchemyAgentRunRepository(session_factory=factory)):
+        assert reader.list_run_scopes(user_id="owner")["original-task"] == [
             ("owner", "tenant", "a")
         ]
-        with factory() as db:
-            before = db.query(func.max(AgentRunRecord.updated_at), func.count()).one()
-        target.metadata["runtime_context"]["_mod_authorization"]["mod_id"] = "b"
-        target.updated_at = "2026-01-02T00:00:00"
-        with pytest.raises(ValueError, match="run identity cannot change"):
-            repository.save(target)
-        with factory() as db:
-            after = db.query(func.max(AgentRunRecord.updated_at), func.count()).one()
-        assert before == after, "global maximum and count do not identify each authorization row"
-        for reader in (repository, SQLAlchemyAgentRunRepository(session_factory=factory)):
-            assert reader.list_run_scopes(user_id="owner")["original-task"] == [
-                ("owner", "tenant", "a")
-            ]
-    finally:
-        engine.dispose()

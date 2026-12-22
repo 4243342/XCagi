@@ -1,8 +1,4 @@
-"""产品仓储共享查询辅助：抽取 find_all / find_all_dict 复用过滤逻辑，避免超大文件。
-
-- TRIVIAL_MEASURE_UNITS：products.unit 历史误填的纯计量词集合（供 find_product_units 去重排除）。
-- apply_product_filters：对查询应用 unit_name / model_number / keyword 过滤（不含 get_db，纯查询构造）。
-"""
+"""Product catalog filters shared by entity and dictionary reads."""
 
 from __future__ import annotations
 
@@ -21,61 +17,31 @@ def apply_product_filters(query: Any, **kwargs: Any) -> Any:
     if unit_name:
         query = query.filter(ProductModel.unit == unit_name)
 
-    model_number = kwargs.get("model_number")
-    if model_number:
-        model_token = str(model_number).strip()
-        if model_token:
-            pattern = f"%{model_token}%"
-            # 优先通过型号字段匹配；兼容历史数据中型号写在名称里的情况。
-            query = query.filter(
-                or_(
-                    ProductModel.model_number.like(pattern),
-                    ProductModel.name.like(pattern),
-                )
-            )
+    if (codes := kwargs.get("exact_models")) is not None:
+        from app.db.db_base import TrimIndexValue
 
-    keyword = kwargs.get("keyword")
-    if keyword:
-        keyword_text = str(keyword).strip()
-        u = func.coalesce(ProductModel.unit, "")
-        n = func.coalesce(ProductModel.name, "")
-        m = func.coalesce(ProductModel.model_number, "")
-        s = func.coalesce(ProductModel.specification, "")
-        concat_blob = u.op("||")(n).op("||")(m).op("||")(s)
+        query = query.filter(
+            ProductModel.tenant_id.isnot(None),
+            func.lower(TrimIndexValue(ProductModel.model_number)).in_(codes),
+        )
+    if model := str(kwargs.get("model_number") or "").strip():
+        # Legacy catalog search also includes models embedded in product names.
+        pattern = f"%{model}%"
+        query = query.filter(or_(ProductModel.model_number.like(pattern), ProductModel.name.like(pattern)))
 
-        def _one_kw(kw: str) -> Any:
-            k = str(kw).strip()
-            if not k:
-                return None
-            tok = k.upper().replace("-", "").replace(" ", "")
-            nm = func.upper(
-                func.replace(
-                    func.replace(func.coalesce(ProductModel.model_number, ""), "-", ""),
-                    " ",
-                    "",
-                )
-            )
-            return or_(
-                ProductModel.unit.like(f"%{k}%"),
-                ProductModel.name.like(f"%{k}%"),
-                ProductModel.model_number.like(f"%{k}%"),
-                ProductModel.specification.like(f"%{k}%"),
-                nm.like(f"%{tok}%"),
-                concat_blob.like(f"%{k}%"),
-            )
-
-        segments = re.findall(r"[\u4e00-\u9fff]+|[0-9]+|[A-Za-z]+", keyword_text)
-        segments = [p for p in segments if p.strip()]
-
-        if len(segments) > 1:
-            for seg in segments:
-                filt = _one_kw(seg)
-                if filt is not None:
-                    query = query.filter(filt)
-        else:
-            kw_use = segments[0] if segments else keyword_text
-            filt = _one_kw(kw_use if kw_use else keyword_text)
-            if filt is not None:
-                query = query.filter(filt)
-
+    keyword = str(kwargs.get("keyword") or "").strip()
+    if not keyword:
+        return query
+    fields = (ProductModel.unit, ProductModel.name, ProductModel.model_number, ProductModel.specification)
+    unit, name, model, spec = (func.coalesce(field, "") for field in fields)
+    blob = unit.op("||")(name).op("||")(model).op("||")(spec)
+    normalized = func.upper(func.replace(func.replace(model, "-", ""), " ", ""))
+    segments = re.findall(r"[\u4e00-\u9fff]+|[0-9]+|[A-Za-z]+", keyword)
+    for part in segments or [keyword]:
+        token = part.upper().replace("-", "").replace(" ", "")
+        query = query.filter(or_(
+            *(field.like(f"%{part}%") for field in fields),
+            normalized.like(f"%{token}%"),
+            blob.like(f"%{part}%"),
+        ))
     return query

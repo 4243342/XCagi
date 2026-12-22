@@ -82,6 +82,16 @@ def current_tenant_id() -> int | None:
     return None
 
 
+def tenant_id_for_write(tenant_id: int | None = None) -> int:
+    """写入业务数据时应打标的租户 id（当前租户；可显式覆盖）。"""
+    if owned_tenant_id() is not None and tenant_id not in (None, owned_tenant_id()):
+        raise TenantScopeError("显式租户与已授权企业不一致")
+    tid = tenant_id if tenant_id is not None else current_tenant_id()
+    if tid is None:
+        raise TenantScopeError("写入业务数据缺少 tenant_id")
+    return tid
+
+
 @contextmanager
 def tenant_scope(tenant_id: int | None) -> Iterator[None]:
     """临时设定当前租户（后台任务 / 跨上下文调用）。"""

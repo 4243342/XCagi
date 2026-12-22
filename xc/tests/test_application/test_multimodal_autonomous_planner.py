@@ -41,6 +41,79 @@ def signed_actor(tmp_path):
         )
 
 
+def test_receipt_reply_checks_each_current_upload():
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
+    from app.domain.task_lifecycle.agent_runtime_results import (
+        classify_runtime_result,
+        completion_receipt,
+    )
+
+    run = AgentRun("owner", "解释库存的含义")
+    run.metadata.update(runtime_completion_basis="receipts", runtime_completion_mode="auto")
+    document = {
+        "source": "owned_elt_upload",
+        "name": "source.pdf",
+        "metadata": {"upload_id": "pdf", "sha256": "a" * 64},
+        "preview": {"text": "库存", "coverage": {"method": "pdfplumber", "truncated": False}},
+    }
+    image = {
+        **document,
+        "metadata": {"upload_id": "photo", "sha256": "b" * 64},
+        "preview": {"text": "库存", "coverage": {"method": "ocr_unverified", "truncated": True}},
+    }
+    for uploads in ([], [document], [image], [document, image], [{**image, "preview": "bad"}]):
+        contract = build_goal_contract(run, attachments=uploads)
+        data = {"goal_contract": contract, "goal_answers": []}
+        result = {"output": "库存是当前持有的货物数量。"}
+        data["goal_verification"] = completion_receipt(data, [], result["output"])
+        status = classify_runtime_result(result, [], data, "auto", "completed")
+        if not uploads or uploads == [document]:
+            assert status == "completed" and result["reply_completed"]
+        else:
+            assert status == "blocked" and result["error_code"] == "attachment_evidence_missing"
+            assert result["goal_response"] == "" and not result["ok"]
+
+
+def _legacy_eval(task, path):
+    """Resume an old parent with frozen pre-execution inventory, then use the real verifier."""
+    from app.application.agent_runtime import goal_admission as admission
+    from app.infrastructure.xiaox.binding import XiaoxBindingStore
+    from evals import owned_attachment_eval, run_agent_eval
+    from tests.fixtures.xiaox_goal_review import settle_inventory_response
+    from tests.fixtures.xiaox_http_runtime import seed_pre_receipt_job
+
+    update = XiaoxBindingStore.update
+    build = admission.build_goal_contract
+
+    def legacy_goal(run, **kw):
+        return build(run, **{**kw, "review_at_delivery": False})
+
+    def legacy_inventory(run, runtime):
+        job = admission.prepare_goal_inventory(run, runtime)
+        for _ in range(2):  # The original single-batch extraction and review.
+            prompt = json.loads(job["request"]["input"][1]["content"])
+            settle_inventory_response(
+                run, owned_attachment_eval._scripted_model_response(task, prompt)
+            )
+            job = admission.advance_goal_inventory(run, runtime)
+        admission.require_goal_inventory(run)
+
+    def prior_job(self, run_id, *args, **kwargs):
+        bound = update(self, run_id, *args, **kwargs)
+        goal = bound.run.metadata.get("runtime_goal_contract")
+        if goal and "obligations" not in goal:
+            return update(self, run_id, legacy_inventory)
+        return bound
+
+    with pytest.MonkeyPatch.context() as patcher:
+        seed_pre_receipt_job(patcher)
+        patcher.setattr(admission, "build_goal_contract", legacy_goal)
+        patcher.setattr(XiaoxBindingStore, "update", prior_job)
+        path.write_text(json.dumps(task, ensure_ascii=False) + "\n", encoding="utf-8")
+        return run_agent_eval.run_eval(path)
+
+
 @pytest.mark.parametrize(
     "task_id",
     [
@@ -50,15 +123,21 @@ def signed_actor(tmp_path):
         "owned_pdf_explicit_knowledge_import",
     ],
 )
-def test_owned_multimodal_xiaox_goals_preserve_effects_and_approval(tmp_path, task_id):
+@pytest.mark.parametrize("prior_review", [False, True])
+def test_owned_multimodal_xiaox_goals_preserve_effects_and_approval(
+    tmp_path, task_id, prior_review
+):
     from app.domain.task_lifecycle.agent_runtime_contract import validate_goal_contract
     from app.domain.task_lifecycle.goal_review_models import GoalReview
     from evals.run_agent_eval import load_tasks, run_eval
 
     task = next(task for task in load_tasks() if task["id"] == task_id)
-    tasks = tmp_path / "attachment-contract.jsonl"
-    tasks.write_text(json.dumps(task, ensure_ascii=False) + "\n", encoding="utf-8")
-    result = run_eval(tasks)["results"][0]
+    path = tmp_path / "attachment-contract.jsonl"
+    if prior_review:
+        result = _legacy_eval(task, path)["results"][0]
+    else:
+        path.write_text(json.dumps(task) + "\n", encoding="utf-8")
+        result = run_eval(path)["results"][0]
     assert result["passed"], result["failed_checks"]
     run = result["details"]["run"]
     children = result["details"]["child_runs"]
@@ -67,14 +146,19 @@ def test_owned_multimodal_xiaox_goals_preserve_effects_and_approval(tmp_path, ta
     assert contract["scope"]["run_id"] == run["run_id"]
     assert contract["scope"]["owner_id"] == run["user_id"]
     assert run["metadata"]["runtime_goal_digest"] == contract["digest"]
-    obligations = contract["obligations"]["goals"]
-    assert [
-        {key: value for key, value in item.items() if key != "goal_id"} for item in obligations
-    ] == task["runtime_obligations"]
     events = [event["event_type"] for event in run["events"]]
-    assert events.index("runtime.goal.inventory.frozen") < events.index(
-        "runtime.xiaox.turn.started"
-    )
+    if prior_review:
+        obligations = contract["obligations"]["goals"]
+        assert [
+            {key: value for key, value in item.items() if key != "goal_id"} for item in obligations
+        ] == task["runtime_obligations"]
+        assert events.index("runtime.goal.inventory.frozen") < events.index(
+            "runtime.xiaox.turn.started"
+        )
+    else:
+        assert contract["scope"]["completion_basis"] == "receipts"
+        assert "runtime.goal.verified" not in events
+        assert events.index("runtime.goal.bound") < events.index("runtime.xiaox.turn.started")
     assert run["metadata"]["runtime_type"] == "xiaox"
     assert "runtime_frozen_plan" not in run["metadata"]
     source = run["artifacts"][0]
@@ -92,7 +176,8 @@ def test_owned_multimodal_xiaox_goals_preserve_effects_and_approval(tmp_path, ta
     for child in children:
         events = [event["event_type"] for event in child["events"]]
         assert events.index("step.approved") < events.index("tool.started")
-    if task["attachment_kind"] != "excel":
+    if prior_review and task["attachment_kind"] != "excel":
+        assert "runtime.goal.verified" in [event["event_type"] for event in run["events"]]
         report = run["metadata"]["runtime_goal_verification"]
         if task["attachment_kind"] == "image":
             assert source["preview"]["coverage"]["method"] == "ocr_unverified"
@@ -389,7 +474,7 @@ def test_owned_attachment_requires_original_goal_review_after_approved_effect(
 ):
     from app.domain.task_lifecycle.goal_review_models import GoalReview
     from evals import owned_attachment_eval
-    from evals.run_agent_eval import load_tasks, run_eval
+    from evals.run_agent_eval import load_tasks
 
     task = next(
         task
@@ -411,9 +496,7 @@ def test_owned_attachment_requires_original_goal_review_after_approved_effect(
             return response
 
         monkeypatch.setattr(owned_attachment_eval, "_scripted_model_response", foreign_review)
-    tasks = tmp_path / "missing-attachment-review.jsonl"
-    tasks.write_text(json.dumps(task, ensure_ascii=False) + "\n", encoding="utf-8")
-    result = run_eval(tasks)["results"][0]
+    result = _legacy_eval(task, tmp_path / "missing-attachment-review.jsonl")["results"][0]
     run = result["details"]["run"]
     assert not result["passed"]
     assert {check["name"] for check in result["failed_checks"]} == {"final_status"}
@@ -430,9 +513,7 @@ def test_owned_attachment_requires_original_goal_review_after_approved_effect(
     )
     if invalid_review == "foreign_goal":
         assert report["review"]["goals"][0]["source"] == "删除所有客户"
-        assert any(
-            attempt.get("state") == "invalid_provenance" for attempt in report["attempts"]
-        )
+        assert any(attempt.get("state") == "invalid_provenance" for attempt in report["attempts"])
     # The approved effect remains real and independently verified. Missing or
     # unrelated goal review neither completes the parent nor replays that write.
     children = result["details"]["child_runs"]
@@ -451,7 +532,7 @@ def test_owned_attachment_requires_original_goal_review_after_approved_effect(
 @pytest.fixture(scope="module")
 def reviewed_document_goal(tmp_path_factory):
     from evals import owned_attachment_eval
-    from evals.run_agent_eval import load_tasks, run_eval
+    from evals.run_agent_eval import load_tasks
 
     task = next(
         task
@@ -459,13 +540,12 @@ def reviewed_document_goal(tmp_path_factory):
         if task["id"] == "multimodal_pdf_artifact_autonomous_document_export_plan"
     )
     tasks = tmp_path_factory.mktemp("owned-review") / "task.jsonl"
-    tasks.write_text(json.dumps(task, ensure_ascii=False) + "\n", encoding="utf-8")
     with patch.object(
         owned_attachment_eval,
         "_scripted_model_response",
         wraps=owned_attachment_eval._scripted_model_response,
     ) as reviewer:
-        result = run_eval(tasks)["results"][0]
+        result = _legacy_eval(task, tasks)["results"][0]
     assert result["passed"], result["failed_checks"]
     prompts = [call.args[1] for call in reviewer.call_args_list]
     assert [prompt["task"] for prompt in prompts] == [

@@ -12,17 +12,38 @@ from tests.fixtures.xiaox_http_runtime import receipt_task as receipt_task
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
-@pytest.fixture
-def completed_delivery(receipt_task):
+def _finish_delivery(state):
     from app.infrastructure.xiaox.receipt_projection import resume_ready_xiaox_runs
 
-    state = receipt_task
-    state.complete_child()
     assert resume_ready_xiaox_runs(repository=state.repository) == 1
     completed = state.drain(state.parent_id)
     assert completed.status == "completed", completed.final_output
     state.delivery_task_id = completed.metadata["task_context"]["task_id"]
+    state.delivery_url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
     return state
+
+
+@pytest.fixture
+def completed_delivery(receipt_task):
+    receipt_task.complete_child()
+    return _finish_delivery(receipt_task)
+
+
+def _manifest(state):
+    response = state.client.get(state.delivery_url)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["manifest"]
+
+
+def _accept(state, manifest, request_id):
+    return state.client.post(
+        state.delivery_url,
+        json={
+            "decision": "accept",
+            "request_id": request_id,
+            "manifest_sha256": manifest["manifest_sha256"],
+        },
+    )
 
 
 @pytest.mark.parametrize("decision", ["accept", "reject"])
@@ -30,10 +51,7 @@ def test_explicit_delivery_decision_binds_exact_sql_result_without_replaying_bus
     completed_delivery, decision
 ):
     state = completed_delivery
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    response = state.client.get(url)
-    assert response.status_code == 200, response.text
-    manifest = response.json()["data"]["manifest"]
+    manifest = _manifest(state)
     original = state.repository.get(state.parent_id)
     child = state.repository.get(state.child_id).to_dict()
     queue = state.queue.get(state.parent_id)
@@ -43,9 +61,9 @@ def test_explicit_delivery_decision_binds_exact_sql_result_without_replaying_bus
         "manifest_sha256": manifest["manifest_sha256"],
         "notes": "Please verify the address" if decision == "reject" else "",
     }
-    first = state.client.post(url, json=body)
+    first = state.client.post(state.delivery_url, json=body)
     assert first.status_code == 200, first.text
-    second = state.client.post(url, json=body)
+    second = state.client.post(state.delivery_url, json=body)
     assert second.status_code == 200, second.text
     assert first.json() == second.json()
     acceptance = first.json()["data"]["acceptance"]
@@ -68,7 +86,7 @@ def test_explicit_delivery_decision_binds_exact_sql_result_without_replaying_bus
     )
     assert (
         state.client.post(
-            url, json={**body, "decision": "reject" if decision == "accept" else "accept"}
+            state.delivery_url, json={**body, "decision": "reject" if decision == "accept" else "accept"}
         ).status_code
         == 409
     )
@@ -80,17 +98,9 @@ def test_delivery_rechecks_current_goal_authority_and_business_facts(completed_d
     from app.db.models.user import User
 
     state = completed_delivery
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    response = state.client.get(url)
-    assert response.status_code == 200, response.text
-    manifest = response.json()["data"]["manifest"]
-    body = {
-        "decision": "accept",
-        "request_id": "stale-acceptance",
-        "manifest_sha256": manifest["manifest_sha256"],
-    }
+    manifest = _manifest(state)
     if change == "manifest":
-        body["manifest_sha256"] = "0" * 64
+        manifest["manifest_sha256"] = "0" * 64
     elif change == "authority":
         with state.actor.factory.begin() as db:
             db.get(User, state.actor.user_id).is_active = False
@@ -118,7 +128,7 @@ def test_delivery_rechecks_current_goal_authority_and_business_facts(completed_d
         else:
             changed.final_output["xiaox_result"]["output"] = "Another output"
             assert state.repository.save_if_unchanged(changed, original)
-    rejected = state.client.post(url, json=body)
+    rejected = _accept(state, manifest, "stale-acceptance")
     assert rejected.status_code in {401, 403, 409}, rejected.text
     assert not state.repository.get(state.parent_id).metadata.get("delivery_acceptances")
     assert state.effect_count() == 1
@@ -167,16 +177,8 @@ def test_delivery_cas_rejects_changed_child_or_active_attempt(
 def test_late_ordinary_save_preserves_exact_delivery_decision(completed_delivery):
     state = completed_delivery
     stale = state.repository.get(state.parent_id)
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    manifest = state.client.get(url).json()["data"]["manifest"]
-    response = state.client.post(
-        url,
-        json={
-            "decision": "accept",
-            "request_id": "before-late-save",
-            "manifest_sha256": manifest["manifest_sha256"],
-        },
-    )
+    manifest = _manifest(state)
+    response = _accept(state, manifest, "before-late-save")
     assert response.status_code == 200, response.text
     acceptance = response.json()["data"]["acceptance"]
     stale.metadata["delivery_acceptances"] = {"0" * 64: {"decision": "accept"}}
@@ -184,7 +186,7 @@ def test_late_ordinary_save_preserves_exact_delivery_decision(completed_delivery
     assert state.repository.get(state.parent_id).metadata["delivery_acceptances"] == {
         manifest["manifest_sha256"]: acceptance
     }
-    assert state.client.get(url).json()["data"]["acceptance"] == acceptance
+    assert state.client.get(state.delivery_url).json()["data"]["acceptance"] == acceptance
 
 
 def test_delivery_keeps_reviewed_goal_response_when_host_replaces_visible_reply(completed_delivery):
@@ -213,17 +215,7 @@ def test_delivery_keeps_reviewed_goal_response_when_host_replaces_visible_reply(
         == before.metadata["runtime_goal_verification"]
     )
     assert state.repository.save_if_unchanged(revised, before)
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    response = state.client.get(url)
-    assert response.status_code == 200, response.text
-    response = state.client.post(
-        url,
-        json={
-            "decision": "accept",
-            "request_id": "host-visible-reply",
-            "manifest_sha256": response.json()["data"]["manifest"]["manifest_sha256"],
-        },
-    )
+    response = _accept(state, _manifest(state), "host-visible-reply")
     assert response.status_code == 200, response.text
 
 
@@ -322,10 +314,7 @@ def test_delivery_rechecks_current_hierarchy_before_accepting_completed_result(
 
     if change != "legacy":
         save_tree()
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    response = state.client.get(url)
-    assert response.status_code == 200, response.text
-    manifest = response.json()["data"]["manifest"]
+    manifest = _manifest(state)
     if change in {"tree_changed", "unverified_leaf"}:
         save_tree(append_unfinished=True, refresh_report=change == "unverified_leaf")
     elif change == "stale_report":
@@ -352,16 +341,9 @@ def test_delivery_rechecks_current_hierarchy_before_accepting_completed_result(
         current.metadata["runtime_goal_verification"],
     )["completed"]
     expected = 200 if change in {"legacy", "current"} else 409
-    observed = state.client.get(url)
+    observed = state.client.get(state.delivery_url)
     assert observed.status_code == expected, observed.text
-    decided = state.client.post(
-        url,
-        json={
-            "decision": "accept",
-            "request_id": "hierarchy-decision",
-            "manifest_sha256": manifest["manifest_sha256"],
-        },
-    )
+    decided = _accept(state, manifest, "hierarchy-decision")
     assert decided.status_code == expected, decided.text
     if expected == 409:
         assert observed.json()["code"] == decided.json()["code"] == "delivery_not_ready"
@@ -386,7 +368,6 @@ def nested_delivery(receipt_task, request, monkeypatch, tmp_path):
     from app.db.models.purchase_unit import PurchaseUnit
     from app.domain.shared_services.tools_workflow_erp import _registered_router_customers
     from app.infrastructure.tenant_scope import tenant_scope
-    from app.infrastructure.xiaox.receipt_projection import resume_ready_xiaox_runs
 
     state = receipt_task
     monkeypatch.setattr(
@@ -499,11 +480,7 @@ def nested_delivery(receipt_task, request, monkeypatch, tmp_path):
         assert child.run_id in (parent.metadata.get("child_results") or {})
         state.descendant_ids.append(child.run_id)
         parent_id = child.run_id
-    assert resume_ready_xiaox_runs(repository=state.repository) == 1
-    completed = state.drain(state.parent_id)
-    assert completed.status == "completed", completed.final_output
-    state.delivery_task_id = completed.metadata["task_context"]["task_id"]
-    return state
+    return _finish_delivery(state)
 
 
 @pytest.mark.parametrize("fault", ["none", "stale_report", "concurrent_version"])
@@ -515,10 +492,7 @@ def test_delivery_rechecks_and_locks_child_results_only_descendants(
     from app.infrastructure.tenant_scope import tenant_scope
 
     state = nested_delivery
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    response = state.client.get(url)
-    assert response.status_code == 200, response.text
-    manifest = response.json()["data"]["manifest"]
+    manifest = _manifest(state)
     leaf_id = state.descendant_ids[-1]
     leaf = state.repository.get(leaf_id)
     assert "xiaox_runtime" not in leaf.metadata
@@ -542,14 +516,7 @@ def test_delivery_rechecks_and_locks_child_results_only_descendants(
             return result
 
         monkeypatch.setattr(delivery, "_delivery_manifest", changed_after_read)
-    response = state.client.post(
-        url,
-        json={
-            "decision": "accept",
-            "request_id": "nested-acceptance",
-            "manifest_sha256": manifest["manifest_sha256"],
-        },
-    )
+    response = _accept(state, manifest, "nested-acceptance")
     assert response.status_code == (200 if fault == "none" else 409), response.text
     assert bool(state.repository.get(state.parent_id).metadata.get("delivery_acceptances")) is (
         fault == "none"
@@ -566,10 +533,7 @@ def test_final_delivery_includes_only_proven_deep_files_and_rechecks_bytes_and_o
     from app.db.models.user import User
 
     state = nested_delivery
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    response = state.client.get(url)
-    assert response.status_code == 200, response.text
-    manifest = response.json()["data"]["manifest"]
+    manifest = _manifest(state)
     artifact, leaf_id = state.leaf_artifact, state.descendant_ids[-1]
     assert manifest["artifacts"] == [
         {
@@ -586,14 +550,7 @@ def test_final_delivery_includes_only_proven_deep_files_and_rechecks_bytes_and_o
     elif fault == "revoked":
         with state.actor.factory.begin() as db:
             db.get(User, state.actor.user_id).is_active = False
-    response = state.client.post(
-        url,
-        json={
-            "decision": "accept",
-            "request_id": "leaf-file-signoff",
-            "manifest_sha256": manifest["manifest_sha256"],
-        },
-    )
+    response = _accept(state, manifest, "leaf-file-signoff")
     assert response.status_code in ({200} if fault == "none" else {401, 403, 409}), response.text
     assert bool(state.repository.get(state.parent_id).metadata.get("delivery_acceptances")) is (
         fault == "none"
@@ -606,17 +563,7 @@ def test_delivery_accepts_a_confirmed_original_control_step(nested_delivery):
     leaf = state.repository.get(state.descendant_ids[-1])
     assert leaf.steps[0].output["answer_confirmed"] is True
     assert all(call.step_id != leaf.steps[0].step_id for call in leaf.tool_calls)
-    url = f"/api/agent/tasks/{state.delivery_task_id}/delivery"
-    observed = state.client.get(url)
-    assert observed.status_code == 200, observed.text
-    decided = state.client.post(
-        url,
-        json={
-            "decision": "accept",
-            "request_id": "confirmed-nested-acceptance",
-            "manifest_sha256": observed.json()["data"]["manifest"]["manifest_sha256"],
-        },
-    )
+    decided = _accept(state, _manifest(state), "confirmed-nested-acceptance")
     assert decided.status_code == 200, decided.text
     assert state.effect_count() == 2
 

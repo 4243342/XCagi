@@ -160,7 +160,7 @@ export const useModsStore = defineStore('mods', () => {
     return filterWorkflowRegistrySourceMods(mods.value) as ModInfo[]
   })
 
-  const menu = useModsSidebarMenu({ mods, modsForUi, activeModId, findClientPrimaryErpMod })
+  const menu = useModsSidebarMenu({ mods, modsForUi, activeModId, findClientPrimaryErpMod, modRoutes })
 
   /** 启动页 loading-status 先写入，侧栏可立刻显示名称；完整列表仍靠 initialize */
   function applyLoadingStatusPreview(rows: Array<{ id: string; name?: string; version?: string }> | null | undefined) {
@@ -294,21 +294,17 @@ export const useModsStore = defineStore('mods', () => {
     return data
   }
 
+  function resetClientMods(off: boolean) {
+    mods.value = []
+    modRoutes.value = []
+    if (off) setActiveModId('')
+    loadError.value = null
+    isLoaded.value = off
+  }
+
   function setClientModsUiOff(off: boolean) {
     clientModsUiOff.value = off
-    if (off) {
-      mods.value = []
-      modRoutes.value = []
-      setActiveModId('')
-      loadError.value = null
-      isLoaded.value = true
-    } else {
-      // 从原版切回 Mod：必须允许下一轮 initialize 真正拉 /api/mods*（否则 isLoaded 仍为 true 会短路）
-      isLoaded.value = false
-      mods.value = []
-      modRoutes.value = []
-      loadError.value = null
-    }
+    resetClientMods(off)
     try {
       if (off) {
         localStorage.setItem(CLIENT_MODS_UI_OFF_KEY, '1')
@@ -338,11 +334,7 @@ export const useModsStore = defineStore('mods', () => {
     }
 
     if (clientModsUiOff.value) {
-      mods.value = []
-      modRoutes.value = []
-      setActiveModId('')
-      loadError.value = null
-      isLoaded.value = true
+      resetClientMods(true)
       return
     }
 
@@ -362,14 +354,6 @@ export const useModsStore = defineStore('mods', () => {
     }
 
     const promise = (async () => {
-      if (clientModsUiOff.value) {
-        mods.value = []
-        modRoutes.value = []
-        setActiveModId('')
-        loadError.value = null
-        isLoaded.value = true
-        return
-      }
       if (force) {
         isLoaded.value = false
         resetModFacadeProbes()
@@ -444,7 +428,9 @@ export const useModsStore = defineStore('mods', () => {
 
   /** 强制重新拉取（后端晚于前端启动时可调用） */
   async function refresh() {
-    await initialize(true)
+    const current = captureAuthSession()
+    if (initInFlight?.current()) await initInFlight.promise
+    if (current()) await initialize(true)
   }
 
   return {

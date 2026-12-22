@@ -609,7 +609,9 @@ stevedore==5.9.1
 sympy==1.14.0
     # via torch
 tabulate==0.10.0
-    # via edge-tts
+    # via
+    #   -r ../requirements.txt
+    #   edge-tts
 tenacity==9.1.4
     # via
     #   -r ../requirements.txt

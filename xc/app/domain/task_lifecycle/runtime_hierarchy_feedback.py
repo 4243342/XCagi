@@ -1,37 +1,10 @@
 """Hierarchy feedback helpers for runtime results."""
 
 from __future__ import annotations
-import copy
-import re
-from typing import Any, Literal
-from app.domain.task_lifecycle.agent_runtime_contract import (
-    GOAL_PROTOCOL,
-    canonical_digest,
-    goal_answers,
-    goal_evidence_snapshot,
-    goal_report_coverage,
-)
-from app.domain.task_lifecycle.results import (
-    execution_result_envelopes,
-    execution_result_error,
-    execution_result_outcome_unknown,
-    execution_result_proven_not_executed,
-    execution_result_states,
-    verification_supports_business_completion,
-    verified_document_navigation,
-    navigation_read,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    base_runtime_result as base_runtime_result,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    interrupted_queue_result as interrupted_queue_result,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    withhold_runtime_output as withhold_runtime_output,
-)
 
+from typing import Any
 
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.runtime_receipts import (
     receipt_settled_failure,
     receipt_state,
@@ -54,7 +27,6 @@ def hierarchy_incomplete_update(hierarchy: dict[str, Any]) -> dict[str, Any]:
 def hierarchy_review_payload(
     hierarchy: dict[str, Any], rows: list[dict[str, Any]]
 ) -> tuple[dict[str, Any], str]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
     task_hierarchy = {
         **{

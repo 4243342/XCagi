@@ -1,42 +1,33 @@
 """Pure completion decisions from durable business and model-usage receipts."""
 from __future__ import annotations
+
 import copy
-import re
 from typing import Any, Literal
-from app.domain.task_lifecycle.agent_runtime_contract import (
-    GOAL_PROTOCOL,
-    canonical_digest,
-    goal_answers,
-    goal_evidence_snapshot,
-    goal_report_coverage,
+
+from app.domain.task_lifecycle.agent_runtime_contract import goal_report_coverage
+from app.domain.task_lifecycle.agent_runtime_result_base import (
+    base_runtime_result,
+    interrupted_queue_result,
+    withhold_runtime_output,
 )
 from app.domain.task_lifecycle.results import (
-    execution_result_envelopes,
-    execution_result_error,
     execution_result_outcome_unknown,
     execution_result_proven_not_executed,
-    execution_result_states,
-    verification_supports_business_completion,
-    verified_document_navigation,
-    navigation_read,
 )
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    base_runtime_result as base_runtime_result,
+from app.domain.task_lifecycle.runtime_hierarchy_feedback import (
+    has_blocking_receipt,
+    hierarchy_goal_feedback,
+    hierarchy_incomplete_update,
+    hierarchy_review_payload,
+    revised_reader_calls,
+    runtime_budget_stop_reason,
+    write_goal_unmet,
 )
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    interrupted_queue_result as interrupted_queue_result,
+from app.domain.task_lifecycle.runtime_read_failures import (
+    READ_FAILURE_MESSAGE,
+    read_failure_message,
+    terminal_read_failure,
 )
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    withhold_runtime_output as withhold_runtime_output,
-)
-
-INCOMPLETE_GOAL_MESSAGE = (
-    "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
-)
-ClassifiedRunStatus = Literal["blocked", "waiting_user", "running", "failed", "completed"]
-WAITING_STATES = frozenset({"waiting_user", "waiting_approval", "pending_approval", "waiting_auth"})
-ACTIVE_STATES = frozenset({"queued", "planning", "running", "retrying", "submitted", "accepted"})
-
 from app.domain.task_lifecycle.runtime_receipts import (
     classification_metadata,
     completion_receipt,
@@ -51,22 +42,25 @@ from app.domain.task_lifecycle.runtime_receipts import (
     runtime_failure_diagnostics,
     verified_receipt_artifacts,
 )
-from app.domain.task_lifecycle.runtime_read_failures import (
-    READ_FAILURE_MESSAGE,
-    _READ_FAILURE_STATES,
-    _read_receipt_conflicts,
-    read_failure_message,
-    terminal_read_failure,
+
+__all__ = (
+    "ACTIVE_STATES", "ClassifiedRunStatus", "INCOMPLETE_GOAL_MESSAGE", "WAITING_STATES",
+    "base_runtime_result", "classification_metadata", "classify_runtime_result", "completion_receipt",
+    "failure_diagnostics", "has_blocking_receipt", "hierarchy_goal_feedback",
+    "hierarchy_incomplete_update", "hierarchy_report_verified", "hierarchy_review_payload",
+    "hierarchy_review_state", "interrupted_queue_result", "model_unsettled", "read_failure_message",
+    "receipt_read_complete", "receipt_settled_failure", "receipt_state", "receipt_verified",
+    "released_runtime_artifacts", "revised_reader_calls", "runtime_budget_stop_reason",
+    "runtime_failure_diagnostics", "terminal_read_failure", "verified_receipt_artifacts",
+    "withhold_runtime_output", "write_goal_unmet",
 )
-from app.domain.task_lifecycle.runtime_hierarchy_feedback import (
-    has_blocking_receipt,
-    hierarchy_goal_feedback,
-    hierarchy_incomplete_update,
-    hierarchy_review_payload,
-    revised_reader_calls,
-    runtime_budget_stop_reason,
-    write_goal_unmet,
+
+INCOMPLETE_GOAL_MESSAGE = (
+    "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
 )
+ClassifiedRunStatus = Literal["blocked", "waiting_user", "running", "failed", "completed"]
+WAITING_STATES = frozenset({"waiting_user", "waiting_approval", "pending_approval", "waiting_auth"})
+ACTIVE_STATES = frozenset({"queued", "planning", "running", "retrying", "submitted", "accepted"})
 
 
 def failure_diagnostics(run: Any, result: dict[str, Any]) -> dict[str, str]:
@@ -118,7 +112,7 @@ def classify_runtime_result(
         }
         for row in rows
     ]
-    states = {receipt_state(row) for row in rows}
+    states = {call["execution_state"] for call in result["tool_calls"]}
     # A successful write claim without host identity/verification may have
     # committed. Do not promote it to a confirmed effect or allow a replay.
     unbound_write = any(
@@ -222,7 +216,9 @@ def classify_runtime_result(
             output=question,
         )
         return "waiting_user"
-    verified_rows = [row for row in rows if receipt_verified(row, peers=rows)]
+    verified_rows = [
+        row for row, call in zip(rows, result["tool_calls"], strict=True) if call["verified"]
+    ]
     report = metadata.get("goal_verification")
     if not isinstance(report, dict):
         report = {}
@@ -290,7 +286,25 @@ def classify_runtime_result(
             output="本轮运行尚未完成，未确认任务完成。",
         )
         return "failed"
+    missing = coverage.get("error_code")
+    if missing in {"empty_reply", "read_answer_mismatch"} or (
+        coverage["completed"] and mode == "reply" and not reviewed_output.strip()
+    ):
+        result.update(
+            exit_status=missing or "empty_reply", execution_state="failed",
+            error=coverage["errors"][0] if missing else "模型轮次没有返回可交付的回复",
+            output=coverage["errors"][0] if missing else "本轮未返回可交付的回复。",
+            runtime_status=runtime_status, runtime_completed=True,
+        )
+        if missing:
+            result.update(error_code=missing, goal_response="")
+        return "failed"
     if not coverage["completed"] and coverage.get("basis") == "receipts":
+        if coverage.get("error_code") == "attachment_evidence_missing":
+            message = coverage["errors"][0]
+            withhold_runtime_output(result, status="blocked", error=message)
+            result.update(error_code=coverage["error_code"], goal_response="", output=message)
+            return "blocked"
         read_failure = bool(rows) and all(row.get("read_only") is True for row in rows)
         message = read_failure_message(rows) if read_failure else "未取得完整的执行回执，任务未完成。"
         result.update(
@@ -315,16 +329,6 @@ def classify_runtime_result(
             and report.get("status") in {"needs_work", "unavailable"},
         )
         return "blocked"
-    if mode == "reply" and not reviewed_output.strip():
-        result.update(
-            exit_status="empty_reply",
-            execution_state="failed",
-            error="模型轮次没有返回可交付的回复",
-            output="本轮未返回可交付的回复。",
-            runtime_status=runtime_status,
-            runtime_completed=True,
-        )
-        return "failed"
     result["goal_response"] = reviewed_output
     if mode == "business" and (runtime_status != "completed" or not reviewed_output.strip()):
         result.update(

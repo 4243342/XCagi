@@ -30,12 +30,21 @@ from app.application.agent_orchestrator.development_workspace_evidence import (
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
+_EMPLOYEE = ("employee", "execute")
+_ENGINEERING = ("super_employee", "develop")
+_SCOPE_FIELDS = ("employee_tool_allowlist", "_credential_authorization", "mutation_policy")
 _ACTIONS = {
     ("fhd-core-maintainer", "write_file"),
     ("fhd-core-maintainer", "run_pytest"),
     ("vibe-coding-maintainer", "read_file"),
 }
 _EMPTY_PYTEST_CONFIG = b"[pytest]\n"
+_EMPTY_CONFIG_FACT = {
+    "path": "",
+    "exists": False,
+    "sha256": hashlib.sha256(_EMPTY_PYTEST_CONFIG).hexdigest(),
+    "size_bytes": len(_EMPTY_PYTEST_CONFIG),
+}
 _CONFIG_NAMES = (
     "pytest.toml",
     ".pytest.toml",
@@ -175,12 +184,7 @@ def _pytest_configuration(root: Path, files: list[str], frozen: list[dict]) -> d
     except (UsageError, Failed) as exc:
         raise ValueError("the original native pytest configuration is invalid") from exc
     if selected is None:
-        return {
-            "path": "",
-            "exists": False,
-            "sha256": hashlib.sha256(_EMPTY_PYTEST_CONFIG).hexdigest(),
-            "size_bytes": len(_EMPTY_PYTEST_CONFIG),
-        }
+        return _EMPTY_CONFIG_FACT.copy()
     try:
         relative = selected.relative_to(root).as_posix()
     except ValueError as exc:
@@ -204,12 +208,16 @@ def _development_write_versions(run: Any, root: Path) -> dict[str, tuple[Any, An
 
     versions = {}
     identity = _git_identity(root)
+    owners = None
     for call in run.tool_calls:
-        if (call.tool_id, call.action) != ("employee", "execute") or development_action(
-            call.params
-        )[1] != "write_file":
+        if (call.tool_id, call.action) != _EMPLOYEE:
             continue
-        owner = next((item for item in run.steps if item.step_id == call.step_id), None)
+        if development_action(call.params)[1] != "write_file":
+            continue
+        if owners is None:
+            # Preserve the first matching SQL step even for duplicate historical IDs.
+            owners = {item.step_id: item for item in reversed(run.steps)}
+        owner = owners.get(call.step_id)
         if owner is None:
             raise ValueError("development write lost its original SQL step")
         original = replace(
@@ -251,7 +259,8 @@ def _development_write_versions(run: Any, root: Path) -> dict[str, tuple[Any, An
 def _development_sources(run: Any, root: Path) -> tuple[list[dict], list[dict]]:
     files, receipts = [], []
     for name, (_step, call) in sorted(_development_write_versions(run, root).items()):
-        frozen = call.metadata["verification_contract"]["development"]
+        contract = call.metadata["verification_contract"]
+        frozen = contract["development"]
         observed = development_file(root, name)
         if observed["sha256"] != frozen["expected_sha256"]:
             raise ValueError("the latest verified development source changed")
@@ -261,7 +270,7 @@ def _development_sources(run: Any, root: Path) -> tuple[list[dict], list[dict]]:
                 "path": name,
                 "call_id": call.call_id,
                 "step_id": call.step_id,
-                "contract_sha256": call.metadata["verification_contract"]["contract_sha256"],
+                "contract_sha256": contract["contract_sha256"],
                 "output_sha256": call.metadata["verification_output_sha256"],
                 "report_sha256": call.metadata["verification"]["report_sha256"],
             }
@@ -283,7 +292,7 @@ def _development_file_commitments(frozen: dict) -> dict[str, dict]:
 def development_approval_scope(run: Any, step: Any) -> dict:
     """Freeze bytes/configuration, never import or collect project tests pre-approval."""
     _, tool = development_action(step.params)
-    if (step.tool_id, step.action) != ("employee", "execute") or not tool:
+    if (step.tool_id, step.action) != _EMPLOYEE or not tool:
         return {}
     root = _root()
     params = _params(step.params)
@@ -345,12 +354,20 @@ def _actor(context: dict, employee: str) -> None:
     _pack(employee)
 
 
+def _original_repository(error: Exception):
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+
+    repository = get_agent_run_repository()
+    if not isinstance(repository, SQLAlchemyAgentRunRepository):
+        raise error
+    return repository
+
+
 def development_context(params: dict, context: dict) -> dict:
     """Rebuild execution evidence from the original durable call, not input flags."""
     from app.application.agent_orchestrator.approval_grant import approval_scope_matches
     from app.application.agent_orchestrator.result_verification import _scope
-    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_background import task_execution_context
 
     employee, tool = development_action(params)
@@ -358,16 +375,15 @@ def development_context(params: dict, context: dict) -> dict:
         raise PermissionError("unsupported controlled development operation")
     clean = {key: value for key, value in context.items() if key not in _CONTEXT_FLAGS}
     _actor(clean, employee)
-    repository = get_agent_run_repository()
-    if not isinstance(repository, SQLAlchemyAgentRunRepository):
-        raise PermissionError("development execution requires the original SQL ledger")
-    run = repository.get(str(clean.get("run_id") or ""))
-    step = next((s for s in run.steps if s.step_id == clean.get("step_id")), None) if run else None
-    call = (
-        next((c for c in run.tool_calls if c.call_id == clean.get("call_id")), None)
-        if run
-        else None
+    repository = _original_repository(
+        PermissionError("development execution requires the original SQL ledger")
     )
+    run = repository.get(str(clean.get("run_id") or ""))
+    step = call = None
+    if run:
+        step_id, call_id = clean.get("step_id"), clean.get("call_id")
+        step = next((s for s in run.steps if s.step_id == step_id), None)
+        call = next((c for c in run.tool_calls if c.call_id == call_id), None)
     if (
         run is None
         or step is None
@@ -375,7 +391,7 @@ def development_context(params: dict, context: dict) -> dict:
         or run.status != "running"
         or step.status != "running"
         or call.status != "running"
-        or (step.tool_id, step.action) != ("employee", "execute")
+        or (step.tool_id, step.action) != _EMPLOYEE
         or step.params != params
         or call.params != params
         or clean.get("node_id") != step.node_id
@@ -401,14 +417,7 @@ def development_context(params: dict, context: dict) -> dict:
         or contract.get("input_sha256") != canonical_hash(params)
         or contract.get("attempt") != step.attempt_count
         or not any(item.step_id == step.step_id for item in active_plan_steps(run))
-        or any(
-            clean.get(key) != original.get(key)
-            for key in (
-                "employee_tool_allowlist",
-                "_credential_authorization",
-                "mutation_policy",
-            )
-        )
+        or any(clean.get(key) != original.get(key) for key in _SCOPE_FIELDS)
     ):
         raise PermissionError("development call scope changed")
     frozen = contract.get("development") or {}
@@ -435,9 +444,7 @@ def development_context(params: dict, context: dict) -> dict:
 
 def development_preflight(step: Any, context: dict) -> tuple[dict, dict | None]:
     clean = {key: value for key, value in context.items() if key not in _CONTEXT_FLAGS}
-    if (step.tool_id, step.action) != ("employee", "execute") or not development_action(
-        step.params
-    )[1]:
+    if (step.tool_id, step.action) != _EMPLOYEE or not development_action(step.params)[1]:
         return clean, None
     try:
         return development_context(step.params, clean), None
@@ -502,12 +509,7 @@ def development_pytest_configuration(context: dict, *, create: bool = False) -> 
         if development_file(root, configuration["path"]) != configuration:
             raise ValueError("the selected pytest configuration changed")
         return path
-    if configuration != {
-        "path": "",
-        "exists": False,
-        "sha256": hashlib.sha256(_EMPTY_PYTEST_CONFIG).hexdigest(),
-        "size_bytes": len(_EMPTY_PYTEST_CONFIG),
-    }:
+    if configuration != _EMPTY_CONFIG_FACT:
         raise ValueError("the host pytest configuration commitment changed")
     relative = development_report_path(context).removesuffix(".xml") + ".ini"
     path = _path(root, relative)
@@ -526,42 +528,28 @@ def _junit(root: Path, report: str, test_files: list[str]) -> dict:
         case.find(tag) is not None for case in cases for tag in ("failure", "error", "skipped")
     ):
         raise ValueError("native pytest did not pass every collected case")
+
     # Pytest emits a testsuites wrapper (or one testsuite). A report with
     # passing testcase elements but contradictory suite counts cannot attest
     # that every collected case passed.
-    if document.tag == "testsuite":
-        suites = [document]
-    elif document.tag == "testsuites":
-        suites = document.findall("./testsuite")
-    else:
-        suites = []
+    def totals_match(suite, count):
+        expected = {"tests": str(count), "failures": "0", "errors": "0", "skipped": "0"}
+        optional = suite.tag == "testsuites"
+        return all(suite.get(k, v if optional else None) == v for k, v in expected.items())
+
+    suites = [document] if document.tag == "testsuite" else document.findall("./testsuite")
+    counts = [len(suite.findall("./testcase")) for suite in suites]
     if (
-        not suites
-        or sum(len(suite.findall("./testcase")) for suite in suites) != len(cases)
-        or any(
-            suite.get("tests") != str(len(suite.findall("./testcase")))
-            or any(suite.get(key) != "0" for key in ("failures", "errors", "skipped"))
-            for suite in suites
-        )
-        or (
-            document.tag == "testsuites"
-            and any(
-                key in document.attrib and document.get(key) != expected
-                for key, expected in (
-                    ("tests", str(len(cases))),
-                    ("failures", "0"),
-                    ("errors", "0"),
-                    ("skipped", "0"),
-                )
-            )
-        )
+        document.tag not in {"testsuite", "testsuites"}
+        or sum(counts) != len(cases)
+        or not all(map(totals_match, suites, counts))
+        or (document.tag == "testsuites" and not totals_match(document, len(cases)))
     ):
         raise ValueError("native pytest suite totals contradict collected cases")
-    properties = [item for suite in suites for item in suite.findall("./properties/property")]
     manifests = [
         item.get("value", "")
-        for item in properties
-        if item.get("name") == "xcagi_development_cases"
+        for suite in suites
+        for item in suite.iterfind("./properties/property[@name='xcagi_development_cases']")
     ]
     if len(manifests) != 1:
         raise ValueError("native pytest collection evidence is unavailable")
@@ -570,8 +558,7 @@ def _junit(root: Path, report: str, test_files: list[str]) -> dict:
     for case in cases:
         identities = [
             p.get("value")
-            for p in case.findall("./properties/property")
-            if p.get("name") == "xcagi_development_nodeid"
+            for p in case.iterfind("./properties/property[@name='xcagi_development_nodeid']")
         ]
         if len(identities) != 1 or not identities[0]:
             raise ValueError("native pytest case identity is unavailable")
@@ -730,9 +717,11 @@ def verify_development(run: Any, step: Any, call: Any, output: dict, context: di
                 "size_bytes": len(_params(step.params)["content"].encode()),
             }
         observed = [development_file(root, name) for name in expected]
+        expected_files = list(expected.values())
+        changed = observed != expected_files
         if (
             tool in {"read_file", "write_file"}
-            and observed != list(expected.values())
+            and changed
             and _superseded_development_file(run, step, call, root, expected, observed, evidence)
         ):
             artifact = _development_artifact(run, step, call, output, context, evidence)
@@ -745,12 +734,12 @@ def verify_development(run: Any, step: Any, call: Any, output: dict, context: di
                     if check.get("source") == "development_readback"
                 ],
             }
-        if observed != list(expected.values()) or evidence.get("files") != observed:
+        if changed or evidence.get("files") != observed:
             return _report(
                 "failed",
                 "development_source_changed",
                 "development_readback",
-                expected=list(expected.values()),
+                expected=expected_files,
                 observed=observed,
             )
         for original in frozen.get("configuration", []):
@@ -765,19 +754,16 @@ def verify_development(run: Any, step: Any, call: Any, output: dict, context: di
                 or evidence.get("host_interpreter") != frozen["host_interpreter"]
             ):
                 raise ValueError("native pytest lacks its approved host interpreter receipt")
-            development_pytest_configuration(
-                {
-                    "_development_contract": frozen,
-                    "run_id": run.run_id,
-                    "call_id": call.call_id,
-                }
-            )
+            invocation = {
+                "_development_contract": frozen,
+                "run_id": run.run_id,
+                "call_id": call.call_id,
+            }
+            development_pytest_configuration(invocation)
             if type(evidence.get("returncode")) is not int or evidence["returncode"] != 0:
                 raise ValueError("native pytest did not exit successfully")
             report = evidence.get("report") or {}
-            if report.get("path") != development_report_path(
-                {"run_id": run.run_id, "call_id": call.call_id}
-            ):
+            if report.get("path") != development_report_path(invocation):
                 raise ValueError("native JUnit does not belong to the original call")
             if development_file(root, report["path"]) != report:
                 raise ValueError("native JUnit bytes changed")
@@ -814,8 +800,6 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
     """Refresh final development facts from their original SQL children, never dispatch."""
     from app.application.agent_orchestrator.result_verification import _accepted_report_valid
     from app.application.agent_orchestrator.run_models import active_plan_steps
-    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_background import task_execution_context
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.domain.task_lifecycle.agent_runtime_results import receipt_verified
@@ -823,9 +807,8 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
 
     def development_delivery(call: dict) -> bool:
         action = (call.get("tool_id"), call.get("action"))
-        return action == ("super_employee", "develop") or (
-            action == ("employee", "execute")
-            and bool(development_action(call.get("params") or {})[1])
+        return action == _ENGINEERING or (
+            action == _EMPLOYEE and bool(development_action(call.get("params") or {})[1])
         )
 
     relevant = [
@@ -839,10 +822,19 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
     ]
     if not relevant:
         return
-    repository = get_agent_run_repository()
-    if not isinstance(repository, SQLAlchemyAgentRunRepository):
-        raise ValueError("development goal verification requires the original SQL ledger")
+    repository = _original_repository(
+        ValueError("development goal verification requires the original SQL ledger")
+    )
     store = XiaoxBindingStore(repository)
+    fields = (
+        "child_run_id",
+        "child_task_id",
+        "fingerprint",
+        "tool_id",
+        "action",
+        "params",
+        "receipt",
+    )
     checked = set()
     for row in relevant:
         child_id = row.get("child_run_id")
@@ -857,25 +849,15 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
             raise ValueError("development evidence lost its original parent")
         binding = store.get(parent_id)
         parent = binding.run
-        store._validate_goal(parent, binding.metadata)
-        admitted = (binding.metadata.get("calls") or {}).get(row.get("call_id")) or {}
+        metadata = binding.metadata
+        store._validate_goal(parent, metadata)
+        admitted = (metadata.get("calls") or {}).get(row.get("call_id")) or {}
         if (
             child.user_id != parent.user_id
             or tenant_id_of_run(child) != tenant_id_of_run(parent)
             or mod_id_of_run(child) != mod_id_of_run(parent)
             or (child.metadata.get("task_context") or {}).get("task_id") != row.get("child_task_id")
-            or any(
-                admitted.get(key) != row.get(key)
-                for key in (
-                    "child_run_id",
-                    "child_task_id",
-                    "fingerprint",
-                    "tool_id",
-                    "action",
-                    "params",
-                )
-            )
-            or admitted.get("receipt") != row.get("receipt")
+            or any(admitted.get(key) != row.get(key) for key in fields)
             or (row.get("receipt") or {}).get("child_updated_at") != child.updated_at
         ):
             raise ValueError("development goal evidence changed; refresh the original SQL snapshot")
@@ -884,8 +866,7 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
         checked.add(child.run_id)
         versions = {}
         if any(
-            (call.tool_id, call.action) == ("employee", "execute")
-            and development_action(call.params)[1]
+            (call.tool_id, call.action) == _EMPLOYEE and development_action(call.params)[1]
             for call in child.tool_calls
         ):
             versions = _development_write_versions(child, _root())
@@ -898,10 +879,8 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
             if step is None or latest[call.step_id].call_id != call.call_id:
                 continue
             _, tool = development_action(call.params)
-            engineering = (call.tool_id, call.action) == ("super_employee", "develop")
-            if not engineering and (
-                (call.tool_id, call.action) != ("employee", "execute") or not tool
-            ):
+            engineering = (call.tool_id, call.action) == _ENGINEERING
+            if not engineering and ((call.tool_id, call.action) != _EMPLOYEE or not tool):
                 continue
             if (
                 call.status != "completed"
@@ -934,7 +913,7 @@ def verify_development_receipts(rows: list[dict[str, Any]]) -> None:
                 "call_id": call.call_id,
                 **task_execution_context(child, step),
             }
-            if (step.tool_id, step.action) == ("super_employee", "develop"):
+            if (step.tool_id, step.action) == _ENGINEERING:
                 from app.application.agent_orchestrator.verification_readback import (
                     verify_independent_result,
                 )

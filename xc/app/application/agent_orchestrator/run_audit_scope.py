@@ -134,6 +134,23 @@ def attach_child_result(parent: Any, child: Any) -> bool:
     return True
 
 
+def _step_results(run, rows=None):
+    """Give each host-bound node its own receipt budget, never an arbitrary tool list."""
+    from app.domain.task_lifecycle.results import StepOutputs
+
+    final = getattr(run, "final_output", None)
+    projected = final.get("node_outputs") if isinstance(final, dict) else None
+    outputs = StepOutputs()
+    if isinstance(projected, dict) and projected.keys() <= {step.node_id for step in run.steps}:
+        # Check the host's projected values as well as the original receipts.
+        final = dict(final)
+        outputs.extend(final.pop("node_outputs").values())
+    elif rows is None:
+        return final
+    outputs.extend(rows or ())
+    return {"final_output": final, "outputs": outputs}
+
+
 def child_result_state(child: Any) -> str:
     """Classify the original child without confusing a known wait with an unknown effect."""
     from app.application.agent_orchestrator.plan_revision import replacement_effects_safe
@@ -144,14 +161,11 @@ def child_result_state(child: Any) -> str:
     if history is None:
         return "unknown"
     superseded, _ = history
-    outputs = {
-        "final_output": child.final_output,
-        "outputs": [
-            step.output
-            for step in child.steps
-            if step.step_id not in superseded or not replacement_effects_safe(child, step)
-        ],
-    }
+    outputs = _step_results(child, (
+        step.output
+        for step in child.steps
+        if step.step_id not in superseded or not replacement_effects_safe(child, step)
+    ))
     state = execution_result_pending_state(outputs) or _payload_status(
         {"agent_status": child.status, **outputs}
     )
@@ -419,6 +433,13 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
     source remains an explicit conflict. A successful parent never conceals it.
     The manifest is a derived index, not another result store or verifier.
     """
+    return observe_result_manifest(root, read_run)(read_run)
+
+
+def observe_result_manifest(
+    root: Any, read_run: Callable[[str], Any]
+) -> Callable[[Callable[[str], Any] | None], dict[str, Any]]:
+    """Freeze observations before an independent current-source read."""
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.results import ResultManifest
 
@@ -434,6 +455,13 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
 
     def conflict(code: str, *run_ids: str, **details: Any) -> None:
         conflicts.append({"code": code, "run_ids": sorted(set(run_ids)), **details})
+
+    def registration(run):
+        return (
+            (run.metadata.get("runtime_context") or {}).get("parent_run_id"),
+            run.metadata.get("child_results"),
+            (run.metadata.get("xiaox_runtime") or {}).get("calls"),
+        )
 
     while stack:
         run, parent_id, depth, exiting = stack.pop()
@@ -481,6 +509,8 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
         except RECOVERABLE_ERRORS:
             conflict("result_source_unavailable", parent_id, identity)
             continue
+        # Freeze just the facts compared on reread, before adding derived tree fields.
+        observed[identity] = copy.deepcopy((source, registration(run)))
         source.update(children=[], subtree_sha256="")
         sources[identity] = source
         if (
@@ -493,7 +523,6 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
                 execution_status=source["execution_status"],
                 verification_status=source["verification_status"],
             )
-        observed[identity] = copy.deepcopy(run)
         active.add(identity)
         stack.append((run, parent_id, depth, True))
         registrations = run.metadata.get("child_results") or {}
@@ -535,100 +564,77 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
             if child_id in versions and versions[child_id] != child.updated_at:
                 conflict("result_dependency_version_changed", identity, child_id)
             stack.append((child, identity, depth + 1, False))
-    # Re-read only original sources. Concurrent edits invalidate this observation;
-    # an unchanged sibling keeps its own digest for later incremental review.
-    for identity, previous in observed.items():
-        try:
-            current = read_run(identity)
-            if (
-                current is None
-                or _result_source(current) != _result_source(previous)
-                or (
-                    _result_scope(current, require_tenant=False) != scope
-                    or (current.metadata.get("runtime_context") or {}).get("parent_run_id")
-                    != (previous.metadata.get("runtime_context") or {}).get("parent_run_id")
-                    or current.metadata.get("child_results")
-                    != previous.metadata.get("child_results")
-                    or (current.metadata.get("xiaox_runtime") or {}).get("calls")
-                    != (previous.metadata.get("xiaox_runtime") or {}).get("calls")
-                )
-            ):
-                conflict("result_source_changed", identity)
-        except RECOVERABLE_ERRORS:
-            conflict("result_source_unavailable", identity)
-    for uri, owners in artifact_conflict_owners(
-        (identity, source["artifacts"]) for identity, source in sources.items()
-    ).items():
-        conflict("artifact_content_conflict", *owners, uri=uri)
-    conflicts.sort(key=canonical_hash)
-    states = {row["execution_status"] for row in sources.values()}
-    state = (
-        "unknown"
-        if any(row["code"] != "result_not_settled" for row in conflicts)
-        else next(
-            (
-                value
-                for value in (
-                    "unknown",
-                    "cancelled",
-                    "rejected",
-                    "failed",
-                    "blocked",
-                    "waiting_approval",
-                    "waiting_input",
-                    "waiting_auth",
-                    "paused",
-                    "running",
-                    "queued",
-                    "planning",
-                    "retrying",
-                )
-                if value in states
-            ),
-            "completed" if sources and not conflicts else "blocked",
+
+    def finish(read_current):
+        # Re-read only original sources. Concurrent edits invalidate this observation;
+        # an unchanged sibling keeps its own digest for later incremental review.
+        for identity, previous in observed.items():
+            if read_current is None:
+                conflict("result_source_unavailable", identity)
+                continue
+            try:
+                current = read_current(identity)
+                if (
+                    current is None
+                    or _result_scope(current, require_tenant=False) != scope
+                    or (_result_source(current), registration(current)) != previous
+                ):
+                    conflict("result_source_changed", identity)
+            except RECOVERABLE_ERRORS:
+                conflict("result_source_unavailable", identity)
+        for uri, owners in artifact_conflict_owners(
+            (identity, source["artifacts"]) for identity, source in sources.items()
+        ).items():
+            conflict("artifact_content_conflict", *owners, uri=uri)
+        conflicts.sort(key=canonical_hash)
+        states = {row["execution_status"] for row in sources.values()}
+        # Any unsettled source already contributes a result_not_settled conflict.
+        complete = bool(sources) and not conflicts
+        priority = (
+            "unknown", "cancelled", "rejected", "failed", "blocked", "waiting_approval",
+            "waiting_input", "waiting_auth", "paused", "running", "queued", "planning", "retrying",
         )
-    )
-    affected = {identity for row in conflicts for identity in row["run_ids"] if identity}
-    while True:
-        prior = len(affected)
-        affected.update(
-            identity
-            for identity, source in sources.items()
-            if affected.intersection(source["children"] + source["dependencies"])
-        )
-        if len(affected) == prior:
-            break
-    body = {
-        "protocol": "xcmax.result-manifest.v1",
-        "root_run_id": root.run_id,
-        "user_id": scope[0] if scope else "",
-        "tenant_id": scope[1] if scope else "",
-        "mod_id": scope[2] if scope else "",
-        "state": state,
-        "complete": bool(sources)
-        and not conflicts
-        and all(
-            row["execution_status"] == "completed" and row["verification_status"] != "unverified"
-            for row in sources.values()
-        ),
-        "sources": [sources[key] for key in sorted(sources)],
-        "conflicts": conflicts,
-        "affected_run_ids": sorted(affected),
-        "preserved_run_ids": sorted(set(sources) - affected),
-    }
-    return ResultManifest.model_validate({**body, "digest": canonical_hash(body)}).model_dump()
+        fallback = "completed" if complete else "blocked"
+        state = next((value for value in priority if value in states), fallback)
+        if any(row["code"] != "result_not_settled" for row in conflicts):
+            state = "unknown"
+        affected = {identity for row in conflicts for identity in row["run_ids"] if identity}
+        while True:
+            prior = len(affected)
+            affected.update(
+                identity
+                for identity, source in sources.items()
+                if affected.intersection(source["children"] + source["dependencies"])
+            )
+            if len(affected) == prior:
+                break
+        body = {
+            "protocol": "xcmax.result-manifest.v1",
+            "root_run_id": root.run_id,
+            "user_id": scope[0] if scope else "",
+            "tenant_id": scope[1] if scope else "",
+            "mod_id": scope[2] if scope else "",
+            "state": state,
+            "complete": complete,
+            "sources": [sources[key] for key in sorted(sources)],
+            "conflicts": conflicts,
+            "affected_run_ids": sorted(affected),
+            "preserved_run_ids": sorted(set(sources) - affected),
+        }
+        return ResultManifest.model_validate({**body, "digest": canonical_hash(body)}).model_dump()
+
+    return finish
 
 
 def _result_source(run: Any) -> dict[str, Any]:
     """Bind every result version to original step/call/report/byte identities."""
     from app.application.agent_orchestrator.clarification import control_verification_report
     from app.application.agent_orchestrator.result_verification import (
-        latest_step_call,
+        _active_step_calls,
+        _verified_effect_for_call,
+        _verified_output_for_call,
         summarize_verification,
-        verified_effect_receipt,
-        verified_step_output,
     )
-    from app.application.agent_orchestrator.run_models import active_plan_steps
     from app.application.agent_orchestrator.tool_permission import redact
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
@@ -636,30 +642,27 @@ def _result_source(run: Any) -> dict[str, Any]:
     if history is None or (run.metadata.get("runtime_type") == "xiaox" and "xiaox_runtime" not in run.metadata):
         raise ValueError("invalid result history")
     _, calls = history
-    steps = [
-        step
-        for step in active_plan_steps(run, include_compensations=True)
-        if step.status != "skipped"
-    ]
-    execution_steps = [step for step in steps if not control_verification_report(run, step)]
+    steps = [(step, call) for step, call in _active_step_calls(run) if step.status != "skipped"]
+    execution_steps = [(step, call) for step, call in steps if not control_verification_report(run, step)]
     summary = summarize_verification(run)
+    # Share checks within this observation only. The manifest reread validates
+    # fresh evidence again, even for a child with an unchanged timestamp.
+    verified = {id(step) for step, call in steps if _verified_effect_for_call(run, step, call)}
     settled = (
         bool(steps)
         and summary["accepted"]
         and all(
             step.status == "completed"
-            and (call := latest_step_call(run, step)) is not None
+            and call is not None
             and call.status == "completed"
             and (call.node_id, call.tool_id, call.action, call.params, call.output)
             == (step.node_id, step.tool_id, step.action, step.params, step.output)
-            and verified_step_output(run, step).get("success") is True
-            for step in execution_steps
+            and (id(step) in verified or _verified_output_for_call(run, step, call).get("success") is True)
+            for step, call in execution_steps
         )
     )
-    execution_verified = (
-        settled
-        and bool(execution_steps)
-        and all(verified_effect_receipt(run, step) for step in execution_steps)
+    execution_verified = settled and bool(execution_steps) and all(
+        id(step) in verified for step, _ in execution_steps
     )
     independent = execution_verified and verification_supports_business_completion(summary)
     native = run.metadata.get("runtime_type") == "xiaox"
@@ -720,7 +723,7 @@ def _result_source(run: Any) -> dict[str, Any]:
     if type(generation) is not int or generation < 0:
         raise ValueError("result generation is invalid")
     dependencies: set[str] = set()
-    pending = [step.params for step in steps]
+    pending = [step.params for step, _ in steps]
     while pending:
         value = pending.pop()
         if isinstance(value, dict):
@@ -734,16 +737,17 @@ def _result_source(run: Any) -> dict[str, Any]:
         ):
             dependencies.add(match[1])
     evidence = []
+    # Preserve the first active step and the last attempt, even when a retry failed.
+    by_step = {step.step_id: (step, call) for step, call in reversed(steps)}
     for call in run.tool_calls:
-        step = next((row for row in steps if row.step_id == call.step_id), None)
-        latest = latest_step_call(run, step) if step is not None else None
+        step, latest = by_step.get(call.step_id, (None, None))
         current = latest is not None and latest.call_id == call.call_id
         # A transport, admission or surface receipt can settle its own operation
         # without supplying independent business facts to the goal reviewer.
         fact_verified = (
             step is not None
             and current
-            and verified_effect_receipt(run, step)
+            and id(step) in verified
             and verification_supports_business_completion(call.metadata.get("verification"))
         )
         payload = redact(copy.deepcopy(call.output))
@@ -785,8 +789,9 @@ def _result_source(run: Any) -> dict[str, Any]:
         execution_state = _payload_status(
             {
                 "agent_status": run.status,
-                "final_output": run.final_output,
-                "outputs": [verified_step_output(run, step) for step in steps],
+                **_step_results(run, (
+                    _verified_output_for_call(run, step, call) for step, call in steps
+                )),
             }
         )
     if execution_state == "completed" and not settled:

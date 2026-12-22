@@ -1,30 +1,29 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
 from tests.test_application.test_xiaox_tools import (
-    SimpleNamespace,
     ToolCall,
+    _action_args,
+    _create_args,
+    _execute,
     _invoke,
-    bridge_setup,
-    pytest,
-    trusted_actor,
 )
+from tests.test_application.test_xiaox_tools import (
+    bridge_setup as bridge_setup,
+)
+
 
 @pytest.mark.parametrize("claimed_success", [False, True])
 def test_http_403_inside_transport_success_does_not_verify_business_success(
     bridge_setup, claimed_success
 ):
     setup = bridge_setup
-    result = _invoke(
-        setup.bridge,
-        setup.grant.mcp_token,
-        "execute_action",
-        {
-            "call_id": "write",
-            "tool_id": "customers",
-            "action": "create",
-            "params": {"unit_name": "fixture"},
-        },
-    )
+    result = _execute(setup, _create_args(call_id="write"))
     child = setup.store.repository.get(result["run_id"])
     for status in ("queued", "running"):
         child.status = status
@@ -108,9 +107,11 @@ def test_direct_format_requested_detects_explicit_output_constraints():
 
 
 def test_computer_observe_projection_hint_is_scoped_to_ui_tasks():
-    from types import SimpleNamespace
 
-    from app.infrastructure.xiaox.tool_schemas import mcp_tool_definitions, project_task_tool_definitions
+    from app.infrastructure.xiaox.tool_schemas import (
+        mcp_tool_definitions,
+        project_task_tool_definitions,
+    )
 
     observe = SimpleNamespace(
         tool_id="desktop_automation",
@@ -126,3 +127,94 @@ def test_computer_observe_projection_hint_is_scoped_to_ui_tasks():
     projected = project_task_tool_definitions(mcp_tool_definitions(), [observe])
     execute = next(tool for tool in projected if tool.name == "execute_action")
     assert "不要用于文件读写、数据查询、账号密码或系统隐私权限设置" in execute.description
+
+
+@pytest.mark.parametrize("case", [
+    "complete", "first_only", "wrong_price", "wrong_order", "missing_key", "wrong_position",
+    "extra", "schema_only", "feedback", "altered_call", "count_only", "wrong_marker",
+    "no_price", "split", "single_total", "padded", "duplicate", "missing_batch",
+    "initial:count_only", "initial:wrong_count", "initial:first_only", "initial:marker",
+    "initial:extra", "initial:missing_batch", "initial:schema_only", "initial:repeat",
+])
+def test_product_roster_checks_the_delivered_answer(setup_runtime, case):
+    from app.application.agent_runtime.public_result import public_runtime_result
+    from app.application.ai_chat.queued_chat_delivery import _delivery_outcome_matches
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+    from tests.test_application.test_xiaox_runtime_completion import (
+        _receipt_basis_store,
+        _run_receipt_task,
+        completed,
+        receipt,
+        runtime,
+    )
+
+    task = "按顺序查询以下产品型号的档案，标出未找到的型号：001、B2、C3"
+    initial = case.startswith("initial:")
+    if initial:
+        case = case.split(":")[1]
+        task = "只报已匹配总数：001、B2、C3" + ("、001" if case == "repeat" else "")
+    store = _receipt_basis_store(task)
+    if not initial and case in {"feedback", "count_only"}:
+        runtime._apply_user_feedback(store.run, {"waiting_input": {"question": "怎么展示？"}}, "只报已匹配总数", None)
+    def query(params, data, **details):
+        row = receipt()
+        op = _action_args("products", "query", params)
+        row.update(**op, fingerprint=canonical_digest(op))
+        if case != "schema_only":
+            row["receipt"]["verification"].update(status="verified", checks=[
+                {"status": "passed", "source": "independent_readback", "evidence": {"ids": [3, 1]}}])
+        call = row["receipt"]["tool_calls"][0]
+        call.update(**op, output={"success": True, "data": data, **details})
+        return row
+
+    codes = ["C3", "001", "B2"] + (["OTHER"] if case == "extra" else [])
+    data = [{"model_number": k, "name": name, "specification": "", "unit": "件", "price": price}
+            for k, name, price in (("C3", "丙|货", 7), ("001", "甲", 0))]
+    if case == "no_price":
+        del data[1]["price"]
+    row = query({"model_numbers": codes}, data, missing_positions=[1 if case == "wrong_position" else 3],
+                missing_model_numbers=[] if case == "missing_key" else ["B2"])
+    if case == "altered_call":
+        row["receipt"]["tool_calls"][0]["params"] = {"model_numbers": codes[::-1]}
+    store.rows = [row]
+    if case in {"split", "single_total", "missing_batch", "duplicate"}:
+        store.rows = [query({"model_numbers": ["C3", "B2"]}, data[:1], missing_positions=[2],
+                            missing_model_numbers=["B2"])]
+        if case != "missing_batch":
+            raw = {"success": True, "data": data[1:], "total": 2 if case == "single_total" else 1}
+            single = query({"model_number": "001"}, data[1:], raw=raw)
+            single.update(call_id="single", child_run_id="r2", child_task_id="t2")
+            single["receipt"].update(run_id="r2", task_id="t2")
+            store.rows.append(single)
+        if case == "duplicate":
+            row.update(call_id="extra", child_run_id="r3", child_task_id="t3")
+            row["receipt"].update(run_id="r3", task_id="t3")
+            store.rows.append(row)
+    marker = '{"receipt_columns":["model_number","name","specification","unit","price"]}'
+    lines = ["001 甲 0", "B2 未找到", "C3 丙|货 7"]
+    body = {"first_only": lines[0], "wrong_price": "001 甲 7\nB2 未找到\nC3 丙|货 0",
+            "wrong_order": "\n".join(lines[::-1]), "count_only": "2"}.get(case, marker)
+    if initial and case not in {"first_only", "marker"}:
+        body = "3" if case == "wrong_count" else "2"
+    if case == "wrong_marker":
+        body = '{"receipt_columns":["customer_name","contact_phone"]}'
+    if case == "padded":
+        body = marker.replace(",", ", ")
+    delivered, transport = _run_receipt_task(setup_runtime, store, completed(body))
+    assert len(transport.inputs) == 1
+    if case not in {"complete", "count_only", "split", "padded"}:
+        assert not delivered["ok"] and delivered["error_code"] == "read_answer_mismatch"
+        assert not delivered["goal_coverage"]["completed"] and body not in delivered["output"]
+        return
+    assert delivered["ok"] and delivered["business_completed"]
+    if case != "count_only":
+        table = delivered["output"].splitlines()
+        assert len(table) == 5 and table[2] == "| 1 | 001 | 甲 |  | 件 | 0 |"
+        assert "| 2 | B2 | 未找到 |" in table[3] and table[4] == r"| 3 | C3 | 丙\|货 |  | 件 | 7 |"
+    else:
+        assert delivered["output"] == "2"
+    saved = store.run.final_output["xiaox_result"]
+    store.run.status = "completed"
+    assert _delivery_outcome_matches(store.run, public_runtime_result(saved))
+    saved["output"] = "001 甲 9"
+    assert not _delivery_outcome_matches(store.run, public_runtime_result(saved))

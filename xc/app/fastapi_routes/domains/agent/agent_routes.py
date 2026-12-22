@@ -412,16 +412,14 @@ def get_agent_run_verification(
     run_id: str,
     principal: AgentPrincipal = Depends(require_agent_principal),
 ) -> dict[str, Any] | JSONResponse:
-    from app.application.agent_orchestrator.verification_recovery import (
-        verification_report,
-    )
+    from app.application.agent_orchestrator.verification_recovery import public_verification_report
 
     try:
         run, error = _owned_run(AgentOrchestrator(), run_id, principal)
         if error is not None:
             return error
         assert run is not None
-        return _success({"run_id": run.run_id, "verification": verification_report(run)})
+        return _success({"run_id": run.run_id, "verification": public_verification_report(run)})
     except RECOVERABLE_ERRORS:
         return _internal_error_response("get agent verification")
 

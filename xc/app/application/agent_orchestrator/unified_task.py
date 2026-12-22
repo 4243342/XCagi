@@ -50,6 +50,11 @@ def run_owned_by(run: Any, principal: AgentPrincipal) -> bool:
 RunScopeMap = dict[str, list[tuple[str, str, str]]]
 
 
+def _tenant_runs(orchestrator, user_id, task_id, tenant_id) -> list[AgentRun]:
+    runs = orchestrator.list_task_runs(user_id=user_id, task_id=task_id)
+    return [run for run in runs if tenant_id_of_run(run) == tenant_id]
+
+
 def task_scope_matches(
     orchestrator: AgentOrchestrator,
     task: Any,
@@ -59,11 +64,7 @@ def task_scope_matches(
     if task.user_id != principal.user_id or task.tenant_id != principal.tenant_id:
         return False
     if scopes is None:
-        runs = [
-            run
-            for run in orchestrator.list_task_runs(user_id=task.user_id, task_id=task.task_id)
-            if tenant_id_of_run(run) == task.tenant_id
-        ]
+        runs = _tenant_runs(orchestrator, task.user_id, task.task_id, task.tenant_id)
         return all(run_owned_by(run, principal) for run in runs)
     matching_scopes = [
         scope for scope in scopes.get(task.task_id, ()) if scope[1] == task.tenant_id
@@ -274,11 +275,7 @@ def prepare_task_request_params(
     orchestrator = AgentOrchestrator()
     task = orchestrator.get_task(user_id=user, tenant_id=tenant, task_id=task_id)
     if task is None:
-        runs = [
-            run
-            for run in orchestrator.list_task_runs(user_id=user, task_id=task_id)
-            if tenant_id_of_run(run) == tenant
-        ]
+        runs = _tenant_runs(orchestrator, user, task_id, tenant)
         if not runs:
             return prepare_params(None), None
         run = runs[-1]
@@ -381,6 +378,7 @@ def create_unified_task(
     approval_preview: str = "",
     dispatch_ready: bool = False,
     bind_task_conversation: bool = True,
+    client_attachment: bool = False,
 ) -> UnifiedTaskResult:
     normalized_task_id = str(task_id or "").strip()
     if not normalized_task_id or len(normalized_task_id) > 160 or "/" in normalized_task_id:
@@ -390,7 +388,16 @@ def create_unified_task(
     if not str(tool_id or "").strip():
         raise UnifiedTaskError("任务参数无效: tool_id 不能为空")
 
-    validation = validate_tool_call(tool_id, action, params)
+    # Older HTTP clients include an attachment alongside an explicit entity read.
+    # Keep the complete request for deduplication, never pass a file to this tool.
+    arguments = params
+    if (client_attachment and (tool_id, action) == ("business_db", "read")
+            and params.keys() == {"entity", "file_path"}):
+        path = params["file_path"]
+        if not isinstance(path, str) or not path.strip() or not path.isprintable() or len(path) > 4096:
+            raise UnifiedTaskError("任务附件路径无效")
+        arguments = {"entity": params["entity"]}
+    validation = validate_tool_call(tool_id, action, arguments)
     spec = validation.spec
     if not validation.ok or spec is None:
         raise UnifiedTaskError(validation.message or "任务工具未注册")
@@ -412,19 +419,11 @@ def create_unified_task(
     if not str(context.get("workspace_id") or context.get("workspace") or "").strip():
         context["workspace_id"] = normalized_task_id
     tenant_id = str(context.get("tenant_id") or "")
-    task = orchestrator.get_task(
-        user_id=user_id,
-        task_id=normalized_task_id,
-        tenant_id=tenant_id,
-    )
+    task = orchestrator.get_task(user_id=user_id, task_id=normalized_task_id, tenant_id=tenant_id)
     if task is None:
         # Historical runs can predate the task projection. Rebuild only the
         # projection so a duplicate request cannot publish an old run snapshot.
-        existing = [
-            run
-            for run in orchestrator.list_task_runs(user_id=user_id, task_id=normalized_task_id)
-            if tenant_id_of_run(run) == tenant_id
-        ]
+        existing = _tenant_runs(orchestrator, user_id, normalized_task_id, tenant_id)
         if existing:
             previous = existing[-1]
             _assert_reused_run_scope(
@@ -440,18 +439,12 @@ def create_unified_task(
     if task is not None:
         previous = orchestrator.get_run(task.active_run_id)
         if previous is None:
-            task_runs = [
-                run
-                for run in orchestrator.list_task_runs(user_id=user_id, task_id=normalized_task_id)
-                if tenant_id_of_run(run) == tenant_id
-            ]
+            task_runs = _tenant_runs(orchestrator, user_id, normalized_task_id, tenant_id)
             previous = task_runs[-1] if task_runs else None
         if previous is None:
             raise UnifiedTaskError("任务账本缺少执行记录")
-        previous_fingerprint = task.metadata.get(
-            "task_request_fingerprint"
-        ) or _run_request_fingerprint(previous)
-        if previous_fingerprint != fingerprint:
+        saved = task.metadata.get("task_request_fingerprint") or _run_request_fingerprint(previous)
+        if saved != fingerprint:
             raise UnifiedTaskConflictError("task_id 已绑定到不同的任务内容")
         _assert_reused_run_scope(
             previous, user_id=user_id, tenant_id=tenant_id, runtime_context=context
@@ -461,12 +454,7 @@ def create_unified_task(
     normalized_title = str(title or message or f"任务 {normalized_task_id[-8:]}").strip()[:80]
     normalized_message = str(message or normalized_title).strip()[:2000]
     context.update(
-        {
-            "task_id": normalized_task_id,
-            "task_title": normalized_title,
-            "task_attempt": 1,
-            "task_model_version": 1,
-        }
+        task_id=normalized_task_id, task_title=normalized_title, task_attempt=1, task_model_version=1
     )
     node_id = f"task_{uuid.uuid4().hex}"
     plan = PlanGraph(
@@ -478,17 +466,14 @@ def create_unified_task(
                 node_id=node_id,
                 tool_id=spec.tool_id,
                 action=spec.action,
-                params=dict(params),
+                params=dict(arguments),
                 risk=spec.risk,
                 idempotent=spec.idempotent,
                 description=approval_preview or normalized_title,
             )
         ],
         risk_level=spec.risk,
-        metadata={
-            "source": "unified_task_api",
-            "task_model_version": 1,
-        },
+        metadata={"source": "unified_task_api", "task_model_version": 1},
     )
     if context.get("enterprise_cognition"):
         from app.application.enterprise_cognition.execution import bind_goal_action_plan

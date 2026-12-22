@@ -102,10 +102,14 @@ def bind_new_subtask(db: Any, repository: Any, run: Any, *, migrating: bool = Fa
     lock_subtask_parent(db, run)
     parent = None
 
-    def read(run_id: str) -> Any:
+    def read(run_id: str, records: dict[str, Any] | None = None) -> Any:
         if parent is not None and run_id == parent.run_id:
             return parent
-        record = db.get(AgentRunRecord, run_id, populate_existing=True)
+        record = (
+            db.get(AgentRunRecord, run_id, populate_existing=True)
+            if records is None
+            else records.get(run_id)
+        )
         return repository._record_to_run(record) if record is not None else None
 
     parent = read(parent_id)
@@ -143,12 +147,27 @@ def bind_new_subtask(db: Any, repository: Any, run: Any, *, migrating: bool = Fa
     children = parent.metadata.get("child_results") or {}
     if len(children) >= 256 and run.run_id not in children:
         raise SubtaskContractError("subtask_capacity_exceeded", "原父任务的子任务登记容量已满")
-    for child_id, entry in children.items():
-        if isinstance(entry, dict) and not entry.get("contract_digest"):
-            # Projection-only links (legacy or imported child maps) carry no
-            # admitted contract identity, so they cannot conflict or reconcile.
-            continue
-        child = read(child_id)
+
+    def fresh_reader(ids):
+        # Identity and cost are separate observations of the original SQL children.
+        if (
+            contract.relation == "handoff" or not 1 < len(ids) <= 256
+            or not all(isinstance(key, str) and key.isprintable() for key in ids)
+        ):
+            return read
+        rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(ids))
+        records = {row.run_id: row for row in rows.populate_existing()}
+        return lambda key: read(key, records)
+
+    # Legacy projections have no admitted identity but still count against budget.
+    siblings = [
+        key
+        for key, entry in children.items()
+        if not isinstance(entry, dict) or entry.get("contract_digest")
+    ]
+    read_sibling = fresh_reader(siblings)
+    for child_id in siblings:
+        child = read_sibling(child_id)
         if child is None:
             raise SubtaskContractError("subtask_receipt_unavailable", "已登记子任务缺少原始回执")
         old = child.metadata.get(CONTRACT_KEY)
@@ -166,7 +185,7 @@ def bind_new_subtask(db: Any, repository: Any, run: Any, *, migrating: bool = Fa
                 raise SubtaskContractError(
                     "subtask_reconciliation_required", "执行者接管前必须核对原子任务业务效果"
                 )
-    _budget_preflight(parent, run, read)
+    _budget_preflight(parent, run, fresh_reader)
     if not attach_child_result(parent, run):
         raise SubtaskContractError("subtask_binding_changed", "子任务不能绑定到当前父任务")
     parent.metadata["child_results"][run.run_id].update(
@@ -186,7 +205,7 @@ def bind_new_subtask(db: Any, repository: Any, run: Any, *, migrating: bool = Fa
     repository.save_in_session(db, parent)
 
 
-def _budget_preflight(parent: Any, run: Any, read: Any) -> None:
+def _budget_preflight(parent: Any, run: Any, fresh_reader: Any) -> None:
     """Use existing native reservations once; other siblings share one parent cap."""
     budget = extract_ai_cost_budget_units(parent.metadata, parent.metadata.get("runtime_context"))
     if budget is None:
@@ -199,22 +218,20 @@ def _budget_preflight(parent: Any, run: Any, read: Any) -> None:
     matching = [
         call for call in calls.values() if call.get("child_task_id") == child_contract.task_id
     ]
-    if matching:
-        # A native call may have aliases, but they must name the same reservation.
-        if any(
-            call.get("fingerprint") != matching[0].get("fingerprint")
-            or call.get("reservation_state") != "held"
-            or call.get("budget_units") is None
-            or ceiling > call["budget_units"]
-            for call in matching
-        ):
-            raise SubtaskContractError(
-                "subtask_budget_reservation_changed", "原生调用预算预留与合同不一致"
-            )
+    # Receipt aliases must name the same reservation.
+    if any(
+        call.get("fingerprint") != matching[0].get("fingerprint")
+        or call.get("reservation_state") != "held"
+        or call.get("budget_units") is None
+        or ceiling > call["budget_units"]
+        for call in matching
+    ):
+        raise SubtaskContractError("subtask_budget_reservation_changed", "原生调用预算预留与合同不一致")
+    children = list(parent.metadata.get("child_results") or {})
     allocated = (
         recorded_budget_units(parent.metadata, "ai_cost_units_total")
         + recorded_budget_units(parent.metadata, "reserved_cost_units")
-        + unaccounted_child_budget(parent, read)
+        + unaccounted_child_budget(parent, fresh_reader(children))
     )
     # The matching native reservation is already in the parent's original counter.
     addition = 0 if matching else ceiling
@@ -237,10 +254,6 @@ def preserve_subtask_contract(run: Any, previous: Any, *, allow_revision: bool =
             )
         return False
     validate_contract(original)
-    from app.application.agent_orchestrator.subtask_contract_sql import (
-        validate_contract_revision,
-    )
-
     revised = validate_contract_revision(run, previous) if allow_revision else False
     if (incoming != original and not revised) or (
         not allow_revision

@@ -69,7 +69,7 @@ function visit() {
   store.enablePublicReception()
   if (!document.getElementById('xc-career-advisor')) bindCorpReceptionSession(store, 'reception')
   const wrapper = shallowMount(CorpButlerRoot, {
-    props: { reception: true }, global: { plugins: [pinia], stubs: { Teleport: true, AdvisorSolutionCards: false } },
+    props: { reception: true }, global: { plugins: [pinia], stubs: { Teleport: true, AdvisorSolutionCards: false, QuoteImage: false } },
   })
   return { store, wrapper }
 }
@@ -395,7 +395,7 @@ describe('public reception', () => {
       await wrapper.get('dialog [aria-label="关闭系统配置"]').trigger('click')
       expect(wrapper.find('dialog').exists()).toBe(false)
       const actions = wrapper.get('.career-advisor-bubble .career-advisor-message-actions')
-      expect(actions.findAll('button').map(button => button.text())).toEqual(['查看系统配置', '查看方案与报价'])
+      expect(actions.findAll('button').map(button => button.text())).toEqual(['查看系统配置', '保存报价图', '查看方案与报价'])
       await actions.get('.career-configuration-open').trigger('click')
       await vi.waitFor(() => expect(wrapper.get('dialog').attributes('open')).toBeDefined())
       await wrapper.get('dialog .career-advisor-send').trigger('click')

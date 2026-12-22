@@ -10,12 +10,14 @@ from pathlib import Path
 from typing import Any
 
 from app.application.employee_runtime.loader import (
+    _employee_roots,
     list_installed_pack_records,
     manifest_actions_handlers,
     pack_has_direct_python_runtime,
     parse_employee_config_v2,
     resolve_pack_dir,
 )
+from app.mod_sdk.product_plane import is_enterprise_client_plane
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -30,35 +32,21 @@ def pack_id_to_legacy_tool_name(pack_id: str) -> str:
     return f"{_LEGACY_PREFIX}{safe}{_LEGACY_SUFFIX}"
 
 
-def _tool_description(manifest: dict[str, Any], pack_id: str) -> str:
+def _tool_description(manifest: dict[str, Any], pack_id: str, handlers: list[str]) -> str:
     name = str(manifest.get("name") or pack_id).strip()
     desc = str(manifest.get("description") or "").strip()
-    emp = manifest.get("employee") if isinstance(manifest.get("employee"), dict) else {}
-    if not isinstance(emp, dict):
-        emp = {}
-    label = str(emp.get("label") or "").strip()
-    cfg = parse_employee_config_v2(manifest)
-    cog = cfg.get("cognition") if isinstance(cfg.get("cognition"), dict) else {}
-    if not isinstance(cog, dict):
-        cog = {}
-    agent = cog.get("agent") if isinstance(cog.get("agent"), dict) else {}
-    if not isinstance(agent, dict):
-        agent = {}
-    prompt = str(agent.get("system_prompt") or "")[:240].strip()
-    parts = [f"员工包 {name}（{pack_id}）"]
-    if label:
-        parts.append(label)
-    if desc:
-        parts.append(desc)
-    elif prompt:
-        parts.append(prompt)
-    handlers = manifest_actions_handlers(manifest)
+    emp = manifest.get("employee")
+    label = str(emp.get("label") or "").strip() if isinstance(emp, dict) else ""
+    cog = parse_employee_config_v2(manifest).get("cognition")
+    agent = cog.get("agent") if isinstance(cog, dict) else None
+    prompt = str(agent.get("system_prompt") or "")[:240].strip() if isinstance(agent, dict) else ""
+    parts = [f"员工包 {name}（{pack_id}）", label, desc or prompt]
     if handlers:
         parts.append(f"handlers: {', '.join(handlers)}")
-    return " — ".join(parts)[:800]
+    return " — ".join(filter(None, parts))[:800]
 
 
-def _tool_parameters(manifest: dict[str, Any]) -> dict[str, Any]:
+def _tool_parameters(manifest: dict[str, Any], handlers: list[str]) -> dict[str, Any]:
     props: dict[str, Any] = {
         "file_path": {
             "type": "string",
@@ -70,18 +58,19 @@ def _tool_parameters(manifest: dict[str, Any]) -> dict[str, Any]:
         },
         "output_path": {"type": "string", "description": "可选：输出文件路径（生成类员工）"},
     }
-    handlers = manifest_actions_handlers(manifest)
-    pack_id = str(manifest.get("id") or "").lower()
-    required: list[str] = []
-    if "direct_python" in handlers and "generate" in pack_id:
-        required = ["user_request"]
-    elif "direct_python" in handlers:
-        required = ["file_path"]
+    required = []
+    if "direct_python" in handlers:
+        generates = "generate" in str(manifest.get("id") or "").lower()
+        required = ["user_request" if generates else "file_path"]
     return {"type": "object", "properties": props, "required": required}
 
 
+def _tool_rows() -> tuple[dict[str, Any], ...]:
+    return _cached_tool_rows(is_enterprise_client_plane(), tuple(_employee_roots()))
+
+
 @lru_cache(maxsize=1)
-def _cached_tool_rows() -> tuple[dict[str, Any], ...]:
+def _cached_tool_rows(_enterprise: bool, _roots: tuple[Path, ...]) -> tuple[dict[str, Any], ...]:
     rows: list[dict[str, Any]] = []
     for pack in list_installed_pack_records():
         pack_id = str(pack.get("pack_id") or "").strip()
@@ -100,8 +89,8 @@ def _cached_tool_rows() -> tuple[dict[str, Any], ...]:
                 "runtime_ok": runtime_ok,
                 "function": {
                     "name": pack_id,
-                    "description": _tool_description(manifest, pack_id),
-                    "parameters": _tool_parameters(manifest),
+                    "description": _tool_description(manifest, pack_id, handlers),
+                    "parameters": _tool_parameters(manifest, handlers),
                 },
             }
         )
@@ -117,7 +106,7 @@ def build_employee_pack_tool_definitions() -> list[dict[str, Any]]:
     """OpenAI function 规格（tool name = pack_id）。"""
     return [
         {"type": "function", "function": dict(row["function"])}
-        for row in _cached_tool_rows()
+        for row in _tool_rows()
         if row.get("function")
     ]
 
@@ -133,7 +122,7 @@ def build_employee_pack_tools_detail() -> list[dict[str, Any]]:
             "installed": True,
             "description": str((row.get("function") or {}).get("description") or "")[:240],
         }
-        for row in _cached_tool_rows()
+        for row in _tool_rows()
     ]
 
 
@@ -142,24 +131,13 @@ def resolve_tool_to_pack_id(tool_name: str) -> str | None:
     if not name:
         return None
 
-    def _resolve(rows: tuple[dict[str, Any], ...]) -> str | None:
-        for row in rows:
-            if name in (row.get("pack_id"), row.get("tool_name"), row.get("legacy_tool_name")):
-                return str(row.get("pack_id") or "")
-        return None
-
-    resolved = _resolve(_cached_tool_rows())
-    if resolved:
-        return resolved
-
-    # Employee packs can be installed, reloaded, or temporarily discovered from
-    # a scoped runtime after the registry cache was built.  A miss is rare, so
-    # rebuild once before declaring the tool unknown instead of trusting stale
-    # discovery state for the rest of the process lifetime.
-    _cached_tool_rows.cache_clear()
-    resolved = _resolve(_cached_tool_rows())
-    if resolved:
-        return resolved
+    # A pack may have been installed since the last lookup. Refresh once on a miss.
+    for refresh in (False, True):
+        if refresh:
+            invalidate_employee_tool_cache()
+        for row in _tool_rows():
+            if name in (row["pack_id"], row["tool_name"], row["legacy_tool_name"]):
+                return str(row["pack_id"])
     if name.startswith(_LEGACY_PREFIX) and name.endswith(_LEGACY_SUFFIX):
         core = name[len(_LEGACY_PREFIX) : -len(_LEGACY_SUFFIX)]
         return core.replace("_", "-") if core else None

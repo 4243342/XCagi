@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 from contextlib import asynccontextmanager
+from functools import partial
 from typing import Any
 
 import anyio
@@ -165,9 +166,10 @@ def _production_server(app: Any):
                     bridge.reject_invalid_schema, token(), params.name, result
                 )
             else:
-                result = await anyio.to_thread.run_sync(
-                    bridge.invoke, token(), params.name, arguments
-                )
+                invoke = bridge.invoke
+                if params.name in {"execute_action", "execute_read"}:
+                    invoke = partial(invoke, model_view=True)
+                result = await anyio.to_thread.run_sync(invoke, token(), params.name, arguments)
         except XiaoxBindingError as exc:
             result = {
                 "success": False,

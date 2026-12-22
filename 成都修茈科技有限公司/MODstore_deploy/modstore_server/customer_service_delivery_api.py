@@ -53,6 +53,7 @@ async def _custom_delivery_payload(
     from modstore_server.workbench_api import get_workbench_session_snapshot
 
     evidence = _custom_delivery_evidence(ticket)
+    binding = evidence.get("prospect_binding") or {}
     run_rows = [r for r in evidence.get("runs", []) if isinstance(r, dict)]
     generation = str(evidence.get("delivery_generation") or "")
     start_unconfirmed = bool(generation) and not any(
@@ -198,6 +199,11 @@ async def _custom_delivery_payload(
     return {
         **ticket_payload(ticket),
         "custom_delivery": {
+            "landing_contact_id": (
+                binding.get("landing_contact_id")
+                if isinstance(binding, dict) and binding.get("customer_user_id") == ticket.user_id
+                else None
+            ),
             "kind": str(evidence.get("kind") or ""),
             "suggested_id": str(evidence.get("suggested_id") or ""),
             "requirements": str(evidence.get("requirements") or ""),
