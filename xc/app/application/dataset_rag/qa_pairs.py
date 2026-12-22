@@ -51,7 +51,8 @@ def normalize_qa_pairs(raw: Any, *, strict: bool = False) -> list[dict[str, str]
             if strict:
                 raise ValueError("qa pairs require both question and answer")
             continue
-        key = (question.casefold(), answer.casefold())
+        # Preserve exact text identity, as used by the persisted qa_id.
+        key = (question, answer)
         if key in seen:
             continue
         seen.add(key)

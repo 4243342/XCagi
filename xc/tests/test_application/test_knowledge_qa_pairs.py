@@ -503,3 +503,57 @@ def test_nul_character_in_faq_rejected_without_mutating_snapshot(
     reopened = _service(tmp_path)
     assert reopened.qa_pairs("kb-faq", access_context=_ctx())["total"] == 1
     assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (("SKU", "ABc-123"), ("SKU", "abc-123")),
+        (("SKU ABC", "same"), ("SKU abc", "same")),
+        (("SKU", "Straße"), ("SKU", "STRASSE")),
+    ],
+)
+@pytest.mark.parametrize("append", [False, True])
+def test_case_sensitive_faq_backup_roundtrip(tmp_path, first, second, append) -> None:
+    service = _service(tmp_path)
+    rows = [
+        {"question": question, "answer": answer}
+        for question, answer in (first, second)
+    ]
+    expected = [
+        normalize_qa_pairs([row], strict=True)[0]
+        for row in rows
+    ]
+    assert expected[0]["qa_id"] != expected[1]["qa_id"]
+    assert normalize_qa_pairs(rows, strict=True) == expected
+    assert normalize_qa_pairs(rows) == expected
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    if append:
+        assert service.set_qa_pairs("kb-faq", rows[:1], access_context=_ctx())["success"]
+        assert service.set_qa_pairs(
+            "kb-faq", rows[1:], replace=False, access_context=_ctx()
+        )["success"]
+    else:
+        assert service.set_qa_pairs("kb-faq", rows, access_context=_ctx())["success"]
+    duplicate = service.set_qa_pairs("kb-faq", rows, replace=False, access_context=_ctx())
+    assert duplicate["success"] and duplicate["total"] == 2
+
+    reopened = _service(tmp_path)
+    exported = reopened.export_dataset("kb-faq", access_context=_ctx())
+    assert exported["success"] and exported["qa_pair_count"] == 2
+    assert exported["qa_pairs"] == [{**pair, "tenant_id": "t1"} for pair in expected]
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+    target = "kb-restored"
+    assert reopened.set_qa_pairs(target, _PAIRS, access_context=_ctx("t2"))["success"]
+    other_before = reopened.qa_pairs(target, access_context=_ctx("t2"))["pairs"]
+    restored = reopened.import_dataset(target, exported, overwrite=True, access_context=_ctx())
+    assert restored["success"] and restored["qa_pair_count"] == 2
+    persisted = _service(tmp_path)
+    assert persisted.qa_pairs(target, access_context=_ctx())["pairs"] == exported["qa_pairs"]
+    assert persisted.qa_pairs(target, access_context=_ctx("t2"))["pairs"] == other_before
+
+    repeated = {**exported, "qa_pairs": exported["qa_pairs"] * 2, "qa_pair_count": 4}
+    before = (tmp_path / "datasets.json").read_bytes()
+    rejected = persisted.import_dataset(target, repeated, overwrite=True, access_context=_ctx())
+    assert not rejected["success"] and rejected["error_code"] == "dataset_import_invalid"
+    assert (tmp_path / "datasets.json").read_bytes() == before
