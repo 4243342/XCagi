@@ -2,26 +2,30 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'src/app/mobile_error_boundary.dart';
 import 'src/app/mobile_startup_shell.dart';
 import 'src/data/mobile_repository.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  installMobileErrorHandlers();
   // Bound decoded images retained by the framework's existing LRU.
   PaintingBinding.instance.imageCache
     ..maximumSize = 256
     ..maximumSizeBytes = 48 * 1024 * 1024;
-  runApp(const XcagiFlutterPocApp());
+  runApp(const XcagiMobileApp());
 }
 
-class XcagiFlutterPocApp extends StatefulWidget {
-  const XcagiFlutterPocApp({super.key});
+typedef XcagiFlutterPocApp = XcagiMobileApp;
+
+class XcagiMobileApp extends StatefulWidget {
+  const XcagiMobileApp({super.key});
 
   @override
-  State<XcagiFlutterPocApp> createState() => _XcagiFlutterPocAppState();
+  State<XcagiMobileApp> createState() => _XcagiMobileAppState();
 }
 
-class _XcagiFlutterPocAppState extends State<XcagiFlutterPocApp> {
+class _XcagiMobileAppState extends State<XcagiMobileApp> {
   late final MobileRepository _repository = MobileRepository();
 
   @override
