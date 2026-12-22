@@ -244,17 +244,18 @@ def product_reply(order, rows, output="", answers=(), *, initial_count=""):
     return expected if not output or output.strip() == expected else ""
 
 
-def catalog_batches(goal):
-    """Only a standalone literal roster can be referenced by position in the frozen request."""
+def catalog_batches(goal, *, reference=True):
+    """Auto-fill only standalone rosters. Explicit reads still require exact batch equality."""
     request, scope = goal.get("request") or {}, goal.get("scope") or {}
-    if (scope.get("completion_basis") != "receipts" or scope.get("requested_deliverable")
-            or any(request.get(key) for key in ("input_data", "context_evidence", "attachments"))):
+    if scope.get("completion_basis") != "receipts":
         return False, {}
     count, keys = count_roster(goal)
-    if not count:
-        keys = product_order(goal)
-    if (not keys or (count and len(request["text"].strip().splitlines()) > 1)
-            or len({k.casefold() for k in keys}) != len(keys)
+    keys = keys or product_order(goal)
+    if not keys or len({k.casefold() if reference else k for k in keys}) != len(keys):
+        return False, {}
+    if reference and (scope.get("requested_deliverable")
+            or any(request.get(key) for key in ("input_data", "context_evidence", "attachments"))
+            or (count and len(request["text"].strip().splitlines()) > 1)
             or any(len(k) > 255 or not k.isprintable() or re.search(r"[,，。:：；;！？!?]", k) for k in keys)):
         return False, {}
     fields = {"products": "model_numbers"}
@@ -357,7 +358,7 @@ def catalog_summary(goal, arguments, call):
     """Project a literal roster only after checking every public hit and miss."""
     if arguments.get("action") != "query" or arguments.get("tool_id") != call.get("tool_id"):
         return None
-    count, batches = catalog_batches(goal)
+    count, batches = catalog_batches(goal, reference=False)
     pages = batches.get(call.get("tool_id"), [])
     params, output = arguments.get("params"), call.get("output")
     if params not in pages:

@@ -6,7 +6,7 @@ import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from functools import partialmethod
+from functools import partial, partialmethod
 
 import pytest
 from fastapi import FastAPI
@@ -230,7 +230,7 @@ def test_mcp_batch_boundaries_never_dispatch_unresolved_params(trusted_actor, mo
 @pytest.mark.parametrize(
     "request_kind,size",
     [("original", 100), ("original", 40), ("reordered", 100), ("filtered", 100),
-     ("product_count", 100), ("customer_count", 100),
+     ("product_count", 100), ("customer_count", 100), ("customer_explicit_count", 100),
      ("product_batch_count", 100), ("customer_batch_count", 100),
      ("product_host_count", 100), ("customer_host_count", 100)],
 )
@@ -245,7 +245,10 @@ def test_mcp_product_list_preserves_full_evidence(
     customers = request_kind.startswith("customer_")
     tool, field = ("customers", "customer_names") if customers else ("products", "model_numbers")
     heading = "只报已匹配总数：" if count else "按以下型号的给定顺序查询产品档案并指出未找到的型号。"
-    message = heading + "、".join(codes)
+    explicit = request_kind == "customer_explicit_count"
+    if explicit:
+        codes[0] = "North Shore, Inc."
+    message = heading + ("\n" if explicit else "、").join(codes)
     if request_kind == "filtered":
         message += "。请另列价格超过 150 元的产品。"
     elif request_kind == "reordered":
@@ -267,8 +270,12 @@ def test_mcp_product_list_preserves_full_evidence(
     params = {field: codes}
     reads = []
     with _mcp_client(setup) as (client, headers):
-        if host or request_kind.endswith("_batch_count"):
+        referenced = host or request_kind.endswith("_batch_count")
+        if explicit or referenced:
             tools = {t["name"]: t["inputSchema"] for t in _list_tools(client, headers, 4)}
+        if explicit:
+            assert "original_batch" not in json.dumps(tools)
+        elif referenced:
             assert "original_batch" not in json.dumps(tools["execute_action"])
             validator = Draft202012Validator(tools["execute_read"])
             args = {"tool_id": tool, "action": "query"}
@@ -296,14 +303,11 @@ def test_mcp_product_list_preserves_full_evidence(
             assert original["params"] == params
             assert original["child_run_id"] == reads[0]["run_id"]
         query = _batch_query(client, headers, tool, field)
-        reply = _tool_call(
-            client, headers, 2, "execute_action", **query, call_id=call_id, params=params, sizes=sizes,
-        )["structuredContent"]
+        call = partial(_tool_call, client, headers, call_id=call_id, sizes=sizes)
+        reply = call(2, "execute_action", **query, params=params)["structuredContent"]
         # Capture the durable output before evidence reads can refresh it.
         saved = setup.store.get(setup.run.run_id).call_snapshot(call_id)["receipt"]
-        evidence = _tool_call(
-            client, headers, 3, "task_evidence", call_id=call_id, sizes=sizes,
-        )["structuredContent"]
+        evidence = call(3, "task_evidence")["structuredContent"]
     if reads:
         assert original["receipt"]["tool_calls"] == saved["tool_calls"]
         for batch in reads:
