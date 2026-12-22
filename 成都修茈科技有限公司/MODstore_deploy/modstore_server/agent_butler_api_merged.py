@@ -905,7 +905,11 @@ async def _semantic_solution_requirements(
     preview: Callable[[str], None] | None = None,
 ) -> tuple[str, tuple[int, ...], dict, tuple]:
     """Reuse public consultation credentials, never give the planner execution tools."""
-    from modstore_server.solution_budget import priced_plan
+    from modstore_server.solution_budget import (
+        DELIVERY_PREVIEW,
+        DELIVERY_RETRY,
+        priced_plan,
+    )
     from modstore_server.solution_capabilities import (
         public_capability_context,
         public_planning_catalog,
@@ -919,9 +923,7 @@ async def _semantic_solution_requirements(
     context = public_capability_context(db, questions, catalog=catalog)
     messages = semantic_planning_messages(questions, capabilities=context)
     if preview is not None:
-        messages[0][
-            "content"
-        ] += "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources、steps，最后列 delivery。"
+        messages[0]["content"] += DELIVERY_PREVIEW
 
     def read_step(parts: list[str], reasoning: str) -> None:
         if preview is None or "}" not in parts[-1]:
@@ -957,11 +959,13 @@ async def _semantic_solution_requirements(
                 except (RuntimeError, ValueError):
                     if preview is not None:
                         preview("")
-                    messages[0] = {
-                        **messages[0],
-                        "content": messages[0]["content"]
-                        + "\n上一轮未满足结构或需求覆盖校验，请完整重做并核对 delivery 人天和用量区间。",
-                    }
+                    messages = [
+                        {
+                            **messages[0],
+                            "content": messages[0]["content"] + DELIVERY_RETRY,
+                        },
+                        *messages[1:],
+                    ]
     except TimeoutError as exc:
         raise _facade().HTTPException(504, "企业方案规划超时，请重试。") from exc
     except RECOVERABLE_ERRORS as exc:

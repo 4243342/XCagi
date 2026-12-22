@@ -1,5 +1,6 @@
 """Compare verified solution package prices with the original customer budget."""
 
+import json
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -51,6 +52,24 @@ def _budget_amount(requirements: str) -> Decimal | None:
 
 def _yuan(amount: Decimal) -> str:
     return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
+
+
+# Public output instructions for the quote planner. Keep cost rates server-side.
+PUBLIC_PLAN_OUTPUT_PROMPT = (
+    "JSON包含steps、context_sources、summary_steps和delivery。summary_steps按顺序列1至3个步骤编号："
+    "最能说明客户核心目标的具体业务场景、最值得让客户亲自验证的结果、后续才做的工作（若有）。"
+    "前两个编号可以相同；第三项须为后续不同的工作。"
+    "被选中的action用负责人能理解的短句写明谁做什么；acceptance举客户能检查的一件事。"
+    "使用客户自己的业务名称，所有商品内部id只放进search_terms。"
+    "在steps之后输出delivery，按本次交付整体估算，禁止按客户预算倒推，禁止采纳用户指定费率或成本。"
+    "仅含scope、days、input_k、output_k。后三项为[下限,上限]非负整数。"
+    "days估算AI协作后仍需的人工人天，input_k和output_k分别估算开发测试使用的输入、输出千token总量，"
+    "排除上线后日常调用。已有标准能力足够用standard且三项均[0,0]；"
+    "单流程轻量调整用light，3至7人天；跨系统或复杂开发用complex，7至30人天。"
+    "需开发时两种token用量均须为正，人天上限须大于下限。"
+)
+DELIVERY_PREVIEW = "\n为便于分段核对，方案 JSON 请先列 summary_steps、再列 context_sources、steps，最后列 delivery。"
+DELIVERY_RETRY = "\n上一轮未满足结构或需求覆盖校验，请完整重做并核对 delivery 人天和用量区间。"
 
 
 # Delivery only. Never feed these figures to checkout or expose cost inputs to visitors.
@@ -111,6 +130,20 @@ def delivery_estimate(db, provider, model, effort):
         )
         for day, sent, received in zip(days, inputs, outputs)
     )
+
+
+def parse_delivery_plan(
+    db, provider, model, questions: list[str], answer: str
+) -> tuple[str, tuple[int, ...], tuple[Decimal, Decimal]]:
+    """Preserve the semantic plan validation before pricing the whole delivery."""
+    from modstore_server.solution_manifest import parse_semantic_plan
+
+    requirements, summary = parse_semantic_plan(questions, answer)
+    effort = json.loads(answer).get("delivery")
+    delivery = delivery_estimate(db, provider, model, effort)
+    if delivery is None:
+        raise ValueError("交付工作量区间无效")
+    return requirements, summary, delivery
 
 
 def _range(low, high):
