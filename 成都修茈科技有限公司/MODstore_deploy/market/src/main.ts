@@ -16,16 +16,16 @@ bootstrapEnterpriseShellDefaults()
 installStabilityClient()
 
 // 市场端仅额外挂载三个模块：AI 市场（宿主 ModStore）、AI 员工制作、模块制作
-hostRouter.addRoute({ path: '/ai-store', redirect: '/mod-store' })
+hostRouter.addRoute({ path: '/ai-store', name: 'ai-store', redirect: '/mod-store' })
 hostRouter.addRoute({
   path: '/workbench/employee',
-  name: 'market-employee-maker',
+  name: 'workbench-employee',
   component: () => import('./views/EmployeeMakerView.vue'),
   meta: { title: 'AI 员工制作' },
 })
 hostRouter.addRoute({
   path: '/workbench/modules',
-  name: 'market-module-maker',
+  name: 'workbench-modules',
   component: () => import('./views/ModuleMakerView.vue'),
   meta: { title: '模块制作' },
 })

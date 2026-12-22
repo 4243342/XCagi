@@ -68,11 +68,6 @@ vi.mock('vue-router', () => ({
 vi.mock('./authPaths', () => ({
   pickRedirectFromRoute: vi.fn(() => '/console'),
 }))
-vi.mock('./i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
-  }),
-}))
 vi.mock('./components/admin/AdminDutyEmployeeGraph.vue', () => ({
   default: {
     name: 'AdminDutyEmployeeGraph',
@@ -85,9 +80,7 @@ import PaymentPlansView from './views/public/PaymentPlansView.vue'
 import LoginView from './views/public/LoginView.vue'
 import TemplatesView from './views/templates/TemplatesView.vue'
 import TemplateDetailView from './views/templates/TemplateDetailView.vue'
-import AdminYuangonOnboardView from './views/AdminYuangonOnboardView.vue'
 import AdminDutyEmployeesView from './views/AdminDutyEmployeesView.vue'
-import AdminEmployeeChangeRequestsView from './views/AdminEmployeeChangeRequestsView.vue'
 import AdminDatabaseView from './views/AdminDatabaseView.vue'
 
 const globalMount = {
@@ -489,46 +482,6 @@ describe('low coverage public and template views, round 3', () => {
 })
 
 describe('low coverage admin views, round 3', () => {
-  it('covers Yuangon status and dry-run/run flows', async () => {
-    const wrapper = mount(AdminYuangonOnboardView, globalMount)
-    await flushPromises()
-    const vm = wrapper.vm as UnsafeTestValue
-    expect(vm.status.repo_root).toBe('/repo')
-
-    vm.pkgIds = 'emp_a,emp_b'
-    await vm.runScript(true)
-    expect(apiMock.adminYuangonOnboardRun).toHaveBeenCalledWith({
-      dry_run: true,
-      force: false,
-      pkg_ids: 'emp_a,emp_b',
-    })
-    await vm.runScript(false)
-    expect(apiMock.adminYuangonOnboardRun).toHaveBeenCalledWith({
-      dry_run: false,
-      force: true,
-      pkg_ids: 'emp_a,emp_b',
-    })
-
-    apiMock.adminYuangonOnboardRun.mockRejectedValueOnce(new Error('run failed'))
-    await vm.runScript(true)
-    expect(vm.error).toContain('run failed')
-
-    apiMock.adminYuangonOnboardStatus.mockRejectedValueOnce(new Error('status failed'))
-    await vm.loadStatus()
-    expect(vm.error).toContain('status failed')
-  })
-
-  it('covers Yuangon non-admin early returns', async () => {
-    authMock.isAdmin = false
-    const wrapper = mount(AdminYuangonOnboardView, globalMount)
-    await flushPromises()
-    const vm = wrapper.vm as UnsafeTestValue
-    await vm.loadStatus()
-    await vm.runScript(true)
-    expect(apiMock.adminYuangonOnboardStatus).not.toHaveBeenCalled()
-    expect(apiMock.adminYuangonOnboardRun).not.toHaveBeenCalled()
-  })
-
   it('covers duty employee health, align, dispatch, menu and document click flows', async () => {
     const wrapper = mount(AdminDutyEmployeesView, globalMount)
     await flushPromises()
@@ -593,52 +546,6 @@ describe('low coverage admin views, round 3', () => {
     authMock.isAdmin = false
     mount(AdminDutyEmployeesView, globalMount)
     await flushPromises()
-  })
-
-  it('covers change request list, detail, approve, reject and errors', async () => {
-    const wrapper = mount(AdminEmployeeChangeRequestsView, globalMount)
-    await flushPromises()
-    const vm = wrapper.vm as UnsafeTestValue
-    expect(vm.items).toHaveLength(1)
-    expect(vm.formatBlob('x'.repeat(13000))).toContain('…')
-
-    vm.openDetail(vm.items[0])
-    expect(vm.drawerOpen).toBe(true)
-    await vm.approve()
-    expect(apiMock.adminChangeRequestApprove).toHaveBeenCalledWith(3)
-    expect(vm.approveExtras.git_suggestions).toEqual(['git diff'])
-
-    vm.approveExtras = null
-    vm.openDetail(crRow({ id: 4 }))
-    ;(window.prompt as UnsafeTestValue).mockReturnValueOnce('not safe')
-    await vm.reject()
-    expect(apiMock.adminChangeRequestReject).toHaveBeenCalledWith(4, { reason: 'not safe' })
-
-    apiMock.adminChangeRequestsList.mockRejectedValueOnce(new Error('list failed'))
-    await vm.load()
-    expect(vm.error).toContain('list failed')
-
-    vm.openDetail(crRow({ id: 5 }))
-    apiMock.adminChangeRequestApprove.mockRejectedValueOnce(new Error('approve failed'))
-    await vm.approve()
-    expect(vm.error).toContain('approve failed')
-
-    vm.openDetail(crRow({ id: 6 }))
-    apiMock.adminChangeRequestReject.mockRejectedValueOnce(new Error('reject failed'))
-    await vm.reject()
-    expect(vm.error).toContain('reject failed')
-
-    vm.closeDrawer()
-    expect(vm.selected).toBeNull()
-  })
-
-  it('covers change request non-admin early returns', async () => {
-    authMock.isAdmin = false
-    const wrapper = mount(AdminEmployeeChangeRequestsView, globalMount)
-    await flushPromises()
-    const vm = wrapper.vm as UnsafeTestValue
-    await vm.load()
-    expect(apiMock.adminChangeRequestsList).not.toHaveBeenCalled()
   })
 
   it('covers admin database load, filters, mod assignment, enterprise toggles and refund review', async () => {

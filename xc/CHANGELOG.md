@@ -1,4 +1,5 @@
 ## Unreleased
+- 清理市场端旧自研壳层：删除入口已不再引用的 `App.vue`/`App.test.ts`、`app-shell/`（含 `AppSidebar`、旧壳样式与状态）、`router/`、`i18n.ts`/`locales/` 及其测试，并移除仅依赖旧 `i18n` 的旧管理页面 `AdminEmployeeChangeRequestsView`/`AdminYuangonOnboardView` 与对应覆盖用例；市场端注册的宿主路由名称对齐市场现有约定（`workbench-employee`/`workbench-modules`，`/ai-store` 命名重定向到 `/mod-store`），宿主市场模式侧栏键同步更新，模块内跳转与页签切换统一落到宿主路由。
 - 市场端入口改为直接挂载宿主前端应用：`market/src/main.ts` 与管理端一致调用 `@host/mountApplication`，复用宿主 `MainLayout`/`Sidebar`/路由/登录/接口，仅额外注册三个模块（AI 市场 `/mod-store` 含 `/ai-store` 跳转、AI 员工制作 `/workbench/employee`、模块制作 `/workbench/modules`）；宿主 `useVisibleNavItems` 在市场宿主模式下只输出这三个入口；修复宿主 `OnboardingTutorial.vue` 样式相对引用与 `font-awesome` 样式别名。本地以 `/market/` 基址预览验证可渲染宿主应用壳与三个模块导航。
 - 市场端收敛为三个模块：仅保留 AI 市场、AI 员工制作、模块制作；`workbenchModules` 注册表与侧栏导航只保留这三项，移除侧栏对话列表/新对话入口与移动端多余 tab，`/workbench/home` 重定向 AI 市场，`/workbench/employees` 重定向 AI 员工制作；同步更新 App/模块注册表测试。
 - 市场端邮箱验证码登录补充宿主会话同步：登录成功后调用宿主 `/api/auth/login-with-code` 建立宿主会话，宿主未提供该接口（404）时静默跳过，不影响市场端登录；构建与 auth/App 13 项测试通过。

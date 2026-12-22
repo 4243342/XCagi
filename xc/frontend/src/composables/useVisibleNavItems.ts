@@ -242,8 +242,8 @@ export function useVisibleNavItems() {
           // 市场端只保留三个模块入口：AI 市场、AI 员工制作、模块制作
           return [
             { key: 'mod-store', name: 'AI 市场', iconClass: 'fa-shopping-bag' },
-            { key: 'market-employee-maker', name: 'AI 员工制作', iconClass: 'fa-user-plus' },
-            { key: 'market-module-maker', name: '模块制作', iconClass: 'fa-cube' },
+            { key: 'workbench-employee', name: 'AI 员工制作', iconClass: 'fa-user-plus' },
+            { key: 'workbench-modules', name: '模块制作', iconClass: 'fa-cube' },
           ] as ResolvedSidebarMenuItem[]
         }
         return [...adminOperatorTop, ...baseCore, ...industryDelivery]

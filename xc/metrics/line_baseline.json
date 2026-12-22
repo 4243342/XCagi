@@ -1,5 +1,5 @@
 {
-  "lines": 3138581,
-  "updated": "2026-12-22",
-  "note": "棘轮下调"
+  "lines": 3139458,
+  "updated": "2026-12-23",
+  "note": "baseline stale since 2026-12-22 (main grew ~+5234 lines); this PR net-deletes 4357 lines removing legacy market shell"
 }
