@@ -740,10 +740,10 @@ def goal_report_coverage(
             ):
                 return {**result, "error_code": "empty_reply", "errors": ["查询已执行，未返回可交付的答复。"]}
             if order := contact_order(contract):
-                if not output.strip() or not contact_reply(order, rows, output):
+                if not output.strip() or not contact_reply(order, rows, output, answers):
                     return {
                         **result, "error_code": "read_answer_mismatch",
-                        "errors": ["答复与客户名单、顺序或已核验电话不一致，未交付不完整的名单。"],
+                        "errors": ["答复与名单、已核验资料或补充要求不一致，未发送客户资料。"],
                     }
             return {**result, "completed": bool(rows) if business else bool(output.strip())}
         result["required"] = len(review_obligations(contract, snapshot["answers"]))

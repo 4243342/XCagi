@@ -50,6 +50,17 @@ def business_read_ids(params: dict) -> list[int]:
     return ids
 
 
+def unique_active_customer_name(table):
+    from sqlalchemy import select
+
+    peer = table.alias()
+    conflict = select(peer.c.id).where(
+        peer.c.tenant_id == table.c.tenant_id, peer.c.unit_name == table.c.unit_name,
+        peer.c.id != table.c.id, peer.c.is_active.is_(True),
+    ).correlate(table).exists()
+    return table.c.is_active.is_(True) & ~conflict
+
+
 def _facade():
     """跨域路由经组合根晚绑定：测试 patch facade 属性与运行时装饰同样生效。"""
     from app.services import tools_workflow_registered as facade
@@ -96,13 +107,18 @@ def _registered_router_business_db(
             else:
                 tenant = tenant_id_for_write()
             model, _, _ = _model_config(entity)
+            result = {"success": True}
             with get_db() as db:
                 rows = db.query(model).filter(model.tenant_id == tenant, model.id.in_(ids))
+                if entity == "customers" and "ids" in params:
+                    hits = rows.add_columns(unique_active_customer_name(model.__table__)).all()
+                    result["unique_active_names"] = len(hits) == len(ids) and all(ok for _, ok in hits)
+                    rows = [row for row, _ in hits]
                 indexed = {
                     row.id: {c.name: getattr(row, c.name) for c in model.__table__.columns}
                     for row in rows
                 }
-            return {"success": True, "data": json_safe([indexed[i] for i in ids if i in indexed])}
+            return {**result, "data": json_safe([indexed[i] for i in ids if i in indexed])}
         read_params = dict(params)
         read_params.setdefault("keyword", params.get("keyword") or params.get("query") or "")
         router = getattr(_facade(), f"_registered_router_{entity}")

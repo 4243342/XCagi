@@ -385,7 +385,7 @@ def _input_text(
 
         scope = goal.get("scope") or {}
         if not answers and scope.get("completion_basis") == "receipts" and contact_order(goal):
-            sections.append(f"按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。")
+            sections.append(f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。")
         original = {
             "request": request.get("text"),
             "input_data": request.get("input_data"),

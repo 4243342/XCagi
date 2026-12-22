@@ -710,14 +710,40 @@ def test_read_completion_needs_a_deliverable_reply(setup_runtime, text):
     assert result["output"] == text if delivered else result["exit_status"] == "empty_reply"
 
 
-@pytest.mark.parametrize("reply", [
-    "甲店 123", "甲店 123\n乙店 123", "乙店 456\n甲店 123", "|甲店|123|\n|乙店|456|",
-    "甲店 123\n乙店 456", '{"receipt_columns":["customer_name","contact_phone"]}', "2",
+@pytest.mark.parametrize(("unique", "active"), [(True, True), (True, False), (False, True), (None, True)])
+def test_roster_by_id_needs_independently_checked_active_names(unique, active):
+    from app.domain.task_lifecycle.runtime_receipts import contact_reply
+
+    row = receipt()
+    operation = {"tool_id": "business_db", "action": "read", "params": {"entity": "customers", "ids": [1, 2]}}
+    row.update(**operation, fingerprint=canonical_digest(operation))
+    output = {"success": True, "data": [
+        {"unit_name": "甲店", "id": 1, "contact_phone": "123", "is_active": active},
+        {"unit_name": "乙店", "id": 2, "contact_phone": "", "is_active": True},
+    ]}
+    if unique is not None:
+        output["unique_active_names"] = unique
+    row["receipt"]["tool_calls"][0].update(**operation, output=output)
+    expected = "乙店 未登记电话\n甲店 123" if unique and active else ""
+    assert contact_reply(["乙店", "甲店"], [row]) == expected
+
+
+@pytest.mark.parametrize(("reply", "feedback", "accepted"), [
+    ("甲店 123", "", False), ("甲店 123\n乙店 123", "", False), ("乙店 456\n甲店 123", "", False),
+    ("|甲店|123|\n|乙店|456|", "", True), ("甲店 123\n乙店 456", "", True), ("2", "", True),
+    ('{"receipt_columns":["customer_name","contact_phone"]}', "", True),
+    ("甲店 123\n乙店 456", "只报总数，别发电话", False), ("2", "只报总数，别发电话", True),
+    ("1", "只报总数，别发电话", False), ("甲店 123\n乙店 456", "不要披露资料", False),
 ])
-def test_ordered_read_answer_uses_original_pairs_without_replaying(setup_runtime, reply):
+def test_ordered_read_answer_uses_original_pairs_without_replaying(setup_runtime, reply, feedback, accepted):
+    from app.application.agent_runtime.public_result import public_runtime_result
+    from app.application.ai_chat.queued_chat_delivery import _delivery_outcome_matches
+
     _, config = setup_runtime
-    heading = "只报已匹配总数" if reply == "2" else "按名单顺序列出客户名称和电话"
+    heading = "只报已匹配总数" if reply == "2" and not feedback else "按名单顺序列出客户名称和电话"
     store = _receipt_basis_store(heading + "：甲店、乙店")
+    if feedback:
+        runtime._apply_user_feedback(store.run, {"waiting_input": {"question": "如何展示？"}}, feedback, None)
     row = receipt()
     operation = {"tool_id": "customers", "action": "query", "params": {"customer_names": ["乙店", "甲店"]}}
     row.update(**operation, fingerprint=canonical_digest(operation))
@@ -727,12 +753,9 @@ def test_ordered_read_answer_uses_original_pairs_without_replaying(setup_runtime
     transport = Transport(store, completed(reply))
     result = asyncio.run(_invoke_receipt_basis(config, store, transport))
     assert len(transport.inputs) == 1 and result["verified_operations"]
-    expected = reply if reply == "2" or reply.startswith("|") else "甲店 123\n乙店 456"
-    if reply == expected or reply.startswith("{"):
+    if accepted:
+        expected = "甲店 123\n乙店 456" if reply.startswith("{") else reply
         assert result["business_completed"] and result["output"] == expected
-        from app.application.agent_runtime.public_result import public_runtime_result
-        from app.application.ai_chat.queued_chat_delivery import _delivery_outcome_matches
-
         saved = store.run.final_output["xiaox_result"]
         store.run.status = "completed"
         assert saved["goal_response"] == expected and _delivery_outcome_matches(store.run, public_runtime_result(saved))

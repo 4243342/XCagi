@@ -11,17 +11,13 @@ from app.domain.shared_services.tools_workflow_common import _result_record_id a
 
 
 def verify_independent_business_read(step, output: dict, context: dict) -> dict:
-    """Re-read the original query through read ports, never the tool dispatcher.
-
-    The comparison includes pagination/counts and the full returned data, so an
-    omitted record or fabricated empty answer cannot pass merely by validating
-    individual returned IDs. A changed database needs a fresh observation.
-    """
+    """Reopen the original source and compare all returned facts without redispatch."""
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
     from app.domain.shared_services.tools_workflow_business_db import (
         business_read_ids,
         supported_read_fields,
+        unique_active_customer_name,
     )
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
@@ -40,23 +36,20 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     }.get(entity)
     if permission is None:
         return _report("inconclusive", "result_verifier_unavailable", "business_readback")
-    # Re-authorize with the same live gate the executor used for this read.
-    # The owned-business enterprise SKU check is only required for product
-    # reads; applying it to every entity made a successful customer read look
-    # unverified and blocked the original run.
+    # Reapply the live gate. Only product reads require the enterprise SKU check.
     actor = _bound_actor(context)
     if entity == "products":
         tenant = check_owned_business_permission(actor, permission)
     else:
         if permission not in get_auth_service().get_user_permissions(actor):
             return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
-        raw_tenant = getattr(actor, "tenant_id", None)
-        if type(raw_tenant) is not int or raw_tenant <= 0:
+        tenant = getattr(actor, "tenant_id", None)
+        if type(tenant) is not int or tenant <= 0:
             return _report("failed", "result_scope_mismatch", "task_scope")
-        tenant = raw_tenant
     if str(tenant) != str(context.get("tenant_id") or ""):
         return _report("failed", "result_scope_mismatch", "task_scope")
     with tenant_scope(tenant):
+        search = params.get("query") if step.tool_id == "business_db" else ""
         if step.tool_id in {"business_db", "customers"} and not supported_read_fields(step.tool_id, entity, params):
             return _report("failed", "result_read_query_invalid", "business_readback")
         if step.tool_id == "business_db" and ("id" in params or "ids" in params):
@@ -71,10 +64,16 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
                 return _report("failed", "result_read_query_invalid", "business_readback")
             table = model.__table__
             query = select(table).where(table.c.tenant_id == tenant, table.c.id.in_(ids))
+            check_names = entity == "customers" and "ids" in params
+            if check_names:
+                query = query.add_columns(unique_active_customer_name(table).label("_unique_name"))
             with agent_mod_execution_scope(context.get("_mod_authorization")), get_db() as db:
                 rows = [dict(row) for row in db.execute(query).mappings()]
             order = {value: index for index, value in enumerate(ids)}
             expected = {"success": True, "data": sorted(rows, key=lambda row: order[row["id"]])}
+            if check_names:
+                flags = [row.pop("_unique_name") for row in rows]
+                expected["unique_active_names"] = len(rows) == len(ids) and all(flags)
         elif entity == "customers":
             from app.application import get_customer_app_service
 
@@ -82,35 +81,17 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             if "customer_names" in params:
                 expected = service.query_exact_names(params)
             elif "id" in params or "customer_id" in params:
-                value = str(
-                    params.get("id")
-                    if params.get("id") is not None
-                    else params.get("customer_id") or ""
-                )
+                value = str(params["id"] if params.get("id") is not None else params.get("customer_id") or "")
                 if not value.isdecimal() or int(value) <= 0:
                     return _report("failed", "result_read_query_invalid", "business_readback")
                 raw = service.get_by_id(int(value))
-                expected = {
-                    "success": bool(raw.get("success")),
-                    "data": raw.get("data"),
-                    "raw": raw,
-                }
+                expected = {"success": bool(raw.get("success")), "data": raw.get("data"), "raw": raw}
             else:
-                keyword = str(
-                    params.get("keyword")
-                    or (params.get("query") if step.tool_id == "business_db" else "")
-                    or params.get("unit_name")
-                    or params.get("customer_name")
-                    or params.get("name")
-                    or ""
-                ).strip()
+                name = params.get("unit_name") or params.get("customer_name") or params.get("name")
+                keyword = str(params.get("keyword") or search or name or "").strip()
                 raw = service.get_all(keyword=keyword, page=1, per_page=20)
-                expected = {
-                    "success": bool(raw.get("success")),
-                    "data": raw.get("data", []),
-                    "total": raw.get("total"),
-                    "raw": raw,
-                }
+                expected = {"success": bool(raw.get("success")), "data": raw.get("data", []),
+                            "total": raw.get("total"), "raw": raw}
         elif entity == "products":
             from app.domain.shared_services.tools_workflow_erp_master import TRIVIAL_MEASURE_UNITS
             from app.services import get_products_service
@@ -121,14 +102,8 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             model_number = (
                 str(params.get("model_number") or params.get("product_code") or "").strip().upper()
             )
-            keyword = str(
-                params.get("keyword")
-                or (params.get("query") if step.tool_id == "business_db" else "")
-                or params.get("product_name")
-                or params.get("name")
-                or model_number
-                or ""
-            ).strip()
+            name = params.get("product_name") or params.get("name") or model_number
+            keyword = str(params.get("keyword") or search or name or "").strip()
             raw = get_products_service().get_products(
                 unit_name=unit or None,
                 model_number=model_number or None,
@@ -136,11 +111,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
                 page=1,
                 per_page=20,
             )
-            expected = {
-                "success": bool(raw.get("success")),
-                "data": raw.get("data", []),
-                "raw": raw,
-            }
+            expected = {"success": bool(raw.get("success")), "data": raw.get("data", []), "raw": raw}
         elif entity == "sales":
             from app.application.sales_app_service import SalesAppService
 
@@ -161,12 +132,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             from app.application import get_material_application_service
 
             expected = get_material_application_service().get_all_materials(
-                search=str(
-                    params.get("search")
-                    or params.get("keyword")
-                    or (params.get("query") if step.tool_id == "business_db" else "")
-                    or ""
-                ).strip(),
+                search=str(params.get("search") or params.get("keyword") or search or "").strip(),
                 category=str(params.get("category") or "").strip() or None,
                 page=int(params.get("page") or 1),
                 per_page=int(params.get("per_page") or 20),

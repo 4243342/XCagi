@@ -137,7 +137,7 @@ def contact_order(contract: dict) -> list[str]:
     return names if len(names) > 1 and all(names) else []
 
 
-def contact_reply(order: list[str], rows: list[dict], output: str = "") -> str:
+def contact_reply(order: list[str], rows: list[dict], output: str = "", answers=()) -> str:
     """Project only requested pairs, or verify a plain text or Markdown answer against them."""
     contacts = {}
     for row in rows:
@@ -158,17 +158,18 @@ def contact_reply(order: list[str], rows: list[dict], output: str = "") -> str:
         if action == ("customers", "query"):
             field = key = "customer_name"
             keys = params.get("customer_names")
-            if isinstance(data, dict):
-                key, keys, data = "id", [params.get("id") or params.get("customer_id")], [data]
-            elif keys is None and result.get("total") == 1:
+            if keys is None and result.get("total") == 1:
                 keys = [params.get("keyword") or params.get("unit_name")]
         elif action == ("business_db", "read") and params.get("entity") == "customers":
+            # An ID lookup alone cannot identify the unique active owner of a name.
+            if result.get("unique_active_names") is not True:
+                return ""
             field, key, keys = "unit_name", "id", params.get("ids")
         else:
             continue
         if not isinstance(data, list) or not isinstance(absent, list) or (absent and key == "id"):
             return ""
-        if any(not isinstance(item, dict) for item in data):
+        if any(not isinstance(item, dict) or (key == "id" and item.get("is_active") is not True) for item in data):
             return ""
         seen = [item.get(key) for item in data] + absent
         if not isinstance(keys, list) or not all(type(k) in (int, str) for k in keys + seen):
@@ -189,6 +190,14 @@ def contact_reply(order: list[str], rows: list[dict], output: str = "") -> str:
     if not order or not all(name in contacts for name in order):
         return ""
     pairs = [(name, contacts[name][1]) for name in order]
+    if answers:
+        # A changed request cannot implicitly authorize another phone list.
+        latest = str(answers[-1].get("answer") or "").strip()
+        count = sum(phone != "未匹配" for _, phone in pairs)
+        if re.fullmatch(r"(?:请)?只(?:报|要|给|返回|告诉我)(?:已匹配)?(?:总数|数量|个数)(?:[，,。 ].*)?", latest):
+            return output if re.fullmatch(rf"(?:共|已匹配)?\s*{count}\s*(?:人|家|位|个|条)?[。.]?", output.strip()) else ""
+        if contact_order({"request": {"text": latest}}) != order:
+            return ""
     expected = "\n".join(f"{name} {phone}" for name, phone in pairs)
     if not output or output.strip() == expected:
         return expected

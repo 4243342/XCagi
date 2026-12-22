@@ -237,7 +237,11 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
     if run is None:
         message = payload.get("response") or payload.get("message") or ""
     else:
+        from app.application.ai_chat.queued_chat_delivery import _reply_changed
+
         result = run.final_output.get("xiaox_result")
+        if isinstance(result, dict) and _reply_changed(result):
+            return view  # The task summary can contain the same changed reply.
         if (
             run.status == "completed" and run.metadata.get("runtime_type") == "xiaox"
             and isinstance(result, dict) and result.get("run_id") == run_id

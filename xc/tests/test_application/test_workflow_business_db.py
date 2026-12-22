@@ -163,12 +163,8 @@ def test_business_reads_never_expose_unowned_migration_rows(
         if entity == "customers":
             row["unit_name"] = f"customer-{record_id}"
         elif entity == "shipment_records":
-            row.update(
-                purchase_unit=f"customer-{record_id}",
-                product_name="product",
-                quantity_kg=10,
-                quantity_tins=1,
-            )
+            row.update(purchase_unit=f"customer-{record_id}", product_name="product",
+                       quantity_kg=10, quantity_tins=1)
         else:
             row["name"] = f"item-{record_id}"
             if entity == "materials":
@@ -183,15 +179,20 @@ def test_business_reads_never_expose_unowned_migration_rows(
             case, result = read(ids=[72, 90, 80, 70, 999])
             status = verify(case, result)["status"]
             assert (status, [row["id"] for row in result["data"]]) == ("verified", [72, 70])
+            if entity == "customers":
+                assert result["unique_active_names"] is False
+            assert verify(case, {**result, "unique_active_names": True})["status"] != "verified"
             for data in ([], result["data"][:1], result["data"][::-1]):
                 assert verify(case, {**result, "data": data})["status"] != "verified"
             missing, empty = read(ids=[80, 90, 999])
             assert empty["data"] == [] and verify(missing, empty)["status"] == "verified"
+            assert not empty.get("unique_active_names")
             with actor.factory.kw["bind"].begin() as db:
                 db.execute(update(model).where(model.id == 72).values(tenant_id=8))
             assert verify(case, result)["status"] != "verified"
         elif lookup == "id":
             case, result = read(id=70)
+            assert "unique_active_names" not in result
             assert [row["id"] for row in result["data"]] == [70]
             assert verify(case, result)["status"] == "verified"
             assert AgentToolExecutor().execute(case.step, runtime_context=case.context) == result
@@ -206,7 +207,9 @@ def test_business_reads_never_expose_unowned_migration_rows(
 
 
 def test_business_read_100_ids_uses_one_owned_query_then_one_independent_read(trusted_actor):
-    from sqlalchemy import event, insert
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import event, insert, update
 
     from app.db.models.purchase_unit import PurchaseUnit
     from tests.test_application.test_verification_readback import verify
@@ -214,10 +217,11 @@ def test_business_read_100_ids_uses_one_owned_query_then_one_independent_read(tr
     actor = trusted_actor(permissions=["customer.view"], mod_id="private-test")
     engine = actor.factory.kw["bind"]
     with engine.begin() as db:
-        db.execute(
-            insert(PurchaseUnit),
-            [{"id": i, "unit_name": f"customer-{i}", "tenant_id": 7} for i in range(1, 201)],
-        )
+        with Operations(MigrationContext.configure(db)).batch_alter_table("purchase_units") as table:
+            table.drop_constraint("uq_purchase_units_tenant_name", type_="unique")
+        rows = [{"id": i, "unit_name": f"customer-{i}", "tenant_id": 7} for i in range(1, 201)]
+        db.execute(insert(PurchaseUnit), [*rows, {"id": 201, "tenant_id": 8, "unit_name": "customer-2"}])
+        db.execute(insert(PurchaseUnit).values(id=202, tenant_id=7, unit_name="customer-2", is_active=False))
     ids = list(range(200, 0, -2))
     reads = []
 
@@ -230,13 +234,26 @@ def test_business_read_100_ids_uses_one_owned_query_then_one_independent_read(tr
     report = verify(case, output)
     assert (report["status"], len(output["data"])) == ("verified", 100), report
     assert [row["id"] for row in output["data"]] == ids
-    assert len(reads) == 2 and all(" IN (" in sql for sql in reads)
+    assert output["unique_active_names"] is True
+    assert len(reads) == 2 and all(" IN (" in sql and "EXISTS" in sql for sql in reads)
+    assert verify(case, {"success": True, "data": output["data"]})["status"] == "verified"
+    for bad in (False, 1, "true"):
+        assert verify(case, {**output, "unique_active_names": bad})["status"] != "verified"
+    inactive, data = _business_read(actor, "customers", ids=[2, 202])
+    assert data["unique_active_names"] is False and not data["data"][1]["is_active"]
+    assert verify(inactive, data)["status"] == "verified"
+    with engine.begin() as db:
+        db.execute(update(PurchaseUnit).where(PurchaseUnit.id == 202).values(is_active=True))
+    assert verify(case, output)["status"] != "verified"
+    duplicate, data = _business_read(actor, "customers", ids=[2])
+    assert data["unique_active_names"] is False and verify(duplicate, data)["status"] == "verified"
+    reads.clear()
     _, denied = _business_read(actor, "customers", ids=ids, tenant_id=8, success=False)
     assert denied["error_code"] == "tool_identity_override"
     case.context.pop("_mod_authorization")
     assert verify(case, output)["status"] != "verified"
     assert not AgentToolExecutor().execute(case.step, runtime_context=case.context)["success"]
-    assert len(reads) == 2
+    assert not reads
 
 
 def test_business_batch_rejects_invalid_or_mixed_identity_before_lookup():
