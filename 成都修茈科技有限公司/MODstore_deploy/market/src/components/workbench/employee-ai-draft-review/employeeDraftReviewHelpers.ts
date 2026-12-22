@@ -26,12 +26,12 @@ export const EMP_DRAFT_FORM_KEY: InjectionKey<DraftForm> = Symbol('empDraftForm'
 export const STAGE_KEYS = ['parse_intent', 'resolve_workflow', 'design_v2', 'suggest_skills', 'suggest_pricing', 'assemble'] as const
 
 export const STAGE_LABELS: Record<string, string> = {
-  parse_intent: '身份解析',
-  resolve_workflow: '工作流选型',
-  design_v2: '配置设计',
-  suggest_skills: '技能建议',
+  parse_intent: '基本信息',
+  resolve_workflow: '业务流程',
+  design_v2: '工作说明',
+  suggest_skills: '推荐能力',
   suggest_pricing: '定价建议',
-  assemble: '清单装配',
+  assemble: '打包清单',
 }
 
 export function cardClassFor(stages: PipelineStages, stage: keyof PipelineStages) {
