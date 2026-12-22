@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const HOST_FRONTEND_SRC = path.resolve(__dirname, '../../../xc/frontend/src')
 
 export default defineConfig({
   plugins: [vue()],
@@ -11,6 +12,7 @@ export default defineConfig({
     fs: {
       allow: [
         __dirname,
+        HOST_FRONTEND_SRC,
         path.resolve(__dirname, '../../../xc/frontend/src/assets/avatars/employees'),
         path.resolve(__dirname, '../../../xc/frontend/src/assets/system-mod-icons'),
         path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-female-avatar-v1.png'),
@@ -23,6 +25,7 @@ export default defineConfig({
   resolve: {
     dedupe: ['vue', 'element-plus'],
     alias: {
+      '@host': HOST_FRONTEND_SRC,
       '@': path.resolve(__dirname, 'src'),
     },
   },

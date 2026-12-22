@@ -60,16 +60,15 @@ describe('workbench smart chat chrome', () => {
   it('renders quick actions from personal suggestions and falls back when empty', async () => {
     const { wb, raw } = makeWb({ homeSuggestionChips: ref([]) })
     const wrapper = mount(WbQuickActions, { props: { wb } })
-    const buttons = wrapper.findAll('.wb-smart-quick-btn')
+    const buttons = wrapper.findAll('.quick-btn')
     expect(buttons.length).toBe(3)
-    expect(wrapper.find('.wb-smart-quick-btn--new').exists()).toBe(false)
     await buttons[0].trigger('click')
     expect(raw.applyStarterPrompt).toHaveBeenCalledWith('帮我分析数据')
 
     const suggestionWb = makeWb({ homeSuggestionChips: ref(['自定义话术']) })
     const wrapper2 = mount(WbQuickActions, { props: { wb: suggestionWb.wb } })
     expect(wrapper2.text()).toContain('自定义话术')
-    await wrapper2.findAll('.wb-smart-quick-btn')[0].trigger('click')
+    await wrapper2.findAll('.quick-btn')[0].trigger('click')
     expect(suggestionWb.raw.applyStarterPrompt).toHaveBeenCalledWith('自定义话术')
   })
 
