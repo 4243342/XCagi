@@ -92,7 +92,7 @@
     </div>
 
     <div class="store-shell" data-tour="store-shell">
-      <main class="store-main" aria-labelledby="store-results-heading">
+      <section class="store-main" aria-labelledby="store-results-heading">
         <div class="store-filterbar">
           <div class="store-filterbar__left">
             <h2 id="store-results-heading" class="store-main__title">{{ mainListTitle }}</h2>
@@ -182,7 +182,7 @@
             </template>
           </article>
         </div>
-      </main>
+      </section>
     </div>
 
     <slot name="after" />

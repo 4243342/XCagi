@@ -1,5 +1,6 @@
 .mod-store.store-page .store-types {
   width: min(320px, 100%);
+  margin-top: 8px;
   margin-bottom: 12px;
 }
 
@@ -45,7 +46,7 @@
   height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
-  padding-bottom: 32px;
+  padding-bottom: 104px;
   background: #f8fafc;
   -webkit-overflow-scrolling: touch;
 }
@@ -141,6 +142,14 @@
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+.mod-store.store-page .store-toolbar .btn-sm {
+  box-sizing: border-box;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .mod-store.store-page .store-toolbar__cta {
@@ -699,7 +708,7 @@
 .mod-store.store-page .store-filterbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 16px;
@@ -922,7 +931,9 @@
 .mod-store.store-page .store-search--hero {
   display: flex;
   align-items: center;
-  max-width: 820px;
+  width: 100%;
+  max-width: none;
+  box-sizing: border-box;
   margin-top: 14px;
   padding: 7px;
   border: 2px solid var(--boss);
@@ -956,7 +967,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  max-width: 820px;
+  width: 100%;
+  max-width: none;
   margin-top: 10px;
   font-size: 13px;
 }
@@ -1052,8 +1064,8 @@
 
 .mod-store.store-page .store-featured {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
 }
 
 .mod-store.store-page .store-feature {
@@ -1229,7 +1241,27 @@
   grid-template-columns: 1fr;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 640px) {
+  .mod-store.store-page {
+    padding-bottom: 136px;
+  }
+
+  .mod-store.store-page .store-featured {
+    grid-template-columns: 1fr;
+  }
+
+  .mod-store.store-page .store-feature {
+    min-height: 104px;
+    padding: 14px 76px 14px 14px;
+  }
+
+  .mod-store.store-page .store-feature__icon {
+    right: 12px;
+    width: 48px;
+    height: 48px;
+    font-size: 20px;
+  }
+
   .mod-store.store-page .store-cats__grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1241,6 +1273,10 @@
 
   .mod-store.store-page .store-hero__stats {
     width: 100%;
-    margin-left: 0;
+    margin: 4px 0 6px;
+  }
+
+  .mod-store.store-page .store-types {
+    margin-top: 10px;
   }
 }

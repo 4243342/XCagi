@@ -14,7 +14,6 @@
     <template #back><a href="/index.html" class="store-back"><i class="fa fa-arrow-left" aria-hidden="true"></i><span>返回官网</span></a></template>
     <template #stats>
       <span v-if="authStore.isLoggedIn"><strong>{{ purchasedCount }}</strong> 当前已购</span>
-      <router-link v-else :to="loginRoute" class="store-login-pill">登录查看已购</router-link>
     </template>
     <template #banner>
       <div v-if="authPrompt" class="store-auth-prompt" role="status">

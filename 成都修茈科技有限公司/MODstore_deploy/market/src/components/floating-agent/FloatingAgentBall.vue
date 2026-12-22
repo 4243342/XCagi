@@ -79,7 +79,7 @@ const ballRef = ref<HTMLButtonElement | null>(null)
 const DRAG_THRESHOLD_PX = 6
 /** 竖排：头像上 + 名称下（非胶囊） */
 const BALL_WIDTH_ESTIMATE = 72
-const CORP_BALL_WIDTH_ESTIMATE = 72
+const CORP_BALL_WIDTH_ESTIMATE = 104
 const BALL_HEIGHT_ESTIMATE = 88
 const CORP_BALL_HEIGHT_ESTIMATE = 88
 let isDragging = false
@@ -372,7 +372,7 @@ onBeforeUnmount(() => {
   touch-action: none;
   /* 面板打开时仍须高于 .butler-panel(20002)，否则拖不动 */
   z-index: 20005;
-  width: 72px;
+  width: auto;
   min-width: 72px;
   min-height: 88px;
   height: auto;
@@ -384,17 +384,16 @@ onBeforeUnmount(() => {
 }
 
 .butler-ball.butler-ball--corp-anchor .butler-ball__label {
-  display: block;
+  display: inline-block;
   box-sizing: border-box;
-  max-width: 100%;
-  padding: 2px 3px;
+  max-width: calc(100vw - 32px);
+  padding: 2px 6px;
   border-radius: 6px;
   background: #fff;
   color: #20274a;
   font-size: 11px;
-  line-height: 12px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  line-height: 14px;
+  white-space: nowrap;
   letter-spacing: 0;
   text-shadow: none;
 }
