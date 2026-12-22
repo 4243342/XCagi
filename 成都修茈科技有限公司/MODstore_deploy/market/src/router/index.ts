@@ -242,7 +242,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'employees',
         name: 'workbench-employees',
-        component: () => import('../views/MyEmployeesView.vue'),
+        component: () => import('@host/views/EmployeeWorkspaceView.vue'),
       },
       {
         path: 'my-employees',

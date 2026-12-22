@@ -57,6 +57,15 @@ function copyOrtWasmAssets() {
 }
 
 const apiProxyTarget = (process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8765').trim() || 'http://127.0.0.1:8765'
+/** 宿主（桌面端/管理端）API 前缀：本地联调时可指向宿主后端；未配置时沿用市场端后端。 */
+const hostApiProxyTarget = (process.env.VITE_HOST_API_PROXY_TARGET || '').trim()
+const HOST_API_PREFIXES = ['/api/conversation', '/api/conversations', '/api/agent', '/api/voice', '/api/mods', '/api/workspace', '/api/planner', '/api/settings'] as const
+function buildHostApiProxy() {
+  if (!hostApiProxyTarget) return {}
+  return Object.fromEntries(
+    HOST_API_PREFIXES.map((prefix) => [prefix, { target: hostApiProxyTarget, changeOrigin: true, ws: true }]),
+  )
+}
 
 export function normalizeBase(raw: string | undefined): string {
   const t = (raw || '').trim()
@@ -164,6 +173,7 @@ export default defineConfig(({ command }) => {
       fs: { allow: [__dirname, HOST_FRONTEND_SRC, HOST_FRONTEND_PUBLIC, path.resolve(__dirname, '../../../xc/mods')] },
       port: 5176,
       proxy: {
+        ...buildHostApiProxy(),
         '/api': {
           target: apiProxyTarget,
           changeOrigin: true,
