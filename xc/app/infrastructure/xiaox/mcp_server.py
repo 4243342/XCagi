@@ -167,7 +167,7 @@ def _production_server(app: Any):
                 )
             else:
                 invoke = bridge.invoke
-                if params.name in {"execute_action", "execute_read"} and arguments.get("tool_id") == "products":
+                if params.name in {"execute_action", "execute_read"} and arguments.get("tool_id") in ("products", "customers"):
                     invoke = partial(invoke, model_view=True)
                 result = await anyio.to_thread.run_sync(invoke, token(), params.name, arguments)
         except XiaoxBindingError as exc:

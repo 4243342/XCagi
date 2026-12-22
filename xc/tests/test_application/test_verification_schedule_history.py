@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, update
+from sqlalchemy.engine import Row
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime import goal_verification_task as checkpoint
@@ -13,7 +14,7 @@ from app.application.agent_runtime import verification_budget as budget
 from app.application.agent_runtime.goal_admission import INVENTORY_KEY
 from app.application.agent_runtime.verification_budget import JOB_KEY
 from app.db.models.agent import AgentRunRecord
-from app.infrastructure.xiaox.binding import XiaoxBindingStore
+from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.goal_verification_task import _finish, _review
 from tests.fixtures.goal_verification_task import review_task as review_task
@@ -42,7 +43,11 @@ def _resumable_review(state):
     return run, job
 
 
-def _assert_single_delivery(state):
+def _assert_single_delivery(state, *, cursor=None):
+    scan = {} if cursor is None else {"cursor": cursor, "limit": 2}
+    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository, **scan) == 1
+    if cursor is not None:
+        assert cursor["run_id"] == state.parent_id
     assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 0
     saved = state.drain(state.parent_id)
     assert saved.final_output["xiaox_result"]["business_completed"] is True
@@ -114,13 +119,47 @@ def test_repaired_schedule_recovers_original_review_once(pending_business_review
     assert state.repository.get(state.parent_id).metadata[JOB_KEY]["next_attempt_at"] is False
     assert store.receipt_snapshot(state.parent_id) == state.original_rows
     _make_due(state)
-    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 1
     _assert_single_delivery(state)
     assert store.receipt_snapshot(state.parent_id) == state.original_rows
 
 
 def _invalid_fields(**groups):
     return [(field, value) for field, values in groups.items() for value in values]
+
+
+def _damage_review(state, field, value, *, stale=False):
+    def block(run, _metadata):
+        run.final_output["xiaox_result"] = {"ok": False, "retryable": True}
+        run.status = "blocked"
+        run.metadata[JOB_KEY]["next_attempt_at"] = 0
+
+    _timeout(state)
+    if not stale:
+        state.store.update(state.run_id, block)
+    state.store.close(state.run_id, "goal_verification_timeout", generation=state.generation)
+    with state.actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, state.run_id)
+        original = row.payload_json
+        data = json.loads(original)
+        metadata = data["metadata"]
+        job, runtime = metadata[JOB_KEY], metadata["xiaox_runtime"]
+        if stale:
+            data["status"] = row.status = "blocked"
+            job["next_attempt_at"] = 0
+        if field in ("progress", "batch_checkpoint"):
+            runtime["verification_budget"] = {"model_calls": 0, "per_call_cost_units": 1}
+            job[field] = value
+        elif field == "runtime_goal_verification":
+            job["state"] = "needs_work"
+            metadata[field] = value
+        elif field in ("runtime_requests", "runtime_context", "_xiaox_input_data", "_xiaox_history"):
+            metadata[field] = value
+        elif field == "xiaox_result":
+            data["final_output"][field] = value
+        else:
+            runtime[field] = value
+        row.payload_json = json.dumps(data)
+        return original, row.payload_json
 
 
 @pytest.mark.parametrize(("field", "value"), _invalid_fields(
@@ -143,27 +182,7 @@ def _invalid_fields(**groups):
 ))
 def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field, value):
     state = review_task
-    _timeout(state)
-
-    def block(run, _metadata):
-        run.final_output["xiaox_result"] = {"ok": False, "retryable": True}
-        run.status = "blocked"
-        run.metadata[JOB_KEY]["next_attempt_at"] = 0
-
-    state.store.update(state.run_id, block)
-    state.store.close(state.run_id, "goal_verification_timeout", generation=state.generation)
-    with state.actor.factory.begin() as db:
-        row = db.get(AgentRunRecord, state.run_id)
-        original = row.payload_json
-        data = json.loads(original)
-        if field in ("runtime_requests", "runtime_context", "_xiaox_input_data", "_xiaox_history"):
-            data["metadata"][field] = value
-        elif field == "xiaox_result":
-            data["final_output"][field] = value
-        else:
-            data["metadata"]["xiaox_runtime"][field] = value
-        damaged = row.payload_json = json.dumps(data)
-
+    original, damaged = _damage_review(state, field, value)
     damaged_run = state.repository.get(state.run_id)
     if field in {
         "model_requests", "calls", "runtime_context", "_xiaox_history",
@@ -178,55 +197,32 @@ def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field
         row = db.get(AgentRunRecord, state.run_id)
         assert row.payload_json == damaged
         row.payload_json = original
-    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 1
-    assert checkpoint.enqueue_pending_goal_verifications(repository=state.repository) == 0
+    assert enqueue(repository=state.repository) == 1
+    assert enqueue(repository=state.repository) == 0
 
 
-@pytest.mark.parametrize(
-    "damage", ["call", "progress", "reports", "review", "context", "budget", "history"]
-)
+_STALE_DAMAGE = {
+    "call": ("calls", {"original": None}),
+    "progress": ("progress", ["unreadable"]),
+    "reports": ("batch_checkpoint", {"reports": 1, "batch_count": 1}),
+    "review": ("runtime_goal_verification", ["unreadable"]),
+    "context": ("runtime_context", ["bad"]),
+    "budget": ("active_budget", {"version": 1, "measured": [[0, 10**400]]}),
+    "history": ("_xiaox_history", [{"role": [], "content": "bad"}]),
+}
+
+
+@pytest.mark.parametrize("damage", _STALE_DAMAGE)
 def test_bad_call_does_not_block_another_original_review(
     pending_business_review, review_task, monkeypatch, damage
 ):
     state = pending_business_review
-    stale = review_task
-    _timeout(stale)
-    stale.store.close(stale.run_id, "goal_verification_timeout", generation=stale.generation)
-    with stale.actor.factory.begin() as db:
-        row = db.get(AgentRunRecord, stale.run_id)
-        data = json.loads(row.payload_json)
-        data["status"] = row.status = "blocked"
-        data["metadata"][JOB_KEY]["next_attempt_at"] = 0
-        runtime = data["metadata"]["xiaox_runtime"]
-        job = data["metadata"][JOB_KEY]
-        if damage == "call":
-            runtime["calls"] = {"original": None}
-        elif damage == "context":
-            data["metadata"]["runtime_context"] = ["bad"]
-        elif damage == "budget":
-            runtime["active_budget"] = {"version": 1, "measured": [[0, 10**400]]}
-        elif damage == "history":
-            data["metadata"]["_xiaox_history"] = [{"role": [], "content": "bad"}]
-        elif damage == "review":
-            job["state"] = "needs_work"
-            data["metadata"]["runtime_goal_verification"] = ["unreadable"]
-        else:
-            runtime["verification_budget"] = {"model_calls": 0, "per_call_cost_units": 1}
-            if damage == "progress":
-                job["progress"] = ["unreadable"]
-            else:
-                job["batch_checkpoint"] = {"reports": 1, "batch_count": 1}
-        damaged = row.payload_json = json.dumps(data)
-
+    _, damaged = _damage_review(review_task, *_STALE_DAMAGE[damage], stale=True)
     _make_due(state)
     _forbid_execution(monkeypatch)
-    cursor = {}
-    count = checkpoint.enqueue_pending_goal_verifications(repository=state.repository, cursor=cursor, limit=2)
-    assert count == 1
-    assert cursor["run_id"] == state.parent_id
-    _assert_single_delivery(state)
+    _assert_single_delivery(state, cursor={})
     with state.actor.factory() as db:
-        assert db.get(AgentRunRecord, stale.run_id).payload_json == damaged
+        assert db.get(AgentRunRecord, review_task.run_id).payload_json == damaged
 
 
 @pytest.mark.parametrize(("field", "value"), _invalid_fields(
@@ -238,6 +234,19 @@ def test_invalid_review_progress_cannot_admit_a_new_attempt(review_task, field, 
     run, job = _resumable_review(review_task)
     job[field] = value
     assert not checkpoint.resumable_verification(run, [], respect_backoff=False)
+
+
+def _watch_sql(bind, *, prefix="", siblings=None):
+    statements = []
+
+    @event.listens_for(bind, "before_cursor_execute")
+    def record(_conn, _cursor, statement, params, *_args):
+        values = params.values() if isinstance(params, dict) else params
+        relevant = "agent_runs" in statement if siblings is None else siblings.issubset(values)
+        if relevant and statement.startswith(prefix):
+            statements.append(statement)
+
+    return statements
 
 
 @pytest.mark.parametrize("count", [3, 201])
@@ -255,13 +264,7 @@ def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions,
     with budget.time_budget_write(parent.run_id), admission_sessions() as db:
         budget._time_reads(parent.run_id)["children"].update(snapshots)
         last = db.get(AgentRunRecord, children[-1].run_id)
-        statements = []
-
-        @event.listens_for(db.connection(), "before_cursor_execute")
-        def record(_conn, _cursor, statement, *_args):
-            if "agent_runs" in statement:
-                statements.append(statement)
-
+        statements = _watch_sql(db.connection())
         decode = mocker.spy(run_record_mapping, "_record_to_run")
         sqlite = db.get_bind().dialect.name == "sqlite"
         if sqlite:
@@ -312,8 +315,6 @@ def _timed_rows(sessions, ids):
 
 
 def test_clock_reads_every_payload_but_decodes_only_changes_per_call(admission_sessions, mocker):
-    from app.infrastructure.xiaox.binding import XiaoxBindingError
-
     metadata = _timed_rows(admission_sessions, ["first", "last"])
     repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions, auto_create=False)
     parent = repo.get("parent")
@@ -338,30 +339,54 @@ def test_clock_reads_every_payload_but_decodes_only_changes_per_call(admission_s
     assert len(captured.run(fold)) == 2 and decode.call_count == 5
     with budget.time_decode_scope():
         assert len(fold()) == 2 and decode.call_count == 7
+        # Receipt verification must never borrow a private cost/clock record.
+        budget._child_reader(repo, list(calls))("last").metadata.clear()
+        assert len(fold()) == 2 and decode.call_count == 9
         with admission_sessions.begin() as db:
             row = db.get(AgentRunRecord, "last")
             original = row.payload_json
             row.payload_json = original.replace('"user_id": "owner"', '"user_id": "other"')
             assert original != row.payload_json and len(original) == len(row.payload_json)
+        assert budget._child_reader(repo, list(calls), budget_only=True)("last").user_id == "other"
         with pytest.raises(XiaoxBindingError, match="归属"):
             fold()
         with admission_sessions.begin() as db:
             db.delete(db.get(AgentRunRecord, "last"))
+        assert budget._child_reader(repo, list(calls), budget_only=True)("last") is None
         with pytest.raises(XiaoxBindingError, match="归属"):
             fold()
+
+
+def test_timed_customer_queries_reread_cost_without_redecoding_siblings(
+    admission_sessions, trusted_actor, monkeypatch, tmp_path, mocker
+):
+    from tests.test_application.test_xiaox_plan_revisions import _time_budget_bridge
+
+    setup = _time_budget_bridge(trusted_actor, monkeypatch, tmp_path, ledger_factory=admission_sessions)
+    invoke, token = setup.bridge.invoke, setup.grant.mcp_token
+    action = {"tool_id": "customers", "action": "query"}
+    action["schema_digest"] = invoke(token, "capability_describe", action)["capability"]["schema_digest"]
+
+    def query(name):
+        result = invoke(token, "execute_action", dict(action, call_id=name, params={"keyword": name}))
+        assert result["verified"]
+        return result["run_id"]
+
+    siblings = {query("lookup"), query("refine")}
+    decode = mocker.spy(setup.store.repository, "_record_to_run")
+    batches = _watch_sql(admission_sessions.kw["bind"], prefix="SELECT", siblings=siblings)
+    query("finish")
+    rows = [call.args[0] for call in decode.call_args_list if isinstance(call.args[0], Row)]
+    observed = [row.run_id for row in rows if row.run_id in siblings]
+    assert len(batches) >= 2
+    assert sorted(observed) == sorted(siblings)
 
 
 def test_lease_settlement_rereads_all_closed_intervals_in_ordered_batches(admission_sessions):
     _timed_rows(admission_sessions, [f"child-{i:03}" for i in reversed(range(201))])
     current = SimpleNamespace(run_id="parent", lease_owner="worker", user_id="owner", tenant_id="")
     with admission_sessions.begin() as db:
-        reads = []
-
-        @event.listens_for(db.connection(), "before_cursor_execute")
-        def record(_conn, _cursor, statement, *_args):
-            if statement.startswith("SELECT") and "agent_runs" in statement:
-                reads.append(statement)
-
+        reads = _watch_sql(db.connection(), prefix="SELECT")
         assert not budget.observe_queue_time(db, current, now="unused")
         assert len(reads) == 5
         if db.get_bind().dialect.name == "postgresql":

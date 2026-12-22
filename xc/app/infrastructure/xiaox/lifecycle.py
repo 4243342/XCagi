@@ -814,13 +814,6 @@ def publication_error_in_session(
     return None
 
 
-def _child_reader(repository: Any, ids: list[str]):
-    """One fresh read per observation boundary, including each CAS retry."""
-    many = getattr(repository, "get_many", None)
-    rows = many(ids) if len(ids) > 1 and callable(many) else None
-    return rows.get if rows is not None else repository.get
-
-
 def claim_call_in_store(
     store: Any,
     run_id: str,
@@ -838,6 +831,7 @@ def claim_call_in_store(
     schema_digest: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     from app.application.agent_orchestrator.run_models import utc_now_iso
+    from app.application.agent_runtime.verification_budget import _child_reader
     from app.application.tenant_workspace_prefs import workspace_execution_level
     from app.domain.task_lifecycle.budget import budget_exceeded_payload
     from app.domain.task_lifecycle.subtask_contract import schema_check_scope
@@ -1086,7 +1080,9 @@ def claim_call_in_store(
             # Cost may change during verification. Re-read at the budget fence.
             if siblings and set(siblings) != set(run.metadata.get("child_results") or {}):
                 siblings = []
-            child_commitments = unaccounted_child_budget(run, _child_reader(store.repository, siblings))
+            child_commitments = unaccounted_child_budget(
+                run, _child_reader(store.repository, siblings, budget_only=True)
+            )
         except SubtaskContractError as exc:
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         if budget_exceeded_payload(

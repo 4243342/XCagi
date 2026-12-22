@@ -130,7 +130,7 @@ _TIME_DECODE: ContextVar[Any] = ContextVar("agent_time_decode", default=None)
 
 @contextmanager
 def time_decode_scope():
-    """Reuse private clock reads only for identical SQL (run_id, payload_json) rows."""
+    """Reuse private clock and cost reads only for identical SQL (run_id, payload_json) rows."""
     @lru_cache(maxsize=128)
     def cached(read, row):
         return read(row)
@@ -148,6 +148,25 @@ def time_decode_scope():
         _TIME_DECODE.reset(token)
         cached.cache_clear()
         cached = None  # A copied context must not repopulate this request's cache.
+
+
+def _child_reader(repository, ids, *, budget_only=False, observed=None):
+    """Reread every boundary. Only private budget calculations may borrow a decoded run."""
+    many = getattr(repository, "get_many", None)
+    if len(ids) <= 1 or not callable(many):
+        return repository.get
+    options: dict[str, Any] = {}
+    if budget_only:
+        from app.application.agent_orchestrator import run_sql_repository
+
+        sql = run_sql_repository.SQLAlchemyAgentRunRepository
+        if isinstance(repository, sql):
+            if observed is not None:
+                options["observed"] = observed
+            if (decode := _TIME_DECODE.get()) and getattr(many, "__func__", None) is sql.get_many:
+                options["_decode"] = decode
+    rows = many(ids, **options)
+    return rows.get if rows is not None else repository.get
 
 
 def _time_reads(run_id):
@@ -433,25 +452,14 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
     for call_id, call in calls.items():
         if child_id := call.get("child_run_id"):
             first_calls.setdefault(child_id, call_id)
-    many = getattr(repository, "get_many", None)
     reads = _time_reads(run.run_id)
-    children = None
     payloads = {}
-    if len(first_calls) > 1 and callable(many):
-        from app.application.agent_orchestrator import run_sql_repository
-
-        # The SQL decoder checks the row identity. Keep its source until this CAS only.
-        ids = sorted(first_calls)
-        sql = run_sql_repository.SQLAlchemyAgentRunRepository
-        if reads and isinstance(repository, sql):
-            if (decode := _TIME_DECODE.get()) and getattr(many, "__func__", None) is sql.get_many:
-                children = many(ids, observed=payloads, _decode=decode)
-            else:
-                children = many(ids, observed=payloads)
-        else:
-            children = many(ids)
+    if first_calls:
+        read_child = _child_reader(
+            repository, sorted(first_calls), budget_only=bool(reads), observed=payloads
+        )
     for child_id, call_id in first_calls.items():
-        child = children.get(child_id) if children is not None else repository.get(child_id)
+        child = read_child(child_id)
         if child is None or not _owned_time_child(run, child, calls[call_id]):
             raise XiaoxBindingError("evidence_mismatch", "原子任务时间账的归属或调用绑定已变化")
         if reads:

@@ -133,6 +133,8 @@ def test_computer_observe_projection_hint_is_scoped_to_ui_tasks():
     "complete", "first_only", "wrong_price", "wrong_order", "missing_key", "wrong_position",
     "extra", "schema_only", "feedback", "altered_call", "count_only", "wrong_marker",
     "no_price", "split", "single_total", "padded", "duplicate", "missing_batch",
+    "initial:count_only", "initial:wrong_count", "initial:first_only", "initial:marker",
+    "initial:extra", "initial:missing_batch", "initial:schema_only", "initial:repeat",
 ])
 def test_product_roster_checks_the_delivered_answer(setup_runtime, case):
     from app.application.agent_runtime.public_result import public_runtime_result
@@ -147,8 +149,12 @@ def test_product_roster_checks_the_delivered_answer(setup_runtime, case):
     )
 
     task = "按顺序查询以下产品型号的档案，标出未找到的型号：001、B2、C3"
+    initial = case.startswith("initial:")
+    if initial:
+        case = case.split(":")[1]
+        task = "只报已匹配总数：001、B2、C3" + ("、001" if case == "repeat" else "")
     store = _receipt_basis_store(task)
-    if case in {"feedback", "count_only"}:
+    if not initial and case in {"feedback", "count_only"}:
         runtime._apply_user_feedback(store.run, {"waiting_input": {"question": "怎么展示？"}}, "只报已匹配总数", None)
     def query(params, data, **details):
         row = receipt()
@@ -188,6 +194,8 @@ def test_product_roster_checks_the_delivered_answer(setup_runtime, case):
     lines = ["001 甲 0", "B2 未找到", "C3 丙|货 7"]
     body = {"first_only": lines[0], "wrong_price": "001 甲 7\nB2 未找到\nC3 丙|货 0",
             "wrong_order": "\n".join(lines[::-1]), "count_only": "2"}.get(case, marker)
+    if initial and case not in {"first_only", "marker"}:
+        body = "3" if case == "wrong_count" else "2"
     if case == "wrong_marker":
         body = '{"receipt_columns":["customer_name","contact_phone"]}'
     if case == "padded":

@@ -207,7 +207,7 @@ def product_records(params, call):
     return records
 
 
-def product_reply(order, rows, output="", answers=()):
+def product_reply(order, rows, output="", answers=(), *, initial_count=""):
     from html import escape
 
     from tabulate import tabulate
@@ -225,10 +225,10 @@ def product_reply(order, rows, output="", answers=()):
         if not batch or records.keys() & batch.keys():
             return ""
         records.update(batch)
-    if not records or records.keys() != set(order):
+    if not records or len(records) != len(order) or records.keys() != set(order):
         return ""
-    if answers:
-        latest = str(answers[-1].get("answer") or "").strip()
+    if answers or initial_count:
+        latest = str(answers[-1].get("answer") or "").strip() if answers else initial_count
         count = sum(record[-1] for record in records.values())
         return _count_reply(latest, output, count, products=True) or ""
 
@@ -246,6 +246,8 @@ def product_reply(order, rows, output="", answers=()):
 
 def ordered_read_hint(contract):
     if (contract.get("scope") or {}).get("completion_basis") == "receipts":
+        if count_roster(contract)[1]:
+            return "按原名单批量核对。完整回执已核验且含 matched_count 时，只回答已匹配总数，无需再读明细。"
         if contact_order(contract):
             return f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。"
         if product_order(contract):
@@ -272,12 +274,20 @@ def ordered_reply(contract, rows, output="", answers=(), *, marker=None):
     if marker in (None, PRODUCT_COLUMNS) and (order := product_order(contract)):
         return product_reply(order, rows, output, answers)
     if marker is None:
-        text = (contract.get("request") or {}).get("text") or ""
-        match = re.fullmatch(rf"({_COUNT_REQUEST})\s*[：:]\s*(?P<names>.+)", text.strip(), re.S)
-        if match and match["matched"] and (names := _roster_names(match["names"])):
+        count, names = count_roster(contract)
+        if names:
+            if any((row.get("tool_id"), row.get("action")) == ("products", "query") for row in rows):
+                return product_reply(names, rows, output, answers, initial_count=count)
             if any(_customer_read(row) for row in rows):
-                return contact_reply(names, rows, output, answers, initial_count=match[1])
+                return contact_reply(names, rows, output, answers, initial_count=count)
     return None
+
+
+def count_roster(contract):
+    """The receipt determines the entity. A count never requests a table."""
+    text = (contract.get("request") or {}).get("text") or ""
+    match = re.fullmatch(rf"({_COUNT_REQUEST})\s*[：:]\s*(?P<names>.+)", text.strip(), re.S)
+    return (match[1], _roster_names(match["names"])) if match and match["matched"] else ("", [])
 
 
 CONTACT_COLUMNS = '{"receipt_columns":["customer_name","contact_phone"]}'
@@ -306,6 +316,44 @@ def _customer_read(row):
         action == ("business_db", "read")
         and isinstance(params, dict) and params.get("entity") == "customers"
     )
+
+
+def _covers_contacts(keys, data, absent, key):
+    if not isinstance(data, list) or not isinstance(absent, list) or (absent and key == "id"):
+        return False
+    if any(not isinstance(item, dict) or (key == "id" and item.get("is_active") is not True) for item in data):
+        return False
+    seen = [item.get(key) for item in data] + absent
+    if not isinstance(keys, list) or not all(type(k) in (int, str) for k in keys + seen):
+        return False
+    return len(set(seen)) == len(seen) and set(seen) == set(keys)
+
+
+def catalog_summary(goal, arguments, call):
+    """Project a literal roster only after checking every public hit and miss."""
+    if arguments.get("action") != "query" or arguments.get("tool_id") != call.get("tool_id"):
+        return None
+    count, order = count_roster(goal)
+    customers = call.get("tool_id") == "customers"
+    if not count:
+        order = [] if customers else product_order(goal)
+    params, output = arguments.get("params"), call.get("output")
+    field = "customer_names" if customers else "model_numbers"
+    if not order or params != {field: order} or len(set(order)) != len(order):
+        return None
+    if customers:
+        if (call.get("action") != "query"
+                or call.get("status") != "completed" or call.get("params") != params
+                or not isinstance(output, dict) or output.get("success") is not True
+                or not _covers_contacts(order, output.get("data"), output.get("missing_names"), "customer_name")):
+            return None
+    elif not product_records(params, call):
+        return None
+    summary = {"success": True, "matched_count": len(output["data"])}
+    if not count:
+        summary.update((k, output[k]) for k in ("missing_positions", "missing_model_numbers"))
+        summary["receipt_columns"] = list(PRODUCT_FIELDS)
+    return summary
 
 
 def contact_reply(order, rows, output="", answers=(), *, initial_count="") -> str:
@@ -341,14 +389,7 @@ def contact_reply(order, rows, output="", answers=(), *, initial_count="") -> st
             if result.get("unique_active_names") is not True:
                 return ""
             field, key, keys = "unit_name", "id", params.get("ids")
-        if not isinstance(data, list) or not isinstance(absent, list) or (absent and key == "id"):
-            return ""
-        if any(not isinstance(item, dict) or (key == "id" and item.get("is_active") is not True) for item in data):
-            return ""
-        seen = [item.get(key) for item in data] + absent
-        if not isinstance(keys, list) or not all(type(k) in (int, str) for k in keys + seen):
-            return ""
-        if len(set(seen)) != len(seen) or set(seen) != set(keys):
+        if not _covers_contacts(keys, data, absent, key):
             return ""
         for item in data:
             name = item.get(field)

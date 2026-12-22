@@ -226,11 +226,7 @@ _AUTHORITY_KEYS = frozenset(
 
 def _catalog_view(binding, arguments, receipt):
     """Summarize a complete roster for MCP only. task_evidence still reads the original."""
-    from app.domain.task_lifecycle.runtime_receipts import (
-        PRODUCT_FIELDS,
-        product_order,
-        product_records,
-    )
+    from app.domain.task_lifecycle.runtime_receipts import catalog_summary
 
     goal = binding.run.metadata.get("runtime_goal_contract") or {}
     calls = receipt.get("tool_calls") or []
@@ -246,18 +242,20 @@ def _catalog_view(binding, arguments, receipt):
     if not all(isinstance(value, dict) for value in (metadata, verification, manifest)):
         return receipt
     check = metadata.get("verification_contract")
-    order = product_order(goal)
-    if (not order or arguments.get("params") != {"model_numbers": order}
-            or not product_records(arguments["params"], call)
-            or not isinstance(check, dict) or check.get("read_only") is not True
-            or verification.get("status") != "verified" or manifest.get("complete") is not True):
+    if (not isinstance(check, dict) or check.get("read_only") is not True
+            or verification.get("status") != "verified" or manifest.get("complete") is not True
+            or not (summary := catalog_summary(goal, arguments, call))):
         return receipt
-    output = call["output"]
-    summary = {k: output[k] for k in ("success", "missing_positions", "missing_model_numbers")}
-    summary.update(matched_count=len(output["data"]), receipt_columns=list(PRODUCT_FIELDS))
-    view = {k: v for k, v in receipt.items() if k not in {"call_receipts", "result_manifest"}}
-    view["tool_calls"] = [{**{k: v for k, v in call.items() if k != "metadata"}, "output": summary}]
-    return view
+    # Only the model view is reduced. Do not echo names via params, manifest or step evidence.
+    view = {k: receipt[k] for k in (
+        "call_id", "run_id", "task_id", "status", "success", "verified", "ai_cost_units_total",
+        "needs_user_input", "pending_approval", "reconciliation_required",
+    ) if k in receipt}
+    view["verification"] = {k: verification[k] for k in (
+        "protocol", "status", "accepted", "independently_verified_steps", "contract_only_steps"
+    ) if k in verification}
+    public = {k: call[k] for k in ("call_id", "tool_id", "action", "status", "cost_units") if k in call}
+    return {**view, "tool_calls": [{**public, "output": summary}]}
 
 
 class XiaoxToolBridge:
@@ -895,7 +893,7 @@ class XiaoxToolBridge:
             # _evidence. Preserve the projected read identity on validation refusals.
             if host_read and "call_id" not in observed:
                 return {**observed, "call_id": arguments["call_id"]}
-            if model_view and name == "execute_action" and arguments.get("tool_id") == "products":
+            if model_view and name == "execute_action":
                 return _catalog_view(binding, arguments, observed)
             return observed
 

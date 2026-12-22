@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -10,21 +11,18 @@ from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 from app.application.agent_orchestrator.run_models import AgentRun, ToolCall
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
+from app.infrastructure.xiaox import receipts
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
+from app.infrastructure.xiaox.receipts import resume_error
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.result_verification import _adapter
 
 
 def _invoke(bridge, token, name, arguments):
     if name == "execute_action":
-        description = bridge.invoke(
-            token,
-            "capability_describe",
-            {
-                "tool_id": arguments["tool_id"],
-                "action": arguments["action"],
-            },
-        )
+        spec = {key: arguments[key] for key in ("tool_id", "action")}
+        description = bridge.invoke(token, "capability_describe", spec)
         arguments = {"schema_digest": description["capability"]["schema_digest"], **arguments}
     return bridge.invoke(token, name, arguments)
 
@@ -36,14 +34,8 @@ def official_customers_output(actor, keyword):
 
     with tenant_scope(actor.tenant_id):
         raw = get_customer_app_service().get_all(keyword=keyword, page=1, per_page=20)
-    official = json_safe(
-        {
-            "success": bool(raw.get("success")),
-            "data": raw.get("data", []),
-            "total": raw.get("total"),
-            "raw": raw,
-        }
-    )
+    success, data = bool(raw.get("success")), raw.get("data", [])
+    official = json_safe({"success": success, "data": data, "total": raw.get("total"), "raw": raw})
     if official["success"] is not True or not official["data"]:
         raise AssertionError(f"official customers readback missing for {keyword!r}: {official}")
     return official
@@ -81,12 +73,9 @@ def _bind_goal(run, *, kind="write", requirements=None):
     run.metadata["runtime_type"] = "xiaox"
     contract = build_goal_contract(run)
     run.metadata.update(runtime_goal_contract=contract, runtime_goal_digest=contract["digest"])
-    freeze_inventory(
-        run,
-        requirements
-        if requirements is not None
-        else official_inventory_requirements(run, kind=kind),
-    )
+    if requirements is None:
+        requirements = official_inventory_requirements(run, kind=kind)
+    freeze_inventory(run, requirements)
 
 
 def _make_bridge(
@@ -129,20 +118,13 @@ def _make_bridge(
 
 @pytest.fixture
 def bridge_setup(trusted_actor, monkeypatch, tmp_path, request):
+    hierarchy = ("lookup", "refine", "finish", "later")
     return _make_bridge(
         trusted_actor,
         monkeypatch,
         tmp_path,
         kind=getattr(request, "param", "read"),
-        customer_names=(
-            "lookup",
-            "refine",
-            "finish",
-            "later",
-            "overlap",
-            "direct",
-            "new-parent-evidence",
-        ),
+        customer_names=(*hierarchy, "overlap", "direct", "new-parent-evidence"),
     )
 
 
@@ -197,7 +179,8 @@ def test_authority_arguments_and_unbound_tools_never_publish_tasks(bridge_setup)
             _execute(setup, _action_args("customers", "query", params, call_id="attack"))
         assert error.value.code == "identity_override"
     with pytest.raises(XiaoxBindingError):
-        _execute(setup, _action_args("aiopen", "chat", {"message": "re-enter"}, call_id="recursive"))
+        args = _action_args("aiopen", "chat", {"message": "re-enter"}, call_id="recursive")
+        _execute(setup, args)
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
     assert len(setup.store.repository.list_recent()) == 1
 
@@ -226,24 +209,29 @@ def test_inactive_run_cannot_dispatch_with_a_live_grant(bridge_setup, monkeypatc
     assert setup.store.repository.get(run.run_id).to_dict() == before
 
 
+def _failing_dispatch(setup, monkeypatch, failure):
+    dispatch = Mock(side_effect=failure)
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", dispatch)
+    return _action_args("customers", "query", {}, call_id="first")
+
+
+def _evidence(setup, call_id):
+    return setup.bridge.invoke(setup.grant.mcp_token, "task_evidence", {"call_id": call_id})
+
+
 def test_dispatch_exception_settles_child_and_releases_next_call(bridge_setup, monkeypatch):
     setup = bridge_setup
-
-    def fail_before_tool(_run_id):
-        raise AssertionError("vendored source mismatch")
-
-    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", fail_before_tool)
-    args = _action_args("customers", "query", {}, call_id="first")
+    args = _failing_dispatch(setup, monkeypatch, AssertionError("vendored source mismatch"))
     with pytest.raises(AssertionError, match="vendored source mismatch"):
         _execute(setup, args)
-    first = setup.bridge.invoke(setup.grant.mcp_token, "task_evidence", {"call_id": "first"})
+    first = _evidence(setup, "first")
     assert first["status"] == "failed"
     assert setup.store.repository.get(first["run_id"]).status == "failed"
     assert setup.store.get(setup.run.run_id).metadata.get("reserved_cost_units", 0) == 0
 
     with pytest.raises(AssertionError, match="vendored source mismatch"):
         _execute(setup, args, call_id="second")
-    next_call = setup.bridge.invoke(setup.grant.mcp_token, "task_evidence", {"call_id": "second"})
+    next_call = _evidence(setup, "second")
     assert next_call["status"] == "failed"
     assert next_call["run_id"] != first["run_id"]
 
@@ -253,14 +241,9 @@ def test_dispatch_exception_settles_child_and_releases_next_call(bridge_setup, m
 )
 def test_operational_dispatch_failure_returns_original_receipt(bridge_setup, monkeypatch, failure):
     setup = bridge_setup
-
-    def fail_before_tool(_run_id):
-        raise failure
-
-    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", fail_before_tool)
-    args = _action_args("customers", "query", {}, call_id="first")
+    args = _failing_dispatch(setup, monkeypatch, failure)
     result = _execute(setup, args)
-    original = setup.bridge.invoke(setup.grant.mcp_token, "task_evidence", {"call_id": "first"})
+    original = _evidence(setup, "first")
     assert result["status"] == original["status"] == "failed"
     assert result["run_id"] == original["run_id"]
     assert result["verified"] is False
@@ -304,7 +287,9 @@ def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(
     found = setup.bridge.invoke(
         setup.grant.mcp_token, "capability_search", {"query": "customers.create"}
     )
-    assert any(row["tool_id"] == "customers" and row["action"] == "create" for row in found["capabilities"])
+    assert any(
+        row["tool_id"] == "customers" and row["action"] == "create" for row in found["capabilities"]
+    )
     first = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
     assert first["pending_approval"] is True and first["verified"] is False
     assert first["call_id"].startswith("action_")
@@ -315,20 +300,20 @@ def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(
     assert "call_id" not in args and "schema_digest" not in args
 
 
-def _publish_customer_create(setup):
+def _reopen_customer_create(setup, invalidate=None):
     args = _create_args()
     setup.bridge.invoke(
         setup.grant.mcp_token, "capability_describe", {"tool_id": "customers", "action": "create"}
     )
-    return args
+    if invalidate is not None:
+        setup.store.update(setup.run.run_id, invalidate)
+    store = XiaoxBindingStore(setup.store.repository)
+    return XiaoxToolBridge(store, setup.bridge.orchestrator), args
 
 
 def test_published_contract_survives_reopened_bridge_with_original_approval(bridge_setup):
     setup = bridge_setup
-    args = _publish_customer_create(setup)
-    reopened = XiaoxToolBridge(
-        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
-    )
+    reopened, args = _reopen_customer_create(setup)
     first = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
     assert first["status"] == "waiting_user"
     assert first["pending_approval"] is True and first["verified"] is False
@@ -344,7 +329,6 @@ def test_published_contract_survives_reopened_bridge_with_original_approval(brid
 )
 def test_published_contract_snapshot_fails_closed(bridge_setup, invalidated, error_code):
     setup = bridge_setup
-    args = _publish_customer_create(setup)
 
     def invalidate(_run, metadata):
         snapshot = metadata["published_contracts"]
@@ -353,10 +337,7 @@ def test_published_contract_snapshot_fails_closed(bridge_setup, invalidated, err
         else:
             snapshot["entries"] = dict.fromkeys(snapshot["entries"], "0" * 64)
 
-    setup.store.update(setup.run.run_id, invalidate)
-    reopened = XiaoxToolBridge(
-        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
-    )
+    reopened, args = _reopen_customer_create(setup, invalidate)
     result = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
     assert result["status"] == "not_started"
     assert result["error_code"] == error_code
@@ -379,12 +360,12 @@ def test_changed_write_cannot_reuse_an_approved_request_identity(bridge_setup):
 _WORKFLOW_TOOL = "app.application.facades.tools_facade.execute_registered_workflow_tool"
 
 
-def _new_goal(setup, message, *, kind):
+def _new_goal(setup, message, *, kind, **grant_options):
     run = AgentRun(user_id=setup.run.user_id, message=message, status="running")
     run.metadata["runtime_context"] = setup.actor.context
     _bind_goal(run, kind=kind)
     setup.store.repository.save(run)
-    return run, setup.store.create(run.run_id)
+    return run, setup.store.create(run.run_id, **grant_options)
 
 
 def _customer_query(bridge, grant, keyword, **extra):
@@ -392,36 +373,15 @@ def _customer_query(bridge, grant, keyword, **extra):
     return _invoke(bridge, grant.mcp_token, "execute_action", args)
 
 
-def test_duplicate_read_reuses_completed_receipt_instead_of_rerunning(bridge_setup, monkeypatch):
+def _track_customer_queries(monkeypatch, *, unavailable=None):
     from app.application.facades.tools_facade import execute_registered_workflow_tool
 
-    setup = bridge_setup
-    _, grant = _new_goal(setup, "查询客户", kind="read")
     dispatched = []
 
     def dispatch(tool, action, params):
-        dispatched.append((tool, action, params))
-        return execute_registered_workflow_tool(tool, action, params)
-
-    monkeypatch.setattr(_WORKFLOW_TOOL, dispatch)
-    first = _customer_query(setup.bridge, grant, "first")
-    assert first["verified"] is True
-    second = _customer_query(setup.bridge, grant, "first", call_id="fresh-model-id")
-    assert second["duplicate_suppressed"] is True
-    assert second["call_id"] == first["call_id"]
-    assert len(dispatched) == 1
-
-
-def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monkeypatch):
-    from app.application.facades.tools_facade import execute_registered_workflow_tool
-
-    setup = bridge_setup
-    run, grant = _new_goal(setup, "查询产品并按结果继续查询", kind="write")
-    dispatched = []
-
-    def dispatch(tool, action, params):
-        dispatched.append((tool, action, params["keyword"]))
-        if params["keyword"] == "unavailable":
+        value = params["keyword"] if unavailable is not None else params
+        dispatched.append((tool, action, value))
+        if unavailable is not None and value == unavailable:
             return {
                 "success": False,
                 "message": "查询资源暂时不可用",
@@ -431,6 +391,24 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
         return execute_registered_workflow_tool(tool, action, params)
 
     monkeypatch.setattr(_WORKFLOW_TOOL, dispatch)
+    return dispatched
+
+
+def test_duplicate_read_reuses_completed_receipt_instead_of_rerunning(bridge_setup, monkeypatch):
+    _, grant = _new_goal(bridge_setup, "查询客户", kind="read")
+    dispatched = _track_customer_queries(monkeypatch)
+    first = _customer_query(bridge_setup.bridge, grant, "first")
+    assert first["verified"] is True
+    second = _customer_query(bridge_setup.bridge, grant, "first", call_id="fresh-model-id")
+    assert second["duplicate_suppressed"] is True
+    assert second["call_id"] == first["call_id"]
+    assert len(dispatched) == 1
+
+
+def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monkeypatch):
+    setup = bridge_setup
+    run, grant = _new_goal(setup, "查询产品并按结果继续查询", kind="write")
+    dispatched = _track_customer_queries(monkeypatch, unavailable="unavailable")
     first = _customer_query(setup.bridge, grant, "first", call_id="first")
     assert first["verified"] is True, first.get("verification")
     assert first["feedback"]["disposition"] == "continue_remaining_plan"
@@ -469,7 +447,6 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
     reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=setup.actor.factory))
     renewed = reopened.create(run.run_id)
     bridge = XiaoxToolBridge(reopened, setup.bridge.orchestrator)
-    from app.infrastructure.xiaox.receipts import resume_error
 
     assert resume_error(reopened, renewed.binding, reopened.receipt_snapshot(run.run_id)) == ""
     # Replanning uses new work on the original parent; it cannot mutate any
@@ -497,6 +474,12 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
     ]
 
 
+def _report(check_id, source, code, *, ready=True, **evidence):
+    state = "passed" if ready else "unavailable"
+    check = {"check_id": check_id, "status": state, "source": source, "evidence": evidence}
+    return {"status": "verified" if ready else "inconclusive", "code": code, "checks": [check]}
+
+
 def test_acknowledged_child_completion_uses_original_independent_readback(
     bridge_setup, monkeypatch, tmp_path
 ):
@@ -512,11 +495,9 @@ def test_acknowledged_child_completion_uses_original_independent_readback(
     with sqlite3.connect(source) as db:
         db.execute("CREATE TABLE result (request_id TEXT PRIMARY KEY, completed INTEGER)")
         db.execute("INSERT INTO result VALUES ('original-request', 0)")
-    dispatched = []
-
-    def dispatch(*args):
-        dispatched.append(args)
-        return {"success": False, "execution_state": "pending", "request_id": "original-request"}
+    pending = {"success": False, "execution_state": "pending", "request_id": "original-request"}
+    dispatch = Mock(side_effect=lambda *_: pending.copy())
+    dispatched = dispatch.call_args_list
 
     def readback(**kwargs):
         with sqlite3.connect(source) as db:
@@ -525,24 +506,17 @@ def test_acknowledged_child_completion_uses_original_independent_readback(
                 (kwargs["output"]["request_id"],),
             ).fetchone()
         ready = row == (1,)
-        return {
-            "status": "verified" if ready else "inconclusive",
-            "code": "original_result_observed" if ready else "original_result_pending",
-            "checks": [
-                {
-                    "check_id": "original_request",
-                    "status": "passed" if ready else "unavailable",
-                    "source": "independent_sqlite_connection",
-                    "evidence": {"request_id": "original-request", "completed": ready},
-                }
-            ],
-        }
+        return _report(
+            "original_request",
+            "independent_sqlite_connection",
+            "original_result_observed" if ready else "original_result_pending",
+            ready=ready,
+            request_id="original-request",
+            completed=ready,
+        )
 
     monkeypatch.setattr(_WORKFLOW_TOOL, dispatch)
-    monkeypatch.setattr(
-        "app.application.agent_orchestrator.verification_readback.verify_independent_result",
-        readback,
-    )
+    _adapter(monkeypatch, readback)
     args = _action_args("customers", "query", {}, call_id="original")
     first = _execute(setup, args)
     assert first["status"] == "running" and first["verified"] is False
@@ -557,7 +531,7 @@ def test_acknowledged_child_completion_uses_original_independent_readback(
     setup.bridge.orchestrator.retry_run(first["run_id"], requested_by=setup.run.user_id)
     completed = setup.bridge.orchestrator.execute_dispatched_run(first["run_id"])
     assert completed.status == "completed"
-    receipt = _invoke(setup.bridge, setup.grant.mcp_token, "task_evidence", {"call_id": "original"})
+    receipt = _evidence(setup, "original")
     assert receipt["verified"] is True and receipt["status"] == "completed"
     assert receipt["run_id"] == first["run_id"] and receipt["task_id"] == first["task_id"]
     assert receipt["tool_calls"][0]["output"] == original
@@ -585,22 +559,11 @@ def test_read_executes_controlled_chain_and_replays_persisted_receipt(
         calls.append((tool, action))
         return {"success": True, "data": [{"model_number": "fixture", "price": 12}]}
 
+    def readback(**_):
+        return _report("business_read", "business_db", "result_verified", scope="independent_read")
+
     monkeypatch.setattr(_WORKFLOW_TOOL, dispatch)
-    monkeypatch.setattr(
-        "app.application.agent_orchestrator.verification_readback.verify_independent_result",
-        lambda **_kwargs: {
-            "status": "verified",
-            "code": "result_verified",
-            "checks": [
-                {
-                    "check_id": "business_read",
-                    "status": "passed",
-                    "source": "business_db",
-                    "evidence": {"scope": "independent_read"},
-                }
-            ],
-        },
-    )
+    _adapter(monkeypatch, readback)
     args = _action_args(tool_id, action, params, call_id="read")
     receipt = _execute(setup, args)
     child = setup.store.repository.get(receipt["run_id"])
@@ -624,13 +587,11 @@ def test_lost_claim_without_child_cannot_be_replayed(bridge_setup):
     setup.store.claim_call(
         setup.run.run_id,
         "lost",
-        tool_id="customers",
-        action="create",
-        params={"unit_name": "fixture"},
+        **_create_args(),
         read_only=False,
         generation=setup.grant.binding.metadata["generation"],
     )
-    active = _invoke(setup.bridge, setup.grant.mcp_token, "task_evidence", {"call_id": "lost"})
+    active = _evidence(setup, "lost")
     assert active["status"] == "claimed"
     assert active["in_progress"] is True
     setup.store.close(setup.run.run_id, "interrupted")
@@ -642,11 +603,14 @@ def test_lost_claim_without_child_cannot_be_replayed(bridge_setup):
     assert len(setup.store.repository.list_recent()) == 1
 
 
+def _drop_child_ack(_run, metadata):
+    metadata["calls"]["original"].update(child_run_id="")
+
+
 @pytest.mark.parametrize("bound", [False, True])
 def test_original_child_receipt_never_follows_a_replacement_attempt(bridge_setup, bound):
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord
     from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
-    from app.infrastructure.xiaox.receipts import read_call_receipt
 
     setup = bridge_setup
     receipt = _original_customer_request(setup)
@@ -661,33 +625,22 @@ def test_original_child_receipt_never_follows_a_replacement_attempt(bridge_setup
     # repository correctly refuses to manufacture this replacement attempt.
     with setup.actor.factory.begin() as db:
         record = db.get(AgentRunRecord, original.run_id)
-        db.add(
-            AgentRunRecord(
-                run_id=replacement.run_id,
-                user_id=record.user_id,
-                status=record.status,
-                intent=record.intent,
-                plan_id=record.plan_id,
-                message=record.message,
-                payload_json=json.dumps(replacement.to_dict(), ensure_ascii=False),
-                created_at=record.created_at,
-                updated_at=record.updated_at,
-            )
-        )
+        fields = ("user_id", "status", "intent", "plan_id", "message", "created_at", "updated_at")
+        duplicate = AgentRunRecord(**{field: getattr(record, field) for field in fields})
+        duplicate.run_id = replacement.run_id
+        duplicate.payload_json = json.dumps(replacement.to_dict(), ensure_ascii=False)
+        db.add(duplicate)
         task = db.query(AgentTaskRecord).filter_by(active_run_id=original.run_id).one()
         task.active_run_id = replacement.run_id
         task.attempt = 2
         task.run_count = 2
         db.query(AgentRunRecord).filter_by(run_id=original.run_id).delete()
     if not bound:
-        setup.store.update(
-            setup.run.run_id,
-            lambda _run, metadata: metadata["calls"]["original"].update(child_run_id=""),
-        )
+        setup.store.update(setup.run.run_id, _drop_child_ack)
     reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=setup.actor.factory))
     binding = reopened.get(setup.run.run_id)
     call = binding.metadata["calls"]["original"]
-    result = read_call_receipt(reopened, binding, call)
+    result = receipts.read_call_receipt(reopened, binding, call)
     assert result["status"] == "unknown"
     assert result["run_id"] == (original.run_id if bound else "")
     assert result["reconciliation_required"] is True and result["retryable"] is False
@@ -697,9 +650,7 @@ def test_original_child_receipt_never_follows_a_replacement_attempt(bridge_setup
     assert snapshot["receipt"]["status"] == "unknown"
     assert snapshot["child_run_id"] == call["child_run_id"]
     assert reopened.get(setup.run.run_id).run.metadata["non_retryable"] is True
-    from app.infrastructure.xiaox.receipts import call_feedback
-
-    feedback = call_feedback(reopened.get(setup.run.run_id), "original")
+    feedback = receipts.call_feedback(reopened.get(setup.run.run_id), "original")
     assert feedback["disposition"] == "reconcile_original"
     assert feedback["allowed_actions"] == ["task_evidence"]
     assert feedback["replay_original_call"] is False
@@ -751,17 +702,11 @@ def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_syn
     bridge_setup, monkeypatch, action, params, state
 ):
     from app.domain.task_lifecycle.agent_runtime_results import receipt_state
-    from app.infrastructure.xiaox import receipts
 
     setup = bridge_setup
-    syncs = []
-    original_sync = receipts.sync_child_artifacts
-
-    def observe_sync(*args):
-        syncs.append(args[1:])
-        return original_sync(*args)
-
+    observe_sync = Mock(wraps=receipts.sync_child_artifacts)
     monkeypatch.setattr(receipts, "sync_child_artifacts", observe_sync)
+    syncs = observe_sync.call_args_list
     args = _action_args("customers", action, params, call_id="original")
     result = _execute(setup, args)
     assert result["status"] == state, result
@@ -771,9 +716,7 @@ def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_syn
         assert alias["run_id"] == result["run_id"]
     before = setup.store.get(setup.run.run_id)
     for _ in range(2):
-        setup.store.record_call(
-            setup.run.run_id, "original", child_run_id=result["run_id"]
-        )
+        setup.store.record_call(setup.run.run_id, "original", child_run_id=result["run_id"])
     after = setup.store.get(setup.run.run_id)
     assert after.metadata["calls"] == before.metadata["calls"]
     assert all(receipt_state(row) == state for row in after.metadata["calls"].values())
@@ -786,9 +729,7 @@ def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_syn
     assert syncs == []
     assert result["call_id"] == result["feedback"]["call_id"] == "original"
     for call_id in after.metadata["calls"]:
-        observed = setup.bridge.invoke(
-            setup.grant.mcp_token, "task_evidence", {"call_id": call_id}
-        )
+        observed = _evidence(setup, call_id)
         assert observed["call_id"] == observed["feedback"]["call_id"] == call_id
         assert observed["task_id"] == result["task_id"]
         assert observed["run_id"] == result["run_id"]
@@ -799,10 +740,7 @@ def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_syn
 def test_lost_child_binding_ack_recovers_only_original_sql_admission(bridge_setup):
     setup = bridge_setup
     original = _original_customer_request(setup)
-    setup.store.update(
-        setup.run.run_id,
-        lambda _run, metadata: metadata["calls"]["original"].update(child_run_id=""),
-    )
+    setup.store.update(setup.run.run_id, _drop_child_ack)
     reopened = XiaoxBindingStore(SQLAlchemyAgentRunRepository(session_factory=setup.actor.factory))
     recovered = reopened.receipt_snapshot(setup.run.run_id)[0]
     assert recovered["child_run_id"] == recovered["receipt"]["run_id"] == original["run_id"]
@@ -817,12 +755,6 @@ def test_lost_child_binding_ack_recovers_only_original_sql_admission(bridge_setu
 def test_evidence_consumers_reject_an_unsupported_parent_binding(
     bridge_setup, monkeypatch, consumer
 ):
-    from app.infrastructure.xiaox.receipts import (
-        browser_action_receipts,
-        read_action_artifact,
-        read_call_receipt,
-    )
-
     setup = bridge_setup
     original = _original_customer_request(setup)
     child = setup.store.repository.get(original["run_id"])
@@ -835,10 +767,11 @@ def test_evidence_consumers_reject_an_unsupported_parent_binding(
     binding = setup.store.get(setup.run.run_id)
     with pytest.raises(XiaoxBindingError) as error:
         if consumer == "receipt":
-            read_call_receipt(setup.store, binding, binding.metadata["calls"]["original"])
+            receipts.read_call_receipt(setup.store, binding, binding.metadata["calls"]["original"])
         elif consumer == "browser":
-            browser_action_receipts(context, "customers")
+            receipts.browser_action_receipts(context, "customers")
         else:
-            read_action_artifact(f"/api/agent/runs/{child.run_id}/artifacts/original", context)
+            path = f"/api/agent/runs/{child.run_id}/artifacts/original"
+            receipts.read_action_artifact(path, context)
     assert error.value.code == "runtime_contract_unsupported"
     assert setup.store.repository.get(child.run_id).tool_calls == []
