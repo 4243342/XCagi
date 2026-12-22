@@ -166,19 +166,16 @@ def company_control_session(binding: dict[str, Any] | None) -> bool:
     )
 
 
-def _checked_session(db, user_id, *, session_id=None, row_id=None, borrowed=False):
+def _checked_session(db, user_id, *, session_id=None, row_id=None, borrowed=False, preload_plan=False):
     from sqlalchemy.orm import contains_eager
 
-    from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
-    from app.db.models.user import User
 
     plan = None
     if borrowed:
         from types import SimpleNamespace
 
-        # Preserve the caller's locked rows. Expiry may narrow the deadline,
-        # which must not be persisted by the publication transaction.
+        # Keep the lock but never persist a temporary expiry in the caller's transaction.
         row = db.get(UserSession, row_id)
         if row is not None:
             row = SimpleNamespace(
@@ -186,18 +183,19 @@ def _checked_session(db, user_id, *, session_id=None, row_id=None, borrowed=Fals
                 user=row.user,
             )
     else:
-        # Read a fresh host snapshot per check. Licensing follows the account
-        # tenant even when a different execution tenant was delegated.
         match = UserSession.id == row_id if row_id is not None else UserSession.session_id == session_id
-        row, plan = (
-            db.query(UserSession, Tenant.plan_id)
-            .outerjoin(UserSession.user)
-            .outerjoin(Tenant, Tenant.id == User.tenant_id)
-            .options(contains_eager(UserSession.user))
-            .filter(match)
-            .first() or (None, None)
-        )
-        plan = plan or ""
+        query = db.query(UserSession).outerjoin(UserSession.user).filter(match)
+        query = query.options(contains_eager(UserSession.user))
+        # The binding only hints at prefetching. Expiry always uses the live account.
+        if preload_plan:
+            from app.db.models.tenant import Tenant
+            from app.db.models.user import User
+
+            plans = query.outerjoin(Tenant, Tenant.id == User.tenant_id).add_columns(Tenant.plan_id)
+            row, plan = plans.first() or (None, None)
+            plan = plan or ""
+        else:
+            row = query.first()
     if row is None or str(row.user_id) != user_id or session_has_expired(db, row, tenant_plan_id=plan):
         raise AgentModAuthorizationError("任务绑定的登录会话已失效")
     if row.user is None or not row.user.is_active:
@@ -233,7 +231,9 @@ def _bound_actor(
         raise AgentModAuthorizationError("工具缺少可信登录会话绑定")
     with nullcontext(session) if session is not None else HostSessionLocal() as db:
         row = _checked_session(
-            db, str(binding.get("user_id") or ""), row_id=binding["session_row_id"], borrowed=session is not None
+            db, str(binding.get("user_id") or ""), row_id=binding["session_row_id"],
+            borrowed=session is not None,
+            preload_plan=binding.get("tier") == "enterprise" and bool(binding.get("tenant_id")),
         )
         effective_tenant = binding.get("execution_tenant_id")
         if not isinstance(effective_tenant, str):

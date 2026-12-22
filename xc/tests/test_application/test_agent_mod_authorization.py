@@ -43,14 +43,10 @@ def mod_session(tmp_path, monkeypatch):
     with factory.begin() as db:
         db.add(User(id=1, username="mod-owner", password="unused", is_active=True))
         db.flush()
-        db.add(
-            UserSession(
-                session_id="secret-session",
-                user_id=1,
-                expires_at=utc_now_naive() + timedelta(hours=1),
-                entitled_mod_ids_json='["test-private-mod"]',
-            )
-        )
+        db.add(UserSession(
+            session_id="secret-session", user_id=1, expires_at=utc_now_naive() + timedelta(hours=1),
+            entitled_mod_ids_json='["test-private-mod"]',
+        ))
     yield factory
     engine.dispose()
 
@@ -107,6 +103,8 @@ def test_bound_actor_rechecks_account_plan_and_mod_in_one_select(mod_session, en
     with mod_session.begin() as db:
         db.get(Tenant, 7).plan_id = "saas-trial-30"
     check(False)
+    with pytest.raises(AgentModAuthorizationError):
+        bind_agent_actor_scope(**_MOD_LOGIN)
     with mod_session.begin() as db:
         db.query(UserSession).one().verified_trial_expires_at = utc_now_naive() + timedelta(minutes=5)
     check(True)
