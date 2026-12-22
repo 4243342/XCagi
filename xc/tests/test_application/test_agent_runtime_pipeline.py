@@ -20,6 +20,7 @@ from app.application.agent_runtime.pipeline import (
     memory_capture_enabled,
     meter_llm_call,
     recall_knowledge_context,
+    record_run_outcome,
     remember_run_outcome,
 )
 from app.mod_sdk import mod_employee_llm
@@ -236,6 +237,16 @@ class TestRecallKnowledgeContext:
 
 
 class TestRememberRunOutcome:
+    @pytest.fixture
+    def write_targets(self, trusted_actor):
+        actor = trusted_actor()
+        context = {**actor.context, "conversation_id": "history"}
+        with (
+            patch("app.domain.shared_services.conversation_service.ConversationService") as history,
+            patch("app.domain.shared_services.user_memory_service.get_user_memory_service") as memory,
+        ):
+            yield actor, context, history.return_value, memory.return_value
+
     @pytest.mark.parametrize(
         "history_fails,candidate_fails,expected_history,expected_memory",
         [
@@ -246,20 +257,11 @@ class TestRememberRunOutcome:
         ],
     )
     def test_independent_write_receipts(
-        self,
-        monkeypatch,
-        trusted_actor,
-        history_fails,
-        candidate_fails,
-        expected_history,
-        expected_memory,
+        self, write_targets, history_fails, candidate_fails, expected_history, expected_memory
     ):
-        from app.application.agent_runtime.pipeline import record_run_outcome
         from app.application.agent_task_context import scoped_personal_memory_id
 
-        actor = trusted_actor()
-        context = {**actor.context, "conversation_id": "history"}
-        history, authority = MagicMock(), MagicMock()
+        actor, context, history, authority = write_targets
         if history_fails:
             history.save_turn.side_effect = ConnectionError("history unavailable")
         if candidate_fails:
@@ -271,13 +273,6 @@ class TestRememberRunOutcome:
                 "success": True,
                 "candidate": {"status": "pending", "memory_id": "candidate-1"},
             }
-        monkeypatch.setattr(
-            "app.domain.shared_services.conversation_service.ConversationService", lambda: history
-        )
-        monkeypatch.setattr(
-            "app.domain.shared_services.user_memory_service.get_user_memory_service",
-            lambda: authority,
-        )
         with patch(
             "app.application.user_memory_vector_app_service.get_user_memory_vector_ingest_app_service"
         ) as raw_vectors:
@@ -310,22 +305,25 @@ class TestRememberRunOutcome:
         assert "private" not in repr(proposal)
         assert proposal.kwargs["source"] == "workflow_observation"
 
-    def test_ephemeral_observation_actions_are_not_remembered(
-        self, monkeypatch, trusted_actor
-    ):
-        from app.application.agent_runtime.pipeline import record_run_outcome
+    def test_terminal_native_action_skips_discovery_but_mcp_refreshes(self):
+        from app.application.agent_runtime.pipeline import _terminal_candidate
 
-        actor = trusted_actor()
-        context = {**actor.context, "conversation_id": "history"}
-        history, authority = MagicMock(), MagicMock()
-        monkeypatch.setattr(
-            "app.domain.shared_services.conversation_service.ConversationService",
-            lambda: history,
-        )
-        monkeypatch.setattr(
-            "app.domain.shared_services.user_memory_service.get_user_memory_service",
-            lambda: authority,
-        )
+        service = "app.domain.shared_services.user_memory_service.get_user_memory_service"
+        with patch(service) as store, patch("app.application.tools.mcp.registry._snapshot") as discover:
+            native, remote = ("customers", "query"), ("mcp__sample", "lookup")
+            discover.side_effect = [({remote[0]: {"actions": {remote[1]: {}}}}, {}), ({}, {})]
+            for calls, expected in (
+                ((native, native), ["customers.query"]),
+                ((remote,), ["mcp__sample.lookup"]),
+                ((native, remote), ["customers.query"]),
+            ):
+                _terminal_candidate("owner", {"run_id": "run"}, "receipt", calls)
+                proposal = store.return_value.propose_memory_candidate.call_args
+                assert proposal.args[3]["actions"] == expected
+            assert discover.call_count == 2
+
+    def test_ephemeral_observation_actions_are_not_remembered(self, write_targets):
+        actor, context, _, authority = write_targets
         receipt = record_run_outcome(
             user_id=str(actor.user_id),
             context=context,
@@ -351,7 +349,6 @@ class TestRememberRunOutcome:
     def test_terminal_replay_respects_owner_review(
         self, monkeypatch, trusted_actor, tmp_path, review, expected
     ):
-        from app.application.agent_runtime.pipeline import record_run_outcome
         from app.application.agent_task_context import scoped_personal_memory_id
         from tests.test_application.test_terminal_memory_recall import _open_memory_stores
 
@@ -394,8 +391,6 @@ class TestRememberRunOutcome:
     def test_direct_write_and_compatibility_api_respect_capture(
         self, monkeypatch, trusted_actor, opt_out
     ):
-        from app.application.agent_runtime.pipeline import record_run_outcome
-
         actor = trusted_actor()
         context = {**actor.context, "conversation_id": "history"}
         if opt_out == "context":
@@ -428,10 +423,7 @@ class TestRememberRunOutcome:
 
 class TestOrchestratorMainLinkWiring:
     def _build_orchestrator(self):
-        from app.application.agent_orchestrator import AgentOrchestrator
-        from app.application.agent_orchestrator.run_repository import (
-            InMemoryAgentRunRepository,
-        )
+        from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
 
         return AgentOrchestrator(repository=InMemoryAgentRunRepository())
 
@@ -460,55 +452,28 @@ class TestOrchestratorMainLinkWiring:
         assert mock_remember.call_args.kwargs["metadata"]["root_run_id"] == "root-original"
         assert any(e.event_type == "runtime.memory_writeback" for e in run.events)
 
-    @pytest.mark.parametrize("caller_fills_root", [False, True])
-    def test_partial_committed_task_skips_memory_without_changing_business_result(
-        self, monkeypatch, caller_fills_root
-    ):
+    @pytest.mark.parametrize("partial,field,reason", [
+        (True, None, "source_task_identity_unavailable"),
+        (True, "root_run_id", "source_task_identity_unavailable"),
+        (False, "task_id", "result_not_verified"),
+        (False, "root_run_id", "source_task_identity_changed"),
+    ])
+    def test_uncommitted_task_identity_cannot_redirect_memory(self, monkeypatch, partial, field, reason):
         from tests.test_application.test_verified_result_feedback import verified_run
 
         monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
         orch = self._build_orchestrator()
         run = verified_run(monkeypatch)
-        run.metadata["task_context"].pop("root_run_id")
+        if partial:
+            run.metadata["task_context"].pop("root_run_id")
         orch._repo.save(run)
         before = orch._repo.get(run.run_id).to_dict()
-        if caller_fills_root:
-            run.metadata["task_context"]["root_run_id"] = "uncommitted-root"
-        with patch(
-            "app.application.agent_runtime.pipeline.record_run_outcome", return_value=True
-        ) as mock_remember:
+        if field:
+            run.metadata["task_context"][field] = "uncommitted-root" if partial else "uncommitted-identity"
+        with patch("app.application.agent_runtime.pipeline.record_run_outcome", return_value=True) as write:
             orch._remember_run_outcome_for(run)
-        mock_remember.assert_not_called()
+        write.assert_not_called()
         assert run.events[-1].event_type == "runtime.memory_writeback"
-        assert run.events[-1].data["remembered"] is False
-        assert run.events[-1].data["reason"] == "source_task_identity_unavailable"
-        assert "memory_feedback" not in run.metadata
-        after = run.to_dict()
-        for key in ("status", "error", "steps", "tool_calls", "final_output", "artifacts"):
-            assert after[key] == before[key]
-        assert orch._repo.get(run.run_id).to_dict() == before
-
-    @pytest.mark.parametrize(
-        "field,reason",
-        [
-            ("task_id", "result_not_verified"),
-            ("root_run_id", "source_task_identity_changed"),
-        ],
-    )
-    def test_uncommitted_task_identity_cannot_redirect_memory(self, monkeypatch, field, reason):
-        from tests.test_application.test_verified_result_feedback import verified_run
-
-        monkeypatch.setenv("XCAGI_AGENT_RUNTIME_HOOKS", "1")
-        orch = self._build_orchestrator()
-        run = verified_run(monkeypatch)
-        orch._repo.save(run)
-        before = orch._repo.get(run.run_id).to_dict()
-        run.metadata["task_context"][field] = "uncommitted-identity"
-        with patch(
-            "app.application.agent_runtime.pipeline.record_run_outcome", return_value=True
-        ) as mock_remember:
-            orch._remember_run_outcome_for(run)
-        mock_remember.assert_not_called()
         assert run.events[-1].data["reason"] == reason
         assert run.events[-1].data["remembered"] is False
         assert "memory_feedback" not in run.metadata

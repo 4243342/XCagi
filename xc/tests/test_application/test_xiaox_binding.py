@@ -184,9 +184,7 @@ def test_disabled_actor_and_cleared_conversation_invalidate_grants(trusted_actor
 
 
 def test_effect_identity_is_server_owned_across_changed_model_call_ids(trusted_actor):
-    store, run, grant = make_binding(
-        trusted_actor(),
-    )
+    store, run, grant = make_binding(trusted_actor())
     kwargs = customer_write_options(grant, {"unit_name": "fixture"})
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [
@@ -207,9 +205,7 @@ def test_goal_cannot_change_after_grant_even_after_repository_reopen(trusted_act
     from app.db.models.agent import AgentRunRecord
 
     actor = trusted_actor()
-    store, run, grant = make_binding(
-        actor,
-    )
+    store, run, grant = make_binding(actor)
     parent = store.repository.get(run.run_id)
     if changed is None:
         # Erase the actual original beneath any stale-save preservation, then
@@ -265,9 +261,7 @@ def test_pending_cancel_blocks_new_actions_even_before_run_status_changes(truste
 
 
 def test_child_budget_shares_model_reservations_and_settles_only_once(trusted_actor):
-    store, run, grant = make_binding(
-        trusted_actor(),
-    )
+    store, run, grant = make_binding(trusted_actor())
 
     def budget(parent, metadata):
         parent.metadata["ai_cost_budget_units"] = 10
@@ -303,9 +297,7 @@ def test_child_budget_shares_model_reservations_and_settles_only_once(trusted_ac
 
 
 def test_unknown_child_cost_stays_reserved_and_forbids_replay(trusted_actor):
-    store, run, grant = make_binding(
-        trusted_actor(),
-    )
+    store, run, grant = make_binding(trusted_actor())
     store.update(
         run.run_id, lambda parent, metadata: parent.metadata.update(ai_cost_budget_units=10)
     )
@@ -328,13 +320,8 @@ def test_unknown_child_cost_stays_reserved_and_forbids_replay(trusted_actor):
         store.check_current(run.run_id)
 
 
-def test_real_model_admission_and_child_claim_share_one_budget(
-    trusted_actor, monkeypatch, tmp_path
-):
-    from fastapi import HTTPException
-
-    from app.infrastructure.billing.model_reservation import reserve_model_usage
-    from app.infrastructure.xiaox.model_gateway import _claim, _finish
+@pytest.fixture
+def model_binding(trusted_actor, monkeypatch, tmp_path):
     from app.infrastructure.xiaox.policy import ModelRoute
 
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "model-usage.json"))
@@ -347,10 +334,16 @@ def test_real_model_admission_and_child_claim_share_one_budget(
         context_window=1000,
         max_output_tokens=100,
     )
-    store, run, grant = make_binding(
-        trusted_actor(),
-        runtime_config=route.runtime_identity(),
-    )
+    return route, make_binding(trusted_actor(), runtime_config=route.runtime_identity())
+
+
+def test_real_model_admission_and_child_claim_share_one_budget(model_binding):
+    from fastapi import HTTPException
+
+    from app.infrastructure.billing.model_reservation import reserve_model_usage
+    from app.infrastructure.xiaox.model_gateway import _claim, _finish
+
+    route, (store, run, grant) = model_binding
     store.update(
         run.run_id, lambda parent, metadata: parent.metadata.update(ai_cost_budget_units=10)
     )
@@ -395,25 +388,10 @@ def test_real_model_admission_and_child_claim_share_one_budget(
     assert store.get(run.run_id).run.metadata["reserved_cost_units"] == amount
 
 
-def test_waiting_approval_child_leaves_parent_model_headroom(
-    trusted_actor, monkeypatch, tmp_path
-):
+def test_waiting_approval_child_leaves_parent_model_headroom(model_binding):
     from app.infrastructure.xiaox.model_gateway import _claim
-    from app.infrastructure.xiaox.policy import ModelRoute
 
-    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "model-usage.json"))
-    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
-    route = ModelRoute(
-        base_url="http://127.0.0.1:9901/v1",
-        model="fixture-local",
-        provider_id="local",
-        upstream_vendor="fixture",
-        context_window=1000,
-        max_output_tokens=100,
-    )
-    store, run, grant = make_binding(
-        trusted_actor(), runtime_config=route.runtime_identity()
-    )
+    route, (store, run, grant) = model_binding
     store.update(
         run.run_id,
         lambda parent, metadata: parent.metadata.update(
@@ -670,6 +648,15 @@ def _binding_with_observed_time(actor, *, legacy=False):
     return store, run, grant
 
 
+def _reject_time_edit(repository, original, changed, save_kind="save"):
+    with pytest.raises(ValueError):
+        if save_kind == "save":
+            repository.save(changed)
+        else:
+            repository.save_if_unchanged(changed, original)
+    assert repository.get(original.run_id).to_dict() == original.to_dict()
+
+
 @pytest.mark.parametrize("save_kind", ["save", "save_if_unchanged"])
 @pytest.mark.parametrize(
     "damage",
@@ -719,12 +706,7 @@ def test_original_time_authority_cannot_be_refilled_by_ordinary_sql_save(
         metadata["deadline_at"] += 100.0
     else:
         metadata["execution_deadline_at"] += 100.0
-    with pytest.raises(ValueError):
-        if save_kind == "save":
-            store.repository.save(changed)
-        else:
-            store.repository.save_if_unchanged(changed, original)
-    assert store.repository.get(run.run_id).to_dict() == original.to_dict()
+    _reject_time_edit(store.repository, original, changed, save_kind)
 
 
 @pytest.mark.parametrize(
@@ -753,9 +735,7 @@ def test_pre_upgrade_time_and_review_reserve_cannot_be_reset_before_first_fold(
         metadata.pop("verification_budget")
     else:
         metadata["runtime_config"].pop("max_active_seconds")
-    with pytest.raises(ValueError):
-        store.repository.save(changed)
-    assert store.repository.get(run.run_id).to_dict() == original.to_dict()
+    _reject_time_edit(store.repository, original, changed)
 
     # A read with no new activity preserves the historical snapshot. An explicit
     # host fold can migrate the representation, never the balance.
@@ -806,6 +786,28 @@ def _original_timed_call(trusted_actor, monkeypatch, tmp_path):
     return setup, child
 
 
+def test_fold_validates_pending_and_batches_history(trusted_actor, monkeypatch, tmp_path, mocker):
+    from app.application.agent_runtime import verification_budget as budget
+
+    setup, child = _original_timed_call(trusted_actor, monkeypatch, tmp_path)
+    segments = child.metadata["execution"]["active_time"]["segments"]
+    segments.extend(
+        {"attempt": i, "started_at": i, "observed_at": i, "finished_at": i + 2} for i in range(20)
+    )
+    with budget.time_budget_write(child.run_id):
+        setup.store.repository.save(child)
+    parent = setup.store.get(setup.run.run_id).run
+    metadata = parent.metadata["xiaox_runtime"]
+    totals = mocker.spy(budget, "active_time_totals")
+    budget.fold_runtime_time(setup.store.repository, parent, metadata)
+    assert totals.call_count == 1
+    assert metadata["active_budget"]["measured"] == [[0, 21]]
+    pending = metadata["active_budget"]["unconfirmed"]
+    pending[f"{child.run_id}:19"] = {"start": 19, "end": float("inf")}
+    with pytest.raises(ValueError, match="active time budget is invalid"):
+        budget.fold_runtime_time(setup.store.repository, parent, metadata)
+
+
 @pytest.mark.parametrize("save_kind", ["save", "save_if_unchanged"])
 @pytest.mark.parametrize("change", ["delete_call", "child_run", "child_task", "child_source"])
 def test_original_time_child_binding_cannot_be_removed_or_reassigned_by_sql_save(
@@ -829,16 +831,11 @@ def test_original_time_child_binding_cannot_be_removed_or_reassigned_by_sql_save
             changed.metadata["xiaox_runtime"]["active_budget"]
             == (original.metadata["xiaox_runtime"]["active_budget"])
         )
-    with pytest.raises(ValueError):
-        if save_kind == "save":
-            repository.save(changed)
-        else:
-            repository.save_if_unchanged(changed, original)
-    assert repository.get(original.run_id).to_dict() == original.to_dict()
+    _reject_time_edit(repository, original, changed, save_kind)
 
 
 def test_original_time_call_binding_allows_receipt_progress_and_next_admission(
-    trusted_actor, monkeypatch, tmp_path
+    trusted_actor, monkeypatch, tmp_path, mocker
 ):
     setup, child = _original_timed_call(trusted_actor, monkeypatch, tmp_path)
     store = setup.store
@@ -853,9 +850,46 @@ def test_original_time_call_binding_allows_receipt_progress_and_next_admission(
     assert progress["child_run_id"] == first["child_run_id"]
     later = scenarios._admit_deferred_timed_child(setup, monkeypatch, call_id="next-admission")
     assert later.run_id != child.run_id
+    # A concurrent SQL edit can retain the timestamp. Retry from fresh child evidence.
+    from app.db.models.agent import AgentRunRecord
+
+    attempts = []
+    save = store.repository.save_if_unchanged
+
+    def race(*args, **kwargs):
+        if not attempts:
+            with store.repository.transaction() as db:
+                row = db.get(AgentRunRecord, child.run_id)
+                payload = json.loads(row.payload_json)
+                payload["metadata"]["other_writer"] = True
+                row.payload_json = json.dumps(payload, ensure_ascii=False)
+        attempts.append(save(*args, **kwargs))
+        return attempts[-1]
+
+    monkeypatch.setattr(store.repository, "save_if_unchanged", race)
+    dump = mocker.spy(AgentRun, "to_dict")
     binding = store.reconcile_active_time(setup.run.run_id)
+    assert attempts == [False, True]
+    assert not {child.run_id, later.run_id} & {c.args[0].run_id for c in dump.call_args_list}
     assert set(binding.metadata["calls"]) == {"deferred-read", "next-admission"}
     assert binding.metadata["calls"]["deferred-read"]["child_run_id"] == child.run_id
     assert binding.metadata["calls"]["next-admission"]["child_run_id"] == later.run_id
     assert binding.metadata["active_seconds"] == 0.0
     assert binding.metadata["active_reserved_seconds"] == 0.0
+
+
+def test_noop_time_fold_rechecks_stale_parent(trusted_actor, monkeypatch, tmp_path, mocker):
+    setup, _ = _original_timed_call(trusted_actor, monkeypatch, tmp_path)
+    store, run_id = setup.store, setup.run.run_id
+    previous = store.reconcile_active_time(run_id)
+    changed = store.get(run_id).run
+    changed.metadata["external_fact"] = "new"
+    store.repository.save(changed)
+    save = mocker.spy(store.repository, "save_if_unchanged")
+    result = store._checked(previous, previous.generation, True)
+    assert result.run.metadata["external_fact"] == "new"
+    assert "external_fact" not in previous.run.metadata
+    assert [c.args[1].metadata.get("external_fact") for c in save.call_args_list] == [None, "new"]
+    assert all(c.args[0] is c.args[1] for c in save.call_args_list)
+    result.run.metadata["xiaox_runtime"]["calls"].clear()
+    assert store.get(run_id).run.metadata["xiaox_runtime"]["calls"]

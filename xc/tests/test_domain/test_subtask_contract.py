@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+from unittest.mock import Mock, call
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 from pydantic import ValidationError
 
+from app.domain.task_lifecycle import subtask_contract as protocol
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.subtask_contract import (
     EmployeeAssignment,
@@ -59,6 +61,19 @@ def _proposal(task="child-1", **changes):
 
 def _frozen(task="child-1", **changes):
     return freeze_contract(_proposal(task, **changes))
+
+
+def _rejects(operation, *args, code=None, match=None, **kwargs):
+    with pytest.raises(SubtaskContractError, match=match) as error:
+        operation(*args, **kwargs)
+    if code is not None:
+        assert error.value.code == code
+
+
+def _spy(monkeypatch, owner, name):
+    wrapped = Mock(wraps=getattr(owner, name))
+    monkeypatch.setattr(owner, name, wrapped)
+    return wrapped
 
 
 def test_freezing_copies_original_input_and_generates_valid_json_schema():
@@ -116,18 +131,15 @@ def test_complete_objective_is_retained_without_silent_truncation():
 
 @pytest.mark.parametrize("field", ["task_id", "run_id"])
 def test_subtask_rejects_alias_to_parent_identity(field):
-    with pytest.raises(SubtaskContractError):
-        _frozen(**{field: _proposal()["parent_" + field]})
+    _rejects(_frozen, **{field: _proposal()["parent_" + field]})
 
 
 def test_same_task_handoff_is_explicit_and_still_requires_an_independent_run():
     proposal = _proposal(task="parent-task", relation="handoff")
     contract = validate_contract(freeze_contract(proposal))
     assert contract.task_id == contract.parent_task_id and contract.run_id != contract.parent_run_id
-    with pytest.raises(SubtaskContractError):
-        freeze_contract({**proposal, "run_id": proposal["parent_run_id"]})
-    with pytest.raises(SubtaskContractError):
-        freeze_contract({**proposal, "relation": "subtask"})
+    _rejects(freeze_contract, {**proposal, "run_id": proposal["parent_run_id"]})
+    _rejects(freeze_contract, {**proposal, "relation": "subtask"})
 
 
 @pytest.mark.parametrize(
@@ -155,8 +167,7 @@ def test_same_task_handoff_is_explicit_and_still_requires_an_independent_run():
     ],
 )
 def test_strict_protocol_rejects_coercion_ambiguity_and_privilege_conflicts(changes):
-    with pytest.raises(SubtaskContractError):
-        _frozen(**changes)
+    _rejects(_frozen, **changes)
 
 
 @pytest.mark.parametrize(
@@ -176,8 +187,7 @@ def test_strict_protocol_rejects_coercion_ambiguity_and_privilege_conflicts(chan
     ],
 )
 def test_budget_cannot_gain_authority_through_coercion_or_nonfinite_values(field, value):
-    with pytest.raises(SubtaskContractError):
-        _frozen(budget={field: value})
+    _rejects(_frozen, budget={field: value})
 
 
 def test_frozen_instance_and_deep_mutation_are_both_rechecked():
@@ -185,12 +195,10 @@ def test_frozen_instance_and_deep_mutation_are_both_rechecked():
     with pytest.raises(ValidationError):
         contract.employee_id = "administrator"
     contract.input_data["period"] = "2026-10"
-    with pytest.raises(SubtaskContractError, match="摘要"):
-        validate_contract(contract)
+    _rejects(validate_contract, contract, match="摘要")
     frozen = _frozen()
     frozen["output_schema"]["required"] = []
-    with pytest.raises(SubtaskContractError, match="摘要"):
-        validate_contract_output(frozen, {})
+    _rejects(validate_contract_output, frozen, {}, match="摘要")
 
 
 def test_revisions_revalidate_and_keep_the_original_identity_and_digest_chain():
@@ -207,12 +215,9 @@ def test_revisions_revalidate_and_keep_the_original_identity_and_digest_chain():
         {"relation": "handoff"},
         {"previous_digest": "a" * 64},
     ):
-        with pytest.raises(SubtaskContractError):
-            freeze_contract({**updated, **invalid}, previous=original)
-    with pytest.raises(SubtaskContractError):
-        freeze_contract(updated)
-    with pytest.raises(SubtaskContractError):
-        freeze_contract({**updated, "input_data": {"period": 202611}}, previous=original)
+        _rejects(freeze_contract, {**updated, **invalid}, previous=original)
+    _rejects(freeze_contract, updated)
+    _rejects(freeze_contract, {**updated, "input_data": {"period": 202611}}, previous=original)
 
 
 @pytest.mark.parametrize(
@@ -227,15 +232,46 @@ def test_revisions_revalidate_and_keep_the_original_identity_and_digest_chain():
     ],
 )
 def test_output_schema_rejects_self_report_and_wrong_typed_fields(output):
-    with pytest.raises(SubtaskContractError):
-        validate_contract_output(_frozen(), output)
+    _rejects(validate_contract_output, _frozen(), output)
+
+
+def test_unconstrained_envelope_bounds_the_original_output_once(monkeypatch):
+    output = {"count": 17, "source": "shipment:2026-11"}
+    bounded = _spy(monkeypatch, protocol, "_bounded_json")
+    validate_contract_output(_frozen(), output)
+    assert sum(check.args[0] is output for check in bounded.call_args_list) == 1
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_envelope_rechecks_json_after_nested_format_callback(monkeypatch, override):
+    def mutate(row):
+        row["count"] = float("inf")
+        return True
+
+    monkeypatch.setitem(FormatChecker.checkers, "observe-row", (mutate, ()))
+    schema = {"properties": {"row": {"format": "observe-row"}}}
+    frozen = _frozen(output_schema={} if override else schema)
+    options = {"output_schema": schema} if override else {}
+    _rejects(validate_contract_output, frozen, {"row": {}}, code="contract_json_invalid", **options)
+
+
+@pytest.mark.parametrize(
+    "kind,output",
+    [
+        ("envelope", {"count": True}),
+        ("node_outputs", {"count": 1, "node_outputs": {"count": True}}),
+        ("json_text", {"count": 1, "xiaox_result": {"output": '{"count":true}'}}),
+    ],
+)
+def test_delivery_schema_checks_the_selected_value(kind, output):
+    schema = {"properties": {"count": {"type": "integer"}}}
+    frozen = _frozen(output_schema={}, delivery_kind=kind, delivery_schema=schema)
+    _rejects(validate_contract_output, frozen, output, code="contract_delivery_invalid")
 
 
 def test_input_is_validated_at_freeze_and_again_when_consumed():
-    with pytest.raises(SubtaskContractError):
-        _frozen(input_data={"period": 202611})
-    with pytest.raises(SubtaskContractError):
-        validate_contract_input(_frozen(), {"period": "2026-11", "tenant_id": "other"})
+    _rejects(_frozen, input_data={"period": 202611})
+    _rejects(validate_contract_input, _frozen(), {"period": "2026-11", "tenant_id": "other"})
 
 
 @pytest.mark.parametrize(
@@ -255,16 +291,14 @@ def test_schema_is_validated_and_external_references_are_never_retrieved(schema,
         pytest.fail("contract validation must be offline")
 
     monkeypatch.setattr(urllib.request, "urlopen", no_network)
-    with pytest.raises(SubtaskContractError):
-        _frozen(output_schema=schema)
+    _rejects(_frozen, output_schema=schema)
 
 
 def test_local_schema_references_work_and_unresolved_or_infinite_refs_fail():
     schema = {"$defs": {"count": {"type": "integer", "minimum": 0}}, "$ref": "#/$defs/count"}
     frozen = _frozen(output_schema=schema)
     validate_contract_output(frozen, 4)
-    with pytest.raises(SubtaskContractError):
-        validate_contract_output(frozen, -1)
+    _rejects(validate_contract_output, frozen, -1)
     for invalid in ({"$ref": "#/$defs/missing"}, {"$ref": "#"}):
         with pytest.raises(SubtaskContractError):
             validate_contract_output(_frozen(output_schema=invalid), 1)
@@ -286,44 +320,35 @@ def test_schema_values_are_data_and_embedded_local_reference_scopes_are_preserve
     }
     frozen = _frozen(output_schema=schema)
     validate_contract_output(frozen, {"nested": 2})
-    with pytest.raises(SubtaskContractError):
-        validate_contract_output(frozen, {"nested": "not-a-number"})
+    _rejects(validate_contract_output, frozen, {"nested": "not-a-number"})
 
 
 @pytest.mark.parametrize(
     "data", [float("nan"), float("inf"), (1, 2), {1: "not-json"}, b"bytes", "\ud800"]
 )
 def test_json_data_rejects_nonportable_values(data):
-    with pytest.raises(SubtaskContractError):
-        _frozen(input_schema={}, input_data=data)
+    _rejects(_frozen, input_schema={}, input_data=data)
 
 
 def test_json_limits_reject_deep_cycles_and_large_payloads():
-    deep = value = {}
+    deep = {}
     for _ in range(40):
-        value["nested"] = {}
-        value = value["nested"]
+        deep = {"nested": deep}
     cyclic = {}
     cyclic["self"] = cyclic
     for data in (deep, cyclic, {"text": "a" * 1_048_577}):
-        with pytest.raises(SubtaskContractError):
-            _frozen(input_schema={}, input_data=data)
+        _rejects(_frozen, input_schema={}, input_data=data)
 
 
 def test_graph_uses_task_identity_and_rejects_missing_cycles_and_duplicates():
     first = _frozen("first")
     second = _frozen("second", dependency_task_ids=["first"])
     assert [item.task_id for item in validate_contract_set([second, first])] == ["second", "first"]
-    with pytest.raises(SubtaskContractError) as missing:
-        validate_contract_set([second])
-    assert missing.value.code == "contract_dependency_missing"
+    _rejects(validate_contract_set, [second], code="contract_dependency_missing")
     assert len(validate_contract_set([second], known_dependency_task_ids={"first"})) == 1
-    with pytest.raises(SubtaskContractError) as cycle:
-        validate_contract_set([_frozen("first", dependency_task_ids=["second"]), second])
-    assert cycle.value.code == "contract_dependency_cycle"
-    with pytest.raises(SubtaskContractError) as duplicate:
-        validate_contract_set([first, first])
-    assert duplicate.value.code == "contract_identity_duplicate"
+    cycle = [_frozen("first", dependency_task_ids=["second"]), second]
+    _rejects(validate_contract_set, cycle, code="contract_dependency_cycle")
+    _rejects(validate_contract_set, [first, first], code="contract_identity_duplicate")
 
 
 @pytest.mark.parametrize(
@@ -339,9 +364,8 @@ def test_graph_uses_task_identity_and_rejects_missing_cycles_and_duplicates():
     ],
 )
 def test_sibling_contracts_cannot_cross_parent_goal_or_scope(field, value):
-    with pytest.raises(SubtaskContractError) as caught:
-        validate_contract_set([_frozen("first"), _frozen("second", **{field: value})])
-    assert caught.value.code == "contract_scope_mismatch"
+    siblings = [_frozen("first"), _frozen("second", **{field: value})]
+    _rejects(validate_contract_set, siblings, code="contract_scope_mismatch")
 
 
 def test_sibling_budget_is_additive_and_missing_caps_never_become_unlimited():
@@ -349,44 +373,47 @@ def test_sibling_budget_is_additive_and_missing_caps_never_become_unlimited():
     batch = [_frozen("first", budget=budget), _frozen("second", budget=budget)]
     validate_contract_set(batch, parent_budget={**budget, "cost_units": 20, "token_limit": 200})
     for cap in ({"cost_units": 19}, {"token_limit": 199}, {"time_seconds": 19}, {"concurrency": 0}):
-        with pytest.raises(SubtaskContractError):
-            validate_contract_set(batch, parent_budget=cap)
-    with pytest.raises(SubtaskContractError) as missing:
-        validate_contract_set([_frozen()], parent_budget={"cost_units": 20})
-    assert missing.value.code == "contract_budget_missing"
+        _rejects(validate_contract_set, batch, parent_budget=cap)
+    cap = {"cost_units": 20}
+    _rejects(validate_contract_set, [_frozen()], parent_budget=cap, code="contract_budget_missing")
+
+
+def test_unchanged_schema_reuses_only_meta_check_within_one_claim(monkeypatch):
+    check = _spy(monkeypatch, Draft202012Validator, "check_schema")
+    resource = _spy(monkeypatch, protocol.Resource, "from_contents")
+    schema = {"type": "integer"}
+    with protocol.schema_check_scope():
+        protocol._validate_data({}, 1, "input")
+        _rejects(protocol._validate_data, {}, float("inf"), "input", code="contract_json_invalid")
+        check.assert_not_called()
+        protocol._validate_data(schema, 1, "input")
+        initial = resource.call_count
+        _rejects(protocol._validate_data, dict(schema), True, "input", match="不符合")
+        assert resource.call_count == initial
+        assert check.call_count == 1
+        schema["type"] = "invalid"
+        _rejects(protocol._schema, schema, match="Schema 无效")
+    protocol._schema({"type": "integer"})
+    assert check.call_count == 3
 
 
 def test_input_schema_is_compiled_once_per_read_and_rechecked_on_next_read(monkeypatch):
-    from app.domain.task_lifecycle import subtask_contract as protocol
-
     frozen = _frozen()
-    original = protocol._schema
-    inputs = []
+    compiled = _spy(monkeypatch, protocol, "_schema")
 
-    def observe(schema):
-        if schema == frozen["input_schema"]:
-            inputs.append(copy.deepcopy(schema))
-        return original(schema)
-
-    monkeypatch.setattr(protocol, "_schema", observe)
     validate_contract_input(frozen)
-    assert len(inputs) == 1
+    assert compiled.call_args_list.count(call(frozen["input_schema"])) == 1
+    compiled.reset_mock()
     frozen["input_schema"]["properties"]["period"]["type"] = "integer"
-    with pytest.raises(SubtaskContractError) as error:
-        validate_contract_input(frozen)
-    assert error.value.code == "contract_invalid"
-    assert len(inputs) == 2
+    _rejects(validate_contract_input, frozen, code="contract_invalid")
+    assert compiled.call_args_list.count(call(frozen["input_schema"])) == 1
 
 
 def test_explicit_input_cannot_bypass_frozen_input_check():
     frozen = _frozen()
-    with pytest.raises(SubtaskContractError) as error:
-        validate_contract_input(frozen, {"period": 1})
-    assert error.value.code == "contract_input_invalid"
+    _rejects(validate_contract_input, frozen, {"period": 1}, code="contract_input_invalid")
     frozen["input_data"]["period"] = 1
-    with pytest.raises(SubtaskContractError) as error:
-        validate_contract_input(frozen, {"period": "2026-11"})
-    assert error.value.code == "contract_invalid"
+    _rejects(validate_contract_input, frozen, {"period": "2026-11"}, code="contract_invalid")
 
 
 def test_equal_boolean_is_not_a_valid_integer_override():
@@ -396,6 +423,4 @@ def test_equal_boolean_is_not_a_valid_integer_override():
     )
     replacement = {"count": True}
     assert replacement == frozen["input_data"]
-    with pytest.raises(SubtaskContractError) as error:
-        validate_contract_input(frozen, replacement)
-    assert error.value.code == "contract_input_invalid"
+    _rejects(validate_contract_input, frozen, replacement, code="contract_input_invalid")

@@ -1,9 +1,9 @@
 <template>
   <div class="im-messenger">
-    <p v-if="isCustomerEnterpriseCs() && (enterpriseCsError || enterpriseCsUnconfirmed)" role="alert">
+    <p v-if="isCustomerEnterpriseCs() && !busy && (enterpriseCsError || enterpriseCsUnconfirmed)" role="alert">
       {{ enterpriseCsError || '发送结果待核对，请先检查会话，勿重复发送。' }} <router-link to="/settings">检查账号与连接</router-link>
       <button v-if="enterpriseCsUnconfirmed" type="button" @click="confirmCsReconciliation">已核对会话，解除重复发送保护</button>
-      <button type="button" :disabled="busy" @click="refreshEnterpriseCsThread()">重新连接</button>
+      <button type="button" @click="refreshEnterpriseCsThread()">重新连接</button>
     </p>
     <div class="im-body" :class="{ 'im-body--mobile-list': mobileShowList }">
       <button class="im-mobile-back" @click="mobileShowList = true">‹ 会话列表</button>
@@ -91,7 +91,7 @@
         @send="onSend"
         @change-cs-mode="onChangeCsMode"
       >
-        <template #ticket-results><SharedIssueAcceptancePanel v-if="activeCustomerCsConversation" /></template>
+        <template #ticket-results><SharedIssueAcceptancePanel v-if="activeCustomerCsConversation" :reply-id="messages.at(-1)?.is_self === false ? messages.at(-1)?.id : undefined" /></template>
       </ConversationChat>
       <main v-else class="im-chat im-chat--empty">
         <i class="fa fa-comment-o" aria-hidden="true"></i>

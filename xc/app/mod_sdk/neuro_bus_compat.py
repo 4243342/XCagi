@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
-import logging
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -15,14 +15,16 @@ from .mod_views_compat import _resolve_mod_dir as _resolve_physical_mod_dir
 
 NEURO_BUS_BRIDGE_MOD_ID = "xcagi-neuro-bus-bridge"
 
-logger = logging.getLogger(__name__)
+_bridge_lookup: ContextVar[Callable[[str], Path | None] | None] = ContextVar(
+    "neuro_bridge_lookup", default=None
+)
 
 HOST_PREFIXES = ["/api/neurobus", "/api/neuro"]
 FACADE_PREFIX = f"/api/mod/{NEURO_BUS_BRIDGE_MOD_ID}"
 
 
 def _resolve_mod_dir() -> Path | None:
-    return _resolve_physical_mod_dir(NEURO_BUS_BRIDGE_MOD_ID)
+    return (_bridge_lookup.get() or _resolve_physical_mod_dir)(NEURO_BUS_BRIDGE_MOD_ID)
 
 
 def _read_manifest() -> dict[str, Any]:
@@ -50,23 +52,14 @@ def is_neuro_bus_via_mod_enabled() -> bool:
     if not is_neuro_bus_mod_installed():
         return False
     cfg = _read_manifest().get("config") or {}
-    if isinstance(cfg, dict) and cfg.get("neuro_bus_facade") is True:
-        return True
-    return False
+    return isinstance(cfg, dict) and cfg.get("neuro_bus_facade") is True
 
 
 def list_neuro_bus_facade_registry() -> dict[str, Any]:
     via = is_neuro_bus_via_mod_enabled()
-    mod_dir = _resolve_mod_dir()
-    domains: list[str] = []
-    if mod_dir:
-        try:
-            manifest = json.loads((mod_dir / "manifest.json").read_text(encoding="utf-8"))
-            raw = (manifest.get("config") or {}).get("domains") or []
-            if isinstance(raw, list):
-                domains = [str(x) for x in raw if str(x).strip()]
-        except RECOVERABLE_ERRORS:
-            pass
+    cfg = _read_manifest().get("config")
+    raw = cfg.get("domains") if isinstance(cfg, dict) else None
+    domains = [str(x) for x in raw if str(x).strip()] if isinstance(raw, list) else []
     endpoints = [
         "GET /neurobus/health",
         "GET /neurobus/stats",

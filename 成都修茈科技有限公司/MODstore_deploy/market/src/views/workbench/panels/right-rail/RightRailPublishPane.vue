@@ -14,11 +14,10 @@ const props = defineProps<{
 }>()
 
 const {
-  publishState,
+  listingPrice, publishState,
   publishError,
   benchResult,
   auditAnimPhase,
-  auditAnimScores,
   DIM_LABELS,
   startBenchTest,
   publishEmployee,
@@ -36,6 +35,149 @@ const {
 <template>
   <div class="rr-pane publish-pane">
 
+    <p v-if="!targetId" class="pub-hint">请先保存当前员工配置，再测试和上架。</p>
+    <template v-else>
+    <!-- 上架测试区（单独运行，不推送宿主） -->
+    <section class="pub-section">
+      <h4 class="pub-section-title">上架测试</h4>
+      <p class="pub-hint">先用 15 项任务测试这位员工。通过后可设置售价，提交审核。</p>
+
+      <button
+        class="pub-btn"
+        :disabled="publishState === 'testing' || !targetId"
+        @click="startBenchTest"
+      >
+        <span v-if="publishState === 'testing'" class="pub-spinner" />
+        {{ publishState === 'testing' ? '测试中，请稍候…' : '开始测试' }}
+      </button>
+
+      <!-- 错误提示 -->
+      <p v-if="publishState === 'error' && publishError" class="pub-error">{{ publishError }}</p>
+
+      <!-- 任务完成后显示结果 -->
+      <div v-if="benchResult" class="pub-result">
+
+        <!-- 1-5 级得分条 -->
+        <div class="pub-levels">
+          <div v-for="lv in 5" :key="lv" class="pub-level">
+            <span class="pub-level-label">Lv{{ lv }}</span>
+            <div class="pub-level-bar">
+              <div
+                class="pub-level-fill"
+                :style="{
+                  width: (benchResult.level_scores[lv] ?? 0) + '%',
+                  background: (benchResult.level_scores[lv] ?? 0) >= 60 ? '#22c55e' : '#f97316',
+                }"
+              />
+            </div>
+            <span class="pub-level-score">{{ (benchResult.level_scores[lv] ?? 0).toFixed(0) }}</span>
+          </div>
+        </div>
+
+        <!-- 五维审核动画 -->
+        <div v-if="benchResult.audit" class="pub-audit">
+          <p class="pub-audit-title">五维审核</p>
+
+          <!-- 测试步骤流 -->
+          <div class="pub-audit-stages">
+            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">生成测试任务</div>
+            <div class="pub-stage-arrow">→</div>
+            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">执行任务</div>
+            <div class="pub-stage-arrow">→</div>
+            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">统计消耗</div>
+            <div class="pub-stage-arrow">→</div>
+            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">五维审核</div>
+            <div class="pub-stage-arrow">→</div>
+            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase === 'done' }">
+              {{ benchResult.passed ? '可上架' : '未通过' }}
+            </div>
+          </div>
+
+          <!-- 五维卡片网格 -->
+          <div v-if="benchResult.audit?.dimensions" class="pub-dim-grid">
+            <div
+              v-for="(dim, key, idx) in benchResult.audit.dimensions"
+              :key="key"
+              class="pub-dim-card"
+              :class="{
+                'pub-dim-card--active': auditAnimPhase !== 'idle',
+                'pub-dim-card--pass': dim.score >= 60,
+                'pub-dim-card--fail': dim.score < 60,
+              }"
+              :style="{ animationDelay: `${(idx as number) * 260}ms` }"
+            >
+              <!-- 环形进度 SVG -->
+              <svg class="pub-ring" viewBox="0 0 44 44">
+                <circle class="pub-ring-bg" cx="22" cy="22" r="18" />
+                <circle
+                  class="pub-ring-fill"
+                  cx="22" cy="22" r="18"
+                  :stroke="dim.score >= 60 ? '#4ade80' : '#f87171'"
+                  :stroke-dasharray="`${(dim.score ?? 0) * 1.131} 113.1`"
+                />
+              </svg>
+              <span class="pub-dim-score">{{ dim.score ?? 0 }}</span>
+              <span class="pub-dim-label">{{ DIM_LABELS[key] ?? key }}</span>
+              <!-- 第一条 reason 作为 tooltip -->
+              <span v-if="dim.reasons?.[0]" class="pub-dim-reason">{{ dim.reasons[0] }}</span>
+            </div>
+          </div>
+
+          <!-- 审核失败兜底文字 -->
+          <p v-if="benchResult.audit?.error" class="pub-audit-err">
+            审核异常：{{ benchResult.audit.error }}
+          </p>
+        </div>
+
+        <!-- 综合得分总结 -->
+        <div class="pub-overall" :class="benchResult.passed ? 'pub-overall--pass' : 'pub-overall--fail'">
+          <span class="pub-overall-score">{{ benchResult.overall_score.toFixed(1) }}</span>
+          <span class="pub-overall-label">
+            {{ benchResult.passed ? '通过测试，可提交上架' : '未达标，请完善员工能力后重试' }}
+          </span>
+        </div>
+
+        <!-- 六维 LLM 评估（hex-quality-assessor） -->
+        <div v-if="benchResult.six_dimension" class="pub-six-dim">
+          <p class="pub-audit-title">六维质量评估</p>
+          <p v-if="benchResult.six_dimension.llm_summary" class="pub-hint pub-six-dim-summary">
+            {{ benchResult.six_dimension.llm_summary }}
+          </p>
+          <EmployeeSixDimPanel
+            :report="benchResult.six_dimension"
+            title=""
+            compact
+            :show-grade-scale="false"
+          />
+        </div>
+        <p v-else-if="benchResult.six_dimension_llm_meta?.llm_error" class="pub-audit-err">
+          六维 LLM 评估失败：{{ benchResult.six_dimension_llm_meta.llm_error }}
+        </p>
+      </div>
+    </section>
+
+    <!-- 上架区（仅测试通过后显示） -->
+    <section v-if="benchResult?.passed" class="pub-section pub-section--publish">
+      <h4 class="pub-section-title">提交上架</h4>
+      <label class="pub-hint">售价（元）
+        <input v-model="listingPrice" class="field-input" inputmode="decimal" maxlength="13"
+          placeholder="保留原价，新员工默认免费" :disabled="publishState === 'publishing' || publishState === 'published'">
+      </label>
+      <p class="pub-hint">填 0 免费发布。仅提交您有发布权的员工，审核通过后按实际付费订单和协议分成。<a href="/market/wallet/earnings" target="_blank" rel="noopener">查看上架分成</a></p>
+      <button
+        class="pub-btn pub-btn--primary"
+        :disabled="publishState === 'publishing' || publishState === 'published'"
+        @click="publishEmployee"
+      >
+        <span v-if="publishState === 'publishing'" class="pub-spinner" />
+        {{ publishState === 'published' ? '✓ 已提交' : publishState === 'publishing' ? '上架中…' : '提交上架到目录' }}
+      </button>
+      <p v-if="publishState === 'published'" class="pub-ok">员工包已写入目录，公开上架以审核结果为准。</p>
+      <p v-if="publishState === 'error' && publishError" class="pub-error">{{ publishError }}</p>
+    </section>
+
+    <details>
+      <summary>开发工具 · 下载员工包与同步测试</summary>
     <!-- ① 本地调试：下载员工包 -->
     <section class="pub-section">
       <h4 class="pub-section-title">本地调试</h4>
@@ -118,139 +260,9 @@ const {
       <p v-if="syncState === 'error' && syncError && !syncResult" class="pub-error">{{ syncError }}</p>
     </section>
 
-    <!-- ③ 上架测试区（单独运行，不推送宿主） -->
-    <section class="pub-section">
-      <h4 class="pub-section-title">上架测试</h4>
-      <p class="pub-hint">大模型将生成 1–5 级共 15 项测试任务，根据完成率与消耗量量化打分，再进行五维审核与六维 LLM 评估。</p>
-
-      <button
-        class="pub-btn"
-        :disabled="publishState === 'testing' || !targetId"
-        @click="startBenchTest"
-      >
-        <span v-if="publishState === 'testing'" class="pub-spinner" />
-        {{ publishState === 'testing' ? '测试中，请稍候…' : '开始测试' }}
-      </button>
-
-      <!-- 错误提示 -->
-      <p v-if="publishState === 'error' && publishError" class="pub-error">{{ publishError }}</p>
-
-      <!-- 任务完成后显示结果 -->
-      <div v-if="benchResult" class="pub-result">
-
-        <!-- 1-5 级得分条 -->
-        <div class="pub-levels">
-          <div v-for="lv in 5" :key="lv" class="pub-level">
-            <span class="pub-level-label">Lv{{ lv }}</span>
-            <div class="pub-level-bar">
-              <div
-                class="pub-level-fill"
-                :style="{
-                  width: (benchResult.level_scores[lv] ?? 0) + '%',
-                  background: (benchResult.level_scores[lv] ?? 0) >= 60 ? '#22c55e' : '#f97316',
-                }"
-              />
-            </div>
-            <span class="pub-level-score">{{ (benchResult.level_scores[lv] ?? 0).toFixed(0) }}</span>
-          </div>
-        </div>
-
-        <!-- 五维审核动画 -->
-        <div class="pub-audit">
-          <p class="pub-audit-title">五维审核</p>
-
-          <!-- 测试步骤流 -->
-          <div class="pub-audit-stages">
-            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">生成测试任务</div>
-            <div class="pub-stage-arrow">→</div>
-            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">执行任务</div>
-            <div class="pub-stage-arrow">→</div>
-            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">统计消耗</div>
-            <div class="pub-stage-arrow">→</div>
-            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase !== 'idle' }">五维审核</div>
-            <div class="pub-stage-arrow">→</div>
-            <div class="pub-stage" :class="{ 'pub-stage--done': auditAnimPhase === 'done' }">
-              {{ benchResult.passed ? '可上架' : '未通过' }}
-            </div>
-          </div>
-
-          <!-- 五维卡片网格 -->
-          <div v-if="benchResult.audit?.dimensions" class="pub-dim-grid">
-            <div
-              v-for="(dim, key, idx) in benchResult.audit.dimensions"
-              :key="key"
-              class="pub-dim-card"
-              :class="{
-                'pub-dim-card--active': auditAnimPhase !== 'idle',
-                'pub-dim-card--pass': dim.score >= 60,
-                'pub-dim-card--fail': dim.score < 60,
-              }"
-              :style="{ animationDelay: `${(idx as number) * 260}ms` }"
-            >
-              <!-- 环形进度 SVG -->
-              <svg class="pub-ring" viewBox="0 0 44 44">
-                <circle class="pub-ring-bg" cx="22" cy="22" r="18" />
-                <circle
-                  class="pub-ring-fill"
-                  cx="22" cy="22" r="18"
-                  :stroke="dim.score >= 60 ? '#4ade80' : '#f87171'"
-                  :stroke-dasharray="`${(auditAnimScores[key] ?? 0) * 1.131} 113.1`"
-                />
-              </svg>
-              <span class="pub-dim-score">{{ auditAnimScores[key] ?? 0 }}</span>
-              <span class="pub-dim-label">{{ DIM_LABELS[key] ?? key }}</span>
-              <!-- 第一条 reason 作为 tooltip -->
-              <span v-if="dim.reasons?.[0]" class="pub-dim-reason">{{ dim.reasons[0] }}</span>
-            </div>
-          </div>
-
-          <!-- 审核失败兜底文字 -->
-          <p v-if="benchResult.audit?.error" class="pub-audit-err">
-            审核异常：{{ benchResult.audit.error }}
-          </p>
-        </div>
-
-        <!-- 综合得分总结 -->
-        <div class="pub-overall" :class="benchResult.passed ? 'pub-overall--pass' : 'pub-overall--fail'">
-          <span class="pub-overall-score">{{ benchResult.overall_score.toFixed(1) }}</span>
-          <span class="pub-overall-label">
-            {{ benchResult.passed ? '通过测试，可提交上架' : '未达标，请完善员工能力后重试' }}
-          </span>
-        </div>
-
-        <!-- 六维 LLM 评估（hex-quality-assessor） -->
-        <div v-if="benchResult.six_dimension" class="pub-six-dim">
-          <p class="pub-audit-title">六维质量评估</p>
-          <p v-if="benchResult.six_dimension.llm_summary" class="pub-hint pub-six-dim-summary">
-            {{ benchResult.six_dimension.llm_summary }}
-          </p>
-          <EmployeeSixDimPanel
-            :report="benchResult.six_dimension"
-            title=""
-            compact
-            :show-grade-scale="false"
-          />
-        </div>
-        <p v-else-if="benchResult.six_dimension_llm_meta?.llm_error" class="pub-audit-err">
-          六维 LLM 评估失败：{{ benchResult.six_dimension_llm_meta.llm_error }}
-        </p>
-      </div>
-    </section>
-
-    <!-- ③ 上架区（仅测试通过后显示） -->
-    <section v-if="benchResult?.passed" class="pub-section pub-section--publish">
-      <h4 class="pub-section-title">提交上架</h4>
-      <button
-        class="pub-btn pub-btn--primary"
-        :disabled="publishState === 'publishing' || publishState === 'published'"
-        @click="publishEmployee"
-      >
-        <span v-if="publishState === 'publishing'" class="pub-spinner" />
-        {{ publishState === 'published' ? '✓ 已上架' : publishState === 'publishing' ? '上架中…' : '提交上架到目录' }}
-      </button>
-      <p v-if="publishState === 'published'" class="pub-ok">员工包已写入商店目录，可在「员工制作」页查看和分发。</p>
-      <p v-if="publishState === 'error' && publishError" class="pub-error">{{ publishError }}</p>
-    </section>
-
+    </details>
+    </template>
   </div>
 </template>
+
+<style scoped src="./RightRailPublishPane.css"></style>

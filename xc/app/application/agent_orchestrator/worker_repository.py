@@ -191,6 +191,37 @@ def lock_execution_claim(db, *, run_id, owner_id, execution_count, execution=Non
         raise WorkerLeaseLost("worker lease expired or replaced before business write")
 
 
+def locked_queue_activities(db, queued, calls):
+    """Lock all timed children by ID, then the queued run, on the claim transaction."""
+    from app.application.agent_orchestrator.run_record_mapping import _record_to_run
+    from app.db.models.agent import AgentRunRecord as Row
+    from app.domain.task_lifecycle.queue_time_records import queue_activity
+
+    query = db.query(Row)
+    order = Row.run_id.collate("C") if db.get_bind().dialect.name == "postgresql" else Row.run_id
+    children = sorted({c["child_run_id"] for c in calls if c.get("child_run_id")} - {queued.run_id})
+    for offset in range(0, len(children), 200):
+        previews = {}
+        for row in query.filter(Row.run_id.in_(children[offset : offset + 200])).order_by(order):
+            child = _record_to_run(row)
+            if queue_activity(child):
+                previews[row.run_id] = (row.payload_json, child)
+        if not previews:
+            continue
+        locked = query.filter(Row.run_id.in_(previews)).order_by(order).with_for_update()
+        for row in locked.populate_existing():
+            payload, child = previews[row.run_id]
+            if payload != row.payload_json:
+                child = _record_to_run(row)
+            if activity := queue_activity(child):
+                yield child, activity
+    if queue_activity(queued):
+        row = query.filter_by(run_id=queued.run_id).with_for_update().populate_existing().one_or_none()
+        current = _record_to_run(row) if row is not None else None
+        if activity := queue_activity(current):
+            yield current, activity
+
+
 class ClaimedRunRepository:
     def __init__(self, repository: SQLAlchemyAgentRunRepository, execution, owner_id):
         self._repository = repository

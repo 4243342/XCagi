@@ -43,6 +43,7 @@ python -m pip install -e packages/retort_engine -e packages/xcagi_common \
 
 | 组件 | 固定版本/许可证 | 复用职责与选择理由 |
 |---|---|---|
+| [html2canvas](https://github.com/niklasvh/html2canvas) | `1.4.1` / MIT | 复用市场现有依赖，在浏览器内将同一份小X配置与报价导出为 PNG。 |
 | [Google OR-Tools](https://github.com/google/or-tools/releases/tag/v9.15) | `9.15.6755` / Apache-2.0 | CP-SAT 处理依赖、风险及同公司多组合资源选择，保留各组合分组约束；产品层校验整数边界、审批范围及最终可行性 |
 | [SQLAlchemy](https://github.com/sqlalchemy/sqlalchemy) | 本轮验证 `2.0.58` / MIT，沿用既有依赖约束 | 公司预算、组合任务、调用预留与行动项使用同事务条件 UPDATE；真实责任未知时不采用 TTL 自动回收 |
 | [GrowthBook Python SDK](https://github.com/growthbook/growthbook-python) | `4.0.1` / MIT | 官方稳定身份分流；与既有 GrowthBook `5.2.0` REST 统计接口衔接真实曝光/结果 |
@@ -138,7 +139,7 @@ GitHub Worker 还须启用下文的云端平台模型准入。客服与 Retort �
 
 管理端智能聊天复用锁定的 [Element Plus 2.14.8](https://github.com/element-plus/element-plus/tree/2.14.8)（MIT）Popover、Slider 与 Dialog。L1–L6 档位由一根滑杆选择，再单独确认。暂停、停止和预算在「工作动态 → 自主状态」。全企业固定身份为 `xcmax:management:xiaoc`，多个管理员、浏览器和模型共享按服务端 revision 更新的状态。默认 L3，后台模型预算为零。等级描述运行权限：L1 对话、L2 单次明确工具、L3 任务编排、L4 企业活动、L5 兴趣探索、L6 反思与受控改进。暂停仅停止后台自主活动。旧工具卡执行前读取当前权限，工具不能修改自身模式或预算。
 
-L1 会话修复继续使用现有 [Vue 3.5.45](https://github.com/vuejs/core/tree/v3.5.45)、[Pinia 3.0.4](https://github.com/vuejs/pinia/tree/v3.0.4)（MIT，市场锁文件固定）、浏览器 AbortController、LiteLLM 和原模型适配器。产品胶水只绑定账号/会话/消息、传递模型完成原因及复查执行授权，不另建聊天或任务运行时。空答复、缺失终态、截断和后置错误不能写成已完成回答；计费用量仍保留原真实责任。停止按钮只取消本轮接收并禁止后续新动作，不能撤回已发请求。完整代码边界和回归入口见[自治手册的 L1 闭环](../../docs/autonomy.md#l1-对话闭环)。
+钱包上架分成和 L1 会话复用市场锁文件中的 [Vue 3.5.46](https://github.com/vuejs/core/tree/v3.5.46)、[Vue Router 5.5.1](https://github.com/vuejs/router/tree/v5.5.1)、[Pinia 3.0.4](https://github.com/vuejs/pinia/tree/v3.0.4)（MIT，市场锁文件固定）、浏览器 AbortController、LiteLLM 和原模型适配器。产品胶水只绑定账号/会话/消息、传递模型完成原因及复查执行授权，不另建聊天或任务运行时。空答复、缺失终态、截断和后置错误不能写成已完成回答；计费用量仍保留原真实责任。停止按钮只取消本轮接收并禁止后续新动作，不能撤回已发请求。完整代码边界和回归入口见[自治手册的 L1 闭环](../../docs/autonomy.md#l1-对话闭环)。
 
 「工作动态 → 自主状态」显示使命、真实经历、目标、兴趣、模型用量和阻塞原因，并提供每日 token 额度、探索占比、轮次、间隔和授权期限设置。授权管理员是既有平台模型额度的责任主体，不因此从个人钱包扣款。独立的企业任务预算模板选择现有员工和模型，冻结费用、费率来源、输入与执行限制；研究目标转为提案后，管理员须核对原提案及其精确摘要，再走既有战略审批。滑杆和模板不会替代任务审批。
 

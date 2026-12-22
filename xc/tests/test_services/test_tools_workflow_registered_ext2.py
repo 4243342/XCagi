@@ -861,10 +861,14 @@ class TestPurchaseRouterBranches:
         svc = self._svc()
         svc.approve_purchase_order.return_value = {"success": True}
         with patch("app.application.facades.inventory_facade.PurchaseService", return_value=svc):
-            result = _registered_router_purchase(
-                "approve_order", {"order_id": 3, "approver": "boss"}, {}, "admin", ""
-            )
+            params = {"order_id": 3, "approver": "boss"}
+            assert _registered_router_purchase("approve_order", params, {}, "admin", "")["success"] is False
+            svc.approve_purchase_order.assert_not_called()
+            approval = {"tool_id": "purchase", "action": "approve_order", "approved_by": "17"}
+            context = {"_tool_approval_scope": approval}
+            result = _registered_router_purchase("approve_order", params, context, "admin", "")
         assert result["success"] is True
+        svc.approve_purchase_order.assert_called_once_with(3, "17")
 
     def test_cancel_order(self):
         svc = self._svc()

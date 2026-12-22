@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from typing import Any, cast
@@ -19,10 +19,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator import run_terminal_metrics
-from app.infrastructure.persistence.agent_run_scope_projection import (
-    postgres_recent_task_refs,
-    postgres_run_scopes,
-)
 from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
@@ -54,6 +50,7 @@ from app.application.agent_orchestrator.task_models import (
     AgentTask,
     TaskControlAction,
     TaskControlCommand,
+    _project_task,
     acknowledge_task_projection,
     assert_backfill_run_authority,
     control_stops_execution,
@@ -67,8 +64,11 @@ from app.domain.task_lifecycle.adapters import (
     assert_legacy_transition,
     canonicalize,
 )
+from app.infrastructure.persistence.agent_run_scope_projection import (
+    postgres_recent_task_refs,
+    postgres_run_scopes,
+)
 
-_TASK_ID_PATH = "$.metadata.task_context.task_id"
 _TENANT_PATH = "$.metadata.runtime_context.tenant_id"
 _MOD_PATH = "$.metadata.runtime_context._mod_authorization.mod_id"
 
@@ -749,16 +749,18 @@ def preserve_run_evidence(
         run.metadata["stream_tool_audit"] = [audit[key] for key in sorted(audit)]
     if "receipt" in previous.final_output:
         run.final_output.setdefault("receipt", copy.deepcopy(previous.final_output["receipt"]))
-    children = copy.deepcopy(old.get("child_results") or {})
+    originals = old.get("child_results") or {}
+    children = {}
+    tenant = tenant_id_of_run(run)
     terminal = AGENT_TERMINAL_STATES
     for child_id, receipt in (run.metadata.get("child_results") or {}).items():
         if (
             not isinstance(receipt, dict)
             or receipt.get("parent_run_id") != run.run_id
-            or receipt.get("tenant_id") != tenant_id_of_run(run)
+            or receipt.get("tenant_id") != tenant
         ):
             raise ValueError("child result does not belong to this parent run")
-        prior = children.get(child_id)
+        prior = originals.get(child_id)
         if prior is not None:
             if any(
                 prior.get(key) != receipt.get(key)
@@ -771,17 +773,26 @@ def preserve_run_evidence(
                 if prior != receipt:
                     raise ValueError("terminal child result cannot change")
         children[child_id] = receipt
-    if children:
-        run.metadata["child_results"] = children
+    if originals and children:
+        # Keep SQL order and shared references, copying only retained evidence.
+        merged = {**originals, **children}
+        memo = {id(originals): merged}
+        for key, value in originals.items():
+            if key not in children:
+                merged[key] = copy.deepcopy(value, memo)
+        children = merged
+    if originals or children:
+        run.metadata["child_results"] = children or copy.deepcopy(originals)
     if not allow_safe_retry and previous.status in terminal and "control" in old:
         # A delayed whole-run save may contribute receipts, but it cannot erase
         # or replace the command that permanently stopped the original run.
         run.metadata["control"] = copy.deepcopy(old["control"])
     from app.application.agent_orchestrator.result_verification import (
-        latest_step_call,
         preview_continuation_params,
     )
 
+    # Keep the last call, including a later non-preview attempt on the same step.
+    latest = {c.step_id: c for c in previous.tool_calls if isinstance(c.step_id, Hashable)}
     for field, identity in (("steps", "step_id"), ("tool_calls", "call_id")):
         incoming = {getattr(item, identity): item for item in getattr(run, field)}
         combined = {}
@@ -794,7 +805,7 @@ def preserve_run_evidence(
                 in (item.output.get("approval") or {}).get("approval_request_ids", [])
                 for event in run.events
             )
-            preview_call = latest_step_call(previous, item) if field == "steps" else None
+            preview_call = latest.get(key) if field == "steps" else None
             preview_pause = bool(
                 preview_call is not None
                 and replacement is not None
@@ -902,6 +913,18 @@ def _run_schema_tables() -> tuple[Table, ...]:
     )
 
 
+def _sqlite_writer(db, model):
+    """Only reuse the physical SQLite transaction on the same static mapper bind."""
+    if (
+        getattr(db.get_bind, "__func__", None) is Session.get_bind
+        and db.bind is db.get_bind(mapper=model)
+        and db.bind.dialect.name == "sqlite"
+    ):
+        conn = db.connection()
+        if getattr(conn.connection.driver_connection, "in_transaction", False):
+            return conn.get_nested_transaction() or conn.get_transaction()
+
+
 class SQLAlchemyAgentRunRepository:
     def __init__(
         self,
@@ -992,17 +1015,11 @@ class SQLAlchemyAgentRunRepository:
             lock_subtask_parent(db, run)
             created = self._insert_task_record(db, task_from_run(run))
             if not created:
-                from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+                from app.db.models.agent import AgentRunRecord
 
-                task = (
-                    db.query(AgentTaskRecord)
-                    .filter_by(
-                        tenant_id=tenant_id_of_run(run),
-                        user_id=run.user_id,
-                        task_id=task_id_of_run(run),
-                    )
-                    .one()
-                )
+                task = self._task_query(db, run.user_id, task_id_of_run(run)).filter_by(
+                    tenant_id=tenant_id_of_run(run)
+                ).one()
                 record = db.get(AgentRunRecord, task.active_run_id) if task.active_run_id else None
                 current = self._record_to_run(record) if record is not None else None
                 if current is None:
@@ -1045,17 +1062,9 @@ class SQLAlchemyAgentRunRepository:
 
                 if not fence_unleased_observation(db, run.run_id):
                     return False
-            if skip_unchanged or require_uncontrolled:
-                return self.save_if_unchanged_in_session(
-                    db,
-                    run,
-                    previous,
-                    allow_safe_retry=allow_safe_retry,
-                    skip_unchanged=skip_unchanged,
-                    require_uncontrolled=require_uncontrolled,
-                )
             return self.save_if_unchanged_in_session(
-                db, run, previous, allow_safe_retry=allow_safe_retry
+                db, run, previous, allow_safe_retry=allow_safe_retry,
+                skip_unchanged=skip_unchanged, require_uncontrolled=require_uncontrolled,
             )
 
     def commit_plan_revision(
@@ -1267,41 +1276,11 @@ class SQLAlchemyAgentRunRepository:
         skip_unchanged: bool = False,
         require_uncontrolled: bool = False,
     ) -> bool:
-        from app.application.agent_runtime.verification_budget import fence_time_observations
-        from app.db.models.agent import AgentRunRecord
-
-        # 同一事务里会连续做两次 CAS（先落等待态，再落续跑请求）；先把前一次
-        # 写入刷到数据库，避免 payload_json 过滤条件读到旧快照而误判冲突。
-        db.flush()
-        if run.run_id != previous.run_id or not fence_time_observations(db, run):
+        if run.run_id != previous.run_id:
             return False
-        if run.metadata.get("subtask_contract") != previous.metadata.get("subtask_contract"):
-            from app.application.agent_orchestrator.subtask_contract_sql import lock_subtask_parent
-
-            lock_subtask_parent(db, run)
-        record = db.get(AgentRunRecord, previous.run_id)
-        if record is None:
-            return False
-        current = self._record_to_run(record)
-        if current is None or current.to_dict() != previous.to_dict():
-            return False
-        matched = (
-            db.query(AgentRunRecord)
-            .filter(
-                AgentRunRecord.run_id == previous.run_id,
-                AgentRunRecord.payload_json == record.payload_json,
-            )
-            .update({AgentRunRecord.status: record.status}, synchronize_session=False)
-        )
-        if matched != 1:
-            return False
-        if require_uncontrolled:
-            # request_task_control takes this same run fence before publishing intent.
-            command = self._latest_control_record(db, previous.run_id)
-            if control_stops_execution(command):
-                return False
-        if skip_unchanged and run.to_dict() == previous.to_dict():
-            return True
+        # An unchanged poll still validates the entire read set but does not publish.
+        if skip_unchanged and (run is previous or run.to_dict() == previous.to_dict()):
+            return self._lock_expected(db, run, previous, require_uncontrolled) is not None
         try:
             self.save_in_session(
                 db,
@@ -1312,10 +1291,32 @@ class SQLAlchemyAgentRunRepository:
                 checkpoint_recovery_at=checkpoint_recovery_at,
                 allow_plan_revision=allow_plan_revision,
                 require_requested_status=True,
+                expected=previous,
+                require_uncontrolled=require_uncontrolled,
             )
         except LegacyTransitionError:
             return False
         return True
+
+    def _lock_expected(
+        self, db: Session, run: AgentRun, expected: AgentRun, require_uncontrolled: bool
+    ):
+        """Lock once, in queue/child/parent order, through the same transaction's task write."""
+        from app.application.agent_orchestrator.subtask_contract_sql import lock_subtask_parent
+        from app.application.agent_runtime.verification_budget import fence_time_observations
+
+        db.flush()  # A prior CAS can still be pending in this transaction.
+        if run.run_id != expected.run_id or not fence_time_observations(db, run):
+            return None
+        if run.metadata.get("subtask_contract") != expected.metadata.get("subtask_contract"):
+            lock_subtask_parent(db, run)
+        record = self._lock_run_record(db, run.run_id)
+        current = self._record_to_run(record) if record is not None else None
+        if current is None or current.to_dict() != expected.to_dict():
+            return None
+        if require_uncontrolled and control_stops_execution(self._latest_control_record(db, run.run_id)):
+            return None
+        return record, current
 
     def save_in_session(
         self,
@@ -1327,6 +1328,8 @@ class SQLAlchemyAgentRunRepository:
         allow_verified_xiaox_recovery: bool = False,
         checkpoint_recovery_at: str | None = None,
         require_requested_status: bool = False,
+        expected: AgentRun | None = None,
+        require_uncontrolled: bool = False,
         allow_plan_revision: bool = False,
     ) -> None:
         """Lock then persist in the caller's transaction, preserving concurrent receipts."""
@@ -1341,18 +1344,27 @@ class SQLAlchemyAgentRunRepository:
         from app.application.agent_runtime.verification_budget import fence_time_observations
         from app.db.models.agent import AgentRunRecord
 
-        if db.get(AgentRunRecord, run.run_id) is None:
-            # 终态业务结果属于子任务最终回执的一部分，必须先于父回执快照生成。
-            ensure_terminal_business_result(run)
-            bind_new_subtask(db, self, run)
+        if expected is not None:
+            locked = self._lock_expected(db, run, expected, require_uncontrolled)
+            if locked is None:
+                raise LegacyTransitionError("原任务或计时证据已变化")
+            record, previous = locked
+        else:
+            context = run.metadata.get("runtime_context") or {}
+            if (
+                not isinstance(context, dict)
+                or context.get("parent_run_id")
+                or str(run.status).strip() in AGENT_TERMINAL_STATES
+            ) and db.scalar(select(AgentRunRecord.run_id).filter_by(run_id=run.run_id)) is None:
+                # 终态业务结果属于子任务最终回执的一部分，必须先于父回执快照生成。
+                ensure_terminal_business_result(run)
+                bind_new_subtask(db, self, run)
 
-        if not fence_time_observations(db, run):
-            raise ValueError("original activity evidence changed before SQL commit")
-        db.query(AgentRunRecord).filter(AgentRunRecord.run_id == run.run_id).update(
-            {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
-        )
-        record = db.get(AgentRunRecord, run.run_id, populate_existing=True)
-        previous = self._record_to_run(record) if record is not None else None
+            if not fence_time_observations(db, run):
+                raise ValueError("original activity evidence changed before SQL commit")
+            record = self._lock_run_record(db, run.run_id)
+            previous = self._record_to_run(record) if record is not None else None
+        writer = _sqlite_writer(db, AgentRunRecord) if record is not None else None
         if (
             run.status == "waiting_user"
             or previous
@@ -1445,33 +1457,26 @@ class SQLAlchemyAgentRunRepository:
         run_terminal_metrics.record_terminal_transition(run, previous, db)
         sequence_run_events(run)
         run.touch()
-        payload = json.dumps(run.to_dict(), ensure_ascii=False, default=str)
+        from app.domain.task_lifecycle.results import STATE_DIMENSION_FIELDS
+
+        snapshot = run.to_dict()
+        # Share only this save's fresh phase facts, never metadata from a caller or prior row.
+        phases = {key: snapshot[key] for key in ("state_protocol", *STATE_DIMENSION_FIELDS)}
         if record is None:
-            record = AgentRunRecord(
-                run_id=run.run_id,
-                user_id=run.user_id,
-                status=run.status,
-                intent=run.intent or None,
-                plan_id=run.plan_id or None,
-                message=run.message,
-                payload_json=payload,
-                created_at=run.created_at,
-                updated_at=run.updated_at,
-            )
+            record = AgentRunRecord(run_id=run.run_id)
             db.add(record)
-        else:
-            record.user_id = run.user_id
-            record.status = run.status
-            record.intent = run.intent or None
-            record.plan_id = run.plan_id or None
-            record.message = run.message
-            record.payload_json = payload
-            record.created_at = run.created_at
-            record.updated_at = run.updated_at
-        # Different run rows can belong to one task. Serialize the shared
-        # projection as well as the run so an older attempt cannot win last.
-        existing_task = self._task_record_to_model(self._lock_task_record(db, task_from_run(run)))
-        self._save_task_record(db, task_from_run(run, existing=existing_task))
+        record.user_id = run.user_id
+        record.status = run.status
+        record.intent = run.intent or None
+        record.plan_id = run.plan_id or None
+        record.message = run.message
+        record.payload_json = json.dumps(snapshot, ensure_ascii=False, default=str)
+        record.created_at = run.created_at
+        record.updated_at = run.updated_at
+        # Lock the shared task after the run. Re-read the winner before merging attempts.
+        locked = self._lock_task_record(db, _project_task(run, None, dimensions=phases), writer=writer)
+        existing = self._task_record_to_model(locked)
+        self._save_task_record(locked, _project_task(run, existing, dimensions=phases))
 
     def get(self, run_id: str) -> AgentRun | None:
         self._ensure_schema()
@@ -1481,8 +1486,11 @@ class SQLAlchemyAgentRunRepository:
             record = db.get(AgentRunRecord, str(run_id or ""))
             return self._record_to_run(record) if record is not None else None
 
-    def get_many(self, run_ids: list[str]) -> dict[str, AgentRun]:
-        from app.db.models.agent import AgentRunRecord
+    def get_many(
+        self, run_ids: list[str], *, observed: dict[str, str] | None = None, _decode=None
+    ) -> dict[str, AgentRun]:
+        """Read fresh identity and payload together, even when reusing a private timing decode."""
+        from app.db.models.agent import AgentRunRecord as Row
 
         ids = list(dict.fromkeys(run_ids))
         if not ids:
@@ -1490,12 +1498,13 @@ class SQLAlchemyAgentRunRepository:
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
             runs = {}
+            read = self._record_to_run
+            query = db.query(Row.run_id, Row.payload_json)
             for offset in range(0, len(ids), 200):
-                rows = db.query(AgentRunRecord).filter(
-                    AgentRunRecord.run_id.in_(ids[offset : offset + 200])
-                )
-                for row in rows:
-                    runs[row.run_id] = self._record_to_run(row)
+                for row in query.filter(Row.run_id.in_(ids[offset : offset + 200])):
+                    runs[row.run_id] = _decode(read, row) if _decode else read(row)
+                    if observed is not None:
+                        observed[row.run_id] = row.payload_json
             return runs
 
     def list_recent(
@@ -1563,14 +1572,12 @@ class SQLAlchemyAgentRunRepository:
     def _list_task_runs_in_session(
         self, db: Session, *, user_id: str, task_id: str, include_legacy_identity: bool = False
     ) -> list[AgentRun]:
-        from app.db.models.agent import AgentRunRecord
+        from app.db.models.agent import AgentRunRecord, sqlite_task_candidates
 
         wanted_task = str(task_id or "")
         query = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == str(user_id or ""))
         if db.get_bind().dialect.name == "sqlite":
-            identity = _sqlite_identity_candidates(
-                AgentRunRecord.payload_json, _TASK_ID_PATH, wanted_task
-            )
+            identity = sqlite_task_candidates({wanted_task})
             if include_legacy_identity:
                 identity = or_(identity, AgentRunRecord.run_id == wanted_task)
             query = query.filter(identity)
@@ -1608,7 +1615,7 @@ class SQLAlchemyAgentRunRepository:
         self._ensure_schema()
         scopes: dict[str, list[tuple[str, str, str]]] = {}
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentRunRecord
+            from app.db.models.agent import TASK_ID_PATH, AgentRunRecord, sqlite_task_candidates
 
             if db.get_bind().dialect.name == "sqlite":
                 # 只解析任务归属字段，避免构建每条运行的完整对象。
@@ -1616,24 +1623,11 @@ class SQLAlchemyAgentRunRepository:
                 query = db.query(
                     AgentRunRecord.run_id,
                     *_sqlite_identity_columns(
-                        column, "$.user_id", _TASK_ID_PATH, _TENANT_PATH, _MOD_PATH
+                        column, "$.user_id", TASK_ID_PATH, _TENANT_PATH, _MOD_PATH
                     ),
                 ).filter(AgentRunRecord.user_id == user_id)
                 if task_ids is not None:
-                    # Keep non-strict JSON and ambiguous scalar identities for the
-                    # existing Python mapper; only reject definite text mismatches.
-                    query = query.filter(
-                        case(
-                            (
-                                func.json_valid(column) == 1,
-                                or_(
-                                    func.json_extract(column, _TASK_ID_PATH).in_(sorted(task_ids)),
-                                    func.json_type(column, _TASK_ID_PATH).not_in(("text", "null")),
-                                ),
-                            ),
-                            else_=True,
-                        )
-                    )
+                    query = query.filter(sqlite_task_candidates(task_ids))
                 for row in query.yield_per(100):
                     if row.identity_json is None:
                         run = self._record_to_run(row)
@@ -1671,13 +1665,13 @@ class SQLAlchemyAgentRunRepository:
             return []
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentRunRecord
+            from app.db.models.agent import TASK_ID_PATH, AgentRunRecord
 
             if db.get_bind().dialect.name == "sqlite":
                 query = db.query(
                     AgentRunRecord.run_id,
                     *_sqlite_identity_columns(
-                        AgentRunRecord.payload_json, _TASK_ID_PATH, _TENANT_PATH
+                        AgentRunRecord.payload_json, TASK_ID_PATH, _TENANT_PATH
                     ),
                 )
                 if user_id is not None:
@@ -1752,16 +1746,13 @@ class SQLAlchemyAgentRunRepository:
         """Backfill the run projection or acknowledge its result; never write execution facts."""
         self._ensure_schema()
         with self._session_scope() as db:
-            from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+            from app.db.models.agent import AgentTaskRecord
 
             # Keep the run -> task lock order used by save_in_session. A late
             # acknowledgement cannot publish an older projection over a new run.
             run = None
             if task.active_run_id:
-                db.query(AgentRunRecord).filter_by(run_id=task.active_run_id).update(
-                    {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
-                )
-                run_record = db.get(AgentRunRecord, task.active_run_id, populate_existing=True)
+                run_record = self._lock_run_record(db, task.active_run_id)
                 run = self._record_to_run(run_record) if run_record is not None else None
                 if run is None:
                     raise ValueError("任务账本缺少执行记录")
@@ -1772,16 +1763,10 @@ class SQLAlchemyAgentRunRepository:
                     task.task_id,
                 ):
                     raise ValueError("任务投影与原执行记录身份不一致")
-                existing = (
-                    db.query(AgentTaskRecord.id)
-                    .filter_by(
-                        tenant_id=projection.tenant_id,
-                        user_id=projection.user_id,
-                        task_id=projection.task_id,
-                    )
-                    .one_or_none()
-                )
-                if existing is None:
+                existing = self._task_query(db, projection.user_id, projection.task_id).filter_by(
+                    tenant_id=projection.tenant_id
+                ).with_entities(AgentTaskRecord.id)
+                if existing.one_or_none() is None:
                     # A presentation caller cannot elect an old or ambiguous
                     # run as authority merely because the projection is absent.
                     assert_backfill_run_authority(
@@ -1793,23 +1778,14 @@ class SQLAlchemyAgentRunRepository:
                             include_legacy_identity=True,
                         ),
                     )
-                current = self._task_record_to_model(self._lock_task_record(db, projection))
+                task_record = self._lock_task_record(db, projection)
             else:
                 # Historical task-only rows remain readable/acknowledgeable;
                 # this presentation API cannot create a new execution authority.
-                query = db.query(AgentTaskRecord).filter_by(
-                    tenant_id=task.tenant_id, user_id=task.user_id, task_id=task.task_id
-                )
-                query.update(
-                    {AgentTaskRecord.updated_at: AgentTaskRecord.updated_at},
-                    synchronize_session=False,
-                )
-                task_record = query.populate_existing().one_or_none()
-                if task_record is None:
-                    raise ValueError("任务账本缺少执行记录")
-                current = self._task_record_to_model(task_record)
+                task_record = self._lock_task_record(db, task, create=False)
+            current = self._task_record_to_model(task_record)
             saved = acknowledge_task_projection(current, task, run, session=db)
-            self._save_task_record(db, saved)
+            self._save_task_record(task_record, saved)
         return copy.deepcopy(saved)
 
     def get_task(
@@ -1817,14 +1793,9 @@ class SQLAlchemyAgentRunRepository:
     ) -> AgentTask | None:
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
-            from app.db.models.agent import AgentTaskRecord
-
-            query = db.query(AgentTaskRecord).filter(
-                AgentTaskRecord.user_id == str(user_id or ""),
-                AgentTaskRecord.task_id == str(task_id or ""),
-            )
+            query = self._task_query(db, str(user_id or ""), str(task_id or ""))
             if tenant_id is not None:
-                query = query.filter(AgentTaskRecord.tenant_id == str(tenant_id))
+                query = query.filter_by(tenant_id=str(tenant_id))
             records = query.limit(2).all()
             if len(records) != 1:
                 return None
@@ -1871,10 +1842,7 @@ class SQLAlchemyAgentRunRepository:
         with self._session_scope() as db:
             from app.db.models.agent import AgentTaskRecord
 
-            query = db.query(AgentTaskRecord).filter(
-                AgentTaskRecord.user_id == str(user_id or ""),
-                AgentTaskRecord.task_id == str(task_id or ""),
-            )
+            query = self._task_query(db, str(user_id or ""), str(task_id or ""))
             if tenant_id is None:
                 scopes = query.with_entities(AgentTaskRecord.tenant_id).limit(2).all()
                 if len(scopes) != 1:
@@ -1910,15 +1878,12 @@ class SQLAlchemyAgentRunRepository:
     ) -> TaskControlCommand:
         self._ensure_schema()
         with self._session_scope() as db:
-            from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord
+            from app.db.models.agent import AgentTaskCommandRecord
 
             # Share the run fence used by recovery and control-state CAS. A
             # command cannot appear after recovery has inspected this run but
             # before that transaction commits. SQLite needs a real write here.
-            db.query(AgentRunRecord).filter_by(run_id=str(run_id or "")).update(
-                {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
-            )
-            record = db.get(AgentRunRecord, str(run_id or ""), populate_existing=True)
+            record = self._lock_run_record(db, str(run_id or ""))
             run = self._record_to_run(record) if record is not None else None
             from app.application.agent_orchestrator.task_execution_models import (
                 ExecutionControlConflict,
@@ -2174,38 +2139,47 @@ class SQLAlchemyAgentRunRepository:
             )
         return cast(CursorResult, db.execute(statement)).rowcount == 1
 
+    @staticmethod
+    def _locked_query(query, column, *, writer=None):
+        # PostgreSQL NO KEY UPDATE holds the original writer lock without writing
+        # a redundant row version. SQLite still needs a physical write first.
+        if query.session.get_bind().dialect.name == "postgresql":
+            return query.with_for_update(key_share=True).populate_existing()
+        if writer is None or writer is not _sqlite_writer(query.session, column.class_):
+            query.update({column: column}, synchronize_session=False)
+        return query.populate_existing()
+
     @classmethod
-    def _lock_task_record(cls, db: Session, task: AgentTask):
+    def _lock_run_record(cls, db: Session, run_id: str):
+        from app.db.models.agent import AgentRunRecord
+
+        query = db.query(AgentRunRecord).filter_by(run_id=run_id)
+        return cls._locked_query(query, AgentRunRecord.status).one_or_none()
+
+    @staticmethod
+    def _task_query(db, user_id, task_id):
         from app.db.models.agent import AgentTaskRecord
 
+        return db.query(AgentTaskRecord).filter_by(user_id=user_id, task_id=task_id)
+
+    @classmethod
+    def _lock_task_record(cls, db: Session, task: AgentTask, *, create=True, writer=None):
+        from app.db.models.agent import AgentTaskRecord
+
+        query = cls._task_query(db, task.user_id, task.task_id).filter_by(tenant_id=task.tenant_id)
+        record = cls._locked_query(query, AgentTaskRecord.updated_at, writer=writer).one_or_none()
+        if record is not None:
+            return record
+        if not create:
+            raise ValueError("任务账本缺少执行记录")
+        # On first admission a concurrent insert may win. Lock its actual row too.
         cls._insert_task_record(db, task)
-        query = db.query(AgentTaskRecord).filter_by(
-            tenant_id=task.tenant_id, user_id=task.user_id, task_id=task.task_id
-        )
-        query.update(
-            {AgentTaskRecord.updated_at: AgentTaskRecord.updated_at}, synchronize_session=False
-        )
-        return query.populate_existing().one()
+        return cls._locked_query(query, AgentTaskRecord.updated_at).one()
 
     @classmethod
-    def _save_task_record(cls, db: Session, task: AgentTask) -> None:
-        from app.db.models.agent import AgentTaskRecord
-
-        record = (
-            db.query(AgentTaskRecord)
-            .filter(
-                AgentTaskRecord.tenant_id == task.tenant_id,
-                AgentTaskRecord.user_id == task.user_id,
-                AgentTaskRecord.task_id == task.task_id,
-            )
-            .one_or_none()
-        )
-        values = cls._task_record_values(task)
-        if record is None:
-            db.add(AgentTaskRecord(**values))
-        else:
-            for key, value in values.items():
-                setattr(record, key, value)
+    def _save_task_record(cls, record, task: AgentTask) -> None:
+        for key, value in cls._task_record_values(task).items():
+            setattr(record, key, value)
 
     _task_record_to_model = staticmethod(_task_record_to_model)
     _command_record_to_model = staticmethod(_command_record_to_model)

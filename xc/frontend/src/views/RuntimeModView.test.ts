@@ -19,13 +19,27 @@ async function setup() {
   await router.push('/mod/independent-ui/home')
   const wrapper = mount(RuntimeModView, { props: { modId: 'independent-ui' }, global: { plugins: [pinia, router] } })
   await flushPromises()
-  return { wrapper, account }
+  return { wrapper, account, router }
 }
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(apiFetch).mockImplementation(async () => new Response(JSON.stringify({ success: true, data: metadata() }), { status: 200 }))
 })
 describe('runtime Mod component lifecycle', () => {
+  it('disposes a cached module until its own route becomes active again', async () => {
+    const cleanup = vi.fn()
+    vi.mocked(loadRuntimeMod).mockResolvedValue({ mount: () => cleanup })
+    const { wrapper, router } = await setup()
+    router.addRoute({ path: '/mod/independent-ui-other/home', component: { template: '<div />' } })
+    await router.push('/mod/independent-ui-other/home')
+    await flushPromises()
+    expect(cleanup).toHaveBeenCalledOnce()
+    expect(loadRuntimeMod).toHaveBeenCalledOnce()
+    router.back()
+    await flushPromises()
+    expect(loadRuntimeMod).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
   it('mounts with the stable SDK and cleans up on unmount', async () => {
     const cleanup = vi.fn()
     let signal: AbortSignal | undefined

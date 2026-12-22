@@ -439,3 +439,47 @@ def test_admin_status_filter_and_counts_match_display_for_unpublished(client, au
             "/api/admin/catalog", headers=auth_headers, params={"status": status, "limit": 200}
         ).json()
         assert data["counts"][status] == unfiltered["total"]
+
+
+def test_employee_listing_preserves_price_across_sync_and_save(
+    client, auth_headers, tmp_path, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from modstore_server import employee_asset_pipeline, employee_bench, workbench_api
+    from modstore_server.services import llm
+
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setattr(workbench_api, "modstore_library_path", lambda: tmp_path)
+    monkeypatch.setattr(workbench_api, "materialize_employee_pack_if_missing", lambda *_: False)
+    monkeypatch.setattr(
+        employee_asset_pipeline, "mirror_catalog_file_to_market_files", lambda *_: None
+    )
+    monkeypatch.setattr(llm, "resolve_platform_bench_llm", lambda: ("fixture", "demo"))
+    monkeypatch.setattr(employee_bench, "generate_bench_tasks", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        employee_bench, "run_and_score_bench", AsyncMock(return_value={"passed": True})
+    )
+    package = f"stock-{uuid.uuid4().hex[:10]}"
+    folder = tmp_path / package
+    folder.mkdir()
+    manifest = dict(id=package, name="库存核对", version="1.0.0", artifact="employee_pack")
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+
+    def submit(action, **params):
+        r = client.post(
+            "/api/workbench/employee-" + action,
+            headers=auth_headers,
+            json=dict(employee_id=package, **params),
+        )
+        assert r.status_code == 200 and r.json()["ok"], r.text
+        with get_session_factory()() as db:
+            item = db.query(CatalogItem).filter_by(pkg_id=package).one()
+            assert item.compliance_status == "under_review" and not item.is_public
+            return float(item.price)
+
+    assert submit("publish", price=99.90) == 99.90
+    assert submit("sync-test") == 99.90
+    assert submit("save", manifest=dict(manifest, version="1.0.1"), register_skills=False) == 99.90
+    assert submit("publish") == 99.90
+    assert submit("publish", price=0) == 0

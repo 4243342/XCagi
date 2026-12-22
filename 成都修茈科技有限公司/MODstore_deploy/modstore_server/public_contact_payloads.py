@@ -17,7 +17,7 @@ CONTACT_PRIVACY_VERSION = "2026-06-20"
 class PublicContactDTO(BaseModel):
     request_id: UUID4 | None = None
     name: str = Field(..., min_length=1, max_length=128)
-    email: str = Field(..., min_length=4, max_length=256)
+    email: str = Field(default="", max_length=256)
     phone: str = Field("", max_length=64)
     company: str = Field("", max_length=256)
     message: str = Field("", max_length=32000)

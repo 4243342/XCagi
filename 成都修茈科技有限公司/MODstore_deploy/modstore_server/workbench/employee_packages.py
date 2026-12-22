@@ -18,7 +18,8 @@ from modstore_server.models import User
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.workbench.catalog import (
     _write_workflow_reference_report,
-    store_catalog_row,
+    employee_commerce,
+    store_employee_archive,
 )
 from modstore_server.workbench.schemas import EmployeeExportBody, EmployeeSaveBody
 
@@ -41,12 +42,6 @@ async def employee_save_impl(
     import tempfile as _tmp
     import zipfile as _zipfile
 
-    from modstore_server.catalog_store import (
-        append_package,
-        package_manifest_alignment_errors,
-    )
-    from modstore_server.catalog_sync import upsert_catalog_item_from_xc_package_dict
-
     mf = body.manifest
     if not isinstance(mf, dict):
         raise HTTPException(400, "manifest 必须是 JSON 对象")
@@ -67,6 +62,7 @@ async def employee_save_impl(
     ref_warnings: List[str] = []
     sf_ref = ports.database()
     with sf_ref() as db_ref:
+        commerce = employee_commerce(db_ref, pack_id, user)
         try:
             from modstore_server.employee_pack_workflow_bundle import (
                 embed_workflow_bundles_in_manifest,
@@ -256,41 +252,11 @@ async def employee_save_impl(
         "artifact": "employee_pack",
         "industry": str(mf.get("industry") or (mf.get("commerce") or {}).get("industry") or "通用"),
         "release_channel": "stable",
-        "commerce": mf.get("commerce") or {"mode": "free", "price": 0},
+        "commerce": commerce,
         "license": {"type": "personal", "verify_url": None},
     }
-    with _tmp.NamedTemporaryFile(suffix=".xcemp", delete=False) as tmp:
-        tmp.write(zip_bytes)
-        tmp_path = Path(tmp.name)
-    try:
-        align_errs = package_manifest_alignment_errors(rec, tmp_path)
-        if align_errs:
-            raise HTTPException(
-                400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(align_errs)
-            )
-        saved = append_package(rec, tmp_path)
-    except RECOVERABLE_ERRORS as exc:
-        tmp_path.unlink(missing_ok=True)
-        raise HTTPException(500, f"写入 catalog_store 失败: {exc}") from exc
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    sf = ports.database()
-    with sf() as db:
-        try:
-            upsert_catalog_item_from_xc_package_dict(db, saved, author_id=cast(int, user.id))
-            store_catalog_row(
-                db,
-                pack_id=pack_id,
-                author_id=cast(int, user.id),
-                saved=saved,
-                metadata=rec,
-                price=0.0,
-                artifact="employee_pack",
-            )
-            db.commit()
-        except RECOVERABLE_ERRORS as exc:
-            db.rollback()
-            raise HTTPException(500, f"写入数据库失败: {exc}") from exc
+    with sf_ref() as db:
+        saved = store_employee_archive(db, user, rec, zip_bytes)
     try:
         from modstore_server.employee_api import sync_triggers_after_registration
 

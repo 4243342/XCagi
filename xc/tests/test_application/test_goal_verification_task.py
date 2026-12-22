@@ -21,6 +21,7 @@ from tests.fixtures.goal_verification_task import _review as _review
 from tests.fixtures.goal_verification_task import review_task as review_task
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review, fixture_task_complexity
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
@@ -471,7 +472,7 @@ def test_original_sql_queue_admits_only_current_unmet_goal_compensation_once(
     "failure", ["read", "write", "write_without_proof", "write_changed_binding"]
 )
 def test_compensation_uses_original_sql_no_effect_receipt_without_replaying_failed_child(
-    dynamic_chat_runtime, local_tools, monkeypatch, failure
+    dynamic_chat_runtime, local_tools, monkeypatch, failure, pre_receipt
 ):
     from sqlalchemy import select
 
@@ -563,20 +564,24 @@ def test_compensation_uses_original_sql_no_effect_receipt_without_replaying_fail
             settings=state.settings,
         )
     )
-    assert len(turns) == (2 if eligible else 1), result
+    # Only an existing independent review may request a compensation turn.
+    compensate = eligible and pre_receipt
+    assert len(turns) == (2 if compensate else 1), result
     assert len(state.assessments) == len(turns)
     assert all(row["success"] is True for row in state.assessments)
-    assert len(state.model_requests) == (2 if eligible else 0), result
-    assert result["ok"] is eligible, result
-    assert names() == (["recovered-customer"] if failure == "write" else [])
+    assert len(state.model_requests) == (2 if compensate else 0), result
+    assert result["ok"] is compensate, result
+    assert names() == (["recovered-customer"] if compensate and kind == "write" else [])
     reopened = SQLAlchemyAgentRunRepository(session_factory=state.actor.factory)
     original = failed_children[0]
     assert reopened.get(original["run_id"]).to_dict() == original
     assert len(original["tool_calls"]) == 1
-    if eligible:
-        parent = reopened.get(result["run_id"])
+    parent = reopened.get(result["run_id"])
+    assert len(parent.metadata["xiaox_runtime"]["calls"]) == len(turns)
+    if compensate:
         assert parent.metadata[JOB_KEY]["state"] == "verified"
-        assert len(parent.metadata["xiaox_runtime"]["calls"]) == 2
+    elif eligible:
+        assert JOB_KEY not in parent.metadata and result["execution_state"] == "failed"
     else:
         assert result["reconciliation_required"] is True
 

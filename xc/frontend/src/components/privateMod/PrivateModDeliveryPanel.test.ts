@@ -302,3 +302,20 @@ it('polls delivery state while idle and leaves no timer or stale response after 
   expect(apiFetch).toHaveBeenCalledTimes(3)
   vi.useRealTimers()
 })
+
+it('links custom progress only to the original solution', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({success:true,data:{
+    pending_solutions:[{order:'WO-6', landing_contact_id:6, items:['标签打印'], acceptance:'打印符合模板'},
+      {order:'WO-9',landing_contact_id:9,items:['库存导入']}],
+    requests:[{...ticket, custom_delivery:{...ticket.custom_delivery,landing_contact_id:6,
+      stage_label:'制作中',commerce_blockers:['合同尚未签署']}}],
+  }}))
+  const {wrapper}=await setup()
+  const plans=wrapper.findAll('article').filter(row=>row.text().includes('定制对接'))
+  expect(plans[0].text()).toContain('标签打印')
+  expect(plans[0].text()).toContain('合同尚未签署')
+  expect(plans[0].text()).toContain('制作中')
+  expect(plans[1].text()).toContain('缺少定制交付工单')
+  expect(plans[1].text()).not.toContain('制作中')
+  wrapper.unmount()
+})

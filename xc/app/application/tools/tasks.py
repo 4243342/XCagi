@@ -29,16 +29,8 @@ def _task_row(task: Any, active: Any, executions: dict, principal) -> dict:
     row = {
         key: payload[key]
         for key in (
-            "task_id",
-            "title",
-            "status",
-            "attention_state",
-            "approval_required",
-            "root_run_id",
-            "attempt",
-            "archived_at",
-            "created_at",
-            "updated_at",
+            "task_id", "title", "status", "attention_state", "approval_required",
+            "root_run_id", "attempt", "archived_at", "created_at", "updated_at"
         )
     }
     row["progress"] = {
@@ -47,31 +39,25 @@ def _task_row(task: Any, active: Any, executions: dict, principal) -> dict:
         if key in {"percent", "completed_units", "settled_units", "total_units", "indeterminate"}
         and isinstance(value, (int, bool))
     }
-    active = (
-        active
-        if active is not None
-        and run_owned_by(active, principal)
-        and task_id_of_run(active) == task.task_id
-        else None
+    if active is None or not run_owned_by(active, principal) or task_id_of_run(active) != task.task_id:
+        return {**row, "run_id": "", "execution": None}
+    from app.application.agent_orchestrator.verification_recovery import (
+        public_verification_report,
     )
-    row["run_id"] = active.run_id if active is not None else ""
-    execution = executions.get(row["run_id"])
-    row["execution"] = (
-        {
+
+    report = public_verification_report(active)
+    row["result_verification"] = {key: report[key] for key in ("status", "accepted")}
+    row["run_id"] = active.run_id
+    execution = executions.get(active.run_id)
+    row["execution"] = None
+    if execution is not None and (execution.task_id, execution.user_id, execution.tenant_id) == (
+        task.task_id, principal.user_id, principal.tenant_id
+    ):
+        row["execution"] = {
             key: value
             for key, value in execution.to_dict().items()
             if key in {"state", "execution_count", "last_error_code", "updated_at", "finished_at"}
         }
-        if execution is not None
-        and (execution.task_id, execution.user_id, execution.tenant_id)
-        == (task.task_id, principal.user_id, principal.tenant_id)
-        else None
-    )
-    if active is not None:
-        from app.application.agent_orchestrator.verification_recovery import verification_report
-
-        report = verification_report(active)
-        row["result_verification"] = {key: report[key] for key in ("status", "accepted")}
     return row
 
 

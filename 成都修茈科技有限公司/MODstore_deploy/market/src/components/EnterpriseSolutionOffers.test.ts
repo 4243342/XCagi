@@ -23,9 +23,11 @@ it('requires confirmation of the displayed version before revealing a private co
   await flushPromises()
   expect(post).toHaveBeenCalledWith('/api/enterprise-solutions/8/accept', { accepted: true, approval_digest: 'v1', replace_code: false })
   expect(view.get('output').text()).toBe('isolated-test-code')
+  expect(view.text()).toContain('保存含邀请码的私有报价图')
   account.user = null
   await flushPromises()
   expect(view.text()).not.toContain('isolated-test-code')
+  expect(view.text()).not.toContain('保存含邀请码的私有报价图')
   view.unmount()
 })
 

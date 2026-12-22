@@ -313,6 +313,9 @@ def test_owned_query_does_not_reuse_legacy_visibility_cache(stores, monkeypatch)
 
     monkeypatch.setattr(get_products_service(), "_cache", LegacyCache())
     assert product(actor, "legacy-only")["exists"] is False
+    assert not keys  # Agent results must come from the current catalog.
+    with owned_tenant_scope(actor.tenant_id):
+        get_products_service().get_products(keyword="legacy-only")
     assert keys and all("products:list:7::owned=True:" in key for key in keys)
 
 

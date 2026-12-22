@@ -22,8 +22,8 @@ from modstore_server.solution_advisor_catalog import (
     market_price_clause,
     public_terms_fallback,
 )
-from tests.fixtures.solution_catalog import STANDARD
 from tests.fixtures.solution_catalog import CUSTOMER_QUESTION as CUSTOMER_QUESTION
+from tests.fixtures.solution_catalog import STANDARD
 from tests.fixtures.solution_catalog import _semantic_fixture as _semantic_fixture
 from tests.fixtures.solution_catalog import catalogue as catalogue
 from tests.test_catalog_auto_publish import signing_key as signing_key

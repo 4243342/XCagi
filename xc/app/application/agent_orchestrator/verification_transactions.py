@@ -63,7 +63,11 @@ def _transaction_read_scope(context: dict[str, Any], required: set[str], source:
     """Read the original ledger under the action's unchanged permission set."""
     from app.db import SessionLocal
     from app.domain.shared_services.auth_service import get_auth_service
-    from app.infrastructure.auth.agent_mod_scope import _bound_actor, agent_mod_execution_scope
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        _bound_actor,
+        agent_mod_execution_scope,
+    )
     from app.infrastructure.tenant_scope import owned_tenant_scope
     from app.request_active_mod_ctx import without_request_active_mod
 
@@ -74,7 +78,7 @@ def _transaction_read_scope(context: dict[str, Any], required: set[str], source:
         or int(tenant) <= 0
         or not required <= set(get_auth_service().get_user_permissions(actor))
     ):
-        raise PermissionError(f"{source}_read_permission_unavailable")
+        raise AgentModAuthorizationError(f"{source}_read_permission_unavailable")
     with (
         without_request_active_mod(),
         owned_tenant_scope(int(tenant)),

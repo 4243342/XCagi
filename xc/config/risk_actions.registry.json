@@ -1185,13 +1185,23 @@
       "availability": "shared",
       "actions": {
         "query": {
-          "description": "客户查询与联系方式。按单位名称或关键词查询企业客户档案、联系人和联系电话。",
+          "description": "客户查询与联系方式。用 keyword 搜索，多个本地客户全名用 customer_names 一次精确核对，按输入顺序返回档案和未匹配名单。",
           "input_schema": {
             "type": "object",
             "properties": {
               "keyword": {"type": ["string", "null"], "description": "指定客户时填写其完整名称"},
-              "customer_id": {"type": ["integer", "string"], "description": "已知档案 ID 时按 ID 查找"}
-            }
+              "customer_id": {"type": ["integer", "string"], "description": "已知档案 ID 时按 ID 查找"},
+              "id": {"type": ["integer", "string"]},
+              "name": {"type": "string"}, "unit_name": {"type": "string"}, "customer_name": {"type": "string"},
+              "customer_names": {
+                "type": "array", "x-exact-array": true, "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                "items": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S"},
+                "description": "1 至 100 个购买单位全名，不与其他条件混用。missing_names 列出未匹配的全名。"
+              }
+            },
+            "additionalProperties": false,
+            "if": {"required": ["customer_names"]},
+            "then": {"maxProperties": 1}
           },
           "contract_samples": [
             {"name": "customers.query.contract", "input": {}, "output": {"success": true, "data": []}},
@@ -1413,9 +1423,16 @@
           "input_schema": {
             "type": "object",
             "properties": {
-              "model_number": {"type": ["string", "null"], "description": "按型号查找时填写原型号"},
+              "model_number": {"type": ["string", "null"], "description": "按原型号精确匹配"},
+              "model_numbers": {
+                "type": "array", "x-exact-array": true, "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                "items": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S"},
+                "description": "按原顺序核对多个型号，单独使用。missing_model_numbers 列出未匹配型号，missing_positions 从 1 标记对应位置。"
+              },
               "keyword": {"type": ["string", "null"], "description": "按名称搜索时填写产品名称"}
-            }
+            },
+            "if": {"required": ["model_numbers"]},
+            "then": {"maxProperties": 1}
           },
           "contract_samples": [
             {"name": "products.query.by_model", "input": {"model_number": "EXAMPLE-1"}, "output": {"success": true, "data": []}}

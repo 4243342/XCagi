@@ -226,6 +226,7 @@ async function loadTarget(kind: TargetKind, id: string | null) {
             sessionStorage.removeItem('modstore_employee_prefill')
             const name = String(prefill.name ?? prefillIdentity.name ?? id)
             store.setTarget(kind, id, prefill, name)
+            store.dirty = true
             _snapshotBaseline(id, prefill)
             store.loadEligibleWorkflows()
             return
@@ -246,13 +247,14 @@ async function loadTarget(kind: TargetKind, id: string | null) {
         loadError.value = `加载员工包失败：${(err as Error)?.message || String(err)}${extra}`
         pack = null
       }
-      if (pack) {
+      if (pack && !(pack.version === '0.0.0' && !Object.keys(asRecord(pack.manifest)).length)) {
         const { manifest, displayName } = normalizeEmployeePackManifest(pack, id)
         store.setTarget(kind, id, manifest, displayName)
         _snapshotBaseline(id, manifest)
       } else {
         const empty = await buildEmptyEmployeeManifestForEditor()
         store.setTarget(kind, id, empty, id)
+        store.dirty = true
         _snapshotBaseline(id, empty)
       }
     } else if (kind === 'employee') {
@@ -436,8 +438,12 @@ async function onSelectEmployee(id: string) {
 // ── Toolbar panel toggles ────────────────────────────────────────────────────
 
 const showPackagePanel = ref(false)
-const showTestPanel = ref(false)
-const showPublishPanel = ref(false)
+function openPublishPanel() {
+  showPackagePanel.value = false
+  onCanvasLayoutModeChange('normal')
+  mobilePanel.value = 'right'
+  store.inspectorMode = 'publish'
+}
 
   return {
     mobilePanel,
@@ -462,7 +468,6 @@ const showPublishPanel = ref(false)
     saveEmployee,
     onSelectEmployee,
     showPackagePanel,
-    showTestPanel,
-    showPublishPanel,
+    openPublishPanel,
   }
 }

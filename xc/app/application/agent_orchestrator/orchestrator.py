@@ -64,14 +64,16 @@ _INTERNAL_RUN_ERROR = "agent_run_internal_error"
 
 
 def _execution_registry(context: dict[str, Any], plan: PlanGraph | None = None) -> dict[str, Any]:
-    from app.application.capability_catalog import authorized_tool_specs
+    from app.application.capability_catalog import authorized_tool_specs, workflow_registry
     from app.application.workflow.planning_graph_policy import filter_registry_for_profile
     from app.application.workflow.tool_profile import resolve_tool_execution_profile
-    from app.application.workflow_registry_app import get_workflow_tool_registry
 
-    registry = get_workflow_tool_registry(include_aiopen=True)
-    if "_actor_authorization" in context:
-        requested = {(node.tool_id, node.action) for node in plan.nodes} if plan else None
+    scoped = "_actor_authorization" in context
+    requested = {(node.tool_id, node.action) for node in plan.nodes} if scoped and plan else None
+    registry = workflow_registry(
+        include_aiopen=True, tool_ids={tool for tool, _ in requested} if requested is not None else None
+    )
+    if scoped:
         specs = {
             (tool, action): spec
             for tool, entry in registry.items()
