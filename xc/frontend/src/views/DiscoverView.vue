@@ -2,47 +2,81 @@
   <div class="discover-view">
     <header class="discover-view__header">
       <h1>发现</h1>
-      <p>工作台、扩展与市场、常用工具</p>
+      <p>{{ isMarketHost ? 'AI 市场、制作模块与制作 AI 员工' : '工作台、扩展与市场、常用工具' }}</p>
     </header>
 
-    <section class="discover-section">
-      <h2>工作台</h2>
-      <button type="button" class="discover-cell" @click="openWorkbench">
-        <i class="fa fa-th-large" aria-hidden="true"></i>
-        <div>
-          <strong>工作台</strong>
-          <span>MODstore 网页版 · 完整 Mod 能力</span>
-        </div>
-        <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
-      </button>
-    </section>
+    <template v-if="isMarketHost">
+      <section class="discover-section">
+        <h2>市场与制作</h2>
+        <button type="button" class="discover-cell" @click="goMods">
+          <i class="fa fa-shopping-bag" aria-hidden="true"></i>
+          <div>
+            <strong>AI 市场</strong>
+            <span>浏览与选购 AI 员工、模板与能力包</span>
+          </div>
+          <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
+        </button>
+        <button type="button" class="discover-cell" @click="goModuleMaker">
+          <i class="fa fa-cube" aria-hidden="true"></i>
+          <div>
+            <strong>制作模块</strong>
+            <span>制作脚本工作流、技能、连接器与 Mod</span>
+          </div>
+          <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
+        </button>
+        <button type="button" class="discover-cell" @click="goEmployeeMaker">
+          <i class="fa fa-user-plus" aria-hidden="true"></i>
+          <div>
+            <strong>制作 AI 员工</strong>
+            <span>创建并配置你的 AI 员工</span>
+          </div>
+          <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
+        </button>
+      </section>
+    </template>
 
-    <section class="discover-section">
-      <h2>扩展与市场</h2>
-      <button type="button" class="discover-cell" @click="goMods">
-        <i class="fa fa-puzzle-piece" aria-hidden="true"></i>
-        <div>
-          <strong>MOD 市场</strong>
-          <span>浏览与安装行业 Mod</span>
-        </div>
-        <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
-      </button>
-      <button type="button" class="discover-cell" @click="goTools">
-        <i class="fa fa-wrench" aria-hidden="true"></i>
-        <div>
-          <strong>工具箱</strong>
-          <span>更多扩展能力与实用工具</span>
-        </div>
-        <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
-      </button>
-    </section>
+    <template v-else>
+      <section class="discover-section">
+        <h2>工作台</h2>
+        <button type="button" class="discover-cell" @click="openWorkbench">
+          <i class="fa fa-th-large" aria-hidden="true"></i>
+          <div>
+            <strong>工作台</strong>
+            <span>MODstore 网页版 · 完整 Mod 能力</span>
+          </div>
+          <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
+        </button>
+      </section>
+
+      <section class="discover-section">
+        <h2>扩展与市场</h2>
+        <button type="button" class="discover-cell" @click="goMods">
+          <i class="fa fa-puzzle-piece" aria-hidden="true"></i>
+          <div>
+            <strong>MOD 市场</strong>
+            <span>浏览与安装行业 Mod</span>
+          </div>
+          <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
+        </button>
+        <button type="button" class="discover-cell" @click="goTools">
+          <i class="fa fa-wrench" aria-hidden="true"></i>
+          <div>
+            <strong>工具箱</strong>
+            <span>更多扩展能力与实用工具</span>
+          </div>
+          <i class="fa fa-chevron-right muted" aria-hidden="true"></i>
+        </button>
+      </section>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
+import { isMarketHostMode } from '@/utils/marketHost'
 
 const router = useRouter()
+const isMarketHost = isMarketHostMode()
 const modstoreWebUrl = String(import.meta.env.VITE_MODSTORE_WEB_URL || 'https://xiu-ci.com/market/workbench/unified').replace(/\/$/, '')
 
 function openWorkbench() {
@@ -51,6 +85,14 @@ function openWorkbench() {
 
 function goMods() {
   void router.push({ name: 'mod-store' })
+}
+
+function goEmployeeMaker() {
+  void router.push({ name: 'workbench-employee' })
+}
+
+function goModuleMaker() {
+  void router.push({ name: 'workbench-modules' })
 }
 
 function goTools() {

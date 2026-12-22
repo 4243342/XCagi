@@ -1,5 +1,5 @@
 {
-  "lines": 3139513,
+  "lines": 3139596,
   "updated": "2026-12-23",
-  "note": "fix market startup blocker: FontAwesome asset rewrite and legacy URL redirects add 55 lines; no equivalent dead code left after prior shell cleanup"
+  "note": "market discover page: three market entries and unit test add lines; required for market host navigation parity"
 }

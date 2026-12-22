@@ -9,6 +9,8 @@ function makeRouter() {
     routes: [
       { path: '/discover', name: 'discover', component: DiscoverView },
       { path: '/mod-store', name: 'mod-store', component: { template: '<div />' } },
+      { path: '/workbench/employee', name: 'workbench-employee', component: { template: '<div />' } },
+      { path: '/workbench/modules', name: 'workbench-modules', component: { template: '<div />' } },
       { path: '/tools', name: 'tools', component: { template: '<div />' } },
     ],
   })
@@ -112,5 +114,23 @@ describe('DiscoverView.vue', () => {
     cells.forEach((cell) => {
       expect(cell.element.tagName).toBe('BUTTON')
     })
+  })
+
+  it('shows the three market modules in market host mode', async () => {
+    const hostWindow = window as Window & { __XCMAX_MARKET_HOST__?: boolean }
+    hostWindow.__XCMAX_MARKET_HOST__ = true
+    try {
+      const { wrapper, router } = await mountView()
+      expect(wrapper.find('.discover-view__header p').text()).toBe('AI 市场、制作模块与制作 AI 员工')
+      const cells = wrapper.findAll('.discover-cell')
+      expect(cells.map((cell) => cell.find('strong').text())).toEqual(['AI 市场', '制作模块', '制作 AI 员工'])
+      const pushSpy = vi.spyOn(router, 'push')
+      await cells[1].trigger('click')
+      expect(pushSpy).toHaveBeenCalledWith({ name: 'workbench-modules' })
+      await cells[2].trigger('click')
+      expect(pushSpy).toHaveBeenCalledWith({ name: 'workbench-employee' })
+    } finally {
+      delete hostWindow.__XCMAX_MARKET_HOST__
+    }
   })
 })
