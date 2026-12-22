@@ -765,6 +765,37 @@ async def test_pipeline_workflow_fallback_generation():
 
 
 @pytest.mark.asyncio
+async def test_pipeline_workflow_fallback_failure_continues():
+    """Path 2b: fallback failure should not abort employee generation."""
+    llm = StubLlmClient([INTENT_JSON, SKILLS_JSON, V2_JSON, PRICING_JSON])
+
+    async def fail_fallback():
+        return {"ok": False, "error": "模型返回无法解析为 JSON 对象"}
+
+    events: list = []
+
+    async def on_event(ev):
+        events.append(ev)
+
+    manifest = await run_pipeline(
+        "我要一个能处理退款的客服助手",
+        llm=llm,
+        on_event=on_event,
+        eligible_workflows=[],
+        generate_workflow_fallback=fail_fallback,
+    )
+    assert manifest is not None
+    assert not any(e.get("event") == "pipeline_error" for e in events)
+    wf_done = next(
+        (e for e in events if e["stage"] == "resolve_workflow" and e["event"] == "stage_done"),
+        None,
+    )
+    assert wf_done is not None
+    assert wf_done["data"]["workflow_id"] is None
+    assert wf_done.get("warnings")
+
+
+@pytest.mark.asyncio
 async def test_pipeline_stage1_failure_aborts():
     """Path 3: parse_intent returns bad JSON → pipeline returns None."""
     llm = StubLlmClient(["not-json"])

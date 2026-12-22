@@ -26,19 +26,19 @@ def _bounded_env_seconds(
 
 def _stage_timeout_seconds() -> float:
     return _bounded_env_seconds(
-        "MODSTORE_EMPLOYEE_STAGE_TIMEOUT_SECONDS", 120.0, minimum=15.0, maximum=600.0
+        "MODSTORE_EMPLOYEE_STAGE_TIMEOUT_SECONDS", 300.0, minimum=15.0, maximum=900.0
     )
 
 
 def _workflow_fallback_timeout_seconds() -> float:
     return _bounded_env_seconds(
-        "MODSTORE_EMPLOYEE_WORKFLOW_TIMEOUT_SECONDS", 120.0, minimum=15.0, maximum=600.0
+        "MODSTORE_EMPLOYEE_WORKFLOW_TIMEOUT_SECONDS", 300.0, minimum=15.0, maximum=900.0
     )
 
 
 def _codegen_timeout_seconds() -> float:
     return _bounded_env_seconds(
-        "MODSTORE_EMPLOYEE_CODEGEN_TIMEOUT_SECONDS", 90.0, minimum=15.0, maximum=300.0
+        "MODSTORE_EMPLOYEE_CODEGEN_TIMEOUT_SECONDS", 240.0, minimum=15.0, maximum=600.0
     )
 
 
@@ -131,7 +131,7 @@ async def stage_parse_intent(
             {"role": "system", "content": _facade()._SYS_PARSE_INTENT},
             {"role": "user", "content": brief},
         ],
-        max_tokens=2048,
+        max_tokens=8192,
     )
     data, err = _facade()._parse_json(content)
     if err:
@@ -280,7 +280,7 @@ async def stage_design_v2(
             {"role": "system", "content": _facade()._SYS_DESIGN_V2},
             {"role": "user", "content": "\n".join(ctx_parts)},
         ],
-        max_tokens=4096,
+        max_tokens=16384,
     )
     data, err = _facade()._parse_json(content)
     if err:
@@ -454,7 +454,7 @@ async def stage_suggest_skills(
             {"role": "system", "content": _facade()._SYS_SUGGEST_SKILLS},
             {"role": "user", "content": ctx},
         ],
-        max_tokens=2048,
+        max_tokens=8192,
     )
     data, err = _facade()._parse_json(content)
     if err:
@@ -490,7 +490,7 @@ async def stage_suggest_pricing(
             {"role": "system", "content": _facade()._SYS_SUGGEST_PRICING},
             {"role": "user", "content": ctx},
         ],
-        max_tokens=1024,
+        max_tokens=4096,
     )
     data, err = _facade()._parse_json(content)
     if err:
@@ -913,7 +913,7 @@ async def stage_generate_code(
                         {"role": "system", "content": system},
                         {"role": "user", "content": user_msg},
                     ],
-                    max_tokens=16000,
+                    max_tokens=32768,
                     total_timeout_s=codegen_timeout,
                 )
                 if res.get("ok"):
@@ -936,7 +936,7 @@ async def stage_generate_code(
                                     "content": f"py_compile 报错：\n{compile_err}\n\n原始代码：\n{code[:12000]}",
                                 },
                             ],
-                            max_tokens=16000,
+                            max_tokens=32768,
                             forbid_reasoning_fallback=True,
                             total_timeout_s=codegen_timeout,
                         )
@@ -997,7 +997,7 @@ async def stage_generate_code(
                         {"role": "system", "content": SYSTEM_PROMPT_EMPLOYEE_IMPL},
                         {"role": "user", "content": emp_brief},
                     ],
-                    max_tokens=6000,
+                    max_tokens=16384,
                     forbid_reasoning_fallback=True,
                     total_timeout_s=codegen_timeout,
                 )
@@ -1021,7 +1021,7 @@ async def stage_generate_code(
                                     "content": f"py_compile 报错：\n{compile_err}\n\n原始代码：\n{code[:8000]}",
                                 },
                             ],
-                            max_tokens=6000,
+                            max_tokens=16384,
                             forbid_reasoning_fallback=True,
                             total_timeout_s=codegen_timeout,
                         )
@@ -1137,14 +1137,22 @@ async def run_pipeline(
         on_progress=_on_wf_progress,
     )
     if err:
-        await _emit("stage_error", "resolve_workflow", error=err, retryable=True)
-        await _emit("pipeline_error", "resolve_workflow", error=err)
-        return None
-    await _emit(
-        "stage_done",
-        "resolve_workflow",
-        data=_facade().asdict(wf_choice) if wf_choice else None,
-    )
+        # 工作流绑定是可选增强：自动匹配/生成失败时继续生成员工，workflow_id=0 仍为合法 manifest
+        wf_choice = _facade().WorkflowChoice(
+            workflow_id=None, workflow_name="", match_score=0.0, generated=False
+        )
+        await _emit(
+            "stage_done",
+            "resolve_workflow",
+            data=_facade().asdict(wf_choice),
+            warnings=[f"工作流匹配/生成失败，已跳过绑定：{err}"],
+        )
+    else:
+        await _emit(
+            "stage_done",
+            "resolve_workflow",
+            data=_facade().asdict(wf_choice) if wf_choice else None,
+        )
     await _emit("stage_start", "suggest_skills")
     try:
         skills, err = await asyncio.wait_for(

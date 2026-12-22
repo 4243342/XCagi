@@ -333,7 +333,13 @@ async def _generate_graph(
         except RECOVERABLE_ERRORS:
             pass
     result = await _facade().chat_dispatch_via_session(
-        db, user.id, prov, mdl, msgs, max_tokens=4096
+        db,
+        user.id,
+        prov,
+        mdl,
+        msgs,
+        max_tokens=32768,
+        forbid_reasoning_fallback=True,
     )
     if status_hook:
         try:
