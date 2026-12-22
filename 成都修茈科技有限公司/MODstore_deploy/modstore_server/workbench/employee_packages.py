@@ -34,6 +34,59 @@ class EmployeePackagePorts:
     normalize_manifest: Callable[..., tuple[dict[str, Any], list[str]]]
 
 
+def _bump_patch_version(version: str) -> str:
+    import re as _re
+
+    m = _re.match(r"^[vV]?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", (version or "").strip())
+    if m:
+        return f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(3)) + 1}"
+    return "1.0.0"
+
+
+def _next_writable_version(version: str, used: set[str]) -> str:
+    candidate = version
+    while True:
+        candidate = _bump_patch_version(candidate)
+        if candidate not in used:
+            return candidate
+
+
+def _ensure_writable_version(
+    pack_id: str,
+    mf: dict[str, Any],
+    zip_bytes: bytes,
+    version: str,
+    pack_dir: Path,
+    *,
+    brief: str,
+    persist_manifest: Callable[..., dict[str, Any]],
+    build_zip: Callable[..., bytes],
+) -> tuple[dict[str, Any], bytes, str]:
+    """相同 version 的草稿内容有变化时自动提升 patch，避免覆盖已发布 archive。"""
+    import hashlib
+
+    from modstore_server.catalog_store import get_package, list_versions, norm_version
+
+    existing = get_package(pack_id, version)
+    if existing is None:
+        return (mf, zip_bytes, version)
+    if str(existing.get("sha256") or "") == hashlib.sha256(zip_bytes).hexdigest():
+        return (mf, zip_bytes, version)
+    used = {norm_version(row.get("version")) for row in list_versions(pack_id)}
+    new_version = _next_writable_version(version, used)
+    next_mf = dict(mf)
+    next_mf["version"] = new_version
+    identity = next_mf.get("identity")
+    if isinstance(identity, dict):
+        identity = dict(identity)
+        identity["version"] = new_version
+        next_mf["identity"] = identity
+    next_mf = persist_manifest(pack_dir, next_mf, brief=brief)
+    next_zip = build_zip(pack_id, next_mf, pack_dir=pack_dir, brief=brief)
+    _LOG.info("employee_save: auto-bumped version %s -> %s", version, new_version)
+    return (next_mf, next_zip, new_version)
+
+
 async def employee_save_impl(
     body: EmployeeSaveBody, user: User, *, ports: EmployeePackagePorts
 ) -> Dict[str, Any]:
@@ -241,6 +294,21 @@ async def employee_save_impl(
     except RECOVERABLE_ERRORS as exc:
         raise HTTPException(500, f"员工包打包失败: {exc}") from exc
     version = str(mf.get("version") or (mf.get("identity") or {}).get("version") or "1.0.0").strip()
+    try:
+        mf, zip_bytes, version = _ensure_writable_version(
+            pack_id,
+            mf,
+            zip_bytes,
+            version,
+            pack_dir,
+            brief=_brief_for_pack,
+            persist_manifest=persist_manifest_to_pack_dir,
+            build_zip=build_employee_pack_zip_for_library,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RECOVERABLE_ERRORS as exc:
+        raise HTTPException(500, f"员工包打包失败: {exc}") from exc
     name = str(mf.get("name") or (mf.get("identity") or {}).get("name") or pack_id).strip()
     rec = {
         "id": pack_id,
