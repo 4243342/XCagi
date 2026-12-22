@@ -3,9 +3,9 @@
  */
 import { ref } from 'vue'
 import type { Ref } from 'vue'
+import { api } from '../../../api'
 import type { PipelineStatus } from '../../../composables/useEmployeeAiDraft'
 import type { DraftForm } from './employeeDraftReviewHelpers'
-import { authJsonHeaders } from './employeeDraftReviewHelpers'
 
 interface UseDraftPublishCtx {
   status: PipelineStatus
@@ -106,22 +106,13 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
   async function saveManifest(): Promise<{ ok: boolean; id?: string; error?: string }> {
     try {
       const manifest = _buildManifest()
-      const res = await fetch('/api/mods/ai-scaffold', {
-        method: 'POST',
-        headers: authJsonHeaders(),
-        body: JSON.stringify({
-          brief: `${draft.value.role}: ${draft.value.scenario}`,
-          suggested_id: draft.value.id,
-          replace: true,
-          _manifest_override: manifest,
-        }),
-      })
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}))
-        return { ok: false, error: body?.detail || body?.error || `HTTP ${res.status}` }
+      const res = (await api.employeeSaveManifest(manifest, draft.value.id, {
+        registerSkills: false,
+      })) as { ok?: boolean; pack_id?: string; error?: string } | undefined
+      if (res && res.ok === false) {
+        return { ok: false, error: String(res.error || '保存失败') }
       }
-      const data = await res.json().catch(() => ({}))
-      return { ok: true, id: String(data?.id || draft.value.id) }
+      return { ok: true, id: String(res?.pack_id || draft.value.id) }
     } catch (e: unknown) {
       return { ok: false, error: (e as Error)?.message || String(e) }
     }

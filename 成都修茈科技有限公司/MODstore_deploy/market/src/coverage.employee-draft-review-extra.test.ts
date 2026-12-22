@@ -115,8 +115,8 @@ describe('EmployeeAiDraftReview coverage extras', () => {
           { status: 200 },
         )
       }
-      if (u.includes('/ai-scaffold')) {
-        return new Response(JSON.stringify({ id: 'published-customer-agent' }), { status: 200 })
+      if (u.includes('/employee-save')) {
+        return new Response(JSON.stringify({ ok: true, pack_id: 'published-customer-agent' }), { status: 200 })
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
     })
@@ -199,7 +199,7 @@ describe('EmployeeAiDraftReview coverage extras', () => {
   it('writes handoff webhook into manifest actions and system prompt when configured', async () => {
     seedDraftStore()
     const fetchMock = vi.fn(
-      async () => new Response(JSON.stringify({ id: 'customer-agent' }), { status: 200 }),
+      async () => new Response(JSON.stringify({ ok: true, pack_id: 'customer-agent' }), { status: 200 }),
     )
     vi.stubGlobal('fetch', fetchMock)
     const wrapper = mount(EmployeeAiDraftReview, {
@@ -214,11 +214,13 @@ describe('EmployeeAiDraftReview coverage extras', () => {
     await flushPromises()
     expect(wrapper.emitted('published')?.[0]?.[0]).toBe('customer-agent')
     const call = fetchMock.mock.calls.find((args: unknown[]) =>
-      String(args[0]).includes('/ai-scaffold'),
+      String(args[0]).includes('/employee-save'),
     )
     expect(call).toBeTruthy()
     const body = JSON.parse(String(((call?.[1] as RequestInit | undefined)?.body) || '{}'))
-    const v2 = body._manifest_override.employee_config_v2
+    expect(body.employee_id).toBe('customer-agent')
+    expect(body.register_skills).toBe(false)
+    const v2 = body.manifest.employee_config_v2
     expect(v2.actions.handlers).toContain('wechat_notify')
     expect(v2.actions.wechat_notify).toMatchObject({
       webhook_url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test',
