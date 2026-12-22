@@ -177,13 +177,17 @@ describe('App shell', () => {
       wrapper.findAll('.guest-butler-stub, .butler-stub').map(node => node.attributes('class'))
 
     for (const path of [
-      '/about', '/ai-store', '/catalog/7', '/templates', '/templates/3',
+      '/about', '/catalog/7', '/templates', '/templates/3',
       '/plans', '/account-plans?source=official-pricing-page',
     ]) {
       await router.push(path)
       await flushPromises()
       expect(assistants(), path).toEqual(['guest-butler-stub'])
     }
+
+    await router.push('/ai-store')
+    await flushPromises()
+    expect(assistants(), '/ai-store').toEqual([])
 
     for (const path of ['/login', '/login-email', '/register', '/forgot-password', '/missing-page']) {
       await router.push(path)
@@ -202,7 +206,10 @@ describe('App shell', () => {
     await flushPromises()
     expect(assistants()).toEqual(['butler-stub'])
     expect(wrapper.get('.butler-stub').attributes('data-public-reception')).toBe('true')
-    for (const path of ['/ai-store', '/catalog/7', '/templates', '/plans', '/account-plans']) {
+    await router.push('/ai-store')
+    await flushPromises()
+    expect(assistants(), '/ai-store').toEqual([])
+    for (const path of ['/catalog/7', '/templates', '/plans', '/account-plans']) {
       await router.push(path)
       await flushPromises()
       expect(assistants(), path).toEqual(['butler-stub'])

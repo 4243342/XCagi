@@ -54,7 +54,7 @@ describe('ModStore.vue', () => {
         },
       },
     })
-    expect(wrapper.find('.mod-store').exists()).toBe(true)
+    expect(wrapper.find('.market-chat').exists()).toBe(true)
     expect(wrapper.text()).toContain('AI 市场')
   })
 })
