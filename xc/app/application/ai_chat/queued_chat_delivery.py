@@ -6,7 +6,7 @@ import copy
 import json
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from app.application.ai_chat.chat_delivery_validation import (
     _delivery_scope,
@@ -37,9 +37,8 @@ def _mapping(value: Any) -> dict[str, Any]:
 
 
 def _reply_changed(result: dict) -> bool:
-    # Interrupted runs can legitimately have a host-authored recovery notice.
-    return (result.get("runtime_status") == "completed" and bool(str(result.get("goal_response") or "").strip())
-            and result.get("output") != result["goal_response"])
+    response = str(result.get("goal_response") or "")
+    return result.get("runtime_status") == "completed" and bool(response.strip()) and result.get("output") != response
 
 
 def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[dict, dict]:
@@ -68,8 +67,6 @@ def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[d
         or model_unsettled(native)
     ):
         raise XiaoxBindingError("delivery_not_ready", "原任务尚未完成独立验收")
-    from typing import cast
-
     store = XiaoxBindingStore(cast(Any, repository))
     store._validate_authority(run, native)
     rows = [{"call_id": key, **value} for key, value in _mapping(native.get("calls")).items()]

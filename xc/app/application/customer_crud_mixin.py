@@ -172,15 +172,15 @@ class CustomerCrudMixin:
         try:
             session = self._get_session()
             try:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
                 customer_name = data.get("customer_name")
                 if not customer_name:
                     return {"success": False, "message": "客户名称不能为空"}
 
                 existing = (
-                    _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                    .filter(PurchaseUnitModel.unit_name == customer_name)
+                    _scoped_units(session.query(Unit), Unit)
+                    .filter(Unit.unit_name == customer_name)
                     .first()
                 )
 
@@ -194,7 +194,7 @@ class CustomerCrudMixin:
                 stamped = owned_tenant_id()
                 if stamped is None:
                     stamped = current_tenant_id()
-                unit = PurchaseUnitModel(
+                unit = Unit(
                     unit_name=customer_name,
                     contact_person=data.get("contact_person", ""),
                     contact_phone=data.get("contact_phone", ""),
@@ -214,7 +214,7 @@ class CustomerCrudMixin:
                         "error_code": "customer_name_exists",
                     }
                 record_customer_creation(session, unit)
-                payload = PurchaseUnitModel.to_dict(unit)
+                payload = Unit.to_dict(unit)
                 commit_attempted = True
                 session.commit()
 
@@ -257,11 +257,11 @@ class CustomerCrudMixin:
         try:
             session = self._get_session()
             try:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
                 unit = (
-                    _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                    .filter(PurchaseUnitModel.id == customer_id)
+                    _scoped_units(session.query(Unit), Unit)
+                    .filter(Unit.id == customer_id)
                     .first()
                 )
 
@@ -306,10 +306,10 @@ class CustomerCrudMixin:
 
                 if "customer_name" in data:
                     existing = (
-                        _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
+                        _scoped_units(session.query(Unit), Unit)
                         .filter(
-                            PurchaseUnitModel.unit_name == data["customer_name"],
-                            PurchaseUnitModel.id != customer_id,
+                            Unit.unit_name == data["customer_name"],
+                            Unit.id != customer_id,
                         )
                         .first()
                     )
@@ -319,7 +319,7 @@ class CustomerCrudMixin:
                 if expected_version is not None:
                     session.expunge(unit)
                     matched = _versioned_update(
-                        session, PurchaseUnitModel, customer_id, data, expected_version
+                        session, Unit, customer_id, data, expected_version
                     )
                     if matched != 1:
                         session.rollback()
@@ -331,11 +331,7 @@ class CustomerCrudMixin:
                     rename_children()
                     commit_attempted = True
                     session.commit()
-                    unit = (
-                        _scoped_units(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                        .filter(PurchaseUnitModel.id == customer_id)
-                        .first()
-                    )
+                    unit = _scoped_units(session.query(Unit), Unit).filter(Unit.id == customer_id).first()
                 else:
                     if "customer_name" in data:
                         unit.unit_name = data["customer_name"]
