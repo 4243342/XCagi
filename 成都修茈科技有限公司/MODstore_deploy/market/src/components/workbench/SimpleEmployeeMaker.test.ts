@@ -172,6 +172,28 @@ describe('SimpleEmployeeMaker', () => {
     expect(brief).toContain('用户提出退款时必须转人工客服处理')
   })
 
+  it('adds only one memory attachment when upload-change fires ready then fail for the same image', async () => {
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[1].trigger('click')
+    const attachments = wrapper.findComponent({ name: 'Attachments' })
+    const raw = new File(['png-bytes'], 'shot.png', { type: 'image/png' })
+    const uploadFile: { name: string; size: number; raw: File; status: string } = {
+      name: raw.name,
+      size: raw.size,
+      raw,
+      status: 'ready',
+    }
+    attachments.vm.$emit('uploadChange', uploadFile)
+    uploadFile.status = 'fail'
+    attachments.vm.$emit('uploadChange', uploadFile)
+    await flushPromises()
+    const items = attachments.props('items') as Array<{ name: string }>
+    expect(items).toHaveLength(1)
+    expect(items[0].name).toBe('shot.png')
+    expect(extractText).toHaveBeenCalledTimes(1)
+    expect(extractText).toHaveBeenCalledWith(raw)
+  })
+
   it('accepts more than 8 reference files without a count limit', async () => {
     const wrapper = mount(SimpleEmployeeMaker)
     const input = wrapper.find('[data-testid="maker-file-input"]')

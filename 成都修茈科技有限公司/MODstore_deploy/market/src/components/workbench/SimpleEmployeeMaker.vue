@@ -135,6 +135,7 @@
           <div class="memory-files">
             <Attachments
               :items="memoryAttachmentItems"
+              :auto-upload="false"
               overflow="wrap"
               :limit="MAX_MEMORY_FILES"
               @upload-change="onMemoryAttachUpload"
@@ -726,7 +727,11 @@ function addMemoryFile(file: File) {
 }
 
 function onMemoryAttachUpload(file: File) {
-  addMemoryFile(file)
+  // el-upload 在文件状态变化（ready → fail/success）时会重复触发 change，这里只接收首次就绪事件并解包原始 File
+  const candidate = file as File & { status?: string; raw?: File }
+  if (candidate.status && candidate.status !== 'ready') return
+  const raw = candidate.raw || candidate
+  if (raw) addMemoryFile(raw)
 }
 
 function onMemoryAttachDelete(item: { uid?: string | number }) {
