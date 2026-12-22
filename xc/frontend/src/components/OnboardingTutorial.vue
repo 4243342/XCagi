@@ -39,4 +39,4 @@ onBeforeUnmount(teardown)
   <span class="onboarding-tutorial-host" aria-hidden="true" />
 </template>
 
-<style src="@/styles/onboarding-tour.css"></style>
+<style src="../styles/onboarding-tour.css"></style>

@@ -1,29 +1,35 @@
-import { captureBrowserHandoff } from './infrastructure/storage/fhdMarketHandoff'
-import { createApp } from 'vue'
-import { createPinia } from 'pinia'
-import App from './App.vue'
-import router from './router/index.ts'
-import { createModstoreI18n } from './i18n'
-import hostI18n from '@host/i18n'
-import './style.css'
-import './interaction-surfaces.css'
-import './host-styles'
-import { bootstrapHostConfig } from './stores/hostConfig'
-import { bootstrapWorkbenchThemeFromStorage } from './utils/personalSettings'
+import { installStabilityClient } from '@host/api/sessionRefresh'
+import { bootstrapEditionDefaults, bootstrapEnterpriseShellDefaults } from '@host/constants/platformShellMode'
+import { mountApplication } from '@host/mountApplication'
+import hostRouter from '@host/router'
 
-// 宿主同源页面（ChatView / 员工空间 / 设置）统一走宿主 API 前缀；市场端自有接口仍走同源 /api
-const HOST_API_BASE = String((import.meta.env.VITE_HOST_API_BASE as string | undefined) || '').trim() || (import.meta.env.PROD ? '/fhd-api' : '')
-if (HOST_API_BASE && typeof window !== 'undefined' && !(window as Window & { __XCMAX_API_BASE__?: string }).__XCMAX_API_BASE__) {
-  ;(window as Window & { __XCMAX_API_BASE__?: string }).__XCMAX_API_BASE__ = HOST_API_BASE
-}
+// 市场端与桌面端/管理端共用同一套宿主前端应用：直接挂载宿主 mountApplication
+const w = window as Window & { __XCMAX_MARKET_HOST__?: boolean; __XCMAX_API_BASE__?: string }
+w.__XCMAX_MARKET_HOST__ = true
+const HOST_API_BASE =
+  String((import.meta.env.VITE_HOST_API_BASE as string | undefined) || '').trim() ||
+  (import.meta.env.PROD ? '/fhd-api' : '')
+if (HOST_API_BASE && !w.__XCMAX_API_BASE__) w.__XCMAX_API_BASE__ = HOST_API_BASE
 
-captureBrowserHandoff()
-bootstrapWorkbenchThemeFromStorage()
-void bootstrapHostConfig()
+bootstrapEditionDefaults()
+bootstrapEnterpriseShellDefaults()
+installStabilityClient()
 
-const app = createApp(App)
-app.use(createPinia())
-app.use(router)
-app.use(createModstoreI18n())
-app.use(hostI18n)
-app.mount('#app')
+// 市场端仅额外挂载三个模块：AI 市场（宿主 ModStore）、AI 员工制作、模块制作
+hostRouter.addRoute({ path: '/ai-store', redirect: '/mod-store' })
+hostRouter.addRoute({
+  path: '/workbench/employee',
+  name: 'market-employee-maker',
+  component: () => import('./views/EmployeeMakerView.vue'),
+  meta: { title: 'AI 员工制作' },
+})
+hostRouter.addRoute({
+  path: '/workbench/modules',
+  name: 'market-module-maker',
+  component: () => import('./views/ModuleMakerView.vue'),
+  meta: { title: '模块制作' },
+})
+
+void mountApplication().catch((error) => {
+  console.error('[market] Could not start the host application', error)
+})
