@@ -143,7 +143,7 @@ const routes: RouteRecordRaw[] = [
     path: '/workflow',
     name: 'workflow',
     // 旧版自动化任务页清退，统一进入「模块制作 · Skill 组」。
-    redirect: { name: 'workbench-unified', query: { focus: 'modules', type: 'workflow' } },
+    redirect: { name: 'workbench-modules', query: { type: 'workflow' } },
   },
   {
     path: '/workflow/v2/:id',
@@ -158,8 +158,8 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/script-workflows',
     redirect: {
-      name: 'workbench-unified',
-      query: { focus: 'modules', type: 'script' },
+      name: 'workbench-modules',
+      query: { type: 'script' },
     },
   },
   {
@@ -194,43 +194,53 @@ const routes: RouteRecordRaw[] = [
               : '',
         }),
       },
-      // /workbench/unified → 原统一工作台；员工制作子页再进入新 Shell
+      // /workbench/employee → AI 员工制作（独立模块）
+      {
+        path: 'employee',
+        name: 'workbench-employee',
+        component: () => import('../views/EmployeeMakerView.vue'),
+      },
+      // /workbench/modules → 模块制作（独立模块）
+      {
+        path: 'modules',
+        name: 'workbench-modules',
+        component: () => import('../views/ModuleMakerView.vue'),
+      },
+      // /workbench/unified → 兼容旧链接，按 focus 分流到两个独立模块
       {
         path: 'unified',
         name: 'workbench-unified',
-        component: () => import('../views/UnifiedWorkbenchView.vue'),
+        redirect: (to) => {
+          const focus = String(to.query.focus || '')
+          const query = { ...to.query }
+          delete query.focus
+          if (focus === 'employee') return { name: 'workbench-employee', query }
+          return { name: 'workbench-modules', query }
+        },
       },
       // Legacy sub-paths → 模块制作对应类型
       {
         path: 'repository',
         name: 'workbench-repository',
         redirect: (to) => ({
-          name: 'workbench-unified',
-          query: { ...to.query, focus: 'modules', type: 'repository' },
+          name: 'workbench-modules',
+          query: { ...to.query, type: 'repository' },
         }),
       },
       {
         path: 'workflow',
         name: 'workbench-workflow',
         redirect: (to) => ({
-          name: 'workbench-unified',
-          query: { ...to.query, focus: 'modules', type: 'workflow' },
-        }),
-      },
-      {
-        path: 'employee',
-        name: 'workbench-employee',
-        redirect: (to) => ({
-          name: 'workbench-unified',
-          query: { ...to.query, focus: 'employee' },
+          name: 'workbench-modules',
+          query: { ...to.query, type: 'workflow' },
         }),
       },
       {
         path: 'integrations',
         name: 'workbench-integrations',
         redirect: (to) => ({
-          name: 'workbench-unified',
-          query: { ...to.query, focus: 'modules', type: 'integrations' },
+          name: 'workbench-modules',
+          query: { ...to.query, type: 'integrations' },
         }),
       },
       // Mod authoring still uses its own view for now
@@ -269,8 +279,8 @@ const routes: RouteRecordRaw[] = [
         path: 'script-workflows',
         name: 'workbench-script-workflows',
         redirect: {
-          name: 'workbench-unified',
-          query: { focus: 'modules', type: 'script' },
+          name: 'workbench-modules',
+          query: { type: 'script' },
         },
       },
       {

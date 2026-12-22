@@ -65,6 +65,7 @@ function createTestRouter() {
       { path: '/workbench/home', name: 'workbench-home', component: Stub },
       { path: '/workbench/unified', name: 'workbench-unified', component: Stub },
       { path: '/workbench/employee', name: 'workbench-employee', component: Stub },
+      { path: '/workbench/modules', name: 'workbench-modules', component: Stub },
       { path: '/workbench/employees', name: 'workbench-employees', component: Stub },
       { path: '/workbench/mod/:id?', name: 'workbench-mod', component: Stub },
       { path: '/plans', name: 'plans', component: Stub },

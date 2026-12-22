@@ -39,14 +39,14 @@ export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
   {
     key: 'employee-maker',
     label: 'AI 员工制作',
-    route: { name: 'workbench-unified', query: { focus: 'employee' } },
-    loadView: () => import('../views/UnifiedWorkbenchView.vue'),
+    route: { name: 'workbench-employee' },
+    loadView: () => import('../views/EmployeeMakerView.vue'),
   },
   {
     key: 'module-maker',
     label: '模块制作',
-    route: { name: 'workbench-unified', query: { focus: 'modules' } },
-    loadView: () => import('../views/UnifiedWorkbenchView.vue'),
+    route: { name: 'workbench-modules' },
+    loadView: () => import('../views/ModuleMakerView.vue'),
   },
   {
     key: 'employees',
@@ -62,12 +62,6 @@ export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
   },
 ] as WorkbenchModule[])
 
-export function isWorkbenchModuleActive(
-  module: WorkbenchModule,
-  routeName: string,
-  routeQuery: Record<string, unknown> = {},
-): boolean {
-  if (routeName !== module.route.name) return false
-  if (module.route.name !== 'workbench-unified') return true
-  return String(routeQuery.focus || '') === String(module.route.query?.focus || '')
+export function isWorkbenchModuleActive(module: WorkbenchModule, routeName: string): boolean {
+  return routeName === module.route.name
 }

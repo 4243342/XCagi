@@ -22,12 +22,14 @@ describe('workbenchModules', () => {
     }
   })
 
-  it('distinguishes employee and module maker by focus query', () => {
+  it('splits employee and module maker into two standalone modules', () => {
     const employee = WORKBENCH_MODULES.find((m) => m.key === 'employee-maker')!
     const modules = WORKBENCH_MODULES.find((m) => m.key === 'module-maker')!
-    expect(isWorkbenchModuleActive(employee, 'workbench-unified', { focus: 'employee' })).toBe(true)
-    expect(isWorkbenchModuleActive(employee, 'workbench-unified', { focus: 'modules' })).toBe(false)
-    expect(isWorkbenchModuleActive(modules, 'workbench-unified', { focus: 'modules' })).toBe(true)
+    expect(employee.route.name).toBe('workbench-employee')
+    expect(modules.route.name).toBe('workbench-modules')
+    expect(isWorkbenchModuleActive(employee, 'workbench-employee')).toBe(true)
+    expect(isWorkbenchModuleActive(employee, 'workbench-modules')).toBe(false)
+    expect(isWorkbenchModuleActive(modules, 'workbench-modules')).toBe(true)
     expect(isWorkbenchModuleActive(employee, 'workbench-home')).toBe(false)
   })
 })

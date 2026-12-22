@@ -81,16 +81,14 @@
 </template>
 
 <script setup lang="ts">
-import { useRoute } from 'vue-router'
 import { WORKBENCH_MODULES, isWorkbenchModuleActive, type WorkbenchModule } from '../../domain/workbenchModules'
 
 const props = defineProps<{ routeName: string }>()
 defineEmits<{ navigate: [] }>()
-const route = useRoute()
 
 const items = WORKBENCH_MODULES
 
 function isActive(item: WorkbenchModule): boolean {
-  return isWorkbenchModuleActive(item, props.routeName, route.query as Record<string, unknown>)
+  return isWorkbenchModuleActive(item, props.routeName)
 }
 </script>
