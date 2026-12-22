@@ -19,7 +19,12 @@ class _MessageListScreenState extends State<MessageListScreen> {
     final showEmptyState = conversationEntries.isEmpty;
     final entries = <Object>[
       ...conversationEntries,
-      if (showEmptyState) _ConversationEmptyEntry(loading: widget.loading),
+      if (showEmptyState)
+        _ConversationEmptyEntry(
+          loading: widget.loading,
+          query: _query,
+          onClearQuery: () => setState(() => _query = ''),
+        ),
     ];
 
     return SafeArea(
@@ -37,15 +42,24 @@ class _MessageListScreenState extends State<MessageListScreen> {
             ),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: widget.onRefresh ?? () async {},
+                onRefresh: () async {
+                  HapticFeedback.lightImpact();
+                  await widget.onRefresh?.call();
+                },
                 color: colors.brand,
                 child: ListView.separated(
                   physics: const AlwaysScrollableScrollPhysics(),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: EdgeInsets.zero,
                   itemBuilder: (context, index) {
                     final entry = entries[index];
                     if (entry is _ConversationEmptyEntry) {
-                      return _ConversationEmptyState(loading: entry.loading);
+                      return _ConversationEmptyState(
+                        loading: entry.loading,
+                        query: entry.query,
+                        onClearQuery: entry.onClearQuery,
+                      );
                     }
                     if (entry is AiGroupConversation) {
                       return GroupConversationRow(
@@ -230,6 +244,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
   }
 
   void _showGroupActions(AiGroupConversation group) {
+    HapticFeedback.mediumImpact();
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppTheme.colors(context).surface,
@@ -281,6 +296,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
   }
 
   void _showConversationActions(ConversationItem item) {
+    HapticFeedback.mediumImpact();
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AppTheme.colors(context).surface,

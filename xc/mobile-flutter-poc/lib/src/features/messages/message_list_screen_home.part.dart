@@ -137,42 +137,95 @@ class _MessageHomeHeader extends StatelessWidget {
 }
 
 class _ConversationEmptyEntry {
-  const _ConversationEmptyEntry({required this.loading});
+  const _ConversationEmptyEntry({
+    required this.loading,
+    this.query = '',
+    this.onClearQuery,
+  });
 
   final bool loading;
+  final String query;
+  final VoidCallback? onClearQuery;
 }
 
 class _ConversationEmptyState extends StatelessWidget {
-  const _ConversationEmptyState({required this.loading});
+  const _ConversationEmptyState({
+    required this.loading,
+    this.query = '',
+    this.onClearQuery,
+  });
 
   final bool loading;
+  final String query;
+  final VoidCallback? onClearQuery;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
     final textTheme = Theme.of(context).textTheme;
+    final trimmedQuery = query.trim();
+    final isSearching = trimmedQuery.isNotEmpty;
     return SizedBox(
       height: 420,
       child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (loading) ...[
-              SizedBox(
-                width: 28,
-                height: 28,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: colors.brand,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (loading) ...[
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: colors.brand,
+                  ),
                 ),
+                const SizedBox(height: 10),
+              ] else ...[
+                Icon(
+                  isSearching
+                      ? Icons.search_off_rounded
+                      : Icons.chat_bubble_outline_rounded,
+                  size: 40,
+                  color: colors.textTertiary.withValues(alpha: 0.65),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Text(
+                loading
+                    ? '正在同步…'
+                    : isSearching
+                        ? '未找到「$trimmedQuery」相关会话'
+                        : '暂无会话',
+                textAlign: TextAlign.center,
+                style: textTheme.bodyLarge?.copyWith(color: colors.textSecondary),
               ),
-              const SizedBox(height: 8),
+              if (!loading && isSearching && onClearQuery != null) ...[
+                const SizedBox(height: 12),
+                TextButton(
+                  key: const ValueKey('message_empty_clear_search_button'),
+                  onPressed: () {
+                    HapticFeedback.selectionClick();
+                    onClearQuery!();
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: colors.brand,
+                    backgroundColor: colors.brand.withValues(alpha: 0.08),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 8,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                  ),
+                  child: const Text('清空搜索'),
+                ),
+              ],
             ],
-            Text(
-              loading ? '正在同步…' : '暂无会话',
-              style: textTheme.bodyLarge?.copyWith(color: colors.textSecondary),
-            ),
-          ],
+          ),
         ),
       ),
     );

@@ -207,42 +207,57 @@ class _SearchBarFieldState extends State<_SearchBarField> {
           Icon(Icons.search, size: 20, color: colors.textTertiary),
           const SizedBox(width: 8),
           Expanded(
-            child: TextField(
-              controller: _controller,
-              onChanged: widget.onValueChanged,
-              maxLines: 1,
-              textAlignVertical: TextAlignVertical.center,
-              style: textTheme.bodyMedium?.copyWith(color: colors.textPrimary),
-              decoration: const InputDecoration(
-                isCollapsed: true,
-                border: InputBorder.none,
+            child: Semantics(
+              textField: true,
+              label: '搜索会话、员工或群聊',
+              child: TextField(
+                controller: _controller,
+                onChanged: widget.onValueChanged,
+                maxLines: 1,
+                textInputAction: TextInputAction.search,
+                textAlignVertical: TextAlignVertical.center,
+                style: textTheme.bodyMedium?.copyWith(color: colors.textPrimary),
+                decoration: const InputDecoration(
+                  isCollapsed: true,
+                  border: InputBorder.none,
+                ),
               ),
             ),
           ),
           if (widget.value.isNotEmpty)
-            InkWell(
-              onTap: widget.onClear,
-              borderRadius: BorderRadius.circular(9),
-              child: Container(
-                width: 18,
-                height: 18,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: colors.divider,
-                  shape: BoxShape.circle,
-                ),
-                child: Text(
-                  '×',
-                  style: TextStyle(
-                    color: colors.surface,
-                    fontSize: 12,
-                    height: 1,
-                    fontWeight: FontWeight.w700,
+            Semantics(
+              button: true,
+              label: '清空搜索',
+              child: InkWell(
+                key: const ValueKey('message_search_clear_button'),
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  widget.onClear();
+                },
+                borderRadius: BorderRadius.circular(14),
+                child: SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: Center(
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: colors.textTertiary.withValues(alpha: 0.65),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.close_rounded,
+                        color: colors.surface,
+                        size: 12,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          const SizedBox(width: 14),
+          SizedBox(width: widget.value.isNotEmpty ? 8 : 14),
         ],
       ),
     );

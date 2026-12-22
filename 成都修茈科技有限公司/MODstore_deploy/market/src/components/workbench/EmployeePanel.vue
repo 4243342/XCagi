@@ -1,11 +1,11 @@
 <template>
   <section class="workbench-panel employee-ai-panel">
-    <WorkbenchShell embedded initial-target="employee" />
+    <SimpleEmployeeMaker />
   </section>
 </template>
 
 <script setup lang="ts">
-import WorkbenchShell from '../../views/workbench/WorkbenchShell.vue'
+import SimpleEmployeeMaker from './SimpleEmployeeMaker.vue'
 </script>
 
 <style scoped>
@@ -17,11 +17,8 @@ import WorkbenchShell from '../../views/workbench/WorkbenchShell.vue'
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
-  padding: 0.75rem;
-  background: #050505;
-}
-
-html[data-workbench-theme='light'] .employee-ai-panel {
-  background: #f5f5f7;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 </style>

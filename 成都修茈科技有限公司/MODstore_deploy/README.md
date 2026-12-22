@@ -6,6 +6,8 @@
 
 知识混合检索复用 [BM25S](https://github.com/xhluca/bm25s) `0.3.16`（MIT，`knowledge` extra 固定版本），替换 rank-bm25 与向量候选内的二次关键词筛选。关键词从当前授权语料独立召回，再与向量结果做 RRF 融合；产品侧仅保留实体权限、分页读取与结果适配。
 
+市场端 AI 员工制作页复用 [Element Plus X](https://github.com/HeJiaYue520/Element-Plus-X)（`vue-element-plus-x` 2.0.3，MIT）的气泡对话、AI 输入框、附件卡片和空态引导组件，并复用 [Element Plus](https://github.com/element-plus/element-plus) 2.14.8（MIT）的步骤条与标签；产品侧只保留主题变量适配、需求解析和记忆写入逻辑。
+
 | 模块                                      | 职责                                        |
 | ----------------------------------------- | ------------------------------------------- |
 | `modstore_server/digest_vibe_prep.py`     | Vibe 预备 → 更新/补丁双清单 MD              |
