@@ -1,5 +1,5 @@
 {
-  "lines": 3140181,
+  "lines": 3140188,
   "updated": "2026-12-23",
-  "note": "add resumable employee draft job state and client resume handling"
+  "note": "register missing workbench shell route in market host router"
 }

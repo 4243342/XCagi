@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复市场端「去高级编辑器微调」空白页：在宿主路由注册 `/workbench/shell/:target/:id?`（`workbench-shell`，加载 `WorkbenchShell`），并给 `/workbench/home` 补 `workbench-home` 路由名。
 - 修复 iPhone Safari 生成 AI 员工出现「Load failed」：员工生成改为后台任务 + `employee_draft_jobs` 持久化事件，SSE 断开不中止；新增 GET `/api/workbench/employee-ai/draft/jobs/{job_id}` 进度接口，前端自动按 job_id 续接进度/回放事件，重进页面自动恢复，并在生成期间启用 Wake Lock 保持亮屏。
 - 修复 AI 员工生成被工作流兜底阻塞/截断：提高工作流 NL 与员工流水线各阶段 max_tokens（工作流 32768、设计 16384、代码 32768 等）与阶段超时（300s/240s），工作流生成禁止将推理链当 JSON 正文；工作流匹配/生成失败时改为跳过绑定继续生成员工（workflow_id=0 合法）。
 - 修复市场端「AI 员工制作」页面在宿主浅色壳下看不清：入口重新引入市场设计 token（`tokens.css`）并显式设置 `data-workbench-theme=light`，使文字/卡片/输入框使用浅色语义变量；新增共享布局样式 `maker-page.css`，统一「AI 员工制作 / 模块制作」高度、滚动与浅色背景。

@@ -32,10 +32,16 @@ hostRouter.addRoute({
   component: () => import('./views/ModuleMakerView.vue'),
   meta: { title: '模块制作' },
 })
+hostRouter.addRoute({
+  path: '/workbench/shell/:target/:id?',
+  name: 'workbench-shell',
+  component: () => import('./views/workbench/WorkbenchShell.vue'),
+  meta: { title: '高级编辑器微调' },
+})
 
 // 兼容市场旧入口链接/书签，统一落到三个模块
 hostRouter.addRoute({ path: '/workbench', redirect: '/mod-store' })
-hostRouter.addRoute({ path: '/workbench/home', redirect: '/mod-store' })
+hostRouter.addRoute({ path: '/workbench/home', name: 'workbench-home', redirect: '/mod-store' })
 hostRouter.addRoute({ path: '/workbench/materials', redirect: '/mod-store' })
 hostRouter.addRoute({ path: '/workbench/employees', redirect: '/workbench/employee' })
 hostRouter.addRoute({ path: '/workbench/my-employees', redirect: '/workbench/employee' })
