@@ -10,7 +10,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app.application.agent_orchestrator.run_audit_scope import (
@@ -18,6 +18,7 @@ from app.application.agent_orchestrator.run_audit_scope import (
     project_child_results,
 )
 from app.application.agent_orchestrator.run_lifecycle import (
+    _CANCEL_PROPAGATION_KEY,
     RunLifecycleMixin,
     reconcile_cancelled_subtasks,
     requires_retry_reconciliation,
@@ -28,7 +29,10 @@ from app.application.agent_orchestrator.task_context import apply_task_context
 from app.application.agent_orchestrator.task_execution_sql_repository import (
     SQLAlchemyTaskExecutionRepository,
 )
+from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord
+from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 class Lifecycle(RunLifecycleMixin):
@@ -88,6 +92,73 @@ def _publish(ledger, parent, children):
         assert attach_child_result(parent, child)
     ledger.runs.save(parent)
     ledger.queue.enqueue(parent)
+
+
+@pytest.mark.parametrize("damage", ["conflict", "missing", "invalid", "budget_missing", "charged"])
+def test_sibling_admission_refreshes_once_and_preserves_failure_order(admission_sessions, damage):
+    from app.application.agent_orchestrator.subtask_contract_sql import bind_new_subtask
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    budget = damage in {"budget_missing", "charged"}
+    parent = _run("parent", context={"ai_cost_budget_units": 0} if budget else {})
+    runs.save(parent)
+    for task in ("first", "second"):
+        runs.save(_run(task, parent=parent))
+    children = runs.get(parent.run_id).metadata["child_results"]
+    first, second = children
+    task = children[first]["task_id"] if damage == "conflict" else "third"
+    candidate = _run(task, parent=parent)
+    reads = []
+    with admission_sessions() as db:
+        stale = db.get(AgentRunRecord, second)
+        original = db.query(AgentRunRecord).filter_by(run_id=second)
+        if damage == "invalid":
+            original.update({AgentRunRecord.payload_json: "{}"}, synchronize_session=False)
+        elif not budget:
+            original.delete(synchronize_session=False)
+
+        @event.listens_for(db.connection(), "before_cursor_execute")
+        def capture(_conn, _cursor, sql, params, *_):
+            values = tuple(params.values()) if isinstance(params, dict) else params
+            if sql.startswith("SELECT") and {first, second}.intersection(values):
+                reads.append(values)
+                # Change SQL after identity admission but before the cost read.
+                if budget and len(reads) == 2:
+                    if damage == "budget_missing":
+                        original.delete(synchronize_session=False)
+                    else:
+                        data = json.loads(stale.payload_json)
+                        data["metadata"]["ai_cost_units_total"] = 1
+                        original.update({"payload_json": json.dumps(data)}, synchronize_session=False)
+
+        with pytest.raises(SubtaskContractError) as exc:
+            bind_new_subtask(db, runs, candidate)
+        assert exc.value.code == {
+            "conflict": "subtask_identity_conflict",
+            "charged": "subtask_budget_exceeded",
+            "budget_missing": "subtask_budget_unknown",
+        }.get(damage, "subtask_receipt_unavailable")
+        assert reads == [(first, stale.run_id)] * (2 if budget else 1)
+
+
+def test_child_cost_groups_aliases_per_task_using_independent_maxima():
+    from app.application.agent_orchestrator.subtask_contracts import unaccounted_child_budget
+
+    parent = _run("parent")
+    children = [
+        _run(task, parent=parent, context={"ai_cost_budget_units": 80}) for task in ("a", "b")
+    ]
+    runs = {child.run_id: child for child in children}
+    parent.metadata["child_results"] = dict.fromkeys(runs)
+    parent.metadata["xiaox_runtime"] = {
+        "calls": {
+            "a": {"child_task_id": "a", "accounted_cost_units": 25, "reservation_units": 5},
+            "alias": {"child_task_id": "a", "accounted_cost_units": 5, "reservation_units": 15},
+            "b": {"child_task_id": "b", "reservation_units": 10},
+            "unrelated": {"child_task_id": [], "reservation_units": -1},
+        }
+    }
+    assert unaccounted_child_budget(parent, runs.get) == 40 + 70
 
 
 def test_same_employee_children_and_nested_runs_cancel_in_original_sql_after_reopen(ledger):
@@ -183,7 +254,6 @@ def test_changed_parent_goal_does_not_prevent_cancelling_its_original_children(l
 
 def test_cancel_blocked_parent_reaches_original_same_task_continuation(ledger):
     from app.application.agent_orchestrator.subtask_contracts import validate_subtask_binding
-    from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
     parent = _run("continuing-task", status="blocked")
     ledger.runs.save(parent)
@@ -206,8 +276,6 @@ def test_cancel_blocked_parent_reaches_original_same_task_continuation(ledger):
 
 @pytest.mark.parametrize("crash_at", ["before_traversal", "after_child_control"])
 def test_cancel_propagation_recovers_original_command_after_crash(ledger, monkeypatch, crash_at):
-    from app.db.models.agent import AgentTaskCommandRecord
-
     parent = _run("cancel-root")
     waiting = _run("waiting-child", parent=parent, status="waiting_user")
     unknown = _run("unknown-child", parent=parent, status="unknown")
@@ -259,7 +327,6 @@ def test_cancel_propagation_recovers_original_command_after_crash(ledger, monkey
 
 def test_cancel_traversal_resumes_bounded_batches_without_restarting_the_tree(ledger, monkeypatch):
     from app.application.agent_orchestrator import run_lifecycle
-    from app.db.models.agent import AgentTaskCommandRecord
 
     monkeypatch.setattr(run_lifecycle, "_CANCEL_PROPAGATION_BATCH", 2)
     parent = _run("cancel-root")
@@ -290,18 +357,26 @@ def test_cancel_traversal_resumes_bounded_batches_without_restarting_the_tree(le
         assert db.query(AgentTaskCommandRecord).count() == len(all_runs)
 
 
+def _waiting_child(ledger):
+    parent = _run("cancel-root")
+    child = _run("waiting-child", parent=parent)
+    _publish(ledger, parent, [child])
+    return parent, child
+
+
+def _cancel_root(ledger):
+    parent, child = _waiting_child(ledger)
+    service = Lifecycle(ledger.runs)
+    service._cancel_run_only(parent.run_id, requested_by="7")
+    return parent, child, service, ledger.runs.latest_task_control(parent.run_id)
+
+
 def test_late_pause_cannot_publish_after_cancelled_run(ledger):
     from app.application.agent_orchestrator.task_execution_models import (
         ExecutionControlConflict,
     )
-    from app.db.models.agent import AgentTaskCommandRecord
 
-    parent = _run("cancel-root")
-    child = _run("waiting-child", parent=parent)
-    _publish(ledger, parent, [child])
-    service = Lifecycle(ledger.runs)
-    service._cancel_run_only(parent.run_id, requested_by="7")
-    original = ledger.runs.latest_task_control(parent.run_id)
+    parent, _, _, original = _cancel_root(ledger)
 
     with pytest.raises(ExecutionControlConflict):
         ledger.runs.request_task_control(parent.run_id, "pause", requested_by="7")
@@ -314,20 +389,8 @@ def test_late_pause_cannot_publish_after_cancelled_run(ledger):
 
 
 def test_cancel_sweep_ignores_later_invalid_pause_only_after_root_cancelled(ledger):
-    from app.application.agent_orchestrator.run_lifecycle import (
-        _CANCEL_PROPAGATION_KEY,
-    )
-    from app.db.models.agent import AgentTaskCommandRecord
-
-    parent = _run("cancel-root")
-    child = _run("waiting-child", parent=parent)
-    _publish(ledger, parent, [child])
-    service = Lifecycle(ledger.runs)
-    service._cancel_run_only(parent.run_id, requested_by="7")
-    cancel = ledger.runs.latest_task_control(parent.run_id)
-    assert service._save_cancel_progress(
-        cancel, [{"run_id": parent.run_id, "after": ""}]
-    )
+    parent, child, service, cancel = _cancel_root(ledger)
+    assert service._save_cancel_progress(cancel, [{"run_id": parent.run_id, "after": ""}])
     with ledger.factory() as db:
         db.add(
             AgentTaskCommandRecord(
@@ -352,34 +415,27 @@ def test_cancel_sweep_ignores_later_invalid_pause_only_after_root_cancelled(ledg
     # the cancelled root's authoritative cancel for propagation.
     assert latest_cancel.command_id == "zz-late-invalid-pause"
     with ledger.factory() as db:
-        from app.db.models.agent import AgentTaskCommandRecord as Command
-
-        original = db.get(Command, cancel.command_id)
+        original = db.get(AgentTaskCommandRecord, cancel.command_id)
         progress = json.loads(original.metadata_json)[_CANCEL_PROPAGATION_KEY]
         assert progress["state"] == "complete"
-        assert db.get(Command, "zz-late-invalid-pause").status == "rejected"
+        assert db.get(AgentTaskCommandRecord, "zz-late-invalid-pause").status == "rejected"
 
 
 def test_cancel_sweep_still_yields_to_a_later_valid_cancel(ledger):
-    parent = _run("cancel-root")
-    child = _run("waiting-child", parent=parent)
-    _publish(ledger, parent, [child])
-    service = Lifecycle(ledger.runs)
-    service._cancel_run_only(parent.run_id, requested_by="7")
-    first = ledger.runs.latest_task_control(parent.run_id)
+    parent, child, service, first = _cancel_root(ledger)
     assert service._save_cancel_progress(first, [{"run_id": parent.run_id, "after": ""}])
     second = ledger.runs.request_task_control(parent.run_id, "cancel", requested_by="7")
 
     assert reconcile_cancelled_subtasks(repository=ledger.runs) == 1
     assert ledger.runs.get(child.run_id).status == "cancelled"
-    assert ledger.runs.latest_cancel_propagation_control(parent.run_id).command_id == second.command_id
+    assert (
+        ledger.runs.latest_cancel_propagation_control(parent.run_id).command_id == second.command_id
+    )
     assert ledger.runs.latest_task_control(parent.run_id).command_id == second.command_id
 
 
 def test_superseded_cancel_cannot_apply_or_continue_against_new_control(ledger):
-    parent = _run("cancel-root")
-    child = _run("waiting-child", parent=parent)
-    _publish(ledger, parent, [child])
+    parent, child = _waiting_child(ledger)
     previous = ledger.runs.get(parent.run_id)
     cancel = ledger.runs.request_task_control(parent.run_id, "cancel", requested_by="7")
     candidate = copy.deepcopy(previous)
@@ -402,11 +458,7 @@ def test_superseded_cancel_cannot_apply_or_continue_against_new_control(ledger):
 def test_new_control_published_during_cancel_cas_keeps_original_child_untouched(
     ledger, monkeypatch
 ):
-    from app.db.models.agent import AgentTaskCommandRecord
-
-    parent = _run("cancel-root")
-    child = _run("waiting-child", parent=parent)
-    _publish(ledger, parent, [child])
+    parent, child = _waiting_child(ledger)
     save = ledger.runs.save_control_if_unchanged
     observed = []
 

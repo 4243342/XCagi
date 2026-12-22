@@ -6,7 +6,7 @@ import copy
 import json
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from app.application.ai_chat.chat_delivery_validation import (
     _delivery_scope,
@@ -36,6 +36,11 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _reply_changed(result: dict) -> bool:
+    response = str(result.get("goal_response") or "")
+    return result.get("runtime_status") == "completed" and bool(response.strip()) and result.get("output") != response
+
+
 def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[dict, dict]:
     """Bind final acceptance to the goal and current scoped receipts."""
     from app.application.agent_orchestrator.artifact_files import verified_delivery_artifacts
@@ -62,8 +67,6 @@ def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[d
         or model_unsettled(native)
     ):
         raise XiaoxBindingError("delivery_not_ready", "原任务尚未完成独立验收")
-    from typing import cast
-
     store = XiaoxBindingStore(cast(Any, repository))
     store._validate_authority(run, native)
     rows = [{"call_id": key, **value} for key, value in _mapping(native.get("calls")).items()]
@@ -124,7 +127,8 @@ def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[d
     report = _mapping(run.metadata.get("runtime_goal_verification"))
     contract = _mapping(run.metadata.get("runtime_goal_contract"))
     if (
-        not hierarchy_report_verified(run.metadata, rows, report)
+        _reply_changed(result)
+        or not hierarchy_report_verified(run.metadata, rows, report)
         or not goal_report_coverage(
             contract,
             rows,
@@ -319,7 +323,10 @@ def decide_delivery(
 def _delivery_outcome_matches(run: AgentRun, result: dict[str, Any]) -> bool:
     from app.application.agent_runtime.gateway import public_runtime_result
 
-    current = public_runtime_result(_mapping(run.final_output.get("xiaox_result")))
+    stored = _mapping(run.final_output.get("xiaox_result"))
+    if run.status == "completed" and _reply_changed(stored):
+        return False
+    current = public_runtime_result(stored)
     # These views are appended after the executor outcome has been committed.
     views = {"run_events", "state_dimensions"}
     return bool(current) and {k: v for k, v in result.items() if k not in views} == {

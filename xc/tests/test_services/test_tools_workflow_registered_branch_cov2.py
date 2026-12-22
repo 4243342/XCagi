@@ -731,12 +731,13 @@ class TestBusinessDbRouter:
         assert result["success"] is True
 
     def test_read_shipment_records(self):
-        with patch("app.bootstrap.get_shipment_app_service") as mock_get:
+        with patch("app.bootstrap.get_shipment_application_service_core") as mock_get:
             mock_get.return_value.get_shipment_records.return_value = []
             result = _registered_router_business_db(
                 "read", {"entity": "shipment_records"}, {}, "admin", ""
             )
         assert result["success"] is True
+        mock_get.return_value.get_shipment_records.assert_called_once_with(None)
 
     def test_unknown_action(self):
         result = _registered_router_business_db("fly", {"entity": "customers"}, {}, "admin", "")
@@ -916,9 +917,11 @@ class TestBusinessDbRouter:
         return _assert_shared_write_customers_unsupported_op_0(self, "materials", "fly")
 
     def test_write_shipment_records_update(self):
+        from app.infrastructure.tenant_scope import tenant_scope
+
         with (
-            patch("app.bootstrap.get_shipment_app_service") as mock_get,
-            patch("app.infrastructure.tenant_scope.tenant_id_for_write", return_value=1),
+            patch("app.bootstrap.get_shipment_application_service_core") as mock_get,
+            tenant_scope(1),
             patch(
                 "app.domain.shared_services.tools_workflow_registered.prepare_business_db_write_target",
                 return_value={
@@ -940,6 +943,7 @@ class TestBusinessDbRouter:
                 "",
             )
         assert result["success"] is True
+        mock_get.return_value.update_shipment_record.assert_called_once_with(record_id=1, status="pending")
 
     def test_write_shipment_records_unsupported_op(self):
         return _assert_shared_write_customers_unsupported_op_0(self, "shipment_records", "create")

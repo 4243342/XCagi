@@ -25,6 +25,24 @@ def _node(node_id, tool_id, action, dependencies=()):
     )
 
 
+def test_planned_registry_only_copies_requested_tools(trusted_actor, monkeypatch):
+    from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
+
+    actor = trusted_actor(role="admin", tier="admin")
+    plan = PlanGraph("scoped", "customers", nodes=[_node("read", "customers", "query")])
+    expected = _execution_registry(actor.context)["customers"]
+    expected["actions"] = {"query": expected["actions"]["query"]}
+    original, copied = ToolActionSpecV2.to_dict, set()
+
+    def project(spec):
+        copied.add(spec.tool_id)
+        return original(spec)
+
+    monkeypatch.setattr(ToolActionSpecV2, "to_dict", project)
+    assert _execution_registry(actor.context, plan) == {"customers": expected}
+    assert copied == {"customers"}
+
+
 def test_disabled_later_resource_rejects_before_any_earlier_dispatch(trusted_actor, monkeypatch):
     actor = trusted_actor(role="admin", tier="admin")
     monkeypatch.setenv("XCAGI_COMPUTER_USE_ENABLED", "1")

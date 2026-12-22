@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.tools import workflow
 from app.application.tools.registered_capabilities import ERP_CAPABILITY_TOOL_NAME
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -27,6 +29,7 @@ def test_model_catalog_is_scoped_and_rechecks_permission_revocation(trusted_acto
     canonical = workflow_registry(actor.context)["business_db"]["actions"]["read"]
     assert reader["properties"]["params"] == canonical["input_schema"]
     assert reader["properties"]["params"]["properties"]["entity"]["enum"] == ["customers"]
+    assert canonical["input_schema"]["properties"]["ids"]["maxItems"] == 100
     with actor.factory.begin() as db:
         db.query(Role).filter_by(name="user").one().permissions = []
     refreshed = workflow.get_workflow_tool_registry(actor.context)
@@ -127,36 +130,41 @@ def test_employee_persists_projected_allowlist_for_shared_approval(trusted_actor
     assert "employee_tool_allowlist" not in actor.context
 
 
-@pytest.mark.parametrize("entity", ["customers", "products", "materials", "shipment_records"])
-@pytest.mark.parametrize("by_id", [False, True], ids=["list", "id"])
-def test_business_reads_never_expose_unowned_migration_rows(
-    trusted_actor, monkeypatch, entity, by_id
-):
-    from sqlalchemy import insert
+def _business_read(actor, entity, *, success=True, **params):
+    from tests.test_application.test_verification_readback import invocation
 
-    from app.application.agent_orchestrator.run_models import AgentStep
-    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
+    case = invocation(actor, "business_db", "read", {"entity": entity, **params})
+    output = AgentToolExecutor().execute(case.step, runtime_context=case.context)
+    assert output["success"] is success, output
+    return case, output
+
+
+@pytest.mark.parametrize("entity", ["customers", "products", "materials", "shipment_records"])
+@pytest.mark.parametrize("lookup", ["list", "id", "ids", "ids-mod"])
+def test_business_reads_never_expose_unowned_migration_rows(
+    trusted_actor, monkeypatch, entity, lookup
+):
+    from sqlalchemy import insert, update
+
     from app.application.business_db_write_verification import _model_config
     from app.infrastructure.tenant_scope import current_tenant_id, owned_tenant_id, tenant_scope
+    from tests.test_application.test_verification_readback import verify
 
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     monkeypatch.setenv("XCAGI_TENANT_ALLOW_LEGACY_NULL_VISIBLE", "1")
     actor = trusted_actor(
-        permissions=["customer.view", "product.view", "material.view", "shipment.view"]
+        permissions=["customer.view", "product.view", "material.view", "shipment.view"],
+        mod_id="xcagi-wms" if lookup == "ids-mod" else "",
     )
     model, _, _ = _model_config(entity)
     rows = []
-    for record_id, tenant in ((70, 7), (80, 8), (90, None)):
+    for record_id, tenant in ((70, 7), (71, 7), (72, 7), (80, 8), (90, None)):
         row = {"id": record_id, "tenant_id": tenant}
         if entity == "customers":
             row["unit_name"] = f"customer-{record_id}"
         elif entity == "shipment_records":
-            row.update(
-                purchase_unit=f"customer-{record_id}",
-                product_name="product",
-                quantity_kg=10,
-                quantity_tins=1,
-            )
+            row.update(purchase_unit=f"customer-{record_id}", product_name="product",
+                       quantity_kg=10, quantity_tins=1)
         else:
             row["name"] = f"item-{record_id}"
             if entity == "materials":
@@ -165,40 +173,140 @@ def test_business_reads_never_expose_unowned_migration_rows(
     with actor.factory.kw["bind"].begin() as db:
         db.execute(insert(model.__table__), rows)
 
-    def read(record_id=None):
-        params = {"entity": entity}
-        if record_id is not None:
-            params["id"] = record_id
-        return AgentToolExecutor().execute(
-            AgentStep(node_id="read", tool_id="business_db", action="read", params=params),
-            runtime_context=actor.context,
-        )
-
+    read = partial(_business_read, actor, entity)
     with tenant_scope(999):
-        result = read(70 if by_id else None)
-        assert result["success"] is True, result
-        assert {row["id"] for row in result["data"]} == {70}
-        if by_id:
-            assert read(80)["data"] == []
-            assert read(90)["data"] == []
+        if lookup in {"ids", "ids-mod"}:
+            case, result = read(ids=[72, 90, 80, 70, 999])
+            status = verify(case, result)["status"]
+            assert (status, [row["id"] for row in result["data"]]) == ("verified", [72, 70])
+            if entity == "customers":
+                assert result["unique_active_names"] is False
+            assert verify(case, {**result, "unique_active_names": True})["status"] != "verified"
+            for data in ([], result["data"][:1], result["data"][::-1]):
+                assert verify(case, {**result, "data": data})["status"] != "verified"
+            missing, empty = read(ids=[80, 90, 999])
+            assert empty["data"] == [] and verify(missing, empty)["status"] == "verified"
+            assert not empty.get("unique_active_names")
+            with actor.factory.kw["bind"].begin() as db:
+                db.execute(update(model).where(model.id == 72).values(tenant_id=8))
+            assert verify(case, result)["status"] != "verified"
+        elif lookup == "id":
+            case, result = read(id=70)
+            assert "unique_active_names" not in result
+            assert [row["id"] for row in result["data"]] == [70]
+            assert verify(case, result)["status"] == "verified"
+            assert AgentToolExecutor().execute(case.step, runtime_context=case.context) == result
+            case.step.params["id"] = 71
+            denied = AgentToolExecutor().execute(case.step, runtime_context=case.context)
+            assert denied["error_code"] == "idempotency_conflict"
+            assert read(id=80)[1]["data"] == read(id=90)[1]["data"] == []
+        else:
+            assert {row["id"] for row in read()[1]["data"]} == {70, 71, 72}
         assert current_tenant_id() == 999
         assert owned_tenant_id() is None
 
 
+def test_business_read_100_ids_uses_one_owned_query_then_one_independent_read(trusted_actor):
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import event, insert, update
+
+    from app.db.models.purchase_unit import PurchaseUnit
+    from tests.test_application.test_verification_readback import verify
+
+    actor = trusted_actor(permissions=["customer.view"], mod_id="private-test")
+    engine = actor.factory.kw["bind"]
+    with engine.begin() as db:
+        with Operations(MigrationContext.configure(db)).batch_alter_table("purchase_units") as table:
+            table.drop_constraint("uq_purchase_units_tenant_name", type_="unique")
+        rows = [{"id": i, "unit_name": f"customer-{i}", "tenant_id": 7} for i in range(1, 201)]
+        db.execute(insert(PurchaseUnit), [*rows, {"id": 201, "tenant_id": 8, "unit_name": "customer-2"}])
+        db.execute(insert(PurchaseUnit).values(id=202, tenant_id=7, unit_name="customer-2", is_active=False))
+    ids = list(range(200, 0, -2))
+    reads = []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def track(_db, _cursor, sql, *_):
+        if f"FROM {PurchaseUnit.__tablename__}" in sql:
+            reads.append(sql)
+
+    case, output = _business_read(actor, "customers", ids=ids)
+    report = verify(case, output)
+    assert (report["status"], len(output["data"])) == ("verified", 100), report
+    assert [row["id"] for row in output["data"]] == ids
+    assert output["unique_active_names"] is True
+    assert len(reads) == 2 and all(" IN (" in sql and "EXISTS" in sql for sql in reads)
+    assert verify(case, {"success": True, "data": output["data"]})["status"] == "verified"
+    for bad in (False, 1, "true"):
+        assert verify(case, {**output, "unique_active_names": bad})["status"] != "verified"
+    inactive, data = _business_read(actor, "customers", ids=[2, 202])
+    assert data["unique_active_names"] is False and not data["data"][1]["is_active"]
+    assert verify(inactive, data)["status"] == "verified"
+    with engine.begin() as db:
+        db.execute(update(PurchaseUnit).where(PurchaseUnit.id == 202).values(is_active=True))
+    assert verify(case, output)["status"] != "verified"
+    duplicate, data = _business_read(actor, "customers", ids=[2])
+    assert data["unique_active_names"] is False and verify(duplicate, data)["status"] == "verified"
+    reads.clear()
+    _, denied = _business_read(actor, "customers", ids=ids, tenant_id=8, success=False)
+    assert denied["error_code"] == "tool_identity_override"
+    case.context.pop("_mod_authorization")
+    assert verify(case, output)["status"] != "verified"
+    assert not AgentToolExecutor().execute(case.step, runtime_context=case.context)["success"]
+    assert not reads
+
+
+def test_business_batch_rejects_invalid_or_mixed_identity_before_lookup():
+    from app.application.agent_orchestrator.tool_spec import (
+        get_tool_action_spec,
+        validate_tool_call,
+    )
+    from app.domain.shared_services.tools_workflow_business_db import business_read_ids
+    from app.infrastructure.xiaox.tools import coerce_schema_scalars
+
+    schema = get_tool_action_spec("business_db", "read").input_schema
+    params = {"entity": "customers", "ids": [1]}
+    assert coerce_schema_scalars(schema, {**params, "ids": ["1"]}) == params
+    for invalid in ([], [1, 1], [True], ["1"], [1.5], [0], [-1], [{}], [2**63], list(range(1, 102))):
+        bad = {**params, "ids": invalid}
+        assert not business_read_ids(bad) and not validate_tool_call("business_db", "read", bad).ok
+    assert not business_read_ids({**params, "ids": [1.0]})
+    for field in ("id", "customer_id", "page", "keyword", "query", "customer_names", "tenant_id"):
+        bad = {**params, field: 1}
+        assert not business_read_ids(bad) and not validate_tool_call("business_db", "read", bad).ok
+
+
+def test_customer_batch_rejects_mixed_or_unsupported_selectors_without_querying():
+    from app.application.agent_orchestrator.tool_spec import validate_tool_call
+    from app.domain.shared_services.tools_workflow_erp import _registered_router_customers
+
+    for names in ([], ["x", "x"], [None], [1], [" "], ["x" * 256], [str(i) for i in range(101)]):
+        bad = {"customer_names": names}
+        assert not validate_tool_call("customers", "query", bad).ok
+        assert _registered_router_customers("query", bad, {}, "", "")["error_code"] == "invalid_customer_names"
+    for field in ("id", "keyword", "customer_id", "tenant_id"):
+        bad = {"customer_names": ["a"], field: 1}
+        assert not validate_tool_call("customers", "query", bad).ok
+    for field in ("ids", "names", "customer_ids", "query"):
+        for value in ([1], "101,102"):
+            bad = {field: value}
+            assert not validate_tool_call("customers", "query", bad).ok
+            assert not _registered_router_customers("query", bad, {}, "", "")["success"]
+    for exact in (False, True):
+        for value in ("North Shore", '["North Shore"]', "A,B"):
+            bad = {"customer_names": value}
+            assert not validate_tool_call("customers", "query", bad, require_exact_input=exact).ok
+        for field in ("ids", "names", "customer_ids"):
+            bad = {"entity": "customers", field: "101,102"}
+            assert not validate_tool_call("business_db", "read", bad, require_exact_input=exact).ok
+
+
 def test_business_read_discovery_and_execution_require_owned_tenant(trusted_actor):
-    from app.application.agent_orchestrator.run_models import AgentStep
-    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
     from app.application.capability_catalog import workflow_registry
 
     actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
     assert "business_db" not in workflow_registry(actor.context)
-    result = AgentToolExecutor().execute(
-        AgentStep(
-            node_id="read", tool_id="business_db", action="read", params={"entity": "customers"}
-        ),
-        runtime_context=actor.context,
-    )
-    assert result["success"] is False
+    _, result = _business_read(actor, "customers", success=False)
     assert result["reason"] == "owned_tenant_required"
 
 
@@ -206,8 +314,6 @@ def test_business_read_discovery_and_execution_require_owned_tenant(trusted_acto
 def test_product_discovery_uses_the_same_existing_sku_gate_as_execution(
     trusted_actor, monkeypatch, sku
 ):
-    from app.application.agent_orchestrator.run_models import AgentStep
-    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
     from app.application.capability_catalog import workflow_registry
 
     for name in (
@@ -222,23 +328,9 @@ def test_product_discovery_uses_the_same_existing_sku_gate_as_execution(
     actor = trusted_actor(permissions=["product.view", "customer.view"])
     metadata = workflow_registry(actor.context)["business_db"]["actions"]["read"]
     entities = metadata["input_schema"]["properties"]["entity"]["enum"]
-    executor = AgentToolExecutor()
-    product = executor.execute(
-        AgentStep(
-            node_id="products", tool_id="business_db", action="read", params={"entity": "products"}
-        ),
-        runtime_context=actor.context,
-    )
-    assert product["success"] is False and product["error_code"] == "tool_permission_denied"
-    customer = executor.execute(
-        AgentStep(
-            node_id="customers",
-            tool_id="business_db",
-            action="read",
-            params={"entity": "customers"},
-        ),
-        runtime_context=actor.context,
-    )
+    _, product = _business_read(actor, "products", success=False)
+    assert product["error_code"] == "tool_permission_denied"
+    _, customer = _business_read(actor, "customers")
     assert "customers" in entities and customer["success"] is True, customer
     assert "products" not in entities
 

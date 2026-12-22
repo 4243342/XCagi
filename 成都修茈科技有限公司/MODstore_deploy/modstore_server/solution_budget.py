@@ -264,3 +264,15 @@ def _public_manifest_costs(
             customer_text=customer_text,
         ),
     )
+
+
+def priced_plan(db, provider, model, questions, answer, candidates):
+    import json
+
+    from modstore_server.solution_manifest import parse_semantic_plan
+
+    requirements, summary = parse_semantic_plan(questions, answer)
+    delivery = delivery_estimate(db, provider, model, json.loads(answer).get("delivery"))
+    if delivery is None:
+        raise ValueError("交付工作量区间无效")
+    return requirements, summary, candidates, delivery

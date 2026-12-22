@@ -30,6 +30,56 @@ def _materials_delete_unknown(ids: list[int], runtime_context: dict) -> dict:
     }
 
 
+def read_products(svc, params, *, exists=False, recheck=False) -> dict:
+    """Read one authorized catalog page or an ordered list of exact models."""
+    codes = params.get("model_numbers")
+    legacy = str(params.get("unit_name") or "").strip()
+    unit = str(params.get("unit") or params.get("measure_unit") or "").strip()
+    model = str(params.get("model_number") or params.get("product_code") or "").strip()
+    name = str(params.get("product_name") or params.get("name") or "").strip()
+    keyword = str(params.get("keyword") or name or "").strip()
+    exact = (model.lower(),) if model else None
+    if "model_numbers" in params:
+        if (
+            exists or params.keys() - {"model_numbers", "_runtime_context"}
+            or not isinstance(codes, list) or not 1 <= len(codes) <= 100
+            or any(not isinstance(c, str) or not c.strip() or len(c) > 255 or "\0" in c for c in codes)
+            or len({c.strip().lower() for c in codes}) != len(codes)
+        ):
+            return {"success": False, "error_code": "invalid_product_models", "data": []}
+        exact = tuple(c.strip().lower() for c in codes)
+    raw = svc.get_products(
+        unit_name=unit or (legacy if legacy in TRIVIAL_MEASURE_UNITS else None),
+        keyword=keyword or None, exact_models=exact, fresh=recheck or not exists,
+        page=1, per_page=len(codes) if codes else (10 if exists else 20),
+    )
+    if isinstance(raw, dict) and raw.get("success") is False:
+        return raw
+    rows = raw.get("data") if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or raw.get("success") is not True or any(not isinstance(r, dict) for r in rows):
+        return {"success": False, "error_code": "product_query_invalid_response"}
+    if codes:
+        by_code = {str(r.get("model_number") or "").strip().lower(): r for r in rows}
+        if len(by_code) != len(rows) or raw["total"] != len(rows) or by_code.keys() - set(exact):
+            return {"success": False, "error_code": "ambiguous_product_model", "data": [],
+                    "message": "同一型号有多条档案，请按型号和单位分别核对"}
+        return {
+            "success": True,
+            "data": [by_code[c] for c in exact if c in by_code],
+            "missing_model_numbers": [value for value, c in zip(codes, exact) if c not in by_code],
+            "missing_positions": [i for i, c in enumerate(exact, 1) if c not in by_code],
+        }
+    if exists:
+        if model:
+            found = any(str(r.get("model_number") or "").strip().lower() == model.lower() for r in rows)
+        elif name:
+            found = any(str(r.get("name") or r.get("product_name") or "").strip() == name for r in rows)
+        else:
+            found = bool(keyword and rows)
+        return {"success": True, "exists": found, "matched_count": len(rows)}
+    return {"success": True, "data": rows, "raw": raw}
+
+
 def _registered_router_products(
     action: str, params: dict, runtime_context: dict, profile: str, user_message: str
 ) -> dict:
@@ -40,6 +90,8 @@ def _registered_router_products(
     from app.services import get_products_service
 
     svc = get_products_service()
+    if action in {"query", "exists"}:
+        return read_products(svc, params, exists=action == "exists")
     explicit_measure_unit = str(params.get("unit") or params.get("measure_unit") or "").strip()
     legacy_unit_name = str(params.get("unit_name") or "").strip()
     legacy_measure_unit = legacy_unit_name if legacy_unit_name in TRIVIAL_MEASURE_UNITS else ""
@@ -48,49 +100,6 @@ def _registered_router_products(
         str(params.get("model_number") or params.get("product_code") or "").strip().upper()
     )
     product_name = str(params.get("product_name") or params.get("name") or "").strip()
-    keyword = str(params.get("keyword") or product_name or model_number or "").strip()
-    if action == "query":
-        result = svc.get_products(
-            unit_name=measure_unit if explicit_measure_unit or legacy_measure_unit else None,
-            model_number=model_number or None,
-            keyword=keyword or None,
-            page=1,
-            per_page=20,
-        )
-        return {
-            "success": bool(result.get("success")),
-            "data": result.get("data", []),
-            "raw": result,
-        }
-    if action == "exists":
-        result = svc.get_products(
-            unit_name=measure_unit if explicit_measure_unit or legacy_measure_unit else None,
-            model_number=model_number or None,
-            keyword=keyword or None,
-            page=1,
-            per_page=10,
-        )
-        if isinstance(result, dict) and result.get("success") is False:
-            return result
-        if (
-            not isinstance(result, dict)
-            or result.get("success") is not True
-            or not isinstance(result.get("data"), list)
-            or any(not isinstance(row, dict) for row in result["data"])
-        ):
-            return {"success": False, "error_code": "product_query_invalid_response"}
-        rows = result["data"]
-        exists = False
-        for row in rows:
-            row_name = str(row.get("name") or row.get("product_name") or "").strip()
-            row_model = str(row.get("model_number") or "").strip().upper()
-            if model_number and row_model == model_number:
-                exists = True
-                break
-            if product_name and row_name == product_name:
-                exists = True
-                break
-        return {"success": True, "exists": exists, "matched_count": len(rows)}
     if action == "create":
         name_or_model = str(params.get("name_or_model") or product_name or model_number).strip()
         if not name_or_model:

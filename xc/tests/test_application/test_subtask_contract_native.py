@@ -30,11 +30,12 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 
 
 @pytest.fixture
-def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, request):
+def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, request, pre_receipt):
     state = dynamic_chat_runtime
     options = getattr(request, "param", {})
     name = "原合同客户"
@@ -222,10 +223,19 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
     assert child.status == "completed" and child.metadata["subtask_contract"]
     assert root.metadata["child_results"][child.run_id]["contract_digest"]
     report = child.metadata["runtime_goal_verification"]
-    assert report["accepted"] is True and report["status"] == "verified"
-    assert len(state.model_requests) == 1
-    model_requests = child.metadata["xiaox_runtime"]["model_requests"]
-    assert model_requests and all(row["state"] == "completed" for row in model_requests.values())
+    state.pre_receipt = pre_receipt
+    if pre_receipt:
+        assert report["accepted"] is True and report["status"] == "verified"
+    else:
+        assert report["status"] == result["verification_state"] == "not_required"
+        assert "runtime_goal_verification_task" not in child.metadata
+    assert len(state.model_requests) == int(pre_receipt)
+    assert native_child_result_verified(child, state.repository.get)
+    # The SDK is a fixture. Only the legacy review issues metered model calls.
+    requests = child.metadata["xiaox_runtime"].get("model_requests", {})
+    assert bool(requests) is pre_receipt and all(
+        row["state"] == "completed" for row in requests.values()
+    )
     assert not model_unsettled(child.metadata["xiaox_runtime"])
     calls = child.metadata["xiaox_runtime"]["calls"]
     assert len(calls) == 1
@@ -246,15 +256,9 @@ def completed_native_child(dynamic_chat_runtime, local_tools, monkeypatch, reque
     return state
 
 
-@pytest.mark.parametrize(
-    "completed_native_child",
-    [{"assignment": True, "parent_call": True, "await_approval": True}],
-    indirect=True,
-)
-def test_native_employee_admission_cannot_release_business_dependents(completed_native_child):
+def _assignment_evidence(state):
     from app.application.agent_orchestrator.result_verification import verify_step_result
 
-    state = completed_native_child
     root = state.repository.get(state.root.run_id)
     report = verify_step_result(
         run=root,
@@ -262,12 +266,23 @@ def test_native_employee_admission_cannot_release_business_dependents(completed_
         call=root.tool_calls[0],
         context=state.parent_context,
     )
-    assert report["accepted"] is False and report["code"] == "employee_assignment_pending", report
     [evidence] = [
         check["evidence"]
         for check in report["checks"]
         if check.get("source") == "native_employee_run"
     ]
+    return root, report, evidence
+
+
+@pytest.mark.parametrize(
+    "completed_native_child",
+    [{"assignment": True, "parent_call": True, "await_approval": True}],
+    indirect=True,
+)
+def test_native_employee_admission_cannot_release_business_dependents(completed_native_child):
+    state = completed_native_child
+    _, report, evidence = _assignment_evidence(state)
+    assert report["accepted"] is False and report["code"] == "employee_assignment_pending", report
     assert evidence["scope"] == "task_admission" and evidence["business_effect_verified"] is False
     with state.actor.factory() as db:
         assert db.query(PurchaseUnit).filter_by(unit_name="等待原审批的新客户").count() == 0
@@ -277,32 +292,18 @@ def test_native_employee_admission_cannot_release_business_dependents(completed_
     "completed_native_child", [{"assignment": True, "parent_call": True}], indirect=True
 )
 def test_native_employee_completion_consumes_original_step_bound_delivery(completed_native_child):
-    from app.application.agent_orchestrator.result_verification import (
-        verified_step_output,
-        verify_step_result,
-    )
+    from app.application.agent_orchestrator.result_verification import verified_step_output
 
     state = completed_native_child
-    root = state.repository.get(state.root.run_id)
-    report = verify_step_result(
-        run=root,
-        step=root.steps[0],
-        call=root.tool_calls[0],
-        context=state.parent_context,
-    )
+    root, report, evidence = _assignment_evidence(state)
     assert report["accepted"] is True, report
-    [evidence] = [
-        check["evidence"]
-        for check in report["checks"]
-        if check.get("source") == "native_employee_run"
-    ]
     assert evidence["business_effect_verified"] is True
     assert evidence["task_id"] == state.child.run_id
     root.steps[0].status = "completed"
     delivery = verified_step_output(root, root.steps[0])
     assert delivery["data"]["agent_run_id"] == state.child.run_id
     assert delivery["data"]["output"] == state.child.final_output["xiaox_result"]["output"]
-    assert len(state.model_requests) == len(state.receipts) == 1
+    assert len(state.model_requests) == int(state.pre_receipt) and len(state.receipts) == 1
 
 
 @pytest.mark.parametrize(
@@ -383,7 +384,7 @@ def test_native_employee_self_report_cannot_replace_original_sql_evidence(
         root, step, root.tool_calls[0], output, state.parent_context
     )
     assert report is not None and report["status"] != "verified", report
-    assert len(state.model_requests) == len(state.receipts) == 1
+    assert len(state.model_requests) == int(state.pre_receipt) and len(state.receipts) == 1
 
 
 def test_native_child_verification_reads_original_sql_goal_and_calls_without_reexecution(
@@ -401,7 +402,7 @@ def test_native_child_verification_reads_original_sql_goal_and_calls_without_ree
     assert originals == {
         identity: state.repository.get(identity).to_dict() for identity in originals
     }
-    assert len(state.model_requests) == len(state.receipts) == 1
+    assert len(state.model_requests) == int(state.pre_receipt) and len(state.receipts) == 1
 
 
 @pytest.mark.parametrize(
@@ -543,9 +544,11 @@ def test_native_child_never_accepts_incomplete_or_damaged_original_evidence(
         report = child.metadata["runtime_goal_verification"]
         if damage == "rejected_goal_report":
             report.update(status="rejected", accepted=False)
-        else:
+        elif state.pre_receipt:
             # Even a self-consistent success claim needs a real bound source.
             report["review"]["goals"][0]["evidence_ids"] = ["unbound-business-proof"]
+        else:
+            report["evidence_digest"] = canonical_digest("unbound-business-proof")
         report["report_digest"] = canonical_digest(
             {key: value for key, value in report.items() if key != "report_digest"}
         )
@@ -556,7 +559,11 @@ def test_native_child_never_accepts_incomplete_or_damaged_original_evidence(
             output="另一个未经核验的答复", goal_response="另一个未经核验的答复"
         )
     elif damage == "unsettled_model":
-        next(iter(child.metadata["xiaox_runtime"]["model_requests"].values()))["state"] = "unknown"
+        requests = child.metadata["xiaox_runtime"].setdefault("model_requests", {})
+        if state.pre_receipt:
+            next(iter(requests.values()))["state"] = "unknown"
+        else:
+            requests["unsettled"] = {"state": "unknown"}
     elif damage == "raw_call_digest":
         operation.tool_calls[0].metadata["verification_output_sha256"] = "0" * 64
     elif damage == "raw_call_output":
@@ -576,4 +583,4 @@ def test_native_child_never_accepts_incomplete_or_damaged_original_evidence(
     receipt = project_child_results(state.root, read)[child.run_id]
     assert receipt["success"] is False and receipt["execution_state"] == "unknown"
     assert receipt["final_output"] == {} and receipt["requires_reconciliation"] is True
-    assert len(state.model_requests) == len(state.receipts) == 1
+    assert len(state.model_requests) == int(state.pre_receipt) and len(state.receipts) == 1

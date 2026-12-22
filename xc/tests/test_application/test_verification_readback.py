@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import io
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from app.application.agent_orchestrator.result_verification import (
 )
 from app.application.agent_orchestrator.run_models import AgentRun, AgentStep, ToolCall
 from app.application.agent_orchestrator.task_background import task_execution_context
+from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
 from app.application.agent_orchestrator.tool_permission import (
     _fingerprint,
     idempotency_scope_key,
@@ -34,7 +36,7 @@ from app.application.customer_creation_receipt import (
     customer_creation_claim,
     record_customer_creation,
 )
-from app.db.models.purchase_unit import PurchaseUnit
+from app.db.models import Product, PurchaseUnit
 from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.result_verification import _receipt
@@ -58,16 +60,9 @@ def owner(trusted_actor, monkeypatch, tmp_path):
 
 
 def invocation(owner, tool="customers", action="create", params=None):
-    step = AgentStep(
-        node_id="effect",
-        tool_id=tool,
-        action=action,
-        params=(
-            params
-            if params is not None
-            else {"customer_name": "Receipt customer", "contact_phone": "123"}
-        ),
-    )
+    if params is None:
+        params = {"customer_name": "Receipt customer", "contact_phone": "123"}
+    step = AgentStep(node_id="effect", tool_id=tool, action=action, params=params)
     run = AgentRun(
         user_id=str(owner.user_id),
         message="Synthetic verification task",
@@ -102,30 +97,47 @@ def verify(case, output=None):
     )
 
 
+@contextmanager
+def read_only(owner):
+    engine, writes = owner.factory.kw["bind"], []
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def observe(_conn, _cursor, statement, *_):
+        if statement.split()[0].upper() in {"INSERT", "UPDATE", "DELETE"}:
+            writes.append(statement)
+
+    try:
+        yield
+        assert writes == []
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+
+
 @pytest.mark.parametrize(
     "fault", ["none", "omit", "change", "wrong_tenant", "revoke", "summary", "facts"]
 )
-def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, monkeypatch, fault):
+@pytest.mark.parametrize("batch", [True, False])
+def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, monkeypatch, fault, batch):
     from app.db.models.user import User
-    from app.domain.shared_services import tools_workflow_business_db
+    from app.domain.shared_services import tools_workflow_business_db, tools_workflow_erp
 
     with owner.factory.begin() as db:
-        db.add_all(
-            [
-                PurchaseUnit(unit_name="Original customer", tenant_id=owner.tenant_id),
-                PurchaseUnit(unit_name="Foreign customer", tenant_id=owner.tenant_id + 1),
-            ]
-        )
-    case = invocation(owner, "business_db", "read", {"entity": "customers"})
+        db.add(PurchaseUnit(unit_name="Original customer", tenant_id=owner.tenant_id))
+        db.add(PurchaseUnit(unit_name="Foreign customer", tenant_id=owner.tenant_id + 1))
+    if batch:
+        port, router = tools_workflow_erp, "_registered_router_customers"
+        case = invocation(owner, "customers", "query", {"customer_names": ["Original customer", "Foreign customer"]})
+    else:
+        port, router = tools_workflow_business_db, "_registered_router_business_db"
+        case = invocation(owner, "business_db", "read", {"entity": "customers"})
     with tenant_scope(owner.tenant_id):
-        output = tools_workflow_business_db._registered_router_business_db(
-            "read", case.step.params, owner.context, "admin", ""
-        )
+        output = getattr(port, router)(case.step.action, case.step.params, owner.context, "admin", "")
     assert output["success"] is True
     assert [row["customer_name"] for row in output["data"]] == ["Original customer"]
+    if batch:
+        assert output["missing_names"] == ["Foreign customer"]
     monkeypatch.setattr(
-        tools_workflow_business_db,
-        "_registered_router_business_db",
+        port, router,
         lambda *args, **kwargs: pytest.fail("verification redispatched its producer"),
     )
     if fault == "omit":
@@ -142,15 +154,7 @@ def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, 
             db.get(User, owner.user_id).is_active = False
     elif fault in {"summary", "facts"}:
         output[fault] = "All customers have paid their invoices in full"
-    writes = []
-
-    def observe(_connection, _cursor, statement, _params, _context, _many):
-        if statement.split()[0].upper() in {"INSERT", "UPDATE", "DELETE"}:
-            writes.append(statement)
-
-    engine = owner.factory.kw["bind"]
-    event.listen(engine, "before_cursor_execute", observe)
-    try:
+    with read_only(owner):
         report = verify(case, output)
         assert (report["status"] == "verified") is (fault == "none"), report
         if fault in {"summary", "facts"}:
@@ -158,9 +162,62 @@ def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, 
             assert report["checks"][0]["evidence"]["verified_fields"] == []
         elif fault == "none":
             assert report["checks"][0]["evidence"]["verified_fields"] == sorted(output)
-        assert writes == []
-    finally:
-        event.remove(engine, "before_cursor_execute", observe)
+            bad = {"names": "unrelated"} if batch else {"entity": "customers", "customer_ids": "101,102"}
+            ignored = invocation(owner, case.step.tool_id, case.step.action, bad)
+            assert verify(ignored, output)["status"] != "verified"
+            if batch:
+                assert verify(case, {**output, "missing_names": []})["status"] != "verified"
+                del output["missing_names"]
+                assert verify(case, output)["status"] != "verified"
+
+
+@pytest.mark.parametrize("tool,action", [("products", "query"), ("products", "exists"), ("business_db", "read")])
+def test_product_model_read_distinguishes_exact_codes_from_keyword_hits(owner, tool, action):
+    tenant = owner.tenant_id
+    codes = ["C300", "C300", "C_300", "C%300", "CA300", "D400", *(f"C300-{i}" for i in range(21))]
+    with owner.factory.begin() as db:
+        for i, code in enumerate(codes, 1):
+            db.add(Product(id=i, tenant_id=tenant, unit="桶" if i == 2 else "箱",
+                           model_number=code, name="C300 配件" if code == "D400" else code))
+        db.add(Product(id=90, tenant_id=tenant + 1, model_number="C30", name="外租"))
+
+    def read(ids, **params):
+        if tool == "business_db":
+            params["entity"] = "products"
+        case = invocation(owner, tool, action, params)
+        output = AgentToolExecutor().execute(case.step, runtime_context=case.context)
+        assert output["success"], output
+        if action == "exists":
+            assert output["exists"] is bool(ids)
+        else:
+            assert [row["id"] for row in output["data"]] == ids
+        with read_only(owner):
+            assert verify(case, output)["status"] == "verified"
+        return case, output
+
+    exact, _ = read([2, 1], model_number="C300")
+    read([1], model_number="c300", unit="箱")
+    read([2], model_number="C300", measure_unit="桶")
+    read([3], model_number="C_300")
+    read([4], product_code="C%300")
+    read([], model_number="C30")
+    if action != "exists":
+        _, fuzzy = read(list(range(len(codes), len(codes) - 20, -1)), keyword="C300")
+        assert verify(exact, fuzzy)["status"] != "verified"
+    else:
+        assert verify(exact, {"success": True, "exists": False, "matched_count": 0})["status"] != "verified"
+    if (tool, action) == ("products", "query"):
+        batch, hits = read([4, 6, 3], model_numbers=["C%300", "C30", "d400", "C_300", "SK-404"])
+        assert hits["missing_model_numbers"] == ["C30", "SK-404"] and hits["missing_positions"] == [2, 5]
+        for field in ("data", "missing_positions", "missing_model_numbers"):
+            assert verify(batch, {**hits, field: hits[field][::-1]})["status"] != "verified"
+            assert verify(batch, {k: v for k, v in hits.items() if k != field})["status"] != "verified"
+        for items in (["C300"], ["D400", " d400 "], ["D400"] * 101, []):
+            bad = invocation(owner, tool, action, {"model_numbers": items})
+            assert not AgentToolExecutor().execute(bad.step, runtime_context=bad.context)["success"]
+        with tenant_scope(tenant), owner.factory.begin() as db:
+            db.get(Product, 4).price = 72
+        assert verify(batch, hits)["status"] != "verified"
 
 
 def test_finance_creation_checks_committed_approved_transaction(trusted_actor):
@@ -284,8 +341,6 @@ def test_customer_export_uses_original_owned_file_and_rejects_changed_receipts(
         with tenant_scope(tenant), owner.factory.begin() as db:
             db.add(PurchaseUnit(tenant_id=tenant, unit_name=name))
     if via_executor:
-        from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
-
         with tenant_scope(owner.tenant_id + 1):
             output = AgentToolExecutor().execute(case.step, runtime_context=context)
     else:
@@ -343,22 +398,11 @@ def create_customer(owner, case, *, receipt=True, tenant=None):
 def test_customer_transaction_receipt_and_fresh_readback_do_not_reexecute(owner):
     case = invocation(owner)
     customer_id = create_customer(owner, case)
-    writes = []
-    engine = owner.factory.kw["bind"]
-
-    def observe(_conn, _cursor, statement, _params, _context, _many):
-        if statement.split()[0].upper() in {"INSERT", "UPDATE", "DELETE"}:
-            writes.append(statement)
-
-    event.listen(engine, "before_cursor_execute", observe)
-    try:
+    with read_only(owner):
         for _ in range(2):
             result = verify(case, {"success": True, "id": customer_id})
             assert result["status"] == "verified"
             assert result["checks"][0]["evidence"]["customer_id"] == customer_id
-        assert writes == []
-    finally:
-        event.remove(engine, "before_cursor_execute", observe)
 
 
 @pytest.mark.parametrize(

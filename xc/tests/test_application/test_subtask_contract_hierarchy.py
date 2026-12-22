@@ -32,6 +32,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_goal_review import cite_review_sources
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+from tests.fixtures.xiaox_http_runtime import pre_receipt as pre_receipt
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
 from tests.test_application.test_xiaox_hierarchy_authority import delegation
 
@@ -45,18 +46,19 @@ def _assignment_parent(state, task, *, parent=None, required=None):
             parent_task_id=identity["task_id"],
             root_run_id=identity["root_run_id"],
         )
-    plan = EmployeeOrchestrator(CollaborationGraph()).build_plan(
-        "lead",
+    return _native_parent(
+        state,
         task,
-        assignments=[
-            {
-                "task_id": "read",
-                "employee_id": "clerk",
-                "objective": task,
-                "required_capabilities": required or ["business_db.read"],
-            }
-        ],
-        runtime_context=context,
+        context,
+        task_id="read",
+        employee_id="clerk",
+        required_capabilities=required or ["business_db.read"],
+    )
+
+
+def _native_parent(state, task, context, **assignment):
+    plan = EmployeeOrchestrator(CollaborationGraph()).build_plan(
+        "lead", task, assignments=[{"objective": task, **assignment}], runtime_context=context
     )
     parent = AgentOrchestrator(repository=state.repository).start_run_from_plan(
         user_id=str(state.actor.user_id),
@@ -69,19 +71,23 @@ def _assignment_parent(state, task, *, parent=None, required=None):
     return parent
 
 
+def _child_context(state, parent, employee, turn):
+    return {
+        **state.actor.context,
+        "parent_run_id": parent.run_id,
+        "run_id": parent.run_id,
+        "node_id": parent.steps[0].node_id,
+        "step_id": parent.steps[0].step_id,
+        "employee_id": employee,
+        "turn_id": turn,
+    }
+
+
 def _arguments(state, parent):
     return {
         "task": parent.message,
         "system_prompt": "通过原工具读取客户记录，再独立核验原目标。",
-        "runtime_context": {
-            **state.actor.context,
-            "parent_run_id": parent.run_id,
-            "run_id": parent.run_id,
-            "node_id": parent.steps[0].node_id,
-            "step_id": parent.steps[0].step_id,
-            "employee_id": "clerk",
-            "turn_id": "hierarchy-contract-child",
-        },
+        "runtime_context": _child_context(state, parent, "clerk", "hierarchy-contract-child"),
         "allowed_actions": ["business_db.read", "business_db.write"],
         "completion_mode": "business",
         "settings": state.settings,
@@ -106,7 +112,7 @@ def _customer(state, monkeypatch):
 
 
 @pytest.fixture
-def hierarchical_native_child(dynamic_chat_runtime, local_tools, monkeypatch):
+def hierarchical_native_child(dynamic_chat_runtime, local_tools, monkeypatch, pre_receipt):
     state = dynamic_chat_runtime
     name = _customer(state, monkeypatch)
     parent = _assignment_parent(state, f"查询{name}的原始客户记录")
@@ -151,6 +157,13 @@ def hierarchical_native_child(dynamic_chat_runtime, local_tools, monkeypatch):
     assert result["ok"] is True and result["business_completed"] is True, result
     state.child = state.repository.get(result["run_id"])
     state.parent = state.repository.get(parent.run_id)
+    state.pre_receipt = pre_receipt
+    report = state.child.metadata["runtime_goal_verification"]
+    if pre_receipt:
+        assert report["accepted"] is True and report["status"] == "verified"
+    else:
+        assert report["status"] == result["verification_state"] == "not_required"
+        assert "runtime_goal_verification_task" not in state.child.metadata
     calls = state.child.metadata["xiaox_runtime"]["calls"]
     assert set(calls) == {"original-call", "same-effect-alias"}
     assert len({call["child_run_id"] for call in calls.values()}) == 1
@@ -204,7 +217,7 @@ def test_native_assignment_reads_exact_hierarchy_call_aliases_without_reexecutio
     assert report["hierarchy_digest"] == snapshot["hierarchy_digest"]
     assert project_child_results(state.parent, state.repository.get)[state.child.run_id]["success"]
     assert before == {identity: state.repository.get(identity).to_dict() for identity in before}
-    assert len(state.transports) == len(state.model_requests) == 1
+    assert len(state.transports) == 1 and len(state.model_requests) == int(state.pre_receipt)
 
 
 def test_native_assignment_rejects_old_valid_review_after_original_tree_revision(
@@ -260,7 +273,6 @@ def test_native_assignment_rejects_old_valid_review_after_original_tree_revision
         current.metadata["runtime_goal_verification"]
         == previous.metadata["runtime_goal_verification"]
     )
-    assert current.metadata["runtime_goal_verification"]["accepted"] is True
     assert current.metadata["subtask_contract"] == previous.metadata["subtask_contract"]
     assert (
         goal_report_coverage(
@@ -277,7 +289,7 @@ def test_native_assignment_rejects_old_valid_review_after_original_tree_revision
     )
     assert native_child_result_verified(current, read_child) is False
     assert project_child_results(state.parent, read_child)[current.run_id]["success"] is False
-    assert len(state.transports) == len(state.model_requests) == 1
+    assert len(state.transports) == 1 and len(state.model_requests) == int(state.pre_receipt)
 
 
 @pytest.mark.parametrize("staged", [False, True], ids=["initial", "original-resume"])

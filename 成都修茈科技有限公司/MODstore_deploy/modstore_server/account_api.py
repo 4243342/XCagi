@@ -98,6 +98,18 @@ def api_market_open_register(body: OpenRegisterDTO):
     }
 
 
+@router.post("/bind-email")
+def bind_email(body: PersonalPlanDTO, user: User = Depends(_get_current_user)):
+    with get_session_factory().begin() as session:
+        account = session.query(User).filter(User.id == user.id, User.deleted_at.is_(None))
+        account.update({User.account_state: User.account_state}, synchronize_session=False)
+        current = account.one_or_none()
+        if not current or current.email:
+            raise HTTPException(409, "仅支持为当前未绑定邮箱的账号补填邮箱")
+        verify_allowance_email(session, current, body.email, body.verification_code)
+        return {"ok": True, "email": current.email}
+
+
 @router.post("/personal-plan")
 def activate_personal_plan(
     body: PersonalPlanDTO | None = None, user: User = Depends(_get_current_user)

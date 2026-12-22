@@ -10,7 +10,11 @@ import pytest
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.execution_migration import validate_plan_migration
 from app.infrastructure.xiaox.binding import XiaoxBindingError
-from app.infrastructure.xiaox.plan_migrations import commit_plan_revision, prepare_plan_revision
+from app.infrastructure.xiaox.plan_migrations import (
+    apply_plan_revision,
+    commit_plan_revision,
+    prepare_plan_revision,
+)
 from tests.test_application.test_xiaox_binding import make_binding
 from tests.test_application.test_xiaox_hierarchy_binding import (
     admission_sessions as admission_sessions,
@@ -126,11 +130,12 @@ def test_commit_receipt_cannot_rewrite_original_time_or_claim_nonexistent_grant(
     "deadline, error_code",
     [("expires_at", "token_expired"), ("execution_deadline_at", "runtime_budget_exhausted")],
 )
+@pytest.mark.parametrize(
+    "stage", ["precheck", "prepare", "commit", "atomic_prepare", "atomic_commit"]
+)
 def test_grant_that_expires_after_precheck_cannot_activate_inside_sql_lock(
-    hierarchy_actor, monkeypatch, deadline, error_code
+    hierarchy_actor, monkeypatch, deadline, error_code, stage
 ):
-    from app.infrastructure.xiaox import binding as binding_module
-
     store, run, grant = make_binding(hierarchy_actor)
     generation = grant.binding.metadata["generation"]
     now = time.time()
@@ -144,22 +149,38 @@ def test_grant_that_expires_after_precheck_cannot_activate_inside_sql_lock(
         ),
     )
     proposal = revision(node())
-    before = prepare_plan_revision(store, run.run_id, proposal, generation=generation)
+    operation = commit_plan_revision
+    if stage.startswith("atomic"):
+        operation = apply_plan_revision
+    elif stage == "prepare":
+        operation = prepare_plan_revision
+    else:
+        prepare_plan_revision(store, run.run_id, proposal, generation=generation)
+    before = store.repository.get(run.run_id).to_dict()
     clock = [now]
-    prechecks = []
+    prechecks, validations = [], []
     original_validate = store._validate_current
 
-    def pass_precheck_then_advance(current, metadata, current_generation):
-        original_validate(current, metadata, current_generation)
-        prechecks.append(current_generation)
+    def pass_precheck_then_advance(current, metadata, current_generation, *, check_budget):
+        original_validate(current, metadata, current_generation, check_budget=check_budget)
+        prechecks.append((current_generation, check_budget))
         clock[0] = metadata[deadline] + 1
 
-    with monkeypatch.context() as patch:
-        patch.setattr(binding_module.time, "time", lambda: clock[0])
-        patch.setattr(store, "_validate_current", pass_precheck_then_advance)
-        with pytest.raises(XiaoxBindingError) as error:
-            commit_plan_revision(store, run.run_id, proposal, generation=generation)
+    def validate(binding, _plan):
+        validations.append(binding.metadata["generation"])
+        if len(validations) == (2 if stage == "atomic_commit" else 1):
+            clock[0] = binding.metadata[deadline] + 1
 
-    assert prechecks == [generation]
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "time", lambda: clock[0])
+        if stage == "precheck":
+            patch.setattr(store, "_validate_current", pass_precheck_then_advance)
+        with pytest.raises(XiaoxBindingError) as error:
+            operation(store, run.run_id, proposal, generation=generation, validator=validate)
+
+    if stage == "precheck":
+        assert prechecks == [(generation, True)] and not validations
+    else:
+        assert validations == [generation] * (2 if stage == "atomic_commit" else 1)
     assert error.value.code == error_code
-    assert store.repository.get(run.run_id).to_dict() == before.run.to_dict()
+    assert store.repository.get(run.run_id).to_dict() == before

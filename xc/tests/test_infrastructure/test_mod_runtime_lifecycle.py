@@ -180,7 +180,7 @@ def test_unnamed_callable_failures_keep_later_duplicate_host_subscriptions(caplo
 
 
 @pytest.mark.parametrize("fail", [True, False])
-def test_dynamic_init_subscription_follows_its_mod(runtime, fail):
+def test_dynamic_init_subscription_follows_its_mod(runtime, fail, request):
     root, manager = runtime
     directory = _package(root, "listener", backend={"entry": "entry", "init": "register"})
     backend = directory / "backend"
@@ -193,7 +193,14 @@ def test_dynamic_init_subscription_follows_its_mod(runtime, fail):
         + ("    raise OSError('initialization interrupted')\n" if fail else ""),
         encoding="utf-8",
     )
+    from app.infrastructure.mods import missing_local_state
+    from app.runtime_integrity import runtime_integrity_snapshot
+
+    missing_local_state.mark_mod_missing_locally("listener")
+    request.addfinalizer(lambda: missing_local_state.clear_mod_missing_locally("listener"))
     assert manager.load_mod("listener") is (not fail)
+    issues = {item["component"] for item in runtime_integrity_snapshot()["failures"]}
+    assert ("industry_mod:listener" in issues) is fail
     calls = []
     get_hook_manager().trigger("change", calls)
     assert calls == ([] if fail else ["dynamic"])

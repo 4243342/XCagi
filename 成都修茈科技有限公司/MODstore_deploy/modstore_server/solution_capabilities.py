@@ -750,3 +750,29 @@ def _configuration_lines(
     if unresolved:
         lines.extend(["", "**待核实的业务能力**", *("- " + term for term in unresolved)])
     return lines
+
+
+def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
+    """Present business actions, not the planner's search terms and source IDs."""
+    match = re.fullmatch(
+        r"能力：.+?；工作：(.+?)；输入：(.+?)；产出：(.+?)；验收：(.+?)"
+        r"；前置环节：(.+?)；需求依据：[\d、]+",
+        action,
+    )
+    if not match:
+        return action, []
+    work, inputs, output, acceptance, requires = match.groups()
+    for term in _semantic_terms(action):
+        if re.fullmatch(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)+", term):
+            token = re.compile(r"(?<![a-z0-9._-])" + re.escape(term) + r"(?![a-z0-9._-])", re.I)
+            work, inputs, output, acceptance = (
+                token.sub("候选工具", field) for field in (work, inputs, output, acceptance)
+            )
+    details = [("输入", inputs), ("预期产出", output), ("验收标准", acceptance)]
+    if requires != "无":
+        details.append(("前置环节", requires))
+    return work, details
+
+
+def _customer_text(value: str) -> str:
+    return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", " ".join(value.split()))

@@ -911,33 +911,22 @@ class TestLoadModBranches:
                 failures = mm.get_recent_load_failures()
                 assert any(f["stage"] == "backend" for f in failures)
 
-    def test_successful_load_with_effective_id(self, tmp_path) -> None:
+    @pytest.mark.parametrize("requested, allowed", [("taiyangniao-pro", True), ("requested-id", False)])
+    def test_load_checks_canonical_identity(self, tmp_path, requested, allowed) -> None:
         mm = ModManager(mods_root=str(tmp_path))
-        meta = ModMetadata(
-            id="real-id",
-            name="Real",
-            version="1.0.0",
-            mod_path="/mods/real",
-        )
+        mid = "attendance-industry"
+        meta = ModMetadata(id=mid, name="Attendance", version="1.0.0", mod_path=str(tmp_path))
         with (
             patch("app.mod_sdk.product_skus.assert_mod_allowed_for_sku"),
-            patch("app.infrastructure.mods.mod_manager.get_mod_registry") as gr,
+            patch("app.infrastructure.mods.mod_manager.get_mod_registry") as registry,
             patch("app.infrastructure.mods.mod_manager.parse_manifest", return_value=meta),
-            patch("app.infrastructure.mods.mod_manager.normalize_artifact", return_value="mod"),
-            patch("app.infrastructure.mods.mod_manager.validate_dependencies", return_value=True),
+            patch.object(mm, "_load_mod_backend") as backend,
+            patch.object(mm, "resolve_mod_directory", return_value=str(tmp_path)),
         ):
-            reg = MagicMock()
-            reg.get_mod_metadata.return_value = None
-            reg.list_mod_ids.return_value = []
-            gr.return_value = reg
-            with (
-                patch.object(mm, "_load_mod_backend") as lb,
-                patch.object(mm, "resolve_mod_directory", return_value="/mods/real"),
-            ):
-                assert mm.load_mod("requested-id") is True
-                lb.assert_called_once()
-                # effective_id 是 meta.id 而非 mod_id
-                assert "real-id" in mm._loaded_mods
+            registry.return_value.get_mod_metadata.return_value = None
+            assert mm.load_mod(requested) is allowed
+            assert backend.call_count == int(allowed)
+            assert (mid in mm._loaded_mods) is allowed
 
 
 # ---------------------------------------------------------------------------
@@ -1793,10 +1782,11 @@ class TestLoadAllModsBranches:
                 "app.enterprise.mod_entitlements.is_mod_visible_for_enterprise",
                 side_effect=sqlite3.OperationalError("boom"),
             ),
-            patch.object(mm, "load_mod", return_value=True),
+            patch.object(mm, "_load_mod_backend") as backend,
         ):
-            result = mm.load_all_mods()
-            assert result == []
+            assert mm.load_all_mods() == []
+            backend.assert_not_called()
+            assert mm.get_recent_load_failures()[-1]["stage"] == "entitlement"
 
 
 # ---------------------------------------------------------------------------
@@ -2073,13 +2063,15 @@ class TestRegisterSingleModHttpRoutes:
         assert _register_single_mod_http_routes(None, mm, "") is False
         assert _register_single_mod_http_routes(None, mm, "   ") is False
 
-    @pytest.mark.parametrize("requires_http", [True, False])
-    def test_already_registered_returns_true(self, requires_http) -> None:
+    @pytest.mark.parametrize("loaded", [True, False])
+    def test_registered_route_rechecks_runtime_load(self, loaded) -> None:
         from app.infrastructure.mods.mod_manager import _register_single_mod_http_routes
 
         mm = ModManager(mods_root="/tmp")
         mm._http_routes_registered.add("m")
-        assert _register_single_mod_http_routes(None, mm, "m") is True
+        with patch.object(mm, "load_mod", return_value=loaded) as load:
+            assert _register_single_mod_http_routes(None, mm, "m") is loaded
+            load.assert_called_once_with("m")
 
     def test_no_metadata_returns_false(self) -> None:
         from app.infrastructure.mods.mod_manager import _register_single_mod_http_routes

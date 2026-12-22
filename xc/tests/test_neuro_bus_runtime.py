@@ -1,12 +1,47 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from app.infrastructure.mods.mod_manager import import_mod_backend_py
+from app.mod_sdk import neuro_bus_compat as compat
+from app.mod_sdk import neuro_bus_runtime as rt
+
 REPO = Path(__file__).resolve().parents[1]
 MOD_DIR = REPO / "mods" / "bridge" / "xcagi-neuro-bus-bridge"
+
+
+class _RecordingBus:
+    is_running = True
+
+    def __init__(self):
+        self.events = []
+
+    def publish(self, event):
+        self.events.append(event)
+        return True
+
+
+def test_one_bridge_lookup_per_publish_and_refresh_on_next_event(monkeypatch):
+    bundle = Mock(wraps=rt._get_bundle)
+    monkeypatch.setattr(rt, "_get_bundle", bundle)
+    paths = iter([MOD_DIR, None])
+    bus = _RecordingBus()
+    monkeypatch.delenv("XCAGI_DISABLE_NEURO_BUS_MOD", raising=False)
+    monkeypatch.delenv("XCAGI_NEURO_BUS_VIA_MOD", raising=False)
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager.is_mods_disabled", lambda: False)
+    monkeypatch.setattr(compat, "_resolve_physical_mod_dir", lambda mod_id: next(paths))
+    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
+    assert rt.publish_neuro_event_runtime("test.first", {})
+    assert rt.publish_neuro_event_runtime("test.next", {})
+    assert [e.event_type for e in bus.events] == ["test.first", "test.next"]
+    bundle.assert_called_once_with()
+    assert next(paths, "done") == "done"
 
 
 def test_neuro_bus_manifest_runtime_phase():
@@ -20,8 +55,6 @@ def test_neuro_bus_manifest_runtime_phase():
 
 
 def test_create_bus_runtime_bundle():
-    from app.infrastructure.mods.mod_manager import import_mod_backend_py
-
     mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_factory")
     bundle = mod.create_bus_runtime_bundle()
     assert bundle.get("phase") == "S"
@@ -31,8 +64,6 @@ def test_create_bus_runtime_bundle():
 
 
 def test_list_neuro_bus_facade_registry_runtime_path(monkeypatch):
-    from app.mod_sdk import neuro_bus_compat as compat
-
     monkeypatch.setattr(compat, "is_neuro_bus_via_mod_enabled", lambda: True)
     data = compat.list_neuro_bus_facade_registry()
     assert data.get("execution_path") == "mod_bus_runtime"
@@ -40,20 +71,13 @@ def test_list_neuro_bus_facade_registry_runtime_path(monkeypatch):
 
 
 def test_publish_neuro_event_runtime_host_path(monkeypatch):
-    from app.mod_sdk import neuro_bus_runtime as rt
-
     monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: False)
 
-    class _Bus:
-        is_running = False
-
-    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: _Bus())
+    monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: SimpleNamespace(is_running=False))
     assert rt.publish_neuro_event_runtime("test.evt", {"x": 1}) is False
 
 
 def test_run_lifespan_setup_host_path(monkeypatch):
-    from app.mod_sdk import neuro_bus_runtime as rt
-
     monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: False)
     calls: list[str] = []
 
@@ -70,15 +94,12 @@ def test_run_lifespan_setup_host_path(monkeypatch):
         lambda: _Registry(),
     )
 
-    import asyncio
 
     asyncio.run(rt.run_lifespan_setup())
     assert calls == ["setup", "domains"]
 
 
 def test_get_neuro_bus_health_runtime_no_recursion(monkeypatch):
-    from app.mod_sdk import neuro_bus_runtime as rt
-
     monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: False)
 
     class _Mgr:
@@ -91,23 +112,10 @@ def test_get_neuro_bus_health_runtime_no_recursion(monkeypatch):
 
 
 def test_host_and_mod_share_same_publish_implementation(monkeypatch):
-    from app.infrastructure.mods.mod_manager import import_mod_backend_py
-    from app.mod_sdk import neuro_bus_runtime as rt
-
     mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_adapters")
     adapter = mod.ModNeuroBusRuntimeAdapter()
 
-    class Bus:
-        is_running = True
-
-        def __init__(self):
-            self.events = []
-
-        def publish(self, event):
-            self.events.append(event)
-            return True
-
-    bus = Bus()
+    bus = _RecordingBus()
     monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
     monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: False)
     assert rt.publish_neuro_event_runtime("test.evt", {"x": 1}, "test")
@@ -125,24 +133,12 @@ def test_host_and_mod_share_same_publish_implementation(monkeypatch):
 
 @pytest.mark.parametrize("via_mod", [False, True])
 def test_chat_turn_correlation_uses_original_scope_and_reports_actual_outcome(monkeypatch, via_mod):
-    from app.infrastructure.mods.mod_manager import import_mod_backend_py
-    from app.mod_sdk import neuro_bus_runtime as rt
     from app.neuro_bus import application_neuro_bridge as bridge
 
     mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_factory")
     bundle = mod.create_bus_runtime_bundle()
 
-    class Bus:
-        is_running = True
-
-        def __init__(self):
-            self.events = []
-
-        def publish(self, event):
-            self.events.append(event)
-            return True
-
-    bus = Bus()
+    bus = _RecordingBus()
     monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
     monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: via_mod)
     monkeypatch.setattr(rt, "_get_bundle", lambda: bundle)
@@ -214,16 +210,12 @@ def test_chat_turn_correlation_uses_original_scope_and_reports_actual_outcome(mo
 
 @pytest.mark.parametrize("via_mod", [False, True])
 def test_persisted_approval_correlation_and_message_row_identity(monkeypatch, via_mod):
-    from types import SimpleNamespace
-
-    from app.infrastructure.mods.mod_manager import import_mod_backend_py
-    from app.mod_sdk import neuro_bus_runtime as rt
     from app.neuro_bus import application_neuro_bridge as bridge
 
     mod = import_mod_backend_py(str(MOD_DIR), "xcagi-neuro-bus-bridge", "bus_runtime_factory")
     bundle = mod.create_bus_runtime_bundle()
-    events = []
-    bus = SimpleNamespace(is_running=True, publish=lambda event: events.append(event) or True)
+    bus = _RecordingBus()
+    events = bus.events
     monkeypatch.setattr("app.neuro_bus.bus.get_neuro_bus", lambda: bus)
     monkeypatch.setattr(rt, "is_neuro_bus_runtime_via_mod_enabled", lambda: via_mod)
     monkeypatch.setattr(rt, "_get_bundle", lambda: bundle)

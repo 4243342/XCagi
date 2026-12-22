@@ -25,6 +25,7 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 logger = logging.getLogger(__name__)
 DATASET_QUERY_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-knowledge")
 _QUERY_TIMEOUT_SECONDS = 4.0
+AUTOMATIC_DATASET_LIMIT = 16
 _DATASET_QUERY_SLOTS = BoundedSemaphore(20)  # four running plus sixteen waiting
 _KNOWLEDGE_QUERY = re.compile(
     r"(?:查(?:一下|下|询|看)?|搜索|找一下|告诉我|请问|有哪些|是什么|多少|谁是|介绍一下|说明一下|"
@@ -132,7 +133,9 @@ def dataset_selection(context: dict[str, Any]) -> str:
     return ""
 
 
-def visible_dataset_ids(catalog: dict[str, Any] | None) -> list[str]:
+def visible_dataset_ids(
+    catalog: dict[str, Any] | None, *, limit: int | None = AUTOMATIC_DATASET_LIMIT
+) -> list[str]:
     if not isinstance(catalog, dict):
         return []
     eligible = [
@@ -146,7 +149,7 @@ def visible_dataset_ids(catalog: dict[str, Any] | None) -> list[str]:
         )
     ]
     preferred = os.environ.get("XCAGI_KNOWLEDGE_DEFAULT_DATASET", "").strip()
-    return sorted(eligible, key=lambda key: (key != preferred, key))[:16]
+    return sorted(eligible, key=lambda key: (key != preferred, key))[:limit]
 
 
 def _source_references(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -201,6 +204,7 @@ def _goal_dataset_evidence(
     from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
 
     targets = [selected] if selected else []
+    omitted_count = 0
     owner, tenant, mod = "", "", ""
     try:
         access = agent_dataset_access_context(context)
@@ -219,7 +223,9 @@ def _goal_dataset_evidence(
             check_invocation_deadline()
             if not catalog.get("success"):
                 return [{"source": "dataset_catalog", "status": "unavailable"}]
-            targets = visible_dataset_ids(catalog.get("datasets"))
+            catalog_ids = visible_dataset_ids(catalog.get("datasets"), limit=None)
+            targets = catalog_ids[:AUTOMATIC_DATASET_LIMIT]
+            omitted_count = len(catalog_ids) - len(targets)
             if not targets:
                 return []
 
@@ -285,6 +291,14 @@ def _goal_dataset_evidence(
                 "chunks": chunks,
                 "citations": (result.get("citations") if selected and ok else None)
                 or _source_references(chunks),
+            }
+        )
+    if omitted_count and result.get("success") is True:
+        evidence.append(
+            {
+                "source": "dataset_catalog",
+                "status": "unavailable",
+                "omitted_count": omitted_count,
             }
         )
     return evidence

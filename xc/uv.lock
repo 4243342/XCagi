@@ -9073,7 +9073,7 @@ wheels = [
 
 [[package]]
 name = "xcagi"
-version = "1.0.2.1"
+version = "1.0.2.2"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },
@@ -9217,6 +9217,7 @@ server-api = [
     { name = "sse-starlette" },
     { name = "starlette" },
     { name = "tenacity" },
+    { name = "tabulate" },
     { name = "trafilatura" },
     { name = "urllib3" },
     { name = "uvicorn", extra = ["standard"] },
@@ -9333,6 +9334,7 @@ requires-dist = [
     { name = "statsmodels", marker = "extra == 'ml'", specifier = ">=0.14.6" },
     { name = "tenacity", marker = "extra == 'server-api'", specifier = ">=8.2.0" },
     { name = "torch", marker = "extra == 'ml'", specifier = ">=2.13.0" },
+    { name = "tabulate", marker = "extra == 'server-api'", specifier = "==0.10.0" },
     { name = "trafilatura", marker = "extra == 'server-api'", specifier = ">=2.3,<3" },
     { name = "transformers", marker = "extra == 'ml'", specifier = ">=5.10.0" },
     { name = "types-aiofiles", marker = "extra == 'dev'" },

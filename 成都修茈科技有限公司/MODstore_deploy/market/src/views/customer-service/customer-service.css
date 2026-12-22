@@ -85,8 +85,8 @@
 .cs-chat {
   min-height: 0;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  overflow: hidden;
+  grid-template-rows: auto minmax(10rem, 1fr) auto;
+  overflow: auto;
 }
 
 .cs-toolbar,

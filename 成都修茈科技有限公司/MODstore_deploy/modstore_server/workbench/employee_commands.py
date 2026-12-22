@@ -17,7 +17,8 @@ from modstore_server.models import User
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.workbench.catalog import (
     _load_registry_aligned_employee_manifest,
-    store_catalog_row,
+    employee_commerce,
+    store_employee_archive,
 )
 from modstore_server.workbench.schemas import (
     EmployeeBenchRequest,
@@ -113,12 +114,6 @@ async def employee_publish(
     将本地库中的员工包重建 zip 并写入商店目录（catalog_store + catalog_items）。
     调用方应先通过 /employee-bench-test 且 passed=true，再调此接口。
     """
-    from modstore_server.catalog_store import (
-        append_package,
-        package_manifest_alignment_errors,
-    )
-    from modstore_server.catalog_sync import upsert_catalog_item_from_xc_package_dict
-
     employee_id = (body.employee_id or "").strip()
     if not employee_id:
         raise HTTPException(400, "employee_id 不能为空")
@@ -131,9 +126,24 @@ async def employee_publish(
         raw_mf = _load_registry_aligned_employee_manifest(pack_dir, employee_id)
     except RECOVERABLE_ERRORS as exc:
         raise HTTPException(500, f"manifest.json 读取失败: {exc}") from exc
-    mf_path.write_text(json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return _publish_pack(body, user, ports, raw_mf, pack_dir)
+
+
+def _publish_pack(
+    body: EmployeePublishRequest | EmployeeSyncTestRequest,
+    user: User,
+    ports: EmployeeCommandPorts,
+    raw_mf: dict[str, Any],
+    pack_dir: Path,
+) -> dict[str, Any]:
+    pkg_id = str(raw_mf.get("id") or pack_dir.name).strip() or pack_dir.name
+    sf = ports.database()
+    with sf() as db:
+        commerce = employee_commerce(db, pkg_id, user, body.price)
+    (pack_dir / "manifest.json").write_text(
+        json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
     try:
-        pkg_id = str(raw_mf.get("id") or employee_id).strip() or employee_id
         from modstore_server.employee_asset_pipeline import (
             build_employee_pack_zip_for_library,
         )
@@ -151,59 +161,19 @@ async def employee_publish(
         "description": str(raw_mf.get("description") or ""),
         "artifact": "employee_pack",
         "industry": body.industry or str(raw_mf.get("industry") or "通用"),
-        "release_channel": body.release_channel or "stable",
-        "commerce": {
-            "mode": "free" if body.price <= 0 else "paid",
-            "price": body.price,
-        },
+        "release_channel": getattr(body, "release_channel", None) or "stable",
+        "commerce": commerce,
         "license": {"type": "personal", "verify_url": None},
     }
-    import tempfile as _tmpmod
-
-    with _tmpmod.NamedTemporaryFile(suffix=".xcemp", delete=False) as tmp:
-        tmp.write(zip_bytes)
-        tmp_path = Path(tmp.name)
-    try:
-        align_errs = package_manifest_alignment_errors(rec, tmp_path)
-        if align_errs:
-            raise HTTPException(
-                400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(align_errs)
-            )
-        saved = append_package(rec, tmp_path)
-    except RECOVERABLE_ERRORS as exc:
-        tmp_path.unlink(missing_ok=True)
-        raise HTTPException(500, f"写入 catalog_store 失败: {exc}") from exc
-    finally:
-        tmp_path.unlink(missing_ok=True)
-    sf = ports.database()
     with sf() as db:
-        try:
-            upsert_catalog_item_from_xc_package_dict(db, saved, author_id=cast(int, user.id))
-            row = store_catalog_row(
-                db,
-                pack_id=pkg_id,
-                author_id=cast(int, user.id),
-                saved=saved,
-                metadata=rec,
-                price=float(body.price),
-                artifact="employee_pack",
-            )
-            db.commit()
-            try:
-                from modstore_server.employee_asset_pipeline import (
-                    mirror_catalog_file_to_market_files,
-                )
-
-                mirror_catalog_file_to_market_files(row.stored_filename)
-            except RECOVERABLE_ERRORS:
-                pass
-        except RECOVERABLE_ERRORS as exc:
-            db.rollback()
-            raise HTTPException(500, f"写入数据库失败: {exc}") from exc
+        saved = store_employee_archive(
+            db, user, rec, zip_bytes, submit=isinstance(body, EmployeePublishRequest)
+        )
     return {
         "ok": True,
         "pkg_id": pkg_id,
         "version": saved.get("version") or version,
+        "price": commerce["price"],
         "stored_filename": saved.get("stored_filename") or "",
         "name": saved.get("name") or rec["name"],
     }
@@ -224,11 +194,6 @@ async def employee_sync_test(
     """
     import httpx
 
-    from modstore_server.catalog_store import (
-        append_package,
-        package_manifest_alignment_errors,
-    )
-    from modstore_server.catalog_sync import upsert_catalog_item_from_xc_package_dict
     from modstore_server.employee_bench import generate_bench_tasks, run_and_score_bench
 
     employee_id = (body.employee_id or "").strip()
@@ -286,63 +251,8 @@ async def employee_sync_test(
             "reason": f"基准测试未通过（得分 {report.get('overall_score', 0):.1f}，需 ≥ 60）",
             "bench": report,
         }
-    pkg_id = str(raw_mf.get("id") or employee_id).strip() or employee_id
-    version = str(raw_mf.get("version") or "1.0.0").strip()
-    try:
-        from modstore_server.employee_asset_pipeline import (
-            build_employee_pack_zip_for_library,
-        )
-
-        zip_bytes = build_employee_pack_zip_for_library(pkg_id, raw_mf, pack_dir=pack_dir)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except RECOVERABLE_ERRORS as exc:
-        raise HTTPException(500, f"员工包打包失败: {exc}") from exc
-    rec = {
-        "id": pkg_id,
-        "name": str(raw_mf.get("name") or pkg_id),
-        "version": version,
-        "description": str(raw_mf.get("description") or ""),
-        "artifact": "employee_pack",
-        "industry": body.industry or str(raw_mf.get("industry") or "通用"),
-        "release_channel": "stable",
-        "commerce": {"mode": "free", "price": 0.0},
-        "license": {"type": "personal", "verify_url": None},
-    }
-    import tempfile as _tmpmod
-
-    with _tmpmod.NamedTemporaryFile(suffix=".xcemp", delete=False) as tmp:
-        tmp.write(zip_bytes)
-        tmp_path_str = tmp.name
-    try:
-        align_errs = package_manifest_alignment_errors(rec, Path(tmp_path_str))
-        if align_errs:
-            raise HTTPException(
-                400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(align_errs)
-            )
-        saved = append_package(rec, Path(tmp_path_str))
-    except RECOVERABLE_ERRORS as exc:
-        Path(tmp_path_str).unlink(missing_ok=True)
-        raise HTTPException(500, f"写入 catalog_store 失败: {exc}") from exc
-    finally:
-        Path(tmp_path_str).unlink(missing_ok=True)
-    sf2 = ports.database()
-    with sf2() as db2:
-        try:
-            upsert_catalog_item_from_xc_package_dict(db2, saved, author_id=cast(int, user.id))
-            store_catalog_row(
-                db2,
-                pack_id=pkg_id,
-                author_id=cast(int, user.id),
-                saved=saved,
-                metadata=rec,
-                price=0.0,
-                artifact="employee_pack",
-            )
-            db2.commit()
-        except RECOVERABLE_ERRORS as exc:
-            db2.rollback()
-            raise HTTPException(500, f"写入数据库失败: {exc}") from exc
+    saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
+    pkg_id, version = saved["pkg_id"], saved["version"]
     fhd_base = (body.fhd_base_url or "").strip().rstrip("/")
     fhd_result: Dict[str, Any] = {"skipped": True, "reason": "未提供 fhd_base_url"}
     if fhd_base:
@@ -352,7 +262,7 @@ async def employee_sync_test(
                     f"{fhd_base}/api/mod-store/install",
                     json={
                         "pkg_id": pkg_id,
-                        "version": saved.get("version") or version,
+                        "version": version,
                         "activate": True,
                     },
                 )
@@ -370,7 +280,7 @@ async def employee_sync_test(
         "ok": True,
         "stage": "synced",
         "pkg_id": pkg_id,
-        "version": saved.get("version") or version,
+        "version": version,
         "bench": report,
         "catalog": {"ok": True, "stored_filename": saved.get("stored_filename") or ""},
         "fhd_install": fhd_result,

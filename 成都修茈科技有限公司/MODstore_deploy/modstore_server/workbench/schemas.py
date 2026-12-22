@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import HTTPException
@@ -209,7 +210,7 @@ class EmployeeBenchRequest(BaseModel):
 
 class EmployeePublishRequest(BaseModel):
     employee_id: str = Field(..., description="员工包 ID（同 pack_id）")
-    price: float = Field(0.0)
+    price: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2)
     industry: str = Field("通用", max_length=64)
     release_channel: str = Field("stable", max_length=32)
 
@@ -222,7 +223,7 @@ class EmployeeSyncTestRequest(BaseModel):
     )
     provider: Optional[str] = Field(None)
     model: Optional[str] = Field(None)
-    price: float = Field(0.0)
+    price: Optional[Decimal] = Field(None, ge=0, max_digits=12, decimal_places=2)
     industry: str = Field("通用", max_length=64)
     per_dimension_ids: Optional[Dict[str, str]] = Field(
         None,

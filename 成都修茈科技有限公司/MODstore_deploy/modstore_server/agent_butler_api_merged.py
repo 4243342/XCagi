@@ -905,14 +905,14 @@ async def _semantic_solution_requirements(
     preview: Callable[[str], None] | None = None,
 ) -> tuple[str, tuple[int, ...], dict, tuple]:
     """Reuse public consultation credentials, never give the planner execution tools."""
-    from modstore_server.solution_capabilities import (
-        public_capability_context,
-        public_planning_catalog,
-    )
     from modstore_server.solution_budget import (
         DELIVERY_PREVIEW,
         DELIVERY_RETRY,
-        parse_delivery_plan,
+        priced_plan,
+    )
+    from modstore_server.solution_capabilities import (
+        public_capability_context,
+        public_planning_catalog,
     )
     from modstore_server.solution_manifest import (
         semantic_planning_messages,
@@ -953,14 +953,12 @@ async def _semantic_solution_requirements(
                     read_plan=read_step if preview is not None else None,
                 )
                 try:
-                    requirements, summary, delivery = parse_delivery_plan(
-                        db, provider, model, questions, _public_final_answer(raw)
+                    return priced_plan(
+                        db, provider, model, questions, _public_final_answer(raw), catalog[0]
                     )
-                    return requirements, summary, catalog[0], delivery
                 except (RuntimeError, ValueError):
                     if preview is not None:
                         preview("")
-                    # Retry from the same original requirements.
                     messages = [
                         {
                             **messages[0],

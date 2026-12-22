@@ -29,6 +29,7 @@ trafilatura==2.3.1
 boto3==1.44.4
 python-alipay-sdk==3.4.0
 edge-tts==7.2.8
+tabulate==0.10.0
 SQLAlchemy==2.0.52
 alembic==1.19.1
 psycopg==3.3.5

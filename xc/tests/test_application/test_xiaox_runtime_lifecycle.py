@@ -14,9 +14,30 @@ from tests.fixtures.xiaox_runtime import Store, Transport, completed, event
 from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
 
 
-def test_repeated_lifecycle_events_publish_once_and_keep_terminal_item(setup_runtime):
+def _reply(setup_runtime, events, *, on_event=None, error=None, transport_type=Transport):
     invoke, _ = setup_runtime
     store = Store(goal_kind="reply")
+    transport = transport_type(store, events, error=error)
+    result = asyncio.run(invoke(store, transport, completion_mode="reply", on_event=on_event))
+    return store, transport, result
+
+
+def _assert_unsettled_reply(result):
+    assert not result["ok"] and not result["reply_completed"]
+    assert result["error_code"] == "runtime_event_reconciliation_required"
+    assert result["reconciliation_required"] is True and result["retryable"] is False
+
+
+def _failed_turn(info, message=None):
+    start, _, end = completed()
+    error = {"codexErrorInfo": info}
+    if message is not None:
+        error["message"] = message
+    end["payload"]["turn"].update(status="failed", error=error)
+    return [start, end]
+
+
+def test_repeated_lifecycle_events_publish_once_and_keep_terminal_item(setup_runtime):
     start, message, finish = completed("已核对的答复")
     late_start = event(
         "item/started",
@@ -24,9 +45,7 @@ def test_repeated_lifecycle_events_publish_once_and_keep_terminal_item(setup_run
     )
     events = [start, copy.deepcopy(start), message, copy.deepcopy(message), late_start, finish]
     published = []
-    result = asyncio.run(
-        invoke(store, Transport(store, events), completion_mode="reply", on_event=published.append)
-    )
+    store, _, result = _reply(setup_runtime, events, on_event=published.append)
 
     assert result["ok"] is True and result["output"] == "已核对的答复"
     assert [row["method"] for row in published] == [
@@ -53,19 +72,12 @@ def test_repeated_lifecycle_events_publish_once_and_keep_terminal_item(setup_run
 
 
 def test_conflicting_item_completion_cannot_replace_original_candidate(setup_runtime):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, original, finish = completed("原始答复")
     conflicting = copy.deepcopy(original)
     conflicting["payload"]["item"]["text"] = "另一任务的伪造答复"
     published = []
-    result = asyncio.run(
-        invoke(
-            store,
-            Transport(store, [start, original, conflicting, finish]),
-            completion_mode="reply",
-            on_event=published.append,
-        )
+    store, _, result = _reply(
+        setup_runtime, [start, original, conflicting, finish], on_event=published.append
     )
 
     assert result["ok"] is False and result["reply_completed"] is False
@@ -83,13 +95,9 @@ def test_conflicting_item_completion_cannot_replace_original_candidate(setup_run
 
 @pytest.mark.parametrize("identity", ["threadId", "turnId", "itemId"])
 def test_inner_event_identity_cannot_override_the_authenticated_envelope(setup_runtime, identity):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, message, finish = completed("不能交付的跨身份答复")
     message["payload"][identity] = "foreign"
-    result = asyncio.run(
-        invoke(store, Transport(store, [start, message, finish]), completion_mode="reply")
-    )
+    store, _, result = _reply(setup_runtime, [start, message, finish])
 
     assert result["ok"] is False and result["reply_completed"] is False
     assert not any(row.event_type == "runtime.xiaox.item.completed" for row in store.run.events)
@@ -98,17 +106,9 @@ def test_inner_event_identity_cannot_override_the_authenticated_envelope(setup_r
 
 
 def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events(setup_runtime):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, message, finish = completed("哈哈")
     delta = event("item/agentMessage/delta", {"delta": "哈"}, item_id="message-one")
-    result = asyncio.run(
-        invoke(
-            store,
-            Transport(store, [start, delta, copy.deepcopy(delta), message, finish]),
-            completion_mode="reply",
-        )
-    )
+    _, _, result = _reply(setup_runtime, [start, delta, copy.deepcopy(delta), message, finish])
 
     assert result["ok"] is True and result["output"] == "哈哈"
     assert len(result["trajectory"]) == 3
@@ -116,8 +116,6 @@ def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events
 
 @pytest.mark.parametrize("with_item_start", [False, True])
 def test_completed_turn_cannot_publish_delta_without_item_completion(setup_runtime, with_item_start):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, _, finish = completed()
     events = [start]
     if with_item_start:
@@ -127,12 +125,10 @@ def test_completed_turn_cannot_publish_delta_without_item_completion(setup_runti
     events.extend(
         [event("item/agentMessage/delta", {"delta": "未经核验的正文"}, item_id="message-one"), finish]
     )
-    transport = Transport(store, events)
-    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    store, transport, result = _reply(setup_runtime, events)
 
-    assert not result["ok"] and not result["reply_completed"] and not result["runtime_completed"]
-    assert result["error_code"] == "runtime_event_reconciliation_required"
-    assert result["reconciliation_required"] and not result["retryable"]
+    _assert_unsettled_reply(result)
+    assert not result["runtime_completed"]
     assert store.run.status == "blocked" and len(transport.started) == 1
     assert "未经核验的正文" not in result["output"]
     assert "未经核验的正文" not in store.run.final_output["xiaox_result"]["output"]
@@ -157,15 +153,13 @@ def test_missing_native_end_never_publishes_partial_message(setup_runtime):
         )
 
     result = asyncio.run(bounded())
-    assert not result["ok"] and not result["reply_completed"]
+    _assert_unsettled_reply(result)
     assert result["execution_state"] == "unknown"
     assert store.run.status == "blocked"
     assert store.run.metadata["xiaox_runtime"]["revoked"] is True
     assert store.run.metadata["xiaox_runtime"]["coordinator_active"] is False
     assert len(transport.inputs) == 1
     assert "exit" in store.log
-    assert result["error_code"] == "runtime_event_reconciliation_required"
-    assert result["reconciliation_required"] and not result["retryable"]
     assert "未核验的部分答复" not in result["output"]
     assert not any(row.event_type == "runtime.xiaox.turn.completed" for row in store.run.events)
     exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
@@ -182,14 +176,10 @@ def test_missing_native_end_never_publishes_partial_message(setup_runtime):
 
 
 def test_completed_turn_with_open_message_requires_original_readback(setup_runtime):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, _, finish = completed()
     message = event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}})
-    result = asyncio.run(invoke(store, Transport(store, [start, message, finish]), completion_mode="reply"))
-    assert not result["ok"] and not result["reply_completed"]
-    assert result["error_code"] == "runtime_event_reconciliation_required"
-    assert result["reconciliation_required"] and not result["retryable"]
+    _, _, result = _reply(setup_runtime, [start, message, finish])
+    _assert_unsettled_reply(result)
 
 
 @pytest.mark.parametrize("started", [False, True])
@@ -208,8 +198,6 @@ def test_completed_turn_with_open_message_requires_original_readback(setup_runti
 def test_transport_interruption_has_durable_unknown_terminal(
     setup_runtime, started, failure, expected_code
 ):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     events = []
     if started:
         events = [
@@ -217,15 +205,13 @@ def test_transport_interruption_has_durable_unknown_terminal(
             event("item/started", {"item": {"id": "message-one", "type": "agentMessage"}}),
             event("item/agentMessage/delta", {"delta": "未核验的断线草稿"}, item_id="message-one"),
         ]
-    transport = Transport(store, events, error=failure)
-    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    store, transport, result = _reply(setup_runtime, events, error=failure)
 
+    _assert_unsettled_reply(result)
     assert store.run.status == "blocked"
-    assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["native_failure_code"] == expected_code
     assert result["execution_state"] == result["exit_status"] == "unknown"
-    assert result["reconciliation_required"] is True and result["retryable"] is False
-    assert not result["ok"] and not result["runtime_completed"] and not result["reply_completed"]
+    assert not result["runtime_completed"]
     assert result["state_dimensions"]["execution_status"] == "unknown"
     assert store.run.final_output["xiaox_result"]["state_dimensions"]["execution_status"] == "unknown"
     assert "未核验的断线草稿" not in result["output"]
@@ -238,10 +224,9 @@ def test_transport_interruption_has_durable_unknown_terminal(
 
     assert run_state_dimensions(store.run)["execution_status"] == "unknown"
 
+
 @pytest.mark.parametrize("phase", ["final_answer", "commentary"])
 def test_late_delta_cannot_change_completed_message_or_block_final_answer(setup_runtime, phase):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, message, finish = completed("原始完整答复")
     message["payload"]["item"]["phase"] = phase
     late_delta = event(
@@ -256,9 +241,7 @@ def test_late_delta_cannot_change_completed_message_or_block_final_answer(setup_
             )
         )
     notices.append(finish)
-    result = asyncio.run(
-        invoke(store, Transport(store, notices), completion_mode="reply")
-    )
+    store, _, result = _reply(setup_runtime, notices)
     assert result["ok"] and result["output"] == "原始完整答复"
     assert "迟到且未经核验" not in repr(store.run.final_output)
     completions = [
@@ -267,10 +250,9 @@ def test_late_delta_cannot_change_completed_message_or_block_final_answer(setup_
     assert len(completions) == (2 if phase == "commentary" else 1)
     assert completions[0].data["item_id"] == "message-one"
 
+
 @pytest.mark.parametrize("readback", ["success", "eof", "disconnect"])
 def test_native_terminal_commits_before_optional_message_readback(setup_runtime, readback):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, message, finish = completed("原始快照的答复")
     opened = event(
         "item/started",
@@ -294,9 +276,11 @@ def test_native_terminal_commits_before_optional_message_readback(setup_runtime,
                 raise ConnectionResetError("readback disconnected after terminal")
 
     published = []
-    transport = ReadbackTransport(store, [start, opened, finish])
-    result = asyncio.run(
-        invoke(store, transport, completion_mode="reply", on_event=published.append)
+    store, transport, result = _reply(
+        setup_runtime,
+        [start, opened, finish],
+        transport_type=ReadbackTransport,
+        on_event=published.append,
     )
     assert len(transport.inputs) == 1
     terminal_events = [
@@ -312,9 +296,7 @@ def test_native_terminal_commits_before_optional_message_readback(setup_runtime,
         assert result["output"] == "原始快照的答复"
         assert published[-1]["method"] == "item/completed"
     else:
-        assert not result["ok"] and not result["reply_completed"]
-        assert result["error_code"] == "runtime_event_reconciliation_required"
-        assert result["reconciliation_required"] and not result["retryable"]
+        _assert_unsettled_reply(result)
         assert store.run.status == "blocked"
         assert not any(row.event_type == "runtime.xiaox.item.completed" for row in store.run.events)
     exit_event = next(row for row in store.run.events if row.event_type == "runtime.xiaox.finished")
@@ -322,19 +304,12 @@ def test_native_terminal_commits_before_optional_message_readback(setup_runtime,
 
 
 def test_feedback_projection_uses_committed_item_status_and_event_identity(setup_runtime):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
     start, message, finish = completed("原任务已核对")
     # Extra turn metadata must not override the actual completed item.
     message["payload"]["turn"] = {"id": "turn-one", "status": "inProgress"}
     published = []
-    result = asyncio.run(
-        invoke(
-            store,
-            Transport(store, [start, message, copy.deepcopy(message), finish]),
-            completion_mode="reply",
-            on_event=published.append,
-        )
+    store, _, result = _reply(
+        setup_runtime, [start, message, copy.deepcopy(message), finish], on_event=published.append
     )
 
     assert result["reply_completed"] and result["output"] == "原任务已核对"
@@ -367,14 +342,7 @@ def test_native_error_category_reaches_chat_without_raw_error_or_replay(
     from app.application.agent_runtime.chat import runtime_chat_payload
     from app.application.agent_runtime.public_result import public_runtime_result
 
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    start, _, end = completed()
-    end["payload"]["turn"].update(
-        status="failed", error={"codexErrorInfo": info, "message": "private-provider-detail"}
-    )
-    transport = Transport(store, [start, end])
-    result = asyncio.run(invoke(store, transport, completion_mode="reply"))
+    store, transport, result = _reply(setup_runtime, _failed_turn(info, "private-provider-detail"))
     assert not result["ok"] and result["execution_state"] == "failed"
     assert result["failure_kind"] == store.run.metadata["runtime_failure_kind"] == code
     assert message in runtime_chat_payload(public_runtime_result(result))["data"]["text"]
@@ -385,20 +353,12 @@ def test_native_error_category_reaches_chat_without_raw_error_or_replay(
 def test_native_capability_rejection_uses_existing_blocked_task_contract(setup_runtime):
     from app.application.agent_orchestrator.task_execution_models import xiaox_queue_outcome
 
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    start, _, end = completed()
-    end["payload"]["turn"].update(
-        status="failed",
-        error={
-            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 422}},
-            "message": (
-                'unexpected status 422: {"detail":{"code":"model_capability_unverified",'
-                '"required":["schema","tools"],"message":"private-model-detail"}}'
-            ),
-        },
+    events = _failed_turn(
+        {"httpConnectionFailed": {"httpStatusCode": 422}},
+        'unexpected status 422: {"detail":{"code":"model_capability_unverified",'
+        '"required":["schema","tools"],"message":"private-model-detail"}}',
     )
-    result = asyncio.run(invoke(store, Transport(store, [start, end]), completion_mode="reply"))
+    store, _, result = _reply(setup_runtime, events)
     assert result["execution_state"] == "blocked", result
     assert result["error_code"] == "runtime_qualification_required"
     assert result["failure_stage"] == "runtime_setup"
@@ -419,43 +379,34 @@ def test_native_capability_rejection_uses_existing_blocked_task_contract(setup_r
     assert "private-model-detail" not in repr(result)
 
 
-def test_capability_rejection_cannot_hide_prior_unsettled_model_receipt(setup_runtime):
+def _failure_with_unsettled_usage(setup_runtime, events, **pending):
     invoke, _ = setup_runtime
     store = Store(goal_kind="reply")
-    start, _, end = completed()
-    end["payload"]["turn"].update(
-        status="failed",
-        error={
-            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 422}},
-            "message": '{"detail":{"code":"model_capability_unverified","required":["tools"]}}',
-        },
-    )
 
-    def pending(_event):
-        store.run.metadata["xiaox_runtime"]["model_requests"] = {
-            "original-request": {"state": "unknown"}
-        }
+    def record(_event):
+        store.run.metadata["xiaox_runtime"].update(copy.deepcopy(pending))
 
     result = asyncio.run(
-        invoke(store, Transport(store, [start, end]), completion_mode="reply", on_event=pending)
+        invoke(store, Transport(store, events), completion_mode="reply", on_event=record)
     )
-    assert result.get("error_code") != "runtime_qualification_required"
     assert result["reconciliation_required"] is True
     assert result["retryable"] is False
+    return result
+
+
+def test_capability_rejection_cannot_hide_prior_unsettled_model_receipt(setup_runtime):
+    events = _failed_turn(
+        {"httpConnectionFailed": {"httpStatusCode": 422}},
+        '{"detail":{"code":"model_capability_unverified","required":["tools"]}}',
+    )
+    result = _failure_with_unsettled_usage(
+        setup_runtime, events, model_requests={"original-request": {"state": "unknown"}}
+    )
+    assert result.get("error_code") != "runtime_qualification_required"
 
 
 def test_native_error_does_not_override_unsettled_usage(setup_runtime):
-    invoke, _ = setup_runtime
-    store = Store(goal_kind="reply")
-    start, _, end = completed()
-    end["payload"]["turn"].update(status="failed", error={"codexErrorInfo": "rateLimitExceeded"})
-
-    def pending(_event):
-        store.run.metadata["xiaox_runtime"]["model_reconciliation_required"] = True
-
-    result = asyncio.run(
-        invoke(store, Transport(store, [start, end]), completion_mode="reply", on_event=pending)
+    result = _failure_with_unsettled_usage(
+        setup_runtime, _failed_turn("rateLimitExceeded"), model_reconciliation_required=True
     )
-    assert result["reconciliation_required"] is True
     assert result["failure_kind"] == "model_usage_unknown"
-    assert result["retryable"] is False

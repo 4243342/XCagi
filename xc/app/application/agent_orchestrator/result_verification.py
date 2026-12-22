@@ -9,6 +9,8 @@ verifier, supply its verdict, or turn an unavailable verifier into a pass.
 from __future__ import annotations
 
 import copy
+from collections import Counter
+from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
 
@@ -227,25 +229,22 @@ def freeze_verification_contract(
         contract["excel_vector_baseline"] = capture_excel_vector(step, context)
     contract["contract_sha256"] = canonical_hash(contract)
     call.metadata["verification_contract"] = contract
-    call.metadata["verification"] = {
-        "protocol": PROTOCOL,
-        "status": "pending",
-        "accepted": False,
-        "code": "awaiting_execution_receipt",
-        "call_id": call.call_id,
-        "checks": [],
-    }
+    _pending_report(call, "awaiting_execution_receipt")
     return copy.deepcopy(contract)
 
 
 def bind_execution_receipt(call: ToolCall) -> None:
     """Persist this digest with the raw receipt before making any verification I/O."""
     call.metadata["verification_output_sha256"] = canonical_hash(call.output)
+    _pending_report(call, "awaiting_independent_readback")
+
+
+def _pending_report(call: ToolCall, code: str) -> None:
     call.metadata["verification"] = {
         "protocol": PROTOCOL,
         "status": "pending",
         "accepted": False,
-        "code": "awaiting_independent_readback",
+        "code": code,
         "call_id": call.call_id,
         "checks": [],
     }
@@ -324,6 +323,19 @@ def verify_step_result(
     return report
 
 
+def _passed_assignment(run: AgentRun, step: AgentStep, check: dict[str, Any]) -> bool:
+    source = check.get("source")
+    return (
+        source in {"employee_assignment_run", "native_employee_run", "super_employee_run"}
+        or (
+            source == "canonical_employee_run"
+            and (check.get("evidence") or {}).get("assignment_task_id") == step.node_id
+            and ((run.metadata.get("plan") or {}).get("metadata") or {}).get("assignment_protocol")
+            == "employee.assignments.v1"
+        )
+    ) and check.get("status") == "passed"
+
+
 def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
     from app.application.agent_orchestrator.verification_cognition import plan_admission_receipt
     from app.application.agent_orchestrator.verification_kellai import can_observe_kellai_delivery
@@ -393,19 +405,7 @@ def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
         context=dict(context),
     )
     if evidence.get("status") == "verified" and any(
-        (
-            check.get("source")
-            in {"employee_assignment_run", "native_employee_run", "super_employee_run"}
-            or (
-                check.get("source") == "canonical_employee_run"
-                and (check.get("evidence") or {}).get("assignment_task_id") == step.node_id
-                and ((run.metadata.get("plan") or {}).get("metadata") or {}).get(
-                    "assignment_protocol"
-                )
-                == "employee.assignments.v1"
-            )
-        )
-        and check.get("status") == "passed"
+        _passed_assignment(run, step, check)
         and (check.get("evidence") or {}).get("scope") == "task_admission"
         and check["evidence"].get("admission_verified") is True
         and check["evidence"].get("business_effect_verified") is False
@@ -456,7 +456,11 @@ def _evaluate(run, step, call, context, contract) -> dict[str, Any]:
             from app.application.tools.platform_read import valid_observation
 
             if actor_tool_denial(step.tool_id, step.action, context, call.params) is not None:
-                return {"status": "inconclusive", "code": "result_read_permission_unavailable", "checks": []}
+                return {
+                    "status": "inconclusive",
+                    "code": "result_read_permission_unavailable",
+                    "checks": [],
+                }
             if not valid_observation(step.tool_id, step.action, call.params, call.output):
                 return {"status": "failed", "code": "invalid_observation", "checks": []}
         if contract.get("result_semantics") == "factual":
@@ -536,18 +540,12 @@ def pending_execution_receipt(output: dict[str, Any], *, include_blocked: bool =
 def _accepted_report_valid(run: AgentRun, step: AgentStep, call: ToolCall) -> bool:
     report = call.metadata.get("verification") or {}
     try:
+        contract = call.metadata.get("verification_contract")
         return bool(
             report.get("status") in ACCEPTED_STATUSES
             and report.get("accepted") is True
-            and _binding_valid(
-                run,
-                step,
-                call,
-                run.metadata.get("runtime_context") or {},
-                call.metadata["verification_contract"],
-            )
-            and report.get("contract_sha256")
-            == call.metadata["verification_contract"].get("contract_sha256")
+            and _binding_valid(run, step, call, run.metadata.get("runtime_context") or {}, contract)
+            and report.get("contract_sha256") == contract.get("contract_sha256")
             and report.get("output_sha256") == call.metadata.get("verification_output_sha256")
             and report.get("evidence_sha256") == canonical_hash(report.get("checks"))
             and _files_have_evidence(call.output, report.get("checks") or [])
@@ -620,7 +618,10 @@ def verification_supports_preview_observation(report: Any, output: Any) -> bool:
 
 
 def step_verification_blocked(run: AgentRun, step: AgentStep) -> bool:
-    call = latest_step_call(run, step)
+    return _step_blocked(run, step, latest_step_call(run, step))
+
+
+def _step_blocked(run: AgentRun, step: AgentStep, call: ToolCall | None) -> bool:
     if call is None or not call.metadata.get("verification_contract"):
         from app.application.agent_orchestrator.clarification import control_verification_report
 
@@ -660,10 +661,13 @@ def verified_enterprise_admission(run: AgentRun, step: AgentStep) -> bool:
 
 def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
     """Project current evidence without rewriting the original execution receipt."""
-    call = latest_step_call(run, step)
+    return _verified_output_for_call(run, step, latest_step_call(run, step))
+
+
+def _verified_output_for_call(run: AgentRun, step: AgentStep, call: ToolCall | None) -> dict[str, Any]:
     from app.application.super_employee.para_recovery import verified_original
 
-    if step_verification_blocked(run, step):
+    if _step_blocked(run, step, call):
         output = copy.deepcopy(step.output)
         output.update(
             success=False,
@@ -708,19 +712,7 @@ def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
             (
                 check["evidence"]["verified_delivery"]
                 for check in call.metadata["verification"].get("checks", [])
-                if (
-                    check.get("source")
-                    in {"employee_assignment_run", "native_employee_run", "super_employee_run"}
-                    or (
-                        check.get("source") == "canonical_employee_run"
-                        and (check.get("evidence") or {}).get("assignment_task_id") == step.node_id
-                        and ((run.metadata.get("plan") or {}).get("metadata") or {}).get(
-                            "assignment_protocol"
-                        )
-                        == "employee.assignments.v1"
-                    )
-                )
-                and check.get("status") == "passed"
+                if _passed_assignment(run, step, check)
                 and (check.get("evidence") or {}).get("business_effect_verified") is True
                 and isinstance(check["evidence"].get("verified_delivery"), dict)
             ),
@@ -764,7 +756,6 @@ def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
         call is not None
         and (pending_execution_receipt(call.output) or verified_original(run, step, call))
         and (call.metadata.get("verification") or {}).get("status") == "verified"
-        and not step_verification_blocked(run, step)
     ):
         from app.application.agent_orchestrator.verification_cognition import (
             plan_admission_receipt,
@@ -795,7 +786,10 @@ def verified_step_output(run: AgentRun, step: AgentStep) -> dict[str, Any]:
 
 def verified_effect_receipt(run: AgentRun, step: AgentStep) -> bool:
     """Settle an open effect only with its original independently verified receipt."""
-    call = latest_step_call(run, step)
+    return _verified_effect_for_call(run, step, latest_step_call(run, step))
+
+
+def _verified_effect_for_call(run: AgentRun, step: AgentStep, call: ToolCall | None) -> bool:
     return bool(
         step.status == "completed"
         and call is not None
@@ -803,64 +797,62 @@ def verified_effect_receipt(run: AgentRun, step: AgentStep) -> bool:
         and (call.metadata.get("verification") or {}).get("status") == "verified"
         and _accepted_report_valid(run, step, call)
         and not execution_result_outcome_unknown(call.output, include_execution=True)
-        and verified_step_output(run, step).get("success") is True
+        and (
+            (step.output.get("success") is True and call.output.get("success") is True)
+            or _verified_output_for_call(run, step, call).get("success") is True
+        )
     )
+
+
+def _active_step_calls(run: AgentRun) -> Iterator[tuple[AgentStep, ToolCall | None]]:
+    steps = active_plan_steps(run, include_compensations=True)
+    # Last attempt wins, including an unverified retry. Never cache across projections.
+    try:
+        latest = {call.step_id: call for call in run.tool_calls} if len(steps) > 1 else None
+    except (AttributeError, TypeError):
+        # Preserve the original lookup and its errors for malformed in-memory calls.
+        latest = None
+    for step in steps:
+        yield step, latest.get(step.step_id) if latest is not None else latest_step_call(run, step)
 
 
 def summarize_verification(run: AgentRun) -> dict[str, Any]:
     reports = []
-    for step in active_plan_steps(run, include_compensations=True):
-        call = latest_step_call(run, step)
+    for step, call in _active_step_calls(run):
         if call is not None and call.metadata.get("verification_contract"):
             report = copy.deepcopy(call.metadata.get("verification") or {})
-            if report.get("status") in ACCEPTED_STATUSES and step_verification_blocked(run, step):
+            if report.get("status") in ACCEPTED_STATUSES and _step_blocked(run, step, call):
                 report.update(
                     status="inconclusive", accepted=False, code="verification_binding_changed"
                 )
-            reports.append({"step_id": step.step_id, "node_id": step.node_id, **report})
         elif step.status == "completed":
             from app.application.agent_orchestrator.clarification import control_verification_report
 
-            if control_report := control_verification_report(run, step):
-                reports.append({"step_id": step.step_id, "node_id": step.node_id, **control_report})
-                continue
-            reports.append(
-                {
-                    "step_id": step.step_id,
-                    "node_id": step.node_id,
-                    "status": "not_verified",
-                    "accepted": False,
-                    "code": "historical_receipt_has_no_verification_contract",
-                    "checks": [],
-                }
-            )
-    status = next(
-        (
-            status
-            for status in ("failed", "inconclusive", "pending", "not_verified")
-            if any(report.get("status") == status for report in reports)
-        ),
-        "verified"
-        if any(report.get("status") == "verified" for report in reports)
-        else "not_required"
-        if reports
-        else "not_verified",
-    )
+            report = control_verification_report(run, step) or {
+                "status": "not_verified",
+                "accepted": False,
+                "code": "historical_receipt_has_no_verification_contract",
+                "checks": [],
+            }
+        else:
+            continue
+        reports.append({"step_id": step.step_id, "node_id": step.node_id, **report})
+    counts = Counter(report.get("status") for report in reports)
+    priority = ("failed", "inconclusive", "pending", "not_verified", "verified")
     return {
         "protocol": PROTOCOL,
-        "status": status,
-        "accepted": bool(reports) and all(r.get("status") in ACCEPTED_STATUSES for r in reports),
-        "independently_verified_steps": sum(r.get("status") == "verified" for r in reports),
-        "contract_only_steps": sum(r.get("status") == "not_required" for r in reports),
+        "status": next(
+            (s for s in priority if counts[s]), "not_required" if reports else "not_verified"
+        ),
+        "accepted": bool(reports) and counts.keys() <= ACCEPTED_STATUSES,
+        "independently_verified_steps": counts["verified"],
+        "contract_only_steps": counts["not_required"],
         "steps": reports,
     }
 
 
 def verification_blocked(run: AgentRun) -> bool:
-    return any(
-        step_verification_blocked(run, step)
-        for step in active_plan_steps(run, include_compensations=True)
-    )
+    return any(_step_blocked(run, step, call) for step, call in _active_step_calls(run))
 
 
 def project_verification(run: AgentRun) -> dict[str, Any]:

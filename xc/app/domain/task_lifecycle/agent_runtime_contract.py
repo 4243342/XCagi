@@ -47,6 +47,7 @@ from app.domain.task_lifecycle.goal_review_models import (
 )
 from app.domain.task_lifecycle.results import (
     goal_receipt_evidence,
+    verified_document_navigation,
 )
 from app.utils.path_io.json_records import canonical_digest as canonical_digest
 
@@ -660,6 +661,31 @@ def valid_compensation_review(
     return True
 
 
+def _missing_attachment_evidence(contract: dict, snapshot: dict) -> bool:
+    """An earlier conversation or a different file cannot certify an OCR preview."""
+    required = []
+    for item in contract["request"].get("attachments") or ():
+        if not isinstance(item, dict):
+            return True
+        if item.get("source") != "owned_elt_upload":
+            continue
+        preview, metadata = item.get("preview"), item.get("metadata")
+        if not isinstance(preview, dict) or not isinstance(metadata, dict):
+            return True
+        coverage = preview.get("coverage")
+        if not isinstance(coverage, dict):
+            return True
+        if coverage.get("method") == "ocr_unverified":
+            required.append((metadata.get("upload_id"), metadata.get("sha256")))
+    if not required:
+        return False
+    sources = runtime_file_evidence(contract, snapshot) or {}
+    return any(
+        not isinstance(key, str) or key not in sources or sources[key]["sha256"] != digest
+        for key, digest in required
+    )
+
+
 def goal_report_coverage(
     contract: Any,
     rows: list[dict[str, Any]],
@@ -687,23 +713,35 @@ def goal_report_coverage(
             result["errors"] = ["目标、补答、执行回执或回复已改变，需要重新核验"]
             return result
         if contract["scope"].get("completion_basis") == "receipts":
-            from app.domain.task_lifecycle.agent_runtime_results import receipt_read_complete
+            from app.domain.task_lifecycle.runtime_receipts import (
+                ordered_reply,
+                receipt_read_complete,
+                verified_receipt_artifacts,
+            )
 
-            verified = sum(receipt_read_complete(row, peers=rows) for row in rows)
             business = bool(rows) or contract["scope"]["completion_mode"] == "business"
-            return {
-                "basis": "receipts",
-                "mode": "business" if business else "reply",
-                "required": len(rows),
-                "verified": verified,
-                "completed": (
-                    report.get("status") == "not_required"
-                    and not snapshot["conflicts"]
-                    and verified == len(rows)
-                    and (bool(rows) if business else bool(output.strip()))
-                ),
-                "errors": [],
-            }
+            verified = sum(receipt_read_complete(row, peers=rows) for row in rows)
+            result.update(basis="receipts", mode="business" if business else "reply",
+                          required=len(rows), verified=verified)
+            if not business and _missing_attachment_evidence(contract, snapshot):
+                return {
+                    **result, "required": 1, "error_code": "attachment_evidence_missing",
+                    "errors": ["图片识别文字尚未核实，请上传可读取的原文件或补充原文。"],
+                }
+            if report.get("status") != "not_required" or snapshot["conflicts"] or verified != len(rows):
+                return result
+            # A read can deliver a verified file or navigation. An empty data
+            # reply cannot be replaced by the number of successful tool calls.
+            if (
+                rows and not output.strip()
+                and all(row.get("read_only") is True and not verified_document_navigation(row) for row in rows)
+                and not verified_receipt_artifacts(rows)
+            ):
+                return {**result, "error_code": "empty_reply", "errors": ["查询已执行，未返回可交付的答复。"]}
+            if ordered_reply(contract, rows, output, answers) == "":
+                return {**result, "error_code": "read_answer_mismatch",
+                        "errors": ["答复与原清单、已核验档案或补充要求不一致，未发送资料。"]}
+            return {**result, "completed": bool(rows) if business else bool(output.strip())}
         result["required"] = len(review_obligations(contract, snapshot["answers"]))
         proof = report.get("plan_delivery")
         if contract["scope"].get("plan_delivery_version") == 1 and (

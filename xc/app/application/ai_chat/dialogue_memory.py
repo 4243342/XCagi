@@ -589,7 +589,7 @@ def enrich_model_messages(
             and context.get("chat_knowledge_incomplete") is True
         ):
             evidence_blocks.append(
-                "本轮部分知识库检索不可用或超时，不能将缺失证据解释为无匹配；请明确告知资料不完整。"
+                "本轮部分知识库未检索、不可用或超时，不能将缺失证据解释为无匹配；请明确告知资料不完整。"
             )
         knowledge = context.get("chat_knowledge_evidence")
         if context.get("_chat_evidence_authorized") is True and isinstance(knowledge, list):

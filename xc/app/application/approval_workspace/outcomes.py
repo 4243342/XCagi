@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, TypedDict
 
+from app.application.agent_orchestrator.run_audit_scope import _step_results
 from app.application.agent_orchestrator.trace_payloads import _payload_status
 from app.application.workflow.approval_persistence import canonical_workflow_outcome
 from app.db.models.approval import ApprovalRequest, ApprovalStatus
@@ -39,38 +40,25 @@ def execution_handed_off(execution: JsonObject | None) -> bool:
     return bool(receipt.get("execution_accepted")) and not bool(receipt.get("success"))
 
 
-def run_outcome_unknown(run: Any) -> bool:
+def _approval_outputs(run: Any) -> tuple[JsonObject, bool]:
     """Keep uncertain nested tool receipts distinct from confirmed failures."""
     recovery = (getattr(run, "metadata", None) or {}).get("recovery") or {}
-    return (
+    rows = (getattr(step, "output", None) for step in getattr(run, "steps", ()))
+    outputs = _step_results(run, (row for row in rows if isinstance(row, dict)))
+    return outputs, (
         isinstance(recovery, dict)
         and recovery.get("state") == "manual_reconciliation_required"
-        or any(
-            execution_result_outcome_unknown(output)
-            for output in [
-                {
-                    "status": getattr(run, "status", ""),
-                    "output": getattr(run, "final_output", None),
-                },
-                *[
-                    step.output
-                    for step in getattr(run, "steps", [])
-                    if isinstance(getattr(step, "output", None), dict)
-                ],
-            ]
-        )
+        or execution_result_outcome_unknown({"status": getattr(run, "status", ""), **outputs})
     )
+
+
+def run_outcome_unknown(run: Any) -> bool:
+    return _approval_outputs(run)[1]
 
 
 def run_execution_receipt(run: Any) -> JsonObject:
     """Read a bound AgentRun without dispatching, approving or mutating its state."""
-    unknown = run_outcome_unknown(run)
-    outputs = {
-        "final_output": getattr(run, "final_output", None),
-        "outputs": [
-            step.output for step in run.steps if isinstance(getattr(step, "output", None), dict)
-        ],
-    }
+    outputs, unknown = _approval_outputs(run)
     state = (
         "unknown"
         if unknown

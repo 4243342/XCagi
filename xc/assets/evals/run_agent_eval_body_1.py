@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,156 +19,10 @@ if str(FHD_ROOT) not in sys.path:
 
 DEFAULT_TASKS_PATH = Path(__file__).with_name("agent_tasks.jsonl")
 
-_LLM_ENV_KEYS = (
-    "XCAUTO_API_KEY",
-    "XCAUTO_PAT",
-    "XIUCI_API_KEY",
-    "XCAUTO_BASE_URL",
-    "XCAUTO_API_BASE",
-    "XCAUTO_API_URL",
-    "XCAUTO_CHAT_COMPLETIONS_URL",
-    "XCAUTO_MODEL",
-    "OPENAI_API_KEY",
-    "OPENAI_BASE_URL",
-    "OPENAI_MODEL",
-    "DEEPSEEK_API_KEY",
-    "DEEPSEEK_API_URL",
-    "DEEPSEEK_MODEL",
-    "LLM_PROVIDER",
-    "XCAGI_LLM_PROVIDER",
-    "LLM_MODEL",
-    "DP_MODEL",
-)
-
-
-def load_tasks(path: Path = DEFAULT_TASKS_PATH) -> list[dict[str, Any]]:
-    tasks: list[dict[str, Any]] = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        data = json.loads(stripped)
-        if not isinstance(data, dict):
-            raise ValueError(f"{path}:{line_number} must be a JSON object")
-        data.setdefault("_line_number", line_number)
-        tasks.append(data)
-    return tasks
-
-
-def run_eval(path: Path = DEFAULT_TASKS_PATH) -> dict[str, Any]:
-    """Run offline fixtures and report their contract and result coverage separately.
-
-    Parent-process mocks cover dispatch, approval and charging. A mocked write
-    receipt cannot prove a business effect: those cases keep the original goal
-    in business_goal_expected and require the exact unverified terminal state.
-    Positive SQL/file/admission cases use real isolated authority stores; the
-    score is still a fixture contract score, never process/runtime acceptance.
-    """
-    from app.application import user_memory_vector_app_service as memory_vector
-    from app.application.agent_orchestrator import tool_permission
-    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
-    from app.domain.shared_services.kitten_ai_document import pickup
-    from app.infrastructure.llm import trace_store
-    from app.infrastructure.persistence import user_memory_vector_store as memory_store
-
-    class FixtureToolExecutor(AgentToolExecutor):
-        def execute_with_deadline(self, step, *, runtime_context, deadline_monotonic):
-            return self.execute(step, runtime_context=runtime_context)
-
-    with tempfile.TemporaryDirectory(prefix="xcagi-agent-eval-") as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        isolated_env = {
-            "XCAGI_DATA_DIR": str(tmp_path / "xcagi-data"),
-            "XCAGI_DESKTOP_DATA_DIR": str(tmp_path / "xcagi-data"),
-            "XCAGI_GENAI_TRACE_DIR": str(tmp_path / "xcagi-data" / "logs" / "genai_traces"),
-            "DATASET_RAG_STORE_PATH": str(tmp_path / "dataset-rag" / "datasets.json"),
-            "DATASET_RAG_VECTOR_INDEX_PATH": str(tmp_path / "dataset-rag" / "vectors.sqlite3"),
-            "USER_MEMORY_VECTOR_DB_PATH": str(tmp_path / "user-memory.sqlite3"),
-            "ENABLE_SQLITE_VECTOR_FALLBACK": "1",
-            "MODEL_USAGE_LEDGER_PATH": str(tmp_path / "model-usage.json"),
-            "XCAGI_TOOL_IDEMPOTENCY_PATH": str(tmp_path / "tool-idempotency.sqlite"),
-            "KITTEN_PICKUP_DIR": str(tmp_path / "document-pickup"),
-        }
-        with (
-            patch.dict(os.environ, isolated_env, clear=False),
-            patch.object(trace_store, "_store", None),
-            patch.object(memory_store, "_user_memory_vector_store_instance", None),
-            patch.object(memory_store, "_user_memory_sqlite_vector_store_instance", None),
-            patch.object(memory_vector, "_user_memory_vector_ingest_service", None),
-            patch.object(memory_vector, "_user_memory_rag_service", None),
-            patch.object(tool_permission, "_IDEMPOTENCY", {}),
-            patch.object(tool_permission, "_LIVE_OWNERS", set()),
-            patch.object(pickup, "_CACHED_BASE", None),
-            _isolated_task_execution_queue(tmp_path),
-            patch(
-                "app.application.agent_orchestrator.orchestrator.AgentToolExecutor",
-                FixtureToolExecutor,
-            ),
-            ExitStack() as cleanup,
-        ):
-            cleanup.callback(trace_store.reset_trace_store)
-            results = [run_task(task) for task in load_tasks(path)]
-    passed = sum(1 for result in results if result["passed"])
-    total = len(results)
-    coverage = {
-        name: sum(result.get("result_coverage") == name for result in results)
-        for name in (
-            "business_effect_verified",
-            "artifact_integrity_verified",
-            "task_admission_verified",
-            "read_only_contract",
-            "unverified",
-            "not_exercised",
-        )
-    }
-    return {
-        "suite": "agent_platform_minimum",
-        "execution_mode": "fixture_local",
-        "tasks_path": str(path),
-        "total": total,
-        "passed": passed,
-        "failed": total - passed,
-        "score": round(passed / total, 4) if total else 0.0,
-        "coverage": {"fixture_contract_passed": passed, **coverage},
-        "results": results,
-    }
-
-
 @contextmanager
-def _isolated_task_execution_queue(root: Path):
-    """Keep the production approval lookup inside this evaluation's real database."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-
-    from app.application.agent_orchestrator import task_execution_repository as queues
-    from app.db.models.agent_approval import AgentApprovalConsumption
-
-    engine = create_engine("sqlite:///" + str(root / "task-execution.sqlite"))
-    AgentApprovalConsumption.__table__.create(engine)
-    try:
-        repository = queues.SQLAlchemyTaskExecutionRepository(
-            session_factory=sessionmaker(bind=engine)
-        )
-        with patch.object(queues, "_task_execution_repository", repository):
-            yield repository
-    finally:
-        engine.dispose()
-
-
-def _fixture_run_repository():
-    """Share the real isolated queue database for atomic approval consumption."""
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.agent_orchestrator.task_execution_repository import (
-        get_task_execution_repository,
-    )
-
-    return SQLAlchemyAgentRunRepository(
-        session_factory=get_task_execution_repository()._session_factory
-    )
-
-
-@contextmanager
-def _authenticated_route_fixture(client, *, tenant_id=7, role_name="user", permissions=()):
+def _authenticated_route_fixture(
+    client, *, tenant_id=7, role_name="user", permissions=(), factory=None
+):
     """Real test-owned host session; never bypass the production principal verifier."""
     from datetime import timedelta
     from uuid import uuid4
@@ -180,20 +34,29 @@ def _authenticated_route_fixture(client, *, tenant_id=7, role_name="user", permi
     from app.db.bootstrap.orm_tables import _serialized_schema_bind
     from app.db.db_base import Base
     from app.db.models.permission import DEFAULT_PERMISSIONS, Permission, Role
+    from app.db.models.tenant import Tenant
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
+    from app.domain.shared_services.ai_action_audit_service import ensure_ai_action_audit_table
     from app.domain.shared_services.session_service import SessionService
     from app.infrastructure.tenant_scope import tenant_scope
     from app.utils.security.password_hash import generate_password_hash
     from app.utils.time import utc_now_naive
 
-    with tempfile.TemporaryDirectory(dir=Path.cwd()) as root:
-        engine = create_engine("sqlite:///" + str(Path(root) / "fixture-host.sqlite"))
+    with ExitStack() as scope:
+        if factory is None:
+            root = scope.enter_context(tempfile.TemporaryDirectory(dir=Path.cwd()))
+            engine = create_engine("sqlite:///" + str(Path(root) / "fixture-host.sqlite"))
+            scope.callback(engine.dispose)
+            factory = sessionmaker(bind=engine)
+        engine = factory.kw["bind"]
         with _serialized_schema_bind(engine) as schema:
             Base.metadata.create_all(schema)
-        factory = sessionmaker(bind=engine)
+        ensure_ai_action_audit_table(engine)
         sid = uuid4().hex
         with factory.begin() as db:
+            if tenant_id is not None:
+                db.add(Tenant(id=tenant_id, code=f"eval-{tenant_id}", is_active=True))
             role = Role(name=role_name)
             # Route contracts call OCR through the live permission check.
             grants = {p["code"]: p["name"] for p in DEFAULT_PERMISSIONS}
@@ -232,90 +95,6 @@ def _authenticated_route_fixture(client, *, tenant_id=7, role_name="user", permi
                 client.headers.pop("X-Session-ID", None)
             else:
                 client.headers["X-Session-ID"] = previous
-            engine.dispose()
-
-
-def run_task(task: dict[str, Any]) -> dict[str, Any]:
-    kind = str(task.get("kind") or "")
-    if kind == "agent_plan":
-        return _run_agent_plan_task(task)
-    if kind == "xcauto_credentials":
-        return _run_xcauto_credentials_task(task)
-    if kind == "llm_trace":
-        return _run_llm_trace_task(task)
-    if kind == "agent_run_llm_trace":
-        return _run_agent_run_llm_trace_task(task)
-    if kind == "agent_run_rag_trace":
-        return _run_agent_run_rag_trace_task(task)
-    if kind == "agent_run_memory_trace":
-        return _run_agent_run_memory_trace_task(task)
-    if kind == "memory_v2_lifecycle":
-        return _run_memory_v2_lifecycle_task(task)
-    if kind == "memory_v2_planner_context":
-        return _run_memory_v2_planner_context_task(task)
-    if kind == "memory_v2_governance":
-        return _run_memory_v2_governance_task(task)
-    if kind == "agent_run_artifact_trace":
-        return _run_agent_run_artifact_trace_task(task)
-    if kind == "multimodal_autonomous_plan":
-        return _run_multimodal_autonomous_plan_task(task)
-    if kind == "excel_vector_route_agent":
-        return _run_excel_vector_route_agent_task(task)
-    if kind == "ocr_route_agent":
-        return _run_ocr_route_agent_task(task)
-    if kind == "business_ocr_route_agent":
-        return _run_business_ocr_route_agent_task(task)
-    if kind == "business_event_route_agent":
-        return _run_business_event_route_agent_task(task)
-    if kind == "system_maintenance_route_agent":
-        return _run_system_maintenance_route_agent_task(task)
-    if kind == "dataset_rag_route_agent":
-        return _run_dataset_rag_route_agent_task(task)
-    if kind == "memory_v2_route_agent":
-        return _run_memory_v2_route_agent_task(task)
-    if kind == "materials_route_agent":
-        return _run_materials_route_agent_task(task)
-    if kind == "inventory_route_agent":
-        return _run_inventory_route_agent_task(task)
-    if kind == "purchase_route_agent":
-        return _run_purchase_route_agent_task(task)
-    if kind == "finance_route_agent":
-        return _run_finance_route_agent_task(task)
-    if kind == "products_route_agent":
-        return _run_products_route_agent_task(task)
-    if kind == "products_compat_route_agent":
-        return _run_products_compat_route_agent_task(task)
-    if kind == "customers_route_agent":
-        return _run_customers_route_agent_task(task)
-    if kind == "shipment_records_route_agent":
-        return _run_shipment_records_route_agent_task(task)
-    if kind == "shipment_orders_route_agent":
-        return _run_shipment_orders_route_agent_task(task)
-    if kind == "print_route_agent":
-        return _run_print_route_agent_task(task)
-    if kind == "tools_execute_route_agent":
-        return _run_tools_execute_route_agent_task(task)
-    if kind == "templates_analyze_route_agent":
-        return _run_templates_analyze_route_agent_task(task)
-    if kind == "excel_skill_route_agent":
-        return _run_excel_skill_route_agent_task(task)
-    if kind == "label_template_route_agent":
-        return _run_label_template_route_agent_task(task)
-    if kind == "document_template_route_agent":
-        return _run_document_template_route_agent_task(task)
-    if kind == "dataset_rag_document_qa":
-        return _run_dataset_rag_document_qa_task(task)
-    if kind == "dataset_rag_governance":
-        return _run_dataset_rag_governance_task(task)
-    if kind == "dataset_rag_version_ops":
-        return _run_dataset_rag_version_ops_task(task)
-    if kind == "dataset_rag_rbac":
-        return _run_dataset_rag_rbac_task(task)
-    if kind == "dataset_rag_rebuild_queue":
-        return _run_dataset_rag_rebuild_queue_task(task)
-    if kind == "dataset_rag_vector_backend":
-        return _run_dataset_rag_vector_backend_task(task)
-    return _failed(task, f"unknown task kind: {kind}")
 
 
 def _require_fixture_plan_approval(plan):
@@ -431,12 +210,16 @@ def _review_workspace_fixture_run(client, run, repository, checks, expected):
     return repository.get(run.run_id)
 
 
-def _route_contract_client(app, task, repository):
+def _route_contract_client(task, repository, *routers):
     """Use the original HTTP route before and after explicit durable review."""
+    from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from app.fastapi_routes.domains.agent.agent_routes import router as agent_router
 
+    app = FastAPI()
+    for router in routers:
+        app.include_router(router)
     app.include_router(agent_router)
 
     class ReviewedRouteClient(TestClient):
@@ -506,8 +289,17 @@ def _route_contract_client(app, task, repository):
     return ReviewedRouteClient()
 
 
+def _route_wallet(root, **env):
+    return {
+        **env,
+        "MODEL_USAGE_LEDGER_PATH": str(Path(root) / "usage.json"),
+        "MODEL_USAGE_WALLET_BACKEND": "audit",
+        "MODEL_USAGE_WALLET_REQUIRED": "",
+    }
+
+
 @contextmanager
-def _route_auth_fixture(client, repository, **kwargs):
+def _route_auth_fixture(client, repository, *, wallet=None, **kwargs):
     from app.application import agent_orchestrator
     from app.application.agent_orchestrator import run_repository
 
@@ -516,7 +308,12 @@ def _route_auth_fixture(client, repository, **kwargs):
         _authenticated_route_fixture(client, **kwargs) as actor_id,
         patch.object(agent_orchestrator, "get_agent_run_repository", return_value=repository),
         patch.object(run_repository, "_agent_run_repository", repository),
+        patch(
+            "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+            return_value=repository,
+        ),
         patch("app.fastapi_routes.domains.agent.agent_routes.notify_agent_task_dispatcher"),
+        patch.dict(os.environ, wallet) if wallet is not None else nullcontext(),
     ):
         client.actor_id = actor_id
         yield actor_id
@@ -642,19 +439,7 @@ def _run_agent_plan_task(task: dict[str, Any]) -> dict[str, Any]:
                 (pack / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
                 env_patch["XCAGI_MODS_ROOT"] = str(mods)
             if wallet_backend == "market":
-                env_patch.update(
-                    {
-                        "MODEL_USAGE_MARKET_BASE_URL": str(
-                            task.get("market_base_url") or "http://market.eval"
-                        ),
-                        "MODEL_USAGE_MARKET_AUTH_TOKEN": str(
-                            task.get("market_auth_token") or "eval-market-token"
-                        ),
-                        "MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT": str(
-                            task.get("market_yuan_per_cost_unit") or "0.02"
-                        ),
-                    }
-                )
+                env_patch.update(_market_wallet_env(task))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             Path(env_patch["WORKSPACE_ROOT"]).mkdir()
             if any(
@@ -684,16 +469,7 @@ def _run_agent_plan_task(task: dict[str, Any]) -> dict[str, Any]:
                     reason="agent_eval",
                 )
             if wallet_backend == "market":
-                from app.infrastructure.billing import model_usage
-
-                responses = _market_wallet_eval_responses(task)
-                stack.enter_context(
-                    patch.object(
-                        model_usage.httpx,
-                        "Client",
-                        lambda *args, **kwargs: _EvalMarketWalletClient(responses, market_calls),
-                    )
-                )
+                stack.enter_context(_market_wallet_transport(task, market_calls))
             stack.enter_context(
                 patch(
                     "app.application.facades.tools_facade.execute_registered_workflow_tool",
@@ -752,61 +528,12 @@ def _run_agent_plan_task(task: dict[str, Any]) -> dict[str, Any]:
         expected.get("artifact_count"),
         skip_when_expected_missing=True,
     )
-    _check_equal(
-        checks,
-        "repair_count",
-        run.metadata.get("repair_count"),
-        expected.get("repair_count"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "observation_count",
-        run.metadata.get("observation_count"),
-        expected.get("observation_count"),
-        skip_when_expected_missing=True,
-    )
-    for key in (
-        "ai_cost_budget_units",
-        "ai_cost_budget_remaining_units",
-        "ai_cost_budget_exceeded",
-        "ai_cost_units_total",
-        "llm_call_count",
-        "llm_token_total",
-        "llm_cost_units_total",
-        "model_usage_entry_count",
-        "model_usage_cost_units_total",
-        "model_usage_ledger_status",
-        "tool_usage_entry_count",
-        "tool_usage_cost_units_total",
-        "tool_usage_ledger_status",
-        "tool_usage_refund_count",
-        "tool_usage_refund_cost_units_total",
-        "tool_usage_refund_status",
-        "model_wallet_balance_units",
-        "ai_wallet_balance_units",
-        "model_wallet_balance_yuan",
-        "ai_wallet_balance_yuan",
-    ):
+    _check_agent_usage(checks, run, market_calls, expected)
+    if "market_wallet_refund_amount_yuan" in expected:
         _check_equal(
             checks,
-            key,
-            run.metadata.get(key),
-            expected.get(key),
-            skip_when_expected_missing=True,
-        )
-    _check_equal(
-        checks,
-        "market_wallet_call_count",
-        len(market_calls),
-        expected.get("market_wallet_call_count"),
-        skip_when_expected_missing=True,
-    )
-    if len(market_calls) >= 3 and "market_wallet_refund_amount_yuan" in expected:
-        _check_equal(
-            checks,
-            "market_wallet.calls[2].json.refund_amount",
-            (market_calls[2].get("json") or {}).get("refund_amount"),
+            "market_wallet.refund.json.refund_amount",
+            market_calls[-1]["json"].get("refund_amount") if market_calls else None,
             expected.get("market_wallet_refund_amount_yuan"),
         )
     if run.llm_calls:
@@ -924,76 +651,79 @@ def _run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
     return _result(task, checks, {"trace": trace, "entries": entries})
 
 
-class _EvalMarketWalletResponse:
-    def __init__(self, status_code: int, body: dict[str, Any]) -> None:
-        self.status_code = status_code
-        self._body = body
-        self.text = json.dumps(body, ensure_ascii=False, default=str)
+def _check_agent_usage(checks, run, market_calls, expected, *, trace=False):
+    plan_keys = (
+        "repair_count",
+        "observation_count",
+        "ai_cost_budget_units",
+        "ai_cost_budget_remaining_units",
+        "ai_cost_budget_exceeded",
+        "llm_call_count",
+        "llm_token_total",
+        "tool_usage_entry_count",
+        "tool_usage_cost_units_total",
+        "tool_usage_ledger_status",
+        "tool_usage_refund_count",
+        "tool_usage_refund_cost_units_total",
+        "tool_usage_refund_status",
+        "ai_wallet_balance_units",
+        "ai_wallet_balance_yuan",
+    )
+    usage = (
+        "ai_cost_units_total",
+        "llm_cost_units_total",
+        "model_wallet_balance_units",
+        "model_wallet_balance_yuan",
+        "model_usage_entry_count",
+        "model_usage_cost_units_total",
+        "model_usage_ledger_status",
+    )
+    for key in usage if trace else usage + plan_keys:
+        if expected.get(key) is not None:
+            _check_equal(checks, key, run.metadata.get(key), expected[key])
+    _check_equal(
+        checks,
+        "market_wallet_call_count",
+        len(market_calls),
+        expected.get("market_wallet_call_count"),
+        skip_when_expected_missing=True,
+    )
 
-    def json(self) -> dict[str, Any]:
-        return self._body
+
+def _market_wallet_env(task):
+    return {
+        "MODEL_USAGE_WALLET_BACKEND": "market",
+        "MODEL_USAGE_MARKET_BASE_URL": str(task.get("market_base_url") or "http://market.eval"),
+        "MODEL_USAGE_MARKET_AUTH_TOKEN": str(task.get("market_auth_token") or "eval-market-token"),
+        "MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT": str(task.get("market_yuan_per_cost_unit") or "0.02"),
+    }
 
 
-class _EvalMarketWalletClient:
-    def __init__(
-        self, responses: list[_EvalMarketWalletResponse], calls: list[dict[str, Any]]
-    ) -> None:
-        self._responses = responses
-        self._calls = calls
+def _market_wallet_transport(task, calls):
+    """Script independent HTTP responses, including the original settlement readback."""
+    import httpx
 
-    def __enter__(self) -> _EvalMarketWalletClient:
-        return self
+    from app.infrastructure.billing import model_usage_market
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
-        return False
+    responses = iter(copy.deepcopy(task["market_wallet_responses"]))
 
-    def post(
-        self,
-        url: str,
-        *,
-        headers: dict[str, Any] | None = None,
-        json: dict[str, Any] | None = None,
-    ) -> _EvalMarketWalletResponse:
-        self._calls.append({"url": url, "headers": headers or {}, "json": json or {}})
-        if not self._responses:
-            return _EvalMarketWalletResponse(500, {"ok": False, "message": "missing eval response"})
-        return self._responses.pop(0)
+    def respond(request):
+        payload = json.loads(request.content) if request.content else {}
+        calls.append({"url": str(request.url), "headers": request.headers, "json": payload})
+        row = next(responses, None)
+        if not row or (request.method, request.url.path) != (row["method"], row["path"]):
+            return httpx.Response(500, json={"ok": False, "message": "unexpected wallet request"})
+        body = row["body"]
+        hold = body.get("hold", {})
+        if hold.get("request_id") == "$original":
+            hold["request_id"] = calls[0]["json"]["request_id"]
+        return httpx.Response(row["status_code"], json=body)
 
+    def client(**kwargs):
+        return httpx.Client(transport=httpx.MockTransport(respond), **kwargs)
 
-def _market_wallet_eval_responses(task: dict[str, Any]) -> list[_EvalMarketWalletResponse]:
-    configured = task.get("market_wallet_responses")
-    if isinstance(configured, list) and configured:
-        return [
-            _EvalMarketWalletResponse(
-                int(row.get("status_code") or 200),
-                dict(row.get("body") or {}),
-            )
-            for row in configured
-            if isinstance(row, dict)
-        ]
-    return [
-        _EvalMarketWalletResponse(
-            200,
-            {
-                "ok": True,
-                "hold": {"hold_no": "AIH-EVAL", "amount": "0.02", "status": "held"},
-                "balance": "9.98",
-            },
-        ),
-        _EvalMarketWalletResponse(
-            200,
-            {
-                "ok": True,
-                "hold": {
-                    "hold_no": "AIH-EVAL",
-                    "amount": "0.02",
-                    "settled_amount": "0.02",
-                    "status": "settled",
-                },
-                "balance": "9.98",
-            },
-        ),
-    ]
+    adapter = SimpleNamespace(Client=client, HTTPError=httpx.HTTPError)
+    return patch.object(model_usage_market, "httpx", adapter)
 
 
 def _minimal_pdf_bytes(text: str) -> bytes:
@@ -2106,20 +1836,7 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
         ledger_path = str(Path(tmp_dir) / "model_usage_ledger.json")
         env_patch = {"MODEL_USAGE_LEDGER_PATH": ledger_path, "MODEL_USAGE_WALLET_REQUIRED": ""}
         if str(task.get("wallet_backend") or "").strip().lower() == "market":
-            env_patch.update(
-                {
-                    "MODEL_USAGE_WALLET_BACKEND": "market",
-                    "MODEL_USAGE_MARKET_BASE_URL": str(
-                        task.get("market_base_url") or "http://market.eval"
-                    ),
-                    "MODEL_USAGE_MARKET_AUTH_TOKEN": str(
-                        task.get("market_auth_token") or "eval-market-token"
-                    ),
-                    "MODEL_USAGE_MARKET_YUAN_PER_COST_UNIT": str(
-                        task.get("market_yuan_per_cost_unit") or "0.02"
-                    ),
-                }
-            )
+            env_patch.update(_market_wallet_env(task))
         with ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
             stack.enter_context(
@@ -2129,16 +1846,7 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
                 )
             )
             if env_patch.get("MODEL_USAGE_WALLET_BACKEND") == "market":
-                from app.infrastructure.billing import model_usage
-
-                responses = _market_wallet_eval_responses(task)
-                stack.enter_context(
-                    patch.object(
-                        model_usage.httpx,
-                        "Client",
-                        lambda *args, **kwargs: _EvalMarketWalletClient(responses, market_calls),
-                    )
-                )
+                stack.enter_context(_market_wallet_transport(task, market_calls))
             if "wallet_balance_units" in task:
                 set_model_wallet_balance(
                     "eval-user",
@@ -2170,58 +1878,12 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
     )
     _check_equal(
         checks,
-        "llm_cost_units_total",
-        run.metadata.get("llm_cost_units_total"),
-        expected.get("llm_cost_units_total"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "ai_cost_units_total",
-        run.metadata.get("ai_cost_units_total"),
-        expected.get("ai_cost_units_total"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "model_wallet_balance_units",
-        run.metadata.get("model_wallet_balance_units"),
-        expected.get("model_wallet_balance_units"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
         "wallet.balance_units",
         wallet_snapshot.get("balance_units"),
         expected.get("wallet_balance_units"),
         skip_when_expected_missing=True,
     )
-    for key in (
-        "model_usage_entry_count",
-        "model_usage_cost_units_total",
-        "model_usage_ledger_status",
-    ):
-        _check_equal(
-            checks,
-            key,
-            run.metadata.get(key),
-            expected.get(key),
-            skip_when_expected_missing=True,
-        )
-    _check_equal(
-        checks,
-        "model_wallet_balance_yuan",
-        run.metadata.get("model_wallet_balance_yuan"),
-        expected.get("model_wallet_balance_yuan"),
-        skip_when_expected_missing=True,
-    )
-    _check_equal(
-        checks,
-        "market_wallet_call_count",
-        len(market_calls),
-        expected.get("market_wallet_call_count"),
-        skip_when_expected_missing=True,
-    )
+    _check_agent_usage(checks, run, market_calls, expected, trace=True)
     if market_calls and "market_wallet_amount_yuan" in expected:
         _check_equal(
             checks,
@@ -2265,30 +1927,17 @@ def _run_agent_run_llm_trace_task(task: dict[str, Any]) -> dict[str, Any]:
                     wallet_debit.get(key),
                     expected.get(expected_key),
                 )
-        preauthorize_hold = (
-            wallet_debit.get("preauthorize", {}).get("hold", {})
-            if isinstance(wallet_debit.get("preauthorize"), dict)
-            else {}
-        )
-        settle_hold = (
-            wallet_debit.get("settle", {}).get("hold", {})
-            if isinstance(wallet_debit.get("settle"), dict)
-            else {}
-        )
-        if "wallet_debit_preauthorize_status" in expected:
-            _check_equal(
-                checks,
-                "llm_calls[0].metadata.wallet_debit.preauthorize.hold.status",
-                preauthorize_hold.get("status") if isinstance(preauthorize_hold, dict) else None,
-                expected.get("wallet_debit_preauthorize_status"),
-            )
-        if "wallet_debit_settle_status" in expected:
-            _check_equal(
-                checks,
-                "llm_calls[0].metadata.wallet_debit.settle.hold.status",
-                settle_hold.get("status") if isinstance(settle_hold, dict) else None,
-                expected.get("wallet_debit_settle_status"),
-            )
+        for phase in ("preauthorize", "settle"):
+            key = f"wallet_debit_{phase}_status"
+            if key in expected:
+                receipt = wallet_debit.get(phase)
+                hold = receipt.get("hold") if isinstance(receipt, dict) else None
+                _check_equal(
+                    checks,
+                    f"llm_calls[0].metadata.wallet_debit.{phase}.hold.status",
+                    hold.get("status") if isinstance(hold, dict) else None,
+                    expected[key],
+                )
     _check_event_types(checks, run.events, list(expected.get("event_types") or []))
     return _result(
         task, checks, {"run": run.to_dict(), "payload": result, "market_calls": market_calls}
@@ -2535,31 +2184,19 @@ def _run_multimodal_autonomous_plan_task(task: dict[str, Any]) -> dict[str, Any]
 
 
 def _run_excel_vector_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.excel_vector import router
 
     expected = dict(task.get("expected") or {})
     action = str(task.get("route_action") or "ingest").strip().lower()
     repo = _fixture_run_repository()
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
+            # The ingest denial fixture must exercise an actor without execute permission.
+            role = "user" if action == "ingest" else "admin"
             stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
+                _route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir), role_name=role)
             )
             if action == "query":
                 service = Mock()
@@ -2647,8 +2284,6 @@ def _run_excel_vector_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_ocr_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.ocr import router
     from app.infrastructure.auth.dependencies import get_logged_in_user
 
@@ -2671,28 +2306,14 @@ def _run_ocr_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
     service.analyze_text.return_value = dict(
         task.get("mock_analyze_result") or {"text_type": "order", "confidence": 0.67}
     )
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[get_logged_in_user] = lambda: Mock(
+    client = _route_contract_client(task, repo, router)
+    client.app.dependency_overrides[get_logged_in_user] = lambda: Mock(
         id=str(task.get("user_id") or "eval-user"), is_active=True
     )
-    client = _route_contract_client(app, task, repo)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
         with ExitStack() as stack:
-            stack.enter_context(_route_auth_fixture(client, repo))
-            stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
+            stack.enter_context(_route_auth_fixture(client, repo, wallet=_route_wallet(tmp_dir)))
             stack.enter_context(
                 patch("app.fastapi_routes.ocr._get_ocr_service", return_value=service)
             )
@@ -2758,34 +2379,19 @@ def _run_ocr_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_business_ocr_route_agent_task(task: dict[str, Any]) -> dict[str, Any]:
-    from fastapi import FastAPI
-
     from app.fastapi_routes.business_api import router
 
     expected = dict(task.get("expected") or {})
     repo = _fixture_run_repository()
     ocr_domain = Mock()
     ocr_domain.emit_ocr_requested.return_value = bool(task.get("mock_publish_result", True))
-    app = FastAPI()
-    app.include_router(router)
-    client = _route_contract_client(app, task, repo)
+    client = _route_contract_client(task, repo, router)
 
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp_dir:
-        env_patch = {
-            "FHD_BUSINESS_API_KEY": "",
-            "MODEL_USAGE_LEDGER_PATH": str(Path(tmp_dir) / "usage.json"),
-            "MODEL_USAGE_WALLET_BACKEND": "audit",
-            "MODEL_USAGE_WALLET_REQUIRED": "",
-        }
+        env_patch = _route_wallet(tmp_dir, FHD_BUSINESS_API_KEY="")
         with ExitStack() as stack:
             stack.enter_context(_route_auth_fixture(client, repo))
             stack.enter_context(patch.dict(os.environ, env_patch, clear=False))
-            stack.enter_context(
-                patch(
-                    "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
-                    return_value=repo,
-                )
-            )
             stack.enter_context(
                 patch("app.neuro_bus.domains.ocr_domain.get_ocr_domain", return_value=ocr_domain)
             )

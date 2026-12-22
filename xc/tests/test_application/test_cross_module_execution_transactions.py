@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import uuid
@@ -118,12 +117,25 @@ def _business_lifecycle(env) -> tuple[list[str], int]:
         session.close()
 
 
-@pytest.mark.parametrize("takeover", [False, True])
-def test_stale_cross_module_claim_cannot_reach_business_writes(tmp_path, monkeypatch, takeover):
+def _execute_claim(env, run, claim, *, owner):
     from app.application.agent_orchestrator.cross_module_execution import (
         execute_claimed_cross_module,
     )
     from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
+
+    return execute_claimed_cross_module(
+        AgentOrchestrator(),
+        run,
+        owner=owner,
+        execution=claim,
+        queue=env["queue"],
+        request_id=str(run.metadata["approval_request_id"]),
+        finish=True,
+    )
+
+
+@pytest.mark.parametrize("takeover", [False, True])
+def test_stale_cross_module_claim_cannot_reach_business_writes(tmp_path, monkeypatch, takeover):
     from app.application.agent_orchestrator.worker_repository import WorkerLeaseLost
     from app.db.models.agent import AgentTaskExecutionRecord
 
@@ -144,15 +156,7 @@ def test_stale_cross_module_claim_cannot_reach_business_writes(tmp_path, monkeyp
         previous = env["runs"].get(run.run_id).to_dict()
         history = env["queue"].lifecycle(run.run_id)
         with pytest.raises(WorkerLeaseLost):
-            execute_claimed_cross_module(
-                AgentOrchestrator(),
-                run,
-                owner=claim.lease_owner,
-                execution=claim,
-                queue=env["queue"],
-                request_id=str(run.metadata["approval_request_id"]),
-                finish=True,
-            )
+            _execute_claim(env, run, claim, owner=claim.lease_owner)
         assert _product_models(env) == []
         assert _business_lifecycle(env) == ([], 0)
         assert env["runs"].get(run.run_id).to_dict() == previous
@@ -224,6 +228,16 @@ def test_product_import_message_cannot_replace_another_admitted_tool(tmp_path, m
         assert "cross_module_checkpoint" not in run.metadata["runtime_context"]
         assert "approval_request_id" not in run.metadata
         assert [(s.tool_id, s.action) for s in run.steps] == [("business_db", "read")]
+        assert run.steps[0].params == {"entity": "customers"}
+        post = env["client"].post
+        duplicate = post("/api/agent/tasks", json=body)
+        assert duplicate.json()["deduplicated"] and duplicate.json()["data"]["run_id"] == run.run_id
+        params = body["params"]
+        params["file_path"] += ".changed"
+        assert post("/api/agent/tasks", json=body).status_code == 409
+        for invalid in ({"file_path": []}, {"ids": [1]}, {"names": "A"}, {"raw_sql": "ignored"}):
+            bad = {**body, "params": {**params, **invalid}}
+            assert post("/api/agent/tasks", json=bad).status_code == 400
         assert _product_models(env) == []
         with env["factory"]() as db:
             assert db.query(env["approval_model"]).count() == 0
@@ -231,10 +245,6 @@ def test_product_import_message_cannot_replace_another_admitted_tool(tmp_path, m
 
 @pytest.mark.parametrize("damage", ["revoked", "changed_preview"])
 def test_owned_import_rechecks_authority_before_first_write(tmp_path, monkeypatch, damage):
-    from app.application.agent_orchestrator.cross_module_execution import (
-        execute_claimed_cross_module,
-    )
-    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
     from app.application.elt.errors import EltError
     from app.db.models.elt import EltRunRow
     from app.db.models.permission import Role
@@ -255,15 +265,7 @@ def test_owned_import_rechecks_authority_before_first_write(tmp_path, monkeypatc
                 row.normalized_json = '{"name":"changed after approval"}'
             db.commit()
         with pytest.raises((ValueError, EltError)):
-            execute_claimed_cross_module(
-                AgentOrchestrator(),
-                run,
-                owner="worker",
-                queue=env["queue"],
-                request_id=str(run.metadata["approval_request_id"]),
-                finish=True,
-                execution=claim,
-            )
+            _execute_claim(env, run, claim, owner="worker")
         assert _product_models(env) == []
         assert _business_lifecycle(env) == ([], 0)
         finished = env["queue"].get(run.run_id)
@@ -277,7 +279,6 @@ def test_owned_import_rechecks_authority_before_first_write(tmp_path, monkeypatc
 def test_unclassified_import_error_preserves_the_claim(tmp_path, monkeypatch, after_commit):
     from app.application.agent_orchestrator import cross_module_chain as chain
     from app.application.agent_orchestrator import cross_module_execution as execution
-    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
 
     with _execution_database(tmp_path, monkeypatch, "sqlite") as env:
         created = _post_task(env, "unclassified-import", _models("UNKNOWN"))
@@ -293,15 +294,7 @@ def test_unclassified_import_error_preserves_the_claim(tmp_path, monkeypatch, af
         else:
             monkeypatch.setattr(execution, "_execute_elt_import", fail)
         with pytest.raises(RuntimeError) as raised:
-            execution.execute_claimed_cross_module(
-                AgentOrchestrator(),
-                run,
-                owner="worker",
-                queue=env["queue"],
-                request_id=str(run.metadata["approval_request_id"]),
-                finish=True,
-                execution=claim,
-            )
+            _execute_claim(env, run, claim, owner="worker")
         assert raised.value is error
         pending = env["queue"].get(run.run_id)
         assert pending.state == "running"
@@ -316,7 +309,6 @@ def test_unclassified_import_error_preserves_the_claim(tmp_path, monkeypatch, af
 
 def test_known_import_error_keeps_open_effect_unresolved(tmp_path, monkeypatch):
     from app.application.agent_orchestrator import cross_module_execution as execution
-    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
     from app.application.elt.errors import EltConflict
 
     with _execution_database(tmp_path, monkeypatch, "sqlite") as env:
@@ -332,15 +324,7 @@ def test_known_import_error_keeps_open_effect_unresolved(tmp_path, monkeypatch):
 
         monkeypatch.setattr(execution, "_execute_elt_import", fail)
         with pytest.raises(EltConflict) as raised:
-            execution.execute_claimed_cross_module(
-                AgentOrchestrator(),
-                run,
-                owner="worker",
-                queue=env["queue"],
-                request_id=str(run.metadata["approval_request_id"]),
-                finish=True,
-                execution=claim,
-            )
+            _execute_claim(env, run, claim, owner="worker")
         assert raised.value is error
         pending = env["queue"].get(run.run_id)
         assert pending.state == "unknown"
@@ -362,7 +346,6 @@ def test_owned_import_restores_original_mod_for_execution_and_committed_receipt(
     from app import db as db_module
     from app.application.agent_orchestrator import cross_module_execution as execution
     from app.application.agent_orchestrator.cross_module_chain import project_rejected_approval
-    from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
     from app.db.models.elt import EltRun, EltRunRow
     from app.db.models.user import Session as UserSession
     from app.domain.task_lifecycle.control import SessionBook
@@ -484,15 +467,7 @@ def test_owned_import_restores_original_mod_for_execution_and_committed_receipt(
             with host["factory"].begin() as db:
                 db.query(UserSession).one().entitled_mod_ids_json = "[]"
             with pytest.raises(AgentModAuthorizationError):
-                execution.execute_claimed_cross_module(
-                    AgentOrchestrator(),
-                    run,
-                    owner="worker",
-                    queue=host["queue"],
-                    request_id=str(run.metadata["approval_request_id"]),
-                    finish=True,
-                    execution=claim,
-                )
+                _execute_claim(host, run, claim, owner="worker")
         else:
             receipt_scopes = []
             original_get = SessionBook.get

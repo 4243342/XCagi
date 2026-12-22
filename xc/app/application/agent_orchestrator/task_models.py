@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from app.application.agent_orchestrator.run_audit_scope import _step_results
 from app.application.agent_orchestrator.run_model_support import read_result_history
 from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
 from app.application.agent_orchestrator.task_context import task_context_of, task_id_of_run
@@ -225,21 +226,21 @@ def run_outcome_uncertain(run: AgentRun) -> bool:
     )
     # A verified reply has no business write to complete; its business summary
     # must not turn a successful read-only answer into an unknown task outcome.
-    outcome = reply_result if verified_reply else run.final_output
+    outcome = reply_result if verified_reply else _step_results(run)
     return any(
         execution_result_outcome_unknown(output)
-        or (
-            run.status == "completed"
-            and bool(
-                execution_result_error(output)
-                or execution_result_requires_reconciliation(output)
-            )
+        or run.status == "completed" and (
+            execution_result_error(output) or execution_result_requires_reconciliation(output)
         )
         for output in [outcome, *(step.output for step in run.steps)]
     )
 
 
 def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentTask:
+    return _project_task(run, existing)
+
+
+def _project_task(run: AgentRun, existing: AgentTask | None, *, dimensions=None) -> AgentTask:
     from app.application.agent_orchestrator.run_state_dimensions import (
         run_requires_input,
         run_state_dimensions,
@@ -271,7 +272,8 @@ def task_from_run(run: AgentRun, *, existing: AgentTask | None = None) -> AgentT
     current.source = str(runtime.get("source") or current.source or "agent")[:48]
     current.task_type = str(runtime.get("task_type") or current.task_type or "agent")[:48]
     current.status = str(run.status or "queued")
-    dimensions = run_state_dimensions(run)
+    if dimensions is None:
+        dimensions = run_state_dimensions(run)
     input_required = run_requires_input(run)
     current.attention_state = attention_for_status(
         current.status,

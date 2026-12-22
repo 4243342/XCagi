@@ -26,6 +26,10 @@ from modstore_server.solution_budget import (
 from modstore_server.solution_budget import _yuan as _yuan
 from modstore_server.solution_capabilities import _GENERIC as _GENERIC
 from modstore_server.solution_capabilities import _PLAN_TERMS as _PLAN_TERMS
+from modstore_server.solution_capabilities import (
+    _customer_step,
+    _customer_text,
+)
 from modstore_server.solution_capabilities import _kind as _kind
 from modstore_server.solution_capabilities import _score as _score
 from modstore_server.solution_capabilities import _semantic_terms as _semantic_terms
@@ -645,32 +649,6 @@ def build_manifest(
         raise
     except RECOVERABLE_ERRORS as exc:
         raise CatalogLookupUnavailable("方案目录暂不可用") from exc
-
-
-def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
-    """Present business actions, not the planner's search terms and source IDs."""
-    match = re.fullmatch(
-        r"能力：.+?；工作：(.+?)；输入：(.+?)；产出：(.+?)；验收：(.+?)"
-        r"；前置环节：(.+?)；需求依据：[\d、]+",
-        action,
-    )
-    if not match:
-        return action, []
-    work, inputs, output, acceptance, requires = match.groups()
-    for term in _semantic_terms(action):
-        if re.fullmatch(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)+", term):
-            token = re.compile(r"(?<![a-z0-9._-])" + re.escape(term) + r"(?![a-z0-9._-])", re.I)
-            work, inputs, output, acceptance = (
-                token.sub("候选工具", field) for field in (work, inputs, output, acceptance)
-            )
-    details = [("输入", inputs), ("预期产出", output), ("验收标准", acceptance)]
-    if requires != "无":
-        details.append(("前置环节", requires))
-    return work, details
-
-
-def _customer_text(value: str) -> str:
-    return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", " ".join(value.split()))
 
 
 def _workflow_intro(business_steps, summary_steps: tuple[int, ...]) -> list[str]:

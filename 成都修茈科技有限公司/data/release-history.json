@@ -2,6 +2,29 @@
   "schema": "xcagi.release_history.public/v1",
   "release_history": [
     {
+      "version": "1.0.2.2",
+      "kind": "release",
+      "publication_state": "candidate",
+      "date": "2026-12-22",
+      "title": "每日候选 1.0.2.2",
+      "channel": "候选构建",
+      "notes": [
+        "修复：会话历史出现损坏记录时保留原正文及其他正常历史，减少追问时的上下文丢失。",
+        "修复：知识检索带标签或其他筛选条件时改善合法资料的召回，保留原数据访问权限。",
+        "修复：员工记忆中的异常执行状态不再阻断其他正常记忆读取。",
+        "修复：长期记忆关系中的异常角色信息可被隔离，保留正常关系和历史记录。",
+        "修复：知识库回滚与来源刷新统一文档切分设置，单条异常记录不再阻断其他资料刷新。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ]
+    },
+    {
       "version": "1.0.2.1",
       "kind": "release",
       "publication_state": "candidate",

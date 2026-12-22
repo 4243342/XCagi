@@ -82,7 +82,7 @@ def test_pending_to_receipt_then_reverification_keeps_original_fact(repository):
 
 @pytest.mark.parametrize(
     "change",
-    ["output", "status", "params", "identity", "attempt", "contract", "digest", "new_call"],
+    ["output", "status", "params", "identity", "attempt", "contract", "digest", "new_call", "both"],
 )
 @pytest.mark.parametrize("pending", [False, True])
 def test_successful_receipt_conflicts_cannot_overwrite_committed_evidence(
@@ -108,6 +108,8 @@ def test_successful_receipt_conflicts_cannot_overwrite_committed_evidence(
     else:
         other = copy.deepcopy(call)
         other.call_id = "replacement"
+        if change == "both":
+            run.tool_calls.append(ToolCall("other", "another", "customers", "create"))
         run.tool_calls.append(other)
     # Context renewal must not turn immutable evidence into a new generation.
     run.metadata["runtime_context"] = {"renewed": True}
@@ -169,20 +171,17 @@ def test_plain_save_or_unverified_cas_cannot_clear_pending_effect(repository):
         assert previous.metadata["recovery"]["state"] == "result_pending"
 
 
-@pytest.fixture(params=["memory", "sqlite"])
-def parallel_repository(request, tmp_path):
-    if request.param == "memory":
-        yield InMemoryAgentRunRepository()
-        return
-    engine = create_engine(f"sqlite:///{tmp_path / 'verification.db'}")
-    try:
-        yield SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-    finally:
-        engine.dispose()
+def test_new_call_on_another_step_preserves_the_original_receipt(repository):
+    run = completed_receipt(repository)
+    other = AgentStep("other", "customers", "create")
+    run.steps.append(other)
+    run.tool_calls.append(ToolCall(other.step_id, other.node_id, other.tool_id, other.action))
+    original = copy.deepcopy(run.tool_calls[0])
+    assert repository.save(run).tool_calls == [original, run.tool_calls[1]]
 
 
-def _saved_preview(parallel_repository, monkeypatch):
-    """A host-bound report for testing parallel_repository invariants, without dispatch."""
+def _saved_preview(repository, monkeypatch):
+    """A host-bound report for testing repository invariants, without dispatch."""
     step = AgentStep(
         node_id="preview",
         tool_id="elt_import",
@@ -252,7 +251,7 @@ def _saved_preview(parallel_repository, monkeypatch):
     bind_execution_receipt(call)
     assert verify_step_result(run=run, step=step, call=call, context={})["accepted"]
     _prepare_bound_preview(run)
-    return parallel_repository.save(run)
+    return repository.save(run)
 
 
 def _prepare_bound_preview(run):
@@ -310,20 +309,20 @@ def _queue_approved_preview(repository, run):
 
 
 def test_approved_preview_adds_a_fresh_call_and_retains_the_original_receipt(
-    parallel_repository, monkeypatch
+    repository, monkeypatch
 ):
-    run = _saved_preview(parallel_repository, monkeypatch)
-    run = _queue_approved_preview(parallel_repository, run)
+    run = _saved_preview(repository, monkeypatch)
+    run = _queue_approved_preview(repository, run)
     original = copy.deepcopy(run.tool_calls[0].to_dict())
     new = _append_approved_preview(run)
-    stored = parallel_repository.save(run)
+    stored = repository.save(run)
     assert len(stored.tool_calls) == 2
     assert stored.tool_calls[0].to_dict() == original
     assert stored.tool_calls[1].call_id == new.call_id
     assert not stored.tool_calls[1].output
     # An omitted continuation pointer is restored, never silently detached.
     run.tool_calls[1].metadata.pop("continued_from_call_id")
-    stored = parallel_repository.save(run)
+    stored = repository.save(run)
     assert stored.tool_calls[1].metadata["continued_from_call_id"] == original["call_id"]
 
 
@@ -343,10 +342,10 @@ def test_approved_preview_adds_a_fresh_call_and_retains_the_original_receipt(
     ],
 )
 def test_preview_continuation_cannot_replace_receipts_or_invent_an_attempt(
-    parallel_repository, monkeypatch, change
+    repository, monkeypatch, change
 ):
-    run = _saved_preview(parallel_repository, monkeypatch)
-    run = _queue_approved_preview(parallel_repository, run)
+    run = _saved_preview(repository, monkeypatch)
+    run = _queue_approved_preview(repository, run)
     original = copy.deepcopy(run.to_dict())
     new = _append_approved_preview(run)
     if change == "missing_link":
@@ -372,17 +371,17 @@ def test_preview_continuation_cannot_replace_receipts_or_invent_an_attempt(
     else:
         new.metadata["verification_contract"]["scope"]["owner_id"] = "other"
     with pytest.raises(ValueError, match="verification"):
-        parallel_repository.save(run)
-    assert parallel_repository.get(run.run_id).to_dict() == original
+        repository.save(run)
+    assert repository.get(run.run_id).to_dict() == original
 
 
 def test_continuation_must_link_the_latest_saved_preview_and_cannot_change_old_links(
-    parallel_repository, monkeypatch
+    repository, monkeypatch
 ):
-    run = _saved_preview(parallel_repository, monkeypatch)
-    run = _queue_approved_preview(parallel_repository, run)
+    run = _saved_preview(repository, monkeypatch)
+    run = _queue_approved_preview(repository, run)
     second = _append_approved_preview(run)
-    parallel_repository.save(run)
+    repository.save(run)
     step = run.steps[0]
     second.output = {**step.output, "resume_params": {"accept_suggested": True}}
     second.status = "completed"
@@ -391,20 +390,20 @@ def test_continuation_must_link_the_latest_saved_preview_and_cannot_change_old_l
     bind_execution_receipt(second)
     assert verify_step_result(run=run, step=step, call=second, context={})["accepted"]
     _prepare_bound_preview(run)
-    parallel_repository.save(run)
-    run = _queue_approved_preview(parallel_repository, run)
+    repository.save(run)
+    run = _queue_approved_preview(repository, run)
     original = copy.deepcopy(run.to_dict())
     third = _append_approved_preview(run)
     third.metadata["continued_from_call_id"] = run.tool_calls[0].call_id
     with pytest.raises(ValueError, match="verification"):
-        parallel_repository.save(run)
-    assert parallel_repository.get(run.run_id).to_dict() == original
+        repository.save(run)
+    assert repository.get(run.run_id).to_dict() == original
     for index in (0, 1):
-        changed = parallel_repository.get(run.run_id)
+        changed = repository.get(run.run_id)
         changed.tool_calls[index].metadata["continued_from_call_id"] = "rewritten-history"
         with pytest.raises(ValueError, match="verification"):
-            parallel_repository.save(changed)
-    assert parallel_repository.get(run.run_id).to_dict() == original
+            repository.save(changed)
+    assert repository.get(run.run_id).to_dict() == original
 
 
 @pytest.mark.parametrize(
@@ -422,15 +421,13 @@ def test_continuation_must_link_the_latest_saved_preview_and_cannot_change_old_l
         "rejected",
     ],
 )
-def test_stale_preview_snapshot_cannot_bypass_a_persisted_hold(
-    parallel_repository, monkeypatch, hold
-):
-    stale = _saved_preview(parallel_repository, monkeypatch)
-    stale = _queue_approved_preview(parallel_repository, stale)
-    held = parallel_repository.get(stale.run_id)
+def test_stale_preview_snapshot_cannot_bypass_a_persisted_hold(repository, monkeypatch, hold):
+    stale = _saved_preview(repository, monkeypatch)
+    stale = _queue_approved_preview(repository, stale)
+    held = repository.get(stale.run_id)
     if hold in {"unknown", "failed", "completed"}:
         held.status = "running"
-        parallel_repository.save(held)
+        repository.save(held)
     if hold == "non_retryable":
         held.metadata[hold] = True
     elif hold == "manual_reconciliation_required":
@@ -439,16 +436,16 @@ def test_stale_preview_snapshot_cannot_bypass_a_persisted_hold(
         held.metadata[hold] = {"worker_pending": True, "business_outcome": "unknown"}
     else:
         held.status = hold
-    parallel_repository.save(held)
-    persisted = parallel_repository.get(stale.run_id).to_dict()
+    repository.save(held)
+    persisted = repository.get(stale.run_id).to_dict()
     _append_approved_preview(stale)
     # The stale worker has a valid new grant and has never seen the saved hold.
     assert not stale.metadata.get("non_retryable")
     assert not stale.metadata.get("recovery")
     assert not stale.metadata.get("stream_interruption")
     with pytest.raises(ValueError, match="verification"):
-        parallel_repository.save(stale)
-    assert parallel_repository.get(stale.run_id).to_dict() == persisted
+        repository.save(stale)
+    assert repository.get(stale.run_id).to_dict() == persisted
 
 
 def _review_receipts(monkeypatch, actor, count):

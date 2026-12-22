@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import os
+import copy
+import json
 import threading
-import uuid
-import weakref
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from app.application.agent_orchestrator import AgentRun, SQLAlchemyAgentRunRepository
+from app.application.agent_orchestrator import (
+    AgentRun,
+    InMemoryAgentRunRepository,
+    SQLAlchemyAgentRunRepository,
+)
 from tests.fixtures import dispatcher_scenarios as scenarios
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.task_admission import (
@@ -22,6 +24,8 @@ from tests.fixtures.task_admission import (
 from tests.fixtures.task_admission import (
     unknown_postgres_insert_count as unknown_postgres_insert_count,
 )
+
+_READ_TASK = {"user_id": "owner", "task_id": "read-task", "tenant_id": "tenant-1"}
 
 
 def _scope_run(user_id: str, task_id: str, mod_id: str) -> AgentRun:
@@ -34,6 +38,37 @@ def _scope_run(user_id: str, task_id: str, mod_id: str) -> AgentRun:
     return run
 
 
+def _repositories(path, durable):
+    engine = create_engine(f"sqlite:///{path}")
+    if not durable:
+        repo = InMemoryAgentRunRepository()
+        return engine, repo, repo
+    factory = sessionmaker(bind=engine)
+    return (
+        engine,
+        SQLAlchemyAgentRunRepository(session_factory=factory),
+        SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False),
+    )
+
+
+def _assert_rollback(repo, run, factory, monkeypatch, **options):
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+
+    original = repo.save_in_session
+
+    def fail_after_save(db, run):
+        original(db, run)
+        db.flush()
+        raise RuntimeError("injected commit failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(repo, "save_in_session", fail_after_save)
+        with pytest.raises(RuntimeError, match="injected commit failure"):
+            repo.create_task_run(run, **options)
+        with factory() as db:
+            assert db.query(AgentRunRecord).count() == db.query(AgentTaskRecord).count() == 0
+
+
 @pytest.mark.parametrize("abort", [False, True])
 def test_admission_uses_native_insert_results_atomically(
     admission_sessions, monkeypatch, abort, unknown_postgres_insert_count
@@ -42,21 +77,9 @@ def test_admission_uses_native_insert_results_atomically(
 
     factory = admission_sessions
     repo = SQLAlchemyAgentRunRepository(session_factory=factory)
-    original = repo.save_in_session
-
-    def fail_after_save(db, run):
-        original(db, run)
-        db.flush()
-        raise RuntimeError("injected commit failure")
-
     run = _scope_run("owner", "unknown-rowcount-task", "mod")
     if abort:
-        monkeypatch.setattr(repo, "save_in_session", fail_after_save)
-        with pytest.raises(RuntimeError, match="injected commit failure"):
-            repo.create_task_run(run)
-        with factory() as db:
-            assert db.query(AgentRunRecord).count() == db.query(AgentTaskRecord).count() == 0
-        monkeypatch.setattr(repo, "save_in_session", original)
+        _assert_rollback(repo, run, factory, monkeypatch)
     saved, created = repo.create_task_run(run)
     assert created and saved.run_id == run.run_id
     duplicate = _scope_run("owner", "unknown-rowcount-task", "mod")
@@ -71,15 +94,7 @@ def test_admission_uses_native_insert_results_atomically(
 
 @pytest.mark.parametrize("durable", [False, True])
 def test_task_projection_keeps_the_bound_run_until_a_new_attempt(tmp_path, durable):
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'task-generations.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = (
-        SQLAlchemyAgentRunRepository(session_factory=factory)
-        if durable
-        else InMemoryAgentRunRepository()
-    )
+    engine, repo, late_writer = _repositories(tmp_path / "task-generations.db", durable)
     first = _scope_run("owner", "same-task", "mod")
     first.status = "running"
     repo.save(first)
@@ -97,11 +112,6 @@ def test_task_projection_keeps_the_bound_run_until_a_new_attempt(tmp_path, durab
         competing.status = "running"
         repo.save(competing)
         first.status = "completed"
-        late_writer = (
-            SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
-            if durable
-            else repo
-        )
         late_writer.save(first)
         current = repo.get_task(user_id="owner", task_id="same-task", tenant_id="tenant-1")
         assert (current.active_run_id, current.attempt, current.run_count) == (
@@ -202,23 +212,9 @@ def test_unified_task_concurrent_admission_uses_one_complete_sql_record(
 def test_task_admission_rolls_back_identity_if_run_persistence_fails(
     admission_sessions, monkeypatch, initial_only
 ):
-    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
-
-    factory = admission_sessions
-    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
-    original = repo.save_in_session
-
-    def fail_after_save(db, run):
-        original(db, run)
-        db.flush()
-        raise RuntimeError("injected commit failure")
-
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
     run = _scope_run("owner", "atomic-task", "mod")
-    monkeypatch.setattr(repo, "save_in_session", fail_after_save)
-    with pytest.raises(RuntimeError, match="injected"):
-        repo.create_task_run(run, initial_only=initial_only)
-    with factory() as db:
-        assert db.query(AgentRunRecord).count() == db.query(AgentTaskRecord).count() == 0
+    _assert_rollback(repo, run, admission_sessions, monkeypatch, initial_only=initial_only)
 
 
 def test_admission_loser_rechecks_revoked_permission(
@@ -273,16 +269,7 @@ def test_admission_loser_rechecks_revoked_permission(
 @pytest.mark.parametrize("terminal", ["completed", "failed", "cancelled", "rejected", "unknown"])
 @pytest.mark.parametrize("durable", [False, True])
 def test_late_run_saves_cannot_reopen_or_replace_a_protected_outcome(tmp_path, terminal, durable):
-    import copy
-
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'terminal.db'}")
-    repo = (
-        SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-        if durable
-        else InMemoryAgentRunRepository()
-    )
+    engine, repo, _ = _repositories(tmp_path / "terminal.db", durable)
     run = _scope_run("owner", "finished-task", "mod")
     run.status = terminal
     if terminal == "unknown":
@@ -307,19 +294,11 @@ def test_late_run_saves_cannot_reopen_or_replace_a_protected_outcome(tmp_path, t
 
 @pytest.mark.parametrize("durable", [False, True])
 def test_planning_generation_requires_cas_and_rejects_late_saves(tmp_path, durable):
-    import copy
-
-    from app.application.agent_orchestrator import AgentStep, InMemoryAgentRunRepository
+    from app.application.agent_orchestrator import AgentStep
     from app.application.agent_orchestrator.business_action_ledger import canonical_hash
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode, plan_to_dict
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'planning-generation.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = (
-        SQLAlchemyAgentRunRepository(session_factory=factory)
-        if durable
-        else InMemoryAgentRunRepository()
-    )
+    engine, repo, writer = _repositories(tmp_path / "planning-generation.db", durable)
     waiting = _scope_run("owner", "planning-task", "mod")
     question = {"question": "Which scope?", "clarification": {"reason": "planning_scope"}}
     plan = PlanGraph(
@@ -367,11 +346,6 @@ def test_planning_generation_requires_cas_and_rejects_late_saves(tmp_path, durab
         current.status, current.steps[0].status = "completed", "completed"
         current.steps[0].output = {"success": True, "receipt": "committed"}
         completed = repo.save(current)
-        writer = (
-            SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
-            if durable
-            else repo
-        )
         with pytest.raises(ValueError, match="planning generation"):
             writer.save(previous)
         assert repo.get(previous.run_id) == completed
@@ -407,30 +381,17 @@ def test_task_read_version_distinguishes_a_changed_result_at_the_same_timestamp(
 
 @pytest.mark.parametrize("durable", [False, True])
 def test_task_read_acknowledgement_cannot_replace_a_new_attempt(tmp_path, durable):
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'read-ack.db'}")
-    factory = sessionmaker(bind=engine)
-    repo = (
-        SQLAlchemyAgentRunRepository(session_factory=factory)
-        if durable
-        else InMemoryAgentRunRepository()
-    )
+    engine, repo, writer = _repositories(tmp_path / "read-ack.db", durable)
     original = _scope_run("owner", "read-task", "mod")
     original.status = "completed"
     repo.save(original)
-    task = repo.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1")
+    task = repo.get_task(**_READ_TASK)
     newer = _scope_run("owner", "read-task", "mod")
     newer.status = "waiting_user"
     newer.metadata["task_context"]["attempt"] = 2
     repo.save(newer)
     task.attention_state = ""
     task.metadata["read_at"] = "stale acknowledgement"
-    writer = (
-        SQLAlchemyAgentRunRepository(session_factory=factory, auto_create=False)
-        if durable
-        else repo
-    )
     try:
         returned = writer.save_task(task)
         assert (returned.active_run_id, returned.status, returned.attention_state) == (
@@ -461,62 +422,45 @@ def test_sql_snapshot_cas_cannot_publish_another_run(admission_sessions, in_sess
     assert reopened.list_tasks(user_id="other-owner") == []
 
 
-@pytest.mark.parametrize("status", ["running", "waiting_user", "completed"])
-def test_sql_task_save_only_acknowledges_canonical_result(admission_sessions, status):
-    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+def _read_candidate(repo, status, *, sql=False):
     run = _scope_run("owner", "read-task", "mod")
     run.status = status
     original = repo.save(run)
-    if status == "completed":
-        repo.archive_task(
-            user_id="owner",
-            task_id="read-task",
-            tenant_id="tenant-1",
-            archived_at="2026-11-30T00:00:00+00:00",
-        )
-    candidate = repo.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1")
+    if sql and status == "completed":
+        repo.archive_task(**_READ_TASK, archived_at="2026-11-30T00:00:00+00:00")
+    candidate = repo.get_task(**_READ_TASK)
     expected = candidate.to_dict()
     candidate.status, candidate.attention_state = "completed", ""
     candidate.title, candidate.root_run_id = "forged title", "another-root"
-    candidate.workspace_id, candidate.archived_at = "another-workspace", ""
-    candidate.metadata = {
-        "read_at": "2026-11-30T00:01:00+00:00",
-        "progress": {"percent": 100},
-        "reconciliation_required": False,
-        "task_request_fingerprint": "forged",
-    }
+    candidate.metadata = {"read_at": "2026-11-30T00:01:00+00:00", "progress": {"percent": 100}}
+    if sql:
+        candidate.workspace_id, candidate.archived_at = "another-workspace", ""
+        candidate.metadata.update(reconciliation_required=False, task_request_fingerprint="forged")
     if status == "completed":
         expected["attention_state"], expected["unread_count"] = "", 0
         expected["metadata"] = {**expected["metadata"], "read_at": candidate.metadata["read_at"]}
+    return original, candidate, expected
+
+
+@pytest.mark.parametrize("status", ["running", "waiting_user", "completed"])
+def test_sql_task_save_only_acknowledges_canonical_result(admission_sessions, status):
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    original, candidate, expected = _read_candidate(repo, status, sql=True)
     saved = repo.save_task(candidate)
     reopened = SQLAlchemyAgentRunRepository(session_factory=admission_sessions, auto_create=False)
     assert saved.to_dict() == expected
-    assert (
-        reopened.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1").to_dict()
-        == expected
-    )
+    assert reopened.get_task(**_READ_TASK).to_dict() == expected
     assert reopened.get(original.run_id) == original
 
 
 @pytest.mark.parametrize("status", ["running", "waiting_user", "completed"])
 def test_memory_task_save_only_acknowledges_canonical_result(status):
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
     from app.application.agent_orchestrator.task_models import AgentTask
 
     repo = InMemoryAgentRunRepository()
-    run = _scope_run("owner", "read-task", "mod")
-    run.status = status
-    original = repo.save(run)
-    candidate = repo.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1")
-    expected = candidate.to_dict()
-    candidate.status, candidate.attention_state = "completed", ""
-    candidate.title, candidate.root_run_id = "forged title", "another-root"
-    candidate.metadata = {"read_at": "2026-11-30T00:01:00+00:00", "progress": {"percent": 100}}
-    if status == "completed":
-        expected["attention_state"], expected["unread_count"] = "", 0
-        expected["metadata"] = {**expected["metadata"], "read_at": candidate.metadata["read_at"]}
+    original, candidate, expected = _read_candidate(repo, status)
     assert repo.save_task(candidate).to_dict() == expected
-    actual = repo.get_task(user_id="owner", task_id="read-task", tenant_id="tenant-1")
+    actual = repo.get_task(**_READ_TASK)
     assert actual.to_dict() == expected
     assert repo.get(original.run_id) == original
     with pytest.raises(ValueError, match="任务"):
@@ -583,7 +527,7 @@ def test_sql_historical_task_ack_preserves_stored_facts(admission_sessions):
         metadata={"retained": "legacy"},
     )
     with repo.transaction() as db:
-        repo._save_task_record(db, legacy)
+        assert repo._insert_task_record(db, legacy)
     candidate = repo.get_task(user_id="owner", task_id="historical", tenant_id="tenant-1")
     candidate.status, candidate.title, candidate.attention_state = "running", "changed", ""
     candidate.metadata = {"read_at": "2026-11-30T00:01:00+00:00", "retained": "overwritten"}
@@ -596,7 +540,7 @@ def test_sql_historical_task_ack_preserves_stored_facts(admission_sessions):
 
 @pytest.mark.parametrize("planning_clarification", [False, True])
 def test_prepared_task_is_not_persisted_or_executable(planning_clarification):
-    from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
+    from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.workflow.workflow_types import PlanGraph, WorkflowNode
 
     repo = InMemoryAgentRunRepository()
@@ -643,16 +587,7 @@ def test_prepared_task_is_not_persisted_or_executable(planning_clarification):
 def test_exact_run_admission_does_not_create_a_second_task_or_save_a_losing_snapshot(
     tmp_path, durable
 ):
-    import copy
-
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'exact-admission.sqlite'}")
-    repository = (
-        SQLAlchemyAgentRunRepository(session_factory=sessionmaker(bind=engine))
-        if durable
-        else InMemoryAgentRunRepository()
-    )
+    engine, repository, _ = _repositories(tmp_path / "exact-admission.sqlite", durable)
     first, created = repository.create_task_run(
         _scope_run("owner", "first-task", "mod"), initial_only=False
     )
@@ -783,9 +718,7 @@ def test_legacy_plan_admission_executes_once_across_sql_sessions(
         engine.dispose()
 
 
-def test_unchanged_time_checks_preserve_the_complete_sql_snapshot(
-    trusted_actor, monkeypatch, tmp_path, admission_sessions, request
-):
+def _timed_ledger(trusted_actor, monkeypatch, tmp_path, admission_sessions, request):
     from tests.test_application.test_xiaox_plan_revisions import (
         _controlled_runtime_clock,
         _time_budget_bridge,
@@ -796,6 +729,63 @@ def test_unchanged_time_checks_preserve_the_complete_sql_snapshot(
         trusted_actor, monkeypatch, tmp_path, ledger_factory=admission_sessions
     )
     scenarios._assert_time_ledger_dialect(setup, request)
+    return setup, clock
+
+
+def test_timed_cas_fences_the_child_and_decodes_the_parent_once_per_change(
+    trusted_actor, monkeypatch, tmp_path, admission_sessions, request, mocker
+):
+    from app.application.agent_orchestrator.task_context import task_context_of
+    from app.application.agent_runtime.verification_budget import (
+        fold_runtime_time,
+        time_budget_write,
+    )
+    from app.db.models.agent import AgentRunRecord, AgentTaskRecord
+
+    setup, _ = _timed_ledger(trusted_actor, monkeypatch, tmp_path, admission_sessions, request)
+    child = scenarios._admit_deferred_timed_child(setup, monkeypatch)
+    repo = setup.store.repository
+    original = previous = repo.get(setup.run.run_id)
+    fences = []
+    with time_budget_write(original.run_id), repo.transaction() as db:
+        current = copy.deepcopy(original)
+        fold_runtime_time(repo, current, current.metadata["xiaox_runtime"])
+        decode = mocker.spy(repo, "_record_to_run")
+
+        @event.listens_for(db.connection(), "before_cursor_execute")
+        def observe(_conn, _cursor, sql, params, context, _many):
+            values = params.values() if isinstance(params, dict) else params
+            if child.run_id in values and (context.isupdate or "FOR NO KEY UPDATE" in sql):
+                fences.append(child.run_id)
+
+        current.metadata["task_context"] = task_context_of(current)
+        for revision in (1, 2):
+            current.metadata["task_context"]["title"] = f"Review {revision}"
+            assert repo.save_if_unchanged_in_session(db, current, previous)
+            parents = [call.args[0].run_id for call in decode.call_args_list]
+            assert (len(fences), parents.count(original.run_id)) == (revision, revision)
+            previous, current = current, copy.deepcopy(current)
+
+        assert previous.updated_at == original.updated_at
+        current.metadata["task_context"]["title"] = "Stale review"
+        assert not repo.save_if_unchanged_in_session(db, current, original)
+        assert not repo.save_if_unchanged_in_session(db, child, previous)
+        # Even a child edit that retains the timestamp invalidates the original read set.
+        row = db.get(AgentRunRecord, child.run_id)
+        payload = json.loads(row.payload_json)
+        payload["metadata"]["external_fact"] = True
+        row.payload_json = json.dumps(payload, ensure_ascii=False)
+        assert not repo.save_if_unchanged_in_session(db, current, previous)
+    assert repo.get(original.run_id) == previous
+    with admission_sessions() as db:
+        task = db.query(AgentTaskRecord).filter_by(active_run_id=original.run_id).one()
+        assert task.title == "Review 2"
+
+
+def test_unchanged_time_checks_preserve_the_complete_sql_snapshot(
+    trusted_actor, monkeypatch, tmp_path, admission_sessions, request
+):
+    setup, clock = _timed_ledger(trusted_actor, monkeypatch, tmp_path, admission_sessions, request)
     before = setup.store.repository.get(setup.run.run_id).to_dict()
     clock[0] += 5.0
     assert setup.store.reconcile_active_time(setup.run.run_id).run.to_dict() == before
@@ -814,7 +804,6 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
 ):
     from app.application.agent_orchestrator.business_write_guard import worker_claim_scope
     from app.application.agent_orchestrator.run_models import utc_now_iso
-    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_execution_sql_repository import (
         SQLAlchemyTaskExecutionRepository,
     )
@@ -825,17 +814,9 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
         time_budget_write,
     )
     from app.infrastructure.xiaox.binding import XiaoxBindingStore
-    from tests.test_application.test_xiaox_plan_revisions import (
-        _controlled_runtime_clock,
-        _time_budget_bridge,
-    )
 
-    clock = _controlled_runtime_clock(monkeypatch)
+    setup, clock = _timed_ledger(trusted_actor, monkeypatch, tmp_path, admission_sessions, request)
     started = clock[0]
-    setup = _time_budget_bridge(
-        trusted_actor, monkeypatch, tmp_path, ledger_factory=admission_sessions
-    )
-    scenarios._assert_time_ledger_dialect(setup, request)
     child = scenarios._admit_deferred_timed_child(setup, monkeypatch)
     repository = setup.store.repository
     before = repository.get(setup.run.run_id).to_dict()
@@ -889,8 +870,6 @@ def test_unchanged_time_fold_rechecks_concurrent_child_and_parent_facts(
     "status", ["queued", "blocked", "unknown", "timed_out", "succeeded", "rejected"]
 )
 def test_archive_respects_stored_terminal_state(admission_sessions, status):
-    from app.application.agent_orchestrator import InMemoryAgentRunRepository
-
     for repo in (
         InMemoryAgentRunRepository(),
         SQLAlchemyAgentRunRepository(session_factory=admission_sessions),

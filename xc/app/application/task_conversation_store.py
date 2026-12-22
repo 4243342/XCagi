@@ -134,6 +134,34 @@ def _stage_summary(run: Any) -> str:
     return "阶段性总结：" + "；".join(facts) + "。原任务仍在执行，业务结果尚未确认。"
 
 
+_TERMINAL_TURNS = {"completed", "failed", "cancelled", "rejected", "interrupted", "unknown"}
+
+
+def _turn_matches(run: Any, run_id: str, context: dict, revision: int) -> bool:
+    from app.application.agent_orchestrator.run_models import RunContextScope
+
+    scope = RunContextScope(context["tenant_id"], context["mod_id"], context["session_id"], revision)
+    return run.run_id == run_id and run.user_id == str(context["local_user_id"]) and scope.matches(run)
+
+
+def _turn_progress(view: dict, run: Any, status: str, messages: dict) -> dict:
+    stage = _stage_summary(run) if run and status in {"running", "planning", "retrying"} else ""
+    if stage:
+        view["stage_summary"] = stage
+    view.update(
+        status=status,
+        requires_reconciliation=status == "unknown",
+        retryable=False,
+        message=stage or {
+            "failed": "原任务执行失败，请查看任务回执。",
+            "rejected": "原任务已被拒绝。",
+            "blocked": "原任务已阻断，请核对任务状态。",
+            **messages,
+        }.get(status, "原任务尚未完成，请继续查看回执。"),
+    )
+    return view
+
+
 def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] | None:
     """Read the original durable receipt and refresh only its bound execution."""
     from app.application.agent_orchestrator.trace_payloads import _payload_status
@@ -154,26 +182,19 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
     }
     try:
         stored = dialogue_memory.stored_turn_receipt(context, turn_id)
-        status = (
-            dialogue_memory.turn_status(dialogue_memory.conversation_key(context), turn_id)
-            if stored is None
-            else ""
-        )
+        if stored is None:
+            status = dialogue_memory.turn_status(dialogue_memory.conversation_key(context), turn_id)
+            if status == "processing":
+                return {**view, "status": "running", "message": "原任务仍在执行，请继续查看回执。"}
+            return view if status in {"interrupted", "unknown"} else None
     except ConversationRevisionError:
         return view
-    if stored is None:
-        if status == "processing":
-            return {**view, "status": "running", "message": "原任务仍在执行，请继续查看回执。"}
-        return view if status in {"interrupted", "unknown"} else None
     payload = stored["payload"]
+    run = None
     run_id = str(payload.get("run_id") or payload.get("agent_run_id") or "")
     if run_id:
-        from app.application.agent_orchestrator.business_harness import (
-            _iter_result_payloads,
-            _result_summary,
-            harness_event_context,
-        )
-        from app.application.agent_orchestrator.run_models import RunContextScope
+        from app.application.agent_orchestrator import business_harness
+        from app.application.agent_orchestrator.run_audit_scope import _step_results
         from app.application.agent_orchestrator.run_repository import get_agent_run_repository
         from app.application.agent_orchestrator.task_execution_models import dispatched_run_state
 
@@ -181,14 +202,11 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
         run = get_agent_run_repository().get(run_id)
         if (
             run is None
-            or run.user_id != str(context["local_user_id"])
-            or not RunContextScope(
-                context["tenant_id"], context["mod_id"], context["session_id"], stored["revision"]
-            ).matches(run)
+            or not _turn_matches(run, run_id, context, stored["revision"])
             or (run.metadata.get("runtime_context") or {}).get("turn_id") != turn_id
         ):
             return view
-        outputs = _iter_result_payloads(run)
+        outputs = business_harness._iter_result_payloads(run)
         business_result = run.final_output.get("business_result")
         if isinstance(business_result, dict):
             outputs.append(business_result)
@@ -196,8 +214,7 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
             "execution_state": run.status
             if run.status in {"queued", "planning", "running", "retrying"}
             else dispatched_run_state(run)[0],
-            "final_output": run.final_output,
-            "outputs": outputs,
+            **_step_results(run, outputs),
         }
         if (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required":
             payload["requires_reconciliation"] = True
@@ -205,35 +222,42 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
             step.status not in {"completed", "skipped"} for step in run.steps
         ):
             payload["requires_reconciliation"] = True
-        view["task_id"] = harness_event_context(run)["task_id"]
-        message = _result_summary(run, outputs)
-    else:
-        message = str(payload.get("response") or payload.get("message") or "")
+        view["task_id"] = business_harness.harness_event_context(run)["task_id"]
     state = execution_result_pending_state(payload) or _payload_status(payload)
     state = {"accepted": "queued", "pending": "queued", "processing": "running"}.get(state, state)
-    stage_summary = (
-        _stage_summary(run) if run_id and state in {"running", "planning", "retrying"} else ""
-    )
-    return {
-        **view,
-        "status": state,
-        "requires_reconciliation": state == "unknown",
-        **({"stage_summary": stage_summary} if stage_summary else {}),
-        "message": _plain_text(message)
-        if state == "completed"
-        else stage_summary
-        or {
-            "failed": "原任务执行失败，请查看任务回执。",
+    if state != "completed":
+        return _turn_progress(view, run, state, {
             "cancelled": "原任务已取消。",
-            "rejected": "原任务已被拒绝。",
             "waiting_approval": "原任务正在等待审批。",
             "waiting_auth": "原任务正在等待授权。",
             "waiting_input": "原任务正在等待补充信息。",
             "paused": "原任务已暂停。",
-            "blocked": "原任务已阻断，请核对任务状态。",
             "unknown": view["message"],
-        }.get(state, "原任务尚未完成，请继续查看回执。"),
-    }
+        })
+    if run is None:
+        message = payload.get("response") or payload.get("message") or ""
+    else:
+        from app.application.ai_chat.queued_chat_delivery import _reply_changed
+
+        result = run.final_output.get("xiaox_result")
+        if isinstance(result, dict) and _reply_changed(result):
+            return view  # The task summary can contain the same changed reply.
+        if (
+            run.status == "completed" and run.metadata.get("runtime_type") == "xiaox"
+            and isinstance(result, dict) and result.get("run_id") == run_id
+            and result.get("ok") is True and result.get("execution_state") == "completed"
+            and isinstance(result.get("output"), str) and result["output"].strip()
+        ):
+            # Task summaries are bounded. Rebuild the reply through the live chat projection.
+            from app.application.agent_runtime.chat import runtime_chat_payload
+            from app.application.agent_runtime.public_result import public_runtime_result
+
+            message = runtime_chat_payload(public_runtime_result(result))["response"]
+        else:
+            message = business_harness._result_summary(run, outputs)
+    message = dialogue_memory._redact_input(_plain_text(message))
+    view.update(status=state, requires_reconciliation=False, message=message)
+    return view
 
 
 def _queued_history_rows(page, context, *, include_legacy=False):
@@ -257,7 +281,6 @@ def _refresh_queued_turn(
 ) -> dict[str, Any] | None:
     """Refresh the unfinished original request without replacing its committed reply."""
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
-    from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.ai_chat.conversation_history import QUEUE_CONTROL_MESSAGES
     from app.application.ai_chat.queued_chat_delivery import valid_chat_queue_metadata
@@ -268,15 +291,8 @@ def _refresh_queued_turn(
         return _persisted_turn_receipt([row], context, view["turn_id"])
     if (
         not valid_chat_queue_metadata(run)
-        or run.run_id != view["run_id"]
-        or run.user_id != str(context["local_user_id"])
         or run.metadata.get("runtime_type") != "xiaox"
-        or not RunContextScope(
-            context["tenant_id"],
-            context["mod_id"],
-            context["session_id"],
-            context["_conversation_revision"],
-        ).matches(run)
+        or not _turn_matches(run, view["run_id"], context, context["_conversation_revision"])
     ):
         return None
     key = canonical_digest({"turn_id": view["turn_id"], "owner": run.user_id})
@@ -289,14 +305,7 @@ def _refresh_queued_turn(
     ):
         return None
     pending = run.metadata.get("_xiaox_queued_request") or {}
-    if view["status"] in {
-        "completed",
-        "failed",
-        "cancelled",
-        "rejected",
-        "interrupted",
-        "unknown",
-    } or (
+    if view["status"] in _TERMINAL_TURNS or (
         pending.get("request_key") != key
         and not (
             pending.get("task") == run.message
@@ -307,21 +316,7 @@ def _refresh_queued_turn(
         return view
     if run.status not in {"completed", "waiting_user"}:
         status = "unknown" if requires_retry_reconciliation(run) else run.status
-        view.update(
-            status=status,
-            requires_reconciliation=status == "unknown",
-            retryable=False,
-            message={
-                **QUEUE_CONTROL_MESSAGES,
-                "rejected": "原任务已被拒绝。",
-                "failed": "原任务执行失败，请查看任务回执。",
-                "blocked": "原任务已阻断，请核对任务状态。",
-            }.get(status, "原任务尚未完成，请继续查看回执。"),
-        )
-        if status in {"running", "planning", "retrying"}:
-            stage_summary = _stage_summary(run)
-            if stage_summary:
-                view.update(stage_summary=stage_summary, message=stage_summary)
+        return _turn_progress(view, run, status, QUEUE_CONTROL_MESSAGES)
     return view
 
 
@@ -361,7 +356,7 @@ def _persisted_turn_receipt(
         state = str(summary.get("status") or "").strip().lower()
         if state in {"completed", "succeeded"}:
             status = "failed" if summary.get("success") is False else "completed"
-        elif state in {"failed", "cancelled", "rejected", "interrupted", "unknown"}:
+        elif state in _TERMINAL_TURNS:
             status = state
         else:
             continue
@@ -681,14 +676,7 @@ class TaskConversationStore:
                 turn_id=pagination.get("turn_id"),
                 include_terminal=bool(pagination.get("turn_id")),
             )
-        terminal = selected_turn and selected_turn["status"] in {
-            "completed",
-            "failed",
-            "cancelled",
-            "rejected",
-            "interrupted",
-            "unknown",
-        }
+        terminal = selected_turn and selected_turn["status"] in _TERMINAL_TURNS
         return {
             "success": True,
             "id": session_id,
