@@ -149,21 +149,6 @@ watch(
   padding-bottom: 2px;
 }
 
-.module-tabs {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin;
-  padding: 2px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-}
-
 .mode-tabs-mobile {
   display: none;
   align-items: center;
@@ -209,29 +194,6 @@ watch(
   color: rgba(240, 240, 245, 0.95);
   border: none;
   box-shadow: none;
-}
-
-.module-tab {
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: rgba(240, 240, 245, 0.45);
-  padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: all 180ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.module-tab:hover {
-  color: rgba(240, 240, 245, 0.78);
-}
-
-.module-tab--active {
-  background: rgba(129, 140, 248, 0.18);
-  color: rgba(240, 240, 245, 0.95);
 }
 
 .focus-layout {
@@ -284,18 +246,6 @@ html[data-workbench-theme='light'] .mode-tab:hover {
 
 html[data-workbench-theme='light'] .mode-tab--active {
   background: rgba(0, 113, 227, 0.08);
-  color: #1d1d1f;
-}
-
-html[data-workbench-theme='light'] .module-tabs {
-  background: rgba(0, 0, 0, 0.03);
-}
-
-html[data-workbench-theme='light'] .module-tab {
-  color: #6e6e73;
-}
-
-html[data-workbench-theme='light'] .module-tab:hover {
   color: #1d1d1f;
 }
 

@@ -2,8 +2,11 @@ import { installStabilityClient } from '@host/api/sessionRefresh'
 import { bootstrapEditionDefaults, bootstrapEnterpriseShellDefaults } from '@host/constants/platformShellMode'
 import { mountApplication } from '@host/mountApplication'
 import hostRouter from '@host/router'
+import './tokens.css'
 
 // 市场端与桌面端/管理端共用同一套宿主前端应用：直接挂载宿主 mountApplication
+// 宿主壳使用浅色主题；市场功能页沿用市场语义 token，显式对齐浅色，避免文字与背景同色看不清
+document.documentElement.dataset.workbenchTheme = 'light'
 const w = window as Window & { __XCMAX_MARKET_HOST__?: boolean; __XCMAX_API_BASE__?: string }
 w.__XCMAX_MARKET_HOST__ = true
 const HOST_API_BASE =

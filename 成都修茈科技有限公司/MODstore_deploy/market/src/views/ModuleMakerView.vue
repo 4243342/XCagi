@@ -9,3 +9,5 @@
 <script setup lang="ts">
 import RepositoryPanel from '../components/workbench/RepositoryPanel.vue'
 </script>
+
+<style src="./maker-page.css"></style>
