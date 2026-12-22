@@ -212,11 +212,15 @@ class XiaoxBindingStore:
                 "runtime_migration_required", "原运行绑定尚待迁移，禁止重建运行状态"
             )
 
-    def get(self, run_id: str) -> XiaoxBinding:
+    def _load_run(self, run_id: str, missing: str = "原任务不存在") -> AgentRun:
         run = self.repository.get(run_id)
         if run is None:
-            raise XiaoxBindingError("binding_missing", "Xiaox 运行绑定不存在")
+            raise XiaoxBindingError("binding_missing", missing)
         self._reject_legacy_binding(run)
+        return run
+
+    def get(self, run_id: str) -> XiaoxBinding:
+        run = self._load_run(run_id, "Xiaox 运行绑定不存在")
         if not isinstance(run.metadata.get(_KEY), dict):
             raise XiaoxBindingError("binding_missing", "Xiaox 运行绑定不存在")
         return XiaoxBinding(run)
@@ -243,10 +247,7 @@ class XiaoxBindingStore:
         # SQL CAS and generation checks still fence other processes.
         with run_operation_lock(f"xiaox.metadata:{run_id}"):
             for _ in range(8):
-                previous = self.repository.get(run_id)
-                if previous is None:
-                    raise XiaoxBindingError("binding_missing", "原任务不存在")
-                self._reject_legacy_binding(previous)
+                previous = self._load_run(run_id)
                 current = self._clone(previous)
                 metadata = current.metadata.setdefault(_KEY, {})
                 if generation is not None:

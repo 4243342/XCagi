@@ -396,20 +396,20 @@ def reconcile_runtime_time(
 
     with run_operation_lock(f"xiaox.metadata:{run_id}"):
         for _ in range(8):
-            if initial is None or initial.run_id != run_id:
-                initial = store.get(run_id)
-            previous, initial = initial.run, None
-            original = previous.metadata["xiaox_runtime"]
+            previous = initial.run if initial and initial.run_id == run_id else store._load_run(run_id)
+            initial = None
+            # A delegated employee's parent can be starting its first child before binding.
+            original = previous.metadata.get("xiaox_runtime", {})
             runtime = original.copy()
             if "active_budget" in runtime:
                 runtime["active_budget"] = copy.deepcopy(runtime["active_budget"])
             with time_budget_write(run_id):
                 fold_runtime_time(store.repository, previous, runtime, initialize=False)
                 current = previous
-                if runtime != original:
+                if runtime != original or "xiaox_runtime" not in previous.metadata:
                     current = store._clone(previous)
-                    for key in _TIME_FIELDS:
-                        current.metadata["xiaox_runtime"][key] = runtime[key]
+                    target = current.metadata.setdefault("xiaox_runtime", {})
+                    target.update((key, runtime[key]) for key in _TIME_FIELDS if key in runtime)
                 if store.repository.save_if_unchanged(current, previous, skip_unchanged=True):
                     return store.get(run_id)
     raise XiaoxBindingError("binding_conflict", "任务状态已变化，请重新读取")
@@ -439,17 +439,14 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
     children = None
     payloads = {}
     if len(first_calls) > 1 and callable(many):
-        from app.application.agent_orchestrator.run_sql_repository import (
-            SQLAlchemyAgentRunRepository,
-        )
+        from app.application.agent_orchestrator import run_sql_repository
 
         # The SQL decoder checks the row identity. Keep its source until this CAS only.
         ids = sorted(first_calls)
-        children = (
-            many(ids, observed=payloads)
-            if reads and isinstance(repository, SQLAlchemyAgentRunRepository)
-            else many(ids)
-        )
+        if reads and isinstance(repository, run_sql_repository.SQLAlchemyAgentRunRepository):
+            children = many(ids, observed=payloads)
+        else:
+            children = many(ids)
     for child_id, call_id in first_calls.items():
         child = children.get(child_id) if children is not None else repository.get(child_id)
         if child is None or not _owned_time_child(run, child, calls[call_id]):
@@ -500,7 +497,7 @@ def fold_runtime_time(repository, run, metadata, *, now=None, initialize=True) -
 
                 if queue["user_id"] != run.user_id or queue["tenant_id"] != tenant_id_of_run(run):
                     raise XiaoxBindingError("evidence_mismatch", "原租约时间归属已变化")
-                if reads := _time_reads(run.run_id):
+                if reads:
                     reads["queues"][segment["lease_run_id"]] = queue["fence"]
                 observed = max(observed, queue["observed"])
                 expires = max(expires, queue["expires"])
