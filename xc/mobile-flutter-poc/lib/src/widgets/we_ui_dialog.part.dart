@@ -25,12 +25,12 @@ class WeDialog extends StatelessWidget {
     final colors = AppTheme.colors(context);
     final confirmTint = confirmDanger ? colors.danger : colors.brand;
     return Dialog(
-      insetPadding: EdgeInsets.zero,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       backgroundColor: Colors.transparent,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(16),
-        child: SizedBox(
-          width: 290,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 290),
           child: Material(
             color: colors.surface,
             child: Column(
@@ -50,7 +50,7 @@ class WeDialog extends StatelessWidget {
                           color: colors.textPrimary,
                           fontSize: 17,
                           height: 1.29,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                           letterSpacing: 0,
                         ),
                       ),
@@ -96,6 +96,7 @@ class WeDialog extends StatelessWidget {
                           text: confirmText,
                           tint: confirmTint,
                           bold: true,
+                          danger: confirmDanger,
                           onTap: onConfirm,
                         ),
                       ),
@@ -118,17 +119,26 @@ class _WeDialogButton extends StatelessWidget {
     required this.tint,
     required this.onTap,
     this.bold = false,
+    this.danger = false,
   });
 
   final String text;
   final Color tint;
   final VoidCallback onTap;
   final bool bold;
+  final bool danger;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      onTap: onTap,
+      onTap: () {
+        if (danger) {
+          HapticFeedback.mediumImpact();
+        } else {
+          HapticFeedback.selectionClick();
+        }
+        onTap();
+      },
       child: SizedBox.expand(
         child: Center(
           child: Text(
@@ -137,7 +147,7 @@ class _WeDialogButton extends StatelessWidget {
               color: tint,
               fontSize: 16,
               height: 1.38,
-              fontWeight: bold ? FontWeight.w500 : FontWeight.w400,
+              fontWeight: bold ? FontWeight.w600 : FontWeight.w400,
               letterSpacing: 0,
             ),
           ),
@@ -159,7 +169,10 @@ class WeRedActionCell extends StatelessWidget {
     return Material(
       color: colors.surface,
       child: InkWell(
-        onTap: onTap,
+        onTap: () {
+          HapticFeedback.mediumImpact();
+          onTap();
+        },
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(vertical: 14),
@@ -170,6 +183,7 @@ class WeRedActionCell extends StatelessWidget {
               color: colors.danger,
               fontSize: 16,
               height: 1.38,
+              fontWeight: FontWeight.w500,
               letterSpacing: 0,
             ),
           ),

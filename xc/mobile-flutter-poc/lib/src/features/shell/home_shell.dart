@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../api/mobile_api.dart';
 import '../../api/mobile_models.dart';
@@ -13,6 +14,7 @@ import '../../policy/avatar_policy.dart';
 import '../../policy/mobile_runtime_policy.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/app_icons.dart';
+import '../../widgets/app_avatar.dart';
 import '../contacts/contacts_screen.dart';
 import '../discover/discover_screen.dart';
 import '../groups/ai_group_screens.dart';
@@ -146,6 +148,16 @@ class _HomeShellState extends State<HomeShell> {
       ProfileScreen(api: _repository.client),
     ];
 
+    final homeData = _visibleHomeData;
+    final messageUnreadCount = homeData == null
+        ? 0
+        : homeData.conversations
+                .where((item) => !item.isHidden && item.unreadCount > 0)
+                .fold<int>(0, (sum, item) => sum + item.unreadCount) +
+            homeData.groups
+                .where((group) => !group.isHidden && group.unreadCount > 0)
+                .fold<int>(0, (sum, group) => sum + group.unreadCount);
+
     return Scaffold(
       backgroundColor: AppTheme.colors(context).page,
       body: HomeTabView(
@@ -155,6 +167,7 @@ class _HomeShellState extends State<HomeShell> {
       bottomNavigationBar: WeBottomNavBar(
         currentIndex: _index,
         onSelect: _selectTab,
+        messageUnreadCount: messageUnreadCount,
       ),
     );
   }
@@ -257,7 +270,15 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _selectTab(int index) {
-    if (index < 0 || index >= _bottomNavItems.length || index == _index) return;
+    if (index < 0 || index >= _bottomNavItems.length) return;
+    if (index == _index) {
+      if (index == 0) {
+        HapticFeedback.selectionClick();
+        unawaited(_refreshHomeData());
+      }
+      return;
+    }
+    HapticFeedback.selectionClick();
     setState(() => _index = index);
     if (index == 0) {
       unawaited(_refreshHomeData());
@@ -374,10 +395,12 @@ class WeBottomNavBar extends StatelessWidget {
     super.key,
     required this.currentIndex,
     required this.onSelect,
+    this.messageUnreadCount = 0,
   });
 
   final int currentIndex;
   final ValueChanged<int> onSelect;
+  final int messageUnreadCount;
 
   @override
   Widget build(BuildContext context) {
@@ -410,6 +433,9 @@ class WeBottomNavBar extends StatelessWidget {
                       child: _WeBottomNavTile(
                         item: _bottomNavItems[index],
                         selected: index == currentIndex,
+                        badgeCount: _bottomNavItems[index].route == 'chat'
+                            ? messageUnreadCount
+                            : 0,
                         onTap: () => onSelect(index),
                       ),
                     ),
@@ -423,63 +449,116 @@ class WeBottomNavBar extends StatelessWidget {
   }
 }
 
-class _WeBottomNavTile extends StatelessWidget {
+class _WeBottomNavTile extends StatefulWidget {
   const _WeBottomNavTile({
     required this.item,
     required this.selected,
     required this.onTap,
+    this.badgeCount = 0,
   });
 
   final _NavItem item;
   final bool selected;
   final VoidCallback onTap;
+  final int badgeCount;
+
+  @override
+  State<_WeBottomNavTile> createState() => _WeBottomNavTileState();
+}
+
+class _WeBottomNavTileState extends State<_WeBottomNavTile> {
+  var _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
+    final reduced = AppTheme.motionDuration(context) == Duration.zero;
+    final item = widget.item;
+    final selected = widget.selected;
+    final badgeCount = widget.badgeCount;
+    final semanticLabel =
+        badgeCount > 0 ? '${item.label}，$badgeCount 条未读' : item.label;
     return Semantics(
       button: true,
       selected: selected,
-      label: item.label,
-      child: TweenAnimationBuilder<double>(
-        tween: Tween(begin: selected ? 1 : 0, end: selected ? 1 : 0),
-        duration: AppTheme.motionDuration(context),
+      label: semanticLabel,
+      child: AnimatedScale(
+        scale: _pressed && !reduced ? 0.93 : 1.0,
+        duration: AppTheme.motionDuration(
+          context,
+          milliseconds: _pressed ? 80 : 160,
+        ),
         curve: Curves.easeOutCubic,
-        builder: (context, value, _) => Material(
-          key: ValueKey('bottom_nav_tile_${item.label}'),
-          animationDuration: Duration.zero,
-          color: Color.lerp(Colors.transparent, colors.page, value),
-          borderRadius: BorderRadius.circular(24),
-          child: InkWell(
-            onTap: onTap,
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: selected ? 1 : 0, end: selected ? 1 : 0),
+          duration: AppTheme.motionDuration(context),
+          curve: Curves.easeOutCubic,
+          builder: (context, value, _) => Material(
+            key: ValueKey('bottom_nav_tile_${item.label}'),
+            animationDuration: Duration.zero,
+            color: Color.lerp(Colors.transparent, colors.page, value),
             borderRadius: BorderRadius.circular(24),
-            child: SizedBox.expand(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    selected ? item.selectedIcon : item.icon,
-                    semanticLabel: item.label,
-                    size: 24,
-                    color: Color.lerp(
-                      colors.textStrongSecondary, colors.brand, value,
+            child: InkWell(
+              onTap: widget.onTap,
+              splashFactory:
+                  reduced ? NoSplash.splashFactory : InkSparkle.splashFactory,
+              onHighlightChanged: (highlight) {
+                if (_pressed != highlight) {
+                  setState(() => _pressed = highlight);
+                }
+              },
+              borderRadius: BorderRadius.circular(24),
+              child: SizedBox.expand(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Icon(
+                          selected ? item.selectedIcon : item.icon,
+                          semanticLabel: item.label,
+                          size: 24,
+                          color: Color.lerp(
+                            colors.textStrongSecondary,
+                            colors.brand,
+                            value,
+                          ),
+                        ),
+                        if (badgeCount > 0)
+                          Positioned(
+                            key: ValueKey('bottom_nav_badge_${item.route}'),
+                            top: -5,
+                            right: -10,
+                            child: UnreadBadge(
+                              count: badgeCount,
+                              compact: true,
+                            ),
+                          ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    item.label,
-                    maxLines: 1,
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.2,
-                      fontWeight: FontWeight.lerp(
-                          FontWeight.w400, FontWeight.w600, value),
-                      color: Color.lerp(
-                          colors.textStrongSecondary, colors.brand, value),
-                      letterSpacing: 0,
+                    const SizedBox(height: 2),
+                    Text(
+                      item.label,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 11,
+                        height: 1.2,
+                        fontWeight: FontWeight.lerp(
+                          FontWeight.w400,
+                          FontWeight.w600,
+                          value,
+                        ),
+                        color: Color.lerp(
+                          colors.textStrongSecondary,
+                          colors.brand,
+                          value,
+                        ),
+                        letterSpacing: 0,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

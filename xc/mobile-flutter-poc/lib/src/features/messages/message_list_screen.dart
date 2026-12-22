@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../api/mobile_models.dart';
 import '../../data/mobile_repository.dart';
@@ -259,17 +260,6 @@ class ConversationRowTile extends StatelessWidget {
                             color: item.badgeColor == null
                                 ? colors.weChatOnline
                                 : Color(item.badgeColor!),
-                          ),
-                        ],
-                        if (hasUnread) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: colors.brand,
-                              shape: BoxShape.circle,
-                            ),
                           ),
                         ],
                       ],

@@ -185,9 +185,10 @@ class AndroidContentUriImageProvider
 }
 
 class UnreadBadge extends StatelessWidget {
-  const UnreadBadge({super.key, required this.count});
+  const UnreadBadge({super.key, required this.count, this.compact = false});
 
   final int count;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -195,20 +196,35 @@ class UnreadBadge extends StatelessWidget {
 
     final colors = AppTheme.colors(context);
     final label = count > 99 ? '99+' : '$count';
-    final badgeSize = count > 99 ? 25.0 : 21.0;
+    final minSize = compact ? 16.0 : (count > 99 ? 25.0 : 21.0);
+    final horizontalPadding = label.length > 1 ? (compact ? 4.5 : 6.0) : 0.0;
 
-    return Container(
-      width: badgeSize,
-      height: badgeSize,
-      decoration: BoxDecoration(color: colors.danger, shape: BoxShape.circle),
-      alignment: Alignment.center,
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.w800,
-          letterSpacing: 0,
+    return Semantics(
+      label: '$count 条未读消息',
+      child: Container(
+        constraints: BoxConstraints(minWidth: minSize, minHeight: minSize),
+        height: minSize,
+        padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+        decoration: BoxDecoration(
+          color: colors.danger,
+          borderRadius: BorderRadius.circular(minSize / 2),
+          border: Border.all(
+            color: colors.surface,
+            width: compact ? 1.25 : 1.5,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: compact ? 9.0 : 10.0,
+            height: 1.0,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
     );

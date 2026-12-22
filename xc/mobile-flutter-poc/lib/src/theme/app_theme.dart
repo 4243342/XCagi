@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 
 import 'design_tokens.generated.dart';
@@ -113,6 +114,17 @@ class AppTheme {
       sliderTheme: _sliderTheme(brand, divider),
       filledButtonTheme: _filledButtonTheme(),
       inputDecorationTheme: _inputDecorationTheme,
+      snackBarTheme: _snackBarTheme(
+        background: const Color(0xFF1F2329),
+        foreground: Colors.white,
+        actionColor: DesignTokens.colorsBrandPrimaryLight,
+      ),
+      textSelectionTheme: _textSelectionTheme(brand),
+      tooltipTheme: _tooltipTheme(
+        background: const Color(0xFF1F2329),
+        foreground: Colors.white,
+      ),
+      pageTransitionsTheme: _pageTransitionsTheme,
       textTheme: _typography(textPrimary),
     );
   }
@@ -203,6 +215,17 @@ class AppTheme {
       sliderTheme: _sliderTheme(darkBrand, darkBorder),
       filledButtonTheme: _filledButtonTheme(),
       inputDecorationTheme: _inputDecorationTheme,
+      snackBarTheme: _snackBarTheme(
+        background: const Color(0xFF2B2E35),
+        foreground: darkTextPrimary,
+        actionColor: darkBrand,
+      ),
+      textSelectionTheme: _textSelectionTheme(darkBrand),
+      tooltipTheme: _tooltipTheme(
+        background: const Color(0xFF2B2E35),
+        foreground: darkTextPrimary,
+      ),
+      pageTransitionsTheme: _pageTransitionsTheme,
       textTheme: _typography(darkTextPrimary),
     );
   }
@@ -285,6 +308,69 @@ class AppTheme {
       horizontal: DesignTokens.mobileGeometryInputPaddingX,
       vertical: DesignTokens.componentsInputPaddingY,
     ),
+  );
+
+  static SnackBarThemeData _snackBarTheme({
+    required Color background,
+    required Color foreground,
+    required Color actionColor,
+  }) =>
+      SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: background,
+        contentTextStyle: TextStyle(
+          color: foreground,
+          fontSize: DesignTokens.typographyBodyMediumSize,
+          height: DesignTokens.typographyBodyMediumLineHeight /
+              DesignTokens.typographyBodyMediumSize,
+          fontWeight: FontWeight.w400,
+          letterSpacing: 0,
+        ),
+        actionTextColor: actionColor,
+        elevation: DesignTokens.elevationLevel2,
+        insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(DesignTokens.radiusMedium),
+        ),
+      );
+
+  static TextSelectionThemeData _textSelectionTheme(Color primary) =>
+      TextSelectionThemeData(
+        cursorColor: primary,
+        selectionColor: primary.withValues(alpha: 0.22),
+        selectionHandleColor: primary,
+      );
+
+  static TooltipThemeData _tooltipTheme({
+    required Color background,
+    required Color foreground,
+  }) =>
+      TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 500),
+        preferBelow: true,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: background.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(DesignTokens.radiusSmall),
+        ),
+        textStyle: TextStyle(
+          color: foreground,
+          fontSize: DesignTokens.typographyLabelMediumSize,
+          height: 1.3,
+          fontWeight: FontWeight.w500,
+          letterSpacing: 0,
+        ),
+      );
+
+  static const _pageTransitionsTheme = PageTransitionsTheme(
+    builders: {
+      TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+      TargetPlatform.fuchsia: FadeForwardsPageTransitionsBuilder(),
+      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+      TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+      TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
+    },
   );
 
   static TextTheme _typography(Color color) {

@@ -1,4 +1,5 @@
 ## Unreleased
+- 提升移动端软件质感与交互体验：补齐全局浮动 `snackBarTheme`、品牌色 `textSelectionTheme`、`tooltipTheme` 与平台原生 `pageTransitionsTheme`（iOS/macOS 保留边缘侧滑返回）；底部导航胶囊新增「消息」未读数角标、触感反馈与按压缩放，再次点击「消息」支持刷新列表；升级 `UnreadBadge` 胶囊描边与读屏语义；优化消息列表搜索框无障碍语义与 `TextInputAction.search`、无匹配搜索空态及一键「清空搜索」、扩大清空按钮触控区域、拖动列表自动收起键盘并移除重复的第二枚蓝点（保持既有紧凑无分割线与无占位词视觉规范），同时为刷新/长按菜单/输入框发送停止/弹窗按钮补充轻触感反馈与窄屏安全边距。
 - 完善移动端正式版启动韧性与元数据：新增全局错误边界与脱敏兜底界面（`mobile_error_boundary.dart`），在 release 模式下接管 `FlutterError.onError`、`PlatformDispatcher.instance.onError` 与 `ErrorWidget.builder`（不泄露异常堆栈或敏感信息）；将既有 `bootstrapMobileAutonomy()` / `FlutterCrashGuard` 非阻塞接入 `XcagiMobileApp` 启动与释放生命周期（保留 `XcagiFlutterPocApp` 别名兼容）并收紧 release 日志输出；`verify_app_name.py` 扩展覆盖 HarmonyOS `app_name` 与 `EntryAbility_label`；同步更新 `pubspec.yaml` 描述为三端企业客户端（Android / iOS / HarmonyOS）。
 - 修复知识库 FAQ 备份恢复时大小写不同的问答被当成重复内容的问题，保留原始商品编号等知识及历史引用（#3264）。
 - 修复自动知识召回超过16库时遗漏授权资料却未标不完整的问题；保留预算、显式选库及已有证据，原目标台账记录未覆盖数量（#3260）。

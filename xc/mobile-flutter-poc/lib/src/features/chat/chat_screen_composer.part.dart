@@ -62,7 +62,11 @@ class _Composer extends StatelessWidget {
     final ink = colors.textPrimary;
     final tint = Color.alphaBlend(ink.withValues(alpha: .055), colors.surface);
     final tools = IconButton(
-      tooltip: '更多工具', onPressed: onToggleTools,
+      tooltip: '更多工具',
+      onPressed: () {
+        HapticFeedback.selectionClick();
+        onToggleTools();
+      },
       style: IconButton.styleFrom(backgroundColor: coreAssistant ? tint : null, foregroundColor: ink),
       icon: AnimatedRotation(turns: showTools ? .125 : 0, duration: motion,
           child: const Icon(AppIcons.add, size: 24, weight: 380)),
@@ -71,6 +75,20 @@ class _Composer extends StatelessWidget {
       valueListenable: controller,
       builder: (context, value, _) {
         final empty = !busy && value.text.trim().isEmpty;
+        final VoidCallback? activeSend = onSend == null
+            ? null
+            : () {
+                HapticFeedback.lightImpact();
+                onSend!();
+              };
+        void activeStop() {
+          HapticFeedback.mediumImpact();
+          onStop();
+        }
+        void activeVoice() {
+          HapticFeedback.selectionClick();
+          onVoice();
+        }
         return AnimatedSwitcher(
           duration: motion, switchInCurve: Curves.easeOutCubic,
           // 状态切换后立即移除旧操作，避免退出动画期间仍能点击发送或停止。
@@ -80,7 +98,7 @@ class _Composer extends StatelessWidget {
               ? IconButton.filled(
                   key: ValueKey((empty, busy)),
                   tooltip: empty ? '语音' : busy ? '停止' : '发送',
-                  onPressed: empty ? onVoice : busy ? onStop : onSend,
+                  onPressed: empty ? activeVoice : busy ? activeStop : activeSend,
                   style: IconButton.styleFrom(backgroundColor: ink, foregroundColor: colors.surface),
                   icon: Icon(empty ? AppIcons.activity : busy ? Icons.stop_rounded : Icons.arrow_upward_rounded,
                       size: 24, weight: 500))
@@ -92,7 +110,7 @@ class _Composer extends StatelessWidget {
                     backgroundColor: busy ? colorScheme.errorContainer : colors.brand,
                     foregroundColor: busy ? colorScheme.onErrorContainer : colorScheme.onPrimary,
                   ),
-                  onPressed: busy ? onStop : onSend,
+                  onPressed: busy ? activeStop : activeSend,
                   child: Text(busy ? '停止' : '发送', maxLines: 1,
                       style: TextStyle(fontSize: inputStyle?.fontSize,
                           height: textTheme.labelLarge?.height, fontWeight: textTheme.labelLarge?.fontWeight)),
@@ -144,8 +162,14 @@ class _Composer extends StatelessWidget {
                     Row(children: [
                       tools,
                       if (onIntelligence != null)
-                        IconButton(tooltip: '智能等级', onPressed: onIntelligence,
-                            icon: Icon(Icons.tune_rounded, color: ink, size: 21)),
+                        IconButton(
+                          tooltip: '智能等级',
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            onIntelligence!();
+                          },
+                          icon: Icon(Icons.tune_rounded, color: ink, size: 21),
+                        ),
                       Expanded(child: Align(alignment: Alignment.centerLeft,
                         child: onApproval == null ? null : Tooltip(message: '下一轮：$approvalLabel',
                           child: TextButton.icon(
@@ -153,7 +177,11 @@ class _Composer extends StatelessWidget {
                               backgroundColor: approvalLabel == '审批' ? tint : colors.brandContainer,
                               foregroundColor: approvalLabel == '审批' ? ink : colors.momentAccent,
                               padding: const EdgeInsets.symmetric(horizontal: 12)),
-                            onPressed: onApproval, icon: const Icon(Icons.verified_user_outlined, size: 17),
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              onApproval!();
+                            },
+                            icon: const Icon(Icons.verified_user_outlined, size: 17),
                             label: Text(approvalLabel, maxLines: 1),
                           )))),
                       send,
@@ -167,8 +195,14 @@ class _Composer extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    IconButton(tooltip: '语音', onPressed: onVoice,
-                        icon: Icon(AppIcons.mic, size: 22, color: colors.textStrongSecondary)),
+                    IconButton(
+                      tooltip: '语音',
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        onVoice();
+                      },
+                      icon: Icon(AppIcons.mic, size: 22, color: colors.textStrongSecondary),
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Container(
