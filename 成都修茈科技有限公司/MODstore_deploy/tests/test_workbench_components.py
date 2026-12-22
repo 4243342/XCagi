@@ -202,6 +202,15 @@ async def test_draft_disconnect_keeps_generation_running_in_background(monkeypat
         assert status["job_id"] == job_id
         assert status["status"] == "done"
         assert any(ev.get("event") == "pipeline_done" for ev in status["events"])
+        hist = await api.employee_ai_draft_history(user=SimpleNamespace(id=1))
+        assert any(item["id"] == job_id for item in hist["items"])
+        item = next(item for item in hist["items"] if item["id"] == job_id)
+        assert item["brief"] == "整理内部任务"
+        detail = await api.employee_ai_draft_history_item(job_id, SimpleNamespace(id=1))
+        assert detail["manifest"]["id"] == "bg"
+        assert any(ev.get("event") == "pipeline_done" for ev in detail["events"])
+        other = await api.employee_ai_draft_history(user=SimpleNamespace(id=2))
+        assert all(entry["id"] != job_id for entry in other["items"])
     finally:
         release.set()
         for job in jobs:

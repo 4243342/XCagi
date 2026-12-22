@@ -11,11 +11,12 @@
           class="maker-tab"
           :class="{ 'maker-tab--active': activeTab === tab.key }"
           :aria-selected="activeTab === tab.key"
-          @click="activeTab = tab.key"
+          @click="switchTab(tab.key)"
         >
           {{ tab.label }}
           <span v-if="tab.key === 'memory' && baseMemories.length" class="maker-tab__badge">{{ baseMemories.length }}</span>
           <span v-else-if="tab.key === 'draft' && draftPhaseLabel" class="maker-tab__badge">{{ draftPhaseLabel }}</span>
+          <span v-else-if="tab.key === 'history' && historyItems.length" class="maker-tab__badge">{{ historyItems.length }}</span>
         </button>
       </nav>
     </header>
@@ -262,6 +263,41 @@
         </ol>
       </div>
     </div>
+
+    <!-- 历史生成 -->
+    <div v-show="activeTab === 'history'" class="simple-maker__body">
+      <div class="maker-card maker-card--narrow maker-history">
+        <div class="maker-card__head maker-card__head--row">
+          <h2 class="maker-card__title">历史生成</h2>
+          <button type="button" class="btn maker-secondary-btn maker-btn-sm" :disabled="historyLoading" @click="loadHistory">
+            {{ historyLoading ? '加载中…' : '刷新' }}
+          </button>
+        </div>
+        <p v-if="historyError" class="maker-error" role="alert">{{ historyError }}</p>
+        <p v-else-if="historyLoading && !historyItems.length" class="maker-hint">加载中…</p>
+        <p v-else-if="!historyItems.length" class="maker-hint">还没有历史生成记录，生成一个员工后会记录在这里。</p>
+        <ul v-else class="maker-history-list">
+          <li v-for="item in historyItems" :key="item.id" class="maker-history-item">
+            <div class="maker-history-item__main">
+              <div class="maker-history-item__top">
+                <strong class="maker-history-item__name">{{ item.name || item.role || 'AI 员工' }}</strong>
+                <span v-if="item.role && item.role !== item.name" class="maker-history-item__role">{{ item.role }}</span>
+                <span class="maker-history-item__time">{{ formatHistoryTime(item.created_at) }}</span>
+              </div>
+              <p class="maker-history-item__brief" :title="item.brief">{{ item.brief || '（无需求描述）' }}</p>
+            </div>
+            <button
+              type="button"
+              class="btn maker-secondary-btn maker-btn-sm maker-history-item__open"
+              :disabled="busy || historyOpeningId === item.id"
+              @click="openHistoryItem(item)"
+            >
+              {{ historyOpeningId === item.id ? '打开中…' : '打开草稿' }}
+            </button>
+          </li>
+        </ul>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -293,6 +329,15 @@ interface ChatMessage {
   id: string
   role: 'assistant' | 'user'
   content: string
+}
+
+interface EmployeeDraftHistoryItem {
+  id: string
+  brief: string
+  suggested_id: string
+  name: string
+  role: string
+  created_at: number
 }
 
 const MAX_MEMORY_FILES = 6
@@ -330,9 +375,11 @@ const tabs = computed(() => [
   { key: 'requirement' as const, label: '需求与文件' },
   { key: 'memory' as const, label: '基础记忆' },
   { key: 'draft' as const, label: hasDraft.value ? '员工草稿' : '生成结果' },
+  { key: 'history' as const, label: '历史生成' },
 ])
 
-const activeTab = ref<'requirement' | 'memory' | 'draft'>('requirement')
+type MakerTab = 'requirement' | 'memory' | 'draft' | 'history'
+const activeTab = ref<MakerTab>('requirement')
 
 // ── 需求与生成 ─────────────────────────────────────────
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -375,6 +422,7 @@ onMounted(() => {
     if (prefill) requirement.value = prefill.slice(0, 2000)
   }
   void resumePendingDraft()
+  void loadHistory()
 })
 
 onBeforeUnmount(() => {
@@ -392,6 +440,67 @@ const draftPhaseLabel = computed(() => {
   if (phase === 'done') return '已生成'
   return ''
 })
+
+// ── 历史生成 ───────────────────────────────────────────
+const historyItems = ref<EmployeeDraftHistoryItem[]>([])
+const historyLoading = ref(false)
+const historyError = ref('')
+const historyOpeningId = ref('')
+
+function switchTab(key: MakerTab) {
+  activeTab.value = key
+  if (key === 'history') void loadHistory()
+}
+
+async function loadHistory() {
+  if (historyLoading.value) return
+  historyLoading.value = true
+  historyError.value = ''
+  try {
+    const res = await api.employeeAiDraftHistory(30)
+    historyItems.value = Array.isArray(res?.items) ? res.items : []
+  } catch (e: unknown) {
+    historyError.value = `加载历史失败：${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function formatHistoryTime(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return ''
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function openHistoryItem(item: EmployeeDraftHistoryItem) {
+  if (busy.value || historyOpeningId.value) return
+  historyError.value = ''
+  historyOpeningId.value = item.id
+  try {
+    const detail = await api.employeeAiDraftHistoryItem(item.id)
+    store.resetEmployeeDraftPipeline()
+    resetOnboarding()
+    const events = Array.isArray(detail?.events) ? detail.events : []
+    for (const ev of events) {
+      store.applyEmployeeDraftSseEvent(ev as Record<string, unknown>)
+    }
+    if (store.employeeDraftStatus.phase !== 'done' && detail?.manifest) {
+      store.employeeDraftStatus.phase = 'done'
+      store.employeeDraftStatus.manifest = detail.manifest
+    }
+    if (!store.employeeDraftStatus.manifest) {
+      store.employeeDraftStatus.phase = 'error'
+      store.employeeDraftStatus.fatalError = '历史记录缺少草稿数据，请重新生成'
+    }
+    if (detail?.brief || item.brief) requirement.value = detail?.brief || item.brief
+    activeTab.value = 'draft'
+  } catch (e: unknown) {
+    historyError.value = `打开历史草稿失败：${e instanceof Error ? e.message : String(e)}`
+  } finally {
+    historyOpeningId.value = ''
+  }
+}
 
 function applyTemplate(prompt: string) {
   requirement.value = prompt
@@ -1671,6 +1780,84 @@ async function confirmMemories() {
 .maker-onboard__detail {
   color: var(--maker-text-2);
   word-break: break-word;
+}
+
+.maker-history-list {
+  list-style: none;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.maker-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--maker-border, rgba(0, 0, 0, 0.1));
+  border-radius: 10px;
+  background: var(--maker-card-bg, rgba(255, 255, 255, 0.72));
+}
+
+.maker-history-item__main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.maker-history-item__top {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.maker-history-item__name {
+  color: var(--maker-text, #1f2328);
+  font-size: 0.88rem;
+}
+
+.maker-history-item__role {
+  color: var(--maker-text-2, #6b7280);
+  font-size: 0.75rem;
+}
+
+.maker-history-item__time {
+  margin-left: auto;
+  color: var(--maker-text-2, #6b7280);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+.maker-history-item__brief {
+  margin: 0;
+  color: var(--maker-text-2, #4b5563);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.maker-history-item__open {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 640px) {
+  .maker-history-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .maker-history-item__open {
+    align-self: flex-end;
+  }
 }
 
 @media (max-width: 900px) {

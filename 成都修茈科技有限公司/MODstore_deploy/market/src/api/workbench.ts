@@ -94,6 +94,30 @@ export const workbench = {
     req<{ job_id: string; status: string; events: Array<Record<string, unknown>> }>(
       `/api/workbench/employee-ai/draft/jobs/${encodeURIComponent(jobId)}`,
     ),
+  employeeAiDraftHistory: (limit = 30) =>
+    req<{
+      ok: boolean
+      items: Array<{
+        id: string
+        brief: string
+        suggested_id: string
+        name: string
+        role: string
+        created_at: number
+      }>
+    }>(`/api/workbench/employee-ai/draft/history?limit=${encodeURIComponent(String(limit))}`),
+  employeeAiDraftHistoryItem: (historyId: string) =>
+    req<{
+      ok: boolean
+      id: string
+      brief: string
+      suggested_id: string
+      name: string
+      role: string
+      created_at: number
+      manifest: Record<string, unknown> | null
+      events: Array<Record<string, unknown>>
+    }>(`/api/workbench/employee-ai/draft/history/${encodeURIComponent(historyId)}`),
   refineSystemPrompt: (body: { current_prompt: string; instruction: string; role_context?: string; provider?: string; model?: string }) =>
     req<{ improved_prompt?: string; diff_explanation?: string }>('/api/workbench/employee-ai/refine-prompt', {
       method: 'POST',

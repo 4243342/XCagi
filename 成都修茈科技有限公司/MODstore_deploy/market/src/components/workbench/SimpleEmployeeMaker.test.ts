@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const runEmployeeDraft = vi.fn()
@@ -9,8 +10,16 @@ const bindKnowledge = vi.fn()
 const syncTest = vi.fn()
 const resolveChatDefault = vi.fn()
 const llmChat = vi.fn()
+const draftHistory = vi.fn()
+const draftHistoryItem = vi.fn()
+const resetDraftPipeline = vi.fn()
+const applyDraftEvent = vi.fn()
 
-const storeState = vi.hoisted(() => ({ phase: 'idle' }))
+const storeState = vi.hoisted(() => ({
+  phase: 'idle',
+  manifest: null as Record<string, unknown> | null,
+  fatalError: '',
+}))
 
 vi.mock('../../api', () => ({
   api: {
@@ -20,6 +29,8 @@ vi.mock('../../api', () => ({
     employeeSyncTest: (...args: unknown[]) => syncTest(...args),
     llmResolveChatDefault: (...args: unknown[]) => resolveChatDefault(...args),
     llmChat: (...args: unknown[]) => llmChat(...args),
+    employeeAiDraftHistory: (...args: unknown[]) => draftHistory(...args),
+    employeeAiDraftHistoryItem: (...args: unknown[]) => draftHistoryItem(...args),
   },
 }))
 
@@ -28,12 +39,17 @@ vi.mock('../../composables/useAgentLoop', () => ({
   loadPendingEmployeeDraft: () => null,
 }))
 
-vi.mock('../../stores/workbench', () => ({
-  useWorkbenchStore: () => ({
-    employeeDraftStatus: { phase: storeState.phase },
-    currentRun: null,
-  }),
-}))
+vi.mock('../../stores/workbench', () => {
+  const reactiveState = reactive(storeState)
+  return {
+    useWorkbenchStore: () => ({
+      employeeDraftStatus: reactiveState,
+      currentRun: null,
+      resetEmployeeDraftPipeline: (...args: unknown[]) => resetDraftPipeline(...args),
+      applyEmployeeDraftSseEvent: (...args: unknown[]) => applyDraftEvent(...args),
+    }),
+  }
+})
 
 vi.mock('./EmployeeAiDraftReview.vue', () => ({
   default: {
@@ -87,7 +103,11 @@ import SimpleEmployeeMaker from './SimpleEmployeeMaker.vue'
 describe('SimpleEmployeeMaker', () => {
   beforeEach(() => {
     storeState.phase = 'idle'
+    storeState.manifest = null
+    storeState.fatalError = ''
     vi.clearAllMocks()
+    draftHistory.mockResolvedValue({ ok: true, items: [] })
+    draftHistoryItem.mockResolvedValue({ ok: true })
     runEmployeeDraft.mockResolvedValue({ runId: 'run-1', abort: vi.fn() })
     extractText.mockResolvedValue({ text: '退换货政策：七天无理由' })
     uploadDocument.mockResolvedValue({ id: 'doc-1' })
@@ -114,8 +134,53 @@ describe('SimpleEmployeeMaker', () => {
     expect(wrapper.find('textarea#maker-requirement').exists()).toBe(true)
     expect(wrapper.find('[data-testid="maker-file-input"]').exists()).toBe(true)
     const tabs = wrapper.findAll('.maker-tab')
-    expect(tabs.map((t) => t.text())).toEqual(['需求与文件', '基础记忆', '生成结果'])
+    expect(tabs.map((t) => t.text())).toEqual(['需求与文件', '基础记忆', '生成结果', '历史生成'])
     expect(wrapper.find('.maker-submit').attributes('disabled')).toBeDefined()
+  })
+
+  it('lists generation history and restores a past draft', async () => {
+    const created = Math.floor(Date.now() / 1000)
+    draftHistory.mockResolvedValue({
+      ok: true,
+      items: [
+        {
+          id: 'hist-1',
+          brief: '做一个售后客服员工',
+          suggested_id: 'cs-emp',
+          name: '售后小美',
+          role: '售后客服',
+          created_at: created,
+        },
+      ],
+    })
+    draftHistoryItem.mockResolvedValue({
+      ok: true,
+      id: 'hist-1',
+      brief: '做一个售后客服员工',
+      suggested_id: 'cs-emp',
+      name: '售后小美',
+      role: '售后客服',
+      created_at: created,
+      manifest: { id: 'cs-emp', version: '1.0.0' },
+      events: [
+        { event: 'stage_done', stage: 'parse_intent', data: { id: 'cs-emp', name: '售后小美' } },
+        { event: 'pipeline_done', stage: 'pipeline', manifest: { id: 'cs-emp', version: '1.0.0' } },
+      ],
+    })
+    const wrapper = mount(SimpleEmployeeMaker)
+    await flushPromises()
+    const tabs = wrapper.findAll('.maker-tab')
+    expect(tabs[3].text()).toContain('历史生成')
+    await tabs[3].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.maker-history-list').text()).toContain('售后小美')
+    expect(wrapper.find('.maker-history-list').text()).toContain('做一个售后客服员工')
+    await wrapper.find('.maker-history-item__open').trigger('click')
+    await flushPromises()
+    expect(resetDraftPipeline).toHaveBeenCalled()
+    expect(applyDraftEvent).toHaveBeenCalledTimes(2)
+    expect(storeState.phase).toBe('done')
+    expect(wrapper.find('.draft-review-publish-stub').exists()).toBe(true)
   })
 
   it('submits requirement together with extracted attachment text', async () => {
