@@ -157,19 +157,23 @@ def fence_time_observations(db, run) -> bool:
             synchronize_session=False,
         ) != 1:
             return False
-    # Acquire the writer fence before comparing fresh payloads. Queue locks
-    # precede child locks, which precede the parent CAS in this transaction.
+    # SQLite holds a single writer for the entire transaction. Touch one child
+    # before reading every payload. PostgreSQL must lock each row in order.
     children = reads["children"]
     ordered = sorted(children)
+    dialect = db.get_bind().dialect.name if ordered else None
     for start in range(0, len(ordered), 200):
         ids = ordered[start : start + 200]
         rows = db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(ids))
-        if db.get_bind().dialect.name == "postgresql":
+        if dialect == "postgresql":
             rows = rows.order_by(AgentRunRecord.run_id.collate("C")).with_for_update(key_share=True)
-        elif rows.update(
-            {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
-        ) != len(ids):
-            return False
+        elif dialect != "sqlite" or start == 0:
+            targets, count = rows, len(ids)
+            if dialect == "sqlite":
+                targets, count = db.query(AgentRunRecord).filter_by(run_id=ids[0]), 1
+            changed = targets.update({AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False)
+            if changed != count:
+                return False
         locked = {row.run_id: row for row in rows.populate_existing()}
         for identity in ids:
             record = locked.get(identity)

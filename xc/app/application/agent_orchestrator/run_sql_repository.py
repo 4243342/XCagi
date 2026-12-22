@@ -1056,17 +1056,9 @@ class SQLAlchemyAgentRunRepository:
 
                 if not fence_unleased_observation(db, run.run_id):
                     return False
-            if skip_unchanged or require_uncontrolled:
-                return self.save_if_unchanged_in_session(
-                    db,
-                    run,
-                    previous,
-                    allow_safe_retry=allow_safe_retry,
-                    skip_unchanged=skip_unchanged,
-                    require_uncontrolled=require_uncontrolled,
-                )
             return self.save_if_unchanged_in_session(
-                db, run, previous, allow_safe_retry=allow_safe_retry
+                db, run, previous, allow_safe_retry=allow_safe_retry,
+                skip_unchanged=skip_unchanged, require_uncontrolled=require_uncontrolled,
             )
 
     def commit_plan_revision(
@@ -1278,41 +1270,11 @@ class SQLAlchemyAgentRunRepository:
         skip_unchanged: bool = False,
         require_uncontrolled: bool = False,
     ) -> bool:
-        from app.application.agent_runtime.verification_budget import fence_time_observations
-        from app.db.models.agent import AgentRunRecord
-
-        # 同一事务里会连续做两次 CAS（先落等待态，再落续跑请求）；先把前一次
-        # 写入刷到数据库，避免 payload_json 过滤条件读到旧快照而误判冲突。
-        db.flush()
-        if run.run_id != previous.run_id or not fence_time_observations(db, run):
+        if run.run_id != previous.run_id:
             return False
-        if run.metadata.get("subtask_contract") != previous.metadata.get("subtask_contract"):
-            from app.application.agent_orchestrator.subtask_contract_sql import lock_subtask_parent
-
-            lock_subtask_parent(db, run)
-        record = db.get(AgentRunRecord, previous.run_id)
-        if record is None:
-            return False
-        current = self._record_to_run(record)
-        if current is None or current.to_dict() != previous.to_dict():
-            return False
-        matched = (
-            db.query(AgentRunRecord)
-            .filter(
-                AgentRunRecord.run_id == previous.run_id,
-                AgentRunRecord.payload_json == record.payload_json,
-            )
-            .update({AgentRunRecord.status: record.status}, synchronize_session=False)
-        )
-        if matched != 1:
-            return False
-        if require_uncontrolled:
-            # request_task_control takes this same run fence before publishing intent.
-            command = self._latest_control_record(db, previous.run_id)
-            if control_stops_execution(command):
-                return False
+        # An unchanged poll still validates the entire read set but does not publish.
         if skip_unchanged and (run is previous or run.to_dict() == previous.to_dict()):
-            return True
+            return self._lock_expected(db, run, previous, require_uncontrolled) is not None
         try:
             self.save_in_session(
                 db,
@@ -1323,10 +1285,32 @@ class SQLAlchemyAgentRunRepository:
                 checkpoint_recovery_at=checkpoint_recovery_at,
                 allow_plan_revision=allow_plan_revision,
                 require_requested_status=True,
+                expected=previous,
+                require_uncontrolled=require_uncontrolled,
             )
         except LegacyTransitionError:
             return False
         return True
+
+    def _lock_expected(
+        self, db: Session, run: AgentRun, expected: AgentRun, require_uncontrolled: bool
+    ):
+        """Lock once, in queue/child/parent order, through the same transaction's task write."""
+        from app.application.agent_orchestrator.subtask_contract_sql import lock_subtask_parent
+        from app.application.agent_runtime.verification_budget import fence_time_observations
+
+        db.flush()  # A prior CAS can still be pending in this transaction.
+        if run.run_id != expected.run_id or not fence_time_observations(db, run):
+            return None
+        if run.metadata.get("subtask_contract") != expected.metadata.get("subtask_contract"):
+            lock_subtask_parent(db, run)
+        record = self._lock_run_record(db, run.run_id)
+        current = self._record_to_run(record) if record is not None else None
+        if current is None or current.to_dict() != expected.to_dict():
+            return None
+        if require_uncontrolled and control_stops_execution(self._latest_control_record(db, run.run_id)):
+            return None
+        return record, current
 
     def save_in_session(
         self,
@@ -1338,6 +1322,8 @@ class SQLAlchemyAgentRunRepository:
         allow_verified_xiaox_recovery: bool = False,
         checkpoint_recovery_at: str | None = None,
         require_requested_status: bool = False,
+        expected: AgentRun | None = None,
+        require_uncontrolled: bool = False,
         allow_plan_revision: bool = False,
     ) -> None:
         """Lock then persist in the caller's transaction, preserving concurrent receipts."""
@@ -1352,20 +1338,26 @@ class SQLAlchemyAgentRunRepository:
         from app.application.agent_runtime.verification_budget import fence_time_observations
         from app.db.models.agent import AgentRunRecord
 
-        context = run.metadata.get("runtime_context") or {}
-        if (
-            not isinstance(context, dict)
-            or context.get("parent_run_id")
-            or str(run.status).strip() in AGENT_TERMINAL_STATES
-        ) and db.scalar(select(AgentRunRecord.run_id).filter_by(run_id=run.run_id)) is None:
-            # 终态业务结果属于子任务最终回执的一部分，必须先于父回执快照生成。
-            ensure_terminal_business_result(run)
-            bind_new_subtask(db, self, run)
+        if expected is not None:
+            locked = self._lock_expected(db, run, expected, require_uncontrolled)
+            if locked is None:
+                raise LegacyTransitionError("原任务或计时证据已变化")
+            record, previous = locked
+        else:
+            context = run.metadata.get("runtime_context") or {}
+            if (
+                not isinstance(context, dict)
+                or context.get("parent_run_id")
+                or str(run.status).strip() in AGENT_TERMINAL_STATES
+            ) and db.scalar(select(AgentRunRecord.run_id).filter_by(run_id=run.run_id)) is None:
+                # 终态业务结果属于子任务最终回执的一部分，必须先于父回执快照生成。
+                ensure_terminal_business_result(run)
+                bind_new_subtask(db, self, run)
 
-        if not fence_time_observations(db, run):
-            raise ValueError("original activity evidence changed before SQL commit")
-        record = self._lock_run_record(db, run.run_id)
-        previous = self._record_to_run(record) if record is not None else None
+            if not fence_time_observations(db, run):
+                raise ValueError("original activity evidence changed before SQL commit")
+            record = self._lock_run_record(db, run.run_id)
+            previous = self._record_to_run(record) if record is not None else None
         if (
             run.status == "waiting_user"
             or previous

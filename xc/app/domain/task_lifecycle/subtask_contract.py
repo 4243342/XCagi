@@ -407,9 +407,12 @@ def validate_contract_output(
     value: Any, output: Any, *, output_schema: dict[str, Any] | None = None
 ) -> None:
     contract = validate_contract(value)
-    _validate_data(
-        output_schema if output_schema is not None else contract.output_schema, output, "output"
-    )
+    schema = contract.output_schema if output_schema is None else output_schema
+    _validate_data(schema, output, "output")
+    # An empty envelope adds no constraint. A nested format callback may have mutated the data.
+    if contract.delivery_kind == "envelope" and not contract.delivery_schema:
+        if '"format"' not in json.dumps(schema):
+            return
     delivery = output
     if contract.delivery_kind == "json_text":
         result = output.get("xiaox_result") if isinstance(output, dict) else None
