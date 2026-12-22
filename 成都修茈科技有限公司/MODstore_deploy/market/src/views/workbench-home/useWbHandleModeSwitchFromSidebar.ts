@@ -1,5 +1,4 @@
 import { computed, onMounted, onActivated, onDeactivated, onUnmounted, onBeforeUnmount, nextTick, watch } from 'vue'
-import { parseWbGearQuery } from '../../domain/clientWorkshops'
 import { readPlatformChatModePreference } from '../../utils/workbenchPlatformChatMode'
 import { loadActiveBotId } from '../../utils/agentBots'
 import { loadPersonalSettings, applyThemeToDocument } from '../../utils/personalSettings'
@@ -288,9 +287,10 @@ function handleModeSwitchFromSidebar(e: Event) {
   }, 30)
 }
 function applyWbGearFromRoute() {
-  const gear = parseWbGearQuery(route.query.wbGear)
-  if (!gear) return
-  handleModeSwitchFromSidebar(new CustomEvent('wb-mode-switch', { detail: gear }))
+  // 工作台首页已收敛为智能对话单页，忽略历史 wbGear 档位参数
+  if (wbSidebar.activeMode !== 'direct') {
+    handleModeSwitchFromSidebar(new CustomEvent('wb-mode-switch', { detail: 'direct' }))
+  }
 }
 watch(
   () => route.query.wbGear,

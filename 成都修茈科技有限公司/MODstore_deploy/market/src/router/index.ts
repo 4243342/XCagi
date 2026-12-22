@@ -104,9 +104,8 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/customer-service',
     name: 'customer-service',
-    // Compatibility name for historical links and login return. No separate page.
-    component: { render: () => null },
-    meta: { layout: 'public' },
+    // 旧客服空壳入口清退，兼容历史链接与登录返回。
+    redirect: { name: 'workbench-home' },
   },
   {
     path: '/refunds',
@@ -143,8 +142,8 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/workflow',
     name: 'workflow',
-    component: () => import('../views/WorkflowView.vue'),
-    meta: { auth: true },
+    // 旧版自动化任务页清退，统一进入「模块制作 · Skill 组」。
+    redirect: { name: 'workbench-unified', query: { focus: 'modules', type: 'workflow' } },
   },
   {
     path: '/workflow/v2/:id',
@@ -182,7 +181,7 @@ const routes: RouteRecordRaw[] = [
     children: [
       // Default /workbench → 原主界面（三档对话）
       { path: '', redirect: { name: 'workbench-home' } },
-      // /workbench/home → 原主界面（三档对话）
+      // /workbench/home → 工作台对话页（桌面端智能对话同款）
       {
         path: 'home',
         name: 'workbench-home',
@@ -246,7 +245,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'materials',
         name: 'workbench-materials',
-        component: () => import('../views/MyMaterialsView.vue'),
+        redirect: { name: 'workbench-home' },
       },
       {
         path: 'change-requests',
@@ -257,7 +256,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'my-materials',
         name: 'workbench-my-materials',
-        redirect: { name: 'workbench-materials' },
+        redirect: { name: 'workbench-home' },
       },
       {
         path: 'script-workflows',
@@ -396,8 +395,8 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/knowledge',
     name: 'knowledge',
-    component: () => import('../views/KnowledgeManagerView.vue'),
-    meta: { auth: true },
+    // 前台知识库管理入口清退；后端知识库与员工知识绑定能力保留。
+    redirect: { name: 'workbench-home' },
   },
   {
     path: '/ai-test',

@@ -1,37 +1,41 @@
 <template>
-  <div class="wb-home">
+  <div class="wb-home wb-home--smart-chat" :class="{ 'wb-home--side-open': sidePanelOpen }">
     <WbSceneHeader :wb="wb" />
+    <div class="wb-smart-chat-topbar">
+      <WbQuickActions :wb="wb" />
+      <button
+        type="button"
+        class="wb-smart-chat-panel-toggle"
+        :class="{ 'wb-smart-chat-panel-toggle--on': sidePanelOpen }"
+        :aria-expanded="sidePanelOpen"
+        @click="sidePanelOpen = !sidePanelOpen"
+      >
+        任务 / 会话
+      </button>
+    </div>
     <main class="wb-main-area">
       <div class="wb-mode-content">
         <section
-          v-if="wbSidebar.activeMode !== 'voice'"
           class="wb-mode-scene"
           :class="{
-            'wb-mode-scene--direct-flow': showDirectStyleConversation && directMessages.length,
-            'wb-mode-scene--direct-empty': showDirectStyleConversation && !directMessages.length,
-            'wb-mode-scene--make-platform': showMakePlatformCasualChat,
-            'wb-mode-scene--make-flow': wbSidebar.activeMode === 'make' && !platformChatMode && makeHasActiveTask,
+            'wb-mode-scene--direct-flow': directMessages.length,
+            'wb-mode-scene--direct-empty': !directMessages.length,
           }"
           :style="directFontPxStyle"
         >
           <WbSceneTeleports :wb="wb" />
-          <template v-if="showDirectStyleConversation">
-              <WbDirectEmpty :wb="wb" />
-              <WbDirectShell :wb="wb" />
-
-              <WbDirectModals :wb="wb" />
-          </template>
-
-        <template v-if="wbSidebar.activeMode === 'make' && !wbNav.isMobile && !platformChatMode">
-          <WbPlanPanel :wb="wb" />
-
-      <WbPlanPanels :wb="wb" />
-
-      <WbPlanComposer :wb="wb" />
-        </template>
+          <WbDirectEmpty :wb="wb" />
+          <WbDirectShell :wb="wb" />
+          <WbDirectModals :wb="wb" />
         </section>
-
-            <WbVoiceScene :wb="wb" />
+        <button
+          v-if="sidePanelOpen"
+          type="button"
+          class="wb-smart-chat-backdrop"
+          aria-label="关闭任务与会话面板"
+          @click="sidePanelOpen = false"
+        />
+        <WbChatSidePanel v-if="sidePanelOpen" :wb="wb" @close="sidePanelOpen = false" />
       </div>
     </main>
 
@@ -42,6 +46,7 @@
 <script setup lang="ts">
 import './workbench-home-v7.css'
 import './workbench-home-ux.css'
+import { ref } from 'vue'
 import type { Ref } from 'vue'
 import { assembleWorkbenchHome } from './workbench-home/assemble'
 import WbSceneHeader from './workbench-home/WbSceneHeader.vue'
@@ -49,13 +54,16 @@ import WbSceneTeleports from './workbench-home/WbSceneTeleports.vue'
 import WbDirectEmpty from './workbench-home/WbDirectEmpty.vue'
 import WbDirectShell from './workbench-home/WbDirectShell.vue'
 import WbDirectModals from './workbench-home/WbDirectModals.vue'
-import WbPlanPanel from './workbench-home/WbPlanPanel.vue'
-import WbPlanPanels from './workbench-home/WbPlanPanels.vue'
-import WbPlanComposer from './workbench-home/WbPlanComposer.vue'
-import WbVoiceScene from './workbench-home/WbVoiceScene.vue'
 import WbRootTeleports from './workbench-home/WbRootTeleports.vue'
+import WbQuickActions from './workbench-home/WbQuickActions.vue'
+import WbChatSidePanel from './workbench-home/WbChatSidePanel.vue'
 
 const wb = assembleWorkbenchHome()
+
+// 工作台首页已收敛为「智能对话」单页，不再提供聊 / 做 / 说三档
+wb.wbSidebar.setActiveMode('direct')
+
+const sidePanelOpen = ref(typeof window === 'undefined' ? false : window.innerWidth > 1024)
 
 const {
   suggestModIdFromText, LLM_CATEGORY_ORDER, router, route, wbSidebar, wbNav, draft, displayName,

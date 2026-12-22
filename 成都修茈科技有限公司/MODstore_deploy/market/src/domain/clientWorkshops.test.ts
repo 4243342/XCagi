@@ -11,9 +11,10 @@ import {
 } from './clientWorkshops'
 
 describe('clientWorkshops', () => {
-  it('seeds seven enabled workshops', () => {
-    expect(CLIENT_WORKSHOPS.length).toBe(7)
-    expect(listClientWorkshops().length).toBe(7)
+  it('seeds six enabled workshops without the retired materials entry', () => {
+    expect(CLIENT_WORKSHOPS.length).toBe(6)
+    expect(listClientWorkshops().length).toBe(6)
+    expect(getClientWorkshop('wb-materials')).toBeUndefined()
   })
 
   it('gear workshops use wbGear query on workbench-home', () => {

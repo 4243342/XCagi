@@ -93,7 +93,6 @@ vi.mock('./composables/useStreamingTts', () => ({
 
 import AdminAiAccountsView from './views/AdminAiAccountsView.vue'
 import AdminCustomerServiceView from './views/AdminCustomerServiceView.vue'
-import MyMaterialsView from './views/MyMaterialsView.vue'
 import MyEmployeesView from './views/MyEmployeesView.vue'
 import DeveloperWebhooksPanel from './views/developer/DeveloperWebhooksPanel.vue'
 import RegisterView from './views/public/RegisterView.vue'
@@ -497,90 +496,6 @@ describe('low coverage admin and developer views, round 2', () => {
     vm.integrationConfigText = '{}'
     await vm.saveIntegration()
     expect(apiMock.customerServiceCreateIntegration).toHaveBeenCalled()
-  })
-
-  it('covers material library list, upload, clipboard, download, edit, delete and TTS paths', async () => {
-    const wrapper = mount(MyMaterialsView, { ...globalMount, attachTo: document.body })
-    await flushPromises()
-    const vm = wrapper.vm as UnsafeTestValue
-    const item = vm.items[0]
-
-    expect(vm.kindLabel('audio')).toBe('音频')
-    expect(vm.kindLabel('custom')).toBe('custom')
-    expect(vm.formatSize(0)).toBe('0 B')
-    expect(vm.formatSize(2048)).toContain('KB')
-    expect(vm.formatSize(2 * 1024 * 1024)).toContain('MB')
-    expect(vm.formatTime('bad-date')).toBeTruthy()
-    expect(vm.employeeSummary(item)).toContain('emp_a')
-
-    vm.copyDownloadPath(5)
-    await flushPromises()
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('/api/workbench/studio-assets/5/file')
-
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
-    })
-    vm.copyDownloadPath(5)
-    await flushPromises()
-    expect(vm.listError).toContain('复制失败')
-
-    await vm.downloadBlob(item)
-    expect(URL.createObjectURL).toHaveBeenCalled()
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:asset')
-
-    vm.openEdit(item)
-    vm.editNote = 'new note'
-    vm.editEmployees = 'emp_x, emp_y, '
-    await vm.saveEdit()
-    expect(apiMock.patchStudioAssetMetadata).toHaveBeenCalledWith(5, {
-      note: 'new note',
-      linked_employee_ids: ['emp_x', 'emp_y'],
-    })
-
-    const input = document.createElement('input')
-    await vm.onPickUpload({
-      target: Object.assign(input, { files: [new File(['x'], 'clip.txt')] }),
-    })
-    expect(apiMock.uploadStudioAsset).toHaveBeenCalled()
-
-    vm.confirmDelete(item)
-    await flushPromises()
-    expect(apiMock.deleteStudioAsset).toHaveBeenCalledWith(5)
-
-    await vm.playTts()
-    expect(streamingSpeakMock).toHaveBeenCalled()
-  })
-
-  it('covers material library error branches', async () => {
-    apiMock.listStudioAssets.mockRejectedValueOnce(new Error('list failed'))
-    const wrapper = mount(MyMaterialsView, globalMount)
-    await flushPromises()
-    const vm = wrapper.vm as UnsafeTestValue
-    expect(vm.listError).toContain('list failed')
-
-    apiMock.downloadStudioAssetBlob.mockRejectedValueOnce(new Error('download failed'))
-    await vm.downloadBlob({ id: 88, filename: 'x.bin' })
-    expect(vm.listError).toContain('download failed')
-
-    apiMock.patchStudioAssetMetadata.mockRejectedValueOnce(new Error('patch failed'))
-    vm.editId = 88
-    await vm.saveEdit()
-    expect(vm.listError).toContain('patch failed')
-
-    apiMock.uploadStudioAsset.mockRejectedValueOnce(new Error('upload failed'))
-    const input = document.createElement('input')
-    await vm.onPickUpload({ target: Object.assign(input, { files: [new File(['x'], 'bad.txt')] }) })
-    expect(vm.listError).toContain('upload failed')
-
-    apiMock.deleteStudioAsset.mockRejectedValueOnce(new Error('delete failed'))
-    vm.confirmDelete({ id: 88, filename: 'bad.txt' })
-    await flushPromises()
-    expect(vm.listError).toContain('delete failed')
-
-    streamingSpeakMock.mockRejectedValueOnce(new Error('speak failed'))
-    await vm.playTts()
-    expect(vm.listError).toContain('speak failed')
   })
 
   it('covers employee list visibility, routing, delete and purge flows', async () => {

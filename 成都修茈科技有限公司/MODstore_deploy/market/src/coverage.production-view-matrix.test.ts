@@ -81,7 +81,6 @@ vi.mock('./application/openApiConnectorsApi', () => {
 })
 
 import OpenApiConnectorsPanel from './components/workbench/OpenApiConnectorsPanel.vue'
-import KnowledgeManagerView from './views/KnowledgeManagerView.vue'
 import CustomerServiceView from './corp-butler/CustomerServiceWorkspace.vue'
 import AccountSettingsView from './views/AccountSettingsView.vue'
 import FloatingAgentPanel from './components/floating-agent/FloatingAgentPanel.vue'
@@ -138,7 +137,6 @@ async function mountSurface(component: UnsafeTestValue, path = '/', props: Recor
 
 const surfaces = [
   ['OpenAPI connectors', OpenApiConnectorsPanel, {}],
-  ['knowledge manager', KnowledgeManagerView, {}],
   ['customer service', CustomerServiceView, {}],
   ['account settings', AccountSettingsView, {}],
   ['floating agent panel', FloatingAgentPanel, { handleInput: vi.fn(async () => undefined) }],
@@ -383,94 +381,6 @@ describe('reachable production view matrix', () => {
     apiState.responses.openApiPublish = () => Promise.reject(new Error('publish denied'))
     await vm.handlePublish()
     expect(vm.publishMessage).toContain('publish denied')
-    wrapper.unmount()
-  })
-
-  it('executes knowledge collection, sharing, document and failure lifecycles', async () => {
-    const mine = {
-      id: 11,
-      owner_kind: 'user',
-      owner_id: '',
-      name: 'Sales knowledge',
-      description: 'Verified sales documents',
-      visibility: 'private',
-      embedding_model: 'text-embedding-3-small',
-      embedding_dim: 1536,
-      chunk_count: 3,
-      created_at: 1_776_556_800,
-      updated_at: 1_776_556_900,
-    }
-    const shared = {
-      ...mine,
-      id: 12,
-      owner_kind: 'employee',
-      owner_id: 'emp-1',
-      visibility: 'shared',
-    }
-    const publicCollection = { ...mine, id: 13, owner_id: '2', visibility: 'public' }
-    const document = {
-      doc_id: 'doc-1',
-      filename: 'orders.csv',
-      size_bytes: 2048,
-      chunk_count: 3,
-      created_at: 1_776_556_800,
-    }
-    apiState.responses = {
-      knowledgeV2Status: { ok: true, collections: 3, chunks: 3 },
-      knowledgeV2ListCollections: { collections: [mine, shared, publicCollection] },
-      knowledgeV2ListDocuments: { documents: [document] },
-      knowledgeV2CreateCollection: { id: 14 },
-      knowledgeV2ShareCollection: { ok: true },
-      knowledgeV2DeleteCollection: { ok: true },
-      knowledgeV2DeleteDocument: { ok: true },
-      knowledgeV2UploadDocument: { ok: true },
-    }
-    const wrapper = await mountSurface(KnowledgeManagerView)
-    const vm = setupState(wrapper)
-
-    expect(vm.ownerKindLabel('employee')).toBe('AI 员工')
-    expect(vm.ownerKindLabel('custom')).toBe('custom')
-    expect(vm.visibilityLabel('public')).toBe('公开可读')
-    expect(vm.formatBytes(0)).toBe('0 B')
-    expect(vm.formatBytes(2048)).toContain('KB')
-    expect(vm.formatBytes(2 * 1024 * 1024)).toContain('MB')
-    expect(vm.formatDate(mine.created_at)).toBeTruthy()
-    expect(vm.formatDate(0)).toBe('')
-    expect(vm.canAdmin(mine)).toBe(true)
-    expect(vm.canWrite(shared)).toBe(false)
-
-    await vm.toggleCollection(mine)
-    expect(vm.docsByColl[11].docs).toHaveLength(1)
-    await vm.toggleCollection(mine)
-    vm.openCreateModal()
-    vm.createForm.name = 'Product knowledge'
-    await vm.submitCreate()
-    vm.openShareModal(mine)
-    vm.shareForm.grantee_kind = 'employee'
-    vm.shareForm.grantee_id = 'emp-2'
-    vm.shareForm.permission = 'write'
-    await vm.submitShare()
-    vm.openShareModal(mine)
-    vm.closeShareModal()
-    await vm.deleteDoc(mine, document)
-    await vm.onPickFile(
-      {
-        target: { files: [new File(['order,total\nA,10'], 'orders.csv')], value: 'orders.csv' },
-      } as unknown as Event,
-      mine,
-    )
-    await vm.deleteCollection(mine)
-
-    apiState.responses.knowledgeV2ListDocuments = () => Promise.reject(new Error('documents unavailable'))
-    await vm.loadDocs(shared)
-    expect(vm.docsByColl[12].error).toContain('documents unavailable')
-    apiState.responses.knowledgeV2CreateCollection = () => Promise.reject(new Error('create denied'))
-    await vm.submitCreate()
-    expect(vm.createError).toContain('create denied')
-    vm.openShareModal(shared)
-    apiState.responses.knowledgeV2ShareCollection = () => Promise.reject(new Error('share denied'))
-    await vm.submitShare()
-    expect(vm.shareError).toContain('share denied')
     wrapper.unmount()
   })
 

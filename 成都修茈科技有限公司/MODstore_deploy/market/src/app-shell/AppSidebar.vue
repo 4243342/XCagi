@@ -79,21 +79,6 @@ const { balance } = storeToRefs(walletStore)
 
     <div class="wb-sidebar-divider"></div>
 
-    <div class="wb-sidebar-modes">
-      <button type="button" class="wb-sidebar-mode-btn" :class="{ 'wb-sidebar-mode-btn--active': wbSidebar.activeMode === 'direct' }" @click="$emit('mode-click', 'direct')">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 4h12M2 8h8M2 12h5"/></svg>
-        <span>聊</span>
-      </button>
-      <button type="button" class="wb-sidebar-mode-btn" :class="{ 'wb-sidebar-mode-btn--active': wbSidebar.activeMode === 'make' }" @click="$emit('mode-click', 'make')">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="1.5" y="1.5" width="13" height="13" rx="2"/><path d="M8 5v6M5 8h6"/></svg>
-        <span>做</span>
-      </button>
-      <button type="button" class="wb-sidebar-mode-btn" :class="{ 'wb-sidebar-mode-btn--active': wbSidebar.activeMode === 'voice' }" @click="$emit('mode-click', 'voice')">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 2v8"/><path d="M5 6a3 3 0 016 0v2a3 3 0 01-6 0V6z"/><path d="M2 10v1a6 6 0 0012 0v-1"/></svg>
-        <span>说</span>
-      </button>
-    </div>
-
     <div class="wb-sidebar-bottom">
       <SidebarCustomerLinks
         :route-name="String(route.name || '')"

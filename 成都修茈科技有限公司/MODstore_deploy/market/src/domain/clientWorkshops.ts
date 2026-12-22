@@ -90,15 +90,6 @@ const CLIENT_WORKSHOPS_SEED: ClientWorkshop[] = [
     route: { name: 'workbench-employees' },
     tags: ['功能页'],
   },
-  {
-    id: 'wb-materials',
-    label: '我的素材',
-    description: '素材与知识资产。',
-    kind: 'page',
-    enabled: true,
-    route: { name: 'workbench-materials' },
-    tags: ['功能页'],
-  },
 ]
 
 export const CLIENT_WORKSHOPS: readonly ClientWorkshop[] = Object.freeze(CLIENT_WORKSHOPS_SEED.map((w) => Object.freeze({ ...w })))
