@@ -198,23 +198,13 @@ def store_employee_denial(
             "error": "商店员工只执行本商品声明的技能",
         }
 
-    from app.db import HostSessionLocal
-    from app.db.models.user import Session as UserSession
-    from app.infrastructure.auth.agent_mod_scope import (
-        AgentModAuthorizationError,
-        _bound_actor,
-        _check_row,
-    )
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
     try:
-        with HostSessionLocal() as db:
-            actor = _bound_actor(context, session=db)
-            binding = context["_actor_authorization"]
-            active_mod = binding.get("mod_id")
-            if active_mod and active_mod != store_id:
-                raise AgentModAuthorizationError("任务绑定了其他商品")
-            row = db.get(UserSession, binding["session_row_id"])
-            _check_row(db, row, user_id=str(actor.id), mod_id=store_id)
+        _bound_actor(context, required_mod_ids=(store_id,))
+        active_mod = context["_actor_authorization"].get("mod_id")
+        if active_mod and active_mod != store_id:
+            raise AgentModAuthorizationError("任务绑定了其他商品")
     except AgentModAuthorizationError:
         return {
             "success": False,

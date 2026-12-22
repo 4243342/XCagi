@@ -222,7 +222,9 @@ def bind_agent_actor_scope(
         return _actor_binding(row, execution_tenant_id, mod_id)
 
 
-def _bound_actor(context: dict[str, Any], *, session: Any = None) -> Any:
+def _bound_actor(
+    context: dict[str, Any], *, session: Any = None, required_mod_ids: tuple[str, ...] = ()
+) -> Any:
     from app.application.tenant_rbac_policy import role_belongs_to_user
     from app.db import HostSessionLocal
 
@@ -266,9 +268,11 @@ def _bound_actor(context: dict[str, Any], *, session: Any = None) -> Any:
                 or (selected_mod and selected_mod != mod["mod_id"])
             ):
                 raise AgentModAuthorizationError("工具 Mod 授权与任务身份不匹配")
-            _check_mod(row, mod["mod_id"])
+            required_mod_ids = (*required_mod_ids, actor_mod)
         elif selected_mod or actor_mod:
             raise AgentModAuthorizationError("工具缺少当前 Mod 授权")
+        if required_mod_ids:
+            _check_mod(row, *required_mod_ids)
         db.expunge(row.user)
         return row.user
 
@@ -292,7 +296,7 @@ def validate_actor_context(
     return None
 
 
-def _check_mod(row: Any, mod_id: str) -> None:
+def _check_mod(row: Any, *mod_ids: str) -> None:
     from app.mod_sdk.industry_seed import open_industry_seed_mod_ids
     from app.mod_sdk.product_skus import bundled_mod_ids_for_sku, resolve_product_sku
 
@@ -303,7 +307,7 @@ def _check_mod(row: Any, mod_id: str) -> None:
         raise AgentModAuthorizationError("任务 Mod 权益记录无效")
     public_ids = set(bundled_mod_ids_for_sku(resolve_product_sku()))
     public_ids.update(open_industry_seed_mod_ids())
-    if mod_id not in set(ids) | public_ids:
+    if not set(mod_ids).issubset(set(ids) | public_ids):
         raise AgentModAuthorizationError("任务所属账号未开通该 Mod")
 
 
