@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const runEmployeeDraft = vi.fn()
+const resumeEmployeeDraft = vi.fn()
 const extractText = vi.fn()
 const uploadDocument = vi.fn()
 const bindKnowledge = vi.fn()
@@ -23,7 +24,8 @@ vi.mock('../../api', () => ({
 }))
 
 vi.mock('../../composables/useAgentLoop', () => ({
-  useAgentLoop: () => ({ runEmployeeDraft }),
+  useAgentLoop: () => ({ runEmployeeDraft, resumeEmployeeDraft }),
+  loadPendingEmployeeDraft: () => null,
 }))
 
 vi.mock('../../stores/workbench', () => ({

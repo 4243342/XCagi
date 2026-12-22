@@ -637,6 +637,11 @@ async def employee_ai_draft(body: EmployeeAiDraftBody, user: User = Depends(_get
     return await employee_drafts.employee_ai_draft(body, user, ports=_draft_ports())
 
 
+@router.get("/employee-ai/draft/jobs/{job_id}", summary="查询 AI 员工生成任务进度（断线恢复）")
+async def employee_ai_draft_job(job_id: str, user: User = Depends(_get_current_user)):
+    return await employee_drafts.employee_ai_draft_job(job_id, user, ports=_draft_ports())
+
+
 @router.post("/employee-ai/refine-prompt", summary="LLM 优化 system prompt")
 async def employee_ai_refine_prompt(
     body: EmployeeAiRefinePromptBody, user: User = Depends(_get_current_user)

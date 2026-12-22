@@ -6,14 +6,16 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, cast
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import _get_current_user
@@ -42,45 +44,223 @@ class DraftPorts:
     generate_workflow: Callable[..., Awaitable[dict[str, Any]]]
 
 
-async def employee_ai_draft(
-    body: EmployeeAiDraftBody,
-    user: User = Depends(_get_current_user),
-    *,
-    ports: DraftPorts,
-):
-    """SSE 事件序列：stage_start / stage_progress / stage_done / stage_error / pipeline_done。
+_MEM_JOBS: Dict[str, Dict[str, Any]] = {}
+_JOB_TASKS: Dict[str, asyncio.Task[Any]] = {}
+_JOB_TTL_SECONDS = 7 * 86400
+_JOB_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS employee_draft_jobs (
+    job_id VARCHAR(96) PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    events TEXT NOT NULL,
+    created_at DOUBLE PRECISION NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL
+)
+"""
 
-    ``pipeline_done`` 携带完整 manifest；客户端可在收到后离线编辑，再调 ``/api/mods/ai-scaffold``
-    或 ``import_zip`` 落库上架（保持与现有 employee 工作台链路兼容）。
-    """
+
+def _has_sql(db: Any) -> bool:
+    return callable(getattr(db, "execute", None))
+
+
+def _ensure_jobs_table(db: Any) -> None:
+    db.execute(text(_JOB_TABLE_SQL))
+    db.commit()
+
+
+def _normalize_job_id(raw: str | None) -> str:
+    value = (raw or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{8,80}", value):
+        return value
+    return f"ed-{uuid.uuid4().hex}"
+
+
+def _mem_job_copy(rec: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "job_id": rec["job_id"],
+        "user_id": rec["user_id"],
+        "status": rec["status"],
+        "events": list(rec["events"]),
+        "created_at": rec["created_at"],
+        "updated_at": rec["updated_at"],
+    }
+
+
+def _job_create(sf: Callable[[], Session], job_id: str, user_id: int) -> tuple[Dict[str, Any], bool]:
+    with sf() as db:
+        if not _has_sql(db):
+            existing = _MEM_JOBS.get(job_id)
+            if existing:
+                return _mem_job_copy(existing), False
+            now = time.time()
+            rec = {
+                "job_id": job_id,
+                "user_id": user_id,
+                "status": "running",
+                "events": [],
+                "created_at": now,
+                "updated_at": now,
+            }
+            _MEM_JOBS[job_id] = rec
+            return _mem_job_copy(rec), True
+        _ensure_jobs_table(db)
+        row = db.execute(
+            text(
+                "SELECT job_id, user_id, status, events, created_at, updated_at "
+                "FROM employee_draft_jobs WHERE job_id = :jid"
+            ),
+            {"jid": job_id},
+        ).mappings().first()
+        if row:
+            return {
+                "job_id": row["job_id"],
+                "user_id": row["user_id"],
+                "status": row["status"],
+                "events": json.loads(row["events"] or "[]"),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }, False
+        now = time.time()
+        db.execute(
+            text(
+                "INSERT INTO employee_draft_jobs "
+                "(job_id, user_id, status, events, created_at, updated_at) "
+                "VALUES (:jid, :uid, 'running', '[]', :now, :now)"
+            ),
+            {"jid": job_id, "uid": user_id, "now": now},
+        )
+        db.execute(
+            text("DELETE FROM employee_draft_jobs WHERE updated_at < :cutoff"),
+            {"cutoff": now - _JOB_TTL_SECONDS},
+        )
+        db.commit()
+        return {
+            "job_id": job_id,
+            "user_id": user_id,
+            "status": "running",
+            "events": [],
+            "created_at": now,
+            "updated_at": now,
+        }, True
+
+
+def _job_load(sf: Callable[[], Session], job_id: str) -> Dict[str, Any] | None:
+    with sf() as db:
+        if not _has_sql(db):
+            rec = _MEM_JOBS.get(job_id)
+            return _mem_job_copy(rec) if rec else None
+        _ensure_jobs_table(db)
+        row = db.execute(
+            text(
+                "SELECT job_id, user_id, status, events, created_at, updated_at "
+                "FROM employee_draft_jobs WHERE job_id = :jid"
+            ),
+            {"jid": job_id},
+        ).mappings().first()
+        if not row:
+            return None
+        return {
+            "job_id": row["job_id"],
+            "user_id": row["user_id"],
+            "status": row["status"],
+            "events": json.loads(row["events"] or "[]"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+
+def _job_append(
+    sf: Callable[[], Session], job_id: str, ev: Dict[str, Any], *, status: str | None = None
+) -> None:
+    with sf() as db:
+        if not _has_sql(db):
+            rec = _MEM_JOBS.get(job_id)
+            if not rec:
+                return
+            rec["events"].append(ev)
+            if status:
+                rec["status"] = status
+            rec["updated_at"] = time.time()
+            return
+        _ensure_jobs_table(db)
+        row = db.execute(
+            text("SELECT events FROM employee_draft_jobs WHERE job_id = :jid"),
+            {"jid": job_id},
+        ).first()
+        if not row:
+            return
+        try:
+            events = json.loads(row[0] or "[]")
+        except Exception:
+            events = []
+        events.append(ev)
+        now = time.time()
+        if status:
+            db.execute(
+                text(
+                    "UPDATE employee_draft_jobs SET events = :events, status = :status, updated_at = :now "
+                    "WHERE job_id = :jid"
+                ),
+                {"events": json.dumps(events, ensure_ascii=False), "status": status, "now": now, "jid": job_id},
+            )
+        else:
+            db.execute(
+                text(
+                    "UPDATE employee_draft_jobs SET events = :events, updated_at = :now "
+                    "WHERE job_id = :jid"
+                ),
+                {"events": json.dumps(events, ensure_ascii=False), "now": now, "jid": job_id},
+            )
+        db.commit()
+
+
+async def _run_employee_draft_job(
+    job_id: str,
+    user_id: int,
+    body: EmployeeAiDraftBody,
+    user_fallback: User,
+    ports: DraftPorts,
+) -> None:
     from modstore_server.employee_ai_pipeline import run_pipeline
     from modstore_server.llm_key_resolver import (
         OAI_COMPAT_OPENAI_STYLE_PROVIDERS,
         resolve_api_key,
         resolve_base_url,
     )
+    from modstore_server.models import Workflow as WorkflowModel
     from modstore_server.script_agent.llm_client import RealLlmClient
 
     sf = ports.database()
+    state: Dict[str, Any] = {"stage": "init", "terminal": False}
 
-    async def _stream() -> AsyncIterator[bytes]:
+    async def _emit(ev: Dict[str, Any]) -> None:
+        event_name = ev.get("event")
+        if event_name in {"pipeline_done", "pipeline_error"}:
+            state["terminal"] = True
+        status = "done" if event_name == "pipeline_done" else ("error" if event_name == "pipeline_error" else None)
+        _job_append(sf, job_id, ev, status=status)
+
+    try:
         with sf() as db:
+            user = user_fallback
+            getter = getattr(db, "get", None)
+            if callable(getter):
+                try:
+                    fetched = getter(User, user_id)
+                    if fetched is not None:
+                        user = fetched
+                except Exception:
+                    pass
             prov, mdl, err = await ports.resolve_model(db, user, body.provider, body.model)
             if err or not prov or not mdl:
-                err_ev = {"event": "pipeline_error", "stage": "init", "error": err}
-                yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n".encode()
+                await _emit({"event": "pipeline_error", "stage": "init", "error": err or "未解析出可用模型"})
                 return
-            api_key, _ = resolve_api_key(db, cast(int, user.id), prov)
+            api_key, _ = resolve_api_key(db, cast(int, user_id), prov)
             if not api_key:
-                err_ev = {
-                    "event": "pipeline_error",
-                    "stage": "init",
-                    "error": "该供应商未配置可用 API Key",
-                }
-                yield f"data: {json.dumps(err_ev, ensure_ascii=False)}\n\n".encode()
+                await _emit({"event": "pipeline_error", "stage": "init", "error": "该供应商未配置可用 API Key"})
                 return
             base_url = (
-                resolve_base_url(db, cast(int, user.id), prov)
+                resolve_base_url(db, cast(int, user_id), prov)
                 if prov in OAI_COMPAT_OPENAI_STYLE_PROVIDERS
                 else None
             )
@@ -91,12 +271,10 @@ async def employee_ai_draft(
                 base_url=base_url,
                 forbid_reasoning_fallback=True,
             )
-            from modstore_server.models import Workflow as WorkflowModel
-
             wf_rows = (
                 db.query(WorkflowModel)
                 .filter(
-                    WorkflowModel.user_id == cast(int, user.id),
+                    WorkflowModel.user_id == cast(int, user_id),
                     WorkflowModel.is_active.is_(True),
                 )
                 .order_by(WorkflowModel.updated_at.desc())
@@ -129,80 +307,134 @@ async def employee_ai_draft(
                         target_employee_label=_pack_label,
                     )
 
-            q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-            state: dict[str, Any] = {"stage": "init", "terminal": False}
-
             async def _on_ev(ev: Dict[str, Any]) -> None:
                 if ev.get("stage"):
                     state["stage"] = str(ev["stage"])
-                if ev.get("event") in {"pipeline_done", "pipeline_error"}:
-                    state["terminal"] = True
-                await q.put(ev)
+                await _emit(ev)
 
-            async def _run_and_sentinel() -> None:
-                try:
-                    result = await run_pipeline(
-                        body.brief,
-                        llm=llm,
-                        on_event=_on_ev,
-                        eligible_workflows=eligible_wfs,
-                        generate_workflow_fallback=_gen_wf_fallback,
-                    )
-                    if result is None and not state["terminal"]:
-                        await _on_ev(
-                            {
-                                "event": "pipeline_error",
-                                "stage": state["stage"],
-                                "error": "员工生成未完成，请重试或检查模型服务配置",
-                            }
-                        )
-                except Exception as exc:  # pragma: no cover - defensive SSE error boundary
-                    _LOG.exception(
-                        "employee_ai_draft failed at stage=%s user_id=%s",
-                        state["stage"],
-                        user.id,
-                    )
-                    if not state["terminal"]:
-                        await _on_ev(
-                            {
-                                "event": "pipeline_error",
-                                "stage": state["stage"],
-                                "error": str(exc) or type(exc).__name__,
-                            }
-                        )
-                finally:
-                    await q.put(None)
-
-            hb_interval = _sse_heartbeat_interval_seconds()
-            started_at = time.monotonic()
-            task = asyncio.create_task(_run_and_sentinel())
+            result = await run_pipeline(
+                body.brief,
+                llm=llm,
+                on_event=_on_ev,
+                eligible_workflows=eligible_wfs,
+                generate_workflow_fallback=_gen_wf_fallback,
+            )
+            if result is None and not state["terminal"]:
+                await _emit(
+                    {
+                        "event": "pipeline_error",
+                        "stage": state["stage"],
+                        "error": "员工生成未完成，请重试或检查模型服务配置",
+                    }
+                )
+    except asyncio.CancelledError:
+        try:
+            _job_append(
+                sf,
+                job_id,
+                {"event": "pipeline_error", "stage": state["stage"], "error": "生成任务被服务中断，请重试"},
+                status="error",
+            )
+        except Exception:
+            pass
+        raise
+    except Exception as exc:  # pragma: no cover - defensive SSE error boundary
+        _LOG.exception("employee_ai_draft failed at stage=%s user_id=%s", state["stage"], user_id)
+        if not state["terminal"]:
             try:
-                while True:
-                    try:
-                        ev = await asyncio.wait_for(q.get(), timeout=hb_interval)
-                    except TimeoutError:
-                        hb = {
-                            "event": "heartbeat",
-                            "stage": state["stage"],
-                            "elapsed_s": int(time.monotonic() - started_at),
-                        }
-                        yield f"data: {json.dumps(hb, ensure_ascii=False)}\n\n".encode()
-                        continue
-                    if ev is None:
-                        break
-                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
-                await task
-            finally:
-                if not task.done():
-                    task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+                _job_append(
+                    sf,
+                    job_id,
+                    {"event": "pipeline_error", "stage": state["stage"], "error": str(exc) or type(exc).__name__},
+                    status="error",
+                )
+            except Exception:
+                pass
+
+
+async def employee_ai_draft(
+    body: EmployeeAiDraftBody,
+    user: User = Depends(_get_current_user),
+    *,
+    ports: DraftPorts,
+):
+    """SSE 事件序列：stage_start / stage_progress / stage_done / stage_error / pipeline_done。
+
+    生成任务在后台独立执行并写入 ``employee_draft_jobs``；SSE 断开不会中止任务，
+    前端可用请求体中的 ``job_id`` 通过 GET /api/workbench/employee-ai/draft/jobs/{job_id}
+    断言/续接进度。``pipeline_done`` 携带完整 manifest。
+    """
+    sf = ports.database()
+    uid = cast(int, user.id)
+    job_id = _normalize_job_id(body.job_id)
+    job, created = _job_create(sf, job_id, uid)
+    if int(job["user_id"]) != uid:
+        raise HTTPException(409, "生成任务 ID 已被占用")
+    if created:
+        task = asyncio.create_task(_run_employee_draft_job(job_id, uid, body, user, ports))
+        _JOB_TASKS[job_id] = task
+
+        def _on_done(_t: asyncio.Task[Any], jid: str = job_id) -> None:
+            _JOB_TASKS.pop(jid, None)
+
+        task.add_done_callback(_on_done)
+
+    async def _stream() -> AsyncIterator[bytes]:
+        sent = 0
+        last_stage = "init"
+        last_hb = time.monotonic()
+        started = time.monotonic()
+        hb_interval = _sse_heartbeat_interval_seconds()
+        poll_interval = min(0.25, max(0.01, hb_interval / 2.0))
+        while True:
+            current = _job_load(sf, job_id)
+            if current is None:
+                break
+            events = current["events"]
+            while sent < len(events):
+                ev = events[sent]
+                sent += 1
+                if ev.get("stage"):
+                    last_stage = str(ev["stage"])
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
+                if ev.get("event") in {"pipeline_done", "pipeline_error"}:
+                    return
+            if current["status"] in {"done", "error"}:
+                return
+            now = time.monotonic()
+            if now - last_hb >= hb_interval:
+                hb = {
+                    "event": "heartbeat",
+                    "stage": last_stage,
+                    "elapsed_s": int(now - started),
+                }
+                yield f"data: {json.dumps(hb, ensure_ascii=False)}\n\n".encode()
+                last_hb = now
+            await asyncio.sleep(poll_interval)
 
     return StreamingResponse(
         _stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Employee-Draft-Job-Id": job_id,
+        },
     )
+
+
+async def employee_ai_draft_job(
+    job_id: str,
+    user: User = Depends(_get_current_user),
+    *,
+    ports: DraftPorts,
+):
+    """查询 AI 员工生成任务进度（断线/切后台后恢复用）。"""
+    sf = ports.database()
+    job = _job_load(sf, _normalize_job_id(job_id))
+    if not job or int(job["user_id"]) != int(user.id):
+        raise HTTPException(404, "生成任务不存在或已过期")
+    return {"job_id": job["job_id"], "status": job["status"], "events": job["events"]}
 
 
 async def employee_ai_refine_prompt(

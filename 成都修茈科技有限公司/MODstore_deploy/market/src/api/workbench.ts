@@ -90,6 +90,10 @@ export const workbench = {
         suggested_id: opts?.suggestedId || undefined,
       }),
     }),
+  employeeAiDraftJob: (jobId: string) =>
+    req<{ job_id: string; status: string; events: Array<Record<string, unknown>> }>(
+      `/api/workbench/employee-ai/draft/jobs/${encodeURIComponent(jobId)}`,
+    ),
   refineSystemPrompt: (body: { current_prompt: string; instruction: string; role_context?: string; provider?: string; model?: string }) =>
     req<{ improved_prompt?: string; diff_explanation?: string }>('/api/workbench/employee-ai/refine-prompt', {
       method: 'POST',

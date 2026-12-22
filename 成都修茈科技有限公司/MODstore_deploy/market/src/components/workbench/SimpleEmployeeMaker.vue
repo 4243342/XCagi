@@ -101,6 +101,7 @@
           <button type="button" class="maker-link" @click="activeTab = 'memory'">查看</button>
         </p>
         <p v-if="errorText" class="maker-error" role="alert">{{ errorText }}</p>
+        <p v-if="busy" class="maker-busy-hint">生成通常需要数分钟，请保持页面在前台；断线后会自动续接进度。</p>
 
         <div class="maker-actions">
           <button type="button" class="btn btn-primary maker-submit" :disabled="busy || !requirement.trim()" @click="submit">
@@ -264,13 +265,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Attachments, BubbleList, Welcome, XSender } from 'vue-element-plus-x'
 import 'vue-element-plus-x/styles/index.css'
 import { ElTag } from 'element-plus/es/components/tag/index'
 import 'element-plus/theme-chalk/el-tag.css'
 import { api } from '../../api'
-import { useAgentLoop } from '../../composables/useAgentLoop'
+import { loadPendingEmployeeDraft, useAgentLoop } from '../../composables/useAgentLoop'
 import { useWorkbenchStore } from '../../stores/workbench'
 import { DIRECT_AND_VISION_ACCEPT, formatDirectFileSize } from '../../utils/directAttachments'
 import EmployeeAiDraftReview from './EmployeeAiDraftReview.vue'
@@ -340,10 +341,44 @@ const busy = ref(false)
 const errorText = ref('')
 const handoffWebhook = ref('')
 
+type WakeLockSentinelLike = { release?: () => Promise<void> }
+let wakeLock: WakeLockSentinelLike | null = null
+
+async function acquireWakeLock() {
+  if (typeof navigator === 'undefined' || wakeLock) return
+  const lockApi = (navigator as Navigator & {
+    wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> }
+  }).wakeLock
+  if (!lockApi) return
+  try {
+    wakeLock = await lockApi.request('screen')
+  } catch {
+    wakeLock = null
+  }
+}
+
+function releaseWakeLock() {
+  const lock = wakeLock
+  wakeLock = null
+  if (lock?.release) void lock.release().catch(() => {})
+}
+
+function onVisibilityChange() {
+  if (!document.hidden && busy.value) void acquireWakeLock()
+}
+
 onMounted(() => {
-  if (typeof window === 'undefined' || requirement.value.trim()) return
-  const prefill = (new URLSearchParams(window.location.search).get('brief') || '').trim()
-  if (prefill) requirement.value = prefill.slice(0, 2000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  if (typeof window !== 'undefined' && !requirement.value.trim()) {
+    const prefill = (new URLSearchParams(window.location.search).get('brief') || '').trim()
+    if (prefill) requirement.value = prefill.slice(0, 2000)
+  }
+  void resumePendingDraft()
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  releaseWakeLock()
 })
 
 const agentLoop = useAgentLoop()
@@ -440,6 +475,7 @@ async function submit() {
   const ctrl = new AbortController()
   activeDraftCtrl = ctrl
   try {
+    await acquireWakeLock()
     await extractFiles(files.value)
     if (ctrl.signal.aborted) return
     const brief = buildCurrentBrief()
@@ -456,6 +492,7 @@ async function submit() {
   } finally {
     if (activeDraftCtrl === ctrl) activeDraftCtrl = null
     busy.value = false
+    releaseWakeLock()
   }
 }
 
@@ -471,6 +508,7 @@ async function retry() {
   const ctrl = new AbortController()
   activeDraftCtrl = ctrl
   try {
+    await acquireWakeLock()
     store.employeeDraftStatus.elapsedS = 0
     await agentLoop.runEmployeeDraft(brief, { signal: ctrl.signal })
   } catch (e: unknown) {
@@ -478,6 +516,30 @@ async function retry() {
   } finally {
     if (activeDraftCtrl === ctrl) activeDraftCtrl = null
     busy.value = false
+    releaseWakeLock()
+  }
+}
+
+async function resumePendingDraft() {
+  if (busy.value) return
+  const pending = loadPendingEmployeeDraft()
+  if (!pending?.jobId) return
+  errorText.value = ''
+  busy.value = true
+  activeTab.value = 'draft'
+  resetOnboarding()
+  activeDraftCtrl?.abort()
+  const ctrl = new AbortController()
+  activeDraftCtrl = ctrl
+  try {
+    await acquireWakeLock()
+    await agentLoop.resumeEmployeeDraft({ signal: ctrl.signal })
+  } catch (e: unknown) {
+    errorText.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    if (activeDraftCtrl === ctrl) activeDraftCtrl = null
+    busy.value = false
+    releaseWakeLock()
   }
 }
 
@@ -951,6 +1013,12 @@ async function confirmMemories() {
 </script>
 
 <style scoped>
+.maker-busy-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #86868b;
+  line-height: 1.5;
+}
 .simple-maker {
   --maker-card-bg: var(--wb-card-bg, var(--wb-surface-elevated, #141416));
   --maker-card-border: var(--wb-card-border, var(--wb-border-default, rgba(255, 255, 255, 0.1)));

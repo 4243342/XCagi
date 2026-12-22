@@ -50,17 +50,34 @@ describe('useAgentLoop', () => {
     result.abort()
   })
 
-  it('records pipeline errors and unexpected stream endings', async () => {
+  it('records pipeline errors and resumes an early stream ending by job polling', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(sseResponse([{ event: 'pipeline_error', error: 'bad pipeline' }]))
-      .mockResolvedValueOnce(sseResponse([{ event: 'stage_start', stage: 'unknown_stage' }]))
+      .mockResolvedValueOnce(sseResponse([{ event: 'stage_start', stage: 'parse_intent' }]))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            job_id: 'ed-test',
+            status: 'done',
+            events: [
+              { event: 'stage_start', stage: 'parse_intent' },
+              { event: 'stage_done', stage: 'parse_intent', data: { id: 'resumed' } },
+              { event: 'pipeline_done', manifest: { id: 'resumed' } },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
     vi.stubGlobal('fetch', fetchMock)
     const loop = useAgentLoop()
     await loop.runEmployeeDraft('bad')
-    expect(useWorkbenchStore().agentRuns[0]?.status).toBe('error')
+    expect(useWorkbenchStore().currentRun?.status).toBe('error')
     await loop.runEmployeeDraft('ends early')
-    expect(useWorkbenchStore().employeeDraftStatus.fatalError).toBe('流意外结束')
+    const store = useWorkbenchStore()
+    expect(store.currentRun?.status).toBe('done')
+    expect(store.target.manifest.id).toBe('resumed')
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toContain('/api/workbench/employee-ai/draft/jobs/')
   })
 
   it('maps script workflow progress, completion and error events', async () => {

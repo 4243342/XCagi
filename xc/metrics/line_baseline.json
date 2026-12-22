@@ -1,5 +1,5 @@
 {
-  "lines": 3139623,
+  "lines": 3140181,
   "updated": "2026-12-23",
-  "note": "fix employee generation token/time limits and non-blocking workflow binding"
+  "note": "add resumable employee draft job state and client resume handling"
 }

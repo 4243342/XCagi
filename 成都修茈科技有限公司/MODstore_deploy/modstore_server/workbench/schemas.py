@@ -26,6 +26,7 @@ class EmployeeAiDraftBody(BaseModel):
     provider: Optional[str] = Field(None, max_length=64)
     model: Optional[str] = Field(None, max_length=128)
     suggested_id: Optional[str] = Field(None, max_length=64)
+    job_id: Optional[str] = Field(None, max_length=80)
 
 
 class EmployeeAiRefinePromptBody(BaseModel):

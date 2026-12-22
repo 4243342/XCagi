@@ -131,13 +131,14 @@ def test_workbench_sessions_use_configured_external_runtime(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_draft_disconnect_cancels_generation_before_closing_database(monkeypatch):
+async def test_draft_disconnect_keeps_generation_running_in_background(monkeypatch):
     from modstore_server import employee_ai_pipeline, llm_key_resolver
     from modstore_server import workbench_api as api
     from modstore_server.script_agent import llm_client
 
     lifecycle = []
     jobs = []
+    release = asyncio.Event()
 
     class Database:
         def __enter__(self):
@@ -168,7 +169,8 @@ async def test_draft_disconnect_cancels_generation_before_closing_database(monke
         jobs.append(asyncio.current_task())
         try:
             await on_event({"event": "stage_start", "stage": "generation"})
-            await asyncio.Event().wait()
+            await release.wait()
+            await on_event({"event": "pipeline_done", "stage": "generation", "manifest": {"id": "bg"}})
         finally:
             lifecycle.append("generation-stopped")
 
@@ -184,10 +186,24 @@ async def test_draft_disconnect_cancels_generation_before_closing_database(monke
     try:
         event = await anext(response.body_iterator)
         assert b"stage_start" in event
+        job_id = response.headers.get("X-Employee-Draft-Job-Id")
+        assert job_id
         await response.body_iterator.aclose()
-        assert lifecycle == ["generation-stopped", "database-closed"]
-        assert jobs[0].done()
+        assert "generation-stopped" not in lifecycle
+        assert not jobs[0].done()
+        release.set()
+        await asyncio.wait_for(jobs[0], timeout=1)
+        for _ in range(50):
+            if "generation-stopped" in lifecycle:
+                break
+            await asyncio.sleep(0.02)
+        assert "generation-stopped" in lifecycle
+        status = await api.employee_ai_draft_job(job_id, SimpleNamespace(id=1))
+        assert status["job_id"] == job_id
+        assert status["status"] == "done"
+        assert any(ev.get("event") == "pipeline_done" for ev in status["events"])
     finally:
+        release.set()
         for job in jobs:
             if not job.done():
                 job.cancel()

@@ -8,12 +8,135 @@
  */
 
 import { watch } from 'vue'
+import { req } from '../api/shared'
 import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { useWorkbenchStore } from '../stores/workbench'
 import type { AgentRun, AgentEvent, AgentEventStatus, AgentRunSource } from '../stores/workbench'
 
 function uid(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36)
+}
+
+
+export interface PendingEmployeeDraft {
+  jobId: string
+  brief: string
+  startedAt: number
+}
+
+const PENDING_DRAFT_KEY = 'xcagi_employee_draft_job_v1'
+const PENDING_DRAFT_TTL_MS = 2 * 60 * 60 * 1000
+
+function savePendingEmployeeDraft(pending: PendingEmployeeDraft) {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(pending))
+  } catch {
+    /* private mode / quota */
+  }
+}
+
+export function clearPendingEmployeeDraft() {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(PENDING_DRAFT_KEY)
+  } catch {
+    /* ignore */
+  }
+}
+
+export function loadPendingEmployeeDraft(): PendingEmployeeDraft | null {
+  if (typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(PENDING_DRAFT_KEY)
+    if (!raw) return null
+    const data = JSON.parse(raw) as Partial<PendingEmployeeDraft>
+    if (!data?.jobId || typeof data.jobId !== 'string') return null
+    if (data.startedAt && Date.now() - data.startedAt > PENDING_DRAFT_TTL_MS) {
+      clearPendingEmployeeDraft()
+      return null
+    }
+    return { jobId: data.jobId, brief: String(data.brief || ''), startedAt: Number(data.startedAt || Date.now()) }
+  } catch {
+    return null
+  }
+}
+
+function createEmployeeDraftJobId(): string {
+  const c = (globalThis as unknown as { crypto?: { randomUUID?: () => string } }).crypto
+  if (c && typeof c.randomUUID === 'function') return `ed-${c.randomUUID()}`
+  return `ed-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function abortError(): Error {
+  const err = new Error('已停止等待')
+  err.name = 'AbortError'
+  return err
+}
+
+
+function isResumableDraftError(e: unknown): boolean {
+  const err = e as Error & { status?: number }
+  if (!err) return false
+  if (Number(err.status || 0) > 0) return false
+  const msg = String(err.message || '')
+  if (msg === '无法读取 SSE 流') return false
+  if (err instanceof TypeError) return true
+  return msg === '流意外结束'
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason || abortError())
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason || abortError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function pollEmployeeDraftJob(
+  jobId: string,
+  onEvent: (ev: Record<string, unknown>) => boolean,
+  startIndex: number,
+  signal: AbortSignal,
+) {
+  let idx = Math.max(0, startIndex)
+  const url = `/api/workbench/employee-ai/draft/jobs/${encodeURIComponent(jobId)}`
+  while (true) {
+    signal.throwIfAborted()
+    let job: { status?: string; events?: Array<Record<string, unknown>> } | null = null
+    try {
+      job = await req<{ job_id: string; status: string; events: Array<Record<string, unknown>> }>(url, { signal })
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') throw e
+      const status = Number((e as { status?: number })?.status || 0)
+      if (status === 404) {
+        clearPendingEmployeeDraft()
+        throw new Error('生成任务不存在或已过期，请重试')
+      }
+      if (status >= 400 && status < 500) {
+        clearPendingEmployeeDraft()
+        throw e
+      }
+      await sleepAbortable(3000, signal)
+      continue
+    }
+    const events = Array.isArray(job?.events) ? job.events : []
+    for (; idx < events.length; idx++) {
+      if (onEvent(events[idx])) return
+    }
+    if (job?.status === 'done' || job?.status === 'error') return
+    await sleepAbortable(2000, signal)
+  }
 }
 
 function nowEvent(stage: string, label: string, payload: unknown, status: AgentEventStatus): AgentEvent {
@@ -158,7 +281,9 @@ async function readEvents(url: string, body: unknown, signal: AbortSignal, onEve
     } catch {
       /* ignore */
     }
-    throw new Error(msg)
+    const httpError = new Error(msg) as Error & { status?: number }
+    httpError.status = response.status
+    throw httpError
   }
 
   const reader = response.body?.getReader()
@@ -203,7 +328,17 @@ async function readEvents(url: string, body: unknown, signal: AbortSignal, onEve
 export function useAgentLoop() {
   const store = useWorkbenchStore()
 
-  async function runEmployeeDraft(brief: string, opts?: { provider?: string; model?: string; suggestedId?: string; signal?: AbortSignal }) {
+  async function startEmployeeRun(
+    brief: string,
+    jobId: string,
+    opts?: {
+      provider?: string
+      model?: string
+      suggestedId?: string
+      signal?: AbortSignal
+      resumeOnly?: boolean
+    },
+  ) {
     const runId = uid()
     const run: AgentRun = {
       id: runId,
@@ -222,30 +357,91 @@ export function useAgentLoop() {
     const ctrl = new AbortController()
     const stop = () => ctrl.abort()
     const unwatch = watch([() => store.target, () => store.currentRunId], stop, { flush: 'sync' })
-    let lastStageError = ''
     opts?.signal?.addEventListener('abort', stop)
     if (opts?.signal?.aborted) stop()
-    try {
-      await consumeSse(
-        '/api/workbench/employee-ai/draft',
-        {
-          brief,
-          provider: opts?.provider || undefined,
-          model: opts?.model || undefined,
-          suggested_id: opts?.suggestedId || undefined,
+    let lastStageError = ''
+    let sawTerminal = false
+    let appliedCount = 0
+
+    const onEvent = (ev: Record<string, unknown>) => {
+      if (ev.event === 'stage_error' && ev.error) lastStageError = String(ev.error)
+      if (ev.event !== 'heartbeat') appliedCount += 1
+      applyEmployeeDraftEvent(store, runId, ev)
+      if (ev.event === 'pipeline_done' || ev.event === 'pipeline_error') {
+        sawTerminal = true
+        clearPendingEmployeeDraft()
+        return true
+      }
+      return false
+    }
+
+    function makePollSignal() {
+      const pc = new AbortController()
+      const onOuterAbort = () => pc.abort()
+      opts?.signal?.addEventListener('abort', onOuterAbort)
+      const unwatchPoll = watch(
+        [() => store.target, () => store.currentRunId],
+        () => {
+          if (store.currentRunId !== runId) pc.abort()
         },
-        ctrl,
-        (ev) => {
-          if (ev.event === 'stage_error' && ev.error) {
-            lastStageError = String(ev.error)
-          }
-          applyEmployeeDraftEvent(store, runId, ev)
-          return ev.event === 'pipeline_done' || ev.event === 'pipeline_error'
-        },
+        { flush: 'sync' },
       )
+      if (opts?.signal?.aborted) pc.abort()
+      return {
+        signal: pc.signal,
+        cleanup: () => {
+          opts?.signal?.removeEventListener('abort', onOuterAbort)
+          unwatchPoll()
+        },
+      }
+    }
+
+    try {
+      if (opts?.resumeOnly) {
+        const ps = makePollSignal()
+        try {
+          await pollEmployeeDraftJob(jobId, onEvent, 0, ps.signal)
+        } finally {
+          ps.cleanup()
+        }
+        if (!sawTerminal) throw new Error(lastStageError || '生成未完成，请重试')
+      } else {
+        savePendingEmployeeDraft({ jobId, brief, startedAt: Date.now() })
+        try {
+          await consumeSse(
+            '/api/workbench/employee-ai/draft',
+            {
+              brief,
+              provider: opts?.provider || undefined,
+              model: opts?.model || undefined,
+              suggested_id: opts?.suggestedId || undefined,
+              job_id: jobId,
+            },
+            ctrl,
+            onEvent,
+          )
+        } catch (e: unknown) {
+          if (sawTerminal) {
+            /* already finished */
+          } else if ((e as Error)?.name === 'AbortError' || opts?.signal?.aborted) {
+            throw e
+          } else if (isResumableDraftError(e)) {
+            // iOS Safari / network disconnect / SSE early EOF: keep server-side job and resume by job_id
+            const ps = makePollSignal()
+            try {
+              await pollEmployeeDraftJob(jobId, onEvent, appliedCount, ps.signal)
+            } finally {
+              ps.cleanup()
+            }
+            if (!sawTerminal) throw new Error(lastStageError || '生成未完成，请重试')
+          } else {
+            throw e
+          }
+        }
+      }
     } catch (e: unknown) {
-      const run = store.agentRuns.find((item) => item.id === runId)
-      if (run?.status === 'running') {
+      const current = store.agentRuns.find((item) => item.id === runId)
+      if (current?.status === 'running') {
         const rawMessage = (e as Error)?.name === 'AbortError' ? '已停止等待' : (e as Error)?.message || String(e)
         const message = rawMessage === '流意外结束' && lastStageError ? lastStageError : rawMessage
         if (store.currentRunId === runId && store.employeeDraftStatus.phase === 'running') {
@@ -254,6 +450,7 @@ export function useAgentLoop() {
         }
         store.pushRunEvent(runId, nowEvent('network', message, {}, 'error'))
         store.finishRun(runId, 'error', null)
+        if ((e as Error)?.name === 'AbortError') clearPendingEmployeeDraft()
       }
     } finally {
       unwatch()
@@ -261,6 +458,21 @@ export function useAgentLoop() {
     }
 
     return { runId, abort: () => ctrl.abort() }
+  }
+
+  async function runEmployeeDraft(
+    brief: string,
+    opts?: { provider?: string; model?: string; suggestedId?: string; signal?: AbortSignal },
+  ) {
+    clearPendingEmployeeDraft()
+    const jobId = createEmployeeDraftJobId()
+    return startEmployeeRun(brief, jobId, opts)
+  }
+
+  async function resumeEmployeeDraft(opts?: { signal?: AbortSignal }) {
+    const pending = loadPendingEmployeeDraft()
+    if (!pending?.jobId) return null
+    return startEmployeeRun(pending.brief || '', pending.jobId, { ...opts, resumeOnly: true })
   }
 
   async function runScriptWorkflow(payload: Record<string, unknown>) {
@@ -292,5 +504,5 @@ export function useAgentLoop() {
     return { runId, abort: () => ctrl.abort() }
   }
 
-  return { runEmployeeDraft, runScriptWorkflow }
+  return { runEmployeeDraft, resumeEmployeeDraft, runScriptWorkflow }
 }
