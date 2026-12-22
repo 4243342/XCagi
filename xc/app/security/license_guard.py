@@ -106,7 +106,9 @@ class LanLicenseGuard:
         # LanCidrGuard has already validated both the configured public-admin
         # host and a live market-admin session.  Preserve that narrowly scoped
         # decision instead of demanding a second, unrelated LAN activation key.
-        if bool((scope.get("state") or {}).get("lan_public_admin_session")):
+        if bool((scope.get("state") or {}).get("lan_public_admin_session")) or bool(
+            (scope.get("state") or {}).get("lan_public_market_bypass")
+        ):
             await self.app(scope, receive, send)
             return
 

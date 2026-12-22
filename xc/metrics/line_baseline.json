@@ -1,5 +1,5 @@
 {
-  "lines": 3139607,
+  "lines": 3139794,
   "updated": "2026-12-23",
-  "note": "market mobile nav hides IM tab and host public assets copy; adds marketHost util and mobile nav test"
+  "note": "market public host LAN guard bypass allowlist and security tests"
 }

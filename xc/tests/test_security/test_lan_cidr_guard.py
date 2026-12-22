@@ -10,7 +10,12 @@ from app.security.lan_config import LanConfig, lan_guard_path_is_bypassed
 from app.security.license_guard import LanLicenseGuard
 
 
-def _cfg(*, enabled: bool = True, public_admin_hosts: tuple[str, ...] = ()) -> LanConfig:
+def _cfg(
+    *,
+    enabled: bool = True,
+    public_admin_hosts: tuple[str, ...] = (),
+    public_market_hosts: tuple[str, ...] = (),
+) -> LanConfig:
     return LanConfig(
         enabled=enabled,
         allowed_cidrs=("10.0.0.0/8",),
@@ -27,6 +32,7 @@ def _cfg(*, enabled: bool = True, public_admin_hosts: tuple[str, ...] = ()) -> L
         cookie_domain="",
         static_prefixes=(),
         public_admin_hosts=public_admin_hosts,
+        public_market_hosts=public_market_hosts,
     )
 
 
@@ -152,6 +158,112 @@ async def test_license_guard_honors_cidr_validated_public_admin_session() -> Non
     with patch(
         "app.security.license_guard.get_lan_config",
         return_value=_cfg(public_admin_hosts=("www.xiu-ci.com",)),
+    ):
+        await guard(scope, MagicMock(), send)
+
+    app.assert_called_once()
+    send.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/fhd-api/api/runtime/product-sku",
+        "/api/workspace/prefs",
+        "/api/agent/tasks/events/stream",
+        "/api/conversations/sessions",
+        "/api/market/session-handoff",
+        "/api/tools",
+        "/api/aiopen/ws",
+    ],
+)
+async def test_cidr_guard_allows_market_product_api_on_public_market_host(path: str) -> None:
+    app = AsyncMock()
+    guard = LanCidrGuard(app)
+    send = AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "headers": [(b"host", b"xiu-ci.com")],
+        "client": ("8.8.8.8", 12345),
+    }
+
+    with patch(
+        "app.security.lan_cidr_guard.get_lan_config",
+        return_value=_cfg(public_market_hosts=("xiu-ci.com",)),
+    ):
+        await guard(scope, MagicMock(), send)
+
+    app.assert_called_once()
+    send.assert_not_called()
+    assert scope["state"]["lan_public_market_bypass"] is True
+
+
+@pytest.mark.asyncio
+async def test_cidr_guard_keeps_lan_only_routes_blocked_on_market_host() -> None:
+    app = AsyncMock()
+    guard = LanCidrGuard(app)
+    send = AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/fhd-api/api/finance/dashboard",
+        "headers": [(b"host", b"xiu-ci.com")],
+        "client": ("8.8.8.8", 12345),
+    }
+
+    with patch(
+        "app.security.lan_cidr_guard.get_lan_config",
+        return_value=_cfg(public_market_hosts=("xiu-ci.com",)),
+    ):
+        await guard(scope, MagicMock(), send)
+
+    app.assert_not_called()
+    send.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cidr_guard_requires_configured_market_host() -> None:
+    app = AsyncMock()
+    guard = LanCidrGuard(app)
+    send = AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/fhd-api/api/runtime/product-sku",
+        "headers": [(b"host", b"other.example.com")],
+        "client": ("8.8.8.8", 12345),
+    }
+
+    with patch(
+        "app.security.lan_cidr_guard.get_lan_config",
+        return_value=_cfg(public_market_hosts=("xiu-ci.com",)),
+    ):
+        await guard(scope, MagicMock(), send)
+
+    app.assert_not_called()
+    send.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_license_guard_honors_public_market_bypass() -> None:
+    app = AsyncMock()
+    guard = LanLicenseGuard(app)
+    send = AsyncMock()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/workspace/prefs",
+        "headers": [(b"host", b"xiu-ci.com")],
+        "client": ("8.8.8.8", 12345),
+        "state": {"lan_public_market_bypass": True},
+    }
+
+    with patch(
+        "app.security.license_guard.get_lan_config",
+        return_value=_cfg(public_market_hosts=("xiu-ci.com",)),
     ):
         await guard(scope, MagicMock(), send)
 

@@ -14,7 +14,12 @@ import logging
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.security.lan_config import get_lan_config, lan_guard_path_is_bypassed
+from app.security.lan_config import (
+    PUBLIC_MARKET_SESSION_PREFIXES,
+    get_lan_config,
+    lan_guard_path_is_bypassed,
+    normalize_lan_guard_path,
+)
 from app.security.lan_ip import get_client_ip
 from app.security.lan_ip import ip_in_cidrs as _ip_in_cidrs
 from app.security.license_store import is_ip_explicitly_allowed, touch_allowed_client
@@ -90,6 +95,31 @@ def _authenticated_public_admin(scope: Scope, cfg) -> bool:
         return False
 
 
+def _public_market_path_bypassed(path: str) -> bool:
+    normalized = normalize_lan_guard_path(path)
+    candidates = [normalized]
+    if normalized.startswith("/fhd-api/"):
+        candidates.append(normalized.removeprefix("/fhd-api") or "/")
+    for candidate in candidates:
+        for prefix in PUBLIC_MARKET_SESSION_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                return True
+    return False
+
+
+def _is_public_market_request(scope: Scope, cfg) -> bool:
+    """允许配置的公网市场站点访问宿主前端所需的普通产品 API。
+
+    财务/ERP 等 LAN-only 路由不在 PUBLIC_MARKET_SESSION_PREFIXES 内，仍由网段
+    白名单或管理员会话门禁保护。
+    """
+    host = _scope_host(scope)
+    allowed_hosts = {str(item).strip().lower() for item in cfg.public_market_hosts if item}
+    if not host or host not in allowed_hosts:
+        return False
+    return _public_market_path_bypassed(str(scope.get("path") or "/"))
+
+
 async def _send_json(send: Send, status: int, body: dict) -> None:
     payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
     await send(
@@ -125,6 +155,12 @@ class LanCidrGuard:
         path = scope.get("path") or "/"
 
         if method == "OPTIONS" or lan_guard_path_is_bypassed(path, cfg):
+            await self.app(scope, receive, send)
+            return
+
+        if _is_public_market_request(scope, cfg):
+            scope.setdefault("state", {})
+            scope["state"]["lan_public_market_bypass"] = True
             await self.app(scope, receive, send)
             return
 

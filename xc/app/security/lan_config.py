@@ -80,6 +80,10 @@ class LanConfig:
     # prevents an administrator cookie from becoming a blanket bypass on the
     # customer/ERP origins.
     public_admin_hosts: tuple[str, ...] = field(default_factory=tuple)
+    # Public market hosts (e.g. xiu-ci.com/market) reuse the host frontend/API.
+    # Only the product-facing API prefixes below may cross the LAN boundary on
+    # these hosts; all other routes (finance/ERP/etc.) stay LAN-only.
+    public_market_hosts: tuple[str, ...] = field(default_factory=tuple)
 
     def is_secret_ready(self) -> bool:
         return (
@@ -161,6 +165,27 @@ DEFAULT_LAN_BYPASS_PREFIXES: tuple[str, ...] = (
     # 网络访问、无 LAN 许可 token，若不放行会被网段白名单 403(lan_blocked)。IM 端点本身
     # 有 Bearer/会话 + 会话成员校验(见 im_routes._uid_for_request)做鉴权，不依赖 LAN 门。
     "/api/im",
+)
+
+# 市场端复用宿主前端时在公网访问的普通产品 API（各自有会话/权限校验）。
+# 仅在 LAN_PUBLIC_MARKET_HOSTS 显式配置的站点主机上放行，不含财务/ERP 等 LAN-only 路由。
+PUBLIC_MARKET_SESSION_PREFIXES: tuple[str, ...] = (
+    "/api/runtime",
+    "/api/workspace",
+    "/api/agent",
+    "/api/conversations",
+    "/api/conversation",
+    "/api/tutorial",
+    "/api/market",
+    "/api/voice",
+    "/api/butler",
+    "/api/intent-packages",
+    "/api/preferences",
+    "/api/distillation",
+    "/api/tools",
+    "/api/db-tools",
+    "/api/kellai",
+    "/api/aiopen/ws",
 )
 
 FIXED_LAN_BYPASS_PREFIXES: tuple[str, ...] = (
@@ -315,6 +340,9 @@ def get_lan_config() -> LanConfig:
     public_admin_hosts = tuple(
         host.lower().split(":", 1)[0] for host in _env_csv("LAN_PUBLIC_ADMIN_HOSTS") if host.strip()
     )
+    public_market_hosts = tuple(
+        host.lower().split(":", 1)[0] for host in _env_csv("LAN_PUBLIC_MARKET_HOSTS") if host.strip()
+    )
 
     return LanConfig(
         enabled=enabled,
@@ -332,6 +360,7 @@ def get_lan_config() -> LanConfig:
         cookie_domain=cookie_domain,
         static_prefixes=tuple(static_prefixes),
         public_admin_hosts=public_admin_hosts,
+        public_market_hosts=public_market_hosts,
     )
 
 
