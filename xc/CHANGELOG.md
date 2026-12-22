@@ -1,4 +1,5 @@
 ## Unreleased
+- 完善移动端正式版启动韧性与元数据：新增全局错误边界与脱敏兜底界面（`mobile_error_boundary.dart`），在 release 模式下接管 `FlutterError.onError`、`PlatformDispatcher.instance.onError` 与 `ErrorWidget.builder`（不泄露异常堆栈或敏感信息）；将既有 `bootstrapMobileAutonomy()` / `FlutterCrashGuard` 非阻塞接入 `XcagiMobileApp` 启动与释放生命周期（保留 `XcagiFlutterPocApp` 别名兼容）并收紧 release 日志输出；`verify_app_name.py` 扩展覆盖 HarmonyOS `app_name` 与 `EntryAbility_label`；同步更新 `pubspec.yaml` 描述为三端企业客户端（Android / iOS / HarmonyOS）。
 - 修复知识库 FAQ 备份恢复时大小写不同的问答被当成重复内容的问题，保留原始商品编号等知识及历史引用（#3264）。
 - 修复自动知识召回超过16库时遗漏授权资料却未标不完整的问题；保留预算、显式选库及已有证据，原目标台账记录未覆盖数量（#3260）。
 - 修复管理端轻量任务 SSE 将已验证但省略的当前运行错误标记为拒绝，保留真实身份及授权拒绝语义，允许同一任务版本的详情回补（#3208）。

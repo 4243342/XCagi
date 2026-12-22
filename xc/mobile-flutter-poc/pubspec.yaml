@@ -1,5 +1,5 @@
 name: xcagi_flutter_poc
-description: XCAGI mobile client for iOS and Android (Flutter).
+description: XCAGI enterprise mobile client for Android, iOS, and HarmonyOS (Flutter).
 publish_to: "none"
 version: 1.0.2+10
 

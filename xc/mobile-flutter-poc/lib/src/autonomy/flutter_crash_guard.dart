@@ -94,8 +94,12 @@ class FlutterCrashGuard {
       detail: '$exception',
       stack: stack?.toString() ?? '',
     );
-    // 调用默认 onError 保证日志输出
-    FlutterError.presentError(details);
+    // 非 release 模式保留默认日志输出；release 模式仅输出脱敏摘要
+    if (kReleaseMode) {
+      debugPrint('XCAGI FlutterError: ${details.exceptionAsString()}');
+    } else {
+      FlutterError.presentError(details);
+    }
   }
 
   bool _handlePlatformError(Object error, StackTrace stack) {

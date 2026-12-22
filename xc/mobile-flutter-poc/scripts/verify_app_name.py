@@ -35,9 +35,38 @@ def ios_name() -> str:
     return str(payload.get("CFBundleDisplayName") or "<missing>")
 
 
+def _ohos_string(path: Path, key: str) -> str:
+    import json
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    for item in payload.get("string") or []:
+        if item.get("name") == key:
+            return str(item.get("value") or "<missing>")
+    return "<missing>"
+
+
+def ohos_app_name() -> str:
+    return _ohos_string(
+        REPO / "xc/mobile-flutter-poc/ohos/AppScope/resources/base/element/string.json",
+        "app_name",
+    )
+
+
+def ohos_ability_label() -> str:
+    return _ohos_string(
+        REPO / "xc/mobile-flutter-poc/ohos/entry/src/main/resources/base/element/string.json",
+        "EntryAbility_label",
+    )
+
+
 def main() -> int:
     expected = ssot_name()
-    checks = (("Flutter Android", android_name()), ("Flutter iOS", ios_name()))
+    checks = (
+        ("Flutter Android", android_name()),
+        ("Flutter iOS", ios_name()),
+        ("Flutter HarmonyOS app_name", ohos_app_name()),
+        ("Flutter HarmonyOS EntryAbility_label", ohos_ability_label()),
+    )
     print(f"SSOT display_name = {expected!r}")
     failures = 0
     for label, actual in checks:
@@ -47,7 +76,7 @@ def main() -> int:
     if failures:
         print(f"\n{failures} target(s) differ from {expected!r}")
         return 1
-    print("\nFlutter Android/iOS display names match the SSOT")
+    print("\nFlutter Android/iOS/HarmonyOS display names match the SSOT")
     return 0
 
 
