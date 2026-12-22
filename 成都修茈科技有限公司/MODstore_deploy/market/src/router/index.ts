@@ -185,7 +185,14 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'home',
         name: 'workbench-home',
-        component: () => import('../views/WorkbenchHomeView.vue'),
+        component: () => import('@host/views/ChatView.vue'),
+        props: (to) => ({
+          workspaceTaskId: typeof to.query.taskId === 'string' ? to.query.taskId : '',
+          workspaceConversationId:
+            typeof to.query.taskId === 'string' && to.query.taskId.trim()
+              ? String(to.query.conversation || to.query.taskId)
+              : '',
+        }),
       },
       // /workbench/unified → 原统一工作台；员工制作子页再进入新 Shell
       {

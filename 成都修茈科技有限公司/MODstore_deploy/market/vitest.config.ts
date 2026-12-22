@@ -1,10 +1,24 @@
 import { defineConfig } from 'vitest/config'
 import vue from '@vitejs/plugin-vue'
 import path from 'node:path'
+import { existsSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const HOST_FRONTEND_SRC = path.resolve(__dirname, '../../../xc/frontend/src')
+const AT_ALIAS_EXTS = ['.ts', '.tsx', '.vue', '.js', '.mjs', '.json']
+function resolveAtAliasFile(basePath: string): string | null {
+  if (existsSync(basePath) && statSync(basePath).isFile()) return basePath
+  for (const ext of AT_ALIAS_EXTS) {
+    const withExt = basePath + ext
+    if (existsSync(withExt)) return withExt
+  }
+  for (const ext of AT_ALIAS_EXTS) {
+    const indexFile = path.join(basePath, `index${ext}`)
+    if (existsSync(indexFile)) return indexFile
+  }
+  return null
+}
 
 export default defineConfig({
   plugins: [vue()],
@@ -24,13 +38,34 @@ export default defineConfig({
   },
   resolve: {
     dedupe: ['vue', 'element-plus'],
-    alias: {
-      '@host': HOST_FRONTEND_SRC,
-      '@': path.resolve(__dirname, 'src'),
-    },
+    alias: [
+      {
+        find: /^@\//,
+        replacement: '',
+        customResolver(_updatedId: string, importer?: string) {
+          const id = _updatedId.startsWith('/') ? _updatedId.slice(1) : _updatedId
+          const imp = importer ? importer.replace(/\\/g, '/') : ''
+          const isHostImporter = imp.includes('/xc/frontend/src/') || imp.includes('/xc/mods/')
+          const base = isHostImporter ? HOST_FRONTEND_SRC : path.resolve(__dirname, 'src')
+          return resolveAtAliasFile(path.join(base, id))
+        },
+      },
+      { find: '@mod-frontend/xcagi-customer-service-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-customer-service-bridge/frontend') },
+      { find: '@mod-views/xcagi-lan-license-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-lan-license-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-customer-service-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-customer-service-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-approval-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-approval-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-planner-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-planner-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-model-payment-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-model-payment-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-erp-domain-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-erp-domain-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-office-employee-pack-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-office-employee-pack-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-workflow-visualization-bridge', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-workflow-visualization-bridge/frontend/views') },
+      { find: '@mod-views/xcagi-core-workflow-employees', replacement: path.resolve(__dirname, '../../../xc/mods/bridge/xcagi-workflow-visualization-bridge/frontend/views') },
+      { find: '@host', replacement: HOST_FRONTEND_SRC },
+    ],
   },
   test: {
     environment: 'happy-dom',
+    server: { deps: { inline: [/vue-element-plus-x/, /x-sender/, /reka-ui/, /xc\/frontend/, /xc\/mods/] } },
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.ts', 'src/**/*.spec.ts'],

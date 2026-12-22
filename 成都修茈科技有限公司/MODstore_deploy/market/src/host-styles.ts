@@ -1,0 +1,12 @@
+// 宿主（桌面端 / 管理端）全局样式：市场端复用宿主页面时一并加载，保证与产品端视觉一致。
+import '@host/styles/tokens.css'
+import '@host/styles/css/base.css'
+import '@host/styles/css/components/sidebar.css'
+import '@host/styles/css/components/chat.css'
+import '@host/styles/css/components/tables.css'
+import '@host/styles/css/components/modals.css'
+import '@host/styles/css/components/ui-components.css'
+import '@host/styles/css/animations/transitions.css'
+import '@host/styles/css/animations/ui-effects.css'
+import '@host/styles/css/office-theme.css'
+import '@host/styles/css/interaction-surfaces.css'

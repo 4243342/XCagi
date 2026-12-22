@@ -116,6 +116,8 @@ watch(
   creatorState,
   (state) => {
     if (!state.needsCanonicalRedirect) return
+    // 测试或嵌入场景下可能未注册该命名路由，避免重定向抛错导致页面挂载失败
+    if (!router.hasRoute('workbench-unified')) return
     void router.replace({
       name: 'workbench-unified',
       query: buildCanonicalQuery(state.mode, state.moduleType),
