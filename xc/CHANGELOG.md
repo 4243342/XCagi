@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端外壳对齐宿主产品端侧栏：`AppSidebar` 增加品牌头部（XC 标志 + XCAGI 工作台）、导航上移至侧栏主体并使用宿主 `.sidebar-menu` / `.menu-item` + FontAwesome 图标样式，最近对话收敛到下方分组，「新对话」保留在对话分组标题；`workbenchModules` 补充 `iconClass`；构建与 App/模块/生产面测试通过。
 - 市场端将「AI 员工制作」与「模块制作」拆分为两个独立模块：新增 `EmployeeMakerView.vue` 与 `ModuleMakerView.vue` 与独立路由 `/workbench/employee`、`/workbench/modules`，`/workbench/unified` 及旧工作流/仓库链接按 `focus/type` 兼容重定向到对应模块；导航、`workbenchModules` 注册表与相关测试同步更新。
 - 市场端统一宿主会话建立逻辑：新增 `utils/hostSession.ts` 集中计算宿主 API 基址与建立宿主会话 Cookie，密码登录与注册成功后都会同步创建宿主会话，使宿主同源页面在注册后可直接调用 `/fhd-api` 接口；构建与 auth/App 27 项测试通过。
 - 市场端工作台模块注册表入口同步为宿主同源页面：`workbenchModules` 的智能对话模块懒加载 `@host/views/ChatView.vue`、我的员工模块懒加载 `@host/views/EmployeeWorkspaceView.vue`，避免注册表仍指向已下线的市场端旧页面；构建与模块注册表单测通过。

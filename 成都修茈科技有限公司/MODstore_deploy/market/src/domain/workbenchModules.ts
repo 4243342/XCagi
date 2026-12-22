@@ -18,6 +18,8 @@ export interface WorkbenchModuleRoute {
 export interface WorkbenchModule {
   key: WorkbenchModuleKey
   label: string
+  /** 宿主 FontAwesome 图标类，用于对齐产品端侧栏菜单 */
+  iconClass: string
   route: WorkbenchModuleRoute
   /** 模块入口视图，按需导入 */
   loadView: () => Promise<unknown>
@@ -27,36 +29,42 @@ export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
   {
     key: 'chat',
     label: '智能对话',
+    iconClass: 'fa-comments',
     route: { name: 'workbench-home' },
     loadView: () => import('@host/views/ChatView.vue'),
   },
   {
     key: 'market',
     label: 'AI 市场',
+    iconClass: 'fa-shopping-bag',
     route: { name: 'ai-store' },
     loadView: () => import('../views/AiStoreView.vue'),
   },
   {
     key: 'employee-maker',
     label: 'AI 员工制作',
+    iconClass: 'fa-user-plus',
     route: { name: 'workbench-employee' },
     loadView: () => import('../views/EmployeeMakerView.vue'),
   },
   {
     key: 'module-maker',
     label: '模块制作',
+    iconClass: 'fa-cube',
     route: { name: 'workbench-modules' },
     loadView: () => import('../views/ModuleMakerView.vue'),
   },
   {
     key: 'employees',
     label: '我的员工',
+    iconClass: 'fa-users',
     route: { name: 'workbench-employees' },
     loadView: () => import('@host/views/EmployeeWorkspaceView.vue'),
   },
   {
     key: 'deliveries',
     label: '我的交付',
+    iconClass: 'fa-truck',
     route: { name: 'customer-deliveries' },
     loadView: () => import('../views/CustomerDeliveriesView.vue'),
   },
