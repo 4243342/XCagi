@@ -173,17 +173,27 @@ def _tool_call(client, headers, request_id, name, *, private=(), **arguments):
 
 
 def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
-    setup = bridge_setup
-    app, headers = _mcp_app(setup)
-    names = [f"客户-{i}" for i in range(94)] + ["North Shore, Inc.", "甲_厂", "甲%厂", "未建档", "停用", "外部"]
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
     from app.db.models.purchase_unit import PurchaseUnit
     from app.infrastructure.tenant_scope import tenant_scope
+    from tests.test_application.test_verification_readback import invocation, verify
 
-    with tenant_scope(setup.actor.tenant_id), setup.actor.factory.begin() as db:
-        db.add_all(PurchaseUnit(unit_name=n, tenant_id=setup.actor.tenant_id) for n in names[:97] + ["甲乙厂"])
-        db.add(PurchaseUnit(unit_name="停用", tenant_id=setup.actor.tenant_id, is_active=False))
-    with tenant_scope(setup.actor.tenant_id + 1), setup.actor.factory.begin() as db:
-        db.add(PurchaseUnit(unit_name="外部", tenant_id=setup.actor.tenant_id + 1))
+    app, headers = _mcp_app(bridge_setup)
+    names = [f"客户-{i}" for i in range(94)] + ["North Shore, Inc.", "甲_厂", "甲%厂", "未建档", "停用", "外部"]
+    tenant, factory = bridge_setup.actor.tenant_id, bridge_setup.actor.factory
+    # Supported legacy stores lack the tenant/name uniqueness constraint.
+    with factory.kw["bind"].begin() as conn:
+        with Operations(MigrationContext.configure(conn)).batch_alter_table("purchase_units") as table:
+            table.drop_constraint("uq_purchase_units_tenant_name", type_="unique")
+    with tenant_scope(tenant), factory.begin() as db:
+        db.add(PurchaseUnit(unit_name=names[0], tenant_id=tenant, is_active=False, contact_phone="private-number"))
+        db.add_all(PurchaseUnit(unit_name=n, tenant_id=tenant) for n in names[:97] + ["甲乙厂"])
+        db.add(PurchaseUnit(unit_name="停用", tenant_id=tenant, is_active=False))
+    with tenant_scope(tenant + 1), factory.begin() as db:
+        db.add_all(PurchaseUnit(unit_name=n, tenant_id=tenant + 1, contact_phone="private-number")
+                   for n in ["外部", names[0]])
     with TestClient(app) as client:
         _initialize_mcp(client, MCP_PATH, headers)
 
@@ -193,13 +203,25 @@ def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
 
         spec = call(1, "capability_describe")["capability"]
         assert spec["input_schema"]["properties"]["customer_names"]["maxItems"] == 100
-        result = call(2, "execute_action", schema_digest=spec["schema_digest"], params={"customer_names": names})
-        assert result["verified"] and result["success"]
+        case = invocation(bridge_setup.actor, "customers", "query", {"customer_names": names})
+        result = call(2, "execute_action", schema_digest=spec["schema_digest"], params=case.step.params)
+        assert result["verified"] and result["success"] and "private-number" not in str(result)
         data = result["tool_calls"][0]["output"]
         assert [row["customer_name"] for row in data["data"]] == names[:97]
         assert data["missing_names"] == names[97:]
-    snapshot = setup.store.receipt_snapshot(setup.run.run_id)
-    assert len(snapshot) == 1 and snapshot[0]["receipt"]["verified"]
+        snapshot = bridge_setup.store.receipt_snapshot(bridge_setup.run.run_id)
+        assert len(snapshot) == 1 and snapshot[0]["receipt"]["verified"]
+        assert verify(case, data)["status"] == "verified"
+        with tenant_scope(tenant), factory.begin() as db:
+            second = db.query(PurchaseUnit).filter_by(tenant_id=tenant, unit_name=names[0], is_active=False)
+            assert second.update({"is_active": True}) == 1
+        check = verify(case, data)
+        assert (check["status"], check["code"]) == ("inconclusive", "result_source_unavailable")
+        mixed = {"customer_names": [names[1], names[0], "停用", "未建档"]}
+        denied = call(3, "execute_action", schema_digest=spec["schema_digest"], params=mixed)
+        assert not denied["success"] and not denied["verified"] and "private-number" not in str(denied)
+        conflict = denied["tool_calls"][0]["output"]
+        assert conflict["error_code"] == "ambiguous_customer_name" and conflict["data"] == []
 
 
 def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge_setup):

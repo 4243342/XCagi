@@ -433,6 +433,13 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
     source remains an explicit conflict. A successful parent never conceals it.
     The manifest is a derived index, not another result store or verifier.
     """
+    return observe_result_manifest(root, read_run)(read_run)
+
+
+def observe_result_manifest(
+    root: Any, read_run: Callable[[str], Any]
+) -> Callable[[Callable[[str], Any] | None], dict[str, Any]]:
+    """Freeze observations before an independent current-source read."""
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.domain.task_lifecycle.results import ResultManifest
 
@@ -557,80 +564,66 @@ def collect_result_manifest(root: Any, read_run: Callable[[str], Any]) -> dict[s
             if child_id in versions and versions[child_id] != child.updated_at:
                 conflict("result_dependency_version_changed", identity, child_id)
             stack.append((child, identity, depth + 1, False))
-    # Re-read only original sources. Concurrent edits invalidate this observation;
-    # an unchanged sibling keeps its own digest for later incremental review.
-    for identity, previous in observed.items():
-        try:
-            current = read_run(identity)
-            if (
-                current is None
-                or _result_scope(current, require_tenant=False) != scope
-                or (_result_source(current), registration(current)) != previous
-            ):
-                conflict("result_source_changed", identity)
-        except RECOVERABLE_ERRORS:
-            conflict("result_source_unavailable", identity)
-    for uri, owners in artifact_conflict_owners(
-        (identity, source["artifacts"]) for identity, source in sources.items()
-    ).items():
-        conflict("artifact_content_conflict", *owners, uri=uri)
-    conflicts.sort(key=canonical_hash)
-    states = {row["execution_status"] for row in sources.values()}
-    state = (
-        "unknown"
-        if any(row["code"] != "result_not_settled" for row in conflicts)
-        else next(
-            (
-                value
-                for value in (
-                    "unknown",
-                    "cancelled",
-                    "rejected",
-                    "failed",
-                    "blocked",
-                    "waiting_approval",
-                    "waiting_input",
-                    "waiting_auth",
-                    "paused",
-                    "running",
-                    "queued",
-                    "planning",
-                    "retrying",
-                )
-                if value in states
-            ),
-            "completed" if sources and not conflicts else "blocked",
+
+    def finish(read_current):
+        # Re-read only original sources. Concurrent edits invalidate this observation;
+        # an unchanged sibling keeps its own digest for later incremental review.
+        for identity, previous in observed.items():
+            if read_current is None:
+                conflict("result_source_unavailable", identity)
+                continue
+            try:
+                current = read_current(identity)
+                if (
+                    current is None
+                    or _result_scope(current, require_tenant=False) != scope
+                    or (_result_source(current), registration(current)) != previous
+                ):
+                    conflict("result_source_changed", identity)
+            except RECOVERABLE_ERRORS:
+                conflict("result_source_unavailable", identity)
+        for uri, owners in artifact_conflict_owners(
+            (identity, source["artifacts"]) for identity, source in sources.items()
+        ).items():
+            conflict("artifact_content_conflict", *owners, uri=uri)
+        conflicts.sort(key=canonical_hash)
+        states = {row["execution_status"] for row in sources.values()}
+        # Any unsettled source already contributes a result_not_settled conflict.
+        complete = bool(sources) and not conflicts
+        priority = (
+            "unknown", "cancelled", "rejected", "failed", "blocked", "waiting_approval",
+            "waiting_input", "waiting_auth", "paused", "running", "queued", "planning", "retrying",
         )
-    )
-    affected = {identity for row in conflicts for identity in row["run_ids"] if identity}
-    while True:
-        prior = len(affected)
-        affected.update(
-            identity
-            for identity, source in sources.items()
-            if affected.intersection(source["children"] + source["dependencies"])
-        )
-        if len(affected) == prior:
-            break
-    body = {
-        "protocol": "xcmax.result-manifest.v1",
-        "root_run_id": root.run_id,
-        "user_id": scope[0] if scope else "",
-        "tenant_id": scope[1] if scope else "",
-        "mod_id": scope[2] if scope else "",
-        "state": state,
-        "complete": bool(sources)
-        and not conflicts
-        and all(
-            row["execution_status"] == "completed" and row["verification_status"] != "unverified"
-            for row in sources.values()
-        ),
-        "sources": [sources[key] for key in sorted(sources)],
-        "conflicts": conflicts,
-        "affected_run_ids": sorted(affected),
-        "preserved_run_ids": sorted(set(sources) - affected),
-    }
-    return ResultManifest.model_validate({**body, "digest": canonical_hash(body)}).model_dump()
+        fallback = "completed" if complete else "blocked"
+        state = next((value for value in priority if value in states), fallback)
+        if any(row["code"] != "result_not_settled" for row in conflicts):
+            state = "unknown"
+        affected = {identity for row in conflicts for identity in row["run_ids"] if identity}
+        while True:
+            prior = len(affected)
+            affected.update(
+                identity
+                for identity, source in sources.items()
+                if affected.intersection(source["children"] + source["dependencies"])
+            )
+            if len(affected) == prior:
+                break
+        body = {
+            "protocol": "xcmax.result-manifest.v1",
+            "root_run_id": root.run_id,
+            "user_id": scope[0] if scope else "",
+            "tenant_id": scope[1] if scope else "",
+            "mod_id": scope[2] if scope else "",
+            "state": state,
+            "complete": complete,
+            "sources": [sources[key] for key in sorted(sources)],
+            "conflicts": conflicts,
+            "affected_run_ids": sorted(affected),
+            "preserved_run_ids": sorted(set(sources) - affected),
+        }
+        return ResultManifest.model_validate({**body, "digest": canonical_hash(body)}).model_dump()
+
+    return finish
 
 
 def _result_source(run: Any) -> dict[str, Any]:

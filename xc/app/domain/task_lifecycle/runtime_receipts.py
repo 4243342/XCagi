@@ -1,34 +1,24 @@
 """Receipt verification and run classification helpers for runtime results."""
 
 from __future__ import annotations
+
 import copy
 import re
-from typing import Any, Literal
+from typing import Any
+
 from app.domain.task_lifecycle.agent_runtime_contract import (
     GOAL_PROTOCOL,
     canonical_digest,
     goal_answers,
     goal_evidence_snapshot,
-    goal_report_coverage,
 )
 from app.domain.task_lifecycle.results import (
-    execution_result_envelopes,
     execution_result_error,
     execution_result_outcome_unknown,
     execution_result_proven_not_executed,
-    execution_result_states,
+    navigation_read,
     verification_supports_business_completion,
     verified_document_navigation,
-    navigation_read,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    base_runtime_result as base_runtime_result,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    interrupted_queue_result as interrupted_queue_result,
-)
-from app.domain.task_lifecycle.agent_runtime_result_base import (
-    withhold_runtime_output as withhold_runtime_output,
 )
 
 
@@ -90,61 +80,130 @@ def receipt_state(row: dict[str, Any]) -> str:
     return state
 
 
+def _completed_receipt(row: dict[str, Any]) -> dict[str, Any]:
+    """Check the original invocation identity once for either evidence level."""
+    raw = row.get("receipt")
+    if not isinstance(raw, dict) or row.get("state") != "completed":
+        return {}
+    try:
+        fingerprint = canonical_digest({k: row.get(k) for k in ("tool_id", "action", "params")})
+    except (TypeError, ValueError):
+        return {}
+    if (
+        row.get("child_run_id") and row.get("child_task_id")
+        and row.get("fingerprint") == fingerprint
+        and raw.get("run_id") == row["child_run_id"] and raw.get("task_id") == row["child_task_id"]
+        and receipt_state(row) == "completed" and raw.get("success") is True
+        and not execution_result_error(raw)
+    ):
+        return raw
+    return {}
+
+
 def receipt_verified(row: dict[str, Any], *, peers=()) -> bool:
     """Only host-backed, settled receipts can be presented as verified operations."""
-    receipt = row.get("receipt")
-    if not isinstance(receipt, dict):
+    receipt = _completed_receipt(row)
+    if not receipt:
         return False
-    try:
-        fingerprint = canonical_digest(
-            {key: row.get(key) for key in ("tool_id", "action", "params")}
-        )
-    except (TypeError, ValueError):
-        return False
-    return (
-        row.get("state") == "completed"
-        and bool(row.get("child_run_id"))
-        and bool(row.get("child_task_id"))
-        and row.get("fingerprint") == fingerprint
-        and receipt.get("run_id") == row["child_run_id"]
-        and receipt.get("task_id") == row["child_task_id"]
-        and receipt_state(row) == "completed"
-        and receipt.get("success") is True
-        and (
-            (receipt.get("verified") is True and verified_document_navigation(row))
-            or (verification_supports_business_completion(receipt.get("verification"))
-                and (receipt.get("verified") is True or (bool(peers) and navigation_read(row, peers, receipt_verified))))
-        )
-        and not execution_result_error(receipt)
+    verified = receipt.get("verified") is True
+    return (verified and verified_document_navigation(row)) or (
+        verification_supports_business_completion(receipt.get("verification"))
+        and (verified or (bool(peers) and navigation_read(row, peers, receipt_verified)))
     )
 
 
 def receipt_read_complete(row: dict[str, Any], *, peers=()) -> bool:
     """Read-only receipts: independent verification or an accepted host contract check."""
-    if receipt_verified(row, peers=peers):
-        return True
     if row.get("tool_id") == "desktop_automation" or row.get("read_only") is not True:
-        return False
-    receipt = row.get("receipt")
-    if not isinstance(receipt, dict):
-        return False
-    try:
-        fingerprint = canonical_digest({key: row.get(key) for key in ("tool_id", "action", "params")})
-    except (TypeError, ValueError):
-        return False
-    return (
-        row.get("state") == "completed"
-        and bool(row.get("child_run_id"))
-        and bool(row.get("child_task_id"))
-        and row.get("fingerprint") == fingerprint
-        and receipt.get("run_id") == row["child_run_id"]
-        and receipt.get("task_id") == row["child_task_id"]
-        and receipt_state(row) == "completed"
-        and receipt.get("success") is True
-        and receipt.get("verified") is not True
-        and verification_supports_business_completion(receipt.get("verification"))
-        and not execution_result_error(receipt)
+        return receipt_verified(row, peers=peers)
+    receipt = _completed_receipt(row)
+    return bool(receipt) and verification_supports_business_completion(receipt.get("verification"))
+
+
+CONTACT_COLUMNS = '{"receipt_columns":["customer_name","contact_phone"]}'
+
+
+def contact_order(contract: dict) -> list[str]:
+    """Only a literal, ordered roster specifies both the requested fields and the row set."""
+    text = (contract.get("request") or {}).get("text") or ""
+    match = re.fullmatch(
+        r"(?:请|帮我|请帮我)?(?:按(?:原|名单|原名单)?顺序|依次|逐个|逐一|分别)?(?:列出|返回|给出)"
+        r"(?:以下|下列|这些|每个|每位)?客户(?:的)?(?:(?:名称|姓名|档案|全名)(?:和|与|、))?"
+        r"(?:联系)?(?:电话|电话号码|手机号)\s*[：:]\s*(.+)", text.strip(), re.S,
     )
+    if not match:
+        return []
+    names = [part.strip() for part in re.split(r"[、\n]", match[1])]
+    return names if len(names) > 1 and all(names) else []
+
+
+def contact_reply(order: list[str], rows: list[dict], output: str = "") -> str:
+    """Project only requested pairs, or verify a plain text or Markdown answer against them."""
+    contacts = {}
+    for row in rows:
+        if row.get("read_only") is not True or not receipt_verified(row):
+            return ""
+        params = row.get("params")
+        calls = row["receipt"].get("tool_calls")
+        if not isinstance(params, dict) or not isinstance(calls, list) or len(calls) != 1:
+            return ""
+        call = calls[0]
+        if not isinstance(call, dict) or any(call.get(k) != row.get(k) for k in ("tool_id", "action", "params")):
+            return ""
+        action = row["tool_id"], row["action"]
+        result = call.get("output")
+        if not isinstance(result, dict) or result.get("success") is not True:
+            return ""
+        data, absent = result.get("data"), result.get("missing_names", [])
+        if action == ("customers", "query"):
+            field = key = "customer_name"
+            keys = params.get("customer_names")
+            if isinstance(data, dict):
+                key, keys, data = "id", [params.get("id") or params.get("customer_id")], [data]
+            elif keys is None and result.get("total") == 1:
+                keys = [params.get("keyword") or params.get("unit_name")]
+        elif action == ("business_db", "read") and params.get("entity") == "customers":
+            field, key, keys = "unit_name", "id", params.get("ids")
+        else:
+            continue
+        if not isinstance(data, list) or not isinstance(absent, list) or (absent and key == "id"):
+            return ""
+        if any(not isinstance(item, dict) for item in data):
+            return ""
+        seen = [item.get(key) for item in data] + absent
+        if not isinstance(keys, list) or not all(type(k) in (int, str) for k in keys + seen):
+            return ""
+        if len(set(seen)) != len(seen) or set(seen) != set(keys):
+            return ""
+        for item in data:
+            name = item.get(field)
+            phone = item.get("contact_phone") or "未登记电话"
+            pair = (item.get("id"), phone)
+            if not isinstance(name, str) or not isinstance(phone, str) or not phone.isprintable():
+                return ""
+            if contacts.setdefault(name, pair) != pair:
+                return ""
+        for name in absent:
+            if contacts.setdefault(name, (None, "未匹配")) != (None, "未匹配"):
+                return ""
+    if not order or not all(name in contacts for name in order):
+        return ""
+    pairs = [(name, contacts[name][1]) for name in order]
+    expected = "\n".join(f"{name} {phone}" for name, phone in pairs)
+    if not output or output.strip() == expected:
+        return expected
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if len(lines) == len(order) + 2 and re.fullmatch(
+        r"\|?\s*客户(?:名称|姓名|全名)?\s*\|\s*(?:联系)?电话\s*\|?", lines[0]
+    ) and re.fullmatch(r"[|:\s-]+", lines[1]):
+        lines = lines[2:]
+    if len(lines) != len(order):
+        return ""
+    for n, ((name, phone), line) in enumerate(zip(pairs, lines), 1):
+        pattern = rf"(?:{n}[.、)]\s*|[-*|]\s*)?{re.escape(name)}(?:\s+|\s*[:：|]\s*){re.escape(phone)}\s*\|?"
+        if not re.fullmatch(pattern, line):
+            return ""
+    return output
 
 
 def released_runtime_artifacts(result: dict[str, Any]) -> list[dict[str, Any]]:

@@ -21,10 +21,45 @@ from tests.test_application.test_xiaox_runtime import setup_runtime as setup_run
 
 
 class ShutdownTransport(Transport):
+    interrupt_error = None
+
     async def interrupt(self):
         # A storage outage can prevent durable revocation. Process shutdown must
         # still happen; the unknown ledger is recovered independently afterwards.
         self.store.log.append("interrupt")
+        if self.interrupt_error:
+            raise self.interrupt_error
+
+
+def _fail_terminal_write(monkeypatch, store, error):
+    update = store.update
+
+    def reject_result(run_id, mutation, **options):
+        candidate = copy.deepcopy(store.run)
+        mutation(candidate, candidate.metadata["xiaox_runtime"])
+        if "xiaox_result" in candidate.final_output:
+            raise error
+        return update(run_id, mutation, **options)
+
+    monkeypatch.setattr(store, "update", reject_result)
+
+
+async def _cancel_active(invoke, transport, message=None):
+    task = asyncio.create_task(invoke(transport.store, transport))
+    await transport.active.wait()
+    task.cancel(message)
+    with pytest.raises(asyncio.CancelledError, match=message):
+        await task
+
+
+def _exhaust_review_budget(store, prefix=""):
+    metadata = store.run.metadata["xiaox_runtime"]
+    metadata["model_requests"].update(
+        {
+            f"{prefix}{index}": {"purpose": "verification", "state": "completed"}
+            for index in range(metadata["verification_budget"]["model_calls"])
+        }
+    )
 
 
 def test_owned_deadline_interrupts_verification_without_cancelling_worker(
@@ -227,13 +262,7 @@ def test_recovered_missing_goals_reach_next_execution_only_with_a_review_budget(
         == missing["goal_id"]
     )
     if not verification_calls_remaining:
-        metadata = store.run.metadata["xiaox_runtime"]
-        metadata["model_requests"].update(
-            {
-                str(index): {"purpose": "verification", "state": "completed"}
-                for index in range(metadata["verification_budget"]["model_calls"])
-            }
-        )
+        _exhaust_review_budget(store)
     store.reviews = [review(done, {**missing, "status": "satisfied", "evidence_ids": ["response"]})]
     compensation = Transport(store, completed("销售统计口径为已确认订单。"))
     last = asyncio.run(invoke(store, compensation))
@@ -265,13 +294,7 @@ def test_review_calls_consumed_by_format_repair_stop_same_turn_compensation(
 
     def consumed_review(*args, **kwargs):
         report = original_verifier(*args, **kwargs)
-        metadata = store.run.metadata["xiaox_runtime"]
-        metadata["model_requests"].update(
-            {
-                "settled-review-" + str(index): {"purpose": "verification", "state": "completed"}
-                for index in range(metadata["verification_budget"]["model_calls"])
-            }
-        )
+        _exhaust_review_budget(store, prefix="settled-review-")
         return report
 
     monkeypatch.setattr(goal_verifier, "verify_runtime_goal", consumed_review)
@@ -358,7 +381,7 @@ def test_finalization_storage_failure_still_releases_owned_coordinator(
     store = Store(goal_kind="reply")
     transport = Transport(store)
     failure = RuntimeError("injected finalization storage outage")
-    close, snapshot, update = store.close, store.receipt_snapshot, store.update
+    close, snapshot = store.close, store.receipt_snapshot
     releases = []
     browsers = []
     monkeypatch.setattr(
@@ -376,16 +399,10 @@ def test_finalization_storage_failure_still_releases_owned_coordinator(
             raise failure
         return snapshot(run_id)
 
-    def update_with_failure(run_id, mutation, **options):
-        candidate = copy.deepcopy(store.run)
-        mutation(candidate, candidate.metadata["xiaox_runtime"])
-        if failure_stage == "terminal_write" and "xiaox_result" in candidate.final_output:
-            raise failure
-        return update(run_id, mutation, **options)
-
     monkeypatch.setattr(store, "close", close_with_failure)
     monkeypatch.setattr(store, "receipt_snapshot", snapshot_with_failure)
-    monkeypatch.setattr(store, "update", update_with_failure)
+    if failure_stage == "terminal_write":
+        _fail_terminal_write(monkeypatch, store, failure)
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(invoke(store, transport, completion_mode="reply"))
 
@@ -410,31 +427,14 @@ def test_original_callback_error_survives_finalization_storage_failure(
     failure = TypeError("original callback failure")
     transport = ShutdownTransport(store)
 
-    def unavailable(*_args, **_kwargs):
-        raise RuntimeError("secondary finalization storage failure")
-
-    if failure_stage == "revocation":
-        monkeypatch.setattr(store, "close", unavailable)
-    elif failure_stage == "snapshot":
-        monkeypatch.setattr(store, "receipt_snapshot", unavailable)
+    outage = RuntimeError("secondary finalization storage failure")
+    if failure_stage in {"revocation", "snapshot"}:
+        method = "close" if failure_stage == "revocation" else "receipt_snapshot"
+        monkeypatch.setattr(store, method, Mock(side_effect=outage))
     elif failure_stage == "interrupt":
-
-        async def broken_interrupt():
-            store.log.append("interrupt")
-            unavailable()
-
-        monkeypatch.setattr(transport, "interrupt", broken_interrupt)
+        transport.interrupt_error = outage
     else:
-        update = store.update
-
-        def terminal_unavailable(run_id, mutation, **options):
-            candidate = copy.deepcopy(store.run)
-            mutation(candidate, candidate.metadata["xiaox_runtime"])
-            if "xiaox_result" in candidate.final_output:
-                unavailable()
-            return update(run_id, mutation, **options)
-
-        monkeypatch.setattr(store, "update", terminal_unavailable)
+        _fail_terminal_write(monkeypatch, store, outage)
 
     def broken_callback(_event):
         raise failure
@@ -509,25 +509,13 @@ def test_failed_revocation_still_interrupts_the_runtime(setup_runtime, monkeypat
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, TypeError])
-def test_cancellation_survives_secondary_interrupt_error(setup_runtime, monkeypatch, failure):
+def test_cancellation_survives_secondary_interrupt_error(setup_runtime, failure):
     invoke, _ = setup_runtime
     store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
     transport = ShutdownTransport(store, events=completed()[:1], hang=True)
 
-    async def broken_interrupt():
-        store.log.append("interrupt")
-        raise failure("secondary interrupt failure")
-
-    monkeypatch.setattr(transport, "interrupt", broken_interrupt)
-
-    async def cancel():
-        task = asyncio.create_task(invoke(store, transport))
-        await transport.active.wait()
-        task.cancel("original request cancellation")
-        with pytest.raises(asyncio.CancelledError, match="original request cancellation"):
-            await task
-
-    asyncio.run(cancel())
+    transport.interrupt_error = failure("secondary interrupt failure")
+    asyncio.run(_cancel_active(invoke, transport, "original request cancellation"))
     assert store.log.index("interrupt") < store.log.index("exit")
     metadata = store.run.metadata["xiaox_runtime"]
     assert metadata["coordinator_active"] is False and metadata["revoked"] is True
@@ -536,7 +524,7 @@ def test_cancellation_survives_secondary_interrupt_error(setup_runtime, monkeypa
     assert store.run.final_output["xiaox_result"]["reconciliation_required"] is True
 
 
-def test_interrupt_programming_error_propagates_without_prior_failure(setup_runtime, monkeypatch):
+def test_interrupt_programming_error_propagates_without_prior_failure(setup_runtime):
     invoke, _ = setup_runtime
     store = Store()
     events = completed()
@@ -544,11 +532,7 @@ def test_interrupt_programming_error_propagates_without_prior_failure(setup_runt
     transport = ShutdownTransport(store, events=events)
     failure = RuntimeError("original interrupt programming error")
 
-    async def broken_interrupt():
-        store.log.append("interrupt")
-        raise failure
-
-    monkeypatch.setattr(transport, "interrupt", broken_interrupt)
+    transport.interrupt_error = failure
     with pytest.raises(RuntimeError) as caught:
         asyncio.run(invoke(store, transport))
     assert caught.value is failure
@@ -570,25 +554,9 @@ def test_cancellation_survives_revocation_and_terminal_write_failure(
 
     monkeypatch.setattr(store, "close", unavailable)
     if fail_terminal_write:
-        update = store.update
+        _fail_terminal_write(monkeypatch, store, RuntimeError("injected terminal-write outage"))
 
-        def terminal_unavailable(run_id, mutation, **options):
-            candidate = copy.deepcopy(store.run)
-            mutation(candidate, candidate.metadata["xiaox_runtime"])
-            if "xiaox_result" in candidate.final_output:
-                raise RuntimeError("injected terminal-write outage")
-            return update(run_id, mutation, **options)
-
-        monkeypatch.setattr(store, "update", terminal_unavailable)
-
-    async def cancel():
-        task = asyncio.create_task(invoke(store, transport))
-        await transport.active.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-
-    asyncio.run(cancel())
+    asyncio.run(_cancel_active(invoke, transport))
     assert "interrupt" in store.log and "exit" in store.log
     if not fail_terminal_write:
         assert store.run.status == "cancelled"

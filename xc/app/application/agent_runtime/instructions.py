@@ -378,6 +378,13 @@ def _input_text(
     sections = []
     request = (goal or {}).get("request") or {}
     if goal:
+        from app.domain.task_lifecycle.runtime_receipts import CONTACT_COLUMNS, contact_order
+
+        if not answers and goal.get("scope", {}).get("completion_basis") == "receipts" and contact_order(goal):
+            sections.append(
+                "按原名单完整查询，核对缺失项。取得全部客户回执后，最终只输出 "
+                + CONTACT_COLUMNS + "，宿主按原名单顺序逐行填入客户名和电话，不要重抄号码。"
+            )
         sections.append(
             "宿主持久的原始需求及补答；必须覆盖全部目标和条件，不能用本轮简短补答替换原需求：\n"
             + json.dumps(

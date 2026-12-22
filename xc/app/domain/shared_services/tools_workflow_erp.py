@@ -74,25 +74,14 @@ def _registered_router_customers(
             raw_id = params.get("id") if params.get("id") is not None else params.get("customer_id")
             text_id = str(raw_id).strip()
             if not text_id.isdecimal() or int(text_id) <= 0:
-                return {
-                    "success": False,
-                    "message": "客户 id 须为正整数",
-                    "error_code": "invalid_id",
-                }
+                return {"success": False, "message": "客户 id 须为正整数", "error_code": "invalid_id"}
             result = svc.get_by_id(int(text_id))
-            return {
-                "success": bool(result.get("success")),
-                "data": result.get("data"),
-                "raw": result,
-            }
-        keyword = str(params.get("keyword") or unit_name or "").strip()
-        result = svc.get_all(keyword=keyword, page=1, per_page=20)
-        return {
-            "success": bool(result.get("success")),
-            "data": result.get("data", []),
-            "total": result.get("total"),
-            "raw": result,
-        }
+            fields = {"data": result.get("data")}
+        else:
+            keyword = str(params.get("keyword") or unit_name or "").strip()
+            result = svc.get_all(keyword=keyword, page=1, per_page=20)
+            fields = {"data": result.get("data", []), "total": result.get("total")}
+        return {"success": bool(result.get("success")), **fields, "raw": result}
     if action == "update":
         customer_id = int(params.get("id") or params.get("customer_id") or 0)
         if customer_id <= 0:

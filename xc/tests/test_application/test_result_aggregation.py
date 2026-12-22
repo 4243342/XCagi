@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import time
 from unittest.mock import Mock
 
@@ -188,11 +189,11 @@ def test_original_sql_restart_restores_same_tree_without_business_replay(
     assert len(reopened.get(child.run_id).tool_calls) == 1
 
 
-def _claim_read(store, run, grant, identity, tool, action, params):
+def _claim_read(store, run, grant, identity, tool_id, action, params):
     call, _ = store.claim_call(
         run.run_id,
         identity,
-        tool_id=tool,
+        tool_id=tool_id,
         action=action,
         params=params,
         read_only=True,
@@ -256,8 +257,6 @@ def test_authorized_personal_receipt_collects_empty_tenant_subtree_without_relax
     persisted.metadata["runtime_context"].pop("parent_run_id")
     store.repository.save(persisted)
     with store.repository.transaction() as db:
-        import json
-
         record = db.get(AgentRunRecord, child.run_id)
         payload = json.loads(record.payload_json)
         payload["metadata"]["runtime_context"]["parent_run_id"] = parent.run_id
@@ -299,53 +298,74 @@ def test_personal_result_scope_rejects_foreign_owner_and_empty_tenant_crossing(
     assert "private foreign result" not in str(manifest)
 
 
+def _completed(call, updated, run_id="child", **details):
+    return {
+        "run_id": run_id,
+        "task_id": call["child_task_id"],
+        "status": "completed",
+        "success": True,
+        "verified": True,
+        "child_updated_at": updated,
+        **details,
+    }
+
+
+def _record_writes(monkeypatch):
+    # An unchanged read may still acquire its CAS fence without publishing a run.
+    save = SQLAlchemyAgentRunRepository.save_in_session
+    commits = []
+
+    def count_save(repository, session, current, **kwargs):
+        commits.append(current.run_id)
+        return save(repository, session, current, **kwargs)
+
+    monkeypatch.setattr(SQLAlchemyAgentRunRepository, "save_in_session", count_save)
+    return commits
+
+
+def _submitted(index, generation, task_id, run_id, tool, action, params, **reservation):
+    operation = {"tool_id": tool, "action": action, "params": copy.deepcopy(params)}
+    return {
+        **operation,
+        **reservation,
+        "child_task_id": task_id,
+        "child_run_id": run_id,
+        "fingerprint": canonical_digest(operation),
+        "generation": generation,
+        "created_at": f"{index:04d}",
+        "state": "submitted",
+        "receipt": {},
+        "read_only": True,
+    }
+
+
 def test_snapshot_deduplicates_thousand_calls_and_commits_one_cas(monkeypatch, trusted_actor):
     store, run, _ = make_binding(trusted_actor())
 
     def seed(_run, metadata):
         metadata["calls"] = {
-            f"c{index:04d}": {
-                "child_task_id": f"task-{index}",
-                "child_run_id": f"run-{index}",
-                "fingerprint": canonical_digest(
-                    {"tool_id": "read", "action": "query", "params": {"index": index}}
-                ),
-                "tool_id": "read",
-                "action": "query",
-                "params": {"index": index},
-                "generation": metadata["generation"],
-                "created_at": f"{index:04d}",
-                "state": "submitted",
-                "receipt": {},
-                "read_only": True,
-            }
-            for index in reversed(range(1000))
+            f"c{i:04d}": _submitted(
+                i, metadata["generation"], f"task-{i}", f"run-{i}", "read", "query", {"index": i}
+            )
+            for i in reversed(range(1000))
         }
         metadata["calls"]["alias"] = copy.deepcopy(metadata["calls"]["c0000"])
 
     store.update(run.run_id, seed)
     observed = Mock(
-        side_effect=lambda _store, _binding, call, **_: {
-            "run_id": call["child_run_id"],
-            "task_id": call["child_task_id"],
-            "status": "completed",
-            "success": True,
-            "verified": True,
-            "child_updated_at": "2026-11-30T00:00:00",
-            "ai_cost_units_total": 1,
-        }
+        side_effect=lambda _store, _binding, call, **_: _completed(
+            call, "2026-11-30T00:00:00", call["child_run_id"], ai_cost_units_total=1
+        )
     )
     monkeypatch.setattr(receipts, "read_call_receipt", observed)
-    # An unchanged read may still acquire its CAS fence without publishing a run.
-    persisted = Mock(wraps=store.repository.save_in_session)
-    monkeypatch.setattr(store.repository, "save_in_session", persisted)
+    commits = _record_writes(monkeypatch)
     rows = store.receipt_snapshot(run.run_id)
-    assert len(rows) == 1001 and observed.call_count == 1000 and persisted.call_count == 1
+    assert len(rows) == 1001 and observed.call_count == 1000 and commits == [run.run_id]
     assert [row["call_id"] for row in rows[:3]] == ["alias", "c0000", "c0001"]
     assert store.get(run.run_id).run.metadata["ai_cost_units_total"] == 1000
-    persisted.reset_mock()
+    commits.clear()
     assert store.receipt_snapshot(run.run_id) == rows
-    persisted.assert_not_called()
+    assert not commits
 
 
 def test_hierarchy_thousand_call_aliases_share_one_original_readback_and_budget(
@@ -390,11 +410,9 @@ def test_hierarchy_thousand_call_aliases_share_one_original_readback_and_budget(
     assert after.run.metadata["runtime_hierarchy"] == before.run.metadata["runtime_hierarchy"]
     readback = Mock(wraps=receipts.read_call_receipt)
     monkeypatch.setattr(receipts, "read_call_receipt", readback)
-    # An unchanged read may still acquire its CAS fence without publishing a run.
-    persisted = Mock(wraps=store.repository.save_in_session)
-    monkeypatch.setattr(store.repository, "save_in_session", persisted)
+    commits = _record_writes(monkeypatch)
     rows = store.receipt_snapshot(run.run_id)
-    assert len(rows) == 1000 and readback.call_count == 1 and persisted.call_count == 1
+    assert len(rows) == 1000 and readback.call_count == 1 and commits == [run.run_id]
     assert {row["child_task_id"] for row in rows} == {original["child_task_id"]}
     assert all(row["receipt"]["verified"] for row in rows)
     settled = store.get(run.run_id)
@@ -403,9 +421,9 @@ def test_hierarchy_thousand_call_aliases_share_one_original_readback_and_budget(
     assert hierarchy_snapshot(settled.run.metadata["runtime_hierarchy"], settled.metadata["calls"])[
         "all_business_verified"
     ]
-    persisted.reset_mock()
+    commits.clear()
     assert store.receipt_snapshot(run.run_id) == rows
-    persisted.assert_not_called()
+    assert not commits
     assert store.get(run.run_id).run.metadata["ai_cost_units_total"] == 1
 
 
@@ -463,23 +481,11 @@ def _real_sql_receipt_batch(actor, count, *, no_effect=False):
             )
         child.metadata["ai_cost_units_total"] = 0 if no_effect else 1
         children.append(child)
-        calls[f"c{index:04d}"] = {
-            "child_task_id": child.metadata["task_context"]["task_id"],
-            "child_run_id": child.run_id,
-            "fingerprint": canonical_digest(
-                {"tool_id": "business_db", "action": "read", "params": child.steps[0].params}
-            ),
-            "tool_id": "business_db",
-            "action": "read",
-            "params": copy.deepcopy(child.steps[0].params),
-            "generation": grant.binding.metadata["generation"],
-            "created_at": f"{index:04d}",
-            "state": "submitted",
-            "receipt": {},
-            "read_only": True,
-            "reservation_units": 1,
-            "reservation_state": "reserved",
-        }
+        calls[f"c{index:04d}"] = _submitted(
+            index, grant.binding.metadata["generation"], child.metadata["task_context"]["task_id"],
+            child.run_id, "business_db", "read", child.steps[0].params,
+            reservation_units=1, reservation_state="reserved",
+        )
     with store.repository.transaction() as db:
         for child in children:
             store.repository.save_in_session(db, child)
@@ -525,15 +531,7 @@ def test_real_sql_thousand_distinct_receipts_bound_parent_copy_work(monkeypatch,
         assert db.query(AgentRunRecord).filter(AgentRunRecord.run_id.in_(child_ids)).count() == 1000
     frozen_parent = store.repository.get(parent.run_id)
     copied = _bound_parent_metadata_copies(monkeypatch, parent.run_id, len(original_calls))
-    save = SQLAlchemyAgentRunRepository.save_in_session
-    commits = []
-
-    def count_save(repository, session, current, **kwargs):
-        if current.run_id == parent.run_id:
-            commits.append(current.run_id)
-        return save(repository, session, current, **kwargs)
-
-    monkeypatch.setattr(SQLAlchemyAgentRunRepository, "save_in_session", count_save)
+    commits = _record_writes(monkeypatch)
     rows = store.receipt_snapshot(parent.run_id)
     assert len(rows) == 1001 and commits == [parent.run_id]
     assert {row["child_task_id"] for row in rows} == task_ids
@@ -590,8 +588,9 @@ def test_private_receipt_fields_are_removed_and_secrets_masked_at_every_depth():
     assert data["items"][0]["api_key"] == "hidden" and data["_runtime"] == 1
 
 
+@pytest.mark.parametrize("race", ["deleted", "changed", "unavailable"])
 def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
-    monkeypatch, trusted_actor
+    monkeypatch, trusted_actor, race
 ):
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     store, parent, _, _ = _real_sql_receipt_batch(trusted_actor(role="admin"), 2)
@@ -623,22 +622,39 @@ def test_real_receipt_read_preserves_binding_snapshot_and_return_ownership(
         legacy.setattr(store.repository, "get_many", None)
         assert store.receipt_snapshot(parent.run_id) == original
     many = store.repository.get_many
+    reads = []
 
     def change_after_read(ids):
+        assert len(ids) == 2
+        reads.append(ids)
+        if len(reads) == 2:
+            if race == "unavailable":
+                raise OSError("second read unavailable")
+            return many(ids)
         children = many(ids)
-        assert len(children) == len(ids) == 2
+        assert len(children) == 2
         with store.repository.transaction() as db:
-            db.delete(db.get(AgentRunRecord, call["child_run_id"]))
+            row = db.get(AgentRunRecord, call["child_run_id"])
+            if race == "deleted":
+                db.delete(row)
+            elif race == "changed":
+                payload = json.loads(row.payload_json)
+                payload["final_output"]["late"] = True  # same timestamp
+                row.payload_json = json.dumps(payload)
         return children
 
     monkeypatch.setattr(store.repository, "get_many", change_after_read)
     rows = store.receipt_snapshot(parent.run_id)
+    assert len(reads) == 2 and reads[0] == reads[1]
     assert len(rows) == len(original) == 3
     for row in rows:
-        if row["child_run_id"] == call["child_run_id"]:
-            assert row["receipt"]["status"] == "unknown" and not row["receipt"]["verified"]
+        receipt = row["receipt"]
+        if race == "unavailable" or row["child_run_id"] == call["child_run_id"]:
+            assert receipt["status"] == "unknown" and not receipt["verified"]
+            code = "result_source_unavailable" if race == "unavailable" else "result_source_changed"
+            assert receipt["result_manifest"]["conflicts"][0]["code"] == code
         else:
-            assert row["receipt"]["verified"]
+            assert receipt["verified"]
 
 
 @pytest.mark.parametrize(
@@ -658,17 +674,9 @@ def test_snapshot_rejects_hierarchy_identity_changed_before_cas(
     store, run, grant = make_binding(trusted_actor())
     revise(store, run, grant, revision(node()))
     original, created = claim(store, run, grant)
-    assert created
+    assert created and original["state"] == "claimed"
     before = store.get(run.run_id).run.to_dict()
-    observed = Mock(
-        return_value={
-            "task_id": original["child_task_id"],
-            "run_id": "",
-            "status": "claimed",
-            "success": False,
-            "verified": False,
-        }
-    )
+    observed = Mock(wraps=receipts.read_call_receipt)
     monkeypatch.setattr(receipts, "read_call_receipt", observed)
     update = store.update
 
@@ -699,14 +707,7 @@ def test_snapshot_never_overwrites_concurrent_registration_or_newer_result(
     store, run, grant = make_binding(trusted_actor())
     call = _claim_read(store, run, grant, "original", "read", "query", {})
     store.record_call(run.run_id, "original", child_run_id="child")
-    original = {
-        "run_id": "child",
-        "task_id": call["child_task_id"],
-        "status": "completed",
-        "success": True,
-        "verified": True,
-        "child_updated_at": "2026-11-30T01:00:00",
-    }
+    original = _completed(call, "2026-11-30T01:00:00")
     newer = {**original, "child_updated_at": "2026-11-30T02:00:00", "revision": 2}
     store.record_call(run.run_id, "original", receipt=original)
 
@@ -780,13 +781,7 @@ def test_native_employee_and_sql_leaf_share_original_goal_gate(
         "action": "execute",
         "params": {"employee_id": "reader", "input": {"fact": 17}},
     }
-    call, _ = store.claim_call(
-        original.run_id,
-        "employee",
-        **operation,
-        read_only=True,
-        generation=grant.binding.metadata["generation"],
-    )
+    call = _claim_read(store, original, grant, "employee", **operation)
     employee = _source(
         "employee",
         original,
@@ -851,24 +846,13 @@ def test_late_descendant_snapshot_cannot_erase_newer_verified_version(monkeypatc
     call = _claim_read(store, run, grant, "original", "read", "query", {})
 
     def receipt(version):
-        return {
-            "task_id": call["child_task_id"],
-            "run_id": "child",
-            "status": "completed",
-            "success": True,
-            "verified": True,
-            "child_updated_at": "same-parent-version",
-            "result_manifest": {"sources": [{"run_id": "leaf", "version": version}]},
-        }
+        manifest = {"sources": [{"run_id": "leaf", "version": version}]}
+        return _completed(call, "same-parent-version", result_manifest=manifest)
 
     newer, late = receipt("v2"), receipt("v1")
     store.record_call(run.run_id, "original", child_run_id="child", receipt=newer)
-    assert (
-        store.record_call(run.run_id, "original", receipt=late).metadata["calls"]["original"][
-            "receipt"
-        ]
-        == newer
-    )
+    saved = store.record_call(run.run_id, "original", receipt=late)
+    assert saved.metadata["calls"]["original"]["receipt"] == newer
 
 
 def test_unfinished_read_is_blocked_without_inventing_an_unknown_write(monkeypatch):

@@ -36,6 +36,12 @@ def _mapping(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _reply_changed(result: dict) -> bool:
+    # Interrupted runs can legitimately have a host-authored recovery notice.
+    return (result.get("runtime_status") == "completed" and bool(str(result.get("goal_response") or "").strip())
+            and result.get("output") != result["goal_response"])
+
+
 def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[dict, dict]:
     """Bind final acceptance to the goal and current scoped receipts."""
     from app.application.agent_orchestrator.artifact_files import verified_delivery_artifacts
@@ -124,7 +130,8 @@ def _delivery_manifest(repository: AgentRunRepository, run: AgentRun) -> tuple[d
     report = _mapping(run.metadata.get("runtime_goal_verification"))
     contract = _mapping(run.metadata.get("runtime_goal_contract"))
     if (
-        not hierarchy_report_verified(run.metadata, rows, report)
+        _reply_changed(result)
+        or not hierarchy_report_verified(run.metadata, rows, report)
         or not goal_report_coverage(
             contract,
             rows,
@@ -319,7 +326,10 @@ def decide_delivery(
 def _delivery_outcome_matches(run: AgentRun, result: dict[str, Any]) -> bool:
     from app.application.agent_runtime.gateway import public_runtime_result
 
-    current = public_runtime_result(_mapping(run.final_output.get("xiaox_result")))
+    stored = _mapping(run.final_output.get("xiaox_result"))
+    if run.status == "completed" and _reply_changed(stored):
+        return False
+    current = public_runtime_result(stored)
     # These views are appended after the executor outcome has been committed.
     views = {"run_events", "state_dimensions"}
     return bool(current) and {k: v for k, v in result.items() if k not in views} == {

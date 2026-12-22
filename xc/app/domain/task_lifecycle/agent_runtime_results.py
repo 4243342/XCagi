@@ -286,18 +286,18 @@ def classify_runtime_result(
             output="本轮运行尚未完成，未确认任务完成。",
         )
         return "failed"
-    empty_read = coverage.get("error_code") == "empty_reply"
-    if empty_read or (
+    missing = coverage.get("error_code")
+    if missing in {"empty_reply", "read_answer_mismatch"} or (
         coverage["completed"] and mode == "reply" and not reviewed_output.strip()
     ):
-        message = coverage["errors"][0] if empty_read else "本轮未返回可交付的回复。"
         result.update(
-            exit_status="empty_reply", execution_state="failed",
-            error=message if empty_read else "模型轮次没有返回可交付的回复", output=message,
+            exit_status=missing or "empty_reply", execution_state="failed",
+            error=coverage["errors"][0] if missing else "模型轮次没有返回可交付的回复",
+            output=coverage["errors"][0] if missing else "本轮未返回可交付的回复。",
             runtime_status=runtime_status, runtime_completed=True,
         )
-        if empty_read:
-            result.update(error_code="empty_reply", goal_response=reviewed_output)
+        if missing:
+            result.update(error_code=missing, goal_response="")
         return "failed"
     if not coverage["completed"] and coverage.get("basis") == "receipts":
         if coverage.get("error_code") == "attachment_evidence_missing":

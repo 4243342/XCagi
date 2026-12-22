@@ -82,12 +82,7 @@ class CustomerCrudMixin:
         self, keyword: str | None = None, page: int = 1, per_page: int = 20
     ) -> dict[str, Any]:
         """获取所有购买单位（分页）；拒绝无界或非法分页参数。"""
-        if (
-            type(page) is not int
-            or type(per_page) is not int
-            or page < 1
-            or not 1 <= per_page <= 100
-        ):
+        if type(page) is not int or type(per_page) is not int or page < 1 or not 1 <= per_page <= 100:
             return {
                 "success": False,
                 "error_code": "invalid_pagination",
@@ -97,28 +92,17 @@ class CustomerCrudMixin:
             }
         try:
             with closing(self._get_session()) as session:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
-                query = _scoped_units(
-                    session.query(PurchaseUnitModel).filter(PurchaseUnitModel.is_active == True),
-                    PurchaseUnitModel,
-                )
-
+                query = _scoped_units(session.query(Unit).filter(Unit.is_active == True), Unit)
                 if keyword:
-                    pattern = f"%{keyword}%"
-                    query = query.filter(PurchaseUnitModel.unit_name.like(pattern))
-
+                    query = query.filter(Unit.unit_name.like(f"%{keyword}%"))
                 total = query.count()
-                units = (
-                    query.order_by(PurchaseUnitModel.unit_name, PurchaseUnitModel.id)
-                    .offset((page - 1) * per_page)
-                    .limit(per_page)
-                    .all()
-                )
-
+                ordered = query.order_by(Unit.unit_name, Unit.id)
+                units = ordered.offset((page - 1) * per_page).limit(per_page).all()
                 return {
                     "success": True,
-                    "data": [PurchaseUnitModel.to_dict(unit) for unit in units],
+                    "data": [Unit.to_dict(unit) for unit in units],
                     "total": total,
                     "page": page,
                     "per_page": per_page,
@@ -129,7 +113,7 @@ class CustomerCrudMixin:
 
     def query_exact_names(self, params: dict[str, Any]) -> dict[str, Any]:
         """Resolve one bounded list in the current authorized customer store."""
-        from app.db.models.purchase_unit import PurchaseUnit
+        from app.db.models.purchase_unit import PurchaseUnit as Unit
 
         names = params.get("customer_names")
         tenant = current_tenant_id()
@@ -144,37 +128,39 @@ class CustomerCrudMixin:
         if type(tenant) is not int or tenant <= 0:
             return {"success": False, "error_code": "tool_scope_unavailable", "data": []}
         with closing(self._get_session()) as db:
-            rows = db.query(PurchaseUnit).filter(
-                PurchaseUnit.tenant_id == tenant,
-                PurchaseUnit.is_active.is_(True),
-                PurchaseUnit.unit_name.in_(names),
+            rows = db.query(Unit).filter(
+                Unit.tenant_id == tenant, Unit.is_active.is_(True), Unit.unit_name.in_(names)
             )
-            by_name = {row.unit_name: row.to_dict() for row in rows}
+            # Legacy stores may lack tenant/name uniqueness. One extra row proves a conflict.
+            by_name: dict[str, dict[str, Any] | None] = dict.fromkeys(names)
+            for row in rows.limit(len(names) + 1):
+                name = row.unit_name
+                if name not in by_name or by_name[name] is not None:
+                    label = f"名单第 {names.index(name) + 1} 项" if name in by_name else "名单"
+                    return {
+                        "success": False,
+                        "error_code": "ambiguous_customer_name",
+                        "message": f"{label}无法唯一匹配有效档案，请按客户 ID 分别核对",
+                        "data": [],
+                    }
+                by_name[name] = row.to_dict()
         return {
             "success": True,
-            "data": [by_name[name] for name in names if name in by_name],
-            "missing_names": [name for name in names if name not in by_name],
+            "data": [item for item in by_name.values() if item is not None],
+            "missing_names": [name for name in names if by_name[name] is None],
         }
 
     def get_by_id(self, customer_id: int) -> dict[str, Any]:
         """根据 ID 获取单个购买单位"""
         try:
             with closing(self._get_session()) as session:
-                from app.db.models.purchase_unit import PurchaseUnit as PurchaseUnitModel
+                from app.db.models.purchase_unit import PurchaseUnit as Unit
 
-                unit = (
-                    apply_tenant_filter(session.query(PurchaseUnitModel), PurchaseUnitModel)
-                    .filter(PurchaseUnitModel.id == customer_id)
-                    .first()
-                )
-
+                query = apply_tenant_filter(session.query(Unit), Unit)
+                unit = query.filter(Unit.id == customer_id).first()
                 if not unit:
                     return {"success": False, "message": "客户不存在", "data": None}
-
-                return {
-                    "success": True,
-                    "data": PurchaseUnitModel.to_dict(unit),
-                }
+                return {"success": True, "data": Unit.to_dict(unit)}
         except RECOVERABLE_ERRORS:
             logger.exception("获取客户失败")
             return {"success": False, "message": "获取客户失败", "data": None}

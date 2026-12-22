@@ -710,6 +710,39 @@ def test_read_completion_needs_a_deliverable_reply(setup_runtime, text):
     assert result["output"] == text if delivered else result["exit_status"] == "empty_reply"
 
 
+@pytest.mark.parametrize("reply", [
+    "甲店 123", "甲店 123\n乙店 123", "乙店 456\n甲店 123", "|甲店|123|\n|乙店|456|",
+    "甲店 123\n乙店 456", '{"receipt_columns":["customer_name","contact_phone"]}', "2",
+])
+def test_ordered_read_answer_uses_original_pairs_without_replaying(setup_runtime, reply):
+    _, config = setup_runtime
+    heading = "只报已匹配总数" if reply == "2" else "按名单顺序列出客户名称和电话"
+    store = _receipt_basis_store(heading + "：甲店、乙店")
+    row = receipt()
+    operation = {"tool_id": "customers", "action": "query", "params": {"customer_names": ["乙店", "甲店"]}}
+    row.update(**operation, fingerprint=canonical_digest(operation))
+    records = [{"customer_name": "乙店", "contact_phone": "456"}, {"customer_name": "甲店", "contact_phone": "123"}]
+    row["receipt"]["tool_calls"][0].update(**operation, output={"success": True, "data": records, "missing_names": []})
+    store.rows = [row]
+    transport = Transport(store, completed(reply))
+    result = asyncio.run(_invoke_receipt_basis(config, store, transport))
+    assert len(transport.inputs) == 1 and result["verified_operations"]
+    expected = reply if reply == "2" or reply.startswith("|") else "甲店 123\n乙店 456"
+    if reply == expected or reply.startswith("{"):
+        assert result["business_completed"] and result["output"] == expected
+        from app.application.agent_runtime.public_result import public_runtime_result
+        from app.application.ai_chat.queued_chat_delivery import _delivery_outcome_matches
+
+        saved = store.run.final_output["xiaox_result"]
+        store.run.status = "completed"
+        assert saved["goal_response"] == expected and _delivery_outcome_matches(store.run, public_runtime_result(saved))
+        saved["output"] = "甲店 123"
+        assert not _delivery_outcome_matches(store.run, public_runtime_result(saved))
+    else:
+        assert not result["ok"] and result["error_code"] == "read_answer_mismatch"
+        assert not result["goal_coverage"]["completed"] and reply not in result["output"]
+
+
 @pytest.mark.parametrize("receipt_after", [1, 2])
 @pytest.mark.parametrize("task", [
     "帮我查一下企业客户档案总数",
