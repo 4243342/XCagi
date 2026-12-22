@@ -1824,11 +1824,11 @@ html[data-workbench-theme='light'] .wb-direct-media-rail__input {
   --wb-smart-panel-w: 300px;
 }
 
-.wb-smart-chat-topbar {
+.wb-smart-chat-header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0.25rem clamp(0.75rem, 1.5vw, 1.25rem) 0.4rem;
+  padding: 8px 20px 0;
   flex-shrink: 0;
   min-width: 0;
 }
@@ -1849,28 +1849,51 @@ html[data-workbench-theme='light'] .wb-direct-media-rail__input {
 
 .wb-smart-quick-btn {
   flex: 0 0 auto;
-  padding: 6px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(240, 240, 245, 0.08);
-  background: #f0f0f50a;
-  color: #f0f0f5b3;
+  padding: 7px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(240, 240, 245, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(240, 240, 245, 0.72);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.18s ease;
 }
 
 .wb-smart-quick-btn:hover {
-  background: #818cf814;
-  color: #f0f0f5e6;
-  border-color: #818cf833;
+  color: #c7d2fe;
+  background: rgba(129, 140, 248, 0.14);
+  border-color: rgba(129, 140, 248, 0.28);
 }
 
-.wb-smart-quick-btn--new {
-  margin-left: auto;
+.wb-smart-chat-header-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wb-smart-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(240, 240, 245, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(240, 240, 245, 0.72);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.wb-smart-tool-btn:hover,
+.wb-smart-tool-btn--on {
   color: #c7d2fe;
-  border-color: rgba(129, 140, 248, 0.35);
+  background: rgba(129, 140, 248, 0.14);
+  border-color: rgba(129, 140, 248, 0.28);
 }
 
 .wb-smart-chat-panel-toggle {
@@ -2157,14 +2180,14 @@ html[data-workbench-theme='light'] .wb-direct-media-rail__input {
     cursor: pointer;
   }
 
-  .wb-smart-chat-topbar {
-    padding-left: 12px;
-    padding-right: 12px;
+  .wb-smart-chat-header-actions {
+    padding: 8px 12px 0;
   }
 }
 
 html[data-workbench-theme='light'] .wb-smart-quick-btn,
-html[data-workbench-theme='light'] .wb-smart-chat-panel-toggle {
+html[data-workbench-theme='light'] .wb-smart-chat-panel-toggle,
+html[data-workbench-theme='light'] .wb-smart-tool-btn {
   background: rgba(0, 0, 0, 0.03);
   border-color: rgba(0, 0, 0, 0.08);
   color: #3f3f46;
@@ -2172,15 +2195,12 @@ html[data-workbench-theme='light'] .wb-smart-chat-panel-toggle {
 
 html[data-workbench-theme='light'] .wb-smart-quick-btn:hover,
 html[data-workbench-theme='light'] .wb-smart-chat-panel-toggle:hover,
-html[data-workbench-theme='light'] .wb-smart-chat-panel-toggle--on {
+html[data-workbench-theme='light'] .wb-smart-chat-panel-toggle--on,
+html[data-workbench-theme='light'] .wb-smart-tool-btn:hover,
+html[data-workbench-theme='light'] .wb-smart-tool-btn--on {
   background: rgba(0, 113, 227, 0.08);
   border-color: rgba(0, 113, 227, 0.2);
   color: #1d1d1f;
-}
-
-html[data-workbench-theme='light'] .wb-smart-quick-btn--new {
-  color: #1d4ed8;
-  border-color: rgba(0, 113, 227, 0.25);
 }
 
 html[data-workbench-theme='light'] .wb-smart-side-panel {

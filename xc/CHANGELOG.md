@@ -1,4 +1,5 @@
 ## Unreleased
+- 工作台对话页按桌面端「智能对话」重构：移除工作台专属工具栏（档位/联网/生图/生视频/员工，删除 `WbSceneHeader.vue`），顶部只保留快捷话术与自动朗读/主题/任务会话控制；欢迎区去掉「试试这些」卡片、快捷提问与最近对话列表，只保留标题与副标题；快捷话术按钮样式对齐桌面端 `.quick-btn`；会话切换与新建统一收进右侧「任务 / 会话」面板；移动端头部按钮适配触控高度与横向滚动。
 - 恢复 AI 市场为货架/目录浏览页：将网页 AI 市场（`/market/ai-store`）与桌面端市场恢复为收敛前的 `MarketStoreSurface` 货架形态，还原 `AiStoreView.vue`、`AiStoreFilters.vue`、`AiStoreCardActions.vue`、`ModStore.vue`、`MarketStoreSurface.vue`、`mod-store.css` 及对应测试，删除 `MarketChatSurface.vue`、`marketChatHelpers.ts` 及其测试；恢复 AI 市场页悬浮小C接待；智能对话形态保留在工作台对话页（`/workbench/home`），不再占用 AI 市场。
 - 修复两条因市场对话收敛遗留的过期测试断言：`ModStore.test.ts` 改为校验统一壳层 `.market-chat`，`App.test.ts` 同步 `/ai-store` 隐藏重复悬浮球策略（游客与登录态均不渲染悬浮管家）。
 - 收敛市场工作台并清退知识/旧入口：`/workbench/home` 对齐桌面端「智能对话」形态（顶部快捷话术、消息流、底部输入区、右侧「任务 / 会话」面板，移除聊/做/说三档与首页制作面板）；工作台侧栏仅保留首页、AI 员工制作、模块制作、我的员工，移除「我的素材」及移动端「我的」tab；`/workflow` 重定向到模块制作·Skill 组，`/customer-service` 与 `/knowledge`、`/workbench/materials` 清退并兼容跳转；删除 `KnowledgeManagerView.vue`、`knowledge-manager/`、`MyMaterialsView.vue` 及对应单测引用（后端知识库与员工知识绑定保留）；管理端 `/admin/*`、AI 市场及子页面、账号交易类页面保持不动。

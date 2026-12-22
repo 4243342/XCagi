@@ -5,7 +5,7 @@ import type { WorkbenchHomeCtx } from './assemble'
 // 对齐桌面端「智能对话」顶部快捷话术条
 const props = defineProps<{ wb: WorkbenchHomeCtx }>()
 
-const { homeSuggestionChips, applyStarterPrompt, onWbNewChat } = props.wb
+const { homeSuggestionChips, applyStarterPrompt } = props.wb
 
 const FALLBACK_CHIPS = ['帮我分析数据', '写一份方案', '总结文档要点']
 
@@ -25,13 +25,6 @@ const quickChips = computed(() => {
       @click="applyStarterPrompt(text)"
     >
       {{ text }}
-    </button>
-    <button
-      type="button"
-      class="wb-smart-quick-btn wb-smart-quick-btn--new"
-      @click="onWbNewChat"
-    >
-      新对话
     </button>
   </div>
 </template>

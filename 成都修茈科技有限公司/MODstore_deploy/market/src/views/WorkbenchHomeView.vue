@@ -1,17 +1,47 @@
 <template>
   <div class="wb-home wb-home--smart-chat" :class="{ 'wb-home--side-open': sidePanelOpen }">
-    <WbSceneHeader :wb="wb" />
-    <div class="wb-smart-chat-topbar">
+    <div class="wb-smart-chat-header-actions">
       <WbQuickActions :wb="wb" />
-      <button
-        type="button"
-        class="wb-smart-chat-panel-toggle"
-        :class="{ 'wb-smart-chat-panel-toggle--on': sidePanelOpen }"
-        :aria-expanded="sidePanelOpen"
-        @click="sidePanelOpen = !sidePanelOpen"
-      >
-        任务 / 会话
-      </button>
+      <div class="wb-smart-chat-header-tools">
+        <button
+          type="button"
+          class="wb-smart-tool-btn"
+          :class="{ 'wb-smart-tool-btn--on': ttsAutoRead }"
+          :title="ttsAutoRead ? '自动朗读已开启' : '自动朗读已关闭'"
+          :aria-label="ttsAutoRead ? '关闭自动朗读' : '开启自动朗读'"
+          :aria-pressed="ttsAutoRead"
+          @click="ttsAutoRead = !ttsAutoRead"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 5.5v5l3.5 2V3.5L2 5.5z" />
+            <path d="M8.5 5.5a2.5 2.5 0 010 5" />
+            <path v-if="ttsAutoRead" d="M8.5 3a5 5 0 010 10" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="wb-smart-tool-btn"
+          :class="{ 'wb-smart-tool-btn--on': isLightTheme }"
+          :title="isLightTheme ? '切换深色模式' : '切换浅色模式'"
+          :aria-label="isLightTheme ? '切换深色模式' : '切换浅色模式'"
+          @click="toggleTheme"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle v-if="isLightTheme" cx="8" cy="8" r="2.6" />
+            <path v-if="isLightTheme" d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" />
+            <path v-else d="M13 9.6A5.2 5.2 0 016.4 3a5.3 5.3 0 106.6 6.6z" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="wb-smart-chat-panel-toggle"
+          :class="{ 'wb-smart-chat-panel-toggle--on': sidePanelOpen }"
+          :aria-expanded="sidePanelOpen"
+          @click="sidePanelOpen = !sidePanelOpen"
+        >
+          任务 / 会话
+        </button>
+      </div>
     </div>
     <main class="wb-main-area">
       <div class="wb-mode-content">
@@ -49,7 +79,6 @@ import './workbench-home-ux.css'
 import { ref } from 'vue'
 import type { Ref } from 'vue'
 import { assembleWorkbenchHome } from './workbench-home/assemble'
-import WbSceneHeader from './workbench-home/WbSceneHeader.vue'
 import WbSceneTeleports from './workbench-home/WbSceneTeleports.vue'
 import WbDirectEmpty from './workbench-home/WbDirectEmpty.vue'
 import WbDirectShell from './workbench-home/WbDirectShell.vue'

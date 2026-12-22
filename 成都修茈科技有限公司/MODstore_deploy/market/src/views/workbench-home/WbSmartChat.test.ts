@@ -61,11 +61,10 @@ describe('workbench smart chat chrome', () => {
     const { wb, raw } = makeWb({ homeSuggestionChips: ref([]) })
     const wrapper = mount(WbQuickActions, { props: { wb } })
     const buttons = wrapper.findAll('.wb-smart-quick-btn')
-    expect(buttons.length).toBeGreaterThan(1)
+    expect(buttons.length).toBe(3)
+    expect(wrapper.find('.wb-smart-quick-btn--new').exists()).toBe(false)
     await buttons[0].trigger('click')
     expect(raw.applyStarterPrompt).toHaveBeenCalledWith('帮我分析数据')
-    await wrapper.findAll('.wb-smart-quick-btn--new')[0].trigger('click')
-    expect(raw.onWbNewChat).toHaveBeenCalled()
 
     const suggestionWb = makeWb({ homeSuggestionChips: ref(['自定义话术']) })
     const wrapper2 = mount(WbQuickActions, { props: { wb: suggestionWb.wb } })
