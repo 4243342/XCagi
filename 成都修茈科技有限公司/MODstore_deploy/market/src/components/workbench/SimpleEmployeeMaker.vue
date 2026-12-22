@@ -238,6 +238,7 @@
         embedded
         class="simple-maker__review"
         :handoff-webhook="handoffWebhook"
+        :memories="baseMemories"
         @retry="retry"
         @cancel="cancelGeneration"
         @published="onPublished"

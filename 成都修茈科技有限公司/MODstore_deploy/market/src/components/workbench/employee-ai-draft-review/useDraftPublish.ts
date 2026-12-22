@@ -103,10 +103,7 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
     return base
   }
 
-  async function publish() {
-    if (!canPublish.value) return
-    publishLoading.value = true
-    publishError.value = ''
+  async function saveManifest(): Promise<{ ok: boolean; id?: string; error?: string }> {
     try {
       const manifest = _buildManifest()
       const res = await fetch('/api/mods/ai-scaffold', {
@@ -121,33 +118,31 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
       })
       if (!res.ok) {
         const body = await res.json().catch(() => ({}))
-        throw new Error(body?.detail || body?.error || `HTTP ${res.status}`)
+        return { ok: false, error: body?.detail || body?.error || `HTTP ${res.status}` }
       }
-      const data = await res.json()
-      const modId = data?.id || draft.value.id
-      emitPublished(String(modId))
+      const data = await res.json().catch(() => ({}))
+      return { ok: true, id: String(data?.id || draft.value.id) }
     } catch (e: unknown) {
-      publishError.value = `发布失败: ${(e as Error)?.message || String(e)}`
+      return { ok: false, error: (e as Error)?.message || String(e) }
+    }
+  }
+
+  async function publish(): Promise<boolean> {
+    if (!canPublish.value) return false
+    publishLoading.value = true
+    publishError.value = ''
+    try {
+      const saved = await saveManifest()
+      if (!saved.ok) throw new Error(saved.error || '保存失败')
+      emitPublished(saved.id || draft.value.id)
+      return true
+    } catch (e: unknown) {
+      publishError.value = `保存失败: ${(e as Error)?.message || String(e)}`
+      return false
     } finally {
       publishLoading.value = false
     }
   }
 
-  function openInAuthoring() {
-    if (!canPublish.value) return
-    const id = draft.value.id
-    if (!id) return
-    // Persist full manifest so WorkbenchShell can hydrate without an API round-trip
-    const manifest = _buildManifest()
-    const encoded = JSON.stringify(manifest)
-    sessionStorage.setItem('modstore_employee_prefill', encoded)
-    try {
-      localStorage.setItem('modstore_employee_prefill', encoded)
-    } catch {
-      /* localStorage unavailable */
-    }
-    window.open(`/market/workbench/shell/employee/${encodeURIComponent(id)}?fromAi=1`, '_blank')
-  }
-
-  return { publishLoading, publishError, publish, openInAuthoring }
+  return { publishLoading, publishError, publish, saveManifest }
 }

@@ -1,0 +1,551 @@
+<script setup lang="ts">
+/**
+ * AI 员工草稿调试空间（微信式对话）：
+ * - 试用员工：用户以客户视角提问，模型按员工当前工作说明与基础记忆回答，查看效果。
+ * - 让 AI 修改：用户用自然语言提修改意见，AI 重写员工工作说明并回显改动说明。
+ */
+import { nextTick, ref } from 'vue'
+import { api } from '../../../api'
+import { authJsonHeaders } from './employeeDraftReviewHelpers'
+import type { DraftForm } from './employeeDraftReviewHelpers'
+
+interface PreviewMemory {
+  title?: string
+  category?: string
+  content?: string
+  enabled?: boolean
+}
+
+type DebugMode = 'employee' | 'adjust'
+type DebugRole = 'user' | 'employee' | 'ai' | 'system'
+
+interface DebugMessage {
+  id: string
+  role: DebugRole
+  mode: DebugMode
+  content: string
+  changed?: boolean
+}
+
+const props = withDefaults(
+  defineProps<{
+    draft: DraftForm
+    memories?: PreviewMemory[]
+    saveManifest?: () => Promise<{ ok: boolean; error?: string }>
+  }>(),
+  { memories: () => [], saveManifest: undefined },
+)
+
+const emit = defineEmits<{
+  (e: 'back'): void
+  (e: 'update-system-prompt', prompt: string): void
+}>()
+
+const mode = ref<DebugMode>('employee')
+const input = ref('')
+const sending = ref(false)
+const messages = ref<DebugMessage[]>([])
+const threadRef = ref<HTMLElement | null>(null)
+
+function msgId(): string {
+  return `dbg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+function scrollToBottom() {
+  void nextTick(() => {
+    const el = threadRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+function appendMessage(msg: Omit<DebugMessage, 'id'>) {
+  messages.value.push({ ...msg, id: msgId() })
+  scrollToBottom()
+}
+
+function switchMode(next: DebugMode) {
+  if (sending.value || mode.value === next) return
+  mode.value = next
+  if (messages.value.length) {
+    appendMessage({
+      role: 'system',
+      mode: next,
+      content: next === 'employee' ? '已切换到「试用员工」' : '已切换到「让 AI 修改」',
+    })
+  }
+}
+
+function employeeName(): string {
+  return (props.draft.name || 'AI 员工').trim() || 'AI 员工'
+}
+
+function buildPreviewSystemPrompt(): string {
+  const parts: string[] = []
+  const base = String(props.draft.systemPrompt || '').trim()
+  if (base) {
+    parts.push(base)
+  } else {
+    parts.push(
+      `你是「${employeeName()}」，职能：${props.draft.role || '通用助理'}。场景：${props.draft.scenario || '按用户需求提供帮助'}。`,
+    )
+  }
+  const skills = (props.draft.skills || [])
+    .map((s) => `${String(s.name || '').trim()}：${String(s.brief || '').trim()}`)
+    .filter((line) => line !== '：')
+  if (skills.length) {
+    parts.push(`可用能力：\n${skills.map((s) => `- ${s}`).join('\n')}`)
+  }
+  const memories = (props.memories || [])
+    .filter((m) => m.enabled !== false && String(m.content || '').trim())
+    .map((m) => `- [${m.category || '事实'}] ${m.title || ''}：${String(m.content || '').trim()}`)
+  if (memories.length) {
+    parts.push(`【基础记忆】\n${memories.join('\n')}`)
+  }
+  return parts.join('\n\n')
+}
+
+async function askEmployee(): Promise<string> {
+  const cfg = (await api.llmResolveChatDefault()) as { provider?: string; model?: string } | undefined
+  if (!cfg?.provider || !cfg?.model) {
+    throw new Error('未配置可用的大模型，请先在「资金与记录 → 大模型 API」中完成配置')
+  }
+  const history = messages.value
+    .filter((m) => m.mode === 'employee' && (m.role === 'user' || m.role === 'employee'))
+    .slice(-20)
+    .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
+  const res = (await api.llmChat(
+    cfg.provider,
+    cfg.model,
+    [{ role: 'system', content: buildPreviewSystemPrompt() }, ...history],
+    1500,
+  )) as { content?: unknown } | undefined
+  return String(res?.content || '').trim()
+}
+
+async function refineEmployee(instruction: string): Promise<{ improved_prompt: string; diff_explanation?: string }> {
+  const currentPrompt =
+    String(props.draft.systemPrompt || '').trim() || buildPreviewSystemPrompt()
+  const roleContext = `${employeeName()} / ${props.draft.role || ''} - ${props.draft.scenario || ''}`
+    .trim()
+    .slice(0, 500)
+  const res = await fetch('/api/workbench/employee-ai/refine-prompt', {
+    method: 'POST',
+    headers: authJsonHeaders(),
+    body: JSON.stringify({
+      current_prompt: currentPrompt,
+      instruction,
+      role_context: roleContext,
+    }),
+  })
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { detail?: string }
+    throw new Error(body?.detail || `HTTP ${res.status}`)
+  }
+  const data = (await res.json()) as { improved_prompt?: unknown; diff_explanation?: unknown }
+  const improved = String(data?.improved_prompt || '').trim()
+  if (!improved) throw new Error('AI 没有返回可用的修改结果')
+  return { improved_prompt: improved, diff_explanation: String(data?.diff_explanation || '').trim() }
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+async function send() {
+  const text = input.value.trim()
+  if (!text || sending.value) return
+  const currentMode = mode.value
+  input.value = ''
+  appendMessage({ role: 'user', mode: currentMode, content: text })
+  sending.value = true
+  try {
+    if (currentMode === 'employee') {
+      const reply = await askEmployee()
+      appendMessage({
+        role: 'employee',
+        mode: 'employee',
+        content: reply || '（员工没有返回内容，请再试一次）',
+      })
+    } else {
+      const result = await refineEmployee(text)
+      emit('update-system-prompt', result.improved_prompt)
+      appendMessage({
+        role: 'ai',
+        mode: 'adjust',
+        content: result.diff_explanation || '已按你的要求更新了员工的工作说明。',
+        changed: true,
+      })
+      appendMessage({
+        role: 'system',
+        mode: 'adjust',
+        content: '已更新员工工作说明，可切回「试用员工」看看效果。',
+      })
+      if (props.saveManifest) {
+        const saved = await props.saveManifest().catch((e: unknown) => ({ ok: false, error: errText(e) }))
+        if (!saved.ok) {
+          appendMessage({
+            role: 'system',
+            mode: 'adjust',
+            content: `修改已生效，但保存草稿失败：${saved.error || '未知错误'}`,
+          })
+        }
+      }
+    }
+  } catch (e: unknown) {
+    appendMessage({
+      role: currentMode === 'employee' ? 'employee' : 'ai',
+      mode: currentMode,
+      content: `出错了：${errText(e)}`,
+    })
+  } finally {
+    sending.value = false
+    scrollToBottom()
+  }
+}
+
+function onEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  e.preventDefault()
+  void send()
+}
+
+defineExpose({ mode, input, messages, sending, send, switchMode })
+</script>
+
+<template>
+  <section class="emp-debug" aria-label="员工调试对话">
+    <header class="emp-debug__head">
+      <div class="emp-debug__title-row">
+        <button type="button" class="emp-debug__back" @click="emit('back')">← 返回草稿</button>
+        <div class="emp-debug__title">
+          <strong>{{ employeeName() }}</strong>
+          <span class="emp-debug__badge">调试中</span>
+        </div>
+      </div>
+      <div class="emp-debug__modes" role="tablist" aria-label="调试模式">
+        <button
+          type="button"
+          role="tab"
+          class="emp-debug__mode"
+          :class="{ 'emp-debug__mode--active': mode === 'employee' }"
+          :aria-selected="mode === 'employee'"
+          @click="switchMode('employee')"
+        >
+          试用员工
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="emp-debug__mode"
+          :class="{ 'emp-debug__mode--active': mode === 'adjust' }"
+          :aria-selected="mode === 'adjust'"
+          @click="switchMode('adjust')"
+        >
+          让 AI 修改
+        </button>
+      </div>
+    </header>
+
+    <div ref="threadRef" class="emp-debug__thread" aria-live="polite">
+      <p v-if="!messages.length" class="emp-debug__hint">
+        {{
+          mode === 'employee'
+            ? `直接用问题试试「${employeeName()}」的回复效果；不满意可切到「让 AI 修改」告诉它怎么改。`
+            : '告诉 AI 想怎么改这位员工，例如“回答更简短”“超过 500 元的退款必须转人工”。'
+        }}
+      </p>
+      <template v-for="m in messages" :key="m.id">
+        <div v-if="m.role === 'system'" class="emp-debug__system">{{ m.content }}</div>
+        <div
+          v-else
+          class="emp-debug__row"
+          :class="m.role === 'user' ? 'emp-debug__row--user' : 'emp-debug__row--ai'"
+        >
+          <span v-if="m.role !== 'user'" class="emp-debug__avatar" aria-hidden="true">
+            {{ m.mode === 'adjust' ? 'AI' : '员' }}
+          </span>
+          <div class="emp-debug__bubble" :class="`emp-debug__bubble--${m.role}`">
+            <span class="emp-debug__bubble-text">{{ m.content }}</span>
+            <span v-if="m.changed" class="emp-debug__changed">已更新工作说明</span>
+          </div>
+        </div>
+      </template>
+      <div v-if="sending" class="emp-debug__row emp-debug__row--ai">
+        <span class="emp-debug__avatar" aria-hidden="true">{{ mode === 'adjust' ? 'AI' : '员' }}</span>
+        <div class="emp-debug__bubble emp-debug__bubble--ai emp-debug__typing">
+          {{ mode === 'adjust' ? 'AI 正在修改…' : '员工正在回复…' }}
+        </div>
+      </div>
+    </div>
+
+    <footer class="emp-debug__composer">
+      <textarea
+        v-model="input"
+        class="emp-debug__input"
+        rows="2"
+        :placeholder="
+          mode === 'employee'
+            ? '输入你想问员工的问题…（Enter 发送，Shift+Enter 换行）'
+            : '说说你想怎么改这位员工…（Enter 发送，Shift+Enter 换行）'
+        "
+        :disabled="sending"
+        @keydown.enter.exact="onEnter"
+      />
+      <button
+        type="button"
+        class="btn btn-primary emp-debug__send"
+        :disabled="sending || !input.trim()"
+        @click="send"
+      >
+        {{ sending ? '发送中…' : '发送' }}
+      </button>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.emp-debug {
+  display: flex;
+  flex-direction: column;
+  height: min(64vh, 580px);
+  min-height: 380px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--wb-surface-elevated, #ffffff);
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.1));
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
+  background: var(--wb-surface-elevated, #ffffff);
+}
+
+.emp-debug__title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.emp-debug__back {
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  color: var(--wb-text-secondary, #4b5563);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.emp-debug__back:hover {
+  border-color: var(--wb-accent-primary, #6c63ff);
+  color: var(--wb-text-primary, #1f2328);
+}
+
+.emp-debug__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  min-width: 0;
+}
+
+.emp-debug__title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emp-debug__badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
+  color: var(--wb-accent-primary, #6c63ff);
+}
+
+.emp-debug__modes {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--wb-surface-sunken, #f0f1f4);
+  align-self: flex-start;
+}
+
+.emp-debug__mode {
+  border: none;
+  background: transparent;
+  color: var(--wb-text-secondary, #4b5563);
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.emp-debug__mode--active {
+  background: var(--wb-surface-elevated, #ffffff);
+  color: var(--wb-text-primary, #1f2328);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.emp-debug__thread {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--wb-surface-sunken, #ededed);
+}
+
+.emp-debug__hint {
+  margin: auto 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--wb-text-muted, #6b7280);
+  padding: 0 16px;
+}
+
+.emp-debug__system {
+  align-self: center;
+  font-size: 11px;
+  color: var(--wb-text-muted, #6b7280);
+  background: rgba(0, 0, 0, 0.05);
+  padding: 3px 10px;
+  border-radius: 999px;
+  max-width: 90%;
+  text-align: center;
+}
+
+.emp-debug__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 88%;
+}
+
+.emp-debug__row--user {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+
+.emp-debug__row--ai {
+  align-self: flex-start;
+}
+
+.emp-debug__avatar {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.14));
+  color: var(--wb-accent-primary, #4f46e5);
+}
+
+.emp-debug__bubble {
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 100%;
+}
+
+.emp-debug__bubble--user {
+  background: #95ec69;
+  color: #111827;
+  border-top-right-radius: 3px;
+}
+
+.emp-debug__bubble--employee,
+.emp-debug__bubble--ai {
+  background: var(--wb-surface-elevated, #ffffff);
+  color: var(--wb-text-primary, #1f2328);
+  border-top-left-radius: 3px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.emp-debug__changed {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--wb-accent-soft, rgba(108, 99, 255, 0.12));
+  color: var(--wb-accent-primary, #4f46e5);
+}
+
+.emp-debug__typing {
+  color: var(--wb-text-muted, #6b7280);
+  animation: emp-debug-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes emp-debug-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.emp-debug__composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.08));
+  background: var(--wb-surface-elevated, #ffffff);
+}
+
+.emp-debug__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  resize: none;
+  border: 1px solid var(--wb-border-default, rgba(0, 0, 0, 0.14));
+  border-radius: 10px;
+  background: var(--wb-surface-sunken, #f7f8fa);
+  color: var(--wb-text-primary, #1f2328);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 8px 10px;
+}
+
+.emp-debug__input:focus {
+  outline: none;
+  border-color: var(--wb-accent-primary, #6c63ff);
+}
+
+.emp-debug__send {
+  flex: 0 0 auto;
+  min-width: 64px;
+}
+
+@media (max-width: 640px) {
+  .emp-debug {
+    height: min(58vh, 500px);
+    min-height: 340px;
+  }
+  .emp-debug__row {
+    max-width: 94%;
+  }
+}
+</style>

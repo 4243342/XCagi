@@ -134,13 +134,6 @@ describe('EmployeeAiDraftReview coverage extras', () => {
     expect(vm.badgeClass('design_v2')).toMatchObject({ 'emp-badge--done': true })
     expect(vm.badgeText('design_v2')).toBe('✓')
 
-    await vm.sendReview()
-    expect(wb.employeeDraftReviewMessages).toHaveLength(1)
-    vm.reviewInput = '请补充拒绝退款边界'
-    await vm.sendReview()
-    await flushPromises()
-    expect(wb.employeeDraftReviewMessages.some((m) => m.content.includes('审核意见'))).toBe(true)
-
     vm.editV2Json('perception')
     expect(vm.jsonEditTarget).toBe('perception')
     vm.jsonEditContent = '{bad json'
@@ -168,12 +161,17 @@ describe('EmployeeAiDraftReview coverage extras', () => {
     await flushPromises()
     expect(vm.publishError).toContain('publish failed')
 
-    vm.openInAuthoring()
-    expect(sessionStorage.getItem('modstore_employee_prefill')).toContain('customer-agent')
-    expect(window.open).toHaveBeenCalled()
-
+    expect(wrapper.text()).toContain('进入调试')
+    expect(wrapper.text()).not.toContain('去高级编辑器微调')
     await wrapper.find('.emp-draft-close').trigger('click')
     expect(wrapper.emitted('close')).toBeTruthy()
+
+    await vm.enterDebug()
+    await flushPromises()
+    expect(wrapper.find('.emp-debug').exists()).toBe(true)
+    expect(sessionStorage.getItem('modstore_employee_prefill')).toBeNull()
+    expect(localStorage.getItem('modstore_employee_prefill')).toBeNull()
+    expect(window.open).not.toHaveBeenCalled()
   })
 
   it('renders fatal errors and emits retry when draft pipeline fails', async () => {

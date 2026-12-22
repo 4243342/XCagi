@@ -36,7 +36,7 @@ hostRouter.addRoute({
   path: '/workbench/shell/:target/:id?',
   name: 'workbench-shell',
   component: () => import('./views/workbench/WorkbenchShell.vue'),
-  meta: { title: '高级编辑器微调' },
+  meta: { title: '工作台' },
 })
 
 // 兼容市场旧入口链接/书签，统一落到三个模块
