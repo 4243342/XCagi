@@ -144,11 +144,11 @@ describe('App shell', () => {
     const nav = wrapper.get('#wb-sidebar')
     expect(nav.attributes('role')).toBe('navigation')
     expect(nav.attributes('aria-label')).toBe('工作台侧边栏')
-    expect(wrapper.text()).toContain('新对话')
     expect(nav.text()).not.toContain('AI 客服')
     expect(nav.find('a[href*="customer-service"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('AI 市场')
-    expect(wrapper.text()).toContain('我的交付')
+    expect(wrapper.text()).toContain('AI 员工制作')
+    expect(wrapper.text()).not.toContain('我的交付')
     await wrapper.get('.wb-user-menu__trigger').trigger('click')
     expect(wrapper.text()).toContain('会员')
     expect(wrapper.text()).toContain('AI 测试')
@@ -209,7 +209,7 @@ describe('App shell', () => {
       expect(assistants(), path).toEqual(['butler-stub'])
       expect(wrapper.get('.butler-stub').attributes('data-public-reception'), path).toBe('true')
     }
-    await router.push('/workbench/home')
+    await router.push('/workbench/employee')
     await flushPromises()
     expect(assistants()).toEqual(['butler-stub'])
     expect(wrapper.get('.butler-stub').attributes('data-public-reception')).toBe('false')
@@ -238,7 +238,7 @@ describe('App shell', () => {
     await flushPromises()
     expect(useAuthStore(pinia).isAdmin).toBe(true)
     await wrapper.get('.wb-user-menu__trigger').trigger('click')
-    expect(wrapper.text()).toContain('我的交付')
+    expect(wrapper.text()).not.toContain('我的交付')
     expect(wrapper.text()).not.toContain('管理端')
     expect(wrapper.find('.wb-sidebar-admin-nav').exists()).toBe(false)
     expect(document.body.querySelector('[aria-label="管理端解锁"]')).toBeNull()
@@ -258,7 +258,7 @@ describe('App shell', () => {
     })
 
     await router.isReady()
-    await router.push('/workbench/home')
+    await router.push('/workbench/employee')
     await flushPromises()
 
     const { useWorkbenchSidebarStore } = await import('./stores/workbenchSidebar')
@@ -343,7 +343,7 @@ describe('App shell', () => {
     })
 
     await router.isReady()
-    await router.push('/workbench/home')
+    await router.push('/workbench/employee')
     await flushPromises()
 
     const { useWorkbenchSidebarStore } = await import('./stores/workbenchSidebar')
@@ -381,27 +381,6 @@ describe('App shell', () => {
     await wrapper.get('.wb-sidebar-toggle').trigger('click')
     expect(wbSidebar.mobileOpen).toBe(false)
 
-    await wrapper.get('.wb-sidebar-conv-item').trigger('click')
-    await wrapper.get('.wb-sidebar-conv-item').trigger('touchstart', { touches: [{ clientX: 100 }] })
-    await wrapper.get('.wb-sidebar-conv-item').trigger('touchmove', { touches: [{ clientX: 90 }] })
-    await wrapper.get('.wb-sidebar-conv-item').trigger('touchend')
-    expect(vm.convSwipeOffset.c1).toBe(0)
-    await wrapper.get('.wb-sidebar-conv-item').trigger('mousedown', { clientX: 120 })
-    vm.onConvMouseMove({ clientX: 116 })
-    vm.onConvMouseUp()
-    expect(vm.convSwipeOffset.c1).toBe(0)
-    vm.onConvMouseMove({ clientX: 20 })
-    vm.onConvMouseUp()
-
-    vm.convSwipeOffset.c2 = 12
-    vm.handlePickConversation('c1')
-    expect(vm.convSwipeOffset.c2).toBe(0)
-    vi.mocked(confirmDanger).mockResolvedValueOnce(false)
-    await vm.confirmRemoveConversation('missing')
-    expect(wbSidebar.conversations).toHaveLength(2)
-    vi.mocked(confirmDanger).mockResolvedValueOnce(true)
-    await wrapper.get('.wb-sidebar-conv-delete').trigger('click')
-    expect(wbSidebar.conversations.some((c) => c.id === 'c1')).toBe(false)
   })
 
   it('covers android embedded shell, ai-test route state, and idle refresh scheduling', async () => {

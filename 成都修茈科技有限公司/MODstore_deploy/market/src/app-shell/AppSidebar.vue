@@ -7,7 +7,6 @@ import { useWalletStore } from '../stores/wallet'
 import { useWorkbenchSidebarStore } from '../stores/workbenchSidebar'
 import SidebarCustomerLinks from '../components/workbench/SidebarCustomerLinks.vue'
 import SidebarUserMenu from '../components/workbench/SidebarUserMenu.vue'
-import { formatConvTime } from './appShellTypes'
 
 defineProps<{
   isAndroidEmbeddedShell: boolean
@@ -73,26 +72,6 @@ const { balance } = storeToRefs(walletStore)
         @navigate="wbSidebar.closeMobile()"
       />
     </nav>
-
-    <div class="wb-sidebar-conv-head">
-      <span>最近对话</span>
-      <button type="button" class="wb-sidebar-new-chat" aria-label="新对话" @click="$emit('new-chat')">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="8" y1="2" x2="8" y2="14"/><line x1="2" y1="8" x2="14" y2="8"/></svg>
-        <span>新对话</span>
-      </button>
-    </div>
-
-    <div class="wb-sidebar-conv-list">
-      <div v-for="conv in wbSidebar.conversations" :key="conv.id" class="wb-sidebar-conv-item-wrap">
-        <div class="wb-sidebar-conv-item" :class="{ 'wb-sidebar-conv-item--active': conv.id === wbSidebar.activeConversationId }" :style="{ transform: convSwipeOffset[conv.id] ? `translateX(-${convSwipeOffset[conv.id]}px)` : '' }" @click="$emit('pick-conversation', conv.id)" @touchstart.passive="$emit('conv-touchstart', $event, conv.id)" @touchmove.passive="$emit('conv-touchmove', $event, conv.id)" @touchend="$emit('conv-touchend', conv.id)" @mousedown.prevent="$emit('conv-mousedown', $event, conv.id)">
-          <span class="wb-sidebar-conv-title" :title="conv.title || '新对话'">{{ conv.title || '新对话' }}</span>
-          <span class="wb-sidebar-conv-time">{{ formatConvTime(conv.updatedAt) }}</span>
-        </div>
-        <button type="button" class="wb-sidebar-conv-delete" :style="{ opacity: convSwipeOffset[conv.id] ? 1 : 0, pointerEvents: convSwipeOffset[conv.id] ? 'auto' : 'none' }" @click.stop="$emit('remove-conversation', conv.id)" aria-label="删除对话">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2 4h10M5 4V2.5a.5.5 0 01.5-.5h3a.5.5 0 01.5.5V4M3.5 4v7.5a1 1 0 001 1h5a1 1 0 001-1V4"/></svg>
-        </button>
-      </div>
-    </div>
 
     <div class="wb-sidebar-divider"></div>
 

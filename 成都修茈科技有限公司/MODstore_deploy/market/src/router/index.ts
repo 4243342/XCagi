@@ -181,18 +181,11 @@ const routes: RouteRecordRaw[] = [
     children: [
       // Default /workbench → 原主界面（三档对话）
       { path: '', redirect: { name: 'workbench-home' } },
-      // /workbench/home → 工作台对话页（桌面端智能对话同款）
+      // /workbench/home → 市场端只保留 AI 市场 / 制作 AI 员工 / 模块制作 三个模块
       {
         path: 'home',
         name: 'workbench-home',
-        component: () => import('@host/views/ChatView.vue'),
-        props: (to) => ({
-          workspaceTaskId: typeof to.query.taskId === 'string' ? to.query.taskId : '',
-          workspaceConversationId:
-            typeof to.query.taskId === 'string' && to.query.taskId.trim()
-              ? String(to.query.conversation || to.query.taskId)
-              : '',
-        }),
+        redirect: { name: 'ai-store' },
       },
       // /workbench/employee → AI 员工制作（独立模块）
       {
@@ -252,7 +245,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'employees',
         name: 'workbench-employees',
-        component: () => import('@host/views/EmployeeWorkspaceView.vue'),
+        redirect: { name: 'workbench-employee' },
       },
       {
         path: 'my-employees',

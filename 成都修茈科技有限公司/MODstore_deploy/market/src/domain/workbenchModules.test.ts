@@ -3,16 +3,9 @@ import { WORKBENCH_MODULES, isWorkbenchModuleActive } from './workbenchModules'
 
 describe('workbenchModules', () => {
   it('registers all workbench modules with unique keys', () => {
-    expect(WORKBENCH_MODULES).toHaveLength(6)
-    expect(new Set(WORKBENCH_MODULES.map((m) => m.key)).size).toBe(6)
-    expect(WORKBENCH_MODULES.map((m) => m.label)).toEqual([
-      '智能对话',
-      'AI 市场',
-      'AI 员工制作',
-      '模块制作',
-      '我的员工',
-      '我的交付',
-    ])
+    expect(WORKBENCH_MODULES).toHaveLength(3)
+    expect(new Set(WORKBENCH_MODULES.map((m) => m.key)).size).toBe(3)
+    expect(WORKBENCH_MODULES.map((m) => m.label)).toEqual(['AI 市场', 'AI 员工制作', '模块制作'])
   })
 
   it('each module exposes a route and lazy view loader', () => {

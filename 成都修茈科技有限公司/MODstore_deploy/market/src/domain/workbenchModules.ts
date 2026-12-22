@@ -2,13 +2,7 @@
  * 市场端工作台功能模块注册表：侧栏导航与功能入口统一从本模块导入，
  * 缺失功能以独立模块方式接入（懒加载视图 + 路由元数据），避免在各处重复配置。
  */
-export type WorkbenchModuleKey =
-  | 'chat'
-  | 'market'
-  | 'employee-maker'
-  | 'module-maker'
-  | 'employees'
-  | 'deliveries'
+export type WorkbenchModuleKey = 'market' | 'employee-maker' | 'module-maker'
 
 export interface WorkbenchModuleRoute {
   name: string
@@ -26,13 +20,6 @@ export interface WorkbenchModule {
 }
 
 export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
-  {
-    key: 'chat',
-    label: '智能对话',
-    iconClass: 'fa-comments',
-    route: { name: 'workbench-home' },
-    loadView: () => import('@host/views/ChatView.vue'),
-  },
   {
     key: 'market',
     label: 'AI 市场',
@@ -53,20 +40,6 @@ export const WORKBENCH_MODULES: readonly WorkbenchModule[] = Object.freeze([
     iconClass: 'fa-cube',
     route: { name: 'workbench-modules' },
     loadView: () => import('../views/ModuleMakerView.vue'),
-  },
-  {
-    key: 'employees',
-    label: '我的员工',
-    iconClass: 'fa-users',
-    route: { name: 'workbench-employees' },
-    loadView: () => import('@host/views/EmployeeWorkspaceView.vue'),
-  },
-  {
-    key: 'deliveries',
-    label: '我的交付',
-    iconClass: 'fa-truck',
-    route: { name: 'customer-deliveries' },
-    loadView: () => import('../views/CustomerDeliveriesView.vue'),
   },
 ] as WorkbenchModule[])
 

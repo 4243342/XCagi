@@ -16,44 +16,17 @@
       </router-view>
     </main>
     <nav class="wb-mobile-tabbar">
-      <a
-        class="wb-mobile-tabbar-item"
-        :class="{ 'wb-mobile-tabbar-item--active': isChatTab }"
-        @click.prevent="navigateTo({ name: 'workbench-home' })"
-      >
-        <svg
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-        </svg>
-        <span>聊天</span>
+      <a class="wb-mobile-tabbar-item" :class="{ 'wb-mobile-tabbar-item--active': isMarketTab }" @click.prevent="navigateTo({ name: 'ai-store' })">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h12l-1.5 9a3 3 0 0 1-3 2.5h-3A3 3 0 0 1 7.5 11L6 2zM10 19a2 2 0 1 0 4 0M6 2h12" /></svg>
+        <span>AI 市场</span>
       </a>
-      <a
-        class="wb-mobile-tabbar-item"
-        :class="{ 'wb-mobile-tabbar-item--active': isEmployeeTab }"
-        @click.prevent="navigateTo({ name: 'workbench-employees' })"
-      >
-        <svg
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <circle cx="12" cy="7" r="4" />
-          <path d="M5.5 21c0-4.14 2.92-7.5 6.5-7.5s6.5 3.36 6.5 7.5" />
-        </svg>
-        <span>员工</span>
+      <a class="wb-mobile-tabbar-item" :class="{ 'wb-mobile-tabbar-item--active': isEmployeeTab }" @click.prevent="navigateTo({ name: 'workbench-employee' })">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="7" r="4" /><path d="M5.5 21c0-4.14 2.92-7.5 6.5-7.5s6.5 3.36 6.5 7.5" /></svg>
+        <span>员工制作</span>
+      </a>
+      <a class="wb-mobile-tabbar-item" :class="{ 'wb-mobile-tabbar-item--active': isModuleTab }" @click.prevent="navigateTo({ name: 'workbench-modules' })">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M8 12h8M12 8v8" /></svg>
+        <span>模块制作</span>
       </a>
     </nav>
   </div>
@@ -67,8 +40,9 @@ const router = useRouter()
 const route = useRoute()
 
 const isWorkbenchHome = computed(() => String(route.name || '') === 'workbench-home')
-const isChatTab = computed(() => String(route.name || '') === 'workbench-home')
-const isEmployeeTab = computed(() => String(route.name || '') === 'workbench-employees')
+const isMarketTab = computed(() => String(route.name || '') === 'ai-store')
+const isEmployeeTab = computed(() => String(route.name || '') === 'workbench-employee')
+const isModuleTab = computed(() => String(route.name || '') === 'workbench-modules')
 const isPageScrollRoute = computed(() => {
   const n = String(route.name || '')
   return (

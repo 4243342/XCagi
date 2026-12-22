@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端收敛为三个模块：仅保留 AI 市场、AI 员工制作、模块制作；`workbenchModules` 注册表与侧栏导航只保留这三项，移除侧栏对话列表/新对话入口与移动端多余 tab，`/workbench/home` 重定向 AI 市场，`/workbench/employees` 重定向 AI 员工制作；同步更新 App/模块注册表测试。
 - 市场端邮箱验证码登录补充宿主会话同步：登录成功后调用宿主 `/api/auth/login-with-code` 建立宿主会话，宿主未提供该接口（404）时静默跳过，不影响市场端登录；构建与 auth/App 13 项测试通过。
 - 市场端外壳对齐宿主产品端侧栏：`AppSidebar` 增加品牌头部（XC 标志 + XCAGI 工作台）、导航上移至侧栏主体并使用宿主 `.sidebar-menu` / `.menu-item` + FontAwesome 图标样式，最近对话收敛到下方分组，「新对话」保留在对话分组标题；`workbenchModules` 补充 `iconClass`；构建与 App/模块/生产面测试通过。
 - 市场端将「AI 员工制作」与「模块制作」拆分为两个独立模块：新增 `EmployeeMakerView.vue` 与 `ModuleMakerView.vue` 与独立路由 `/workbench/employee`、`/workbench/modules`，`/workbench/unified` 及旧工作流/仓库链接按 `focus/type` 兼容重定向到对应模块；导航、`workbenchModules` 注册表与相关测试同步更新。
