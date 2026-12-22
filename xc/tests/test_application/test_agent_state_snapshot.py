@@ -602,6 +602,11 @@ async def test_legacy_task_projection_uses_the_original_saved_identity_rules(
         assert view["approval_status"] == "pending"
         assert view["approval_required"] is True
     assert detail["active_run"]["run_id"] == listed[task_id]["active_run"]["run_id"] == run.run_id
+    # Verified current runs are deliberately omitted from compact SSE, not rejected.
+    assert "active_run" not in streamed[task_id]
+    assert streamed[task_id]["runs"] == []
+    assert streamed[task_id]["capabilities"] == {}
+    assert streamed[task_id]["active_run_id"] == run.run_id
     assert runs.get(run.run_id).metadata.get("task_context") is None
     with factory() as db:
         assert json.loads(db.query(AgentTaskRecord).one().metadata_json) == metadata
