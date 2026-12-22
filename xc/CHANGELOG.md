@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端接入宿主前端同源源码能力：`market/vite.config.ts` 增加 `@host` → `xc/frontend/src` 别名与按 importer 区分的宿主 `@/` 解析插件（宿主源码内部 `@/` 指向 `xc/frontend/src`，市场端自身仍指向 `market/src`），补齐宿主常量 glob 与 `@admin-console-inject/*` 桩别名、放行 `xc/frontend/src` 与 `xc/mods` 目录；`market/tsconfig.json` 增加 `@host/*` 路径映射，为后续直接导入桌面端/管理端同源页面做准备。
 - 市场端工作台功能改为模块化注册与导入：新增 `domain/workbenchModules.ts` 统一登记智能对话、AI 市场、AI 员工制作、模块制作、我的员工、我的交付六个功能模块（路由元数据 + 懒加载视图），侧栏导航 `SidebarCustomerLinks` 从模块注册表导入渲染并统一高亮判断；补充 `workbenchModules.test.ts`。
 - 市场端导航对齐桌面端单一侧栏结构：将工作台顶部导航（首页 / AI 员工制作 / 模块制作 / 我的员工）并入全局侧栏 `SidebarCustomerLinks`，侧栏统一提供智能对话、AI 市场、AI 员工制作、模块制作、我的员工、我的交付并按当前路由高亮；删除 `WorkbenchView.vue` 顶部 `wb-scene-nav` 及对应样式，内容区与桌面端智能对话一样全宽铺展。
 - 统一市场端与桌面端的账户会话存储：市场端 `tokenStore` 与桌面端（`xc/frontend`）共享 `xcagi_market_access_token` / `xcagi_market_refresh_token` 键，同时镜像写入原有 `modstore_token` / `modstore_refresh_token` 兼容旧脚本；登录成功后写入 `xcagi_market_user_json` 与按桌面端同口径计算的 `xcagi_market_token_owner`，登出时一并清理；全市场端 17 处直接读取 `localStorage.getItem('modstore_token')` 统一改为 `getAccessToken()`，使桌面端登录态（仅共享键）在市场端同样生效。
