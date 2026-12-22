@@ -67,7 +67,7 @@
             @change="onFilesChange"
           />
           <button type="button" class="btn maker-upload__btn" :disabled="busy" @click="openFilePicker">＋ 上传参考资料（可选）</button>
-          <span class="maker-hint">产品手册、规则文档等，最多 8 个，单个 ≤ 20MB</span>
+          <span class="maker-hint">产品手册、规则文档等，单个 ≤ 20MB，数量不限</span>
         </div>
 
         <div class="maker-handoff">
@@ -307,7 +307,6 @@ interface ChatMessage {
   content: string
 }
 
-const MAX_FILES = 8
 const MAX_MEMORY_FILES = 6
 const MAX_FILE_BYTES = 20 * 1024 * 1024
 const MAX_CHAT_FILE_CHARS = 6000
@@ -379,9 +378,8 @@ function onFilesChange(event: Event) {
   if (!input?.files) return
   const picked = Array.from(input.files)
   input.value = ''
-  const remaining = Math.max(0, MAX_FILES - files.value.length)
   const accepted: PickedFile[] = []
-  for (const file of picked.slice(0, remaining)) {
+  for (const file of picked) {
     if (file.size > MAX_FILE_BYTES) {
       errorText.value = `文件「${file.name}」超过 20MB，已跳过`
       continue
@@ -397,7 +395,6 @@ function onFilesChange(event: Event) {
     })
   }
   if (accepted.length) files.value = [...files.value, ...accepted]
-  if (picked.length > remaining) errorText.value = `最多上传 ${MAX_FILES} 个文件`
 }
 
 function removeFile(id: string) {
