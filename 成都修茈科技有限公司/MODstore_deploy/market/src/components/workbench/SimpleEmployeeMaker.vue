@@ -1,0 +1,1166 @@
+<template>
+  <section class="simple-maker" aria-label="制作 AI 员工">
+    <header class="simple-maker__top">
+      <div>
+        <h1 class="simple-maker__title">制作 AI 员工</h1>
+        <p class="simple-maker__sub">提需求、上传资料，AI 生成员工；需要的话再和 AI 一起整理员工的基础记忆。</p>
+      </div>
+      <nav class="simple-maker__tabs" role="tablist" aria-label="员工制作步骤">
+        <button
+          v-for="tab in tabs"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          class="maker-tab"
+          :class="{ 'maker-tab--active': activeTab === tab.key }"
+          :aria-selected="activeTab === tab.key"
+          @click="activeTab = tab.key"
+        >
+          {{ tab.label }}
+          <span v-if="tab.key === 'memory' && baseMemories.length" class="maker-tab__badge">{{ baseMemories.length }}</span>
+          <span v-else-if="tab.key === 'draft' && draftPhaseLabel" class="maker-tab__badge">{{ draftPhaseLabel }}</span>
+        </button>
+      </nav>
+    </header>
+
+    <div class="simple-maker__steps">
+      <ElSteps :active="activeStep" simple>
+        <ElStep title="需求与文件" />
+        <ElStep title="基础记忆" />
+        <ElStep title="生成员工" />
+        <ElStep title="审核发布" />
+      </ElSteps>
+    </div>
+
+    <!-- 需求与文件 -->
+    <div v-show="activeTab === 'requirement'" class="simple-maker__body">
+      <div class="maker-card">
+        <label class="field-label" for="maker-requirement">员工需求</label>
+        <textarea
+          id="maker-requirement"
+          v-model="requirement"
+          class="field-textarea maker-requirement"
+          rows="7"
+          :disabled="busy"
+          placeholder="例如：做一个电商售后客服员工，负责查订单、解释退换货政策、遇到退款或投诉转人工…"
+        />
+
+        <div class="maker-upload">
+          <input
+            ref="fileInputRef"
+            type="file"
+            class="maker-file-input"
+            data-testid="maker-file-input"
+            :accept="DIRECT_AND_VISION_ACCEPT"
+            multiple
+            :disabled="busy"
+            @change="onFilesChange"
+          />
+          <button type="button" class="btn maker-upload__btn" :disabled="busy" @click="openFilePicker">＋ 上传文件</button>
+          <span class="maker-hint">最多 8 个文件，单个不超过 20MB</span>
+        </div>
+
+        <ul v-if="files.length" class="maker-files" aria-label="已选文件">
+          <li v-for="f in files" :key="f.id" class="maker-file">
+            <span class="maker-file__name" :title="f.name">{{ f.name }}</span>
+            <span class="maker-file__size">{{ f.size }}</span>
+            <span v-if="f.status === 'extracting'" class="maker-file__status">读取中…</span>
+            <span v-else-if="f.status === 'error'" class="maker-file__status maker-file__status--err" :title="f.error">读取失败</span>
+            <button type="button" class="maker-icon-btn" :disabled="busy" aria-label="移除文件" @click="removeFile(f.id)">✕</button>
+          </li>
+        </ul>
+
+        <p v-if="baseMemories.length" class="maker-memory-hint">
+          已配置 {{ baseMemories.length }} 条基础记忆，生成时会一起注入员工。
+          <button type="button" class="maker-link" @click="activeTab = 'memory'">去查看</button>
+        </p>
+        <p v-if="errorText" class="maker-error" role="alert">{{ errorText }}</p>
+
+        <div class="maker-actions">
+          <button type="button" class="btn btn-primary maker-submit" :disabled="busy || !requirement.trim()" @click="submit">
+            {{ busy ? '生成中…' : '开始生成员工' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 基础记忆 -->
+    <div v-show="activeTab === 'memory'" class="simple-maker__body">
+      <div class="memory-layout">
+        <div class="maker-card memory-chat">
+          <div class="maker-card__head">
+            <div>
+              <h2 class="maker-card__title">基础记忆</h2>
+              <p class="maker-card__sub">和 AI 聊聊员工要记住什么，也可以上传资料让 AI 总结成基础记忆。</p>
+            </div>
+          </div>
+
+          <BubbleList
+            class="memory-bubbles"
+            :list="bubbleList"
+            max-height="260px"
+            auto-scroll
+            show-back-button
+          />
+
+          <div class="memory-files">
+            <Attachments
+              :items="memoryAttachmentItems"
+              overflow="wrap"
+              :limit="MAX_MEMORY_FILES"
+              @upload-change="onMemoryAttachUpload"
+              @delete-card="onMemoryAttachDelete"
+            />
+            <span class="maker-hint">支持 PDF / Word / Excel / TXT / 图片，单个不超过 20MB，最多 6 个</span>
+          </div>
+
+          <div class="memory-compose">
+            <XSender
+              ref="memorySenderRef"
+              class="memory-sender"
+              placeholder="告诉 AI 要员工记住什么，比如：退款必须转人工、发货时效 48 小时…"
+              :loading="memoryThinking"
+              :disabled="memoryBusy"
+              :clearable="true"
+              @submit="onSenderSubmit"
+              @paste-file="onSenderPasteFile"
+            />
+            <div class="memory-actions-row">
+              <button type="button" class="btn btn-primary" :disabled="memoryBusy" @click="summarizeMemories">
+                {{ memoryThinking ? '总结中…' : '总结成基础记忆' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="memoryError" class="maker-error" role="alert">{{ memoryError }}</p>
+        </div>
+
+        <div class="maker-card memory-side">
+          <div class="maker-card__head">
+            <div>
+              <h2 class="maker-card__title">待确认记忆</h2>
+              <p class="maker-card__sub">AI 总结后在这里确认、修改，确认后作为员工基础记忆。</p>
+            </div>
+          </div>
+          <div v-if="memoryDrafts.length" class="memory-drafts">
+            <div v-for="m in memoryDrafts" :key="m.id" class="memory-draft">
+              <label class="memory-draft__check">
+                <input v-model="m.enabled" type="checkbox" />
+                <input v-model="m.title" class="field-input memory-draft__title" placeholder="记忆标题" />
+                <select v-model="m.category" class="field-select memory-draft__cat">
+                  <option v-for="c in MEMORY_CATEGORIES" :key="c" :value="c">{{ c }}</option>
+                </select>
+                <button type="button" class="maker-icon-btn" aria-label="删除记忆" @click="removeDraft(m.id)">✕</button>
+              </label>
+              <textarea v-model="m.content" class="field-textarea" rows="2" placeholder="记忆内容" />
+            </div>
+            <div class="maker-actions">
+              <button type="button" class="btn btn-primary" :disabled="memoryBusy || !enabledDrafts.length" @click="confirmMemories">
+                {{ memoryBusy ? '写入中…' : `确认写入 (${enabledDrafts.length})` }}
+              </button>
+            </div>
+          </div>
+          <Welcome
+            v-else
+            title="还没有待确认记忆"
+            description="先和 AI 聊聊或上传资料，再点「总结成基础记忆」。"
+            variant="borderless"
+            class="memory-welcome"
+          />
+
+          <div v-if="baseMemories.length" class="memory-saved">
+            <h3 class="memory-saved__title">已写入的基础记忆（{{ baseMemories.length }}）</h3>
+            <div v-for="m in baseMemories" :key="m.id" class="memory-saved__item">
+              <div class="memory-saved__item-head">
+                <ElTag size="small" effect="plain" round>{{ m.category }}</ElTag>
+                <strong>{{ m.title }}</strong>
+                <button type="button" class="maker-icon-btn" aria-label="删除基础记忆" @click="removeBaseMemory(m.id)">✕</button>
+              </div>
+              <p class="memory-saved__content">{{ m.content }}</p>
+            </div>
+          </div>
+          <p v-if="memoryNotice" class="memory-notice">{{ memoryNotice }}</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 生成结果 -->
+    <div v-show="activeTab === 'draft'" class="simple-maker__body">
+      <div v-if="!hasDraft" class="maker-card maker-empty-draft">
+        还没有生成员工。先到「需求与文件」填写需求并点击「开始生成员工」。
+      </div>
+      <EmployeeAiDraftReview
+        v-else
+        embedded
+        class="simple-maker__review"
+        @retry="retry"
+        @published="onPublished"
+      />
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Attachments, BubbleList, Welcome, XSender } from 'vue-element-plus-x'
+import 'vue-element-plus-x/styles/index.css'
+import { ElStep, ElSteps } from 'element-plus/es/components/steps/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/theme-chalk/el-step.css'
+import 'element-plus/theme-chalk/el-tag.css'
+import { api } from '../../api'
+import { useAgentLoop } from '../../composables/useAgentLoop'
+import { useWorkbenchStore } from '../../stores/workbench'
+import { DIRECT_AND_VISION_ACCEPT, formatDirectFileSize } from '../../utils/directAttachments'
+import EmployeeAiDraftReview from './EmployeeAiDraftReview.vue'
+import { buildEmployeeBrief, parseMemorySuggestions } from './simpleEmployeeMakerHelpers'
+import type { MemoryEntry } from './simpleEmployeeMakerHelpers'
+
+interface PickedFile {
+  id: string
+  file: File
+  name: string
+  size: string
+  status: 'pending' | 'extracting' | 'done' | 'uploaded' | 'error'
+  extracted: string
+  error: string
+}
+
+interface ChatMessage {
+  id: string
+  role: 'assistant' | 'user'
+  content: string
+}
+
+const MAX_FILES = 8
+const MAX_MEMORY_FILES = 6
+const MAX_FILE_BYTES = 20 * 1024 * 1024
+const MAX_CHAT_FILE_CHARS = 6000
+const MEMORY_CATEGORIES = ['事实', '规则', '话术', 'FAQ', '禁用项', '其他']
+
+const tabs = computed(() => [
+  { key: 'requirement' as const, label: '需求与文件' },
+  { key: 'memory' as const, label: '基础记忆' },
+  { key: 'draft' as const, label: hasDraft.value ? '员工草稿' : '生成结果' },
+])
+
+const activeTab = ref<'requirement' | 'memory' | 'draft'>('requirement')
+
+// ── 需求与生成 ─────────────────────────────────────────
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const requirement = ref('')
+const files = ref<PickedFile[]>([])
+const busy = ref(false)
+const errorText = ref('')
+
+const agentLoop = useAgentLoop()
+const store = useWorkbenchStore()
+const hasDraft = computed(() => store.employeeDraftStatus.phase !== 'idle')
+const draftPhaseLabel = computed(() => {
+  const phase = store.employeeDraftStatus.phase
+  if (phase === 'running') return '生成中'
+  if (phase === 'error') return '失败'
+  if (phase === 'done') return '已生成'
+  return ''
+})
+
+const activeStep = computed(() => {
+  if (activeTab.value === 'requirement') return 0
+  if (activeTab.value === 'memory') return 1
+  const phase = store.employeeDraftStatus.phase
+  if (phase === 'running' || phase === 'idle') return 2
+  return 3
+})
+
+function openFilePicker() {
+  fileInputRef.value?.click()
+}
+
+function onFilesChange(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  if (!input?.files) return
+  const picked = Array.from(input.files)
+  input.value = ''
+  const remaining = Math.max(0, MAX_FILES - files.value.length)
+  const accepted: PickedFile[] = []
+  for (const file of picked.slice(0, remaining)) {
+    if (file.size > MAX_FILE_BYTES) {
+      errorText.value = `文件「${file.name}」超过 20MB，已跳过`
+      continue
+    }
+    accepted.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      name: file.name,
+      size: formatDirectFileSize(file.size),
+      status: 'pending',
+      extracted: '',
+      error: '',
+    })
+  }
+  if (accepted.length) files.value = [...files.value, ...accepted]
+  if (picked.length > remaining) errorText.value = `最多上传 ${MAX_FILES} 个文件`
+}
+
+function removeFile(id: string) {
+  files.value = files.value.filter((f) => f.id !== id)
+}
+
+async function extractFiles(list: PickedFile[]) {
+  for (const item of list) {
+    if (item.status === 'done' || item.status === 'uploaded' || item.status === 'error') continue
+    item.status = 'extracting'
+    try {
+      const res = await api.knowledgeExtractText(item.file)
+      item.extracted = String(res?.text || '').trim()
+      item.status = 'done'
+      item.error = ''
+    } catch (e: unknown) {
+      item.status = 'error'
+      item.error = e instanceof Error ? e.message : String(e)
+    }
+  }
+}
+
+function buildCurrentBrief(): string {
+  return buildEmployeeBrief(
+    requirement.value,
+    files.value
+      .filter((f) => f.status !== 'error' && f.extracted)
+      .map((f) => ({ name: f.name, text: f.extracted })),
+    baseMemories.value,
+  )
+}
+
+async function submit() {
+  const text = requirement.value.trim()
+  if (!text || busy.value) return
+  errorText.value = ''
+  busy.value = true
+  activeTab.value = 'draft'
+  try {
+    await extractFiles(files.value)
+    const brief = buildCurrentBrief()
+    if (!brief) {
+      errorText.value = '请填写员工需求'
+      activeTab.value = 'requirement'
+      return
+    }
+    await agentLoop.runEmployeeDraft(brief)
+  } catch (e: unknown) {
+    errorText.value = e instanceof Error ? e.message : String(e)
+    activeTab.value = 'requirement'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function retry() {
+  if (busy.value) return
+  const brief = store.currentRun?.brief?.trim()
+  if (!brief) return
+  errorText.value = ''
+  busy.value = true
+  activeTab.value = 'draft'
+  try {
+    await agentLoop.runEmployeeDraft(brief)
+  } catch (e: unknown) {
+    errorText.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
+}
+
+function onPublished() {
+  /* 发布结果由 EmployeeAiDraftReview 展示 */
+}
+
+// ── 基础记忆 ───────────────────────────────────────────
+interface SenderInstance {
+  getModelValue?: () => unknown
+  clear?: () => void
+}
+
+const memorySenderRef = ref<SenderInstance | null>(null)
+const memoryFiles = ref<PickedFile[]>([])
+const memoryMessages = ref<ChatMessage[]>([
+  {
+    id: 'welcome',
+    role: 'assistant',
+    content: '你好，我是员工制作助手。告诉我这个员工要记住哪些业务知识、规则和话术，或者上传资料，我来帮你总结成基础记忆。',
+  },
+])
+const memoryDrafts = ref<MemoryEntry[]>([])
+const baseMemories = ref<MemoryEntry[]>([])
+const memoryBusy = ref(false)
+const memoryThinking = ref(false)
+const memoryError = ref('')
+const memoryNotice = ref('')
+
+const enabledDrafts = computed(() => memoryDrafts.value.filter((m) => m.enabled && m.content.trim()))
+
+interface BubbleViewItem {
+  id: string
+  content: string
+  placement: 'start' | 'end'
+  variant: 'filled'
+  shape: 'corner'
+  maxWidth: string
+  loading?: boolean
+}
+
+const bubbleList = computed<BubbleViewItem[]>(() => {
+  const items: BubbleViewItem[] = memoryMessages.value.map((m) => ({
+    id: m.id,
+    content: m.content,
+    placement: m.role === 'user' ? 'end' : 'start',
+    variant: 'filled',
+    shape: 'corner',
+    maxWidth: '88%',
+  }))
+  if (memoryThinking.value) {
+    items.push({
+      id: `thinking-${memoryMessages.value.length}`,
+      content: 'AI 正在整理…',
+      placement: 'start',
+      variant: 'filled',
+      shape: 'corner',
+      maxWidth: '88%',
+      loading: true,
+    })
+  }
+  return items
+})
+
+function guessFileType(name: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() || ''
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'].includes(ext)) return 'image'
+  if (ext === 'pdf') return 'pdf'
+  if (['doc', 'docx'].includes(ext)) return 'word'
+  if (['xls', 'xlsx', 'csv'].includes(ext)) return 'excel'
+  if (['ppt', 'pptx'].includes(ext)) return 'ppt'
+  if (['txt', 'md', 'markdown'].includes(ext)) return 'txt'
+  if (['zip', 'rar', '7z'].includes(ext)) return 'zip'
+  return 'file'
+}
+
+const memoryAttachmentItems = computed(() =>
+  memoryFiles.value.map((f) => ({
+    uid: f.id,
+    name: f.name,
+    fileSize: f.file.size,
+    fileType: guessFileType(f.name) as
+      | 'word'
+      | 'excel'
+      | 'ppt'
+      | 'pdf'
+      | 'txt'
+      | 'image'
+      | 'zip'
+      | 'file'
+      | 'unknown',
+    status: (f.status === 'error' ? 'error' : f.status === 'done' || f.status === 'uploaded' ? 'done' : 'uploading') as
+      | 'error'
+      | 'done'
+      | 'uploading',
+    description:
+      f.status === 'extracting'
+        ? '读取中…'
+        : f.status === 'uploaded'
+          ? '已写入知识库'
+          : f.status === 'error'
+            ? f.error || '读取失败'
+            : undefined,
+    showDelIcon: true,
+  })),
+)
+
+function addMemoryFile(file: File) {
+  if (memoryFiles.value.length >= MAX_MEMORY_FILES) {
+    memoryError.value = `最多上传 ${MAX_MEMORY_FILES} 个资料`
+    return
+  }
+  if (file.size > MAX_FILE_BYTES) {
+    memoryError.value = `文件「${file.name}」超过 20MB，已跳过`
+    return
+  }
+  const item: PickedFile = {
+    id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    file,
+    name: file.name,
+    size: formatDirectFileSize(file.size),
+    status: 'pending',
+    extracted: '',
+    error: '',
+  }
+  memoryFiles.value = [...memoryFiles.value, item]
+  void extractFiles([item])
+}
+
+function onMemoryAttachUpload(file: File) {
+  addMemoryFile(file)
+}
+
+function onMemoryAttachDelete(item: { uid?: string | number }) {
+  if (item.uid == null) return
+  memoryFiles.value = memoryFiles.value.filter((f) => f.id !== String(item.uid))
+}
+
+function onSenderSubmit() {
+  if (memoryBusy.value) return
+  const mv = memorySenderRef.value?.getModelValue?.()
+  const text =
+    typeof mv === 'string'
+      ? mv
+      : String((mv as { text?: unknown; html?: unknown } | undefined)?.text ?? '').trim()
+  if (!text) return
+  memorySenderRef.value?.clear?.()
+  void sendMemoryMessage(text)
+}
+
+function onSenderPasteFile(firstFile: File) {
+  addMemoryFile(firstFile)
+}
+
+async function resolveChatModel(): Promise<{ provider: string; model: string }> {
+  const cfg = (await api.llmResolveChatDefault()) as { provider?: string; model?: string } | undefined
+  if (!cfg?.provider || !cfg?.model) {
+    throw new Error('未配置可用的大模型，请先在「资金与记录 → 大模型 API」中完成配置')
+  }
+  return { provider: cfg.provider, model: cfg.model }
+}
+
+async function askAi(messages: Array<{ role: string; content: string }>, maxTokens = 1200): Promise<string> {
+  const { provider, model } = await resolveChatModel()
+  const res = (await api.llmChat(provider, model, messages, maxTokens)) as { content?: unknown } | undefined
+  return String(res?.content || '').trim()
+}
+
+function memoryFileExcerpts(): string {
+  return memoryFiles.value
+    .filter((f) => f.status !== 'error' && f.extracted)
+    .map((f) => `【资料：${f.name}】\n${f.extracted.slice(0, MAX_CHAT_FILE_CHARS)}`)
+    .join('\n\n')
+}
+
+async function sendMemoryMessage(explicitText?: string) {
+  const text = (explicitText || '').trim()
+  if (!text || memoryBusy.value) return
+  memoryError.value = ''
+  memoryNotice.value = ''
+  memoryMessages.value = [
+    ...memoryMessages.value,
+    { id: `u-${Date.now()}`, role: 'user', content: text },
+  ]
+  memoryThinking.value = true
+  memoryBusy.value = true
+  try {
+    await extractFiles(memoryFiles.value.filter((f) => f.status === 'pending'))
+    const excerpts = memoryFileExcerpts()
+    const history = memoryMessages.value
+      .filter((m) => m.id !== 'welcome')
+      .map((m) => ({ role: m.role, content: m.content }))
+    const sys =
+      '你是企业 AI 员工制作助手，正在帮用户整理某个 AI 员工的基础记忆（长期事实、规则、FAQ、话术、禁用项）。回答要简洁、专业。根据对话继续追问关键细节；不要编造制度或承诺。若用户提供资料摘录，请据此提问和归纳。'
+    const userContent = excerpts
+      ? `${text}\n\n以下是用户上传的资料摘录，可作为整理记忆的参考：\n${excerpts}`
+      : text
+    const reply = await askAi([
+      { role: 'system', content: sys },
+      ...history.slice(0, -1),
+      { role: 'user', content: userContent },
+    ])
+    memoryMessages.value = [
+      ...memoryMessages.value,
+      { id: `a-${Date.now()}`, role: 'assistant', content: reply || '我没有拿到有效回复，请再描述一下员工需要记住什么。' },
+    ]
+  } catch (e: unknown) {
+    memoryError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    memoryThinking.value = false
+    memoryBusy.value = false
+  }
+}
+
+async function summarizeMemories() {
+  if (memoryBusy.value) return
+  memoryError.value = ''
+  memoryNotice.value = ''
+  memoryBusy.value = true
+  memoryThinking.value = true
+  try {
+    await extractFiles(memoryFiles.value)
+    const excerpts = memoryFileExcerpts()
+    const transcript = memoryMessages.value
+      .filter((m) => m.id !== 'welcome')
+      .map((m) => `${m.role === 'assistant' ? '助手' : '用户'}：${m.content}`)
+      .join('\n')
+    if (!transcript && !excerpts) {
+      throw new Error('请先和 AI 描述记忆内容，或上传资料')
+    }
+    const sys =
+      '你是企业 AI 员工的基础记忆整理助手。请把用户对话和资料整理成该员工的基础记忆条目，每条是员工应当长期记住的事实、规则、话术或 FAQ。只输出 JSON 数组，不要输出其它内容，格式：[{"title":"标题","category":"事实|规则|话术|FAQ|禁用项","content":"一条具体、可直接使用的记忆内容"}]。不要编造对话和资料里没有的信息。'
+    const userContent = [
+      transcript ? `对话记录：\n${transcript}` : '',
+      excerpts ? `资料摘录：\n${excerpts}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    const raw = await askAi(
+      [
+        { role: 'system', content: sys },
+        { role: 'user', content: userContent },
+      ],
+      2000,
+    )
+    const parsed = parseMemorySuggestions(raw)
+    if (!parsed.length) throw new Error('AI 没有返回可用的记忆条目，请补充信息后重试')
+    memoryDrafts.value = parsed.map((m, i) => ({
+      id: `draft-${Date.now()}-${i}`,
+      title: m.title,
+      category: m.category,
+      content: m.content,
+      enabled: true,
+    }))
+    memoryMessages.value = [
+      ...memoryMessages.value,
+      { id: `a-${Date.now()}`, role: 'assistant', content: `我整理出 ${parsed.length} 条基础记忆，请在右侧确认或修改后写入。` },
+    ]
+  } catch (e: unknown) {
+    memoryError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    memoryThinking.value = false
+    memoryBusy.value = false
+  }
+}
+
+function removeDraft(id: string) {
+  memoryDrafts.value = memoryDrafts.value.filter((m) => m.id !== id)
+}
+
+function removeBaseMemory(id: string) {
+  baseMemories.value = baseMemories.value.filter((m) => m.id !== id)
+}
+
+async function confirmMemories() {
+  if (memoryBusy.value) return
+  memoryError.value = ''
+  memoryNotice.value = ''
+  memoryBusy.value = true
+  try {
+    const items = enabledDrafts.value
+    if (!items.length) return
+    const saved = items.map((m) => ({
+      id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      title: m.title.trim() || '基础记忆',
+      category: m.category || '事实',
+      content: m.content.trim(),
+      enabled: true,
+    }))
+    baseMemories.value = [...baseMemories.value, ...saved]
+    memoryDrafts.value = []
+
+    let uploaded = 0
+    for (const f of memoryFiles.value) {
+      if (f.status === 'uploaded' || f.status === 'error') continue
+      try {
+        await api.knowledgeUploadDocument(f.file)
+        f.status = 'uploaded'
+        uploaded += 1
+      } catch (e: unknown) {
+        f.status = 'error'
+        f.error = e instanceof Error ? e.message : String(e)
+      }
+    }
+    const failed = memoryFiles.value.filter((f) => f.status === 'error').length
+    memoryNotice.value = `已写入 ${saved.length} 条基础记忆${uploaded ? `，并上传 ${uploaded} 个知识文件` : ''}${
+      failed ? `；${failed} 个文件写入知识库失败` : ''
+    }。生成员工时会把基础记忆注入员工。`
+  } finally {
+    memoryBusy.value = false
+  }
+}
+</script>
+
+<style scoped>
+.simple-maker {
+  --maker-card-bg: var(--wb-card-bg, var(--wb-surface-elevated, #141416));
+  --maker-card-border: var(--wb-card-border, var(--wb-border-default, rgba(255, 255, 255, 0.1)));
+  --maker-input-bg: var(--wb-input-bg, var(--wb-dialog-input-bg, #0f0f11));
+  --maker-input-border: var(--wb-input-border, var(--wb-dialog-input-border, rgba(255, 255, 255, 0.14)));
+  --maker-text: var(--wb-text-primary, #f0f0f5);
+  --maker-text-2: var(--wb-text-secondary, rgba(240, 240, 245, 0.72));
+  --maker-muted: var(--wb-text-muted, rgba(240, 240, 245, 0.45));
+  --maker-accent: var(--wb-accent-primary, #818cf8);
+  --maker-accent-soft: var(--wb-accent-soft, rgba(129, 140, 248, 0.12));
+  --maker-danger: var(--wb-status-danger, #f87171);
+  --maker-radius: var(--wb-card-radius, 12px);
+  --elx-color-primary: var(--maker-accent);
+  --elx-text-color-primary: var(--maker-text);
+  --elx-text-color-regular: var(--maker-text-2);
+  --elx-text-color-secondary: var(--maker-muted);
+  --elx-text-color-placeholder: var(--maker-muted);
+  --elx-bg-surface: var(--maker-card-bg);
+  --elx-fill-color: var(--maker-input-bg);
+  --elx-fill-color-light: var(--maker-input-bg);
+  --elx-border-color: var(--maker-input-border);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  color: var(--maker-text);
+}
+
+.simple-maker__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  padding: 0.5rem 1rem 0.25rem;
+}
+
+.simple-maker__title {
+  margin: 0 0 0.2rem;
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--maker-text);
+}
+
+.simple-maker__sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--maker-muted);
+}
+
+.simple-maker__tabs {
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.simple-maker__steps {
+  padding: 0.25rem 1rem 0.15rem;
+}
+
+.simple-maker__steps :deep(.el-step__title) {
+  color: var(--maker-muted);
+  font-size: 12px;
+}
+
+.simple-maker__steps :deep(.el-step__title.is-process),
+.simple-maker__steps :deep(.el-step__title.is-finish) {
+  color: var(--maker-text-2);
+}
+
+.simple-maker__steps :deep(.el-step__title.is-process) {
+  color: var(--maker-accent);
+  font-weight: 600;
+}
+
+.simple-maker__steps :deep(.el-step__head.is-process),
+.simple-maker__steps :deep(.el-step__head.is-finish) {
+  color: var(--maker-accent);
+  border-color: var(--maker-accent);
+}
+
+.maker-tab {
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--maker-muted);
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 180ms ease, color 180ms ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.maker-tab:hover {
+  background: var(--maker-accent-soft);
+  color: var(--maker-text-2);
+}
+
+.maker-tab--active {
+  background: var(--maker-accent-soft);
+  color: var(--maker-text);
+}
+
+.maker-tab__badge {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--maker-accent-soft);
+  color: var(--maker-accent);
+}
+
+.simple-maker__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.75rem 1rem 1.25rem;
+}
+
+.maker-card {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 1rem 1.1rem;
+  border-radius: var(--maker-radius);
+  background: var(--maker-card-bg);
+  border: 1px solid var(--maker-card-border);
+}
+
+.maker-card__head {
+  margin-bottom: 0.6rem;
+}
+
+.maker-card__title {
+  margin: 0 0 0.2rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--maker-text);
+}
+
+.maker-card__sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--maker-muted);
+}
+
+.field-label {
+  display: block;
+  margin-bottom: 0.45rem;
+  font-size: 12px;
+  color: var(--maker-text-2);
+}
+
+.field-input,
+.field-textarea,
+.field-select {
+  box-sizing: border-box;
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--maker-input-border);
+  background: var(--maker-input-bg);
+  color: var(--maker-text);
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.field-textarea {
+  resize: vertical;
+}
+
+.field-input:focus,
+.field-textarea:focus,
+.field-select:focus {
+  outline: none;
+  border-color: var(--maker-accent);
+  box-shadow: 0 0 0 3px var(--maker-accent-soft);
+}
+
+.maker-requirement {
+  min-height: 140px;
+}
+
+.maker-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.maker-file-input {
+  display: none;
+}
+
+.maker-upload__btn {
+  background: transparent;
+  border: 1px dashed var(--maker-input-border);
+  color: var(--maker-text-2);
+}
+
+.maker-hint {
+  font-size: 12px;
+  color: var(--maker-muted);
+}
+
+.maker-files {
+  list-style: none;
+  margin: 0.7rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.maker-file {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  background: var(--maker-input-bg);
+  border: 1px solid var(--maker-card-border);
+  font-size: 12px;
+}
+
+.maker-file__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--maker-text-2);
+}
+
+.maker-file__size,
+.maker-file__status {
+  flex: 0 0 auto;
+  color: var(--maker-muted);
+}
+
+.maker-file__status--err {
+  color: var(--maker-danger);
+}
+
+.maker-icon-btn {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--maker-muted);
+  cursor: pointer;
+  padding: 0.1rem 0.25rem;
+}
+
+.maker-icon-btn:hover {
+  color: var(--maker-danger);
+}
+
+.maker-error {
+  margin: 0.6rem 0 0;
+  color: var(--maker-danger);
+  font-size: 12px;
+}
+
+.maker-memory-hint {
+  margin: 0.65rem 0 0;
+  font-size: 12px;
+  color: var(--maker-text-2);
+}
+
+.maker-link {
+  border: none;
+  background: transparent;
+  color: var(--maker-accent);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 0.2rem;
+}
+
+.maker-actions {
+  margin-top: 0.85rem;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.maker-empty-draft {
+  color: var(--maker-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.memory-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 0.85rem;
+  max-width: 1100px;
+  margin: 0 auto;
+  align-items: start;
+}
+
+.memory-chat,
+.memory-side {
+  max-width: none;
+  margin: 0;
+}
+
+.memory-bubbles {
+  height: 260px;
+  padding: 0.5rem;
+  border-radius: 10px;
+  background: var(--maker-input-bg);
+  border: 1px solid var(--maker-card-border);
+}
+
+.memory-bubbles :deep(.elx-bubble) {
+  color: var(--maker-text);
+  background: var(--wb-msg-ai-bg, rgba(255, 255, 255, 0.06));
+}
+
+.memory-bubbles :deep(.el-bubble-content) {
+  color: var(--maker-text);
+}
+
+.memory-sender {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.memory-actions-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  flex: 0 0 auto;
+}
+
+.memory-welcome {
+  background: transparent;
+  color: var(--maker-text);
+}
+
+.memory-welcome :deep(.elx-welcome-title) {
+  color: var(--maker-text);
+}
+
+.memory-welcome :deep(.elx-welcome-description) {
+  color: var(--maker-muted);
+}
+
+.memory-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.65rem;
+}
+
+.memory-compose {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.memory-compose .field-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.memory-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.memory-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.55rem;
+  border-radius: 10px;
+  background: var(--maker-input-bg);
+  border: 1px solid var(--maker-card-border);
+}
+
+.memory-draft__check {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.memory-draft__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.memory-draft__cat {
+  flex: 0 0 auto;
+  width: auto;
+}
+
+.memory-welcome {
+  padding: 0.25rem 0;
+}
+
+.memory-saved {
+  margin-top: 0.9rem;
+}
+
+.memory-saved__title {
+  margin: 0 0 0.45rem;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--maker-text-2);
+}
+
+.memory-saved__item {
+  padding: 0.5rem 0.6rem;
+  margin-bottom: 0.45rem;
+  border-radius: 8px;
+  background: var(--maker-input-bg);
+  border: 1px solid var(--maker-card-border);
+}
+
+.memory-saved__item-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 12px;
+  color: var(--maker-text);
+}
+
+.memory-saved__tag {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--maker-accent-soft);
+  color: var(--maker-accent);
+}
+
+.memory-saved__content {
+  margin: 0.35rem 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--maker-text-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-notice {
+  margin: 0.7rem 0 0;
+  font-size: 12px;
+  color: var(--maker-text-2);
+}
+
+.simple-maker__review {
+  width: 100%;
+}
+
+@media (max-width: 900px) {
+  .memory-layout {
+    grid-template-columns: 1fr;
+  }
+  .memory-compose {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .simple-maker__top {
+    padding: 0.5rem 0.6rem 0.2rem;
+  }
+  .simple-maker__body {
+    padding: 0.5rem 0.6rem 1rem;
+  }
+  .maker-card {
+    padding: 0.85rem;
+  }
+}
+</style>
