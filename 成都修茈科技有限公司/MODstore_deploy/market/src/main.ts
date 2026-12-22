@@ -30,6 +30,44 @@ hostRouter.addRoute({
   meta: { title: '模块制作' },
 })
 
+// 兼容市场旧入口链接/书签，统一落到三个模块
+hostRouter.addRoute({ path: '/workbench', redirect: '/mod-store' })
+hostRouter.addRoute({ path: '/workbench/home', redirect: '/mod-store' })
+hostRouter.addRoute({ path: '/workbench/materials', redirect: '/mod-store' })
+hostRouter.addRoute({ path: '/workbench/employees', redirect: '/workbench/employee' })
+hostRouter.addRoute({ path: '/workbench/my-employees', redirect: '/workbench/employee' })
+hostRouter.addRoute({
+  path: '/workbench/unified',
+  redirect: (to) => {
+    const focus = String(to.query.focus || '')
+    const query = { ...to.query }
+    delete query.focus
+    return focus === 'employee'
+      ? { path: '/workbench/employee', query }
+      : { path: '/workbench/modules', query }
+  },
+})
+hostRouter.addRoute({
+  path: '/workbench/repository',
+  redirect: (to) => ({ path: '/workbench/modules', query: { ...to.query, type: 'repository' } }),
+})
+hostRouter.addRoute({
+  path: '/workbench/workflow',
+  redirect: (to) => ({ path: '/workbench/modules', query: { ...to.query, type: 'workflow' } }),
+})
+hostRouter.addRoute({
+  path: '/workbench/integrations',
+  redirect: (to) => ({ path: '/workbench/modules', query: { ...to.query, type: 'integrations' } }),
+})
+hostRouter.addRoute({
+  path: '/workflow',
+  redirect: { path: '/workbench/modules', query: { type: 'workflow' } },
+})
+hostRouter.addRoute({
+  path: '/script-workflows',
+  redirect: { path: '/workbench/modules', query: { type: 'script' } },
+})
+
 void mountApplication().catch((error) => {
   console.error('[market] Could not start the host application', error)
 })

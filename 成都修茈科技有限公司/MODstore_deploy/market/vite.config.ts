@@ -56,6 +56,22 @@ function copyOrtWasmAssets() {
   }
 }
 
+/** 宿主 FontAwesome 样式里的字体地址是站点根绝对路径；市场端部署在 /market/ 下，改为宿主 public 相对路径交由 Vite 按 base 重写并打包。 */
+function rewriteHostFontAwesomeUrls() {
+  return {
+    name: 'rewrite-host-font-awesome-urls',
+    enforce: 'pre' as const,
+    transform(code: string, id: string) {
+      const cleanId = id.split('?')[0].replace(/\\/g, '/')
+      if (!cleanId.endsWith('/xc/frontend/src/styles/font-awesome.bundle.css')) return null
+      return {
+        code: code.replaceAll("url('/font-awesome/fonts/", "url('../../public/font-awesome/fonts/"),
+        map: null,
+      }
+    },
+  }
+}
+
 const apiProxyTarget = (process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8765').trim() || 'http://127.0.0.1:8765'
 /** 宿主（桌面端/管理端）API 前缀：本地联调时可指向宿主后端；未配置时沿用市场端后端。 */
 const hostApiProxyTarget = (process.env.VITE_HOST_API_PROXY_TARGET || '').trim()
@@ -87,7 +103,7 @@ export default defineConfig(({ command }) => {
   const base = command === 'build' ? normalizeBase(envRaw || '/market/') : envRaw ? normalizeBase(envRaw) : '/'
 
   return {
-    plugins: [vue(), copyOrtWasmAssets()],
+    plugins: [rewriteHostFontAwesomeUrls(), vue(), copyOrtWasmAssets()],
     base,
     assetsInclude: ['**/*.wasm'],
     resolve: {

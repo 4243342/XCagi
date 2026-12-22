@@ -1,5 +1,5 @@
 {
-  "lines": 3139458,
+  "lines": 3139513,
   "updated": "2026-12-23",
-  "note": "baseline stale since 2026-12-22 (main grew ~+5234 lines); this PR net-deletes 4357 lines removing legacy market shell"
+  "note": "fix market startup blocker: FontAwesome asset rewrite and legacy URL redirects add 55 lines; no equivalent dead code left after prior shell cleanup"
 }
