@@ -14,6 +14,7 @@ from langchain_core.messages import convert_to_openai_messages, trim_messages
 
 from app.application.dataset_rag.automatic_recall import (
     _QUERY_TIMEOUT_SECONDS,
+    AUTOMATIC_DATASET_LIMIT,
     dataset_selection,
     is_knowledge_question,
     require_unchanged_recall_access,
@@ -409,15 +410,18 @@ def prepare_chat_evidence(
         require_unchanged_recall_access(access, dataset_access_context_from_request(request))
         check_invocation_deadline()
         raw_datasets = catalog.get("datasets") if catalog.get("success") else {}
-        eligible = visible_dataset_ids(raw_datasets)
+        catalog_ids = visible_dataset_ids(raw_datasets, limit=None)
+        eligible = catalog_ids[:AUTOMATIC_DATASET_LIMIT]
         result["chat_knowledge_dataset_ids"] = eligible
         result["chat_clearable_dataset_ids"] = sorted(
             {"persy-knowledge", *(raw_datasets if isinstance(raw_datasets, dict) else {})}
         )
         if not knowledge_query:
             return result
+        coverage_incomplete = len(catalog_ids) > len(eligible)
         if selected := dataset_selection(context):
             eligible = [selected]
+            coverage_incomplete = False
         evidence: list[dict[str, Any]] = []
         # 知识库页面展示的是 Persy 记忆图谱，对话检索同一份记忆；
         # dataset_rag 文档索引有内容时再补充，两者合并为知识证据。
@@ -483,9 +487,14 @@ def prepare_chat_evidence(
             for dataset, response, source_revision in received
             if source_revision == revision
         }
-        result["chat_knowledge_incomplete"] = not catalog.get("success") or any(
-            not isinstance(responses.get(dataset), dict) or not responses[dataset].get("success")
-            for dataset in eligible
+        result["chat_knowledge_incomplete"] = (
+            coverage_incomplete
+            or not catalog.get("success")
+            or any(
+                not isinstance(responses.get(dataset), dict)
+                or not responses[dataset].get("success")
+                for dataset in eligible
+            )
         )
         for dataset in eligible:
             dataset_response = responses.get(dataset)

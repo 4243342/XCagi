@@ -820,7 +820,8 @@ def attach_context_evidence(run: Any, contract: dict[str, Any]) -> None:
                 "authority": "context_only",
                 **(
                     {"omitted_count": evidence["omitted_count"]}
-                    if evidence.get("source") == "user_memory_rag" and "omitted_count" in evidence
+                    if evidence.get("source") in {"user_memory_rag", "dataset_catalog"}
+                    and "omitted_count" in evidence
                     else {}
                 ),
             },

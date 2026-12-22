@@ -188,6 +188,63 @@ def test_original_host_chat_and_goal_preserve_catalog_and_evidence_limits(recall
     )
 
 
+def test_catalog_budget_reports_omitted_authorized_datasets(recall_host, query_pool, monkeypatch):
+    from app.application.agent_orchestrator.run_models import AgentRun
+    from app.application.agent_runtime.goal_admission import attach_context_evidence
+
+    monkeypatch.setenv("XCAGI_KNOWLEDGE_DEFAULT_DATASET", "")
+    tail = "pool-16"
+    assert recall_host.service.ingest_document(
+        dataset_id=tail,
+        document_id="policy",
+        source="tail.md",
+        text="标准流程 POOL-MARK-TAIL：保留已批准的原始凭据。",
+        tenant_id="70",
+        access_context=recall_host.access,
+    )["success"]
+
+    chat = invoke(recall_host, "chat")
+    assert chat["chat_knowledge_dataset_ids"] == recall_host.datasets
+    assert_incomplete_messages(chat)
+    assert chat["chat_knowledge_evidence"]
+    assert "POOL-MARK-TAIL" not in str(chat["chat_knowledge_evidence"])
+    assert "FOREIGN-TENANT-SECRET" not in str(chat)
+
+    goal = invoke(recall_host, "goal")
+    rows = [row for row in goal if row["source"] == "dataset_rag"]
+    assert [row["dataset_id"] for row in rows] == recall_host.datasets
+    assert all(row["status"] == "completed" for row in rows)
+    assert goal[-1] == {
+        "source": "dataset_catalog",
+        "status": "unavailable",
+        "omitted_count": 1,
+    }
+    run = AgentRun(user_id=str(recall_host.actor.user_id), message=QUERY)
+    attach_context_evidence(
+        run,
+        {
+            "digest": "catalog-coverage",
+            "request": {"text": QUERY, "context_evidence": goal},
+            "scope": {"tenant_id": "70"},
+        },
+    )
+    marker = run.retrieval_calls[-1]
+    assert marker.source == "dataset_catalog"
+    assert marker.status == "failed"
+    assert marker.metadata["omitted_count"] == 1
+    assert not marker.chunks and not marker.citations
+
+    selected = recall.goal_dataset_evidence(recall_host.context, query=QUERY, selected=tail)
+    assert len(selected) == 1 and selected[0]["dataset_id"] == tail
+    assert selected[0]["status"] == "completed"
+    assert "POOL-MARK-TAIL" in str(selected[0]["chunks"])
+    selected_chat = chat_evidence.prepare_chat_evidence(
+        recall_host.actor.request, {**recall_host.context, "knowledge_dataset_id": tail}, QUERY
+    )
+    assert selected_chat["chat_knowledge_incomplete"] is False
+    assert "POOL-MARK-TAIL" in str(selected_chat["chat_knowledge_evidence"])
+
+
 def test_saturation_marks_both_original_callers_unavailable_and_recovers(recall_host, query_pool):
     invoked = []
     with held_workers():
