@@ -345,6 +345,7 @@ def _long_host_tool_evidence(value: str) -> bool:
             # A bare verb may be an ordinary line wrap. Only separate it when
             # the preceding line already contains a complete Word action.
             previous = value[max(0, match.start() - _MAX_CHAT_INTENT_CHARS) : match.start()]
+            previous = re.split(r"[。.!?！？;；]", previous)[-1]
             # A trailing conjunction keeps the following verb in the same
             # clause, including its governing explanation or negation.
             coordinated = re.search(

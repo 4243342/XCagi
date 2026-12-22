@@ -262,3 +262,24 @@ def test_long_word_reference_action_keeps_main_directive(task, expected):
     from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
 
     assert requires_host_tool_evidence(task + "背景材料。" * 1100) is expected
+
+
+@pytest.mark.parametrize(
+    "task,expected",
+    [
+        ("请不要生成 Word 文件。\n如何根据模板\n生成 Word 报告？", False),
+        ("请不要生成 Word 文件；\n如何根据模板\n生成 Word 报告？", False),
+        ("如何生成 Word 文件？\n如何根据模板\n生成 Word 报告？", False),
+        ("How to generate a Word file?\nHow to use a template to\ngenerate a Word report?", False),
+        ("How to create a Word file;\nHow to use a template to\nexport a docx file?", False),
+        ("请不要生成 Word 文件！\r\n如何根据模板\r\n  生成 Word 报告？", False),
+        ("如何生成 Word 报告。\n生成 Word 文件", True),
+        ("如何生成 Word 报告；\n导出 docx 文件", True),
+        ("请不要生成 Word 文件。\n如何根据模板\n生成 Word 报告？查询企业客户档案总数", True),
+        ("请不要生成 Word 文件。\n如何根据模板\n生成 Word 报告？\n请生成 Word 文件", True),
+    ],
+)
+def test_long_word_preceding_clause_isolation(task, expected):
+    from app.domain.conversation.services.chat_tool_intent import requires_host_tool_evidence
+
+    assert requires_host_tool_evidence(task + "背景材料。" * 1100) is expected
