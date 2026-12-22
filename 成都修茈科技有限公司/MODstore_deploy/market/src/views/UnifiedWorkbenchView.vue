@@ -24,65 +24,25 @@
         </select>
       </label>
 
-      <div
-        v-if="viewMode === 'modules'"
-        class="module-tabs mode-tabs--desktop"
-        role="tablist"
-        aria-label="模块类型"
-      >
-        <button
-          v-for="tab in MODULE_TYPE_TABS"
-          :key="tab.type"
-          type="button"
-          role="tab"
-          class="module-tab"
-          :class="{ 'module-tab--active': activeModuleType === tab.type }"
-          :aria-selected="activeModuleType === tab.type"
-          @click="setModuleType(tab.type)"
-        >
-          {{ tab.label }}
-        </button>
-      </div>
-      <label v-if="viewMode === 'modules'" class="mode-tabs-mobile" aria-label="模块类型">
-        <span class="mode-tabs-mobile-label">模块类型</span>
-        <select class="mode-tabs-mobile-select input" :value="activeModuleType" @change="onMobileModuleChange">
-          <option v-for="tab in MODULE_TYPE_TABS" :key="'mt-' + tab.type" :value="tab.type">
-            {{ tab.label }}
-          </option>
-        </select>
-      </label>
     </header>
 
     <section class="focus-layout">
       <EmployeePanel v-if="viewMode === 'employee'" class="focus-embed" />
-      <template v-else>
-        <ScriptWorkflowPanel v-if="activeModuleType === 'script'" />
-        <VibeCodeSkillPanel v-else-if="activeModuleType === 'code_skill'" />
-        <OpenApiConnectorsPanel v-else-if="activeModuleType === 'integrations'" />
-        <WorkflowPanel v-else-if="activeModuleType === 'workflow'" />
-        <RepositoryPanel v-else />
-      </template>
+      <RepositoryPanel v-else />
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useWorkbenchSidebarStore } from '../stores/workbenchSidebar'
 import EmployeePanel from '../components/workbench/EmployeePanel.vue'
-import OpenApiConnectorsPanel from '../components/workbench/OpenApiConnectorsPanel.vue'
 import RepositoryPanel from '../components/workbench/RepositoryPanel.vue'
-import ScriptWorkflowPanel from '../components/workbench/ScriptWorkflowPanel.vue'
-import VibeCodeSkillPanel from '../components/workbench/VibeCodeSkillPanel.vue'
-import WorkflowPanel from '../components/workbench/WorkflowPanel.vue'
 import {
   CREATOR_TABS,
-  DEFAULT_MODULE_TYPE,
-  MODULE_TYPE_TABS,
   normalizeCreatorQuery,
   type CreatorMode,
-  type ModuleType,
 } from '../domain/workbenchMakers'
 
 const route = useRoute()
@@ -91,24 +51,13 @@ const wbSidebar = useWorkbenchSidebarStore()
 
 const creatorState = computed(() => normalizeCreatorQuery(route.query as Record<string, unknown>))
 const viewMode = computed<CreatorMode>(() => creatorState.value.mode)
-const activeModuleType = computed<ModuleType>(() => creatorState.value.moduleType)
-const lastModuleType = ref<ModuleType>(DEFAULT_MODULE_TYPE)
 
-watch(
-  activeModuleType,
-  (type) => {
-    if (viewMode.value === 'modules') lastModuleType.value = type
-  },
-  { immediate: true },
-)
-
-function buildCanonicalQuery(mode: CreatorMode, moduleType: ModuleType): Record<string, string | string[]> {
+function buildCanonicalQuery(mode: CreatorMode): Record<string, string | string[]> {
   const query = { ...route.query } as Record<string, string | string[]>
   delete query.module
   delete query.moduleType
   delete query.type
   query.focus = mode === 'employee' ? 'employee' : 'modules'
-  if (mode === 'modules') query.type = moduleType
   return query
 }
 
@@ -120,7 +69,7 @@ watch(
     if (!router.hasRoute('workbench-unified')) return
     void router.replace({
       name: 'workbench-unified',
-      query: buildCanonicalQuery(state.mode, state.moduleType),
+      query: buildCanonicalQuery(state.mode),
     })
   },
   { immediate: true },
@@ -129,14 +78,7 @@ watch(
 function setCreatorMode(mode: CreatorMode) {
   void router.replace({
     name: 'workbench-unified',
-    query: buildCanonicalQuery(mode, mode === 'modules' ? lastModuleType.value : activeModuleType.value),
-  })
-}
-
-function setModuleType(type: ModuleType) {
-  void router.replace({
-    name: 'workbench-unified',
-    query: buildCanonicalQuery('modules', type),
+    query: buildCanonicalQuery(mode),
   })
 }
 
@@ -144,13 +86,6 @@ function onMobileViewChange(ev: Event) {
   const sel = ev.target as HTMLSelectElement | null
   const mode = String(sel?.value || '').trim()
   if (mode === 'employee' || mode === 'modules') setCreatorMode(mode)
-}
-
-function onMobileModuleChange(ev: Event) {
-  const sel = ev.target as HTMLSelectElement | null
-  const raw = String(sel?.value || '').trim()
-  const match = MODULE_TYPE_TABS.find((t) => t.type === raw)
-  if (match) setModuleType(match.type)
 }
 
 /** 管理类统一工作台：桌面端默认折叠聊天侧栏，留出能力货架/编排视图宽度 */

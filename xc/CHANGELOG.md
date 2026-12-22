@@ -1,4 +1,5 @@
 ## Unreleased
+- 市场端「模块制作」收敛为单一制作页（Mod 能力货架/AI 脚手架/新建/导入），移除「脚本工作流 / 代码技能 / API 连接器 / Skill 组 / Mod 库」分类 tabs；旧链接中的 `type` 等分类参数自动清理并落到同一模块制作页。
 - 修复市场端公网访问宿主 API 被 LAN 网段白名单拦截（页面提示「当前 IP 不在白名单网段内」）：新增 `LAN_PUBLIC_MARKET_HOSTS` 配置（生产配置 `xiu-ci.com,www.xiu-ci.com`）与 `PUBLIC_MARKET_SESSION_PREFIXES`，在公网市场主机仅放行宿主前端所需的普通产品 API 前缀，财务/ERP 等 LAN-only 路由仍受 LAN 门禁保护；补充 `test_lan_cidr_guard.py` 用例覆盖放行、拒绝 LAN-only 与未配置主机。
 - 市场端移除移动端底部「信息」tab（市场宿主模式仅保留 对话/发现/市场/我的，并按 tab 数量动态均分）；市场构建补齐宿主 `public` 静态资源（小C头像 `ai-butler-female-avatar-v1.png`、品牌图、启动资源等）随 `dist` 发布，修复 `/market/` 下小C头像 404；补齐 `utils/marketHost.ts` 供 `DiscoverView` 与 `MobileBottomNav` 复用的市场宿主模式判断。
 - 市场端「发现」页改为三个入口：市场模式下（`window.__XCMAX_MARKET_HOST__`）仅展示「AI 市场」「制作模块」「制作 AI 员工」，分别跳转 `/mod-store`、`/workbench/modules`、`/workbench/employee`；非市场端保持原「工作台 / MOD 市场 / 工具箱」内容，同步补充 `DiscoverView` 市场模式单测。

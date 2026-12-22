@@ -1,84 +1,58 @@
 import { describe, expect, it } from 'vitest'
-import {
-  CREATOR_TABS,
-  DEFAULT_MODULE_TYPE,
-  MODULE_TYPE_TABS,
-  isModuleType,
-  normalizeCreatorQuery,
-} from './workbenchMakers'
+import { CREATOR_TABS, normalizeCreatorQuery } from './workbenchMakers'
 
 describe('workbenchMakers', () => {
   it('exposes exactly two creator tabs: employee and modules', () => {
     expect(CREATOR_TABS.map((t) => t.mode)).toEqual(['employee', 'modules'])
   })
 
-  it('maps legacy focus values into module types', () => {
-    expect(normalizeCreatorQuery({ focus: 'repository' })).toMatchObject({
-      mode: 'modules',
-      moduleType: 'repository',
-      needsCanonicalRedirect: true,
-    })
-    expect(normalizeCreatorQuery({ focus: 'skill' })).toMatchObject({
-      mode: 'modules',
-      moduleType: 'workflow',
-      needsCanonicalRedirect: true,
-    })
-    expect(normalizeCreatorQuery({ focus: 'workflow' })).toMatchObject({
-      mode: 'modules',
-      moduleType: 'workflow',
-      needsCanonicalRedirect: true,
-    })
-    expect(normalizeCreatorQuery({ focus: 'code_skill' })).toMatchObject({
-      mode: 'modules',
-      moduleType: 'code_skill',
-      needsCanonicalRedirect: true,
-    })
-    expect(normalizeCreatorQuery({ focus: 'integrations' })).toMatchObject({
-      mode: 'modules',
-      moduleType: 'integrations',
-      needsCanonicalRedirect: true,
-    })
-    expect(normalizeCreatorQuery({ focus: 'hybrid' })).toMatchObject({
+  it('maps legacy focus values into modules without categories', () => {
+    for (const focus of ['repository', 'skill', 'workflow', 'code_skill', 'integrations', 'script']) {
+      expect(normalizeCreatorQuery({ focus })).toEqual({
+        mode: 'modules',
+        needsCanonicalRedirect: true,
+      })
+    }
+    expect(normalizeCreatorQuery({ focus: 'hybrid' })).toEqual({
       mode: 'employee',
       needsCanonicalRedirect: true,
     })
   })
 
-  it('keeps canonical focus=modules&type=... without redirect', () => {
-    for (const tab of MODULE_TYPE_TABS) {
-      expect(normalizeCreatorQuery({ focus: 'modules', type: tab.type })).toMatchObject({
-        mode: 'modules',
-        moduleType: tab.type,
-        needsCanonicalRedirect: false,
-      })
-    }
-    expect(normalizeCreatorQuery({ focus: 'employee' })).toMatchObject({
+  it('keeps canonical focus values without redirect', () => {
+    expect(normalizeCreatorQuery({ focus: 'modules' })).toEqual({
+      mode: 'modules',
+      needsCanonicalRedirect: false,
+    })
+    expect(normalizeCreatorQuery({ focus: 'employee' })).toEqual({
       mode: 'employee',
       needsCanonicalRedirect: false,
     })
   })
 
-  it('falls back to default module type for empty or unknown focus', () => {
-    expect(normalizeCreatorQuery({})).toMatchObject({
+  it('strips legacy module category params on canonical links', () => {
+    expect(normalizeCreatorQuery({ focus: 'modules', type: 'repository' })).toEqual({
       mode: 'modules',
-      moduleType: DEFAULT_MODULE_TYPE,
       needsCanonicalRedirect: true,
     })
-    expect(normalizeCreatorQuery({ focus: 'unknown' })).toMatchObject({
+    expect(normalizeCreatorQuery({ focus: 'modules', type: 'script' })).toEqual({
       mode: 'modules',
-      moduleType: DEFAULT_MODULE_TYPE,
-      needsCanonicalRedirect: true,
-    })
-    expect(normalizeCreatorQuery({ focus: 'modules', type: 'bad' })).toMatchObject({
-      mode: 'modules',
-      moduleType: DEFAULT_MODULE_TYPE,
       needsCanonicalRedirect: true,
     })
   })
 
-  it('validates module types', () => {
-    expect(isModuleType('script')).toBe(true)
-    expect(isModuleType('bad')).toBe(false)
-    expect(isModuleType(undefined)).toBe(false)
+  it('falls back to modules for empty or unknown focus', () => {
+    expect(normalizeCreatorQuery({})).toEqual({
+      mode: 'modules',
+      needsCanonicalRedirect: true,
+    })
+    expect(normalizeCreatorQuery({ focus: 'unknown' })).toEqual({
+      mode: 'modules',
+      needsCanonicalRedirect: true,
+    })
+    expect(normalizeCreatorQuery({ focus: 'modules', type: 'bad' })).toEqual({
+      mode: 'modules',
+      needsCanonicalRedirect: true,
+    })
   })
 })
