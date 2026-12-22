@@ -13,10 +13,14 @@ interface UseDraftPublishCtx {
   v2Override: Ref<Record<string, unknown>>
   canPublish: Ref<boolean>
   emitPublished: (modId: string) => void
+  handoffWebhook?: Ref<string>
 }
 
+const HANDOFF_TRIGGER = '【转人工】'
+const HANDOFF_PROMPT_RULE = `${HANDOFF_TRIGGER}当问题超出已知资料范围、涉及退款/赔偿/报价/合同承诺/重大投诉，或用户明确要求人工时，必须在回复开头输出${HANDOFF_TRIGGER}标记，并用一句话说明原因和已收集的关键信息，等待人工接手。`
+
 export function useDraftPublish(ctx: UseDraftPublishCtx) {
-  const { status, draft, v2Override, canPublish, emitPublished } = ctx
+  const { status, draft, v2Override, canPublish, emitPublished, handoffWebhook } = ctx
 
   const publishLoading = ref(false)
   const publishError = ref('')
@@ -55,6 +59,28 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
       }))
     }
     v2.cognition = cog
+
+    const webhookUrl = String(handoffWebhook?.value || '').trim()
+    if (webhookUrl) {
+      const actions = (v2.actions as Record<string, unknown>) || {}
+      const handlers = Array.isArray(actions.handlers)
+        ? (actions.handlers as unknown[]).map((h) => String(h))
+        : []
+      if (!handlers.includes('wechat_notify')) handlers.push('wechat_notify')
+      actions.handlers = handlers
+      actions.wechat_notify = {
+        webhook_url: webhookUrl,
+        message_type: 'text',
+        trigger_keyword: HANDOFF_TRIGGER,
+      }
+      v2.actions = actions
+      const promptBase = String(agent.system_prompt || '').trim()
+      if (!promptBase.includes(HANDOFF_TRIGGER)) {
+        agent.system_prompt = `${promptBase}\n\n${HANDOFF_PROMPT_RULE}`.trim()
+        cog.agent = agent
+        v2.cognition = cog
+      }
+    }
 
     const meta = (v2.metadata as Record<string, unknown>) || {}
     if (draft.value.skills.length) {

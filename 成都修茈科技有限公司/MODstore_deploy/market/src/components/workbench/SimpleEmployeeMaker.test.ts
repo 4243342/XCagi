@@ -4,13 +4,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const runEmployeeDraft = vi.fn()
 const extractText = vi.fn()
 const uploadDocument = vi.fn()
+const bindKnowledge = vi.fn()
+const syncTest = vi.fn()
 const resolveChatDefault = vi.fn()
 const llmChat = vi.fn()
+
+const storeState = vi.hoisted(() => ({ phase: 'idle' }))
 
 vi.mock('../../api', () => ({
   api: {
     knowledgeExtractText: (...args: unknown[]) => extractText(...args),
     knowledgeUploadDocument: (...args: unknown[]) => uploadDocument(...args),
+    employeeBindKnowledge: (...args: unknown[]) => bindKnowledge(...args),
+    employeeSyncTest: (...args: unknown[]) => syncTest(...args),
     llmResolveChatDefault: (...args: unknown[]) => resolveChatDefault(...args),
     llmChat: (...args: unknown[]) => llmChat(...args),
   },
@@ -22,13 +28,18 @@ vi.mock('../../composables/useAgentLoop', () => ({
 
 vi.mock('../../stores/workbench', () => ({
   useWorkbenchStore: () => ({
-    employeeDraftStatus: { phase: 'idle' },
+    employeeDraftStatus: { phase: storeState.phase },
     currentRun: null,
   }),
 }))
 
 vi.mock('./EmployeeAiDraftReview.vue', () => ({
-  default: { template: '<div class="draft-review-stub" />' },
+  default: {
+    name: 'EmployeeAiDraftReview',
+    emits: ['retry', 'published'],
+    template:
+      '<button type="button" class="draft-review-publish-stub" @click="$emit(\'published\', \'emp-test\')">publish</button>',
+  },
 }))
 
 vi.mock('vue-element-plus-x', async () => {
@@ -73,9 +84,25 @@ import SimpleEmployeeMaker from './SimpleEmployeeMaker.vue'
 
 describe('SimpleEmployeeMaker', () => {
   beforeEach(() => {
+    storeState.phase = 'idle'
+    vi.clearAllMocks()
     runEmployeeDraft.mockResolvedValue({ runId: 'run-1', abort: vi.fn() })
     extractText.mockResolvedValue({ text: '退换货政策：七天无理由' })
     uploadDocument.mockResolvedValue({ id: 'doc-1' })
+    bindKnowledge.mockResolvedValue({
+      ok: true,
+      collection_id: 7,
+      written: { memories: 1, files: 0 },
+      failed: [],
+    })
+    syncTest.mockResolvedValue({
+      ok: true,
+      stage: 'synced',
+      pkg_id: 'emp-test',
+      version: '1.0.0',
+      bench: { passed: true, overall_score: 88.5 },
+      fhd_install: { ok: true },
+    })
     resolveChatDefault.mockResolvedValue({ provider: 'openai', model: 'gpt-test' })
     llmChat.mockResolvedValue({ content: '好的，请再告诉我退款规则。' })
   })
@@ -154,5 +181,62 @@ describe('SimpleEmployeeMaker', () => {
     expect(wrapper.findAll('.maker-file')).toHaveLength(1)
     await wrapper.find('.maker-file .maker-icon-btn').trigger('click')
     expect(wrapper.findAll('.maker-file')).toHaveLength(0)
+  })
+
+  it('binds memories then runs bench/publish/install after publish', async () => {
+    storeState.phase = 'done'
+    llmChat
+      .mockResolvedValueOnce({ content: '明白，退款场景需要转人工。' })
+      .mockResolvedValueOnce({
+        content: JSON.stringify([{ title: '退款转人工', category: '规则', content: '用户提出退款时必须转人工客服处理' }]),
+      })
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[1].trigger('click')
+    const sender = wrapper.find('textarea.xsender-stub')
+    await sender.setValue('退款必须转人工')
+    await sender.trigger('keydown.enter')
+    await flushPromises()
+    await wrapper.find('.memory-actions-row .btn-primary').trigger('click')
+    await flushPromises()
+    await wrapper.find('.memory-drafts .btn-primary').trigger('click')
+    await flushPromises()
+    expect(uploadDocument).not.toHaveBeenCalled()
+
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+
+    expect(bindKnowledge).toHaveBeenCalledTimes(1)
+    const [bindId, memoriesSent, filesSent] = bindKnowledge.mock.calls[0]
+    expect(bindId).toBe('emp-test')
+    expect(memoriesSent).toEqual([
+      { title: '退款转人工', category: '规则', content: '用户提出退款时必须转人工客服处理' },
+    ])
+    expect(filesSent).toEqual([])
+    expect(syncTest).toHaveBeenCalledWith('emp-test', '')
+    expect(wrapper.find('.maker-onboard').text()).toContain('写入基础记忆与知识库')
+    expect(wrapper.find('.maker-onboard').text()).toContain('通过 · 88.5 分')
+    expect(wrapper.find('.maker-onboard').text()).toContain('员工已上岗')
+  })
+
+  it('shows skipped install when host is not configured', async () => {
+    storeState.phase = 'done'
+    syncTest.mockResolvedValueOnce({
+      ok: true,
+      stage: 'synced',
+      pkg_id: 'emp-test',
+      version: '1.0.1',
+      bench: { passed: true, overall_score: 75 },
+      fhd_install: { skipped: true, reason: '未提供 fhd_base_url 且未配置 FHD_BASE_URL' },
+    })
+    const wrapper = mount(SimpleEmployeeMaker)
+    await wrapper.findAll('.maker-tab')[2].trigger('click')
+    await wrapper.find('.draft-review-publish-stub').trigger('click')
+    await flushPromises()
+    expect(bindKnowledge).not.toHaveBeenCalled()
+    expect(syncTest).toHaveBeenCalledWith('emp-test', '')
+    const text = wrapper.find('.maker-onboard').text()
+    expect(text).toContain('未提供基础记忆或资料')
+    expect(text).toContain('宿主安装待处理')
   })
 })

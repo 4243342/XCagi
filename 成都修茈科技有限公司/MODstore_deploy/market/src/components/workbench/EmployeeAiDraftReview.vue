@@ -160,12 +160,14 @@ import { useV2JsonEditor } from './employee-ai-draft-review/useV2JsonEditor'
 import { usePromptRefine } from './employee-ai-draft-review/usePromptRefine'
 import { useDraftPublish } from './employee-ai-draft-review/useDraftPublish'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     /** 嵌入侧栏时收紧布局并隐藏关闭按钮 */
     embedded?: boolean
+    /** 可选：转人工通知的企业微信群机器人 Webhook URL，写入 manifest.actions.wechat_notify */
+    handoffWebhook?: string
   }>(),
-  { embedded: false },
+  { embedded: false, handoffWebhook: '' },
 )
 
 const emit = defineEmits<{
@@ -238,6 +240,7 @@ const { publishLoading, publishError, publish, openInAuthoring } = useDraftPubli
   v2Override,
   canPublish,
   emitPublished: (modId: string) => emit('published', modId),
+  handoffWebhook: computed(() => props.handoffWebhook || ''),
 })
 </script>
 

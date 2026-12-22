@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, cast
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import _get_current_user
@@ -253,8 +256,11 @@ async def employee_sync_test(
         }
     saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
     pkg_id, version = saved["pkg_id"], saved["version"]
-    fhd_base = (body.fhd_base_url or "").strip().rstrip("/")
-    fhd_result: Dict[str, Any] = {"skipped": True, "reason": "未提供 fhd_base_url"}
+    fhd_base = _resolve_fhd_base_url(body.fhd_base_url)
+    fhd_result: Dict[str, Any] = {
+        "skipped": True,
+        "reason": "未提供 fhd_base_url 且未配置 FHD_BASE_URL",
+    }
     if fhd_base:
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -284,4 +290,180 @@ async def employee_sync_test(
         "bench": report,
         "catalog": {"ok": True, "stored_filename": saved.get("stored_filename") or ""},
         "fhd_install": fhd_result,
+    }
+
+
+def _resolve_fhd_base_url(explicit: str | None) -> str:
+    """优先用请求里的宿主地址，缺省回退到环境变量 FHD_BASE_URL。"""
+    return (explicit or "").strip().rstrip("/") or os.environ.get(
+        "FHD_BASE_URL", ""
+    ).strip().rstrip("/")
+
+
+def _as_dict(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
+def _parse_knowledge_memories(raw: object) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    if not isinstance(raw, list):
+        return entries
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        title = str(item.get("title") or "基础记忆").strip()[:120] or "基础记忆"
+        category = str(item.get("category") or "事实").strip()[:32] or "事实"
+        entries.append({"title": title, "category": category, "content": content})
+    return entries
+
+
+async def employee_bind_knowledge(
+    employee_id: str,
+    memories_raw: str,
+    files: list[UploadFile],
+    user: User = Depends(_get_current_user),
+    *,
+    ports: EmployeeCommandPorts,
+):
+    """把基础记忆与资料写入员工专属知识库，并把该知识库绑定进 manifest.cognition.knowledge。"""
+    from modstore_server.knowledge_v2_documents import upload_document
+    from modstore_server.models import KnowledgeCollection, get_session_factory
+
+    eid = (employee_id or "").strip()
+    if not eid:
+        raise HTTPException(400, "employee_id 不能为空")
+    manifest_path = ports.library() / eid / "manifest.json"
+    if not manifest_path.is_file():
+        raise HTTPException(404, f"员工包不存在: {eid}")
+    try:
+        parsed = json.loads(memories_raw or "[]")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, "memories 必须是 JSON 数组") from exc
+    memories = _parse_knowledge_memories(parsed)
+    uploads = [f for f in (files or []) if getattr(f, "filename", "")]
+    if not memories and not uploads:
+        raise HTTPException(400, "没有可写入的基础记忆或资料文件")
+
+    sf = get_session_factory()
+    coll_name = f"员工知识库·{eid}"[:128]
+    with sf() as db:
+        coll = (
+            db.query(KnowledgeCollection)
+            .filter(
+                KnowledgeCollection.owner_kind == "user",
+                KnowledgeCollection.owner_id == str(int(user.id)),
+                KnowledgeCollection.name == coll_name,
+            )
+            .first()
+        )
+        if coll is None:
+            coll = KnowledgeCollection(
+                owner_kind="user",
+                owner_id=str(int(user.id)),
+                name=coll_name,
+                description=f"员工 {eid} 的基础记忆与资料知识库",
+                visibility="private",
+            )
+            db.add(coll)
+            db.commit()
+            db.refresh(coll)
+        coll_id = int(coll.id)
+
+    def _ensure_collection(session: Any, cid: int) -> Any:
+        row = session.query(KnowledgeCollection).filter(KnowledgeCollection.id == int(cid)).first()
+        if row is None:
+            raise HTTPException(404, "集合不存在")
+        return row
+
+    def _can_admin(coll: Any, principal: User) -> bool:
+        return bool(getattr(principal, "is_admin", False)) or (
+            str(getattr(coll, "owner_kind", "")) == "user"
+            and str(getattr(coll, "owner_id", "")) == str(int(principal.id))
+        )
+
+    def _service_unavailable(err: Exception) -> HTTPException:
+        return HTTPException(503, f"知识库向量服务不可用：{err}")
+
+    written = {"memories": 0, "files": 0}
+    failed: list[dict[str, str]] = []
+    for idx, mem in enumerate(memories, start=1):
+        body = f"# {mem['title']}\n分类：{mem['category']}\n\n{mem['content']}\n".encode("utf-8")
+        stem = (
+            re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]+", "-", mem["title"]).strip("-")[:32]
+            or f"memory-{idx}"
+        )
+        upload = UploadFile(io.BytesIO(body), filename=f"memory-{idx}-{stem}.txt", size=len(body))
+        try:
+            await upload_document(
+                coll_id=coll_id,
+                file=upload,
+                embedding_provider=None,
+                chunk_strategy=None,
+                user=user,
+                ensure_collection=_ensure_collection,
+                can_admin=_can_admin,
+                service_unavailable=_service_unavailable,
+            )
+            written["memories"] += 1
+        except HTTPException as exc:
+            failed.append({"name": mem["title"], "error": str(exc.detail)[:200]})
+        except RECOVERABLE_ERRORS as exc:
+            failed.append({"name": mem["title"], "error": str(exc)[:200]})
+    for up in uploads:
+        name = up.filename or "upload"
+        try:
+            await upload_document(
+                coll_id=coll_id,
+                file=up,
+                embedding_provider=None,
+                chunk_strategy=None,
+                user=user,
+                ensure_collection=_ensure_collection,
+                can_admin=_can_admin,
+                service_unavailable=_service_unavailable,
+            )
+            written["files"] += 1
+        except HTTPException as exc:
+            failed.append({"name": name, "error": str(exc.detail)[:200]})
+        except RECOVERABLE_ERRORS as exc:
+            failed.append({"name": name, "error": str(exc)[:200]})
+
+    raw_mf = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw_mf, dict):
+        raise HTTPException(500, "manifest.json 结构异常")
+    v2 = _as_dict(raw_mf.get("employee_config_v2"))
+    cog = _as_dict(v2.get("cognition"))
+    kb = _as_dict(cog.get("knowledge"))
+    cids: list[int] = []
+    for item in kb.get("collection_ids") or []:
+        try:
+            cid = int(item)
+        except (TypeError, ValueError):
+            continue
+        if cid > 0 and cid not in cids:
+            cids.append(cid)
+    if coll_id not in cids:
+        cids.append(coll_id)
+    kb.update({"enabled": True, "top_k": int(kb.get("top_k") or 6), "collection_ids": cids})
+    cog["knowledge"] = kb
+    v2["cognition"] = cog
+    meta = _as_dict(v2.get("metadata"))
+    meta["base_memory_count"] = len(memories)
+    meta["knowledge_collection_id"] = coll_id
+    v2["metadata"] = meta
+    raw_mf["employee_config_v2"] = v2
+    manifest_path.write_text(
+        json.dumps(raw_mf, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return {
+        "ok": not failed,
+        "employee_id": eid,
+        "collection_id": coll_id,
+        "collection_name": coll_name,
+        "written": written,
+        "failed": failed,
+        "manifest_bound": True,
     }

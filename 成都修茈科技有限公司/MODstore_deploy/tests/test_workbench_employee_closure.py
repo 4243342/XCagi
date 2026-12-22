@@ -1,0 +1,139 @@
+"""员工上岗闭环组件：知识绑定、宿主地址回退、转人工通知触发。"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from modstore_server.workbench import employee_commands as ec
+
+
+def test_parse_knowledge_memories_filters_invalid():
+    entries = ec._parse_knowledge_memories(
+        [
+            {"title": " 退款转人工 ", "category": "规则", "content": " 退款必须转人工 "},
+            {"title": "空内容", "content": "  "},
+            "bad",
+            {"content": "无标题记忆"},
+        ]
+    )
+    assert entries == [
+        {"title": "退款转人工", "category": "规则", "content": "退款必须转人工"},
+        {"title": "基础记忆", "category": "事实", "content": "无标题记忆"},
+    ]
+
+
+def test_resolve_fhd_base_url_prefers_explicit_then_env(monkeypatch):
+    monkeypatch.setenv("FHD_BASE_URL", "http://env-host:9000/")
+    assert ec._resolve_fhd_base_url("http://explicit:8000/") == "http://explicit:8000"
+    assert ec._resolve_fhd_base_url("") == "http://env-host:9000"
+    monkeypatch.delenv("FHD_BASE_URL", raising=False)
+    assert ec._resolve_fhd_base_url(None) == ""
+
+
+class _FakeUpload:
+    def __init__(self, filename: str, data: bytes = b"x"):
+        self.filename = filename
+        self._data = data
+
+    async def read(self) -> bytes:
+        return self._data
+
+
+@pytest.fixture
+def isolated_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "modstore.db"))
+    import modstore_server.models as models
+
+    models._engine = None
+    models._SessionFactory = None
+    models.init_db()
+    return models
+
+
+@pytest.mark.asyncio
+async def test_employee_bind_knowledge_writes_manifest_and_docs(tmp_path, monkeypatch, isolated_db):
+    lib = tmp_path / "library"
+    pack = lib / "emp-consult"
+    pack.mkdir(parents=True)
+    manifest = {
+        "id": "emp-consult",
+        "employee_config_v2": {"cognition": {"agent": {"system_prompt": "你是技术顾问"}}},
+    }
+    (pack / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    recorded: list[dict] = []
+
+    async def fake_upload_document(**kwargs):
+        recorded.append({"coll_id": kwargs["coll_id"], "filename": kwargs["file"].filename})
+        return {"ok": True}
+
+    import modstore_server.knowledge_v2_documents as kb_docs
+
+    monkeypatch.setattr(kb_docs, "upload_document", fake_upload_document)
+
+    ports = ec.EmployeeCommandPorts(
+        database=isolated_db.get_session_factory,
+        library=lambda: lib,
+        materialize=lambda *_a, **_k: True,
+    )
+
+    res = await ec.employee_bind_knowledge(
+        "emp-consult",
+        json.dumps(
+            [{"title": "只答资料内问题", "category": "规则", "content": "资料外的问题说明会转人工"}]
+        ),
+        [_FakeUpload("manual.pdf")],
+        SimpleNamespace(id=7, is_admin=False),
+        ports=ports,
+    )
+    assert res["ok"] is True
+    assert res["written"] == {"memories": 1, "files": 1}
+    assert res["failed"] == []
+    assert recorded[-1]["filename"] == "manual.pdf"
+    assert any(
+        row["filename"].startswith("memory-1-") and row["filename"].endswith(".txt")
+        for row in recorded
+    )
+
+    saved = json.loads((pack / "manifest.json").read_text(encoding="utf-8"))
+    kb = saved["employee_config_v2"]["cognition"]["knowledge"]
+    assert kb["enabled"] is True
+    assert kb["collection_ids"] == [res["collection_id"]]
+    assert (
+        saved["employee_config_v2"]["metadata"]["knowledge_collection_id"] == res["collection_id"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_employee_bind_knowledge_requires_items(tmp_path, isolated_db):
+    lib = tmp_path / "library"
+    (lib / "emp-1").mkdir(parents=True)
+    (lib / "emp-1" / "manifest.json").write_text("{}", encoding="utf-8")
+    ports = ec.EmployeeCommandPorts(
+        database=isolated_db.get_session_factory,
+        library=lambda: lib,
+        materialize=lambda *_a, **_k: True,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await ec.employee_bind_knowledge(
+            "emp-1", "[]", [], SimpleNamespace(id=7, is_admin=False), ports=ports
+        )
+    assert exc.value.status_code == 400
+
+
+def test_wechat_notify_skips_without_trigger_keyword():
+    from modstore_server import employee_executor_merged_mod1 as exec_mod
+
+    actions = {
+        "wechat_notify": {
+            "webhook_url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x",
+            "trigger_keyword": "【转人工】",
+        }
+    }
+    out = exec_mod._action_wechat_notify(actions, {"reasoning": "这是普通回答"}, "退款怎么处理")
+    assert out["status"] == "skipped"
+    assert "【转人工】" in out["reason"]

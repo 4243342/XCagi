@@ -99,4 +99,20 @@ describe('workbenchEmployee API', () => {
       }),
     )
   })
+
+  it('employeeBindKnowledge posts memories and files as form data', async () => {
+    const file = new File(['rules'], 'policy.txt', { type: 'text/plain' })
+    await workbenchEmployee.employeeBindKnowledge(
+      'emp-1',
+      [{ title: '退款转人工', category: '规则', content: '退款必须转人工' }],
+      [file],
+    )
+    const [url, init] = m.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/workbench/employee-bind-knowledge')
+    expect(init.method).toBe('POST')
+    const form = init.body as FormData
+    expect(form.get('employee_id')).toBe('emp-1')
+    expect(String(form.get('memories'))).toContain('退款转人工')
+    expect((form.getAll('files')[0] as File).name).toBe('policy.txt')
+  })
 })

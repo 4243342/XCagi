@@ -682,6 +682,23 @@ async def employee_sync_test(
     return await employee_commands.employee_sync_test(body, user, ports=_command_ports())
 
 
+@router.post(
+    "/employee-bind-knowledge", summary="把基础记忆与资料写入员工专属知识库并绑定 manifest"
+)
+async def employee_bind_knowledge(
+    employee_id: str = Form(...),
+    memories: str = Form("[]"),
+    files: List[UploadFile] = File(default=[]),
+    user: User = Depends(_get_current_user),
+):
+    """员工保存到库后调用：把「基础记忆」条目与上传资料写入该员工的专属知识库，
+    并写入 manifest.employee_config_v2.cognition.knowledge（enabled + collection_ids），
+    使员工运行时真正检索这些知识。"""
+    return await employee_commands.employee_bind_knowledge(
+        employee_id, memories, files, user, ports=_command_ports()
+    )
+
+
 async def employee_save_impl(body: EmployeeSaveBody, user: User) -> Dict[str, Any]:
     """employee_save 核心实现；管理员批量对齐 manifest 时可复用（传入登记作者 user）。"""
     return await employee_packages.employee_save_impl(body, user, ports=_package_ports())

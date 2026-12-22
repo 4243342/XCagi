@@ -70,6 +70,19 @@
           <span class="maker-hint">产品手册、规则文档等，最多 8 个，单个 ≤ 20MB</span>
         </div>
 
+        <div class="maker-handoff">
+          <label class="field-label" for="maker-handoff">转人工通知（可选）</label>
+          <input
+            id="maker-handoff"
+            v-model="handoffWebhook"
+            class="field-input"
+            type="url"
+            :disabled="busy"
+            placeholder="企业微信群机器人 Webhook URL；员工判断需转人工时自动通知"
+          />
+          <span class="maker-hint">留空则不发送通知，只在回复里标注转人工。</span>
+        </div>
+
         <ul v-if="files.length" class="maker-files" aria-label="已选文件">
           <li v-for="f in files" :key="f.id" class="maker-file">
             <span class="maker-file__name" :title="f.name">{{ f.name }}</span>
@@ -127,7 +140,7 @@
               @upload-change="onMemoryAttachUpload"
               @delete-card="onMemoryAttachDelete"
             />
-            <span class="maker-hint">支持 PDF / Word / Excel / TXT / 图片（≤ 20MB，最多 6 个），确认写入时会同步到知识库</span>
+            <span class="maker-hint">支持 PDF / Word / Excel / TXT / 图片（≤ 20MB，最多 6 个），生成员工时写入员工专属知识库</span>
           </div>
 
           <div class="memory-compose">
@@ -238,9 +251,28 @@
         v-else
         embedded
         class="simple-maker__review"
+        :handoff-webhook="handoffWebhook"
         @retry="retry"
         @published="onPublished"
       />
+      <div v-if="onboardSteps.length" class="maker-onboard" aria-live="polite">
+        <div class="maker-onboard__head">
+          <strong>上岗流水线</strong>
+          <span v-if="onboardSummary" class="maker-onboard__summary">{{ onboardSummary }}</span>
+        </div>
+        <ol class="maker-onboard__steps">
+          <li
+            v-for="step in onboardSteps"
+            :key="step.key"
+            class="maker-onboard__step"
+            :class="`maker-onboard__step--${step.status}`"
+          >
+            <span class="maker-onboard__dot" aria-hidden="true" />
+            <span class="maker-onboard__label">{{ step.label }}</span>
+            <span v-if="step.detail" class="maker-onboard__detail">{{ step.detail }}</span>
+          </li>
+        </ol>
+      </div>
     </div>
   </section>
 </template>
@@ -320,6 +352,7 @@ const requirement = ref('')
 const files = ref<PickedFile[]>([])
 const busy = ref(false)
 const errorText = ref('')
+const handoffWebhook = ref('')
 
 const agentLoop = useAgentLoop()
 const store = useWorkbenchStore()
@@ -403,6 +436,7 @@ async function submit() {
   errorText.value = ''
   busy.value = true
   activeTab.value = 'draft'
+  resetOnboarding()
   try {
     await extractFiles(files.value)
     const brief = buildCurrentBrief()
@@ -427,6 +461,7 @@ async function retry() {
   errorText.value = ''
   busy.value = true
   activeTab.value = 'draft'
+  resetOnboarding()
   try {
     await agentLoop.runEmployeeDraft(brief)
   } catch (e: unknown) {
@@ -436,8 +471,139 @@ async function retry() {
   }
 }
 
-function onPublished() {
-  /* 发布结果由 EmployeeAiDraftReview 展示 */
+// ── 一键上岗流水线：保存 → 绑定知识 → 基准测试 → 发布 → 安装宿主 ──
+type OnboardStatus = 'pending' | 'running' | 'done' | 'error' | 'skipped'
+
+interface OnboardStep {
+  key: string
+  label: string
+  status: OnboardStatus
+  detail: string
+}
+
+const onboardSteps = ref<OnboardStep[]>([])
+const onboardRunning = ref(false)
+const onboardSummary = ref('')
+
+function resetOnboarding() {
+  onboardSteps.value = []
+  onboardRunning.value = false
+  onboardSummary.value = ''
+}
+
+function patchOnboardStep(key: string, patch: Partial<OnboardStep>) {
+  const row = onboardSteps.value.find((s) => s.key === key)
+  if (row) Object.assign(row, patch)
+}
+
+function errTextOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+async function runOnboarding(employeeId: string) {
+  const id = (employeeId || '').trim()
+  if (!id || onboardRunning.value) return
+  onboardRunning.value = true
+  onboardSummary.value = ''
+  const memories = baseMemories.value.filter((m) => m.enabled && m.content.trim())
+  const memFiles = memoryFiles.value.filter((f) => f.status !== 'error')
+  const hasKnowledge = memories.length > 0 || memFiles.length > 0
+  onboardSteps.value = [
+    { key: 'saved', label: '保存到员工库', status: 'done', detail: id },
+    {
+      key: 'knowledge',
+      label: '写入基础记忆与知识库',
+      status: hasKnowledge ? 'pending' : 'skipped',
+      detail: hasKnowledge ? '' : '未提供基础记忆或资料',
+    },
+    { key: 'bench', label: '基准测试', status: 'pending', detail: '' },
+    { key: 'publish', label: '发布到商店目录', status: 'pending', detail: '' },
+    { key: 'install', label: '安装到宿主', status: 'pending', detail: '' },
+  ]
+  try {
+    if (hasKnowledge) {
+      patchOnboardStep('knowledge', { status: 'running' })
+      try {
+        const res = (await api.employeeBindKnowledge(
+          id,
+          memories.map((m) => ({ title: m.title, category: m.category, content: m.content })),
+          memFiles.map((f) => f.file),
+        )) as
+          | {
+              ok?: boolean
+              written?: { memories?: number; files?: number }
+              failed?: Array<{ name?: string; error?: string }>
+            }
+          | undefined
+        const failed = res?.failed || []
+        if (failed.length) {
+          patchOnboardStep('knowledge', {
+            status: res?.ok === false ? 'error' : 'done',
+            detail: `部分失败：${failed.map((x) => x.name || x.error || '条目').join('、')}`,
+          })
+        } else {
+          patchOnboardStep('knowledge', {
+            status: res?.ok === false ? 'error' : 'done',
+            detail: `记忆 ${res?.written?.memories ?? memories.length} 条 · 资料 ${res?.written?.files ?? memFiles.length} 个`,
+          })
+        }
+      } catch (e: unknown) {
+        patchOnboardStep('knowledge', { status: 'error', detail: errTextOf(e) })
+      }
+    }
+
+    patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后自动发布并安装…' })
+    try {
+      const res = (await api.employeeSyncTest(id, '')) as
+        | {
+            ok?: boolean
+            stage?: string
+            reason?: string
+            pkg_id?: string
+            version?: string
+            bench?: { passed?: boolean; overall_score?: number }
+            fhd_install?: { ok?: boolean; skipped?: boolean; reason?: string; error?: string }
+          }
+        | undefined
+      const bench = res?.bench
+      if (res?.ok === false) {
+        patchOnboardStep('bench', { status: 'error', detail: res?.reason || '基准测试未通过' })
+      } else {
+        patchOnboardStep('bench', {
+          status: 'done',
+          detail: `通过${typeof bench?.overall_score === 'number' ? ` · ${bench.overall_score.toFixed(1)} 分` : ''}`,
+        })
+        patchOnboardStep('publish', {
+          status: 'done',
+          detail: res?.version ? `${res?.pkg_id || id} v${res.version}` : res?.pkg_id || id,
+        })
+        const install = res?.fhd_install
+        if (install?.skipped) {
+          patchOnboardStep('install', { status: 'skipped', detail: install.reason || '未配置宿主地址' })
+        } else if (install?.ok) {
+          patchOnboardStep('install', { status: 'done', detail: '已安装并激活' })
+        } else {
+          patchOnboardStep('install', {
+            status: 'error',
+            detail: install?.error || '宿主安装失败',
+          })
+        }
+        onboardSummary.value = install?.ok
+          ? '员工已上岗，可在工作台使用。'
+          : '评测与发布已完成，宿主安装待处理。'
+      }
+    } catch (e: unknown) {
+      const msg = errTextOf(e)
+      patchOnboardStep('bench', { status: 'error', detail: msg })
+      onboardSummary.value = `自动上岗未完成：${msg}`
+    }
+  } finally {
+    onboardRunning.value = false
+  }
+}
+
+function onPublished(modId: string) {
+  void runOnboarding(modId)
 }
 
 // ── 基础记忆 ───────────────────────────────────────────
@@ -535,7 +701,7 @@ const memoryAttachmentItems = computed(() =>
           ? '已写入知识库'
           : f.status === 'error'
             ? f.error || '读取失败'
-            : undefined,
+            : '生成员工时写入知识库',
     showDelIcon: true,
   })),
 )
@@ -759,23 +925,11 @@ async function confirmMemories() {
     }))
     baseMemories.value = [...baseMemories.value, ...saved]
     memoryDrafts.value = []
-
-    let uploaded = 0
-    for (const f of memoryFiles.value) {
-      if (f.status === 'uploaded' || f.status === 'error') continue
-      try {
-        await api.knowledgeUploadDocument(f.file)
-        f.status = 'uploaded'
-        uploaded += 1
-      } catch (e: unknown) {
-        f.status = 'error'
-        f.error = e instanceof Error ? e.message : String(e)
-      }
-    }
+    const readyFiles = memoryFiles.value.filter((f) => f.status !== 'error').length
     const failed = memoryFiles.value.filter((f) => f.status === 'error').length
-    memoryNotice.value = `已写入 ${saved.length} 条基础记忆${uploaded ? `，并上传 ${uploaded} 个知识文件` : ''}${
-      failed ? `；${failed} 个文件写入知识库失败` : ''
-    }。生成员工时会把基础记忆注入员工。`
+    memoryNotice.value = `已写入 ${saved.length} 条基础记忆${
+      readyFiles ? `，${readyFiles} 个资料将在生成员工时写入员工专属知识库` : ''
+    }${failed ? `；${failed} 个文件读取失败，不会写入知识库` : ''}。`
   } finally {
     memoryBusy.value = false
   }
@@ -1333,6 +1487,90 @@ async function confirmMemories() {
 
 .maker-empty-draft p {
   margin: 0 0 0.75rem;
+}
+
+.maker-handoff {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.75rem;
+}
+
+.maker-onboard {
+  max-width: 920px;
+  margin: 0.75rem auto 0;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  background: var(--maker-card-bg);
+  border: 1px solid var(--maker-card-border);
+}
+
+.maker-onboard__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  font-size: 13px;
+  color: var(--maker-text);
+}
+
+.maker-onboard__summary {
+  font-size: 12px;
+  color: var(--maker-text-2);
+}
+
+.maker-onboard__steps {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.maker-onboard__step {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 12px;
+  color: var(--maker-text-2);
+}
+
+.maker-onboard__dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--maker-muted);
+}
+
+.maker-onboard__step--running .maker-onboard__dot,
+.maker-onboard__step--done .maker-onboard__dot {
+  background: var(--maker-accent);
+}
+
+.maker-onboard__step--error .maker-onboard__dot {
+  background: var(--maker-danger);
+}
+
+.maker-onboard__step--skipped .maker-onboard__dot {
+  opacity: 0.4;
+}
+
+.maker-onboard__step--error .maker-onboard__label {
+  color: var(--maker-danger);
+}
+
+.maker-onboard__label {
+  color: var(--maker-text);
+  font-weight: 500;
+}
+
+.maker-onboard__detail {
+  color: var(--maker-text-2);
+  word-break: break-word;
 }
 
 @media (max-width: 900px) {

@@ -197,4 +197,35 @@ describe('EmployeeAiDraftReview coverage extras', () => {
     await wrapper.find('.emp-draft-retry').trigger('click')
     expect(wrapper.emitted('retry')).toBeTruthy()
   })
+
+  it('writes handoff webhook into manifest actions and system prompt when configured', async () => {
+    seedDraftStore()
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ id: 'customer-agent' }), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = mount(EmployeeAiDraftReview, {
+      props: {
+        embedded: true,
+        handoffWebhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test',
+      },
+    })
+    await flushPromises()
+    const vm = wrapper.vm as UnsafeTestValue
+    await vm.publish()
+    await flushPromises()
+    expect(wrapper.emitted('published')?.[0]?.[0]).toBe('customer-agent')
+    const call = fetchMock.mock.calls.find((args: unknown[]) =>
+      String(args[0]).includes('/ai-scaffold'),
+    )
+    expect(call).toBeTruthy()
+    const body = JSON.parse(String(((call?.[1] as RequestInit | undefined)?.body) || '{}'))
+    const v2 = body._manifest_override.employee_config_v2
+    expect(v2.actions.handlers).toContain('wechat_notify')
+    expect(v2.actions.wechat_notify).toMatchObject({
+      webhook_url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test',
+      trigger_keyword: '【转人工】',
+    })
+    expect(v2.cognition.agent.system_prompt).toContain('【转人工】')
+  })
 })

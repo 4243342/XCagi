@@ -986,7 +986,15 @@ def _action_wechat_notify(
             "message": "未配置 actions.wechat_notify.webhook_url",
         }
     message_type = str(wechat_cfg.get("message_type") or "text").strip()
-    content = str(reasoning.get("reasoning") or "")[:2048]
+    trigger_keyword = str(wechat_cfg.get("trigger_keyword") or "").strip()
+    full_text = str(reasoning.get("reasoning") or "")
+    if trigger_keyword and trigger_keyword not in full_text:
+        return {
+            "handler": "wechat_notify",
+            "status": "skipped",
+            "reason": f"未命中转人工触发词 {trigger_keyword}",
+        }
+    content = full_text[:2048]
     payload: _facade().Dict[str, _facade().Any] = {"msgtype": message_type}
     if message_type == "markdown":
         payload["markdown"] = {"content": f"**AI 员工通知**\n任务: {task}\n\n{content}"}

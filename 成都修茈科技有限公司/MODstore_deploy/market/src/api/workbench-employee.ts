@@ -54,4 +54,15 @@ export const workbenchEmployee = {
         model: model || null,
       }),
     }),
+  employeeBindKnowledge: (
+    employeeId: string,
+    memories: Array<{ title: string; category: string; content: string }>,
+    files: File[] = [],
+  ) => {
+    const form = new FormData()
+    form.append('employee_id', employeeId)
+    form.append('memories', JSON.stringify(memories || []))
+    for (const f of files) form.append('files', f)
+    return req('/api/workbench/employee-bind-knowledge', { method: 'POST', body: form })
+  },
 }
