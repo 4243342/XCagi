@@ -79,6 +79,12 @@ function employeeName(): string {
   return (props.draft.name || 'AI 员工').trim() || 'AI 员工'
 }
 
+const PREVIEW_MODE_RULES = [
+  '【当前是调试预览模式】你正在与用户进行纯文本对话，当前没有可调用的工具、文件系统或工作区，不能执行任何操作。',
+  '请只用自然语言直接回答用户；严禁输出任何 JSON、工具调用参数、工具执行结果、命令记录或「工具执行完成」之类的系统日志。',
+  '如果问题需要读取文件、执行工具或操作外部系统才能回答，请用自然语言说明需要用户提供哪些信息，并给出你能给出的初步建议。',
+].join('\n')
+
 function buildPreviewSystemPrompt(): string {
   const parts: string[] = []
   const base = String(props.draft.systemPrompt || '').trim()
@@ -101,7 +107,29 @@ function buildPreviewSystemPrompt(): string {
   if (memories.length) {
     parts.push(`【基础记忆】\n${memories.join('\n')}`)
   }
+  parts.push(PREVIEW_MODE_RULES)
   return parts.join('\n\n')
+}
+
+function looksLikeToolPayload(text: string): boolean {
+  const raw = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  if (!raw.startsWith('{') && !raw.startsWith('[')) return false
+  try {
+    const data = JSON.parse(raw)
+    const items = Array.isArray(data) ? data : [data]
+    return items.some((item) => {
+      if (!item || typeof item !== 'object') return false
+      const row = item as Record<string, unknown>
+      return (
+        ('name' in row && 'arguments' in row) ||
+        ('tool' in row && ('arguments' in row || 'result' in row)) ||
+        ('name' in row && 'status' in row && 'result' in row) ||
+        ('tool_call' in row || 'tool_result' in row)
+      )
+    })
+  } catch {
+    return false
+  }
 }
 
 async function askEmployee(): Promise<string> {
@@ -110,16 +138,42 @@ async function askEmployee(): Promise<string> {
     throw new Error('未配置可用的大模型，请先在「资金与记录 → 大模型 API」中完成配置')
   }
   const history = messages.value
-    .filter((m) => m.mode === 'employee' && (m.role === 'user' || m.role === 'employee'))
+    .filter(
+      (m) =>
+        m.mode === 'employee' &&
+        (m.role === 'user' || m.role === 'employee') &&
+        !(m.role === 'employee' && looksLikeToolPayload(m.content)),
+    )
     .slice(-20)
     .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }))
-  const res = (await api.llmChat(
-    cfg.provider,
-    cfg.model,
-    [{ role: 'system', content: buildPreviewSystemPrompt() }, ...history],
-    1500,
-  )) as { content?: unknown } | undefined
-  return String(res?.content || '').trim()
+  const systemPrompt = buildPreviewSystemPrompt()
+  const readContent = (res: unknown): string =>
+    String((res as { content?: unknown } | undefined)?.content || '').trim()
+  let content = readContent(
+    await api.llmChat(cfg.provider, cfg.model, [{ role: 'system', content: systemPrompt }, ...history], 1500),
+  )
+  if (looksLikeToolPayload(content)) {
+    content = readContent(
+      await api.llmChat(
+        cfg.provider,
+        cfg.model,
+        [
+          { role: 'system', content: systemPrompt },
+          ...history,
+          { role: 'assistant', content },
+          {
+            role: 'user',
+            content: '请不要输出 JSON、工具调用或工具执行结果，直接用自然语言回答我上面的问题。',
+          },
+        ],
+        1200,
+      ),
+    )
+  }
+  if (looksLikeToolPayload(content)) {
+    return '当前是调试预览，员工不能调用工具或读取工作区文件。你可以直接描述问题，我会给出建议；正式上岗后员工才会执行工具操作。'
+  }
+  return content
 }
 
 async function refineEmployee(instruction: string): Promise<{ improved_prompt: string; diff_explanation?: string }> {

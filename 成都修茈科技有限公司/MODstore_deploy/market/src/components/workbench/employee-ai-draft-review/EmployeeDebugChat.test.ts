@@ -62,6 +62,39 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.text()).toContain('您好，请提供订单号，我帮您查询。')
   })
 
+  it('调试预览禁止工具 JSON 并在模型仍返回时重试为自然语言', async () => {
+    const toolJson =
+      '{"id":"call_1","name":"list_workspace_dir","arguments":{"path":"."},"status":"completed","result":"工具执行完成"}'
+    llmChat.mockResolvedValueOnce({ content: toolJson }).mockResolvedValueOnce({ content: '我可以帮你梳理需求，请先说明场景。' })
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    await wrapper.find('.emp-debug__input').setValue('看看工作区')
+    await wrapper.find('.emp-debug__send').trigger('click')
+    await flushPromises()
+
+    expect(llmChat).toHaveBeenCalledTimes(2)
+    const firstMessages = llmChat.mock.calls[0]?.[2] as Array<{ role: string; content: string }>
+    expect(firstMessages[0]?.content).toContain('调试预览模式')
+    expect(firstMessages[0]?.content).toContain('严禁输出任何 JSON')
+    const retryMessages = llmChat.mock.calls[1]?.[2] as Array<{ role: string; content: string }>
+    expect(retryMessages.some((m) => m.content.includes('不要输出 JSON、工具调用'))).toBe(true)
+    expect(wrapper.text()).toContain('我可以帮你梳理需求，请先说明场景。')
+    expect(wrapper.text()).not.toContain('list_workspace_dir')
+  })
+
+  it('模型连续返回工具 JSON 时不展示原始 JSON', async () => {
+    const toolJson =
+      '{"id":"call_1","name":"list_workspace_dir","arguments":{"path":"."},"status":"completed","result":"工具执行完成"}'
+    llmChat.mockResolvedValue({ content: toolJson })
+    const wrapper = mount(EmployeeDebugChat, { props: { draft: makeDraft() } })
+    await wrapper.find('.emp-debug__input').setValue('看看工作区')
+    await wrapper.find('.emp-debug__send').trigger('click')
+    await flushPromises()
+
+    expect(llmChat).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).not.toContain('list_workspace_dir')
+    expect(wrapper.text()).toContain('当前是调试预览，员工不能调用工具或读取工作区文件')
+  })
+
   it('让 AI 修改模式更新工作说明并保存草稿', async () => {
     const fetchMock = vi.fn(async () =>
       new Response(
