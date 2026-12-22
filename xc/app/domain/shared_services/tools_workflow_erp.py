@@ -8,6 +8,7 @@ from typing import Any, cast
 logger = logging.getLogger(__name__)
 from app.domain.shared_services.tools_workflow_common import (
     _business_db_target_candidates,
+    supported_read_fields,
 )
 
 # Module-load-time default so a globals patch cannot skew facade-override detection.
@@ -65,7 +66,9 @@ def _registered_router_customers(
             or {}
         )
     if action == "query":
-        if "customer_names" in params or any(isinstance(v, list) for v in params.values()):
+        if not supported_read_fields("customers", "customers", params):
+            return {"success": False, "error_code": "invalid_customer_selector", "data": []}
+        if "customer_names" in params:
             return svc.query_exact_names(params)
         if "id" in params or "customer_id" in params:
             raw_id = params.get("id") if params.get("id") is not None else params.get("customer_id")

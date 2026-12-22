@@ -8,6 +8,7 @@ from app.domain.shared_services.tools_workflow_common import (
     _business_db_update_fields,
     _normalize_business_db_entity,
     prepare_business_db_write_target,
+    supported_read_fields,
 )
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -52,7 +53,7 @@ def _registered_router_business_db(
             "message": "business_db 不接受任意 SQL，请使用 entity/operation/payload。",
         }
     if action in ("read", "query", "list"):
-        if "customer_names" in params or any(k != "ids" and isinstance(v, list) for k, v in params.items()):
+        if not supported_read_fields("business_db", entity, params):
             return {"success": False, "message": "批量读取请用 ids，批量客户全名请用 customers.query"}
         if "id" in params or "ids" in params:
             from app.application.agent_orchestrator.tool_permission import actor_tool_denial
@@ -86,6 +87,9 @@ def _registered_router_business_db(
         read_params = dict(params)
         read_params.setdefault("keyword", params.get("keyword") or params.get("query") or "")
         router = getattr(_facade(), f"_registered_router_{entity}")
+        if entity == "customers":
+            read_params.pop("entity", None)
+            read_params.pop("query", None)
         if entity == "products":
             profile = "admin"
         return router("query", read_params, runtime_context, profile, user_message)

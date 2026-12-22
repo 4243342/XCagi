@@ -175,7 +175,7 @@ def _tool_call(client, headers, request_id, name, *, private=(), **arguments):
 def test_mcp_customer_list_resolves_literal_names_in_one_receipt(bridge_setup):
     setup = bridge_setup
     app, headers = _mcp_app(setup)
-    names = [f"客户-{i}" for i in range(95)] + ["甲_厂", "甲%厂", "未建档", "停用", "外部"]
+    names = [f"客户-{i}" for i in range(94)] + ["North Shore, Inc.", "甲_厂", "甲%厂", "未建档", "停用", "外部"]
     from app.db.models.purchase_unit import PurchaseUnit
     from app.infrastructure.tenant_scope import tenant_scope
 

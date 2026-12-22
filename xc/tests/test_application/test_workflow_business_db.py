@@ -270,10 +270,18 @@ def test_customer_batch_rejects_mixed_or_unsupported_selectors_without_querying(
     for field in ("id", "keyword", "customer_id", "tenant_id"):
         bad = {"customer_names": ["a"], field: 1}
         assert not validate_tool_call("customers", "query", bad).ok
-    for field in ("ids", "names", "customer_ids"):
-        assert not validate_tool_call("customers", "query", {field: [1]}).ok
-        assert _registered_router_customers("query", {field: [1]}, {}, "", "")["error_code"] == "invalid_customer_names"
-    assert not validate_tool_call("business_db", "read", {"entity": "customers", "names": ["a"]}).ok
+    for field in ("ids", "names", "customer_ids", "query"):
+        for value in ([1], "101,102"):
+            bad = {field: value}
+            assert not validate_tool_call("customers", "query", bad).ok
+            assert not _registered_router_customers("query", bad, {}, "", "")["success"]
+    for exact in (False, True):
+        for value in ("North Shore", '["North Shore"]', "A,B"):
+            bad = {"customer_names": value}
+            assert not validate_tool_call("customers", "query", bad, require_exact_input=exact).ok
+        for field in ("ids", "names", "customer_ids"):
+            bad = {"entity": "customers", field: "101,102"}
+            assert not validate_tool_call("business_db", "read", bad, require_exact_input=exact).ok
 
 
 def test_business_read_discovery_and_execution_require_owned_tenant(trusted_actor):

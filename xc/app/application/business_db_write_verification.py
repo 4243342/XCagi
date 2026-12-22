@@ -19,6 +19,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     """
     from app.application.agent_orchestrator.verification_readback import _report
     from app.domain.shared_services.auth_service import get_auth_service
+    from app.domain.shared_services.tools_workflow_common import supported_read_fields
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
     from app.infrastructure.auth.business_scope_gate import check_owned_business_permission
@@ -53,9 +54,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
     if str(tenant) != str(context.get("tenant_id") or ""):
         return _report("failed", "result_scope_mismatch", "task_scope")
     with tenant_scope(tenant):
-        if step.tool_id == "business_db" and (
-            "customer_names" in params or any(k != "ids" and isinstance(v, list) for k, v in params.items())
-        ):
+        if step.tool_id in {"business_db", "customers"} and not supported_read_fields(step.tool_id, entity, params):
             return _report("failed", "result_read_query_invalid", "business_readback")
         if step.tool_id == "business_db" and ("id" in params or "ids" in params):
             from sqlalchemy import select
@@ -78,7 +77,7 @@ def verify_independent_business_read(step, output: dict, context: dict) -> dict:
             from app.application import get_customer_app_service
 
             service = get_customer_app_service()
-            if "customer_names" in params or any(isinstance(v, list) for v in params.values()):
+            if "customer_names" in params:
                 expected = service.query_exact_names(params)
             elif "id" in params or "customer_id" in params:
                 value = str(

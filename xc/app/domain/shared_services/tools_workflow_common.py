@@ -4,6 +4,28 @@ from __future__ import annotations
 
 from typing import Any
 
+# Only selectors consumed by the actual read ports may reach a default list.
+CUSTOMER_READ_FIELDS = {"keyword", "name", "unit_name", "customer_name", "id", "customer_id", "customer_names"}
+BUSINESS_READ_FIELDS = {
+    "customers": (CUSTOMER_READ_FIELDS - {"customer_names"}) | {"query"},
+    "products": {"keyword", "query", "unit", "measure_unit", "unit_name", "model_number", "product_code", "product_name", "name"},
+    "materials": {"keyword", "query", "search", "category", "page", "per_page"},
+    "shipment_records": {"unit", "unit_name"},
+}
+
+
+def supported_read_fields(tool: str, entity: str, params: dict) -> bool:
+    fields = params.keys() - {"_runtime_context"}
+    if tool == "business_db":
+        allowed = BUSINESS_READ_FIELDS.get(entity, set()) | {"entity", "id", "ids"}
+        array = "ids"
+    else:
+        allowed, array = CUSTOMER_READ_FIELDS, "customer_names"
+    return fields <= allowed and all(
+        not isinstance(params[key], (list, dict)) for key in fields - {array}
+    )
+
+
 _BUSINESS_DB_ENTITY_ALIASES = {
     "customer": "customers",
     "customers": "customers",

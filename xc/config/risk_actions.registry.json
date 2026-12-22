@@ -1191,13 +1191,15 @@
             "properties": {
               "keyword": {"type": ["string", "null"], "description": "指定客户时填写其完整名称"},
               "customer_id": {"type": ["integer", "string"], "description": "已知档案 ID 时按 ID 查找"},
+              "id": {"type": ["integer", "string"]},
+              "name": {"type": "string"}, "unit_name": {"type": "string"}, "customer_name": {"type": "string"},
               "customer_names": {
-                "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true,
+                "type": "array", "x-exact-array": true, "minItems": 1, "maxItems": 100, "uniqueItems": true,
                 "items": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S"},
                 "description": "1 至 100 个购买单位全名，不与其他条件混用。missing_names 列出未匹配的全名。"
               }
             },
-            "additionalProperties": {"not": {"type": "array"}},
+            "additionalProperties": false,
             "if": {"required": ["customer_names"]},
             "then": {"maxProperties": 1}
           },

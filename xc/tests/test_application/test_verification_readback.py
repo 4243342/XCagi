@@ -163,6 +163,9 @@ def test_factual_business_read_reopens_owned_source_and_never_reexecutes(owner, 
             assert report["checks"][0]["evidence"]["verified_fields"] == []
         elif fault == "none":
             assert report["checks"][0]["evidence"]["verified_fields"] == sorted(output)
+            bad = {"names": "unrelated"} if batch else {"entity": "customers", "customer_ids": "101,102"}
+            ignored = invocation(owner, case.step.tool_id, case.step.action, bad)
+            assert verify(ignored, output)["status"] != "verified"
             if batch:
                 assert verify(case, {**output, "missing_names": []})["status"] != "verified"
                 del output["missing_names"]
