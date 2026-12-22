@@ -31,7 +31,7 @@ const props = withDefaults(
   defineProps<{
     draft: DraftForm
     memories?: PreviewMemory[]
-    saveManifest?: () => Promise<{ ok: boolean; error?: string }>
+    saveManifest?: () => Promise<{ ok: boolean; error?: string; version?: string }>
   }>(),
   { memories: () => [], saveManifest: undefined },
 )
@@ -179,9 +179,23 @@ async function askEmployee(): Promise<string> {
 async function refineEmployee(instruction: string): Promise<{ improved_prompt: string; diff_explanation?: string }> {
   const currentPrompt =
     String(props.draft.systemPrompt || '').trim() || buildPreviewSystemPrompt()
-  const roleContext = `${employeeName()} / ${props.draft.role || ''} - ${props.draft.scenario || ''}`
-    .trim()
-    .slice(0, 500)
+  const skills = (props.draft.skills || [])
+    .map((s) => `${String(s.name || '').trim()}（${String(s.brief || '').trim()}）`)
+    .filter((line) => line !== '（）')
+    .join('、')
+  const memories = (props.memories || [])
+    .filter((m) => m.enabled !== false && String(m.content || '').trim())
+    .map((m) => `${String(m.title || '').trim()}: ${String(m.content || '').trim()}`)
+    .join('；')
+  const roleContext = [
+    `${employeeName()} / ${props.draft.role || ''} - ${props.draft.scenario || ''}`.trim(),
+    props.draft.industry ? `行业：${props.draft.industry}` : '',
+    skills ? `技能：${skills}` : '',
+    memories ? `基础记忆：${memories}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1500)
   const res = await fetch('/api/workbench/employee-ai/refine-prompt', {
     method: 'POST',
     headers: authJsonHeaders(),
@@ -229,20 +243,32 @@ async function send() {
         content: result.diff_explanation || '已按你的要求更新了员工的工作说明。',
         changed: true,
       })
-      appendMessage({
-        role: 'system',
-        mode: 'adjust',
-        content: '已更新员工工作说明，可切回「试用员工」看看效果。',
-      })
       if (props.saveManifest) {
-        const saved = await props.saveManifest().catch((e: unknown) => ({ ok: false, error: errText(e) }))
+        const saved = await props.saveManifest().catch((e: unknown) => ({
+          ok: false,
+          error: errText(e),
+          version: undefined as string | undefined,
+        }))
         if (!saved.ok) {
           appendMessage({
             role: 'system',
             mode: 'adjust',
             content: `修改已生效，但保存草稿失败：${saved.error || '未知错误'}`,
           })
+        } else {
+          const versionText = saved.version ? `并保存草稿（v${saved.version}）` : ''
+          appendMessage({
+            role: 'system',
+            mode: 'adjust',
+            content: `已更新员工工作说明${versionText}，可切回「试用员工」看看效果。`,
+          })
         }
+      } else {
+        appendMessage({
+          role: 'system',
+          mode: 'adjust',
+          content: '已更新员工工作说明，可切回「试用员工」看看效果。',
+        })
       }
     }
   } catch (e: unknown) {

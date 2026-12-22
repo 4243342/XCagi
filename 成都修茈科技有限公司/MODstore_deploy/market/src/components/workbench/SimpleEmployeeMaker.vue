@@ -282,6 +282,7 @@
               <div class="maker-history-item__top">
                 <strong class="maker-history-item__name">{{ item.name || item.role || 'AI 员工' }}</strong>
                 <span v-if="item.role && item.role !== item.name" class="maker-history-item__role">{{ item.role }}</span>
+                <span v-if="item.version" class="maker-history-item__version">v{{ item.version }}</span>
                 <span class="maker-history-item__time">{{ formatHistoryTime(item.created_at) }}</span>
               </div>
               <p class="maker-history-item__brief" :title="item.brief">{{ item.brief || '（无需求描述）' }}</p>
@@ -337,6 +338,7 @@ interface EmployeeDraftHistoryItem {
   suggested_id: string
   name: string
   role: string
+  version?: string
   created_at: number
 }
 
@@ -1825,6 +1827,14 @@ async function confirmMemories() {
 .maker-history-item__role {
   color: var(--maker-text-2, #6b7280);
   font-size: 0.75rem;
+}
+
+.maker-history-item__version {
+  color: var(--maker-text-2, #6b7280);
+  font-size: 0.7rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--maker-border, rgba(0, 0, 0, 0.1));
+  border-radius: 999px;
 }
 
 .maker-history-item__time {

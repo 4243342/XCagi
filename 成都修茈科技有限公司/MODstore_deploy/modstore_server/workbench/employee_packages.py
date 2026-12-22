@@ -326,6 +326,12 @@ async def employee_save_impl(
     with sf_ref() as db:
         saved = store_employee_archive(db, user, rec, zip_bytes)
     try:
+        from modstore_server.workbench.employee_drafts import sync_history_after_employee_save
+
+        sync_history_after_employee_save(ports.database(), int(user.id), pack_id, mf)
+    except RECOVERABLE_ERRORS:
+        _LOG.warning("employee_save: sync history failed")
+    try:
         from modstore_server.employee_api import sync_triggers_after_registration
 
         sync_triggers_after_registration(mf)

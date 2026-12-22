@@ -58,3 +58,57 @@ def test_ensure_writable_version_bumps_only_on_content_change(tmp_path, monkeypa
     assert changed_mf["version"] == "1.0.1"
     assert changed_mf["identity"]["version"] == "1.0.1"
     assert changed_zip == b"zip-1.0.1"
+
+
+def test_sync_history_after_save_updates_manifest_events_and_version():
+    from modstore_server.workbench import employee_drafts as ed
+
+    class FakeDb:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    sf = lambda: FakeDb()
+    ed._MEM_HISTORY.clear()
+    old_manifest = {
+        "id": "emp1",
+        "version": "1.0.0",
+        "employee_config_v2": {"cognition": {"agent": {"system_prompt": "old"}}},
+    }
+    events = [
+        {
+            "event": "stage_done",
+            "stage": "design_v2",
+            "data": {"cognition": {"agent": {"system_prompt": "old"}}},
+        },
+        {"event": "pipeline_done", "stage": "pipeline", "manifest": old_manifest},
+    ]
+    ed._history_upsert(
+        sf,
+        {
+            "history_id": "hist-1",
+            "user_id": 7,
+            "brief": "需求",
+            "suggested_id": "emp1",
+            "name": "员工",
+            "role": "顾问",
+            "manifest": old_manifest,
+            "events": events,
+            "created_at": 1.0,
+        },
+    )
+    new_manifest = {
+        "id": "emp1",
+        "version": "1.0.6",
+        "employee_config_v2": {"cognition": {"agent": {"system_prompt": "new"}}},
+    }
+    ed.sync_history_after_employee_save(sf, 7, "emp1", new_manifest)
+    row = ed._history_load(sf, "hist-1", 7)
+    assert row is not None
+    assert row["version"] == "1.0.6"
+    assert row["manifest"]["employee_config_v2"]["cognition"]["agent"]["system_prompt"] == "new"
+    assert row["events"][0]["data"]["cognition"]["agent"]["system_prompt"] == "new"
+    assert row["events"][1]["manifest"]["version"] == "1.0.6"
+    assert ed._history_list(sf, 7, 10)[0]["version"] == "1.0.6"

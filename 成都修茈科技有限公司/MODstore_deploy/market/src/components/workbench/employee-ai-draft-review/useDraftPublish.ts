@@ -103,16 +103,34 @@ export function useDraftPublish(ctx: UseDraftPublishCtx) {
     return base
   }
 
-  async function saveManifest(): Promise<{ ok: boolean; id?: string; error?: string }> {
+  async function saveManifest(): Promise<{
+    ok: boolean
+    id?: string
+    version?: string
+    error?: string
+  }> {
     try {
       const manifest = _buildManifest()
       const res = (await api.employeeSaveManifest(manifest, draft.value.id, {
         registerSkills: false,
-      })) as { ok?: boolean; pack_id?: string; error?: string } | undefined
+      })) as { ok?: boolean; pack_id?: string; version?: string; error?: string } | undefined
       if (res && res.ok === false) {
         return { ok: false, error: String(res.error || '保存失败') }
       }
-      return { ok: true, id: String(res?.pack_id || draft.value.id) }
+      const savedVersion = String(res?.version || '').trim()
+      if (savedVersion && status.manifest) {
+        const current = status.manifest as Record<string, unknown>
+        current.version = savedVersion
+        const identity = current.identity
+        if (identity && typeof identity === 'object') {
+          ;(identity as Record<string, unknown>).version = savedVersion
+        }
+      }
+      return {
+        ok: true,
+        id: String(res?.pack_id || draft.value.id),
+        version: savedVersion || undefined,
+      }
     } catch (e: unknown) {
       return { ok: false, error: (e as Error)?.message || String(e) }
     }

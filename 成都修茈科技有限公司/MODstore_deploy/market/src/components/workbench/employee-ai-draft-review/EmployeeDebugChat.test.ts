@@ -106,7 +106,7 @@ describe('EmployeeDebugChat', () => {
       ),
     )
     vi.stubGlobal('fetch', fetchMock)
-    const saveManifest = vi.fn().mockResolvedValue({ ok: true })
+    const saveManifest = vi.fn().mockResolvedValue({ ok: true, version: '1.0.6' })
     const wrapper = mount(EmployeeDebugChat, {
       props: { draft: makeDraft(), saveManifest },
     })
@@ -128,7 +128,8 @@ describe('EmployeeDebugChat', () => {
     expect(wrapper.emitted('update-system-prompt')?.[0]?.[0]).toContain('超过 500 元退款必须转人工')
     expect(saveManifest).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('已补充退款转人工规则并限制回答长度')
-    expect(wrapper.text()).toContain('已更新工作说明')
+    expect(wrapper.text()).toContain('已更新员工工作说明并保存草稿（v1.0.6）')
+    expect(body.role_context).toContain('退款查询')
   })
 
   it('返回草稿按钮触发 back 事件', async () => {

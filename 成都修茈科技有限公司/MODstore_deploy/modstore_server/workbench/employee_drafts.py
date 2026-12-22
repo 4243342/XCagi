@@ -273,12 +273,14 @@ def _history_backfill(sf: Callable[[], Session], user_id: int) -> None:
 
 
 def _history_public(rec: Dict[str, Any], *, detail: bool = False) -> Dict[str, Any]:
+    manifest = rec.get("manifest") or {}
     out: Dict[str, Any] = {
         "id": rec["history_id"],
         "brief": rec.get("brief") or "",
         "suggested_id": rec.get("suggested_id") or "",
         "name": rec.get("name") or "",
         "role": rec.get("role") or "",
+        "version": str(manifest.get("version") or "") if isinstance(manifest, dict) else "",
         "created_at": rec.get("created_at") or 0,
     }
     if detail:
@@ -376,6 +378,125 @@ def _history_load(
             },
             detail=True,
         )
+
+
+def _history_refresh_events(
+    events: list[Dict[str, Any]], manifest: Dict[str, Any], name: str, role: str
+) -> list[Dict[str, Any]]:
+    v2 = manifest.get("employee_config_v2") if isinstance(manifest.get("employee_config_v2"), dict) else {}
+    out: list[Dict[str, Any]] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        item = dict(ev)
+        if item.get("event") == "stage_done":
+            stage = item.get("stage")
+            data = item.get("data")
+            if isinstance(data, dict):
+                data = dict(data)
+                if stage == "design_v2" and v2:
+                    for key in ("identity", "perception", "memory", "cognition", "actions", "metadata"):
+                        if key in v2:
+                            if isinstance(v2[key], dict) and isinstance(data.get(key), dict):
+                                merged = dict(data[key])
+                                merged.update(v2[key])
+                                data[key] = merged
+                            else:
+                                data[key] = v2[key]
+                if stage == "parse_intent":
+                    if name:
+                        data["name"] = name
+                    if role:
+                        data["role"] = role
+                item["data"] = data
+        elif item.get("event") == "pipeline_done":
+            item["manifest"] = manifest
+        out.append(item)
+    return out
+
+
+def _history_latest_for_pack(
+    sf: Callable[[], Session], user_id: int, pack_id: str
+) -> Dict[str, Any] | None:
+    pid = str(pack_id or "").strip()
+    if not pid:
+        return None
+    with sf() as db:
+        if not _has_sql(db):
+            candidates = [
+                rec
+                for rec in _MEM_HISTORY.values()
+                if int(rec.get("user_id") or 0) == user_id
+                and str(rec.get("suggested_id") or "") == pid
+            ]
+            if not candidates:
+                return None
+            rec = max(candidates, key=lambda r: float(r.get("created_at") or 0))
+            return {
+                **rec,
+                "manifest": dict(rec.get("manifest") or {}),
+                "events": list(rec.get("events") or []),
+            }
+        _ensure_history_table(db)
+        row = db.execute(
+            text(
+                "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
+                "FROM employee_draft_history WHERE user_id = :uid AND suggested_id = :pid "
+                "ORDER BY created_at DESC LIMIT 1"
+            ),
+            {"uid": user_id, "pid": pid},
+        ).mappings().first()
+        if not row:
+            return None
+        try:
+            manifest = json.loads(row["manifest"] or "{}")
+        except Exception:
+            manifest = {}
+        try:
+            events = json.loads(row["events"] or "[]")
+        except Exception:
+            events = []
+        return {
+            "history_id": row["history_id"],
+            "user_id": row["user_id"],
+            "brief": row["brief"],
+            "suggested_id": row["suggested_id"],
+            "name": row["name"],
+            "role": row["role"],
+            "manifest": manifest,
+            "events": events,
+            "created_at": row["created_at"],
+        }
+
+
+def sync_history_after_employee_save(
+    sf: Callable[[], Session],
+    user_id: int,
+    pack_id: str,
+    manifest: Dict[str, Any],
+) -> None:
+    """保存草稿（含调试中 AI 修改）后同步更新最新一条生成历史，避免旧历史覆盖新修改。"""
+    try:
+        rec = _history_latest_for_pack(sf, int(user_id), pack_id)
+        if not rec:
+            return
+        manifest = dict(manifest or {})
+        brief = str(rec.get("brief") or "")
+        old_events = list(rec.get("events") or [])
+        name, role = _history_meta(manifest, old_events, brief)
+        events = _history_refresh_events(old_events, manifest, name, role)
+        _history_upsert(
+            sf,
+            {
+                **rec,
+                "name": name or rec.get("name") or "",
+                "role": role or rec.get("role") or "",
+                "manifest": manifest,
+                "events": events,
+            },
+        )
+    except Exception:
+        _LOG.warning("employee history sync after save failed", exc_info=True)
 
 
 def _normalize_job_id(raw: str | None) -> str:

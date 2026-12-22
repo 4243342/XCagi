@@ -103,6 +103,7 @@ export const workbench = {
         suggested_id: string
         name: string
         role: string
+        version?: string
         created_at: number
       }>
     }>(`/api/workbench/employee-ai/draft/history?limit=${encodeURIComponent(String(limit))}`),
