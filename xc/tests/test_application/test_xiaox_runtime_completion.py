@@ -125,11 +125,7 @@ def test_active_time_budget_is_shared_across_turns_but_excludes_approval_wait(tu
     store.rows = [receipt()]
     assert store.rows[0]["call_id"] == original_identity
     resumed = Transport(store)
-    # A new native SDK turn has a new identity; replaying turn-one is deduplicated.
-    for notification in resumed.events:
-        notification["turn_id"] = "turn-two"
-        if "turn" in notification["payload"]:
-            notification["payload"]["turn"]["id"] = "turn-two"
+    # Transport.stream_turn assigns the fresh native turn identity on resume.
     result = turn(store, resumed, completion_mode="reply", on_event=elapsed)
     assert result["ok"] and len(resumed.inputs) == 1
     assert resumed.config.turn_timeout_seconds == 23
@@ -430,19 +426,20 @@ def test_cancellation_is_not_overridden_by_already_verified_business_receipts(tu
     assert "业务任务已完成" not in result["output"]
 
 
-def test_cancel_revokes_before_interrupt_and_preserves_child_uncertainty(setup_runtime):
+async def _idle_turn(setup_runtime, store):
     invoke, _ = setup_runtime
-    store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
     transport = Transport(store, events=completed()[:1], hang=True)
+    running = asyncio.create_task(invoke(store, transport))
+    await transport.active.wait()
+    return running
 
-    async def scenario():
-        running = asyncio.create_task(invoke(store, transport))
-        await transport.active.wait()
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
 
-    asyncio.run(scenario())
+async def test_cancel_revokes_before_interrupt_and_preserves_child_uncertainty(setup_runtime):
+    store = Store(rows=[receipt(status="unknown", verified=False, success=False)])
+    running = await _idle_turn(setup_runtime, store)
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
     assert store.log.index("revoke") < store.log.index("interrupt") < store.log.index("exit")
     assert store.run.status == "cancelled" and store.run.metadata["non_retryable"] is True
     assert store.run.final_output["xiaox_result"]["reconciliation_required"] is True
@@ -464,19 +461,12 @@ def test_controlled_cancellation_preserves_new_unknown_receipts_on_already_cance
     assert store.run.final_output["xiaox_result"]["reconciliation_required"] is True
 
 
-def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime, monkeypatch):
-    invoke, _ = setup_runtime
+async def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime, monkeypatch):
     monkeypatch.setattr(runtime, "_CONTROL_POLL_SECONDS", 0.001)
     store = Store()
-    transport = Transport(store, events=completed()[:1], hang=True)
-
-    async def scenario():
-        running = asyncio.create_task(invoke(store, transport))
-        await transport.active.wait()
-        store.auth_error = "owner_changed"
-        return await asyncio.wait_for(running, 1)
-
-    result = asyncio.run(scenario())
+    running = await _idle_turn(setup_runtime, store)
+    store.auth_error = "owner_changed"
+    result = await asyncio.wait_for(running, 1)
     assert result["ok"] is False and result["native_failure_code"] == "owner_changed"
     assert result["error_code"] == "runtime_event_reconciliation_required"
     assert result["reconciliation_required"] and not result["retryable"]
@@ -576,13 +566,9 @@ def _receipt_basis_store(message):
     store = Store(goal_kind="reply")
     store.run.message = message
     store.run.metadata.update(runtime_completion_basis="receipts", runtime_completion_mode="auto")
-    contract = build_goal_contract(store.run)
-    store.run.metadata.update(
-        runtime_goal_contract=contract, runtime_goal_digest=contract["digest"]
-    )
-    source = _LONG_RECEIPT_TASKS.get(message)
     requirements = None
-    if source is not None:
+    if source := _LONG_RECEIPT_TASKS.get(message):
+        store.run.metadata["runtime_goal_contract"] = build_goal_contract(store.run)
         requirements = official_inventory_requirements(store.run, kind="reply")
         for item in requirements:
             if item["source_id"] == "request":
@@ -647,7 +633,7 @@ def test_read_completion_needs_a_deliverable_reply(setup_runtime, text):
 
 @pytest.mark.parametrize(("unique", "active"), [(True, True), (True, False), (False, True), (None, True)])
 def test_roster_by_id_needs_independently_checked_active_names(unique, active):
-    from app.domain.task_lifecycle.runtime_receipts import contact_reply
+    from app.domain.task_lifecycle.runtime_receipts import contact_reply, ordered_reply
 
     row = receipt()
     operation = {"tool_id": "business_db", "action": "read", "params": {"entity": "customers", "ids": [1, 2]}}
@@ -661,33 +647,56 @@ def test_roster_by_id_needs_independently_checked_active_names(unique, active):
     row["receipt"]["tool_calls"][0].update(**operation, output=output)
     expected = "乙店 未登记电话\n甲店 123" if unique and active else ""
     assert contact_reply(["乙店", "甲店"], [row]) == expected
+    goal = {"request": {"text": _COUNT}}
+    assert ordered_reply(goal, [row], "2") == ""  # A schema check cannot prove a count.
+    assert ordered_reply(goal, [receipt()], "其他业务答复") is None
+    assert ordered_reply({"request": {"text": _CUSTOMER_COUNT}}, [row], "企业总数") is None
 
 
-@pytest.mark.parametrize(("reply", "feedback", "accepted"), [
-    ("甲店 123", "", False), ("甲店 123\n乙店 123", "", False), ("乙店 456\n甲店 123", "", False),
-    ("|甲店|123|\n|乙店|456|", "", True), ("甲店 123\n乙店 456", "", True), ("2", "", True),
-    ('{"receipt_columns":["customer_name","contact_phone"]}', "", True),
-    ("甲店 123\n乙店 456", "只报总数，别发电话", False), ("2", "只报总数，别发电话", True),
-    ("1", "只报总数，别发电话", False), ("甲店 123\n乙店 456", "不要披露资料", False),
+_DETAIL = "按名单顺序列出客户名称和电话：甲店、乙店"
+_COUNT = "只报已匹配总数：甲店、乙店"
+_MIXED = "只报已匹配总数：甲店、丙店、乙店"
+_PHONES = "甲店 123\n乙店 456"
+_COLUMNS = '{"receipt_columns":["customer_name","contact_phone"]}'
+
+
+@pytest.mark.parametrize(("heading", "reply", "feedback", "accepted"), [
+    (_DETAIL, "甲店 123", "", False), (_DETAIL, "甲店 123\n乙店 123", "", False),
+    (_DETAIL, "乙店 456\n甲店 123", "", False), (_DETAIL, "|甲店|123|\n|乙店|456|", "", True),
+    (_DETAIL, _PHONES, "", True), (_DETAIL, _COLUMNS, "", True),
+    (_DETAIL, _PHONES, "只报总数，别发电话", False), (_DETAIL, "2", "只报总数，别发电话", True),
+    (_DETAIL, "1", "只报总数，别发电话", False), (_DETAIL, _PHONES, "不要披露资料", False),
+    (_COUNT, "2", "", True), (_COUNT, "1", "", False), (_COUNT, _PHONES, "", False),
+    (_COUNT, _COLUMNS, "", False), (_COUNT, "2 家。", "", True),
+    (_MIXED, "2", "", True), (_MIXED, "3", "", False), (_MIXED, _PHONES, "", False),
+    (_COUNT, _PHONES, _DETAIL, True), (_COUNT, "2", _DETAIL, False),
+    (_COUNT, "2", "不要披露资料", False), (_COUNT, "2", "只报总数，别发电话", True),
 ])
-def test_ordered_read_answer_uses_original_pairs_without_replaying(setup_runtime, reply, feedback, accepted):
+def test_ordered_read_answer_uses_original_pairs_without_replaying(
+    setup_runtime, heading, reply, feedback, accepted
+):
     from app.application.agent_runtime.public_result import public_runtime_result
     from app.application.ai_chat.queued_chat_delivery import _delivery_outcome_matches
 
-    heading = "只报已匹配总数" if reply == "2" and not feedback else "按名单顺序列出客户名称和电话"
-    store = _receipt_basis_store(heading + "：甲店、乙店")
+    store = _receipt_basis_store(heading)
     if feedback:
         runtime._apply_user_feedback(store.run, {"waiting_input": {"question": "如何展示？"}}, feedback, None)
     row = receipt()
-    operation = {"tool_id": "customers", "action": "query", "params": {"customer_names": ["乙店", "甲店"]}}
+    missing = ["丙店"] if heading == _MIXED else []
+    params = {"customer_names": ["乙店", "甲店", *missing]}
+    operation = {"tool_id": "customers", "action": "query", "params": params}
     row.update(**operation, fingerprint=canonical_digest(operation))
     records = [{"customer_name": "乙店", "contact_phone": "456"}, {"customer_name": "甲店", "contact_phone": "123"}]
-    row["receipt"]["tool_calls"][0].update(**operation, output={"success": True, "data": records, "missing_names": []})
+    output = {"success": True, "data": records, "missing_names": missing}
+    row["receipt"]["tool_calls"][0].update(**operation, output=output)
+    if heading != _DETAIL:
+        row["receipt"]["verification"].update(status="verified", checks=[
+            {"status": "passed", "source": "independent_readback", "evidence": {"count": 2}}])
     store.rows = [row]
     result, transport = _run_receipt_task(setup_runtime, store, completed(reply))
     assert len(transport.inputs) == 1 and result["verified_operations"]
     if accepted:
-        expected = "甲店 123\n乙店 456" if reply.startswith("{") else reply
+        expected = _PHONES if reply == _COLUMNS else reply
         assert result["business_completed"] and result["output"] == expected
         saved = store.run.final_output["xiaox_result"]
         store.run.status = "completed"
@@ -697,6 +706,7 @@ def test_ordered_read_answer_uses_original_pairs_without_replaying(setup_runtime
     else:
         assert not result["ok"] and result["error_code"] == "read_answer_mismatch"
         assert not result["goal_coverage"]["completed"] and reply not in result["output"]
+        assert all(msg["content"] != _PHONES for msg in result["session_messages"])
 
 
 @pytest.mark.parametrize("receipt_after", [1, 2])

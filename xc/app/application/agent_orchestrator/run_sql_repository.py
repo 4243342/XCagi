@@ -1480,10 +1480,10 @@ class SQLAlchemyAgentRunRepository:
             return self._record_to_run(record) if record is not None else None
 
     def get_many(
-        self, run_ids: list[str], *, observed: dict[str, str] | None = None
+        self, run_ids: list[str], *, observed: dict[str, str] | None = None, _decode=None
     ) -> dict[str, AgentRun]:
-        """Optionally retain the exact payload decoded for each row for a later locked check."""
-        from app.db.models.agent import AgentRunRecord
+        """Read fresh identity and payload together, even when reusing a private timing decode."""
+        from app.db.models.agent import AgentRunRecord as Row
 
         ids = list(dict.fromkeys(run_ids))
         if not ids:
@@ -1491,12 +1491,11 @@ class SQLAlchemyAgentRunRepository:
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
             runs = {}
+            read = self._record_to_run
+            query = db.query(Row.run_id, Row.payload_json)
             for offset in range(0, len(ids), 200):
-                rows = db.query(AgentRunRecord).filter(
-                    AgentRunRecord.run_id.in_(ids[offset : offset + 200])
-                )
-                for row in rows:
-                    runs[row.run_id] = self._record_to_run(row)
+                for row in query.filter(Row.run_id.in_(ids[offset : offset + 200])):
+                    runs[row.run_id] = _decode(read, row) if _decode else read(row)
                     if observed is not None:
                         observed[row.run_id] = row.payload_json
             return runs

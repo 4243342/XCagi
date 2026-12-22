@@ -1,11 +1,15 @@
 """A damaged review schedule must not hide an unrelated due checkpoint."""
 
 import json
+from contextvars import copy_context
+from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event, update
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_runtime import goal_verification_task as checkpoint
+from app.application.agent_runtime import verification_budget as budget
 from app.application.agent_runtime.goal_admission import INVENTORY_KEY
 from app.application.agent_runtime.verification_budget import JOB_KEY
 from app.db.models.agent import AgentRunRecord
@@ -45,6 +49,17 @@ def _assert_single_delivery(state):
     assert len(state.transports) == len(state.model_requests) == len(state.dispatches) == 1
 
 
+def _row(key, metadata, *, user="owner", status="queued", include_id=True):
+    stamp = "2026-01-01T00:00:00Z"
+    payload = {"metadata": metadata}
+    if include_id:
+        payload.update(user_id=user, run_id=key, status=status)
+    return AgentRunRecord(
+        run_id=key, user_id=user, message=user, status=status, intent="xiaox.runtime",
+        created_at=stamp, updated_at=stamp, payload_json=json.dumps(payload),
+    )
+
+
 @pytest.mark.parametrize("frozen", [True, False])
 @pytest.mark.parametrize("field", ["attempts", "next_attempt_at"])
 def test_bad_schedule_does_not_consume_scan_window(admission_sessions, frozen, field):
@@ -61,18 +76,7 @@ def test_bad_schedule_does_not_consume_scan_window(admission_sessions, frozen, f
             metadata = {JOB_KEY: job}
             if frozen:
                 metadata[INVENTORY_KEY] = {"state": "frozen"}
-            db.add(
-                AgentRunRecord(
-                    run_id=f"run-{i}",
-                    user_id="original",
-                    message="original",
-                    intent="xiaox.runtime",
-                    status="blocked",
-                    payload_json=json.dumps({"metadata": metadata}),
-                    created_at="2026-01-01T00:00:00Z",
-                    updated_at="2026-01-01T00:00:00Z",
-                )
-            )
+            db.add(_row(f"run-{i}", metadata, user="original", status="blocked", include_id=False))
     cursor = {}
     count = checkpoint.enqueue_pending_goal_verifications(repository=repository, cursor=cursor, limit=1)
     assert count == 0
@@ -84,8 +88,7 @@ def test_bad_schedule_does_not_consume_scan_window(admission_sessions, frozen, f
 
 
 def test_invalid_schedule_never_authorizes_review(review_task):
-    state = review_task
-    run, job = _resumable_review(state)
+    run, job = _resumable_review(review_task)
     for field, values in (
         ("attempts", ["bad", True, 0.5, -1, None, [], {}]),
         ("next_attempt_at", ["bad", False, -1, None, [], {}, float("nan"), 10**400]),
@@ -116,47 +119,28 @@ def test_repaired_schedule_recovers_original_review_once(pending_business_review
     assert store.receipt_snapshot(state.parent_id) == state.original_rows
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("runtime_context", ["bad"]),
-        ("_xiaox_input_data", ["bad"]),
-        ("_xiaox_history", {"bad": "history"}),
-        ("_xiaox_history", [None]),
-        ("verification_budget", []),
-        ("active_budget", ["bad"]),
-        ("active_budget", {"version": 1}),
-        (
-            "active_budget",
-            {
-                "version": 1,
-                "initial_seconds": 0,
-                "limit": 60,
-                "verification_seconds": 10,
-                "measured": [[0, 10**400]],
-                "unconfirmed": {},
-            },
-        ),
-        ("runtime_config", ["bad"]),
-        ("runtime_config", {"max_active_seconds": 10**400}),
-        ("_xiaox_history", [{"role": [], "content": "bad"}]),
-        ("runtime_requests", []),
-        ("runtime_requests", 7),
-        ("xiaox_result", ["invalid"]),
-        ("xiaox_result", {"pending_model_checkpoint": []}),
-        ("calls", []),
-        ("calls", {"old": {"child_task_id": "child", "created_at": 42}}),
-        ("calls", {"old": {"child_task_id": " "}}),
-        ("calls", {"old": None}),
-        ("calls", {"old": {}}),
-        ("calls", {"old": {"child_task_id": []}}),
-        ("model_requests", []),
-        ("model_requests", {"original": None}),
-        ("model_requests", {"original": {"state": []}}),
-        ("model_requests", {"original": {"state": "invalid"}}),
-        ("model_requests", {"original": {}}),
-    ],
-)
+def _invalid_fields(**groups):
+    return [(field, value) for field, values in groups.items() for value in values]
+
+
+@pytest.mark.parametrize(("field", "value"), _invalid_fields(
+    runtime_context=[["bad"]], _xiaox_input_data=[["bad"]],
+    _xiaox_history=[{"bad": "history"}, [None], [{"role": [], "content": "bad"}]],
+    verification_budget=[[]],
+    active_budget=[["bad"], {"version": 1}, {
+        "version": 1, "initial_seconds": 0, "limit": 60, "verification_seconds": 10,
+        "measured": [[0, 10**400]], "unconfirmed": {},
+    }],
+    runtime_config=[["bad"], {"max_active_seconds": 10**400}],
+    runtime_requests=[[], 7], xiaox_result=[["invalid"], {"pending_model_checkpoint": []}],
+    calls=[[], *({"old": value} for value in (
+        {"child_task_id": "child", "created_at": 42}, {"child_task_id": " "},
+        None, {}, {"child_task_id": []},
+    ))],
+    model_requests=[[], *({"original": value} for value in (
+        None, {"state": []}, {"state": "invalid"}, {},
+    ))],
+))
 def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field, value):
     state = review_task
     _timeout(state)
@@ -181,20 +165,14 @@ def test_damaged_review_receipts_are_preserved(review_task, runtime_entry, field
         damaged = row.payload_json = json.dumps(data)
 
     damaged_run = state.repository.get(state.run_id)
-    if field in (
-        "model_requests",
-        "calls",
-        "runtime_context",
-        "_xiaox_history",
-        "verification_budget",
-        "runtime_config",
-    ):
+    if field in {
+        "model_requests", "calls", "runtime_context", "_xiaox_history",
+        "verification_budget", "runtime_config",
+    }:
         assert not checkpoint.resumable_verification(damaged_run, [])
     cursor = {}
-    assert (
-        checkpoint.enqueue_pending_goal_verifications(repository=state.repository, cursor=cursor)
-        == 0
-    )
+    enqueue = checkpoint.enqueue_pending_goal_verifications
+    assert enqueue(repository=state.repository, cursor=cursor) == 0
     assert cursor["run_id"] == state.run_id
     with state.actor.factory.begin() as db:
         row = db.get(AgentRunRecord, state.run_id)
@@ -251,33 +229,21 @@ def test_bad_call_does_not_block_another_original_review(
         assert db.get(AgentRunRecord, stale.run_id).payload_json == damaged
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("progress", []),
-        ("progress", None),
-        ("state", ["pending"]),
-        ("batch_checkpoint", ["invalid"]),
-        ("batch_checkpoint", {"batch_count": 1, "reports": "x"}),
-        ("batch_checkpoint", {"batch_count": 1, "reports": [None]}),
-        ("batch_checkpoint", {"batch_count": True, "reports": []}),
-        ("batch_checkpoint", {"batch_count": 1, "reports": [{}, {}]}),
-    ],
-)
+@pytest.mark.parametrize(("field", "value"), _invalid_fields(
+    progress=[[], None], state=[["pending"]],
+    batch_checkpoint=[["invalid"], *({"batch_count": n, "reports": rows}
+        for n, rows in [(1, "x"), (1, [None]), (True, []), (1, [{}, {}])])],
+))
 def test_invalid_review_progress_cannot_admit_a_new_attempt(review_task, field, value):
-    state = review_task
-    run, job = _resumable_review(state)
+    run, job = _resumable_review(review_task)
     job[field] = value
     assert not checkpoint.resumable_verification(run, [], respect_backoff=False)
 
 
 @pytest.mark.parametrize("count", [3, 201])
 def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions, mocker, count):
-    from sqlalchemy import event, update
-
     from app.application.agent_orchestrator import run_record_mapping
     from app.application.agent_orchestrator.run_models import AgentRun
-    from app.application.agent_runtime import verification_budget as budget
 
     repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
     parent = AgentRun(user_id="owner", message="parent")
@@ -322,6 +288,84 @@ def test_timing_fence_refreshes_locked_children_in_one_batch(admission_sessions,
         )
         assert last.payload_json != "{}"
         assert not budget.fence_time_observations(db, parent)
+        assert last.payload_json == "{}"
         db.delete(last)
         db.flush()
         assert not budget.fence_time_observations(db, parent)
+
+
+def _timed_rows(sessions, ids):
+    AgentRunRecord.__table__.create(sessions.kw["bind"])
+    calls = {key: {"child_task_id": key, "child_run_id": key} for key in ids}
+    metadata = {"runtime_config": {"max_active_seconds": 60}, "calls": calls}
+    with sessions.begin() as db:
+        db.add(_row("parent", {"runtime_type": "xiaox", "xiaox_runtime": metadata}))
+        for key in ids:
+            db.add(_row(key, {
+                "runtime_context": {"task_id": key, "parent_run_id": "parent"},
+                "execution": {"active_time": {
+                    "version": 1, "parent_call_id": key, "parent_run_id": "parent",
+                    "segments": [{"attempt": 1, "started_at": 0, "observed_at": 2, "finished_at": 2}],
+                }},
+            }))
+    return metadata
+
+
+def test_clock_reads_every_payload_but_decodes_only_changes_per_call(admission_sessions, mocker):
+    from app.infrastructure.xiaox.binding import XiaoxBindingError
+
+    metadata = _timed_rows(admission_sessions, ["first", "last"])
+    repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions, auto_create=False)
+    parent = repo.get("parent")
+    calls = metadata["calls"]
+    decode = mocker.spy(repo, "_record_to_run")
+
+    def fold():
+        with budget.time_budget_write(parent.run_id):
+            budget.fold_runtime_time(repo, parent, metadata)
+            return budget._time_reads(parent.run_id)["children"]
+
+    with budget.time_decode_scope():
+        captured = copy_context()
+        assert fold() == fold() and decode.call_count == 2
+        calls["first"]["child_task_id"] = "wrong"
+        with pytest.raises(XiaoxBindingError, match="归属"):
+            fold()
+        calls["first"]["child_task_id"] = "first"
+        # Ordinary callers own independent mutable records.
+        repo.get_many(["first"])["first"].metadata.clear()
+        assert len(fold()) == 2 and decode.call_count == 3
+    assert len(captured.run(fold)) == 2 and decode.call_count == 5
+    with budget.time_decode_scope():
+        assert len(fold()) == 2 and decode.call_count == 7
+        with admission_sessions.begin() as db:
+            row = db.get(AgentRunRecord, "last")
+            original = row.payload_json
+            row.payload_json = original.replace('"user_id": "owner"', '"user_id": "other"')
+            assert original != row.payload_json and len(original) == len(row.payload_json)
+        with pytest.raises(XiaoxBindingError, match="归属"):
+            fold()
+        with admission_sessions.begin() as db:
+            db.delete(db.get(AgentRunRecord, "last"))
+        with pytest.raises(XiaoxBindingError, match="归属"):
+            fold()
+
+
+def test_lease_settlement_rereads_all_closed_intervals_in_ordered_batches(admission_sessions):
+    _timed_rows(admission_sessions, [f"child-{i:03}" for i in reversed(range(201))])
+    current = SimpleNamespace(run_id="parent", lease_owner="worker", user_id="owner", tenant_id="")
+    with admission_sessions.begin() as db:
+        reads = []
+
+        @event.listens_for(db.connection(), "before_cursor_execute")
+        def record(_conn, _cursor, statement, *_args):
+            if statement.startswith("SELECT") and "agent_runs" in statement:
+                reads.append(statement)
+
+        assert not budget.observe_queue_time(db, current, now="unused")
+        assert len(reads) == 5
+        if db.get_bind().dialect.name == "postgresql":
+            assert sum("FOR UPDATE" in query for query in reads) == 2
+            with admission_sessions() as other:
+                available = other.query(AgentRunRecord).with_for_update(skip_locked=True).all()
+                assert [row.run_id for row in available] == ["parent"]

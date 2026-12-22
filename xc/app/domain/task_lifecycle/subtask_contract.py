@@ -28,6 +28,14 @@ _MAX_JSON_BYTES = 1_048_576
 _MAX_JSON_DEPTH = 32
 _MAX_JSON_NODES = 16_384
 _MISSING = object()
+_SCOPE_FIELDS = (
+    "parent_task_id",
+    "parent_run_id",
+    "root_run_id",
+    "owner_id",
+    "tenant_id",
+    "mod_id",
+)
 Identity = Annotated[str, Field(min_length=1, max_length=160)]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Boundary = Annotated[str, Field(min_length=1, max_length=4000)]
@@ -100,13 +108,16 @@ def _bounded_json(value: Any) -> bytes:
 
 
 def _schema(schema: dict[str, Any]) -> Draft202012Validator:
+    if type(schema) is dict and not schema:
+        return Draft202012Validator(schema, registry=Registry(), format_checker=FormatChecker())
     encoded = _bounded_json(schema)
     checked = _checked_schemas.get()
     try:
         if checked is None or encoded not in checked:
             Draft202012Validator.check_schema(schema)
-            if checked is not None and len(checked) < 32 and len(encoded) <= 16384:
-                checked.add(encoded)
+        elif b'"$' not in encoded and b'"format"' not in encoded:
+            # Fresh validator, no references to resolve or format hooks to retain.
+            return Draft202012Validator(schema, registry=Registry(), format_checker=FormatChecker())
         resource = Resource.from_contents(schema, default_specification=DRAFT202012)
         root = resource.id() or "urn:xcmax:subtask-schema"
         registry = Registry().with_resource(root, resource).crawl()
@@ -143,6 +154,8 @@ def _schema(schema: dict[str, Any]) -> Draft202012Validator:
             pending.extend(
                 (child, resolver.in_subresource(child)) for child in current.subresources()
             )
+        if checked is not None and len(checked) < 32 and len(encoded) <= 16384:
+            checked.add(encoded)
         return Draft202012Validator(schema, registry=registry, format_checker=FormatChecker())
     except (SchemaError, Unresolvable, CannotDetermineSpecification, RecursionError) as exc:
         raise SubtaskContractError("contract_schema_invalid", "合同 Schema 无效") from exc
@@ -357,17 +370,7 @@ def freeze_contract(payload: Any, *, previous: Any = None) -> dict[str, Any]:
             raise SubtaskContractError("contract_revision_missing", "修订必须提供原冻结合同")
     else:
         original = validate_contract(previous)
-        identity = (
-            "task_id",
-            "run_id",
-            "parent_task_id",
-            "parent_run_id",
-            "root_run_id",
-            "owner_id",
-            "tenant_id",
-            "mod_id",
-            "relation",
-        )
+        identity = ("task_id", "run_id", *_SCOPE_FIELDS, "relation")
         if (
             contract.revision != original.revision + 1
             or contract.previous_digest != original.digest
@@ -454,19 +457,9 @@ def validate_contract_set(
     ids = {value.task_id for value in contracts}
     if len(ids) != len(contracts) or len({value.run_id for value in contracts}) != len(contracts):
         raise SubtaskContractError("contract_identity_duplicate", "子任务或运行身份重复")
-    sibling = (
-        "parent_task_id",
-        "parent_run_id",
-        "root_run_id",
-        "owner_id",
-        "tenant_id",
-        "mod_id",
-        "parent_goal_digest",
-    )
-    if any(
-        any(getattr(value, key) != getattr(contracts[0], key) for key in sibling)
-        for value in contracts
-    ):
+    sibling = (*_SCOPE_FIELDS, "parent_goal_digest")
+    first, *others = contracts
+    if any(getattr(value, key) != getattr(first, key) for value in others for key in sibling):
         raise SubtaskContractError(
             "contract_scope_mismatch", "合同集合不属于同一父任务目标及授权范围"
         )

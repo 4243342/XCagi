@@ -778,10 +778,11 @@ class XiaoxToolBridge:
             raise XiaoxBindingError("invalid_arguments", "工具参数必须是有效的 JSON 对象") from exc
         if size > 256_000:
             raise XiaoxBindingError("invalid_arguments", "业务参数过大，请使用已归档文件引用")
+        from app.application.agent_runtime.verification_budget import time_decode_scope
         from app.domain.task_lifecycle.subtask_contract import schema_check_scope
 
         arguments = dict(arguments)
-        with self._scope(token) as binding, schema_check_scope():
+        with time_decode_scope(), self._scope(token) as binding, schema_check_scope():
             if name not in XIAOX_TOOL_NAMES:
                 error = XiaoxBindingError(
                     "unknown_tool", "工具不属于当前运行接口；已提交动作请通过原 call_id 读取 task_evidence，不得重复执行。"
@@ -834,18 +835,19 @@ class XiaoxToolBridge:
                             ])[:48])
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
-            if name in {
-                "execute_action",
-                "execute_read",
-                "task_plan_read",
-                "task_plan_revise",
-            }:
+            if name in {"execute_action", "execute_read", "task_plan_read", "task_plan_revise"}:
                 from app.infrastructure.xiaox.plan_migrations import resume_pending_plan_migration
 
                 binding = resume_pending_plan_migration(self, binding)
             binding = self.store.admit_tool_invocation(
                 binding.run_id, name, arguments, generation=binding.generation
             )
+
+            def observe(tool, result):
+                self.store.observe_tool_result(
+                    binding.run_id, tool, arguments, result, generation=binding.generation
+                )
+
             # Preserve the original envelope before normalizing its action name.
             host_read = name == "execute_read"
             if host_read:
@@ -869,10 +871,7 @@ class XiaoxToolBridge:
                     }
                     if exc.code == "capability_not_projected":
                         self._guide_discovered_read(binding, arguments, result)
-                    self.store.observe_tool_result(
-                        binding.run_id, "execute_read", arguments, result,
-                        generation=binding.generation,
-                    )
+                    observe("execute_read", result)
                     return result
             try:
                 result = self._invoke_bound(binding, name, arguments)
@@ -886,19 +885,9 @@ class XiaoxToolBridge:
                         "capability_not_found", "permission_denied", "capability_catalog_unavailable",
                     }
                 ):
-                    self.store.observe_tool_result(
-                        binding.run_id, name, arguments,
-                        {"success": False, "status": "not_started", "error_code": exc.code},
-                        generation=binding.generation,
-                    )
+                    observe(name, {"success": False, "status": "not_started", "error_code": exc.code})
                 raise
-            self.store.observe_tool_result(
-                binding.run_id,
-                name,
-                arguments,
-                result,
-                generation=binding.generation,
-            )
+            observe(name, result)
             from app.application.agent_runtime.task_complexity import observe_complexity
 
             observed = observe_complexity(self, binding, name, result)

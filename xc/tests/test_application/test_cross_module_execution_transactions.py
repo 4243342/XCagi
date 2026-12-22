@@ -224,6 +224,16 @@ def test_product_import_message_cannot_replace_another_admitted_tool(tmp_path, m
         assert "cross_module_checkpoint" not in run.metadata["runtime_context"]
         assert "approval_request_id" not in run.metadata
         assert [(s.tool_id, s.action) for s in run.steps] == [("business_db", "read")]
+        assert run.steps[0].params == {"entity": "customers"}
+        post = env["client"].post
+        duplicate = post("/api/agent/tasks", json=body)
+        assert duplicate.json()["deduplicated"] and duplicate.json()["data"]["run_id"] == run.run_id
+        params = body["params"]
+        params["file_path"] += ".changed"
+        assert post("/api/agent/tasks", json=body).status_code == 409
+        for invalid in ({"file_path": []}, {"ids": [1]}, {"names": "A"}, {"raw_sql": "ignored"}):
+            bad = {**body, "params": {**params, **invalid}}
+            assert post("/api/agent/tasks", json=bad).status_code == 400
         assert _product_models(env) == []
         with env["factory"]() as db:
             assert db.query(env["approval_model"]).count() == 0

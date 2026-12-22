@@ -122,6 +122,7 @@ def receipt_read_complete(row: dict[str, Any], *, peers=()) -> bool:
     return bool(receipt) and verification_supports_business_completion(receipt.get("verification"))
 
 
+_COUNT_REQUEST = r"(?:请)?只(?:报|要|给|返回|告诉我)(?P<matched>已匹配)?(?:总数|数量|个数)"
 PRODUCT_FIELDS = ("model_number", "name", "specification", "unit", "price")
 PRODUCT_FIELDS_SET = frozenset(PRODUCT_FIELDS)
 PRODUCT_COLUMNS = json.dumps({"receipt_columns": PRODUCT_FIELDS}, separators=(",", ":"))
@@ -150,7 +151,7 @@ def product_order(contract: dict) -> list[str]:
 def _count_reply(answer, output, count, *, products=False):
     suffix = r"[。.]?" if products else r"(?:[，,。 ].*)?"
     units = "个|条|款" if products else "人|家|位|个|条"
-    if re.fullmatch(r"(?:请)?只(?:报|要|给|返回|告诉我)(?:已匹配)?(?:总数|数量|个数)" + suffix, answer):
+    if re.fullmatch(_COUNT_REQUEST + suffix, answer):
         return output if re.fullmatch(rf"(?:共|已匹配)?\s*{count}\s*(?:{units})?[。.]?", output.strip()) else ""
     return None
 
@@ -270,10 +271,21 @@ def ordered_reply(contract, rows, output="", answers=(), *, marker=None):
         return contact_reply(order, rows, output, answers)
     if marker in (None, PRODUCT_COLUMNS) and (order := product_order(contract)):
         return product_reply(order, rows, output, answers)
+    if marker is None:
+        text = (contract.get("request") or {}).get("text") or ""
+        match = re.fullmatch(rf"({_COUNT_REQUEST})\s*[：:]\s*(?P<names>.+)", text.strip(), re.S)
+        if match and match["matched"] and (names := _roster_names(match["names"])):
+            if any(_customer_read(row) for row in rows):
+                return contact_reply(names, rows, output, answers, initial_count=match[1])
     return None
 
 
 CONTACT_COLUMNS = '{"receipt_columns":["customer_name","contact_phone"]}'
+
+
+def _roster_names(text):
+    names = [part.strip() for part in re.split(r"[、\n]", text)]
+    return names if len(names) > 1 and all(names) else []
 
 
 def contact_order(contract: dict) -> list[str]:
@@ -284,13 +296,19 @@ def contact_order(contract: dict) -> list[str]:
         r"(?:以下|下列|这些|每个|每位)?客户(?:的)?(?:(?:名称|姓名|档案|全名)(?:和|与|、))?"
         r"(?:联系)?(?:电话|电话号码|手机号)\s*[：:]\s*(.+)", text.strip(), re.S,
     )
-    if not match:
-        return []
-    names = [part.strip() for part in re.split(r"[、\n]", match[1])]
-    return names if len(names) > 1 and all(names) else []
+    return _roster_names(match[1]) if match else []
 
 
-def contact_reply(order: list[str], rows: list[dict], output: str = "", answers=()) -> str:
+def _customer_read(row):
+    action = row.get("tool_id"), row.get("action")
+    params = row.get("params")
+    return action == ("customers", "query") or (
+        action == ("business_db", "read")
+        and isinstance(params, dict) and params.get("entity") == "customers"
+    )
+
+
+def contact_reply(order, rows, output="", answers=(), *, initial_count="") -> str:
     """Project only requested pairs, or verify a plain text or Markdown answer against them."""
     contacts = {}
     for row in rows:
@@ -303,23 +321,26 @@ def contact_reply(order: list[str], rows: list[dict], output: str = "", answers=
         call = calls[0]
         if not isinstance(call, dict) or any(call.get(k) != row.get(k) for k in ("tool_id", "action", "params")):
             return ""
-        action = row["tool_id"], row["action"]
         result = call.get("output")
         if not isinstance(result, dict) or result.get("success") is not True:
             return ""
         data, absent = result.get("data"), result.get("missing_names", [])
-        if action == ("customers", "query"):
+        if not _customer_read(row):
+            continue
+        if initial_count and (
+            row["receipt"]["verification"].get("status") != "verified" or call.get("status") != "completed"
+        ):
+            return ""
+        if row["tool_id"] == "customers":
             field = key = "customer_name"
             keys = params.get("customer_names")
             if keys is None and result.get("total") == 1:
                 keys = [params.get("keyword") or params.get("unit_name")]
-        elif action == ("business_db", "read") and params.get("entity") == "customers":
+        else:
             # An ID lookup alone cannot identify the unique active owner of a name.
             if result.get("unique_active_names") is not True:
                 return ""
             field, key, keys = "unit_name", "id", params.get("ids")
-        else:
-            continue
         if not isinstance(data, list) or not isinstance(absent, list) or (absent and key == "id"):
             return ""
         if any(not isinstance(item, dict) or (key == "id" and item.get("is_active") is not True) for item in data):
@@ -338,19 +359,22 @@ def contact_reply(order: list[str], rows: list[dict], output: str = "", answers=
             if contacts.setdefault(name, pair) != pair:
                 return ""
         for name in absent:
-            if contacts.setdefault(name, (None, "未匹配")) != (None, "未匹配"):
+            if contacts.setdefault(name, None) is not None:
                 return ""
-    if not order or not all(name in contacts for name in order):
+    requested = set(order)
+    if not order or not requested <= contacts.keys():
         return ""
-    pairs = [(name, contacts[name][1]) for name in order]
-    if answers:
+    if initial_count and (len(requested) != len(order) or requested != contacts.keys()):
+        return ""
+    if answers or initial_count:
         # A changed request cannot implicitly authorize another phone list.
-        latest = str(answers[-1].get("answer") or "").strip()
-        count = sum(phone != "未匹配" for _, phone in pairs)
+        latest = str(answers[-1].get("answer") or "").strip() if answers else initial_count
+        count = sum(contacts[name] is not None for name in order)
         if (reply := _count_reply(latest, output, count)) is not None:
             return reply
         if contact_order({"request": {"text": latest}}) != order:
             return ""
+    pairs = [(name, contacts[name][1] if contacts[name] else "未匹配") for name in order]
     expected = "\n".join(f"{name} {phone}" for name, phone in pairs)
     if not output or output.strip() == expected:
         return expected

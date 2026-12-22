@@ -380,10 +380,16 @@ def test_sibling_budget_is_additive_and_missing_caps_never_become_unlimited():
 
 def test_unchanged_schema_reuses_only_meta_check_within_one_claim(monkeypatch):
     check = _spy(monkeypatch, Draft202012Validator, "check_schema")
+    resource = _spy(monkeypatch, protocol.Resource, "from_contents")
     schema = {"type": "integer"}
     with protocol.schema_check_scope():
+        protocol._validate_data({}, 1, "input")
+        _rejects(protocol._validate_data, {}, float("inf"), "input", code="contract_json_invalid")
+        check.assert_not_called()
         protocol._validate_data(schema, 1, "input")
+        initial = resource.call_count
         _rejects(protocol._validate_data, dict(schema), True, "input", match="不符合")
+        assert resource.call_count == initial
         assert check.call_count == 1
         schema["type"] = "invalid"
         _rejects(protocol._schema, schema, match="Schema 无效")
